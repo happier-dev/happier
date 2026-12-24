@@ -16782,7 +16782,7 @@ const es: SecretsSettingsCopy = {
     valueLinked: "En la bóveda. Se lee en la máquina cada vez que se usa.",
     originTitle: "Guardado en",
     originHappier: "Happier",
-    originLinkedDescription: ({ provider }: { provider: string }) => `Happier solo guarda la cuenta y el campo que hay que leer. La máquina que usa este secreto lo lee de ${provider}, con la sesión iniciada en esa máquina o el acceso de los ajustes del plugin. Los secretos vinculados son personales.`,
+    originLinkedDescription: ({ provider }: { provider: string }) => `Happier solo guarda la cuenta y el campo que hay que leer. La máquina que usa este secreto lo lee de ${provider}, con la sesión iniciada en esa máquina o el acceso de los ajustes del plugin.`,
     linkAccount: "Cuenta",
     linkAccountPlaceholder: "Dirección de inicio de sesión o ID de cuenta",
     linkReference: "Referencia del campo",

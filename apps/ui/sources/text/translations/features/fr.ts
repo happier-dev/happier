@@ -16919,7 +16919,7 @@ const fr: SecretsSettingsCopy = {
     valueLinked: "Dans le coffre. Lue sur la machine à chaque utilisation.",
     originTitle: "Stocké dans",
     originHappier: "Happier",
-    originLinkedDescription: ({ provider }: { provider: string }) => `Happier ne garde que le compte et le champ à lire. La machine qui utilise ce secret le lit dans ${provider}, avec la connexion de cette machine ou celle des réglages du plugin. Les secrets liés restent personnels.`,
+    originLinkedDescription: ({ provider }: { provider: string }) => `Happier ne garde que le compte et le champ à lire. La machine qui utilise ce secret le lit dans ${provider}, avec la connexion de cette machine ou celle des réglages du plugin.`,
     linkAccount: "Compte",
     linkAccountPlaceholder: "Adresse de connexion ou identifiant du compte",
     linkReference: "Référence du champ",

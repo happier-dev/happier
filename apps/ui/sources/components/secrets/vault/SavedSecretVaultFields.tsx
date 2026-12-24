@@ -1,15 +1,19 @@
 import * as React from 'react';
 import { useRouter } from 'expo-router';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { resolveHappierChoiceControl } from '@happier-dev/plugin-ui/presentation';
 import { PluginSecretSourceFailureV1Schema, type PluginSecretSourceFieldV1 } from '@happier-dev/protocol/plugins/contributions/public-types';
 
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { FieldItem } from '@/components/ui/forms/FieldItem';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { COLLECTION_LIST_SEARCH_THRESHOLD } from '@/components/ui/lists/collection/CollectionList';
 import { Item } from '@/components/ui/lists/Item';
+import { SelectableRow } from '@/components/ui/lists/SelectableRow';
 import {
   SegmentedTabBar,
   SegmentedValueSelect,
@@ -125,6 +129,11 @@ export function useSavedSecretVaultChoice(
     () => (vault ? itemsIn(fields, vault.id) : []),
     [fields, vault],
   );
+  const vaultFields = React.useMemo(
+    () => (vault ? fields.filter((field) => field.vault.id === vault.id)
+      .sort((left, right) => savedSecretVaultFieldName(left).localeCompare(savedSecretVaultFieldName(right))) : []),
+    [fields, vault],
+  );
   const commit = React.useCallback(() => {
     const trimmed = account.trim();
     if (!trimmed || needsMachine) return;
@@ -156,6 +165,8 @@ export function useSavedSecretVaultChoice(
     vault,
     setVaultId: setChosenVaultId,
     items,
+    /** The chosen vault's fields, for a place that takes exactly one. */
+    fields: vaultFields,
     target,
     dirty: account.length > 0,
     machineId,
@@ -171,6 +182,11 @@ const IDLE: SavedSecretVaultPickerState = Object.freeze({
   status: 'idle',
   fields: [],
 });
+
+/** One field's name, as a linked secret carries it: its item, then the field. */
+export function savedSecretVaultFieldName(field: PluginSecretSourceFieldV1): string {
+  return `${field.item.title || field.item.id} / ${field.field.title || field.field.id}`;
+}
 
 function itemsIn(
   fields: readonly PluginSecretSourceFieldV1[],
@@ -354,6 +370,58 @@ export function SavedSecretVaultFields(
 }
 
 
+/** The vault's fields as a choice of one: a place that asks for one key gets one secret, never the whole vault. */
+export function SavedSecretVaultFieldChoice(
+  props: Readonly<{
+    fields: readonly PluginSecretSourceFieldV1[];
+    reference: string;
+    onChange: (reference: string) => void;
+    disabled?: boolean;
+    testID: string;
+  }>,
+) {
+  const { theme } = useUnistyles();
+  const [query, setQuery] = React.useState('');
+  if (props.fields.length === 0) return null;
+  const searchable = query.length > 0 || props.fields.length >= COLLECTION_LIST_SEARCH_THRESHOLD;
+  const needle = query.trim().toLocaleLowerCase();
+  const shown = props.fields.filter((field) => savedSecretVaultFieldName(field).toLocaleLowerCase().includes(needle));
+  return (
+    <FieldItem label={t('secretsSettings.vaultItemsTitle')}>
+      {searchable ? (
+        <CompactSearchField
+          value={query}
+          onChangeText={setQuery}
+          placeholder={t('connectedServicesSetup.keySearch')}
+          testID={`${props.testID}:search`}
+        />
+      ) : null}
+      <View style={styles.choices} testID={props.testID} accessibilityRole="radiogroup">
+        {shown.length === 0 ? (
+          <SurfaceStateCard testID={`${props.testID}:no-matches`} kind="empty" size="line" title={t('common.noMatches')} />
+        ) : null}
+        {shown.map((field) => {
+          const chosen = field.reference === props.reference;
+          return (
+            <SelectableRow
+              key={field.reference}
+              testID={`${props.testID}:${field.reference}`}
+              presentation="menu"
+              accessibilityRole="radio"
+              accessibilityChecked={chosen}
+              disabled={props.disabled}
+              left={<Icon name="key" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}
+              title={savedSecretVaultFieldName(field)}
+              right={chosen ? <Icon name="check" size={ICON_SIZE.sm} color={theme.colors.text.primary} /> : null}
+              onPress={() => props.onChange(field.reference)}
+            />
+          );
+        })}
+      </View>
+    </FieldItem>
+  );
+}
+
 /** `all` links the whole vault (one secret per field); otherwise the chosen item ids. */
 export type SavedSecretVaultItemSelection = 'all' | ReadonlySet<string>;
 
@@ -439,6 +507,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   accountField: { flex: 1, minWidth: 0 },
   items: { width: '100%' },
+  // Rows stand on the fields' text edge, as in the saved-secret choice.
+  choices: { gap: theme.space.s2, marginHorizontal: -theme.space.s8 },
   // The chip keeps its own width, like the Connect sheet's sign-in Machine.
   machineChip: { alignSelf: 'flex-start' },
 }));

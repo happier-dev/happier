@@ -16891,7 +16891,7 @@ const it: SecretsSettingsCopy = {
     valueLinked: "Nella cassaforte. Letto sulla macchina a ogni utilizzo.",
     originTitle: "Salvato in",
     originHappier: "Happier",
-    originLinkedDescription: ({ provider }: { provider: string }) => `Happier conserva solo l'account e il campo da leggere. La macchina che usa questo segreto lo legge da ${provider}, con l'accesso effettuato su quella macchina o nelle impostazioni del plugin. I segreti collegati restano personali.`,
+    originLinkedDescription: ({ provider }: { provider: string }) => `Happier conserva solo l'account e il campo da leggere. La macchina che usa questo segreto lo legge da ${provider}, con l'accesso effettuato su quella macchina o nelle impostazioni del plugin.`,
     linkAccount: "Account",
     linkAccountPlaceholder: "Indirizzo di accesso o ID account",
     linkReference: "Riferimento al campo",

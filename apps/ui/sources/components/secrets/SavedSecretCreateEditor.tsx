@@ -9,7 +9,9 @@ import { SavedSecretConnectionTest } from '@/components/settings/secrets/SavedSe
 import type { SavedSecretCatalogProjection, SavedSecretPersonalCreateInput, SavedSecretPrivateCreationApprovalOptions } from './useSavedSecretCatalog';
 import {
     SavedSecretVaultFields,
+    SavedSecretVaultFieldChoice,
     SavedSecretVaultItemsField,
+    savedSecretVaultFieldName,
     useSavedSecretVaultChoice,
     savedSecretVaultRepairCopy,
     type SavedSecretVaultItemSelection,
@@ -42,8 +44,8 @@ type SecretStorage = 'personal' | 'shared';
 /** Where the value comes from: typed into Happier, or read from a declared secret source's field. */
 const VALUE_ORIGIN = 'value';
 
-/** From a vault that can list its items: link ones it has, or save a new value into it. */
-type VaultMode = 'existing' | 'new';
+/** From a vault that can list its items: link ones it has, save a new value into it, or take one of its fields. */
+type VaultMode = 'existing' | 'new' | 'field';
 
 /**
  * The one editor that adds a Saved Secret, shown in the draft row of the Secrets collection.
@@ -93,22 +95,20 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
     const linkedSource = sources.find(source => source.key === chosenOrigin) ?? null;
     const storage: SecretStorage = !personalAvailable ? 'shared' : !sharedAvailable ? 'personal' : chosenStorage;
     const [name, setName] = React.useState('');
-    // A suggested name makes Name optional: an empty field saves under the suggestion.
-    const suggestedName = props.initialName?.trim() ?? '';
-    const effectiveName = name.trim() || suggestedName;
     const [value, setValue] = React.useState('');
     const [revealed, setRevealed] = React.useState(false);
     const footerHost = React.useContext(ConnectedServiceSetupFooterSlot);
     const [linkAccount, setLinkAccount] = React.useState('');
     const [linkReference, setLinkReference] = React.useState('');
     // A source that lists its vault is browsed rather than typed; one that can also store offers a new item.
-    // The native bulk-link and new-item ports create private resources. Shared references
-    // use the grant-aware resource writer with the person's explicit account and field.
-    const browseable = Boolean(storage === 'personal' && linkedSource?.capabilities?.list && props.onLinkVault);
+    // The native bulk-link and new-item ports create private resources. A shared secret, and a place
+    // that asks for one key, take one of the listed fields; the reference is typed where nothing can be listed.
+    const listable = linkedSource?.capabilities?.list === true;
+    const browseable = Boolean(storage === 'personal' && listable && props.onLinkVault);
     const storable = browseable && linkedSource?.capabilities?.store === true;
     const [chosenVaultMode, setVaultMode] = React.useState<VaultMode>('existing');
-    const vaultMode: VaultMode | null = !browseable ? null : storable ? chosenVaultMode : 'existing';
-    const vaultChoice = useSavedSecretVaultChoice({ scope: props.scope, source: browseable ? linkedSource : null,
+    const vaultMode: VaultMode | null = !listable ? null : !browseable ? 'field' : storable ? chosenVaultMode : 'existing';
+    const vaultChoice = useSavedSecretVaultChoice({ scope: props.scope, source: listable ? linkedSource : null,
         onApprovalPending: props.requestApproval });
     const vault = vaultChoice.state.status === 'ready' ? vaultChoice.vault : null;
     // Each vault starts with all of its items chosen.
@@ -116,9 +116,19 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
         { vaultId: null, selection: 'all' });
     const itemSelection: SavedSecretVaultItemSelection = vault && chosenItems.vaultId === vault.id ? chosenItems.selection : 'all';
     const chosenItemCount = itemSelection === 'all' ? vaultChoice.items.length : itemSelection.size;
+    const pickedField = vaultMode === 'field' && vaultChoice.state.status === 'ready'
+        ? vaultChoice.fields.find(field => field.reference === linkReference) ?? null : null;
+    // A sign-in may read a field it isn't allowed to list.
+    const typesReference = vaultMode === 'field' ? vaultChoice.state.status === 'unavailable' || vaultChoice.state.status === 'empty'
+        : linkedSource !== null && vaultMode === null;
+    const linkedField = typesReference
+        ? { account: (vaultMode ? vaultChoice.account : linkAccount).trim(), reference: linkReference.trim() } : pickedField;
     const material = vaultMode === 'existing' ? vaultChoice.target !== null && chosenItemCount > 0
         : vaultMode === 'new' ? vaultChoice.target !== null && value.length > 0
-        : linkedSource ? linkAccount.trim().length > 0 && linkReference.trim().length > 0 : value.length > 0;
+        : linkedSource ? Boolean(linkedField?.account && linkedField.reference) : value.length > 0;
+    // A suggested name makes Name optional: an empty field saves under the suggestion.
+    const suggestedName = props.initialName?.trim() || (pickedField ? savedSecretVaultFieldName(pickedField) : '');
+    const effectiveName = name.trim() || suggestedName;
     // Linked items take their names from the vault ("GitHub / token"); the other choices are named here.
     const named = vaultMode !== 'existing';
     const [chosenKind, setKind] = React.useState<SavedSecret['kind']>('apiKey');
@@ -179,9 +189,9 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
             // not by replaying creation after approval.
             const input: SavedSecretPersonalCreateInput = vaultMode === 'new' && vaultChoice.target
                 ? { name: trimmedName, value, storeIn: vaultChoice.target }
-                : linkedSource
+                : linkedSource && linkedField
                 ? { name: trimmedName, source: { kind: 'external', contribution: linkedSource.contribution,
-                    account: linkAccount.trim(), reference: linkReference.trim() } }
+                    account: linkedField.account, reference: linkedField.reference } }
                 : { name: trimmedName, value };
             let approvalDeclined = false;
             const createdId = await create(props.fixedKind ? { ...input, kind: props.fixedKind } : input, {
@@ -200,7 +210,7 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
         }
         operationInFlight.current = false;
         setSubmitting(false);
-    }, [finishCreated, linkAccount, linkReference, linkedSource, props.fixedKind, props.onCreatePersonal, props.requestApproval, scopeKey, value,
+    }, [finishCreated, linkedField, linkedSource, props.fixedKind, props.onCreatePersonal, props.requestApproval, scopeKey, value,
         vaultChoice.target, vaultMode]);
 
     const submitLink = React.useCallback(async () => {
@@ -232,8 +242,8 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
     const submitShared = React.useCallback(async (trimmedName: string) => {
         const scope = props.scope;
         if (!scope) return;
-        const source = linkedSource ? { kind: 'external' as const, contribution: linkedSource.contribution,
-            account: linkAccount.trim(), reference: linkReference.trim() } : undefined;
+        const source = linkedSource && linkedField ? { kind: 'external' as const, contribution: linkedSource.contribution,
+            account: linkedField.account, reference: linkedField.reference } : undefined;
         operationInFlight.current = true;
         setSubmitting(true);
         setFailure(null);
@@ -271,7 +281,7 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
             setSubmitting(false);
             setFailure(resolveActionExecutionErrorMessage(cause, t('secrets.catalog.operationFailed')), cause);
         }
-    }, [finishCreated, grants, kind, linkAccount, linkReference, linkedSource, props.requestApproval, props.scope, scopeKey, value]);
+    }, [finishCreated, grants, kind, linkedField, linkedSource, props.requestApproval, props.scope, scopeKey, value]);
 
     const submit = React.useCallback(async () => {
         const trimmedName = effectiveName;
@@ -384,6 +394,19 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
             />
         </HappierField>
     );
+    const referenceField = linkedSource ? (
+        <HappierField theme={fieldTheme} label={t('secretsSettings.linkReference')}>
+            <FieldTextInput
+                testID="saved-secret-create-link-reference"
+                value={linkReference}
+                onChangeText={setLinkReference}
+                placeholder={t('secretsSettings.linkReferencePlaceholder', { provider: linkedSource.title })}
+                accessibilityLabel={t('secretsSettings.linkReference')}
+                editable={!busy}
+                monospace
+            />
+        </HappierField>
+    ) : null;
     const submitDisabled = busy || (named && !effectiveName) || !material;
     // In the Connect sheet the sheet's own footer holds Cancel and the one primary; elsewhere they end the form.
     const actions = footerHost ? (
@@ -437,6 +460,16 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
                                 testID="saved-secret-create-vault-items"
                             />
                         ) : null}
+                        {vaultMode === 'field' && typesReference ? referenceField : null}
+                        {vaultMode === 'field' ? (
+                            <SavedSecretVaultFieldChoice
+                                fields={vaultChoice.state.status === 'ready' ? vaultChoice.fields : []}
+                                reference={linkReference}
+                                onChange={setLinkReference}
+                                disabled={busy}
+                                testID="saved-secret-create-vault-field"
+                            />
+                        ) : null}
                         {vaultMode === 'new' ? valueField(false) : null}
                     </>
                 ) : linkedSource ? (
@@ -452,17 +485,7 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
                             />
                         </HappierField>
                         {sourceConnectionTest}
-                        <HappierField theme={fieldTheme} label={t('secretsSettings.linkReference')}>
-                            <FieldTextInput
-                                testID="saved-secret-create-link-reference"
-                                value={linkReference}
-                                onChangeText={setLinkReference}
-                                placeholder={t('secretsSettings.linkReferencePlaceholder', { provider: linkedSource.title })}
-                                accessibilityLabel={t('secretsSettings.linkReference')}
-                                editable={!busy}
-                                monospace
-                            />
-                        </HappierField>
+                        {referenceField}
                     </>
                 ) : valueField(true)}
                 {/* One order on every key sheet: the value, its name, then where it is kept. A suggested name makes the

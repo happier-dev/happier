@@ -14,7 +14,7 @@ installSettingsViewCommonModuleMocks({ storage: 'real', router: async () => {
   return createExpoRouterMock({ router: { push: routerPush } }).module;
 } });
 
-const { SavedSecretVaultFields, useSavedSecretVaultChoice } =
+const { SavedSecretVaultFieldChoice, SavedSecretVaultFields, useSavedSecretVaultChoice } =
   await import('./SavedSecretVaultFields');
 const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
 const { MachineAdministrationTargetSelector } =
@@ -88,5 +88,17 @@ describe('SavedSecretVaultFields', () => {
     expect(routerPush).toHaveBeenCalledWith(expect.objectContaining({
       params: expect.objectContaining({ pluginId: 'happier.secret-source.onepassword' }),
     }));
+  });
+
+  it('takes one of the vault fields where one key is asked for', async () => {
+    const field = (item: string, name: string) => ({ account: 'a', reference: `secret/${item}#${name}`,
+      vault: { id: 'secret', name: 'secret' }, item: { id: item, title: item }, field: { id: name, title: name, kind: 'text' } });
+    const onChange = vi.fn();
+    const screen = await renderScreen(<SavedSecretVaultFieldChoice testID="field" reference="secret/app#user" onChange={onChange}
+      fields={[field('app', 'password'), field('app', 'user')]} />);
+    expect(screen.findByTestId('field:secret/app#user')?.props.accessibilityState?.checked
+      ?? screen.findByTestId('field:secret/app#user')?.props['aria-checked']).toBe(true);
+    await screen.pressByTestIdAsync('field:secret/app#password');
+    expect(onChange).toHaveBeenCalledWith('secret/app#password');
   });
 });

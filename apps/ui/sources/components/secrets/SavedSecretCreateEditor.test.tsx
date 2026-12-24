@@ -428,7 +428,11 @@ describe('SavedSecretCreateEditor', () => {
             await screen.pressByTestIdAsync('saved-secret-access-candidate-team:team-a');
         }
         screen.changeTextByTestId('saved-secret-create-name', 'Deploy token');
-        screen.changeTextByTestId('saved-secret-create-link-account', ' my-team.1password.com ');
+        screen.changeTextByTestId('saved-secret-create-vault-account', ' my-team.1password.com ');
+        await flushHookEffects();
+        // Nothing can be listed here, so the reference stays typed.
+        await screen.pressByTestIdAsync('saved-secret-create-vault-show');
+        await vi.waitFor(() => expect(screen.findByTestId('saved-secret-create-link-reference')).toBeTruthy());
         screen.changeTextByTestId('saved-secret-create-link-reference', 'op://Deploy/Token/credential');
         await flushHookEffects();
         if (storage === 'shared') {

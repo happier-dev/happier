@@ -16772,7 +16772,7 @@ const zhHans: SecretsSettingsCopy = {
     valueLinked: "在保管库中。每次使用时在机器上读取。",
     originTitle: "存放位置",
     originHappier: "Happier",
-    originLinkedDescription: ({ provider }: { provider: string }) => `Happier 只保存要读取的账户和字段。使用此密钥的机器会用该机器上或插件设置中的登录信息从 ${provider} 读取。关联的密钥仅限个人使用。`,
+    originLinkedDescription: ({ provider }: { provider: string }) => `Happier 只保存要读取的账户和字段。使用此密钥的机器会用该机器上或插件设置中的登录信息从 ${provider} 读取。`,
     linkAccount: "账户",
     linkAccountPlaceholder: "登录地址或账户 ID",
     linkReference: "字段引用",

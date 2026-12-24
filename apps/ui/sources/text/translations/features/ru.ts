@@ -16924,7 +16924,7 @@ const ru: SecretsSettingsCopy = {
     valueLinked: "В хранилище. Читается на машине при каждом использовании.",
     originTitle: "Хранится в",
     originHappier: "Happier",
-    originLinkedDescription: ({ provider }: { provider: string }) => `Happier хранит только аккаунт и поле для чтения. Машина, которая использует этот секрет, читает его из ${provider}, используя вход на этой машине или из настроек плагина. Связанные секреты остаются личными.`,
+    originLinkedDescription: ({ provider }: { provider: string }) => `Happier хранит только аккаунт и поле для чтения. Машина, которая использует этот секрет, читает его из ${provider}, используя вход на этой машине или из настроек плагина.`,
     linkAccount: "Аккаунт",
     linkAccountPlaceholder: "Адрес входа или ID аккаунта",
     linkReference: "Ссылка на поле",

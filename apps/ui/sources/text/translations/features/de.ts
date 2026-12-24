@@ -16884,7 +16884,7 @@ const de: SecretsSettingsCopy = {
     valueLinked: "Im Tresor. Wird bei jeder Nutzung auf dem Rechner gelesen.",
     originTitle: "Gespeichert in",
     originHappier: "Happier",
-    originLinkedDescription: ({ provider }: { provider: string }) => `Happier speichert nur das Konto und das Feld, das gelesen wird. Der Rechner, der dieses Secret nutzt, liest es aus ${provider}, mit der Anmeldung auf diesem Rechner oder in den Einstellungen des Plugins. Verknüpfte Secrets bleiben persönlich.`,
+    originLinkedDescription: ({ provider }: { provider: string }) => `Happier speichert nur das Konto und das Feld, das gelesen wird. Der Rechner, der dieses Secret nutzt, liest es aus ${provider}, mit der Anmeldung auf diesem Rechner oder in den Einstellungen des Plugins.`,
     linkAccount: "Konto",
     linkAccountPlaceholder: "Anmeldeadresse oder Konto-ID",
     linkReference: "Feldreferenz",

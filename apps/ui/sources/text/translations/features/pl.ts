@@ -16914,7 +16914,7 @@ const pl: SecretsSettingsCopy = {
     valueLinked: "W sejfie. Odczytywany na maszynie przy każdym użyciu.",
     originTitle: "Przechowywane w",
     originHappier: "Happier",
-    originLinkedDescription: ({ provider }: { provider: string }) => `Happier zapisuje tylko konto i pole do odczytu. Maszyna, która używa tego sekretu, odczytuje go z ${provider}, używając logowania na tej maszynie lub z ustawień wtyczki. Połączone sekrety pozostają osobiste.`,
+    originLinkedDescription: ({ provider }: { provider: string }) => `Happier zapisuje tylko konto i pole do odczytu. Maszyna, która używa tego sekretu, odczytuje go z ${provider}, używając logowania na tej maszynie lub z ustawień wtyczki.`,
     linkAccount: "Konto",
     linkAccountPlaceholder: "Adres logowania lub ID konta",
     linkReference: "Odwołanie do pola",

@@ -16877,7 +16877,7 @@ const pt: SecretsSettingsCopy = {
     valueLinked: "No cofre. Lido na máquina a cada uso.",
     originTitle: "Guardado em",
     originHappier: "Happier",
-    originLinkedDescription: ({ provider }: { provider: string }) => `O Happier guarda apenas a conta e o campo a ler. A máquina que usa este segredo lê-o do ${provider}, com a sessão iniciada nessa máquina ou o acesso das definições do plugin. Os segredos vinculados ficam pessoais.`,
+    originLinkedDescription: ({ provider }: { provider: string }) => `O Happier guarda apenas a conta e o campo a ler. A máquina que usa este segredo lê-o do ${provider}, com a sessão iniciada nessa máquina ou o acesso das definições do plugin.`,
     linkAccount: "Conta",
     linkAccountPlaceholder: "Endereço de início de sessão ou ID da conta",
     linkReference: "Referência do campo",

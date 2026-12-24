@@ -16883,7 +16883,7 @@ const ca: SecretsSettingsCopy = {
     valueLinked: "A la caixa forta. Es llegeix a la màquina cada cop que s'usa.",
     originTitle: "Desat a",
     originHappier: "Happier",
-    originLinkedDescription: ({ provider }: { provider: string }) => `Happier només desa el compte i el camp que cal llegir. La màquina que usa aquest secret el llegeix de ${provider}, amb la sessió iniciada en aquella màquina o l'accés de la configuració del connector. Els secrets enllaçats són personals.`,
+    originLinkedDescription: ({ provider }: { provider: string }) => `Happier només desa el compte i el camp que cal llegir. La màquina que usa aquest secret el llegeix de ${provider}, amb la sessió iniciada en aquella màquina o l'accés de la configuració del connector.`,
     linkAccount: "Compte",
     linkAccountPlaceholder: "Adreça d'inici de sessió o ID del compte",
     linkReference: "Referència del camp",

@@ -16792,7 +16792,7 @@ const zhHant: SecretsSettingsCopy = {
     valueLinked: "在保管庫中。每次使用時在機器上讀取。",
     originTitle: "存放位置",
     originHappier: "Happier",
-    originLinkedDescription: ({ provider }: { provider: string }) => `Happier 只保存要讀取的帳號和欄位。使用此密鑰的機器會用該機器上或外掛設定中的登入資訊從 ${provider} 讀取。連結的密鑰僅限個人使用。`,
+    originLinkedDescription: ({ provider }: { provider: string }) => `Happier 只保存要讀取的帳號和欄位。使用此密鑰的機器會用該機器上或外掛設定中的登入資訊從 ${provider} 讀取。`,
     linkAccount: "帳號",
     linkAccountPlaceholder: "登入地址或帳號 ID",
     linkReference: "欄位參照",

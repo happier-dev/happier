@@ -16832,7 +16832,7 @@ const ja: SecretsSettingsCopy = {
     valueLinked: "保管庫にあります。使用するたびにマシン上で読み取られます。",
     originTitle: "保存先",
     originHappier: "Happier",
-    originLinkedDescription: ({ provider }: { provider: string }) => `Happier が保持するのは、読み取るアカウントとフィールドだけです。このシークレットを使うマシンが、そのマシンまたはプラグインの設定にあるサインインを使って ${provider} から読み取ります。リンクしたシークレットは個人用のままです。`,
+    originLinkedDescription: ({ provider }: { provider: string }) => `Happier が保持するのは、読み取るアカウントとフィールドだけです。このシークレットを使うマシンが、そのマシンまたはプラグインの設定にあるサインインを使って ${provider} から読み取ります。`,
     linkAccount: "アカウント",
     linkAccountPlaceholder: "サインインアドレスまたはアカウント ID",
     linkReference: "フィールド参照",

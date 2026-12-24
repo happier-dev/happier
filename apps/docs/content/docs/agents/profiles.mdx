@@ -229,7 +229,7 @@ On older builds where **Add Variable** shows only **Name** and **Value**, save t
 In unreleased 0.3 development source, a personal Saved Secret can reference a 1Password field instead of copying the value into Happier (requires the 1Password CLI and plugin on the executing Machine):
 
 1. Open **Settings → Secrets** and add a personal secret.
-2. Under **Stored in**, choose **1Password** and enter its **Account** and **Field reference** (`op://Vault/Item/field`).
+2. Under **Stored in**, choose **1Password**, enter its **Account** and pick the fields to link. Where a form asks for a single secret you pick one field; if the vault can't be listed, type the **Field reference** (`op://Vault/Item/field`) instead.
 
 Opening the secret list or creating the link does not read the value; the executing Machine reads the field on each operation so rotated values are picked up automatically.
 

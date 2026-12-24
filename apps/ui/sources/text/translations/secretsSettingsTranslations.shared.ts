@@ -43,7 +43,7 @@ export const en = {
     valueLinked: "In the vault. Read on the Machine each time it's used.",
     originTitle: "Stored in",
     originHappier: "Happier",
-    originLinkedDescription: ({ provider }: { provider: string }) => `Happier keeps only the account and field to read. The Machine that uses this secret reads it from ${provider}, with the sign-in on that Machine or in the plugin’s settings. Linked secrets stay personal.`,
+    originLinkedDescription: ({ provider }: { provider: string }) => `Happier keeps only the account and field to read. The Machine that uses this secret reads it from ${provider}, with the sign-in on that Machine or in the plugin’s settings.`,
     linkAccount: "Account",
     linkAccountPlaceholder: "Sign-in address or account ID",
     linkReference: "Field reference",
