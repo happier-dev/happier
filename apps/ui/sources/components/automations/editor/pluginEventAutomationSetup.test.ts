@@ -1,3 +1,4 @@
+import { normalizePluginActionInputHintsV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1, GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { GITHUB_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugins-scm-github/connected-account-service';
@@ -458,7 +459,8 @@ describe('Plugin Event Automation setup orchestration', () => {
                 automation: { ...fixture.event.automation, source: { ...fixture.event.automation.source,
                     setupActionRef: { pluginId, localId } } } },
             setupAction: { ...fixture.setupAction, id: actionId, identity: { pluginId, localId },
-                inputSchema: declaration.inputSchema, inputHints: declaration.inputHints },
+                inputSchema: declaration.inputSchema,
+                    inputHints: normalizePluginActionInputHintsV2(declaration.inputHints, declaration.inputSchema) ?? null },
         });
         setupSchemas.set(actionId, event.setupAction.inputSchema);
         const accountId = 'team-environment-manager';
@@ -559,6 +561,43 @@ describe('Plugin Event Automation setup orchestration', () => {
         })).resolves.toMatchObject({ kind: 'cancelled' });
         expect(presented).toHaveBeenCalledWith(expect.objectContaining({ repository: 'acme/widgets' }), heading);
         expect(params.dispatch).not.toHaveBeenCalled();
+    });
+
+    it.each(['/srv/inbox', null])('chooses a watched folder in the Machine\'s own folder browser (%s)', async (chosen) => {
+        const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/machine-services/src/manifest');
+        const { FOLDER_FILE_ARRIVED_EVENT_REF_V1: eventRef } = await import('@happier-dev/protocol/plugins/events/machineServiceObservationV1');
+        const { Modal } = await import('@/modal');
+        const admitted = ingestPluginManifestV2(PLUGIN_MANIFEST);
+        if (!admitted.ok) throw new Error('Invalid machine services plugin manifest');
+        const declared = admitted.manifest.contributes.events.find(candidate => candidate.id === eventRef.localId)!;
+        const setupRef = declared.automation!.source!.setupActionRef;
+        const declaration = admitted.manifest.contributes.actions.find(action => action.id === setupRef.localId)!;
+        const base = eligibleEvent();
+        const event = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({ ...base,
+            event: { ...base.event, id: `${eventRef.pluginId}/${eventRef.localId}`, identity: eventRef, automation: declared.automation },
+            setupAction: { ...base.setupAction, id: `${setupRef.pluginId}/${setupRef.localId}`, identity: setupRef,
+                inputSchema: declaration.inputSchema,
+                inputHints: normalizePluginActionInputHintsV2(declaration.inputHints, declaration.inputSchema) ?? null } });
+        setupSchemas.set(event.setupAction.id, declaration.inputSchema);
+        // The modal host is the browser's screen boundary: answer as a person who picks a folder or closes it.
+        const show = vi.spyOn(Modal, 'show').mockImplementation(((config: Readonly<{ props?: Readonly<{ onResolve?: (path: string | null) => void }> }>) => {
+            queueMicrotask(() => config.props?.onResolve?.(chosen));
+            return 'folder-browser';
+        }) as typeof Modal.show);
+        onTestFinished(() => show.mockRestore());
+        const dispatch = vi.fn<PluginContributedActionDispatch>(async ({ input }) => ({ ok: true as const, result: {
+            v: 1, sourceInstanceId: 'folder:inbox', sourceContractVersion: 1, sourceConfig: input, displayLabel: '/srv/inbox' } }));
+        const params = durablePushSetupParams(event);
+        const result = await configurePluginEventAutomationSetup({ ...params, present: undefined, dispatch, observationTransport: 'checkpointedPull',
+            resolveExecutionOrigin: () => executionOrigin(MATERIALIZATION_ID, eventRef.pluginId) });
+        expect(show).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({ machineId: MACHINE_ID, selectionMode: 'directory' }) }));
+        if (chosen === null) {
+            expect(result.kind).toBe('cancelled');
+            expect(dispatch).not.toHaveBeenCalled();
+            return;
+        }
+        expect(result).toMatchObject({ kind: 'configured' });
+        expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ input: { v: 1, machineId: MACHINE_ID, directoryPath: chosen } }));
     });
 
     it('names a configured Home source from the exact submitted option', async () => {
@@ -920,7 +959,8 @@ describe('Plugin Event Automation setup orchestration', () => {
         // cannot rely on a built-in GitHub branch in the generic host.
         const event = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
             ...fixture,
-            setupAction: { ...fixture.setupAction, inputHints: declaration?.inputHints ?? null, inputSchema: declaration?.inputSchema },
+            setupAction: { ...fixture.setupAction, inputSchema: declaration?.inputSchema,
+                inputHints: normalizePluginActionInputHintsV2(declaration?.inputHints, declaration?.inputSchema) ?? null },
         });
         setupSchemas.set(event.setupAction.id, event.setupAction.inputSchema);
         const base = durablePushSetupParams(event);

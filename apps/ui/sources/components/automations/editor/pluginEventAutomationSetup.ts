@@ -7,6 +7,7 @@ import { PluginUiJsonValueV1Schema, reconstructPluginUiSelectedActionInput, type
 import { AutomationEventSourceDisplayLabelV1Schema } from '@happier-dev/protocol/automations/automationEventV1';
 import { SavedHealthTransitionSourceV1Schema } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { HEALTH_CHECK_SETUP_ACTION_REF_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { isFolderFileArrivedEventRefV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import { readInputPath, writeInputPath } from '@happier-dev/protocol/inputs';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -27,7 +28,9 @@ import {
 import type { ReadSubmittedActionOption } from '@/components/plugins/actions/ActionInputFormModal';
 import { presentActionInputForm } from '@/components/plugins/actions/presentActionInputForm';
 import { dispatchPluginSurfaceAction } from '@/components/plugins/surfaces/pluginSurfaceActionDispatch';
+import { openMachinePathBrowserModal } from '@/components/ui/pathBrowser/openMachinePathBrowserModal';
 import { randomUUID } from '@/platform/randomUUID';
+import { t } from '@/text';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { readScopedConnectedAccountActionFormOptions } from '@/sync/ops/connectedAccounts/connectedAccountFormOptions';
 import type { FreshPluginMachineExecutionOriginV1 } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
@@ -504,6 +507,26 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
                         if (submission.kind === 'stale') return await selection.result;
                     }
                     params.onPresenting?.();
+                    if (isFolderFileArrivedEventRefV1(initial.event.event.identity)) {
+                        // The Machine is already chosen, so its folder is the one thing left to ask.
+                        const { machineId } = initial.origin.machineTarget.target;
+                        const saved = readInputPath(selection.form.getInput(), 'directoryPath');
+                        const directoryPath = await openMachinePathBrowserModal({ machineId, serverId,
+                            title: t('session.composerBanners.promptLink.chooseFolder'),
+                            initialPath: typeof saved === 'string' ? saved : null, signal: operationScope.signal });
+                        if (directoryPath === null) {
+                            selection.form.cancel();
+                            return await selection.result;
+                        }
+                        params.onApplying?.();
+                        selection.form.replaceInput({ ...selection.form.getInput(), v: 1, machineId, directoryPath });
+                        const submission = await selection.form.submit();
+                        if (submission.kind === 'settled' && !submission.outcome.ok) {
+                            selection.form.cancel();
+                            return { kind: 'unavailable', reason: 'invalid_input' } as const;
+                        }
+                        return await selection.result;
+                    }
                     (params.present ?? presentActionInputForm)({
                         form: selection.form,
                         signal: operationScope.signal,
