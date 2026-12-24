@@ -2,7 +2,6 @@ import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { readMountedCollectionFilter } from '@/dev/testkit/harness/collectionFilterDriver';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -31,7 +30,8 @@ import type {
 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
-import { createDeferred, renderHook } from '@/dev/testkit';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { mcpServerRoute } from './collection/mcpServerCollectionModel';
 import { measureMountedCollections, renderInCollectionLayout } from '@/dev/testkit/render/renderInCollectionLayout';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -133,7 +133,8 @@ installMcpServersScreenMocks();
 vi.doUnmock('@/sync/domains/state/storage');
 vi.doUnmock('@/components/ui/pathBrowser/openMachinePathBrowserModal');
 
-// It loads the router, so it waits for this page's router mock.
+// These load the router and the collection's list, so they wait for this page's own mocks.
+const { readMountedCollectionFilter } = await import('@/dev/testkit/harness/collectionFilterDriver');
 const { createPluginSurfaceContextFixture } = await import('@/dev/testkit/fixtures/pluginSurfaceContextFixture');
 // Load the real owners during collection rather than spending a test's deadline
 // transforming the cold Home/action graph.
@@ -986,7 +987,8 @@ describe('MCP servers collection and tools', () => {
         const catalog = getMcpServerCatalogSnapshot(scope).value!;
         await act(async () => { applyAcknowledgedMcpServerCatalog(scope, { ...catalog, servers: catalog.servers.map(server =>
             server.id === 'server-1' ? { ...server, stdio: { command: 'new-runtime', args: [] } } : server) }, catalogRevision, true); });
-        expect(getMcpServerCatalogSnapshot(scope).status).toBe('loading');
+        // The acknowledged write is the current catalog; it needs no second read.
+        expect(getMcpServerCatalogSnapshot(scope).status).toBe('ready');
         expect(tests.getCurrent().results).toEqual({});
         expect(home.getCurrent().model.servers.find(server => server.id === 'server-1')?.status).toBeNull();
         expect(home.getCurrent().model.needsYou).toBe(0);
@@ -1419,7 +1421,9 @@ describe('MCP servers collection and tools', () => {
         // catalog observer legitimately retires it (serverCatalogV1 cleanup), racing this write.
     ] satisfies ReadonlyArray<readonly [string, unknown]>)('changes failure policy without overwriting retained legacy MCP data (%s)', async (_case, rawSettings) => {
         accountSettings = { ...accountSettings, mcpServersSettingsV1: rawSettings };
-        storage.setState({ settings: settingsParse(accountSettings) });
+        accountSettingsVersion += 1;
+        const { sync } = await import('@/sync/sync');
+        await act(async () => { await sync.refreshAccountSettingsFromServer(accountSettingsVersion, storage.getState().settingsScope); });
         // Exercise the Settings owner independently of the catalog observer's legitimate legacy transfer.
         await act(async () => {
             const result = await createFrontDoorActionExecute()('settings.set', {

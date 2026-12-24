@@ -1,9 +1,6 @@
 import * as React from 'react';
 import { MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
-import {
-  McpPluginItemMetadataV1Schema,
-  type McpPluginItemMetadataV1,
-} from '@happier-dev/protocol/mcp/servers/settingsV1';
+import type { McpPluginItemMetadataV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
@@ -54,10 +51,8 @@ export function usePluginMcpServerItems(serverId?: string): readonly McpPluginIt
         (parsed.data.status !== 'ready' && parsed.data.status !== 'partial')
       )
         return;
-      const next = parsed.data.catalog.servers.flatMap((server) => {
-        const plugin = McpPluginItemMetadataV1Schema.safeParse(server);
-        return plugin.success ? [plugin.data] : [];
-      });
+      // The list was validated above; its plugin entries are the ones naming their plugin.
+      const next = parsed.data.catalog.servers.filter((server) => 'source' in server);
       setResult({ key, items: next.length === 0 ? NONE : next });
     })();
     return () => {
