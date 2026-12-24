@@ -260,6 +260,38 @@ describe("V4 Connected Account pool shared membership", () => {
             expect(survivingBorrowed).toMatchObject({ teamCredential, memberKey: expect.any(String) });
             expect(projected).toMatchObject({ activeConnectedAccountId: null,
                 activeTeamCredentialMemberKey: survivingBorrowed && "memberKey" in survivingBorrowed ? survivingBorrowed.memberKey : null });
+
+            // The Team ends the share while it is in use: the pool goes on with the next member that is on.
+            const spare = await mutateQualifiedConnectedServiceCredential({ accountId: actor.id, ref: { service, accountId: "spare-account" },
+                authenticationModeId: "oauth", expectedCredentialRevision: null,
+                content: { t: "plain", v: { accessToken: "synthetic-token" } }, metadata: { displayName: "Connected account" } });
+            if (spare.status !== "written") throw new Error("Missing the spare account");
+            await db.teamCredentialMemberGrant.create({ data: { resourceId: resource.id, teamMembershipId: actorMembership.id, deliveryMode: "brokered" } });
+            const sharedFirst = await add(actor.id, await createPool(actor.id, "share-ends"), { teamCredential });
+            expect(sharedFirst.statusCode, sharedFirst.body).toBe(200);
+            const withSpare = await add(actor.id, QualifiedConnectedAccountGroupResponseV4Schema.parse(sharedFirst.json()).group, { connectedAccountId: "spare-account" });
+            expect(withSpare.statusCode, withSpare.body).toBe(200);
+            const inUse = QualifiedConnectedAccountGroupResponseV4Schema.parse(withSpare.json()).group;
+            expect(inUse.activeTeamCredentialMemberKey).toEqual(expect.any(String));
+            await db.teamCredentialResource.delete({ where: { id: resource.id } });
+            const readPool = async (ref: typeof pool.ref) => {
+                const read = await app.inject({ method: "GET", headers,
+                    url: "/v4/connect/qualified/group?group=" + encodeURIComponent(JSON.stringify(ref)) });
+                expect(read.statusCode, read.body).toBe(200);
+                return QualifiedConnectedAccountGroupResponseV4Schema.parse(read.json()).group;
+            };
+            const empty = await readPool(poolForDelete.ref);
+            expect(empty).toMatchObject({ activeConnectedAccountId: null, members: [] });
+            expect(empty).not.toHaveProperty("activeTeamCredentialMemberKey");
+            const moved = await readPool(inUse.ref);
+            expect(moved).toMatchObject({ activeConnectedAccountId: "spare-account", members: [{ connectedAccountId: "spare-account" }] });
+            expect(moved).not.toHaveProperty("activeTeamCredentialMemberKey");
+            // A Machine that moves the pool on names the member the pool shows as the one it used.
+            const movedOn = await app.inject({ method: "POST", url: "/v4/connect/qualified/group/active-account", headers, payload: {
+                group: moved.ref, expectedGeneration: moved.generation, expectedIncarnation: moved.incarnation, connectedAccountId: "spare-account",
+                expectedSource: { connectedAccountId: "spare-account", credentialRevision: spare.credentialRevision, configurationRevision: null },
+            } });
+            expect(movedOn.statusCode, movedOn.body).toBe(200);
         });
     });
 });

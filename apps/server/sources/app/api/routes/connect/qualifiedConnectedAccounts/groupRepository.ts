@@ -91,9 +91,13 @@ function readGroupActiveSelection(row: Pick<
     if (row.activeTeamCredentialMemberKey != null) {
         const source = { memberKey: row.activeTeamCredentialMemberKey };
         const member = row.members.find(candidate => matchesGroupMember(candidate, source));
-        // Team resource withdrawal cascades the borrowed member. A stale
-        // pointer then denotes a pool without an active source.
-        if (!member) return null;
+        // Ending a Team's share cascades the borrowed member. The pool then goes on with the first
+        // enabled member in its order, as when its owner removes the member in use.
+        if (!member) {
+            const next = row.members.find(candidate => candidate.enabled);
+            return !next ? null : next.credential ? { connectedAccountId: next.credential.connectedAccountId }
+                : next.id ? { memberKey: next.id } : null;
+        }
         if (!member.enabled || row.activeConnectedAccountId !== null) {
             throw new Error("Qualified Connected Account group active shared member is inconsistent");
         }
@@ -203,7 +207,7 @@ export function toQualifiedConnectedAccountGroup(
         incarnation: row.id,
         displayName: row.displayName,
         policy: parseConnectedServiceAuthGroupPolicy(JSON.parse(row.policyJson)),
-        activeConnectedAccountId: row.activeConnectedAccountId,
+        activeConnectedAccountId: active && "connectedAccountId" in active ? active.connectedAccountId : null,
         ...(active && "memberKey" in active ? { activeTeamCredentialMemberKey: active.memberKey } : {}),
         generation: row.generation,
         runtimeStateRevision: row.runtimeStateRevision,
@@ -1834,7 +1838,7 @@ export async function setQualifiedConnectedAccountGroupActiveAccount(
             const sourceMember = active && current.members.find(candidate => matchesGroupMember(candidate, active));
             const sourceCredential = sourceMember ? sourceMember.credential : null;
             if (
-                current.activeConnectedAccountId
+                sourceCredential?.connectedAccountId
                     !== mutation.expectedSource.connectedAccountId
                 || !sourceCredential
                 || typeof sourceCredential.id !== "string"
