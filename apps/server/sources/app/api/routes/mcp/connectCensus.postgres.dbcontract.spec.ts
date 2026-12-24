@@ -76,8 +76,8 @@ test('observes Connect bearer, profile save, retry, rename and no-op on disposab
                     const row = response.json();
                     return { artifactId: id, revision: { headerVersion: row.headerVersion, bodyVersion: row.bodyVersion } };
                 },
-                async update({artifactId, expectedRevision, header, body, approvalProfileRulesUnchanged}) {
-                    const response = await request('POST', `/v1/artifacts/${artifactId}${approvalProfileRulesUnchanged ? '?approvalProfileRulesUnchanged=true' : ''}`, {
+                async update({artifactId, expectedRevision, header, body, approvalProfileRulesChange}) {
+                    const response = await request('POST', `/v1/artifacts/${artifactId}${approvalProfileRulesChange ? `?approvalProfileRulesChange=${approvalProfileRulesChange}` : ''}`, {
                         kind, header: encode(header), body: encode({ body }), expectedHeaderVersion: expectedRevision.headerVersion, expectedBodyVersion: expectedRevision.bodyVersion });
                     expect(response.statusCode).toBe(200);
                     const row = response.json();

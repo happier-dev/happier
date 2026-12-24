@@ -10497,13 +10497,19 @@ at Action admission. The Artifact write that changes a bound profile also marks
 or stops its credentials in the same transaction, and withdraws their child tokens
 and open sockets:
 
-- A change to the rules stores `approvalProfileUpdating`. The credential keeps its
-  old rules until the app applies the new revision. The app does this after a save,
-  for all waiting credentials in one write, which also withdraws the child tokens
-  minted in between. If that fails, they wait until the person retries. A rename or
-  another edit that keeps the rules marks nothing. `actions.policy.set` from the CLI
-  or an agent marks the credentials too, but can't update them: a Machine's sign-in
-  may not change an API token, so they wait for Retry in the app.
+- A change to the rules stores `approvalProfileUpdating`. What the change removes
+  (an Action, one of its surfaces, or running without Ask) is gone with that write;
+  what it adds waits until the app applies the new revision. On an encrypted Account
+  Home can't read the change. The saving client then says when it removed nothing
+  (`approvalProfileRulesChange=added`), and the credential works on. Otherwise it
+  stops: calls return `credential_grant_updating` until the new rules arrive. Home
+  enforces that stop: one that ignored it could accept the old rules until then. The app
+  applies them after a save, for all waiting credentials in one write, which also
+  withdraws the child tokens minted in between. If that fails, they wait until the
+  person retries. A rename or another edit that keeps the rules (`=none`) marks
+  nothing. `actions.policy.set` from the CLI or an agent marks the credentials too,
+  but can't update them: a Machine's sign-in may not change an API token, so they
+  wait for Retry in the app.
 - Deleting the profile, or changing its Artifact kind, stores
   `approvalProfileUnavailable: 'deleted'`. Opening it for others to edit, directly
   or through a folder, stores `'shared'`. Calls return

@@ -84,9 +84,12 @@ export const ArtifactJsonUpdateHttpInputV1Schema = createArtifactUpdateHttpInput
     requiresBlob: false,
     requiresMemoryDecisionSource: false,
 });
-export const ARTIFACT_APPROVAL_PROFILE_RULES_UNCHANGED_QUERY_V1 = 'approvalProfileRulesUnchanged';
+/** The saving client says when a profile's new rules take nothing away: the Home can't read them on an encrypted Account. */
+export const ApprovalProfileRulesChangeV1Schema = z.enum(['none', 'added']);
+export type ApprovalProfileRulesChangeV1 = z.infer<typeof ApprovalProfileRulesChangeV1Schema>;
+export const ARTIFACT_APPROVAL_PROFILE_RULES_CHANGE_QUERY_V1 = 'approvalProfileRulesChange';
 export const ArtifactUpdateQueryV1Schema = z.object({
-    [ARTIFACT_APPROVAL_PROFILE_RULES_UNCHANGED_QUERY_V1]: z.optional(z.literal('true')),
+    [ARTIFACT_APPROVAL_PROFILE_RULES_CHANGE_QUERY_V1]: z.optional(ApprovalProfileRulesChangeV1Schema),
 });
 
 export type ArtifactJsonUpdateHttpInputV1 = z.infer<typeof ArtifactJsonUpdateHttpInputV1Schema>;

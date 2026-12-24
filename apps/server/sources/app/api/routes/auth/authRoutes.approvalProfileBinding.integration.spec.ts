@@ -68,7 +68,10 @@ function createApp() {
 
 /** Plain Artifact transport. The profile owner above it decides content, revision and what a save changed. */
 function createPlainProfileStore(app: AppFastify, person: Person,
-    onSave?: (response: unknown) => void): ApprovalProfileArtifactStoreV1 {
+    onSave?: (response: unknown) => void, sealed = false): ApprovalProfileArtifactStoreV1 {
+    // On an encrypted Account the Home stores the rules and can't read them.
+    const seal = (body: string) => sealed ? Buffer.from(body).toString("base64") : body;
+    const open = (body: string) => sealed ? Buffer.from(body, "base64").toString() : body;
     const request = (method: NonNullable<InjectOptions["method"]>, url: string, payload?: object) =>
         app.inject({ method, url, headers: person.headers, ...(payload ? { payload } : {}) });
     return {
@@ -77,20 +80,20 @@ function createPlainProfileStore(app: AppFastify, person: Person,
             if (response.statusCode !== 200) return null;
             const row = response.json();
             const body = decodePlainArtifactStoredContent(row.body) as { body: string };
-            return { artifactId: id, header: decodePlainArtifactStoredContent(row.header) as Record<string, unknown>, body: body.body,
+            return { artifactId: id, header: decodePlainArtifactStoredContent(row.header) as Record<string, unknown>, body: open(body.body),
                 access: row.access, revision: { headerVersion: row.headerVersion, bodyVersion: row.bodyVersion } };
         },
         async create({ header, body }) {
             const id = randomUUID();
             const response = await request("POST", "/v1/artifacts", { id, kind: profileKind, header: encodePlainArtifactStoredContent(header),
-                body: encodePlainArtifactStoredContent({ body }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER });
+                body: encodePlainArtifactStoredContent({ body: seal(body) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER });
             expect(response.statusCode, response.body).toBe(200);
             const row = response.json();
             return { artifactId: id, revision: { headerVersion: row.headerVersion, bodyVersion: row.bodyVersion } };
         },
-        async update({ artifactId, expectedRevision, header, body, approvalProfileRulesUnchanged }) {
-            const response = await request("POST", `/v1/artifacts/${artifactId}${approvalProfileRulesUnchanged ? "?approvalProfileRulesUnchanged=true" : ""}`, {
-                kind: profileKind, header: encodePlainArtifactStoredContent(header), body: encodePlainArtifactStoredContent({ body }),
+        async update({ artifactId, expectedRevision, header, body, approvalProfileRulesChange }) {
+            const response = await request("POST", `/v1/artifacts/${artifactId}${approvalProfileRulesChange ? `?approvalProfileRulesChange=${approvalProfileRulesChange}` : ""}`, {
+                kind: profileKind, header: encodePlainArtifactStoredContent(header), body: encodePlainArtifactStoredContent({ body: seal(body) }),
                 expectedHeaderVersion: expectedRevision.headerVersion, expectedBodyVersion: expectedRevision.bodyVersion });
             const result = response.json();
             onSave?.(result);
@@ -136,8 +139,8 @@ describe("API keys bound to a saved approval profile", () => {
         return team;
     };
     const save = async (person: Person, profile: ApprovalProfileContentV1, previous?: ReadableApprovalProfileV1,
-        onSave?: (response: unknown) => void) => {
-        const result = await executeApprovalProfileArtifactChangeV1(createPlainProfileStore(app, person, onSave), previous
+        onSave?: (response: unknown) => void, sealed = false) => {
+        const result = await executeApprovalProfileArtifactChangeV1(createPlainProfileStore(app, person, onSave, sealed), previous
             ? { kind: "update", id: previous.id, expectedRevision: previous.revision, profile } : { kind: "create", profile });
         if (!result.ok || !result.profile) throw new Error(`Profile save failed: ${JSON.stringify(result)}`);
         return result.profile;
@@ -330,11 +333,11 @@ describe("API keys bound to a saved approval profile", () => {
         const first = await createConnection(owner, bound);
         const second = await createConnection(owner, bound);
         const widened = await save(owner, allowing, opened);
-        expect([await call(first.token), await call(second.token)]).toEqual(["credential_scope_denied", "credential_scope_denied"]);
+        expect([await call(first.token), await call(second.token)]).toEqual(["credential_grant_updating", "credential_grant_updating"]);
 
         expect(await apply(owner, first.tokenId, opened)).toBe("403:approval_profile_changed");
         expect(await apply(owner, first.tokenId, widened)).toBe("ok");
-        expect([await call(first.token), await call(second.token)]).toEqual(["ok", "credential_scope_denied"]);
+        expect([await call(first.token), await call(second.token)]).toEqual(["ok", "credential_grant_updating"]);
 
         // Editing other access on the key left behind neither fails nor gives it the new rules.
         const limited = { ...await readGrant(owner, second.tokenId), targets: { sessions: [], machines: ["machine-1"] } };
@@ -343,9 +346,35 @@ describe("API keys bound to a saved approval profile", () => {
         expect((await readGrant(owner, second.tokenId)).targets).toEqual(limited.targets);
 
         const narrowed = await save(owner, refusing, widened);
-        expect(await call(first.token)).toBe("ok");
+        // What the person took away is off with the save, before any app brings the new rules.
+        expect(await call(first.token)).toBe("credential_grant_updating");
         expect(await apply(owner, first.tokenId, narrowed)).toBe("ok");
         expect(await call(first.token)).toBe("credential_scope_denied");
+    });
+
+    it("takes away only what a save removed, also from a key that already waits", async () => {
+        const owner = await createPerson();
+        const both = { ...allowing, actions: { ...allowing.actions, "session.list": { enabled: true } } };
+        const opened = await save(owner, both);
+        const connection = await createConnection(owner, materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, opened));
+        const swapped = await save(owner, { ...allowing, actions: { ...allowing.actions, "projects.list": { enabled: true } } }, opened);
+        expect(await call(connection.token)).toBe("ok");
+        expect(await readGrant(owner, connection.tokenId)).toMatchObject({ actions: { ids: [ACTION] }, approvalProfileUpdating: true });
+
+        await save(owner, { ...allowing, actions: { "projects.list": { enabled: true } } }, swapped);
+        expect(await call(connection.token)).toBe("credential_grant_updating");
+    });
+
+    it("stops a key when the Home can't read what a save removed, and lets it work on when nothing was", async () => {
+        const owner = await createPerson();
+        const opened = await save(owner, allowing, undefined, undefined, true);
+        const connection = await createConnection(owner, materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, opened));
+        const widened = await save(owner, { ...allowing, actions: { ...allowing.actions, "session.list": { enabled: true } } }, opened, undefined, true);
+        expect(await call(connection.token)).toBe("ok");
+        const narrowed = await save(owner, allowing, widened, undefined, true);
+        expect(await call(connection.token)).toBe("credential_grant_updating");
+        expect(await apply(owner, connection.tokenId, narrowed)).toBe("ok");
+        expect(await call(connection.token)).toBe("ok");
     });
 
     it("answers the PAT Action route while its saved profile's changed rules are on the way", async () => {
@@ -387,7 +416,8 @@ describe("API keys bound to a saved approval profile", () => {
 
     it("gives every key waiting after a save the saved rules in one write, or none when the profile moved on", async () => {
         const owner = await createPerson();
-        const opened = await save(owner, refusing);
+        const listing = { "session.list": { enabled: true } };
+        const opened = await save(owner, { ...refusing, actions: listing });
         const bound = materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, opened);
         const keys = [];
         // More keys than a person may create or edit in a minute.
@@ -403,7 +433,7 @@ describe("API keys bound to a saved approval profile", () => {
             return [response.statusCode, response.json()];
         };
 
-        const widened = await save(owner, allowing, opened);
+        const widened = await save(owner, { ...allowing, actions: { ...allowing.actions, ...listing } }, opened);
         expect(await reapply(owner, opened)).toEqual([403, { error: "approval_profile_changed" }]);
         expect(await reapply(await createPerson(), widened)).toEqual([403, { error: "approval_profile_unavailable" }]);
         // A key can't bring itself or its siblings back.

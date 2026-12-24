@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto';
 import { expect, it, vi } from 'vitest';
 
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 
@@ -13,10 +13,10 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 const { initializeRealAppRuntimeForTests } = await import('@/dev/testkit/harness/realAppRuntimeHarness');
 await initializeRealAppRuntimeForTests();
 
-it('classifies a profile rename on its Artifact write and only lists connections after a rule change', async () => {
+it('classifies a profile rename on its Artifact write and only updates connections after a rule change', async () => {
     const home = await createPlainArtifactHomeFixture('https://profile-connection-edit.test', {
         currentAccount: true,
-        handleRequest: async path => path === ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1 ? Response.json({ tokens: [] }) : null,
+        handleRequest: async path => path === ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1 ? Response.json({ updatedCount: 0 }) : null,
     });
     try {
         const account = await captureLazyActionAccountContext(home.home.id);
@@ -33,8 +33,8 @@ it('classifies a profile rename on its Artifact write and only lists connections
             });
             if (!renamed.ok) throw new Error(renamed.errorCode);
             expect(home.requests.filter(request => request.method === 'POST' && request.path.startsWith(path)))
-                .toEqual([{ method: 'POST', path: `${path}?approvalProfileRulesUnchanged=true` }]);
-            expect(home.requests.filter(request => request.path === ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1)).toHaveLength(0);
+                .toEqual([{ method: 'POST', path: `${path}?approvalProfileRulesChange=none` }]);
+            expect(home.requests.filter(request => request.path === ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1)).toHaveLength(0);
 
             const narrowed = await executeUiApprovalProfileChange(account, {
                 kind: 'update', id, expectedRevision: renamed.result.profileChange.revision,
@@ -42,7 +42,7 @@ it('classifies a profile rename on its Artifact write and only lists connections
             });
             expect(narrowed).toMatchObject({ ok: true, profile: { id, profile: { name: 'After', actions: {} } } });
             expect(home.requests.filter(request => request.method === 'POST' && request.path === path)).toHaveLength(1);
-            expect(home.requests.filter(request => request.path === ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1)).toHaveLength(1);
+            expect(home.requests.filter(request => request.path === ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1)).toHaveLength(1);
         } finally {
             account.dispose();
         }

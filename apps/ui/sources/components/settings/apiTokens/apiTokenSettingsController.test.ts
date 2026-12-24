@@ -199,6 +199,23 @@ describe('createApiTokenSettingsController', () => {
         expect(harness.requests.filter(request => request.path === '/v1/auth/api-tokens/list')).toHaveLength(1);
     });
 
+    it('reads the list once more for a change that arrives while an earlier change is being read', async () => {
+        const answers = [createDeferred<void>(), createDeferred<void>()];
+        const rows = [TOKEN_A, TOKEN_B].map(apiTokenReadWireFixture);
+        let reads = 0;
+        const harness = await createRealHarness({ rows, onListRequest: () => answers[reads++]?.promise });
+        const renamed = harness.controller.refreshAfterChange();
+        await vi.waitFor(() => expect(reads).toBe(1));
+        const revoked = [harness.controller.refreshAfterChange(), harness.controller.refreshAfterChange()];
+        answers[0]!.resolve();
+        await renamed;
+        expect(harness.controller.getState().tokens).toEqual([TOKEN_A, TOKEN_B]);
+        await vi.waitFor(() => expect(reads).toBe(2));
+        answers[1]!.resolve();
+        await Promise.all(revoked);
+        expect(reads).toBe(2);
+    });
+
     it('keeps the acknowledged grant after a pending list returns the old grant', async () => {
         const list = createDeferred<void>();
         const reached = createDeferred<void>();

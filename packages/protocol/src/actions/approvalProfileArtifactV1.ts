@@ -9,6 +9,7 @@ import type { ArtifactSharingKindAdapterV1, ArtifactSharingResourceV1 } from '..
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
 export { APPROVAL_PROFILE_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
 import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
+import type { ApprovalProfileRulesChangeV1 } from '../artifacts/artifactMutationHttpV1.js';
 import type { ApiTokenGrantV1 } from '../auth/apiTokenGrantSchemaV1.js';
 import type { ApprovalProfileActionRowV1 } from './approvalProfileActionRowV1.js';
 import { ApprovalProfileIdV1Schema, ApprovalProfileV1Schema, getBuiltInApprovalProfileV1,
@@ -81,6 +82,32 @@ export function projectApprovalProfileCredentialRulesV1(profile: ApprovalProfile
     actions: selectedOnly ? { families: [], ids: ids.sort() } : null,
     ...(policy.length ? { actionPolicy: Object.fromEntries(policy) } : {}),
   };
+}
+
+type CredentialRules = ReturnType<typeof projectApprovalProfileCredentialRulesV1>;
+const unionSurfaces = <Surface extends string>(...lists: readonly (readonly Surface[] | undefined)[]): Surface[] => [...new Set(lists.flatMap(list => list ?? []))].sort();
+
+/** Only what both rules allow, with every Ask of either. This is what a credential keeps of its old rules once its profile changed. */
+export function restrictApprovalProfileCredentialRulesV1(current: CredentialRules, next: CredentialRules): CredentialRules {
+  const isOff = (id: string) => [current, next].some(({ actionPolicy: policy }) => policy && Object.hasOwn(policy, id) && policy[id]!.enabled === false);
+  const nextIds = next.actions?.ids;
+  const ids = (current.actions ? current.actions.ids.filter(id => !nextIds || nextIds.includes(id)) : nextIds)?.filter(id => !isOff(id));
+  const policy = [...new Set([...Object.keys(current.actionPolicy ?? {}), ...Object.keys(next.actionPolicy ?? {})])]
+    .filter(id => !ids || ids.includes(id)).map((id): [string, ApprovalProfileActionRowV1] => {
+      if (isOff(id)) return [id, { enabled: false }];
+      const rows = [current.actionPolicy?.[id], next.actionPolicy?.[id]];
+      const disabledSurfaces = unionSurfaces(...rows.map(row => row?.disabledSurfaces));
+      const approvalRequiredSurfaces = unionSurfaces(...rows.map(row => row?.approvalRequiredSurfaces));
+      return [id, { ...(disabledSurfaces.length ? { disabledSurfaces } : {}), ...(approvalRequiredSurfaces.length ? { approvalRequiredSurfaces } : {}) }];
+    });
+  return { actions: ids ? { families: [], ids } : null, ...(policy.length ? { actionPolicy: Object.fromEntries(policy) } : {}) };
+}
+
+/** What a save does to the credentials bound to the profile; undefined when it takes something away. */
+export function readApprovalProfileRulesChangeV1(previous: ApprovalProfileContentV1, next: ApprovalProfileContentV1): ApprovalProfileRulesChangeV1 | undefined {
+  if (approvalProfileCredentialRulesEqualV1(previous, next)) return 'none';
+  const rules = projectApprovalProfileCredentialRulesV1(previous);
+  return sameStrictJsonValue(rules, restrictApprovalProfileCredentialRulesV1(rules, projectApprovalProfileCredentialRulesV1(next))) ? 'added' : undefined;
 }
 
 export function approvalProfileCredentialRulesEqualV1(previous: ApprovalProfileContentV1, next: ApprovalProfileContentV1): boolean {
@@ -156,7 +183,7 @@ export type ApprovalProfileArtifactStoreV1 = Readonly<{
     expectedRevision: Revision;
     header: Readonly<Record<string, unknown>>;
     body: string;
-    approvalProfileRulesUnchanged?: true;
+    approvalProfileRulesChange?: ApprovalProfileRulesChangeV1;
     signal?: AbortSignal;
   }>) => Promise<Readonly<{ ok: true; revision: Revision }> | Failure>;
   delete: (id: string, options: Readonly<{ expectedRevision: Revision; signal?: AbortSignal }>) => Promise<Readonly<{ ok: true }> | Failure>;
@@ -193,11 +220,11 @@ export async function executeApprovalProfileArtifactChangeV1(store: ApprovalProf
   const content: ApprovalProfileArtifactV1 = { kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, profile: change.profile };
   const previous = readApprovalProfileArtifactV1(current);
   const unchanged = sameStrictJsonValue(previous, content);
+  const rulesChange = previous ? readApprovalProfileRulesChangeV1(previous.profile, content.profile) : undefined;
   const updated = unchanged ? { ok: true as const, revision: current.revision } : await store.update({
     artifactId: change.id, expectedRevision: change.expectedRevision,
     header: { ...current.header, ...buildApprovalProfileArtifactHeaderV1(content) }, body: JSON.stringify(content),
-    ...(previous && approvalProfileCredentialRulesEqualV1(previous.profile, content.profile)
-      ? { approvalProfileRulesUnchanged: true } : {}),
+    ...(rulesChange ? { approvalProfileRulesChange: rulesChange } : {}),
     signal,
   });
   if (!updated.ok) return updated.errorCode === 'version_mismatch' ? fail('currentness_conflict') : updated;

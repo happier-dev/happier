@@ -1,3 +1,4 @@
+import type { ApprovalProfileRulesChangeV1 } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import type { ReviewMetadataWriteV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { ReviewWorkflowLinkArtifactMutationV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { createHash } from 'node:crypto';
@@ -169,7 +170,7 @@ export async function updateArtifactHttpMutation(userId: string, artifactId: str
     mutationGuard?: ArtifactMutationTransactionGuard,
     /** The request's verified credential kind (never request input). */
     writerAuthTokenKind?: unknown,
-    approvalProfileRulesUnchanged?: true,
+    approvalProfileRulesChange?: ApprovalProfileRulesChangeV1,
 ) {
         const id = artifactId;
         const { header, body, expectedBodyVersion, blob, expectedMetadataRevision } = input;
@@ -203,11 +204,11 @@ export async function updateArtifactHttpMutation(userId: string, artifactId: str
 
             // The nonce distinguishes independent claims even when their content is identical.
             // Bind it to the entire admitted request; uploaded bytes already belong to blobId.
-            const operationInput = approvalProfileRulesUnchanged ? { ...input, approvalProfileRulesUnchanged } : input;
+            const operationInput = approvalProfileRulesChange ? { ...input, approvalProfileRulesChange } : input;
             const updateOperationKey = deriveArtifactUpdateOperationKey(operationInput);
             const result = await updateArtifact({
                 updateOperationKey,
-                approvalProfileRulesUnchanged,
+                approvalProfileRulesChange,
                 transcriptVisualPublication: input.transcriptVisualPublication,
                 actorUserId: userId,
                 artifactId: id,

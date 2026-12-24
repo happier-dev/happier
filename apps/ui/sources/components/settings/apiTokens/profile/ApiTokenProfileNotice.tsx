@@ -17,7 +17,7 @@ import { describeApplyFailure, useApiTokenProfileState } from './approvalProfile
 const TEST_ID = 'settings-api-token-profile';
 
 /**
- * A key on its profile's old rules, or refused because of its profile: why, and the one thing that brings it back (lab r4 `m-outofdate`,
+ * A key that waits for its profile's new rules, or is refused because of its profile: why, and the one thing that brings it back (lab r4 `m-outofdate`,
  * `m-missing`). A working key draws nothing.
  */
 export const ApiTokenProfileNotice = React.memo(function ApiTokenProfileNotice(props: Readonly<{
@@ -58,7 +58,7 @@ export const ApiTokenProfileNotice = React.memo(function ApiTokenProfileNotice(p
     // A profile someone else can edit can't be retried into use; a choice brings the key back, this profile included once
     // the Home accepts it again.
     if (state.status === 'out_of_date' && reason !== 'not_owner_exclusive') {
-        return <OutOfDateNotice token={token} alert={reason !== null} reasonText={reasonText} onRetry={() => { void apply(state.profileId, true); }} />;
+        return <OutOfDateNotice token={token} stopped={state.stopped} alert={reason !== null} reasonText={reasonText} onRetry={() => { void apply(state.profileId, true); }} />;
     }
     const shared = state.status === 'unavailable' ? state.reason === 'shared' : reason === 'not_owner_exclusive';
     return (
@@ -77,7 +77,7 @@ export const ApiTokenProfileNotice = React.memo(function ApiTokenProfileNotice(p
 });
 
 /** Out of date, with Retry. Which profile changed is read only here, so a working key's page reads no profile name. */
-function OutOfDateNotice(props: Readonly<{ token: ApiTokenSettingsToken; alert: boolean; reasonText: string | null; onRetry: () => void }>) {
+function OutOfDateNotice(props: Readonly<{ token: ApiTokenSettingsToken; stopped: boolean; alert: boolean; reasonText: string | null; onRetry: () => void }>) {
     const profileName = useApiTokenGrantProfileName(props.token.grant);
     return (
         <AttentionBanner
@@ -87,7 +87,7 @@ function OutOfDateNotice(props: Readonly<{ token: ApiTokenSettingsToken; alert: 
             title={t('approvalProfileConnections.outOfDateTitle', { label: props.token.label })}
             description={[
                 profileName ? t('approvalProfileConnections.outOfDateChanged', { profile: profileName }) : null,
-                t('approvalProfileConnections.outOfDateBody'),
+                t(props.stopped ? 'approvalProfileConnections.outOfDateStoppedBody' : 'approvalProfileConnections.outOfDateBody'),
                 props.reasonText,
             ].filter(Boolean).join(' ')}
             action={{ label: t('common.retry'), testID: `${TEST_ID}.retry`, display: 'default', onPress: props.onRetry }}

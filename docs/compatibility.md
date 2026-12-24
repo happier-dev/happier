@@ -5833,7 +5833,7 @@ arm. Existing header or body writes retain their per-field version contract.
 
 A JSON rules save for an Approval Profile may also return the optional
 `approvalProfileConnectionsNeedUpdate` boolean. The Artifact write owner
-reports whether connected keys are paused and need the saved rules. Updated
+reports whether connected keys wait for the saved rules. Updated
 Settings clients skip the connected-key list when the value is false. Older
 Homes and recovered acknowledgements can omit the value, which keeps the
 existing list read. Older readers use the same success and revision fields.

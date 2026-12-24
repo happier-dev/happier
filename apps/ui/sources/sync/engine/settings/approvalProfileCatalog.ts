@@ -17,6 +17,7 @@ import { getArtifactUseTargetV1 } from '@happier-dev/protocol/artifacts/artifact
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { isDemoRuntimeInstalled } from '@/sync/domains/state/demoRuntimeInstallation';
 import { retainDeep, retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -110,6 +111,13 @@ const loader = createScopedSnapshotLoader<Target>({
     load: async (target, context) => {
         const entry = entries.get(serverAccountScopeKeySuffix(target.scope));
         if (!entry || entry.target !== target) return;
+        if (isDemoRuntimeInstalled()) {
+            // The Demo Account keeps no approval profiles, and its window has no credentials to read them with.
+            const descriptors = copyDescriptors();
+            for (const id of entry.descriptorIds) descriptors[id] = null;
+            publish(entry, { rows: emptyRows, descriptors, stale: false, unavailable: false });
+            return;
+        }
         const changedIds = entry.changedIds;
         entry.changedIds = new Set();
         let account: Account | undefined;
@@ -297,7 +305,7 @@ export async function executeUiApprovalProfileChange(account: Account, change: A
             const update = await account.updateArtifactDocument(input);
             // Older Homes omit the save's key fact and still need the existing collection read.
             credentialRulesChanged = update.ok
-                && (update.approvalProfileConnectionsNeedUpdate ?? !input.approvalProfileRulesUnchanged);
+                && (update.approvalProfileConnectionsNeedUpdate ?? input.approvalProfileRulesChange !== 'none');
             return update;
         },
         delete: account.workflowArtifacts.delete,

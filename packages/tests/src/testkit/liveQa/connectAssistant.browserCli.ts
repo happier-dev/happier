@@ -41,7 +41,7 @@ import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifa
 import {
     ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1,
     ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1,
-    ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
+    ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1,
     AccountApiTokenChildCreateRequestV1Schema,
     AccountApiTokensCreateActionOutputV1Schema,
     AccountApiTokensServerErrorV1Schema,
@@ -439,7 +439,10 @@ async function replay({ home, appOrigin, revision, cdp }: ReturnType<typeof conf
         const manage = (tokenId: string) => `/settings/account/api-tokens/${encodeURIComponent(tokenId)}?serverId=${encodeURIComponent(serverId)}`;
         const draft = page.getByTestId(profileDraft);
         const save = draft.getByTestId(`${profileDraft}:save`);
-        const updateEndpoint = (url: URL) => url.origin === home && url.pathname === ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1;
+        // A save updates all its keys in one request. Retry on a key's own page updates that key alone.
+        const updateEndpoint = (url: URL) => url.origin === home && url.pathname === ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1;
+        // Until that update: refused as removed, or stopped when the Home can't read the profile of an encrypted Account.
+        const takenAway = /^credential_(scope_denied|grant_updating)$/u;
 
         await step('the active-child warning appears while the existing root and child still work', async () => {
             await off('artifact.list');
@@ -448,11 +451,11 @@ async function replay({ home, appOrigin, revision, cdp }: ReturnType<typeof conf
             expect(JSON.stringify((await artifacts()).body)).toContain(artifactId);
             expect(JSON.stringify((await childSession()).body)).toContain(sessionId);
         });
-        await step('explicit Save withdraws the child and keeps the root on its old rules until the new ones arrive', async () => {
+        await step('explicit Save withdraws the child and takes Artifacts away before the new rules arrive', async () => {
             let updateHeld = false;
             const releaseUpdate = Promise.withResolvers<void>();
             await page.route(updateEndpoint, async route => {
-                if (route.request().method() === 'POST' && route.request().postDataJSON().tokenId === root.token_id) {
+                if (route.request().method() === 'POST') {
                     updateHeld = true;
                     await releaseUpdate.promise;
                 }
@@ -461,7 +464,7 @@ async function replay({ home, appOrigin, revision, cdp }: ReturnType<typeof conf
             try {
                 await save.click();
                 await expect.poll(() => updateHeld, { timeout: 60_000 }).toBe(true);
-                expect(JSON.stringify((await artifacts()).body)).toContain(artifactId);
+                expect((await artifacts()).body.errorCode).toMatch(takenAway);
                 await expect(childSession()).rejects.toThrow(/401|mcp_sign_in_required/u);
             } finally {
                 releaseUpdate.resolve();
@@ -471,9 +474,9 @@ async function replay({ home, appOrigin, revision, cdp }: ReturnType<typeof conf
             expect(JSON.stringify((await sessions(rootClient)).body)).toContain(sessionId);
         });
 
-        await step('Retry updates the lagging bearer and keeps Projects Off', async () => {
+        await step('Retry updates each bearer left behind and keeps Projects Off', async () => {
             await page.route(updateEndpoint, route => {
-                if (route.request().method() === 'POST' && route.request().postDataJSON().tokenId === second.token_id) {
+                if (route.request().method() === 'POST') {
                     return route.abort('connectionfailed');
                 }
                 return route.continue();
@@ -481,15 +484,19 @@ async function replay({ home, appOrigin, revision, cdp }: ReturnType<typeof conf
             try {
                 await off('projects.list');
                 await save.click();
-                await expect.poll(async () => (await projects(rootClient)).body.errorCode, { timeout: 60_000 }).toBe('credential_scope_denied');
-                expect((await projects(secondClient)).body.errorCode).not.toBe('credential_scope_denied');
+                for (const client of [rootClient, secondClient]) {
+                    await expect.poll(async () => (await projects(client)).body.errorCode, { timeout: 60_000 }).toMatch(takenAway);
+                }
             } finally {
                 await page.unrouteAll({ behavior: 'wait' });
             }
-            await open(manage(second.token_id));
-            await page.getByTestId('settings-api-token-profile.retry').click({ timeout: 120_000 });
-            await expect.poll(async () => (await projects(secondClient)).body.errorCode, { timeout: 60_000 }).toBe('credential_scope_denied');
-            expect(JSON.stringify((await sessions(secondClient)).body)).toContain(sessionId);
+            for (const [tokenId, client] of [[root.token_id, rootClient], [second.token_id, secondClient]] as const) {
+                await open(manage(tokenId));
+                await page.getByTestId('settings-api-token-profile.retry').click({ timeout: 120_000 });
+                await expect(page.getByTestId('settings-api-token-profile.retry')).toBeHidden();
+                expect((await projects(client)).body.errorCode).toBe('credential_scope_denied');
+                expect(JSON.stringify((await sessions(client)).body)).toContain(sessionId);
+            }
         });
         await step('Manage names the applied profile and revokes only that connection', async () => {
             await open(manage(root.token_id));

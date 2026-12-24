@@ -338,6 +338,7 @@ const OWN_MACHINE_REQUIRED = {
 
 /** The credential still authenticates, so these stay tool errors: a 401 would make the assistant drop it. */
 const GRANT_UNAVAILABLE_MESSAGES = {
+    credential_grant_updating: "The rules for this connection were changed and haven't reached it yet. Call again in a moment. If this stays, the person needs to choose Retry for it in Settings, API tokens.",
     credential_grant_unavailable: "The saved profile this connection used is no longer available. The person needs to choose a profile for it in Settings, API tokens.",
 } as const;
 

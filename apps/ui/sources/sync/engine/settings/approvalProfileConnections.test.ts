@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vitest';
 import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ApprovalProfileContentV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
-import { ARTIFACT_APPROVAL_PROFILE_RULES_UNCHANGED_QUERY_V1 } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
+import { ARTIFACT_APPROVAL_PROFILE_RULES_CHANGE_QUERY_V1 } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, AccountApiTokensReapplyProfileHttpInputV1Schema,
     AccountApiTokensUpdateHttpInputV1Schema, accountApiTokenLabelBindingV1, type AccountApiTokenApprovalProfileUpdateV1, type AccountApiTokenSummaryV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { API_TOKEN_FULL_GRANT_V1, materializeApiTokenApprovalProfileGrantV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -96,7 +96,7 @@ async function createHome() {
                 if (!answer) return null;
                 const accepted = answer.ok && (await answer.clone().json()).success === true;
                 if (accepted && init?.method === 'DELETE') stopKeys(profileId, { approvalProfileUnavailable: 'deleted' });
-                else if (accepted && (updates.reportPausedKeys || url.searchParams.get(ARTIFACT_APPROVAL_PROFILE_RULES_UNCHANGED_QUERY_V1) !== 'true')) {
+                else if (accepted && (updates.reportPausedKeys || url.searchParams.get(ARTIFACT_APPROVAL_PROFILE_RULES_CHANGE_QUERY_V1) !== 'none')) {
                     stopKeys(profileId, { approvalProfileUpdating: true });
                     if (updates.reportPausedKeys) {
                         const reply = await answer.json();
@@ -143,7 +143,7 @@ it('reapplies stopped keys when Home reports a rules change despite the rename h
         home.updates.reportPausedKeys = true;
         const start = home.requests.length;
         await home.change({ kind: 'update', id: profile.id, expectedRevision: profile.revision, profile: { ...opened, name: 'Renamed' } });
-        expect(home.requests.slice(start).some(request => request.path.includes(ARTIFACT_APPROVAL_PROFILE_RULES_UNCHANGED_QUERY_V1 + '=true'))).toBe(true);
+        expect(home.requests.slice(start).some(request => request.path.includes(ARTIFACT_APPROVAL_PROFILE_RULES_CHANGE_QUERY_V1 + '=none'))).toBe(true);
         expect(home.keyRequests(start)).toEqual([ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1]);
         expect(await home.state(tokenIds.first, profile.id)).toEqual({ status: 'applied', profileId: profile.id });
     } finally { await home.dispose(); }
@@ -171,7 +171,7 @@ it('gives every paused key the saved rules in one request, or none, and Retry re
         expect(home.keyRequests(beforeSave)).toEqual([ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1]);
         expect(await home.progress(profile.id)).toEqual({ running: false, updatedCount: 0, failure: 'offline' });
         for (const tokenId of [tokenIds.first, tokenIds.second]) {
-            expect(await home.state(tokenId, profile.id)).toEqual({ status: 'out_of_date', profileId: profile.id });
+            expect(await home.state(tokenId, profile.id)).toEqual({ status: 'out_of_date', profileId: profile.id, stopped: false });
         }
         expect(await home.state(tokenIds.unrelated, profile.id)).toEqual({ status: 'none' });
 

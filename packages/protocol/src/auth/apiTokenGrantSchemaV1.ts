@@ -104,8 +104,10 @@ export const ApiTokenGrantReadV1Schema = lazyZodSchema(() => z.strictObject({
   actions: z.nullable(z.strictObject({ families: z.array(ActionIdFamilyV1Schema), ids: z.array(GrantIdSchema) })),
   approvalProfile: z.optional(ApiTokenApprovalProfileBindingV1Schema),
   actionPolicy: z.optional(z.record(GrantIdSchema, ApprovalProfileActionRowV1Schema)),
-  /** Home marks this at a profile write and removes it when the root applies the current revision. */
-  /** The profile's rules changed since. The credential keeps the rules above until its owner's app applies the new ones. */
+  /**
+   * The profile's rules changed since. Home took what the change removed out of the rules above, or all of them when it
+   * couldn't read the change; the rest of it waits until the owner's app applies the current revision.
+   */
   approvalProfileUpdating: z.optional(z.literal(true)),
   /** Home marks this when the bound profile is deleted or someone else can edit it. Only a new binding removes it. */
   approvalProfileUnavailable: z.optional(z.enum(['deleted', 'shared'])),
@@ -200,8 +202,10 @@ export const API_TOKEN_FULL_GRANT_V1: ApiTokenGrantV1 = Object.freeze({
 });
 
 /** Why this credential can't act right now, whatever its stored rules allow. */
-export function readApiTokenGrantAvailabilityV1(grant: ApiTokenGrantV1): 'credential_grant_unavailable' | undefined {
-  return grant.approvalProfileUnavailable ? 'credential_grant_unavailable' : undefined;
+export function readApiTokenGrantAvailabilityV1(grant: ApiTokenGrantV1): 'credential_grant_updating' | 'credential_grant_unavailable' | undefined {
+  if (grant.approvalProfileUnavailable) return 'credential_grant_unavailable';
+  return grant.approvalProfileUpdating && grant.actions?.ids.length === 0 && grant.actions.families.length === 0
+    ? 'credential_grant_updating' : undefined;
 }
 
 export function isApiTokenGrantRestrictedV1(grant: ApiTokenGrantV1): boolean {

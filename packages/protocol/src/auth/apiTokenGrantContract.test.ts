@@ -13,11 +13,12 @@ describe('a credential whose saved profile stopped it', () => {
     approvalProfile: { profileId: 'profile-1', profileRevision: { headerVersion: 1, bodyVersion: 1 } } };
   const applied = StoredApiTokenGrantV1Schema.parse(bound);
   const stopped = [
+    [{ ...bound, actions: { families: [], ids: [] }, approvalProfileUpdating: true }, 'credential_grant_updating'],
     [{ ...bound, approvalProfileUnavailable: 'deleted' }, 'credential_grant_unavailable'],
     [{ ...bound, approvalProfileUnavailable: 'shared' }, 'credential_grant_unavailable'],
   ] as const;
 
-  it('keeps its old rules while the changed ones are on the way', () => {
+  it('keeps the rules it still has while the changed ones are on the way', () => {
     const waiting = StoredApiTokenGrantV1Schema.parse({ ...bound, approvalProfileUpdating: true });
     expect(evaluateApiTokenGrantV1({ grant: waiting, actionId: 'session.list' })).toEqual({ ok: true });
     expect(resolveApiTokenSessionCapabilityCeilingV1(waiting)).toEqual(resolveApiTokenSessionCapabilityCeilingV1(applied));

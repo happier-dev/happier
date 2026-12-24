@@ -27,6 +27,7 @@ import { ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1 } from '@happier-dev/protocol/a
 import {
     ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1,
     ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1,
+    ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1,
     ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
     AccountApiTokenChildCreateRequestV1Schema,
     AccountApiTokensCreateActionOutputV1Schema,
@@ -543,7 +544,7 @@ test.describe('Connect an assistant through the real web continuation', () => {
             await openProfileRules(page, settings.origin, profileId, allowAction);
             const narrowed = page.waitForResponse(response => {
                 const url = new URL(response.url());
-                return isHomeUrl(url, home?.baseUrl) && url.pathname === ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1
+                return isHomeUrl(url, home?.baseUrl) && url.pathname === ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1
                     && response.request().method() === 'POST';
             });
             await page.getByTestId(`settings-actions:action:${allowAction}:mode:off`).click();
@@ -692,7 +693,7 @@ test.describe('Connect an assistant through the real web continuation', () => {
         const error: unknown = body && typeof body === 'object' && 'error' in body ? body.error : undefined;
         const rpcCode = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
         const knownHttpCodes = ['invalid_request', 'invalid_token', 'credential_scope_denied',
-            'approval_profile_changed', 'approval_profile_unavailable'];
+            'credential_grant_updating', 'approval_profile_changed', 'approval_profile_unavailable'];
         const code = typeof rpcCode === 'number' ? rpcCode
             : typeof error === 'string' && knownHttpCodes.includes(error) ? error : 'unavailable';
         expect(status, `Home POST ${path} returned ${status}, typed error ${code}`).toBe(expected);
@@ -817,106 +818,88 @@ test.describe('Connect an assistant through the real web continuation', () => {
                 await page.getByTestId(`settings-actions:action:${allowAction}:mode:${allowed ? 'allowed' : 'off'}`).click();
                 await page.getByTestId('settings-actions:approval-profile-draft:save').click();
             };
-            const isUpdate = (url: URL) => isHomeUrl(url, homeBaseUrl) && url.pathname === ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1;
+            const isPost = (request: PlaywrightRequest, path: string) => {
+                const url = new URL(request.url());
+                return isHomeUrl(url, homeBaseUrl) && url.pathname === path && request.method() === 'POST';
+            };
+            // A save updates all its keys in one request. Retry updates one key.
+            const isBatch = (url: URL) => isHomeUrl(url, homeBaseUrl) && url.pathname === ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1;
+            let batches = 0;
             const updates: string[] = [];
             page.on('request', request => {
-                if (isUpdate(new URL(request.url())) && request.method() === 'POST') updates.push((request.postDataJSON() as { tokenId: string }).tokenId);
+                if (isPost(request, ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1)) batches += 1;
+                if (isPost(request, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1)) updates.push((request.postDataJSON() as { tokenId: string }).tokenId);
             });
-            /** Let the save's first key update through and decide what happens to its second, after the profile was saved. */
-            const interceptSecondUpdate = async (second: (send: () => Promise<void>, drop: () => Promise<void>) => Promise<void>) => {
-                let seen = 0;
-                await page.route(isUpdate, async route => {
-                    if (route.request().method() !== 'POST') return route.continue();
-                    seen += 1;
-                    if (seen !== 2) return route.continue();
-                    await second(() => route.continue(), () => route.abort('connectionfailed'));
-                });
-            };
+            const storedGrant = async (tokenId: string) => AccountApiTokensListActionOutputV1Schema.parse(
+                await asPerson(ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, { tokenId })).tokens[0]!.grant;
 
-            await test.step('narrow the profile while the second update is held', async () => {
+            await test.step('narrow the profile while the update of its keys is held', async () => {
                 await openEditor();
                 let release!: () => void;
                 const released = new Promise<void>(resolve => { release = resolve; });
-                await interceptSecondUpdate(async send => { await released; await send(); });
+                await page.route(isBatch, async route => {
+                    if (route.request().method() === 'POST') await released;
+                    await route.continue();
+                });
                 try {
                     await setAllowed(false);
-                    await expect.poll(() => updates.length, { timeout: 60_000 }).toBe(2);
-                    const [reached, waiting] = updates as [string, string];
-                    await expect.poll(() => outcome(reached, stillAllowedAction)).toBe('ok');
-                    expect(await outcome(reached, allowAction)).toBe('credential_scope_denied');
-                    // The connection keeps its old rules while its update is held.
-                    expect(await outcome(waiting, allowAction)).toBe('ok');
+                    await expect.poll(() => batches, { timeout: 60_000 }).toBe(1);
+                    // The save itself took the Action away, and nothing else.
+                    for (const { tokenId } of connections) {
+                        expect(await outcome(tokenId, allowAction)).toBe('credential_scope_denied');
+                        expect(await outcome(tokenId, stillAllowedAction)).toBe('ok');
+                    }
                     await expectChildStatus(401);
-                    release();
-                    await expect.poll(() => outcome(waiting, allowAction), { timeout: 60_000 }).toBe('credential_scope_denied');
-                    expect(await outcome(waiting, stillAllowedAction)).toBe('ok');
                 } finally {
                     release();
-                    await page.unroute(isUpdate);
+                    await page.unrouteAll({ behavior: 'wait' });
+                }
+                for (const { tokenId } of connections) {
+                    await expect.poll(async () => (await storedGrant(tokenId)).approvalProfileUpdating, { timeout: 60_000 }).toBeUndefined();
                 }
             });
 
-            await test.step('explicitly confirm widening on both keys before the interrupted narrowing', async () => {
-                updates.length = 0;
+            await test.step('confirm widening the profile while the update of its keys fails', async () => {
                 await openEditor();
                 await setAllowed(true);
                 const confirm = page.getByTestId('web-modal-confirm');
                 await expect(confirm).toBeVisible();
-                expect(updates).toEqual([]);
+                expect(batches).toBe(1);
+                await page.route(isBatch, route => route.request().method() === 'POST' ? route.abort('connectionfailed') : route.continue());
                 await confirm.click();
-                await expect.poll(() => new Set(updates).size, { timeout: 60_000 }).toBe(connections.length);
-                expect(new Set(updates)).toEqual(new Set(connections.map(({ tokenId }) => tokenId)));
+                await expect.poll(() => batches, { timeout: 60_000 }).toBe(2);
+                await expect(page.getByTestId('settings-actions:approval-profile-draft:save')).toBeHidden();
                 for (const { tokenId } of connections) {
-                    await expect.poll(() => outcome(tokenId, allowAction), { timeout: 60_000 }).toBe('ok');
+                    expect(await outcome(tokenId, allowAction)).toBe('credential_scope_denied');
+                    expect(await outcome(tokenId, stillAllowedAction)).toBe('ok');
                 }
+                await page.unroute(isBatch);
             });
 
-            const left = await test.step('narrow the profile while the second update fails', async () => {
-                updates.length = 0;
-                await openEditor();
-                await interceptSecondUpdate(async (_send, drop) => { await drop(); });
-                await setAllowed(false);
-                await expect.poll(() => updates.length, { timeout: 60_000 }).toBe(2);
-                const [reached, lagging] = updates as [string, string];
-                await expect.poll(() => outcome(reached, stillAllowedAction)).toBe('ok');
-                expect(await outcome(reached, allowAction)).toBe('credential_scope_denied');
-                expect(await outcome(lagging, allowAction)).toBe('ok');
-                await page.unroute(isUpdate);
-                return { reached, lagging };
-            });
-
-            await test.step('reopen the app and press Retry on the key left behind', async () => {
-                const storedGrant = async (tokenId: string) => AccountApiTokensListActionOutputV1Schema.parse(
-                    await asPerson(ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, { tokenId })).tokens[0]!.grant;
-                const reachedBefore = await storedGrant(left.reached);
-                updates.length = 0;
+            await test.step('reopen the app and press Retry on one of the keys left behind', async () => {
+                const [retriedId, otherId] = connections.map(({ tokenId }) => tokenId) as [string, string];
+                expect(updates).toEqual([]);
                 // A fresh load: whatever the save remembered in memory is gone, so only the Home's stored state can show it.
-                const manage = new URL(`/settings/account/api-tokens/${encodeURIComponent(left.lagging)}`, webapp);
+                const manage = new URL(`/settings/account/api-tokens/${encodeURIComponent(retriedId)}`, webapp);
                 manage.searchParams.set('serverId', identity);
                 await gotoCommittedWithRetries(page, manage.href);
                 const retry = page.getByTestId('settings-api-token-profile.retry');
                 await expect(retry).toBeVisible({ timeout: 60_000 });
                 // Reopening repairs nothing by itself, and costs no update.
-                expect(await outcome(left.lagging, allowAction)).toBe('ok');
-                expect(updates).toEqual([]);
+                expect(await outcome(retriedId, allowAction)).toBe('credential_scope_denied');
+                expect([batches, updates]).toEqual([2, []]);
 
                 const [retried] = await Promise.all([
-                    page.waitForResponse(response => {
-                        const request = response.request();
-                        return isUpdate(new URL(response.url())) && request.method() === 'POST'
-                            && (request.postDataJSON() as { tokenId: string }).tokenId === left.lagging;
-                    }, { timeout: 60_000 }),
+                    page.waitForResponse(response => isPost(response.request(), ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1), { timeout: 60_000 }),
                     retry.click(),
                 ]);
                 await expectHomeStatus(ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, retried.status(), 200, () => retried.json());
                 await expect(retry).toBeHidden();
-                expect(updates).toEqual([left.lagging]);
-                // The same bearer, on the same open client, now follows the saved rules.
-                expect(await outcome(left.lagging, stillAllowedAction)).toBe('ok');
-                expect(await outcome(left.lagging, allowAction)).toBe('credential_scope_denied');
-                expect((await storedGrant(left.lagging)).approvalProfile).toEqual(reachedBefore.approvalProfile);
-                expect(await storedGrant(left.reached)).toEqual(reachedBefore);
-                expect(await outcome(left.reached, allowAction)).toBe('credential_scope_denied');
+                expect(updates).toEqual([retriedId]);
+                // The same bearer, on the same open client, now follows the saved rules. The other key still waits.
+                expect(await outcome(retriedId, allowAction)).toBe('ok');
+                expect(await outcome(otherId, allowAction)).toBe('credential_scope_denied');
+                expect((await storedGrant(otherId)).approvalProfileUpdating).toBe(true);
             });
             expect(consentDecisions, 'Retry kept the original connections without a new approval').toBe(2);
         } finally {

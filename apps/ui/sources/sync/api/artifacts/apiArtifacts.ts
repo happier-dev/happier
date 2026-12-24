@@ -11,7 +11,7 @@ import { ArtifactRestoreHttpSuccessV1Schema } from '@happier-dev/protocol/artifa
 import { MemoryDecisionSourceErrorCodeV1Schema } from '@happier-dev/protocol/prompts/library/memoryActionsV1';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { backoff } from '@/utils/timing/time';
-import { ARTIFACT_APPROVAL_PROFILE_RULES_UNCHANGED_QUERY_V1 } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
+import { ARTIFACT_APPROVAL_PROFILE_RULES_CHANGE_QUERY_V1, type ApprovalProfileRulesChangeV1 } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { Artifact, ArtifactCreateRequest, ArtifactUpdateRequest, ArtifactUpdateResponse, type ArtifactListItem } from '@/sync/domains/artifacts/artifactTypes';
 import { HappyError } from '@/utils/errors/errors';
 import { createServerFetchForActiveServer, serverFetch, type ServerFetch } from '@/sync/http/client';
@@ -1012,7 +1012,7 @@ let keepaliveBodyBytesInFlight = 0;
 /**
  * Update an existing artifact
  */
-type ArtifactWriteAuthorityOptions = Readonly<{ authorityCeiling?: 'account_automation'; approvalProfileRulesUnchanged?: true }>;
+type ArtifactWriteAuthorityOptions = Readonly<{ authorityCeiling?: 'account_automation'; approvalProfileRulesChange?: ApprovalProfileRulesChangeV1 }>;
 
 export async function updateArtifact(
     credentials: AuthCredentials,
@@ -1035,7 +1035,7 @@ export async function updateArtifact(
     const run = async () => {
         const path = `/v1/artifacts/${encodeURIComponent(artifactId)}${request.memoryDecisionSource ? '/memory-decision'
             : request.blob !== undefined ? '/content/binary'
-            : opts.approvalProfileRulesUnchanged ? `?${ARTIFACT_APPROVAL_PROFILE_RULES_UNCHANGED_QUERY_V1}=true` : ''}`;
+            : opts.approvalProfileRulesChange ? `?${ARTIFACT_APPROVAL_PROFILE_RULES_CHANGE_QUERY_V1}=${opts.approvalProfileRulesChange}` : ''}`;
         if (request.blob?.content && (request.body === undefined || request.expectedBodyVersion === undefined)) {
             throw new HappyError('Artifact binary update requires its body revision', false, { status: 400 });
         }

@@ -4,7 +4,7 @@ import { applyActionPolicyMutation } from './actionAudiencePolicy.js';
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
 import { getArtifactKindPolicyV1, getArtifactUseTargetV1 } from '../artifacts/artifactSharingV1.js';
 import { executeApprovalProfileArtifactChangeV1, bindApprovalProfileV1, listReadableApprovalProfilesV1,
-  type ApprovalProfileArtifactStoreV1 } from './approvalProfileArtifactV1.js';
+  restrictApprovalProfileCredentialRulesV1, type ApprovalProfileArtifactStoreV1 } from './approvalProfileArtifactV1.js';
 import type { ArtifactSharingResourceV1 } from '../artifacts/artifactSharingV1.js';
 import { createActionExecutor } from './actionExecutor.js';
 
@@ -124,5 +124,23 @@ describe('Artifact-backed approval profile contract', () => {
     expect(listReadableApprovalProfilesV1([resource])).toHaveLength(1);
     expect(listReadableApprovalProfilesV1([{ ...resource, body: null }, { ...resource, header: { ...resource.header, name: 'Mismatch' } },
       { ...resource, body: JSON.stringify({ kind: 'approval-profile.v1', profile: { id: 'forged', name: 'Review' } }) }])).toEqual([]);
+  });
+});
+
+describe('restrictApprovalProfileCredentialRulesV1', () => {
+  const only = (...ids: string[]) => ({ actions: { families: [], ids } });
+  it.each([
+    ['two lists', only('a', 'b'), only('b', 'c'), only('b')],
+    ['everything to a list', { actions: null, actionPolicy: { a: { enabled: false } } }, only('a', 'b'), only('b')],
+    ['a list to everything but one', only('a', 'b'), { actions: null, actionPolicy: { a: { enabled: false }, z: { enabled: false } } }, only('b')],
+    ['a new Off beside an old one', { actions: null, actionPolicy: { a: { enabled: false } } }, { actions: null, actionPolicy: { b: { enabled: false } } },
+      { actions: null, actionPolicy: { a: { enabled: false }, b: { enabled: false } } }],
+    ['a new Ask and a surface turned off', { ...only('a'), actionPolicy: { a: { disabledSurfaces: ['cli' as const] } } },
+      { ...only('a'), actionPolicy: { a: { disabledSurfaces: ['api' as const], approvalRequiredSurfaces: ['mcp' as const] } } },
+      { ...only('a'), actionPolicy: { a: { disabledSurfaces: ['api', 'cli'], approvalRequiredSurfaces: ['mcp'] } } }],
+    ['an Ask that ended', { ...only('a'), actionPolicy: { a: { approvalRequiredSurfaces: ['mcp' as const] } } }, only('a', 'b'),
+      { ...only('a'), actionPolicy: { a: { approvalRequiredSurfaces: ['mcp'] } } }],
+  ])('keeps only what both allow: %s', (_name, current, next, expected) => {
+    expect(restrictApprovalProfileCredentialRulesV1(current, next)).toEqual(expected);
   });
 });

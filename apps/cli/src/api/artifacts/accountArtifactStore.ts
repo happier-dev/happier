@@ -62,7 +62,7 @@ import { editItemShares, readItemShareAdmissions, readItemShares } from '@/api/c
 import type { ProjectSourceArtifactReadOptionsV1 } from '@happier-dev/protocol/projects/sources/projectSourceAttachmentAdmissionV1';
 import type { ArtifactCallerAccessV1, ArtifactAccessGrantSetInputV1, ArtifactAccessGrantRemoveInputV1, ArtifactPublicLinkActionIdV1, ArtifactPublicLinkIssuedV1, ArtifactSavedByV1, ArtifactWorkspaceSourceV1, ArtifactRevisionProvenanceV1, ArtifactBodyV1, ArtifactBlobWriteV1, ArtifactListSelectionOptionsV1 } from '@happier-dev/protocol';
 import { readWorkflowPublicShareCopyMutationFromArtifactUpdateV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
-import { ARTIFACT_APPROVAL_PROFILE_RULES_UNCHANGED_QUERY_V1, ArtifactJsonUpdateHttpInputV1Schema, bindReviewWorkflowLinkArtifactMutationV1,
+import { ARTIFACT_APPROVAL_PROFILE_RULES_CHANGE_QUERY_V1, type ApprovalProfileRulesChangeV1, ArtifactJsonUpdateHttpInputV1Schema, bindReviewWorkflowLinkArtifactMutationV1,
   readReviewWorkflowLinkArtifactResultV1, type ArtifactJsonUpdateHttpInputV1 } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { ScheduledMediaWorkerRecipientSchema } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
 import { ArtifactHeaderMetadataV1Schema, ArtifactPublicAudienceV1ReadSchema, type ArtifactPublicAudienceV1, ArtifactQuotaExceededV1Schema,
@@ -443,7 +443,7 @@ export type ArtifactWriteContent = Readonly<{ body: ArtifactBodyV1; binary?: nev
 }>;
 
 type UpdateInput = Readonly<{ artifactId: string; expectedRevision: AccountArtifactRevision; header: Readonly<Record<string, unknown>>; reviewMetadata?: ReviewMetadataWriteV1; savedBy?: ArtifactSavedByV1 | null; memoryDecisionSource?: CoordinationMessageRefV1; signal?: AbortSignal; beforeWrite?: () => void | Promise<void>; mutationAuthorizationHeaders?: ArtifactRequestAuthorizationHeaders; authorizationHeaders?: ArtifactRequestAuthorizationHeaders; prepareRecipients?: boolean;
-  approvalProfileRulesUnchanged?: true;
+  approvalProfileRulesChange?: ApprovalProfileRulesChangeV1;
   authorityCeiling?: 'account_automation'; crewMutation?: true }> & (ArtifactWriteContent | Readonly<{ body?: never; binary?: never }>);
 
 type ArtifactUpdateNotFound = Readonly<{ ok: false; errorCode: 'not_found'; error: 'artifact_not_found' }>;
@@ -1781,8 +1781,8 @@ export function createAccountArtifactStore(params: Readonly<{
           });
         } else {
           const endpoint = input.memoryDecisionSource ? '/memory-decision' : blob !== undefined ? '/content/binary' : '';
-          const query = !endpoint && input.approvalProfileRulesUnchanged
-            ? `?${ARTIFACT_APPROVAL_PROFILE_RULES_UNCHANGED_QUERY_V1}=true` : '';
+          const query = !endpoint && input.approvalProfileRulesChange
+            ? `?${ARTIFACT_APPROVAL_PROFILE_RULES_CHANGE_QUERY_V1}=${input.approvalProfileRulesChange}` : '';
           const path = `/v1/artifacts/${encodeURIComponent(input.artifactId)}${endpoint}${query}`;
           const requestBody = {
             ...wire,

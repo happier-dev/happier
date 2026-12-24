@@ -1,4 +1,5 @@
 import { isDemoRuntimeInstalled } from '@/sync/domains/state/demoRuntimeInstallation';
+import type { ApprovalProfileRulesChangeV1 } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { demoUnavailableError } from '@/sync/runtime/demoUnavailable';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { pick } from 'zod/mini';
@@ -127,7 +128,7 @@ type ArtifactUpdateOperation = Omit<Parameters<WorkflowDefinitionArtifactOperati
     reviewMetadata?: ReviewMetadataWriteV1;
     authorityCeiling?: Parameters<typeof updateArtifactWithHeaderViaApi>[0]['authorityCeiling'];
     submitUpdate?: Parameters<typeof updateArtifactWithHeaderViaApi>[0]['submitUpdate'];
-    approvalProfileRulesUnchanged?: true;
+    approvalProfileRulesChange?: ApprovalProfileRulesChangeV1;
     crewMutation?: true;
 }>;
 type ArtifactContentReadOptions = NonNullable<Parameters<WorkflowDefinitionArtifactOperations['read']>[1]> & ProjectSourceArtifactReadOptionsV1
@@ -1092,7 +1093,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             if (!created?.isDecrypted || created.bodyVersion === undefined) throw artifactContentUnavailable();
             return { artifactId: created.id, artifact: created, revision: { headerVersion: created.headerVersion, bodyVersion: created.bodyVersion } };
         };
-        const updateArtifactDocument = async ({ artifactId, expectedRevision, header, body, savedBy, memoryDecisionSource, reviewMetadata, authorityCeiling, approvalProfileRulesUnchanged, submitUpdate, crewMutation, signal: operationSignal }: ArtifactUpdateOperation,
+        const updateArtifactDocument = async ({ artifactId, expectedRevision, header, body, savedBy, memoryDecisionSource, reviewMetadata, authorityCeiling, approvalProfileRulesChange, submitUpdate, crewMutation, signal: operationSignal }: ArtifactUpdateOperation,
             admittedArtifact?: DecryptedArtifact) => {
                 // The caller validated its change against an exact read, which published this row. While
                 // the scoped store still holds that revision it is the write's basis; the CAS fences it.
@@ -1111,7 +1112,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 const publication: { artifact?: DecryptedArtifact; approvalProfileConnectionsNeedUpdate?: boolean } = {};
                 try {
                     await updateArtifactWithHeaderViaApi({ ...await artifactParams(), artifactId, expectedRevision, signal: operationSignal ?? signal,
-                        header: prepared.header, body, memoryDecisionSource, reviewMetadata, authorityCeiling, approvalProfileRulesUnchanged, submitUpdate, savedBy: savedBy === undefined ? { kind: 'person', accountId } : savedBy, getArtifact: () => current,
+                        header: prepared.header, body, memoryDecisionSource, reviewMetadata, authorityCeiling, approvalProfileRulesChange, submitUpdate, savedBy: savedBy === undefined ? { kind: 'person', accountId } : savedBy, getArtifact: () => current,
                         updateArtifact: (artifact, acknowledgement) => {
                             publication.artifact = artifact;
                             publication.approvalProfileConnectionsNeedUpdate = acknowledgement.approvalProfileConnectionsNeedUpdate;

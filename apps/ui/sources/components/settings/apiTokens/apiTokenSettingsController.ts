@@ -684,8 +684,11 @@ export function createApiTokenSettingsController(
             const lifetime = captureLifetime();
             if (!lifetime || scope && !areServerAccountScopesEqual(scope, lifetime.scope)) return false;
             if (reconciliation) return reconciliation;
-            const read = Promise.resolve(listRead).then(() => lifetime.isCurrent() && !retired && startListRead(lifetime))
-                .finally(() => { if (reconciliation === read) reconciliation = null; });
+            const read = Promise.resolve(listRead).then(() => {
+                // A change from here on may be missing in this answer, so it asks for a read of its own.
+                if (reconciliation === read) reconciliation = null;
+                return lifetime.isCurrent() && !retired && startListRead(lifetime);
+            });
             reconciliation = read;
             return read;
         },

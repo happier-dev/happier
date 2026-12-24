@@ -475,8 +475,9 @@ describe("Remote /mcp 2026 wire alignment (MCP-R1) & durable Ask approval (MCP-R
             const edit = await updateArtifact({ actorUserId: account.id, artifactId: profileId,
                 body: { expectedVersion: profileRevision.bodyVersion, bytes: plainly({ body: JSON.stringify(narrowedProfile) }) } });
             if (!edit.ok || !edit.body) throw new Error("The approval profile rules were not saved");
-            // The old rules stand until the new ones reach the connection.
-            expect((await call(bearer, action.allowed, true)).isError).toBe(false);
+            // The save takes the Action away at once and leaves the other as it was.
+            expect(await call(bearer, action.allowed, true)).toMatchObject({ isError: true, body: { errorCode: "credential_scope_denied" } });
+            expect(await call(bearer, action.ask, true)).toMatchObject({ isError: true, body: { errorCode: "approval_required" } });
             expect((await cursor(ordinaryToken.token)).statusCode).toBe(200);
 
             const forgedOAuth = { scope: "mcp:tools", resource: "https://different-home.example/mcp" };
@@ -564,7 +565,7 @@ describe("Remote /mcp 2026 wire alignment (MCP-R1) & durable Ask approval (MCP-R
         registerAccountUsageRoutes(app as never);
         registerAccountApiTokenManagementRoutes(app as never);
         artifactsRoutes(app as never);
-        const assertToolWorks = async () => {
+        const callTool = async () => {
             const response = await app.inject(remoteMcpTestRequest({
                 method: "POST", url: "/mcp",
                 headers: { authorization: `Bearer ${root.token}`, "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28 },
@@ -572,7 +573,10 @@ describe("Remote /mcp 2026 wire alignment (MCP-R1) & durable Ask approval (MCP-R
                     params: { name: findMcpToolNameForActionId(USAGE_PRICE_ACTION_IDS.get), arguments: {} } },
             }));
             expect(response.statusCode, response.body).toBe(200);
-            const result = response.json().result;
+            return response.json().result;
+        };
+        const assertToolWorks = async () => {
+            const result = await callTool();
             expect(result.isError).not.toBe(true);
             expect(JSON.parse(result.content[0].text)).toMatchObject({ v: 1, modelCount: expect.any(Number) });
         };
@@ -587,7 +591,7 @@ describe("Remote /mcp 2026 wire alignment (MCP-R1) & durable Ask approval (MCP-R
         try {
             await assertToolWorks();
             const renamed = { ...profile, profile: { ...profile.profile, name: "After", description: "A new description" } };
-            const response = await writeProfile(renamed, revision, "?approvalProfileRulesUnchanged=true");
+            const response = await writeProfile(renamed, revision, "?approvalProfileRulesChange=none");
             expect(response.statusCode, response.body).toBe(200);
             const saved = response.json<typeof revision & { success: boolean }>();
             expect(saved.success).toBe(true);
@@ -605,10 +609,18 @@ describe("Remote /mcp 2026 wire alignment (MCP-R1) & durable Ask approval (MCP-R
             });
             await assertToolWorks();
 
+            const widened = { ...renamed, profile: { ...renamed.profile, actions: { ...renamed.profile.actions, "session.list": { enabled: true } } } };
+            const added = await writeProfile(widened, saved, "?approvalProfileRulesChange=added");
+            expect(added.json().success, added.body).toBe(true);
+            await assertToolWorks();
+
+            // The Home can't read what this save removed, so the connection stops until the app brings the new rules.
             const narrowed = { ...renamed, profile: { ...renamed.profile, actions: {} } };
-            const unclassified = await writeProfile(narrowed, saved);
+            const unclassified = await writeProfile(narrowed, added.json());
             expect(unclassified.statusCode, unclassified.body).toBe(200);
             expect(unclassified.json().success).toBe(true);
+            const stopped = await callTool();
+            expect([stopped.isError, JSON.parse(stopped.content[0].text).errorCode]).toEqual([true, "credential_grant_updating"]);
             expect(await db.accountApiToken.findUnique({ where: { id: childId } })).toBeNull();
         } finally {
             await app.close();

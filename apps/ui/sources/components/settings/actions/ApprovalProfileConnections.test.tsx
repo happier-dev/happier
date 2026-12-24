@@ -11,7 +11,7 @@ import {
     type ApprovalProfileArtifactChangeV1,
 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { ACCOUNT_API_TOKENS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
-import { ARTIFACT_APPROVAL_PROFILE_RULES_UNCHANGED_QUERY_V1 } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
+import { ARTIFACT_APPROVAL_PROFILE_RULES_CHANGE_QUERY_V1 } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import {
     ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1,
     ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1,
@@ -177,7 +177,7 @@ beforeEach(async () => {
                 if (account.artifacts.readGrants(PROFILE).some((grant) => grant.accessLevel === 'edit')) stopKeys({ approvalProfileUnavailable: 'shared' });
             } else if ((await answer.clone().json()).success === true) {
                 if (init.method === 'DELETE') stopKeys({ approvalProfileUnavailable: 'deleted' });
-                else if (url.searchParams.get(ARTIFACT_APPROVAL_PROFILE_RULES_UNCHANGED_QUERY_V1) !== 'true') stopKeys({ approvalProfileUpdating: true });
+                else if (url.searchParams.get(ARTIFACT_APPROVAL_PROFILE_RULES_CHANGE_QUERY_V1) !== 'none') stopKeys({ approvalProfileUpdating: true });
             }
             return answer;
         },

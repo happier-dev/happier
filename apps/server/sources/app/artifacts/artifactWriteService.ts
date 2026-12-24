@@ -1,5 +1,6 @@
-import { APPROVAL_PROFILE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
-import { withdrawBoundApiTokenGrantsInTx } from '@/app/auth/apiTokenProfileBindings';
+import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, projectApprovalProfileCredentialRulesV1, readApprovalProfileArtifactV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import type { ApprovalProfileRulesChangeV1 } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
+import { withdrawBoundApiTokenGrantsInTx, type ProfileRulesUpdate } from '@/app/auth/apiTokenProfileBindings';
 import { removeHostedDataViewsForArtifactInTx } from '@/app/dataViews/hostedDataViewRemovalService';
 import { REVIEW_ARTIFACT_KIND_V1, type ReviewMetadataWriteV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { InvalidReviewRoundStateError, linkReviewWorkflowRunInTx, writeReviewRoundState } from '@/app/reviews/reviewRecordService';
@@ -177,6 +178,15 @@ function openArtifactWriteRevision(input: Readonly<{ owner: ArtifactOwnerV1; art
     if (input.body !== undefined) return openArtifactStoredContentPair({ ...input, body: input.body });
     const header = openArtifactStoredContentBytes({ ...input, content: input.header, field: 'header' });
     return header ? { header } : null;
+}
+
+/** What a profile save did to its rules, as far as the Home can read it. An encrypted save is told apart by its client. */
+function readSavedProfileRules(mode: 'plain' | 'e2ee', header: Uint8Array, body: Uint8Array, change: ApprovalProfileRulesChangeV1 | undefined): ProfileRulesUpdate {
+    const [savedHeader, savedBody] = mode === 'plain' ? [header, body].map(bytes =>
+        decodePlainArtifactStoredContent(privacyKit.encodeBase64(new Uint8Array(bytes))) as Readonly<Record<string, unknown>> | null) : [];
+    const profile = savedHeader && typeof savedBody?.body === 'string'
+        ? readApprovalProfileArtifactV1({ header: savedHeader, body: savedBody.body })?.profile : undefined;
+    return profile ? projectApprovalProfileCredentialRulesV1(profile) : change ? 'nothing_removed' : null;
 }
 
 export class ArtifactCreateIdConflictError extends Error {
@@ -1472,7 +1482,7 @@ export async function updateArtifact(params: {
     reviewWorkflowLink?: ArtifactReviewWorkflowLink;
     expectedRevision?: Readonly<{ headerVersion: number; bodyVersion: number }>;
     updateOperationKey?: string;
-    approvalProfileRulesUnchanged?: true;
+    approvalProfileRulesChange?: ApprovalProfileRulesChangeV1;
     transcriptVisualPublication?: ApprovalTranscriptVisualPublicationV1;
     actorUserId: string;
     artifactId: string;
@@ -1553,7 +1563,7 @@ export async function updateArtifact(params: {
                 expectedHeaderVersion: params.expectedHeaderVersion,
                 header,
                 body,
-                approvalProfileRulesUnchanged: params.approvalProfileRulesUnchanged,
+                approvalProfileRulesChange: params.approvalProfileRulesChange,
                 provenance: params.provenance,
                 provenanceDataEncryptionKey: params.provenanceDataEncryptionKey,
                 expectedOwnerContentPublicKeyFingerprint: params.expectedOwnerContentPublicKeyFingerprint,
@@ -1600,7 +1610,7 @@ const artifactUpdateRevisionSelect = (includeBody: boolean) => ({
 type ArtifactUpdateParams = {
     reviewWorkflowLink?: ArtifactReviewWorkflowLink;
     hostedDeploymentContent?: true;
-    approvalProfileRulesUnchanged?: true;
+    approvalProfileRulesChange?: ApprovalProfileRulesChangeV1;
     updateOperationKey?: string;
     transcriptVisualPublication?: ApprovalTranscriptVisualPublicationV1;
     actorUserId: string;
@@ -2251,10 +2261,11 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
         await withdrawBoundApiTokenGrantsInTx(tx, { accountId: ownerAccountId, profileId: current.id, cause: 'deleted', now: new Date() });
     } else if (ownerAccountId !== null && currentKind === APPROVAL_PROFILE_ARTIFACT_KIND_V1) {
         // A signed-in owner can classify only the exact header and body write it compared.
-        const rulesUnchanged = params.approvalProfileRulesUnchanged && access.level === 'owner'
+        const rulesUnchanged = params.approvalProfileRulesChange === 'none' && access.level === 'owner'
             && params.authentication?.verifiedPresentAccountCredential && params.header && params.body;
         if (params.body && !rulesUnchanged) {
-            approvalProfileConnectionsNeedUpdate = await withdrawBoundApiTokenGrantsInTx(tx, { accountId: ownerAccountId, profileId: current.id, cause: 'updating', now: new Date() });
+            approvalProfileConnectionsNeedUpdate = await withdrawBoundApiTokenGrantsInTx(tx, { accountId: ownerAccountId, profileId: current.id, now: new Date(),
+                cause: { updating: readSavedProfileRules(mode, params.header?.bytes ?? openedCurrent.header, params.body.bytes, params.approvalProfileRulesChange) } });
         }
     }
     if (params.body) await invalidateHostedDataViewsForArtifactInTx(tx, current.id, params.body.expectedVersion + 1);

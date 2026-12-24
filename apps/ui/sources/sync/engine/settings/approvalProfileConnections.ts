@@ -4,7 +4,7 @@ import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/app
 import type { ReadableApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { AccountApiTokenApprovalProfileActionInputV1, AccountApiTokenApprovalProfileUpdateV1, AccountApiTokenSummaryV1 } from '@happier-dev/protocol/auth/accountApiTokens';
-import { prepareApiTokenApprovalProfileUpdateV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { prepareApiTokenApprovalProfileUpdateV1, readApiTokenGrantAvailabilityV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { reapplyCurrentAccountApiTokensProfile, updateCurrentAccountApiToken } from '@/sync/api/account/apiTokens';
@@ -39,7 +39,9 @@ export type ApprovalProfileApplyProgress = Readonly<{
 
 export type ApiTokenProfileState =
     | Readonly<{ status: 'none' }>
-    | Readonly<{ status: 'applied' | 'updating' | 'out_of_date'; profileId: string }>
+    | Readonly<{ status: 'applied' | 'updating'; profileId: string }>
+    /** Stopped: the Home couldn't tell what the change removed, so the key does nothing until it's updated. */
+    | Readonly<{ status: 'out_of_date'; profileId: string; stopped: boolean }>
     | Readonly<{ status: 'unavailable'; profileId: string; reason: 'deleted' | 'shared' }>;
 
 /** The Home's stored grant decides; progress only tells a key being updated now from one that was left behind. */
@@ -49,7 +51,8 @@ export function readApiTokenProfileState(token: Pick<ConnectionRow, 'grant'>, pr
     const { profileId } = approvalProfile;
     if (approvalProfileUnavailable) return { status: 'unavailable', profileId, reason: approvalProfileUnavailable };
     if (!approvalProfileUpdating) return { status: 'applied', profileId };
-    return { status: progress?.running ? 'updating' : 'out_of_date', profileId };
+    if (progress?.running) return { status: 'updating', profileId };
+    return { status: 'out_of_date', profileId, stopped: readApiTokenGrantAvailabilityV1(token.grant) !== undefined };
 }
 
 /** Used by: the keys a profile decides. An embed follows its parent key, so it is not listed on its own. */
@@ -126,7 +129,7 @@ async function runProfileUpdate(account: Account, prepared: ReturnType<typeof pr
     finish(updated.errorCode === 'unsupported' ? {} : { failure: failureReason(updated) });
 }
 
-/** After a rules change was saved, give every key that waits for them the saved rules. Until then they keep the old ones. */
+/** After a rules change was saved, give every key that waits for them the saved rules. Until then they keep what the change didn't remove. */
 export async function applySavedApprovalProfileToConnections(account: Account, profile: ReadableApprovalProfileV1, signal?: AbortSignal): Promise<void> {
     const finish = startRun(captureServerCredentialAccountScopeLifetime({ kind: 'bound', scope: account.accountLifetime.scope,
         credentialKey: resolveAuthCredentialsScopeKey(account.credentials) }), profile.id);

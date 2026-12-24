@@ -1,4 +1,5 @@
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import type { ApprovalProfileRulesChangeV1 } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { AccountRecipientKeyUnavailableError, sealAccountRecipientDataKey, sealResourceRecipientKeyEnvelopesV1, type OwnAccountSealActorV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
@@ -2117,7 +2118,7 @@ function stableStringifyJsonValue(value: unknown): string {
 }
 
 export async function updateArtifactWithHeaderViaApi(params: {
-    approvalProfileRulesUnchanged?: true;
+    approvalProfileRulesChange?: ApprovalProfileRulesChangeV1;
     authorityCeiling?: 'account_automation';
     reviewMetadata?: import('@happier-dev/protocol/reviews/reviewArtifactV1').ReviewMetadataWriteV1;
     memoryDecisionSource?: CoordinationMessageRefV1;
@@ -2286,7 +2287,7 @@ export async function updateArtifactWithHeaderViaApi(params: {
     const response = params.submitUpdate ? await params.submitUpdate(updateRequest)
         : await updateArtifactApi(credentials, artifactId, updateRequest, { request: params.request, readTransport: params.readTransport,
             signal: params.signal, serverId: params.serverId, authorityCeiling: params.authorityCeiling,
-            approvalProfileRulesUnchanged: params.approvalProfileRulesUnchanged });
+            approvalProfileRulesChange: params.approvalProfileRulesChange });
 
     if (!response.success) {
         // Handle version mismatch

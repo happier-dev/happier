@@ -1,4 +1,5 @@
-import { readApiTokenGrantAvailabilityV1, StoredApiTokenGrantV1Schema, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { holdApiTokenGrantForProfileUpdateV1, StoredApiTokenGrantV1Schema, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ACCOUNT_API_TOKENS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import type { Prisma } from '@prisma/client';
 
@@ -52,12 +53,19 @@ export async function withdrawChildApiTokensInTx(tx: Tx, rootIds: readonly strin
 }
 
 /**
- * Mark the live keys bound to one or more profiles inside the write that changes their rules (`updating`), or stop them
- * in the write that ends the profile's use for keys (`deleted`, `shared`). A waiting key keeps its old rules, and a
- * stopped one refuses everything, until its owner's app applies a profile again. Their embeds are withdrawn.
+ * What happens to a profile's keys. `updating` carries what the save says about each key's rules; a key loses what the
+ * save removed at once and waits for the rest. `deleted` and `shared` end the profile's use for keys and stop them.
+ */
+type ProfileWithdrawalCause = 'deleted' | 'shared' | Readonly<{ updating: ProfileRulesUpdate }>;
+/** The new rules, that nothing was removed, or that the Home can't tell. */
+export type ProfileRulesUpdate = Parameters<typeof holdApiTokenGrantForProfileUpdateV1>[1] | 'nothing_removed';
+
+/**
+ * Change the live keys bound to one or more profiles inside the write that changes the profile. They wait until their
+ * owner's app applies a profile again. Their embeds are withdrawn.
  */
 export async function withdrawBoundApiTokenGrantsForProfilesInTx(tx: Tx, input: Readonly<{
-    accountId: string; profileIds: readonly string[]; cause: 'updating' | 'deleted' | 'shared'; now: Date;
+    accountId: string; profileIds: readonly string[]; cause: ProfileWithdrawalCause; now: Date;
 }>): Promise<boolean> {
     const profileIds = [...new Set(input.profileIds)];
     if (profileIds.length === 0) return false;
@@ -85,18 +93,19 @@ export async function withdrawBoundApiTokenGrantsForProfilesInTx(tx: Tx, input: 
         const parsed = StoredApiTokenGrantV1Schema.safeParse(root.accessGrant);
         const boundProfileId = parsed.success ? readNamedApprovalProfileBinding(parsed.data)?.profileId : undefined;
         if (!parsed.success || !boundProfileId || !profileIdSet.has(boundProfileId)) continue;
-        // Keys that already wait still need the latest rules, without another write or disconnection.
-        const waiting = parsed.data.approvalProfileUpdating === true;
-        if (input.cause === 'updating' && (waiting || readApiTokenGrantAvailabilityV1(parsed.data))) {
-            needsUpdate ||= waiting;
+        if (typeof input.cause === 'object') {
+            if (parsed.data.approvalProfileUnavailable) continue;
+            needsUpdate = true;
+            const { updating } = input.cause;
+            const grant = updating === 'nothing_removed' ? { ...parsed.data, approvalProfileUpdating: true as const }
+                : holdApiTokenGrantForProfileUpdateV1(parsed.data, updating);
+            // A key that already waits and loses nothing more needs no write or disconnection.
+            if (!sameStrictJsonValue(grant, parsed.data)) withdrawn.push({ id: root.id, grant });
             continue;
         }
         if (parsed.data.approvalProfileUnavailable === input.cause) continue;
         const { approvalProfileUpdating: _updating, approvalProfileUnavailable: _unavailable, ...grant } = parsed.data;
-        withdrawn.push({ id: root.id, grant: {
-            ...grant,
-            ...(input.cause === 'updating' ? { approvalProfileUpdating: true } : { approvalProfileUnavailable: input.cause }),
-        } });
+        withdrawn.push({ id: root.id, grant: { ...grant, approvalProfileUnavailable: input.cause } });
     }
     if (withdrawn.length === 0) return needsUpdate;
 
@@ -106,11 +115,11 @@ export async function withdrawBoundApiTokenGrantsForProfilesInTx(tx: Tx, input: 
     await withdrawChildApiTokensInTx(tx, withdrawnIds);
     // Embed sockets share their root's room.
     afterTx(tx, () => eventRouter.disconnectApiTokenSockets(withdrawnIds));
-    return input.cause === 'updating';
+    return needsUpdate;
 }
 
 export async function withdrawBoundApiTokenGrantsInTx(tx: Tx, input: Readonly<{
-    accountId: string; profileId: string; cause: 'updating' | 'deleted' | 'shared'; now: Date;
+    accountId: string; profileId: string; cause: ProfileWithdrawalCause; now: Date;
 }>): Promise<boolean> {
     return withdrawBoundApiTokenGrantsForProfilesInTx(tx, {
         accountId: input.accountId,

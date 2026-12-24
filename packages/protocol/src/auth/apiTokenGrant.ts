@@ -13,7 +13,7 @@ import { ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, DECISION_ACTION_IDS,
 import type { ActionSurfaceKey } from '../actions/actionSettings.js';
 import type { AccountApiTokenApprovalProfileUpdateV1 } from './accountApiTokens.js';
 import { READ_ONLY_APPROVAL_PROFILE_ID } from '../actions/approvalProfileIdV1.js';
-import { projectApprovalProfileCredentialRulesV1 } from '../actions/approvalProfileArtifactV1.js';
+import { projectApprovalProfileCredentialRulesV1, restrictApprovalProfileCredentialRulesV1 } from '../actions/approvalProfileArtifactV1.js';
 import type { ExternalActionTargetV1 } from '../actions/externalActionApi.js';
 import { AgentExecutionTargetV1Schema } from '../agents/executionTargetV1.js';
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
@@ -123,6 +123,18 @@ export function applyApiTokenApprovalProfileUpdateV1(stored: ApiTokenGrantV1, up
   };
   // Deploying without asking belongs only to a key that can do nothing else.
   return deployApproval === undefined || !isApiTokenDeploymentGrantV1(grant) ? grant : { ...grant, deployApproval };
+}
+
+/**
+ * What a key keeps when its profile's rules changed, until the owner's app applies them: its rules without what the change
+ * removed. Without `next`, the change can't be read and may have removed any of them, so none stay.
+ */
+export function holdApiTokenGrantForProfileUpdateV1(stored: ApiTokenGrantV1,
+  next: ReturnType<typeof projectApprovalProfileCredentialRulesV1> | null): ApiTokenGrantV1 {
+  const { approvalProfile: binding, actions, actionPolicy } = stored;
+  if (!binding) return stored;
+  const rules = next ? restrictApprovalProfileCredentialRulesV1({ actions, actionPolicy }, next) : { actions: { families: [], ids: [] } };
+  return { ...applyApiTokenApprovalProfileUpdateV1(stored, { kind: 'retry', binding, ...rules }), approvalProfileUpdating: true };
 }
 
 /** What the token's owner may sign: an approval profile's rules come from the profile they open, never from the token's row on the Home. */

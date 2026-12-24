@@ -839,7 +839,7 @@ export function artifactsRoutes(app: Fastify) {
         const result = await updateArtifactHttpMutation(request.userId, request.params.id, request.body,
             readSessionAccessAuthenticationFromRequest(request),
             candidateMutationGuard(request, request.params.id), request.authTokenKind,
-            request.query.approvalProfileRulesUnchanged === 'true' ? true : undefined);
+            request.query.approvalProfileRulesChange);
         return reply.code(result.statusCode).send(result.body);
     });
 

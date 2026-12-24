@@ -16,6 +16,7 @@ export type ApprovalProfileConnectionsCopy = Readonly<{
     outOfDateTitle: string;
     outOfDateChanged: string;
     outOfDateBody: string;
+    outOfDateStoppedBody: string;
     deletedTitle: string;
     deletedBody: string;
     sharedTitle: string;
