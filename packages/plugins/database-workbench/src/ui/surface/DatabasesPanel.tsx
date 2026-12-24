@@ -22,7 +22,7 @@ import { createHostTargetCatalogueClient } from './hostClient.js';
 import { readWorkbenchLaunchInput, type WorkbenchLaunchInput } from './launch.js';
 import { useWorkbenchMountLifetime } from './mountLifetime.js';
 import { openWorkbenchPage } from './openWorkbenchPage.js';
-import { DatabaseConnection } from './DatabaseConnection.js';
+import { ConnectDatabaseSheet } from './DatabaseConnection.js';
 import { CatalogueReadFailure } from './CatalogueReadFailure.js';
 import { TargetDiscoveryDisclosure } from './TargetDiscoveryDisclosure.js';
 
@@ -73,14 +73,11 @@ function DatabaseRows(
   props: Readonly<{
     context: RenderContext;
     catalogue: NonNullable<ReturnType<typeof usePanelCatalogue>>;
-    /** Connect a database was chosen in the section header: the connection form stands in for the rows. */
-    connecting: boolean;
-    onConnectingChange: (connecting: boolean) => void;
   }>,
 ) {
   const translate = usePluginTranslation();
   const narrow = useHappierPageChrome()?.showsTitle === true;
-  const { catalogue, connecting, onConnectingChange: setConnecting } = props;
+  const { catalogue } = props;
   const { resource, scope, descriptors } = catalogue;
   const { targets, looked, dotenvUnavailable, status, error, refresh } = useTargetCatalogue(resource, scope);
   const open = React.useCallback(
@@ -91,13 +88,6 @@ function DatabaseRows(
     },
     [descriptors, props.context.hostApi],
   );
-  if (connecting && scope.kind === 'worktree') {
-    return <DatabaseConnection scope={scope} onFileOpened={() => setConnecting(false)}
-      onCancel={() => setConnecting(false)} onConnected={descriptor => {
-      setConnecting(false);
-      void openWorkbenchPage(props.context.hostApi, descriptor);
-    }} />;
-  }
   if (status === 'loading' && targets.length === 0)
     return <LoadingState layout="line" rows={1} />;
   if (status === 'unavailable') return <CatalogueReadFailure error={error} refresh={refresh} />;
@@ -148,7 +138,7 @@ function DatabasesPanel(context: RenderContext) {
   const [connecting, setConnecting] = React.useState(false);
   // Adding to the section is the section's own action, beside its title (lab dbFind-devservers), never a button in
   // its sheet: an empty section is then one quiet line on the rows' edge.
-  const connect = catalogue?.scope.kind === 'worktree' && !connecting ? (
+  const connect = catalogue?.scope.kind === 'worktree' ? (
     <Button
       testID="database.panel.connect"
       title={translate('plugins.database.connect.open', 'Connect a database')}
@@ -158,31 +148,36 @@ function DatabasesPanel(context: RenderContext) {
     />
   ) : undefined;
   return (
-    <ItemGroup
-      // While connecting, the section's header names the form (lab dbFind-connect), so the form needs no title of its own.
-      title={connecting ? translate('plugins.database.connect.open', 'Connect a database')
-        : translate('plugins.database.section.title', 'Databases')}
-      description={connecting ? translate('plugins.database.connect.description',
-        'Choose a database server’s Saved Secret or a SQLite file in this checkout. Happier tests it, then opens it.')
-        : translate(
-        'plugins.database.section.description',
-        'Databases this checkout’s services use. Open one to browse tables, run SQL and see how it performs.',
-      )}
-      action={connect}
-    >
-      {catalogue ? (
-        <DatabaseRows context={context} catalogue={catalogue} connecting={connecting} onConnectingChange={setConnecting} />
-      ) : (
-        // The same line state as "No databases found": it sits inside the sheet with the row inset.
-        <EmptyState
-          layout="line"
-          title={translate(
-            'plugins.database.find.noCheckout',
-            'Databases show here when this workspace is a project checkout.',
-          )}
-        />
-      )}
-    </ItemGroup>
+    <>
+      <ItemGroup
+        title={translate('plugins.database.section.title', 'Databases')}
+        description={translate(
+          'plugins.database.section.description',
+          'Databases this checkout’s services use. Open one to browse tables, run SQL and see how it performs.',
+        )}
+        action={connect}
+      >
+        {catalogue ? (
+          <DatabaseRows context={context} catalogue={catalogue} />
+        ) : (
+          // The same line state as "No databases found": it sits inside the sheet with the row inset.
+          <EmptyState
+            layout="line"
+            title={translate(
+              'plugins.database.find.noCheckout',
+              'Databases show here when this workspace is a project checkout.',
+            )}
+          />
+        )}
+      </ItemGroup>
+      {catalogue?.scope.kind === 'worktree' ? (
+        <ConnectDatabaseSheet open={connecting} scope={catalogue.scope} onFileOpened={() => setConnecting(false)}
+          onCancel={() => setConnecting(false)} onConnected={descriptor => {
+            setConnecting(false);
+            void openWorkbenchPage(context.hostApi, descriptor);
+          }} />
+      ) : null}
+    </>
   );
 }
 

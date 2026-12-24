@@ -6,7 +6,6 @@ import {
   Button,
   EmptyState,
   LoadingState,
-  ItemGroup,
   Menu,
   ScrollArea,
   Stack,
@@ -34,7 +33,7 @@ import { openWorkbenchPage } from './openWorkbenchPage.js';
 import { WorkbenchMain } from './WorkbenchPage.js';
 import { InsightsDetailsTab, InsightsRailList } from './insights/InsightsRail.js';
 import { AddTelemetrySetup } from './insights/InsightsSetup.js';
-import { DatabaseConnection } from './DatabaseConnection.js';
+import { ConnectDatabaseSheet } from './DatabaseConnection.js';
 import { CatalogueReadFailure } from './CatalogueReadFailure.js';
 import { TargetDiscoveryDisclosure } from './TargetDiscoveryDisclosure.js';
 import {
@@ -201,19 +200,12 @@ function RailTab(
     },
     [current, instance, picker.setOpened, props.context, props.launch.scope],
   );
-  if (connecting && scope.kind === 'worktree') {
-    // The rail has no section header of its own: the form stands under the same title the Services panel gives it.
-    return <ItemGroup surface="none" title={translate('plugins.database.connect.open', 'Connect a database')}
-      description={translate('plugins.database.connect.description',
-        'Choose a database server’s Saved Secret or a SQLite file in this checkout. Happier tests it, then opens it.')}>
-      <DatabaseConnection scope={scope} onFileOpened={() => setConnecting(false)}
-        onCancel={() => setConnecting(false)} onConnected={descriptor => {
-        picker.select(databaseTargetKey(descriptor));
-        setConnecting(false);
-        void openWorkbenchPage(props.context.hostApi, descriptor);
-      }} />
-    </ItemGroup>;
-  }
+  const connectSheet = connectHere ? <ConnectDatabaseSheet open={connecting} scope={scope} onFileOpened={() => setConnecting(false)}
+    onCancel={() => setConnecting(false)} onConnected={descriptor => {
+      picker.select(databaseTargetKey(descriptor));
+      setConnecting(false);
+      void openWorkbenchPage(props.context.hostApi, descriptor);
+    }} /> : null;
   if (picker.restoringSelection || (picker.status === 'loading' && picker.targets.length === 0))
     return <LoadingState layout="line" rows={6} rowShape="compact" />;
   if (picker.status === 'unavailable') return <CatalogueReadFailure error={picker.error} refresh={picker.refresh} />;
@@ -237,6 +229,7 @@ function RailTab(
           )}
           action={telemetrySetup ?? connect ?? undefined}
         />
+        {connectSheet}
         {connectHere ? <TargetDiscoveryDisclosure discovery={{ looked: picker.looked, scope }} dotenvUnavailable={picker.dotenvUnavailable} /> : null}
       </Stack>
     );
@@ -250,6 +243,7 @@ function RailTab(
         onConnect={connectHere ? () => setConnecting(true) : undefined}
         onSelect={picker.select}
       />
+      {connectSheet}
       {connectHere ? <TargetDiscoveryDisclosure dotenvUnavailable={picker.dotenvUnavailable} /> : null}
       {refreshFailure}
     </>

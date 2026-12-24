@@ -49,7 +49,7 @@ import { OverviewFacts } from './OverviewFacts.js';
 import { OverviewAccess, OverviewSource } from './OverviewSections.js';
 import { CatalogueReadFailure } from './CatalogueReadFailure.js';
 import { MachineOfflineState, workbenchTargetName, worktreeMachine } from './MachineOfflineState.js';
-import { DatabaseForget, SaveDatabaseForTeam, SavedSecretConnection } from './DatabaseConnection.js';
+import { ConnectDatabaseSheet, DatabaseForget, SaveDatabaseForTeam } from './DatabaseConnection.js';
 import { useWorkbenchReadRecovery, workbenchReadRefusal } from './readRecovery.js';
 import { TableDirectory } from './TableDirectory.js';
 import { type RailIntent, UnreachedWorkbenchRail, WorkbenchRail } from './WorkbenchRail.js';
@@ -224,18 +224,15 @@ function DatabaseCatalogue({ hostApi, accountScope }: Pick<RenderContext, 'hostA
     <PageHeader title={t('plugins.database.catalogue.title', 'Databases')}
       description={t('plugins.database.catalogue.description', 'Saved connections and the queries saved against them.')}
       actions={filter} />
-    {connecting && accountScope && canConnect ? <ItemGroup title={connectTitle}
-      description={t('plugins.database.connect.machineDescription',
-        'Choose or add the database’s address. The Machine chosen on this page connects to it.')}>
-      <SavedSecretConnection scope={{ kind: 'machine', serverId: accountScope.serverId, accountId: accountScope.accountId }}
-        onCancel={() => setConnecting(false)} onConnected={descriptor => {
-          setConnecting(false);
-          retry();
-          void openWorkbenchDescriptorPage(hostApi, descriptor).catch(setOpenError);
-        }} />
-    </ItemGroup> : null}
+    {accountScope && canConnect ? <ConnectDatabaseSheet open={connecting}
+      scope={{ kind: 'machine', serverId: accountScope.serverId, accountId: accountScope.accountId }}
+      onCancel={() => setConnecting(false)} onConnected={descriptor => {
+        setConnecting(false);
+        retry();
+        void openWorkbenchDescriptorPage(hostApi, descriptor).catch(setOpenError);
+      }} /> : null}
     <ItemGroup title={t('plugins.database.catalogue.connections', 'Connections')}
-      action={canConnect && !connecting ? <Button testID="database.catalogue.connect" variant="plain"
+      action={canConnect ? <Button testID="database.catalogue.connect" variant="plain"
         icon={<Icon name="add" tone="secondary" />} title={connectTitle} onPress={() => setConnecting(true)} /> : undefined}>
       {error ? <CatalogueReadFailure error={error} refresh={retry} /> : null}
       {!error && !page ? <LoadingState layout="line" rows={1} /> : null}

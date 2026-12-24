@@ -8,7 +8,7 @@ import { databaseActionLocalIdV1, isPluginActionApprovalRequestCreated, Personal
 import { DatabaseDescriptorV1Schema, type DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
-import { Action, Button, ErrorState, Form, HAPPIER_PAGE_METRICS, Row, SelectionTiles, Stack, Text, TextField, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { Action, Button, ErrorState, FlowSheet, Form, HAPPIER_PAGE_METRICS, ModalCardFooterActions, Row, SelectionTiles, Stack, Text, TextField, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { Checkbox, SavedSecretChoiceList } from '@happier-dev/plugin-ui/components';
 import {
   projectPluginActionControlExecutionV1, projectPluginActionRejectionV1, usePluginHostApi, type PluginActionExecution,
@@ -39,7 +39,30 @@ type WorktreeScope = Extract<WorkbenchLaunchInput['scope'], { kind: 'worktree' }
 /** Without a checkout, the page's Machine reaches the database. */
 type MachineScope = Extract<DatabaseTargetsConnectInputV1['scope'], { kind: 'machine' }>;
 
-export function DatabaseConnection({ scope, onConnected, onFileOpened, onCancel }: Readonly<{
+/**
+ * Connecting a database is one flow sheet, whichever page asks: the Databases page (its Machine reaches the server), a
+ * Project's Databases section or the rail (which also offer a file of that checkout). A closed sheet holds no address.
+ */
+export function ConnectDatabaseSheet({ open, scope, onConnected, onFileOpened, onCancel }: Readonly<{
+  open: boolean;
+  scope: WorktreeScope | MachineScope;
+  onConnected(descriptor: DatabaseDescriptorV1): void;
+  onFileOpened?(): void;
+  onCancel(): void;
+}>) {
+  const t = usePluginTranslation();
+  return <FlowSheet open={open} onOpenChange={next => { if (!next) onCancel(); }} testID="database-connect"
+    title={t('plugins.database.connect.open', 'Connect a database')}
+    subtitle={scope.kind === 'worktree'
+      ? t('plugins.database.connect.description', 'Choose a database server’s Saved Secret or a SQLite file in this checkout. Happier tests it, then opens it.')
+      : t('plugins.database.connect.machineDescription', 'Choose or add the database’s address. The Machine chosen on this page connects to it.')}>
+    {!open ? null : scope.kind === 'worktree'
+      ? <CheckoutConnection scope={scope} onConnected={onConnected} onFileOpened={onFileOpened ?? onCancel} onCancel={onCancel} />
+      : <SavedSecretConnection scope={scope} onConnected={onConnected} onCancel={onCancel} />}
+  </FlowSheet>;
+}
+
+function CheckoutConnection({ scope, onConnected, onFileOpened, onCancel }: Readonly<{
   scope: WorktreeScope;
   onConnected(descriptor: DatabaseDescriptorV1): void;
   onFileOpened(): void;
@@ -49,7 +72,7 @@ export function DatabaseConnection({ scope, onConnected, onFileOpened, onCancel 
   const [source, selectSource] = React.useState<'server' | 'once' | 'file'>('server');
 
   // What to connect is one visible choice (lab dbFind-connectFile engine tiles), never a toggle that swaps the form.
-  return <Stack gap="small">
+  return <Stack gap="medium">
     <SelectionTiles testID="database-connect-source" density="compact" maximumColumns={2}
       accessibilityLabel={t('plugins.database.connect.source', 'What to connect')}
       value={source} onChange={selectSource} options={[
@@ -68,16 +91,12 @@ export function DatabaseConnection({ scope, onConnected, onFileOpened, onCancel 
   </Stack>;
 }
 
-/** The form's own action row: its one operation, then Cancel (Form.Actions), with what the row will do beneath. */
+/** The sheet's one operation beside Cancel, with what it will do. */
 function ConnectActions(props: Readonly<{ children: React.ReactNode; onCancel(): void; footnote?: string }>) {
-  const t = usePluginTranslation();
-  return <Form.Actions {...(props.footnote ? { footnote: props.footnote } : {})}>
-    {props.children}
-    <Button title={t('plugins.database.cancel', 'Cancel')} variant="secondary" onPress={props.onCancel} />
-  </Form.Actions>;
+  return <ModalCardFooterActions cancel={{ onPress: props.onCancel }} note={props.footnote}>{props.children}</ModalCardFooterActions>;
 }
 
-export function SavedSecretConnection({ scope, onConnected, onCancel }: Readonly<{
+function SavedSecretConnection({ scope, onConnected, onCancel }: Readonly<{
   scope: WorktreeScope | MachineScope;
   onConnected(descriptor: DatabaseDescriptorV1): void;
   onCancel(): void;
@@ -90,7 +109,7 @@ export function SavedSecretConnection({ scope, onConnected, onCancel }: Readonly
   const failed = execution.status === 'error' || execution.status === 'outcomeUnknown';
   const connectionName = t('plugins.database.connect.name', 'Connection name');
 
-  return <>
+  return <Stack gap="medium">
     <SavedSecretChoiceList testIDPrefix="database-connect-secret" selectedRef={ref}
       connectionStringLabel={t('plugins.database.connect.connectionString', 'Connection string')}
       onSelect={({ ref: next }) => { setExecution({ status: 'idle' }); setRef(next); }} />
@@ -118,7 +137,7 @@ export function SavedSecretConnection({ scope, onConnected, onCancel }: Readonly
         },
       }} />
     </ConnectActions>
-  </>;
+  </Stack>;
 }
 
 /**
@@ -173,7 +192,7 @@ function OneTimeConnectionForm({ scope, onOpened, onCancel }: Readonly<{ scope: 
     }
   };
   const connectionString = t('plugins.database.connect.connectionString', 'Connection string');
-  return <>
+  return <Stack gap="medium">
     <Form.Field label={connectionString}>
       <TextField label={connectionString} value={address} onChange={setAddress} secure
         placeholder={t('plugins.database.connect.oncePlaceholder', 'postgresql://user:password@host/database')} />
@@ -183,7 +202,7 @@ function OneTimeConnectionForm({ scope, onOpened, onCancel }: Readonly<{ scope: 
       <Button variant="primary" title={t('plugins.database.connect.once', 'Connect once')} busy={execution.status === 'pending'}
         disabled={!address.trim() || execution.status === 'pending'} onPress={() => { void connect(); }} />
     </ConnectActions>
-  </>;
+  </Stack>;
 }
 
 function SQLiteFileConnection({ scope, onOpened, onCancel }: Readonly<{ scope: WorktreeScope; onOpened(): void; onCancel(): void }>) {
@@ -212,7 +231,7 @@ function SQLiteFileConnection({ scope, onOpened, onCancel }: Readonly<{ scope: W
     }
   };
 
-  return <>
+  return <Stack gap="medium">
     <Row gap="small" align="flex-end">
       <Stack grow>
         <TextField
@@ -262,7 +281,7 @@ function SQLiteFileConnection({ scope, onOpened, onCancel }: Readonly<{ scope: W
       }}
     />
     </ConnectActions>
-  </>;
+  </Stack>;
 }
 
 const SHARE_FORM_STYLE = { width: '100%', maxWidth: HAPPIER_PAGE_METRICS.dialogWidthPx.wide } as const;

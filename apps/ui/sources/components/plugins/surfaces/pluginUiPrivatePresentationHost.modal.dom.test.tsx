@@ -420,6 +420,38 @@ describe('plugin private presentation carrier in BaseModal', () => {
         }
     });
 
+    it('pins the footer of a form that owns its actions, and keeps it current', async () => {
+        const { FlowSheet, ModalCardFooterActions } = await import('@happier-dev/plugin-ui/components');
+        const { PluginUiHostPresentationScope } = await import('@happier-dev/plugin-ui/advanced');
+        const { projectHappierUiEnvironment } = await import('@happier-dev/plugin-ui/environment');
+        const host = createPluginUiPrivatePresentationHost(undefined);
+        function OwnedForm() {
+            const [name, setName] = React.useState('');
+            return <><input data-testid="form-field" value={name} onInput={event => setName(event.currentTarget.value)} onChange={() => {}} />
+                <ModalCardFooterActions cancel={{ onPress: () => {} }}><button data-testid="form-submit" disabled={!name}>Connect</button></ModalCardFooterActions></>;
+        }
+        const container = document.createElement('div');
+        document.body.append(container);
+        const root = createRoot(container);
+        try {
+            await act(async () => root.render(<PluginUiHostPresentationScope environment={projectHappierUiEnvironment(createSurfaceContext())} presentationHost={host}>
+                <FlowSheet open onOpenChange={() => {}} title="Connect a source?"><OwnedForm /></FlowSheet>
+            </PluginUiHostPresentationScope>));
+            const pinned = () => document.querySelector<HTMLButtonElement>('[role="dialog"] [data-testid="modal-card-footer"] [data-testid="form-submit"]');
+            expect(document.querySelectorAll('[data-testid="form-submit"]')).toHaveLength(1);
+            expect(pinned()?.disabled).toBe(true);
+            const field = document.querySelector<HTMLInputElement>('[data-testid="form-field"]')!;
+            await act(async () => {
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Shop');
+                field.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+            expect(pinned()?.disabled).toBe(false);
+        } finally {
+            await act(async () => root.unmount());
+            container.remove();
+        }
+    });
+
     it.each([false, true])('reports bottom-sheet placement %s when dismissal is unavailable', async (isBottomSheet) => {
         const host = createPluginUiPrivatePresentationHost(undefined);
         const hook = await renderHook(() => ({

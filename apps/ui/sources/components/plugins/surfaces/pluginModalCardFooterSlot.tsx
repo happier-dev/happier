@@ -44,13 +44,14 @@ export function usePluginModalCardFooterSlot() {
   return store;
 }
 
+/** The footer the hosted form offers now, for a card that has none until its form does. */
+export function useOfferedPluginModalCardFooter(store: FooterStore) {
+  return React.useSyncExternalStore(store.subscribe, store.get, store.get);
+}
+
 export function PluginModalCardFooterSlot(
   props: Readonly<{ store: FooterStore; fallback: React.ReactNode }>,
 ) {
-  const footer = React.useSyncExternalStore(
-    props.store.subscribe,
-    props.store.get,
-    props.store.get,
-  );
+  const footer = useOfferedPluginModalCardFooter(props.store);
   return <>{footer ?? props.fallback}</>;
 }
