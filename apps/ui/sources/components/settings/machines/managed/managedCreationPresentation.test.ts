@@ -13,6 +13,7 @@ import {
   managedCreationSetup,
   managedReceiptPowerIntents,
   isManagedCreationStateRowVisible,
+  isManagedMachineListArchived,
   isManagedGuestPayloadStale,
   resolveManagedSetupMainStep,
 } from './managedCreationPresentation';
@@ -400,6 +401,16 @@ describe('managed creation presentation', () => {
     it('says why nothing was created', () => {
       expect(describeManagedCreation({ ...machine, resource: undefined, enrolledMachineId: undefined, allocation: 'confirmed-absent',
         homeCreation: { errorCode: 'insufficient_credits' } })).toMatchObject({ cause: t('session.startFailure.cause.insufficient_credits'), actions: ['remove'] });
+    });
+    it('says why the Home gave a computer up, while it is removed and after', () => {
+      const givenUp = { ...machine, resource: undefined, enrolledMachineId: undefined, controller: undefined, homeStop: true as const,
+        creationState: 'canceled' as const, desired: 'delete' as const, homeCreation: { errorCode: 'machine_registration_unconfirmed' } };
+      const cause = t('managedMachines.creation.registrationUnconfirmed');
+      const removing = describeManagedCreation({ ...givenUp, cleanup: { disposition: 'pending', reason: 'creation_canceled' } });
+      expect(removing).toMatchObject({ tone: 'pending', cause, detail: t('managedMachines.cleanup.running') });
+      const gone = describeManagedCreation({ ...givenUp, allocation: 'confirmed-absent' });
+      expect(gone).toMatchObject({ tone: 'warning', line: cause, word: t('inbox.actionOperations.status.failed'), actions: ['remove'] });
+      expect(isManagedMachineListArchived({ ...givenUp, allocation: 'confirmed-absent' })).toBe(true);
     });
     it('keeps quiet about it while the machine is on', () => {
       expect(describeManagedCreation({ ...stopped, desired: 'start', startRefusal: 'insufficient_credits',

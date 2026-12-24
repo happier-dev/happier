@@ -158,7 +158,7 @@ export function managedConfirmedAbsenceState(machine: Pick<ManagedMachineReadSna
         ? machine.observation.observedAt : undefined;
     return machine.resource || machine.enrolledMachineId || deletedAt !== undefined
         ? { kind: 'absent', ...(deletedAt === undefined ? {} : { deletedAt }) } : machine.creationState === 'canceled'
-            ? { kind: 'creationCanceled' } : { kind: 'notCreated', ...(refusal ? { refusal } : {}) };
+            ? { kind: 'creationCanceled', ...(refusal ? { refusal } : {}) } : { kind: 'notCreated', ...(refusal ? { refusal } : {}) };
 }
 
 /** A computer that runs in a cloud: the plan's included hours pay for it, or its provider bills an account. */
@@ -175,6 +175,11 @@ export function managedCreationState(machine: ManagedMachineReadSnapshotV1, cont
         const ended = managedConfirmedAbsenceState(machine);
         return ended.kind === 'absent' && machine.desired !== 'delete' && !machine.workspaceAttachment && isManagedCloudComputer(machine)
             ? { ...ended, deletable: true } : ended;
+    }
+    // The Home pays for the computer it provides and removes it by itself; the person only needs to know why.
+    if (machine.homeStop && machine.creationState === 'canceled' && machine.cleanup?.disposition === 'pending') {
+        const refusal = managedStartRefusal(machine);
+        return { kind: 'deleting', ...(refusal ? { refusal } : {}) };
     }
     if (machine.cleanup) return machine.creationState === 'canceled' && machine.cleanup.disposition === 'pending'
         ? { kind: 'creationCanceledCleanup', cost: resolveManagedConfigurationCost({ ...machine.reviewedFacts, provider: context.provider ?? null }) }

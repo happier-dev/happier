@@ -31,7 +31,7 @@ export type ManagedLifecycleState =
   | Readonly<{ kind: 'observationUnavailable' }>
   | Readonly<{ kind: 'creationCanceledCleanup'; cost?: ManagedCost }>
   /** Canceled before any resource was made: nothing exists, so nothing "no longer exists". */
-  | Readonly<{ kind: 'creationCanceled' }>
+  | Readonly<{ kind: 'creationCanceled'; refusal?: string }>
   /** Creation settled without a bound native resource. */
   | Readonly<{ kind: 'notCreated'; refusal?: string }>
   | Readonly<{ kind: 'stopPending' }>
@@ -58,7 +58,8 @@ export type ManagedLifecycleState =
   | Readonly<{ kind: 'draining' }>
   | Readonly<{ kind: 'cleanupPending'; reason?: string; cost?: ManagedCost }>
   /** The Home is still deleting it. */
-  | Readonly<{ kind: 'deleting' }>
+  /** `refusal`: why the Home gave up making it, so it removes what is left. */
+  | Readonly<{ kind: 'deleting'; refusal?: string }>
   /** `keyMayHaveChanged`: the provider doesn't find it, which another team's key says of every machine. */
   | Readonly<{ kind: 'cleanupUnknown'; keyMayHaveChanged?: true }>
   /** Happier no longer tries to delete it: what may be left at the provider is for the person to delete. */
@@ -260,9 +261,11 @@ export function describeManagedLifecycleState(
         'checkNow',
       ]);
     case 'creationCanceled':
-      return { ...present('neutral', { detail: t('managedMachines.creation.canceledBeforeCreate') }, [
-        'remove',
-      ]), word: t('managedMachines.creation.canceledShort') };
+      return state.refusal
+        ? { ...present('warning', { cause: state.refusal }, ['remove']), word: t('inbox.actionOperations.status.failed') }
+        : { ...present('neutral', { detail: t('managedMachines.creation.canceledBeforeCreate') }, [
+          'remove',
+        ]), word: t('managedMachines.creation.canceledShort') };
     case 'notCreated':
       return { ...present(state.refusal ? 'warning' : 'neutral', { cause: state.refusal, detail: t('managedMachines.inspect.notCreated') }, ['remove']),
         word: t('managedMachines.inspect.notCreated') };
@@ -333,7 +336,7 @@ export function describeManagedLifecycleState(
         { title: t('managedCleanup.pendingTitle') },
       ), word: t('managedMachines.creation.cleanupPendingShort') };
     case 'deleting':
-      return present('pending', { detail: t('managedMachines.cleanup.running') }, ['checkNow', 'remove', 'openProvider']);
+      return present('pending', { cause: state.refusal, detail: t('managedMachines.cleanup.running') }, ['checkNow', 'remove', 'openProvider']);
     case 'cleanupUnknown':
       return { ...present(
         'warning',

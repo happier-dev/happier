@@ -103,8 +103,8 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
     const retrySetup = mainStep === 'setup' ? props.setupRecovery?.retry : undefined;
     const skipSetup = mainStep === 'setup' && setup?.recoveryActions.includes('continueWithoutSetup') ? props.setupRecovery?.skip : undefined;
     const { pending: setupActionPending, disabled: setupActionsDisabled } = props.setupRecovery ?? {};
-    // A local machine runs on its controller and never bills; "may bill" would contradict its receipt.
-    const mayBill = resolveManagedConfigurationCost({ ...machine.reviewedFacts, provider: props.provider ?? null }).kind !== 'local';
+    // A local machine runs on its controller and never bills; "may bill" would contradict its receipt. The Home pays for its own.
+    const mayBill = !machine.homeStop && resolveManagedConfigurationCost({ ...machine.reviewedFacts, provider: props.provider ?? null }).kind !== 'local';
     // Native identity is for finding a resource Happier may have lost; a healthy one is already named by its size and image.
     const needsRecovery = Boolean(machine.recovery) || machine.creationState !== 'active' || machine.allocation === 'may-exist' || Boolean(machine.cleanup);
     const installationRetryOnly = !(operation && status) && canRetryInstallation && Boolean(props.handlers?.reinstall);
