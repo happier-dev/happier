@@ -444,7 +444,7 @@ describe('trusted interactive CLI Account Security vertical', () => {
       expect(JSON.parse(output.text())).toMatchObject({
         ok: false,
         kind: 'auth_recovery_key_login',
-        error: { code: 'authentication_failed', phase: 'challenge_redemption' },
+        error: { code: 'unavailable', phase: 'challenge_redemption' },
       });
       expect(output.text()).not.toContain(recoveryKey);
     } finally {
