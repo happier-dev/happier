@@ -12,6 +12,7 @@ import { openAiConnectedAccountRuntime } from '../../../../openai/src/auth/conne
 import { createKimiConnectedAccountRuntime } from '../../../../kimi/src/connectedAccounts/runtime.js';
 import { createXaiConnectedAccountRuntime } from '../../../../grok/src/connectedAccounts/runtime.js';
 import { CODEBUDDY_KEY_ACCOUNTS } from './connectedAccounts.js';
+import { CODEBUDDY_PROVIDER_OWNED_ENV_KEYS } from './launchSettings.js';
 import { CODEBUDDY_ACP_RUNTIME_DECLARATION } from '../acp/runtimeDeclaration.js';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol';
 import { projectConnectedAccountHostAccessScopes } from '@happier-dev/cli-common/connectedAccounts';
@@ -75,7 +76,9 @@ describe('CodeBuddy selected native API keys', () => {
             const nativeRequest = entry === 'provider' ? { ...request, launchEnvironment: {
               values: { ...request.launchEnvironment?.values, CODEBUDDY_AUTH_TOKEN: 'fake-provider-bearer', CODEBUDDY_API_KEY: '' },
               unset: request.launchEnvironment?.unset ?? [],
-            } } : request;
+            // With a chosen account the host removes every inherited value under CodeBuddy's own names.
+            } } : { ...request, launchEnvironment: { values: request.launchEnvironment?.values ?? {},
+              unset: [...request.launchEnvironment?.unset ?? [], ...CODEBUDDY_PROVIDER_OWNED_ENV_KEYS] } };
             return native.sessions!.open(nativeRequest, { ...host, services: { ...host.services,
               connectedAccounts: accounts } });
           } } };
@@ -128,8 +131,9 @@ describe('CodeBuddy selected native API keys', () => {
     };
     const activation = await createPluginTestkit({ manifest: CODEBUDDY_PLUGIN.manifest, module: CODEBUDDY_PLUGIN });
     let options: AgentAcpRuntimeOptions | undefined;
+    let launched: AgentSessionOpenRequest['launchEnvironment'];
     const runtimeContext = { services: { connectedAccounts: accounts }, protocols: { acp: {
-      async open(_request: AgentSessionOpenRequest, native: AgentAcpRuntimeOptions) { options = native;
+      async open(request: AgentSessionOpenRequest, native: AgentAcpRuntimeOptions) { options = native; launched = request.launchEnvironment;
         return { async dispose() {}, async send() { return { status: 'admitted' }; }, watch() { return { dispose() {} }; } };
       },
     } } } as unknown as AgentRuntimeContext;
@@ -144,7 +148,7 @@ describe('CodeBuddy selected native API keys', () => {
       permissionIntent: { value: null, updatedAtMs: 0 }, options: {},
     } }, runtimeContext);
     try {
-      const env = options!.transport.env!;
+      const env = launched!.values;
       const native = JSON.parse(env.ACC_PRODUCT_CONFIG_V3);
       expect(native.models).toEqual([expect.objectContaining({ id: 'selected-model', api: row.api, url: row.url, apiKey: row.key, supportsToolCall: true })]);
       expect(native.models[0].supportsReasoning).not.toBe(true);

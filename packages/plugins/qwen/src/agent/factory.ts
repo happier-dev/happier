@@ -28,12 +28,16 @@ async function prepare(
       unset: request.launchEnvironment?.unset.filter(name => name.toUpperCase() !== key) ?? [],
     };
   }
+  if (account) {
+    // The host removes inherited values under these names, so the chosen account's own stand among the start's values.
+    launchEnvironment = { values: { ...request.launchEnvironment?.values, ...account.env },
+      unset: (request.launchEnvironment?.unset ?? []).filter(name => !Object.hasOwn(account.env, name.toUpperCase())) };
+  }
   const providerArgs = providerBinding ? qwenProviderLaunchArgs(providerBinding) : [];
   const nativeSandbox = request.configuration?.nativeSandbox;
   const options: AgentAcpRuntimeOptions = { transport: { kind: 'stdio',
     executable: { kind: 'systemTool', id: QWEN_ACP_COMMAND.toolId }, args: [...QWEN_ACP_COMMAND.args, ...providerArgs, ...(account?.args ?? [])],
-    ...(account || nativeSandbox !== undefined ? { env: { ...(account?.env ?? {}),
-      ...(nativeSandbox === undefined ? {} : { QWEN_SANDBOX: nativeSandbox === 'on' ? 'true' : 'false' }) } } : {}) },
+    ...(nativeSandbox !== undefined ? { env: { QWEN_SANDBOX: nativeSandbox === 'on' ? 'true' : 'false' } } : {}) },
   definition: { ...definition, ...(account?.models ? { models: account.models } : {}), ...(providerBinding ? {
     models: qwenProviderModelControls(providerBinding),
     sessionUpdates: { ...definition.sessionUpdates, project: definition.sessionUpdates?.project ?? (() => null),

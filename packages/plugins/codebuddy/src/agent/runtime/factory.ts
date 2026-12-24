@@ -43,14 +43,17 @@ async function prepare(request: Pick<AgentSessionOpenRequest, 'cwd' | 'launchEnv
     && canonicalizePathSync(request.cwd) === canonicalizePathSync(resolveHomeDirFromEnvironment(environment));
   const ownSettingsArgs = ownSettingsOnly ? ['--setting-sources', 'user'] : [];
   const env = account || request.providerBinding
-    ? { ...readCodeBuddySavedEnvironment({ environment, ...(ownSettingsOnly ? {} : { cwd: request.cwd }) }), ...account?.env } : undefined;
+    ? readCodeBuddySavedEnvironment({ environment, ...(ownSettingsOnly ? {} : { cwd: request.cwd }) }) : undefined;
+  // The host removes inherited values under these names, so the chosen account's own stand among the start's values.
+  const launchEnvironment = account ? { values: { ...launched, ...account.env },
+    unset: (request.launchEnvironment?.unset ?? []).filter(name => !Object.hasOwn(account.env, name.toUpperCase())) } : request.launchEnvironment;
   const options: AgentAcpRuntimeOptions = { transport: { ...transport, args: [...transport.args, ...ownSettingsArgs, ...(account?.args ?? nativeSettingsArgs)], ...(env ? { env } : {}) },
     prepareExternalTranscriptSource: ({ cwd, environment }) => prepareOpenedCodeBuddyTranscriptSource(cwd, environment),
     definition: { ...definition, toolNameResolver: resolveCodeBuddyAcpToolName, usage: createCodeBuddyPromptUsage(),
       sessionUpdates: { project: () => null,
         projectTerminalEvidence: (evidence) => projectCodeBuddyTerminalEvidence(evidence, { connectedAccount: Boolean(account) }) },
       ...(account ? { models: account.models } : {}) } };
-  return { options, dispose: () => account?.dispose() };
+  return { request: { launchEnvironment }, options, dispose: () => account?.dispose() };
 }
 
 export const createCodeBuddyAgentRuntime = ((_context: Parameters<AgentRuntimeFactory>[0]) => ({

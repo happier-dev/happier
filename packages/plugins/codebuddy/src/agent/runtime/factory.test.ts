@@ -123,9 +123,9 @@ describe('CodeBuddy with a chosen account or Provider and saved variables', () =
     mkdirSync(join(root, 'empty'));
     let env: Readonly<Record<string, string>> | undefined;
     let given = '';
-    const open = vi.fn(async (_request: unknown, { transport }: AgentAcpRuntimeOptions) => {
+    const open = vi.fn(async (request: AgentSessionOpenRequest, { transport }: AgentAcpRuntimeOptions) => {
       const args = transport.kind === 'stdio' ? transport.args ?? [] : [];
-      env = transport.kind === 'stdio' ? transport.env : undefined;
+      env = transport.kind === 'stdio' ? { ...transport.env, ...request.launchEnvironment?.values } : undefined;
       const settings = args[args.indexOf('--settings') + 1]!;
       given = settings.startsWith('{') ? settings : readFileSync(settings, 'utf8');
       return { async dispose() {} };
@@ -223,9 +223,8 @@ it.each(['session', 'run'] as const)('reopens the same CodeBuddy %s with the new
 
   for (const accountId of ['primary', 'backup']) {
     const account = { service, accountId };
-    const open = vi.fn(async (_request: unknown, { transport }: AgentAcpRuntimeOptions) => {
-      if (transport.kind !== 'stdio') throw new Error('Expected native stdio');
-      const model = JSON.parse(transport.env!.ACC_PRODUCT_CONFIG_V3!).models[0];
+    const open = vi.fn(async (request: AgentSessionOpenRequest) => {
+      const model = JSON.parse(request.launchEnvironment!.values.ACC_PRODUCT_CONFIG_V3!).models[0];
       expect(model.apiKey).toBe(`fixture-${accountId}`);
       return { async dispose() {} };
     });

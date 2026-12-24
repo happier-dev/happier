@@ -12,7 +12,7 @@ import * as plugin from '../manifest.js';
 import { anthropicConnectedAccountRuntime } from '../../../claude/src/connectedAccounts/anthropicRuntime.js';
 import { openAiConnectedAccountRuntime } from '../../../openai/src/auth/connectedAccountRuntime.js';
 import { geminiConnectedAccountRuntime } from '../../../gemini/src/connectedAccounts/runtime.js';
-import { QWEN_ACCOUNT_SOURCES, prepareQwenConnectedAccount } from './connectedAccount.js';
+import { QWEN_ACCOUNT_ENV_KEYS, QWEN_ACCOUNT_SOURCES, prepareQwenConnectedAccount } from './connectedAccount.js';
 import { QWEN_PROVIDER_SECRET_ENV_KEY } from './providerBinding.js';
 import { isFreeformModelIdAllowed } from '@happier-dev/agents';
 import { isDynamicModelProbeEnabled } from '../../../../../apps/cli/src/providers/probe/nativeCatalogCredential.js';
@@ -70,7 +70,9 @@ describe('Qwen native account launch', () => {
                 args: [...QWEN_ACP_COMMAND.args, ...(prepared.commandArgsSuffix ?? [])], env: prepared.environment },
                 definition: QWEN_ACP_RUNTIME_DEFINITION });
             })();
-            return native.sessions!.open(request, { ...host, services: { ...host.services,
+            // With a chosen account the host removes every inherited value under Qwen Code's own names.
+            return native.sessions!.open({ ...request, launchEnvironment: { values: request.launchEnvironment?.values ?? {},
+              unset: [...request.launchEnvironment?.unset ?? [], ...QWEN_ACCOUNT_ENV_KEYS, QWEN_PROVIDER_SECRET_ENV_KEY] } }, { ...host, services: { ...host.services,
               connectedAccounts: { ...host.services.connectedAccounts, ...accounts } } });
           } } };
         },
@@ -130,6 +132,7 @@ describe('Qwen native account launch', () => {
       async materialize(_purpose, request) { return row.runtime.materialize(request, materializationContext); },
     };
     let options: AgentAcpRuntimeOptions | undefined;
+    let launched: AgentSessionOpenRequest['launchEnvironment'];
     const credentialsDirectory = row.protocol === 'vertex-ai' ? await mkdtemp(join(tmpdir(), 'qwen-host-adc-')) : null;
     try {
       const credentialPath = credentialsDirectory ? join(credentialsDirectory, 'owned-by-host') : null;
@@ -141,8 +144,8 @@ describe('Qwen native account launch', () => {
       expect(factory).toBeTypeOf('function');
       if (!factory) return;
       const runtime = await factory({ plugin: { id: plugin.PLUGIN_MANIFEST.id, version: '0.0.0' }, agent: { id: 'qwen' }, signal: materializationContext.signal });
-      const context = { services: { connectedAccounts: accounts }, protocols: { acp: { async open(_request: AgentSessionOpenRequest, value: AgentAcpRuntimeOptions) {
-        options = value;
+      const context = { services: { connectedAccounts: accounts }, protocols: { acp: { async open(request: AgentSessionOpenRequest, value: AgentAcpRuntimeOptions) {
+        options = value; launched = request.launchEnvironment;
         return { async dispose() {}, async send() { return { status: 'admitted' }; }, watch() { return { dispose() {} }; } };
       } } } } as unknown as AgentRuntimeContext;
       const session = await runtime.sessions!.open({ kind: 'create', cwd: '/fixture',
@@ -151,7 +154,7 @@ describe('Qwen native account launch', () => {
         model: { value: 'gpt-4.1-nano', updatedAtMs: 1, selectionSource: 'explicit' }, mode: { value: null, updatedAtMs: 0 },
         permissionIntent: { value: null, updatedAtMs: 0 }, options: {},
       } }, context);
-      const env = options!.transport.env!;
+      const env = launched!.values;
       const settingsPath = env.QWEN_CODE_SYSTEM_SETTINGS_PATH;
       const settings = JSON.parse(readFileSync(settingsPath, 'utf8'));
       // Qwen Code lets a `.env` above the project replace variables it names, so neither the key nor the address may
