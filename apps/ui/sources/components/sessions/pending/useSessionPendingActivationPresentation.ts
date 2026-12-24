@@ -17,7 +17,7 @@ const EMPTY_STORAGE_SCOPE = Object.freeze({});
  */
 export function useSessionPendingActivationPresentation(input: Readonly<{
     sessionId: string;
-    session: Pick<Session, 'active' | 'activeAt' | 'archivedAt' | 'pendingActivationAuthorization' | 'pendingActivationFailureDetails' | 'lastRuntimeIssue'>;
+    session: Pick<Session, 'active' | 'activeAt' | 'archivedAt' | 'pendingActivationAuthorization' | 'pendingActivationFailureDetails' | 'lastRuntimeIssue' | 'runtimePlacement'>;
     /** The Session's owner metadata view (explicit stop lives there); null when unreadable. */
     ownerMetadata: unknown;
     /** Canonical Machine reachability; `null` while unknown. */
@@ -37,7 +37,9 @@ export function useSessionPendingActivationPresentation(input: Readonly<{
         [input.sessionId],
     );
     const resumingAt = useStorage(state => state.sessions[input.sessionId]?.resumingAt ?? null, resumingScope);
-    const { session, ownerMetadata, machineReachable, canWrite, canStart, pendingMessages, suppressed } = input;
+    const { session, ownerMetadata, canWrite, canStart, pendingMessages, suppressed } = input;
+    // A cloud Session on the Home has no Machine to reach.
+    const machineReachable = session.runtimePlacement?.kind === 'home' ? true : input.machineReachable;
     const deliveryFailure = React.useMemo(() => resolveSessionDeliveryFailure(pendingMessages, session, input.machineAccessRemoved === true),
         [input.machineAccessRemoved, pendingMessages, session.active, session.activeAt, session.pendingActivationAuthorization,
             session.pendingActivationFailureDetails, session.lastRuntimeIssue]);
