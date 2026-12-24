@@ -14787,6 +14787,8 @@ describe('startDaemonSessionControlRuntime', () => {
         let now = receivedAtMs;
         const readCredential = vi.spyOn(axios, 'get').mockImplementation(async url => {
             const path = new URL(String(url)).pathname;
+            if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
+                signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
             if (path !== '/v4/connect/qualified/credential') throw new Error(`Unexpected native allowance read: ${path}`);
             credentialReads += 1;
             if (variant === 'raw-zero') now = receivedAtMs + 30_000;
@@ -15074,6 +15076,8 @@ describe('startDaemonSessionControlRuntime', () => {
                 members: [{ v: 1, connectedAccountId: 'primary', priority: 1, enabled: true, state: {}, createdAt: 1, updatedAt: 1 }],
             } } };
 
+            if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
+                signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
             if (path !== '/v4/connect/qualified/credential') throw new Error(`Unexpected group usage HTTP read: ${path}`);
             if (receivingRawZero) {
                 await Promise.resolve();
@@ -15094,7 +15098,7 @@ describe('startDaemonSessionControlRuntime', () => {
             machineId: 'machine-usage-policy',
             credentials: {
                 token: 'token-daemon',
-                encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
+                encryption: null,
             },
             api: {
                 getAccountEncryptionMode: vi.fn(async () => 'plain'),
@@ -15527,7 +15531,8 @@ describe('startDaemonSessionControlRuntime', () => {
                 ref: { service: CODEX_QUALIFIED_SERVICE, accountId: 'work' },
                 authenticationModeId: 'oauth', configurationRevision: 'cfg-work',
                 revisionSemantics: 'revisioned', credentialRevision,
-                content: { t: 'plain', v: connectedCredential }, metadata: { scopes: [] },
+                content: { t: 'plain', v: connectedCredential },
+                metadata: { providerIdentity: { accountId: 'acct_shutdown_adopted' }, scopes: [] },
             }) };
         });
         const writeProviderAccountUsage = vi.spyOn(axios, 'post').mockResolvedValue({
