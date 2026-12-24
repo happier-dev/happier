@@ -305,6 +305,51 @@ it('shows the saved custom schedule for the stable Environment before a deployme
   } finally { await screen.unmount(); account.dispose(); }
 });
 
+it('asks object storage for its place first, and never reviews free space for it', async () => {
+  await homes.reset();
+  const serverId = await homes.addHome({ name: 'Bucket backup', serverUrl: 'https://bucket-backup.test',
+    accountId: 'alice', currentAccount: true });
+  const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+  const account = await captureLazyActionAccountContext(serverId);
+  const initial = createDeploymentEnvironmentDetailV1();
+  const detail = { ...initial, environment: { ...initial.environment, serverId },
+    runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(initial) ?? null, memberVersions: {}, secretRevisions: [], builtInUrls: [] };
+  await publishMachineInventoryForTest(account.accountLifetime.scope,
+    [...new Set([...(detail.runtimeTargetLink?.machines ?? []), detail.environment.controllerMachineId])]
+      .flatMap(id => id ? [createMachineFixture({ id, activeAt: Date.now() })] : []));
+  const definition = declaredDestination('s3');
+  if (!definition) throw new Error('Expected S3 destination');
+  const destination = { id: `${PLUGIN_MANIFEST.id}/${definition.id}`, pluginId: PLUGIN_MANIFEST.id,
+    pluginVersion: PLUGIN_MANIFEST.version, definition };
+  const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+    familiesById: { backupDestinations: { family: 'backupDestinations', entriesById: { [destination.id]: destination } } } });
+  transport.read.mockImplementation((request: { method: string }) => {
+    if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE)
+      return DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1, projection });
+    throw new Error(`Object storage has no path to read: ${request.method}`);
+  });
+  const { storage } = await import('@/sync/domains/state/storageStore');
+  const { endpointStatus } = storage.getState();
+  storage.setState({ endpointStatus: 'online' });
+  const sources = [{ kind: 'volume' as const, sourceId: 'content', service: 'web', volume: 'content', consistency: 'stopDuringCopy' as const }];
+  const configuration = DeploymentBackupConfigurationV1Schema.parse({ configRevision: 1,
+    destinationRef: { pluginId: destination.pluginId, localId: definition.id }, occurrenceId: definition.id,
+    config: { endpoint: 'https://s3.test', region: 'eu', addressing: 'path', bucket: 'acme-backups', prefix: 'shop/' },
+    credentialBindings: [], sources, ownership: { environmentId: detail.environment.id, prefix: '' }, retention: { kind: 'keepEverything' } });
+  const screen = await renderScreen(<DeploymentBackupDestinationRow detail={detail} configuration={configuration}
+    lifetime={account.accountLifetime} actions={null} testID="bucket" />);
+  try {
+    await vi.waitFor(() => expect(screen.findAllByType(Item).find(row => row.props.testID === 'bucket.destination')?.props.subtitle)
+      .toContain('acme-backups'));
+    expect(screen.findAllByType(SurfaceStateCard)).toHaveLength(0);
+    await act(async () => screen.update(<DeploymentBackupSetupSheet detail={detail} destination={destination} machine="Machine"
+      lifetime={account.accountLifetime} sourceChoices={sources} review={{ pendingId: null, request() {}, open() {} }}
+      configure={vi.fn<ConfigureProps['configure']>()} onChanged={() => {}} onClose={() => {}} testID="bucket-setup" />));
+    expect(screen.findAllByType(HappierInputField).map(field => field.props.field.path))
+      .toEqual(['endpoint', 'bucket', 'prefix', 'region', 'addressing']);
+  } finally { await screen.unmount(); storage.setState({ endpointStatus }); account.dispose(); }
+});
+
 it('keeps schedule setup off the screen when the Environment has no controller Machine', async () => {
   await homes.reset();
   const serverId = await homes.addHome({ name: 'Hosted backup schedules', serverUrl: 'https://hosted-backup-schedules.test',

@@ -10,6 +10,8 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { formatAutomationScheduleLabel } from '@/components/automations/list/automationListFormatting';
 import { t } from '@/text';
 import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { BACKUP_VAULT_DESTINATION_REF_V1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 
@@ -257,6 +259,28 @@ describe('Backup destination setup fields', () => {
         expect(configure.mock.calls.map(([draft]) => draft.intent)).toEqual(['test', 'save']);
         expect(onConfigured).toHaveBeenCalledTimes(2);
         expect(onClose).toHaveBeenCalledOnce();
+    });
+
+    it('turns Test, not Save, while it tests, and says what it found beside the buttons', async () => {
+        let answer: ((value: Awaited<ReturnType<ConfigureProps['configure']>>) => void) | undefined;
+        const configure = vi.fn<ConfigureProps['configure']>(() => new Promise(resolve => { answer = resolve; }));
+        const screen = await renderScreen(<DeploymentBackupSetupSheet detail={environmentDetail()} destination={destination}
+            sourceChoices={[{ kind: 'dump', sourceId: 'database', service: 'database', consistency: 'logical' }]}
+            machine="Controller" review={{ pendingId: null, request() {}, open() {} }} configure={configure}
+            onChanged={() => {}} onClose={() => {}} testID="setup" />);
+        await act(async () => screen.findAllByType(HappierInputField).find(entry => entry.props.field.path === 'layout')!.props.onChange('modern'));
+        const turning = (testID: string) => screen.findAllByType(RoundButton).find(entry => entry.props.testID === testID)?.props.loading === true;
+        await screen.pressByTestIdAsync('setup.test');
+        expect([turning('setup.test'), turning('setup.save')]).toEqual([true, false]);
+        await act(async () => { answer?.({ kind: 'tested', test: { kind: 'failed', step: 'repository', reason: 'native_failed', nativeExitCode: 1,
+            remedy: 'review_destination' } }); });
+        const footer = screen.findAllByType(ModalCardFooterActions)[0]!;
+        const line = t('projects.deployments.settingsSections.destinationNativeFailed');
+        expect(footer.props.status).toBe(line);
+        expect(screen.getTextContent().split(line)).toHaveLength(2);
+        await screen.pressByTestIdAsync('setup.save');
+        expect([turning('setup.test'), turning('setup.save')]).toEqual([false, true]);
+        await screen.unmount();
     });
 
     it('offers to initialize a repository only after Test found none there (PAGE-ACCEPT-176 D20)', async () => {

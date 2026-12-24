@@ -362,7 +362,7 @@ export function DeploymentBackupDestinationRow(props: Readonly<{
     {tested?.registryLabel && props.onOpenRecovery ? <Item testID={`${props.testID}.destination.recovery`}
       title={tested.registryLabel} onPress={() => props.onOpenRecovery?.('registryCredentials')} /> : null}
     {/* Free space belongs to a destination it can name; an unreadable destination has said Unavailable once. */}
-    {destination ? <BackupPathCapacityReview capacity={pathCapacity.capacity}
+    {destination && keepsOnDisk(destination) ? <BackupPathCapacityReview capacity={pathCapacity.capacity}
       machine={pathCapacity.machineName} testID={`${props.testID}.destination`} /> : null}
     {destination?.definition.locality === 'local' ? <Item testID={`${props.testID}.destination.localWarning`}
       mode="info" title={t('projects.deployments.settingsSections.setupLocalWarning')}
@@ -491,6 +491,8 @@ const BACKUP_RECEIVER_SUPPLIED_INPUTS = Object.freeze(['senderPublicKey']);
 const destinationFieldOptions = buildSessionActionFieldOptionsResolver({});
 
 type BackupDestination = NonNullable<NonNullable<ReturnType<typeof usePluginUiProjectionCurrentness>['pluginUiProjection']>['backupDestinationsById']>[string];
+/** Free space belongs to a disk (a Machine folder, an SFTP host); an object-storage bucket has none to read. */
+const keepsOnDisk = (destination: BackupDestination) => destination.definition.resticTransport !== 's3';
 /** The destination's fields as its form: the plugin's own words where it declares them, the schema's names for the rest. */
 function readDestinationInputHints({ pluginId, definition }: BackupDestination, localize: PluginLocalizedTextResolver) {
   return deriveActionInputHints(definition.configSchema, definition.fieldHints
@@ -795,7 +797,7 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
         } else onClose();
       }
       return { ok: true };
-    });
+    }, intent);
   }, [configuration, configure, busy, configured, change.press, scheduleChange.press, backupSchedule, current, onChanged, onConfigured,
     destination, bindings, destinationSetup, onClose, serverId]);
   const saveIntent = React.useCallback(() => {
@@ -835,10 +837,14 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
       source: { kind: 'secret', ref: selection.ref, resourceRevision: selection.resourceRevision } }]); setResult(null); }
   };
   const repositoryMissing = result?.kind === 'tested' && result.test.kind === 'failed' && result.test.reason === 'repository_missing';
+  const testing = change.running && change.outcomeAt === 'test';
+  // What Test found stands beside the buttons: the place it tested may have scrolled out of view.
+  const tested = !busy && result?.kind === 'tested' ? testOutcome(result.test).line : null;
   const footer = React.useMemo(() => <ModalCardFooterActions cancel={{ onPress: onClose, testID: `${id}.cancel`, disabled: busy }}
+    status={tested} statusTestID={`${id}.tested`}
     note={busy ? null : incompleteReason} noteTestID={`${id}.incomplete`}>
     {intent ? null : <SectionActionButton testID={`${id}.test`} title={t('projects.deployments.settingsSections.destinationTest')}
-      disabled={!complete || locked} onPress={() => submit('test')} />}
+      disabled={!complete || locked} loading={testing} onPress={() => submit('test')} />}
     {/* Creating a repository is offered only once Test or Save found none there, so its review names the creation. */}
     {/* When none was found there, creating one and saving is the sheet's one way forward (R15-D3). */}
     {/* While it works, the button says so in words rather than turning into dots (R18 Backups). */}
@@ -847,8 +853,8 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
         : 'projects.deployments.settingsSections.setupInitializeAndSave')}
       disabled={!complete || locked} onPress={() => submit('initializeAndSave')} />
       : <RoundButton testID={`${id}.save`} size="normal" title={t('projects.deployments.settingsSections.setupSave')}
-        disabled={!complete || locked} loading={busy} onPress={intent ? saveIntent : () => submit('save')} />}
-  </ModalCardFooterActions>, [onClose, id, busy, locked, complete, submit, intent, saveIntent, repositoryMissing, incompleteReason]);
+        disabled={!complete || locked} loading={busy && !testing} onPress={intent ? saveIntent : () => submit('save')} />}
+  </ModalCardFooterActions>, [onClose, id, busy, locked, complete, submit, intent, saveIntent, repositoryMissing, incompleteReason, testing, tested]);
   const chrome = React.useMemo(() => ({ kind: 'card' as const, footer }), [footer]);
   useModalCardChrome(setChrome, chrome);
   React.useEffect(() => () => setChrome?.(null), [setChrome]);
@@ -883,7 +889,6 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
       subtitle={t('projects.deployments.settingsSections.setupMovedBody')} subtitleLines={0} /> : null}
     {destination.definition.locality === 'local' ? <Item mode="info" title={t('projects.deployments.settingsSections.setupLocalWarning')}
       subtitle={retention?.kind === 'keepEverything' ? t('projects.deployments.settingsSections.setupLocalGrowth') : undefined} /> : null}
-    {/* Free space belongs to a disk (a Machine folder, an SFTP host); an object-storage bucket has none to read. */}
     {anotherMachine ? <>
       <SessionMachineField serverId={serverId} testID={`${id}.receiver`} machines={receiverMachines}
         title={t('projects.deployments.settingsSections.setupReceiverMachine')}
@@ -909,12 +914,13 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
     {/* Free space reads under the folder it is for, before Test as after it, so it never moves (R17-D9). A folder on
         this Machine has nothing to say about free space until there is a directory to read it for (R16-D7);
         a disk elsewhere keeps pointing to the Machine that owns it. */}
-    {!result?.review?.capacity && (anotherMachine || (destination.definition.resticTransport !== 's3'
+    {!result?.review?.capacity && (anotherMachine || (keepsOnDisk(destination)
       && (destination.definition.locality !== 'local' || (typeof fields.path === 'string' && fields.path.trim() !== '')))) ? <BackupPathCapacityReview
       capacity={pathCapacity.capacity} machine={pathCapacity.machineName || props.machine} testID={id} /> : null}
-    {/* What Test found reads under the place it tested, where the person is looking (R15-D3). */}
-    <DeploymentBackupConfigurationResult result={result} machine={pathCapacity.machineName || props.machine} testID={id}
-      capacity={result?.review?.capacity ? pathCapacity.capacity : undefined} />
+    {/* What Test found is the footer's; only the free space it read stays under the folder it is for. */}
+    <DeploymentBackupConfigurationResult result={result?.kind === 'tested' ? null : result} testID={id}
+      machine={pathCapacity.machineName || props.machine}
+      capacity={result?.review?.capacity ? pathCapacity.capacity ?? result.review.capacity : undefined} />
     {sourceChoices.length ? <ItemGroup title={t('projects.deployments.backupSources')}>
       {sourceChoices.map(choice => {
         const managedLinkId = readDeploymentBackupManagedTargetLinkIdV1([choice]);

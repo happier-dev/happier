@@ -14,11 +14,11 @@ function s3Destination(title: PluginLocalizedStringV2, endpoint?: string, region
     fieldHints: { fields: [
       { path: 'endpoint', title: { key: 'bundledPlugins.backupDestinations.text.endpoint', fallback: 'Endpoint' }, widget: 'text' as const, required: true,
         ...(endpoint ? { defaultValue: endpoint, description } : {}) },
+      { path: 'bucket', title: { key: 'bundledPlugins.backupDestinations.text.bucket', fallback: 'Bucket' }, widget: 'text' as const, required: true },
+      { path: 'prefix', title: { key: 'bundledPlugins.backupDestinations.text.prefix', fallback: 'Prefix' }, widget: 'text' as const, required: true },
       { path: 'region', title: { key: 'bundledPlugins.backupDestinations.text.region', fallback: 'Region' }, widget: 'text' as const, ...(region ? { defaultValue: region } : {}) },
       { path: 'addressing', title: { key: 'bundledPlugins.backupDestinations.text.addressingStyle', fallback: 'Addressing style' }, widget: 'select' as const, options: S3_DESTINATION_ADDRESSING_OPTIONS,
         ...(addressing ? { defaultValue: addressing } : {}) },
-      { path: 'bucket', title: { key: 'bundledPlugins.backupDestinations.text.bucket', fallback: 'Bucket' }, widget: 'text' as const, required: true },
-      { path: 'prefix', title: { key: 'bundledPlugins.backupDestinations.text.prefix', fallback: 'Prefix' }, widget: 'text' as const, required: true },
     ] },
     credentialRoles: S3_DESTINATION_CREDENTIAL_ROLES, resticTransport: 's3' as const, locality: 'unknown' as const,
     actions: { test: { kind: 'hostAction' as const, actionId: 'deployments.backups.test' as const },
