@@ -5,7 +5,7 @@ import { createDeferred, renderHook } from '@/dev/testkit';
 import { act } from 'react-test-renderer';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { upsertServerProfileOnly } from '@/sync/domains/server/serverRuntime';
 import { settingsParse } from '@/sync/domains/settings/settings';
@@ -178,7 +178,10 @@ describe('MCP destination-backed settings hook', () => {
             if (path === '/health' || path === '/v1/auth/ping') return Response.json({});
             if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
             if (path === '/v1/account/encryption') return Response.json({ mode, updatedAt: 0 });
-            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 7 }));
+            // The next read asks the Home for its encryption identity, so both answers change together.
+            if (path === '/v1/account/encryption/currentness') return Response.json(mode === 'plain'
+                ? createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 7 })
+                : createLegacyAccountEncryptionCurrentnessFixture({ secret: new Uint8Array(32).fill(7) }));
             if (path === '/v2/account/settings') return Response.json({ version: 7, content: { t: 'plain', v: {} } });
             if (path === PROFILE_TRANSFER_ROUTE_V1) return Response.json({ status: 'absent' });
             if (path === '/v1/account/entity-rows/mcp') return Response.json({ status: 'present', revision: 3,

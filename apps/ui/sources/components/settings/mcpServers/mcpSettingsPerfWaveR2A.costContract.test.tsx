@@ -141,7 +141,7 @@ vi.mock('./add/McpPasteInput', () => ({
 }));
 
 vi.mock('./add/useMcpServerDraft', () => ({
-    useMcpAddBinding: () => ({ scope: { serverId: 's1', accountId: 'a1' }, isCurrent: () => true, current: true, resolving: false }),
+    useMcpAddBinding: () => ({ scope: { serverId: 's1', accountId: 'a1' }, isCurrent: () => true, current: true, displayed: true, resolving: false }),
     useMcpServerDraft: () => {
         spyState.useMcpServerDraftCalls += 1;
         return {
@@ -286,6 +286,7 @@ vi.mock('./add/useMcpAddSuggestions', () => ({
 
 vi.mock('@/registries/useRegistrySourcesSlot', () => ({
     useRegistrySourcesSlot: () => ({ sources: [], sourceIds: undefined, selection: 'all' }),
+    useRegistrySourcesSlotWithSources: () => ({ sources: [], sourceIds: undefined, selection: 'all' }),
 }));
 
 import { useRegistrySuggestions } from '@/registries/useRegistrySuggestions';
