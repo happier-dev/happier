@@ -301,7 +301,11 @@ describe('mounted change-request header and Overview', () => {
         // The Review card on Overview leads straight into the one Publish step, wherever this source keeps it.
         const forge = source.pluginId === AZURE_DEVOPS_PLUGIN.manifest.id ? 'Azure DevOps' : 'GitLab';
         expect(await view.queryByRole('radio', { name: 'Approve' })).toBeUndefined();
-        await act(async () => { await view.press(await view.findByRole('button', { name: `Publish to ${forge}…` })); });
+        const publish = await view.findByRole('button', { name: `Publish to ${forge}…` });
+        // The fold of the ask's text never reaches the Review card, so pressing the card cannot unfold the page under it.
+        const ask = document.querySelector('[data-testid="triage-story-ask-body"]')!;
+        expect(ask.textContent).not.toContain(`Publish to ${forge}…`);
+        await act(async () => { await view.press(publish); });
         await expect(view.findByRole('radio', { name: 'Approve' })).resolves.toBeDefined();
         await expect(view.getByText(`Nothing is posted to ${forge} until you press Publish.`)).resolves.toBeDefined();
         // Publishing is one task with one way out, and its bar stays at the foot while everything above it scrolls.

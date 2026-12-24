@@ -415,6 +415,10 @@ function OverviewPanel({
 
   return (
       <TriageDetailStory kind={!story ? undefined : input.observation.entryRef.kindId === 'issue' ? 'report' : 'ask'}
+        lead={input.observation.entryRef.kindId === 'merge-request' && (input.admittedReview || input.reviewSkip)
+          ? <TriageHappierReviewSummary admittedReview={input.admittedReview} reviewSkip={input.reviewSkip} requestKind="mergeRequest"
+              observedHead={input.observation.snapshot.reviewRevision?.headSha} publish={{ forgeName: 'GitLab', panel: 'actions' }} />
+          : null}
         changes={!story || input.observation.entryRef.kindId === 'issue' ? null : <GitlabStoryChanges input={input} />}
         checks={pipelines === undefined || input.observation.entryRef.kindId === 'issue' ? null : <GitlabStoryChecks {...pipelines} />}>
         {controller.failure === null ? null : (
@@ -475,10 +479,6 @@ function OverviewPanel({
               )}
             </Stack>
           )}
-        {input.observation.entryRef.kindId === 'merge-request' && (input.admittedReview || input.reviewSkip)
-          ? <TriageHappierReviewSummary admittedReview={input.admittedReview} reviewSkip={input.reviewSkip} requestKind="mergeRequest"
-              observedHead={input.observation.snapshot.reviewRevision?.headSha} publish={{ forgeName: 'GitLab', panel: 'actions' }} />
-          : null}
         {story ? null : <GitlabActionsPanel input={input} />}
         {story && controller.failure === null ? null : (
           <RefreshRow

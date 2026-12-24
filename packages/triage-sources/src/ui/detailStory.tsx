@@ -44,8 +44,10 @@ function useClaimedStoryFacts(): React.ReactNode {
  * `kind` is the entry's subject: a pull request asks, an issue reports, an error group
  * says what happened.
  */
-export function TriageDetailStory({ kind, children, loading, notice, changes, checks, trailing }: Readonly<{
+export function TriageDetailStory({ kind, lead, children, loading, notice, changes, checks, trailing }: Readonly<{
   kind?: keyof typeof STORY_TITLES | undefined;
+  /** What stands above ①, outside its fold: a change request's Review card, whose buttons keep their place. */
+  lead?: React.ReactNode;
   children: React.ReactNode;
   /**
    * The source's first read of ① is still settling and it has nothing it could show yet (no last read, no
@@ -63,13 +65,14 @@ export function TriageDetailStory({ kind, children, loading, notice, changes, ch
   trailing?: React.ReactNode;
 }>): React.ReactElement {
   const text = usePluginTranslation();
-  if (kind === undefined) return <ScrollArea><Stack gap="large">{children}</Stack></ScrollArea>;
-  return <TriageDetailStorySteps kind={kind} loading={loading} notice={notice} changes={changes} checks={checks}
+  if (kind === undefined) return <ScrollArea><Stack gap="large">{lead}{children}</Stack></ScrollArea>;
+  return <TriageDetailStorySteps kind={kind} lead={lead} loading={loading} notice={notice} changes={changes} checks={checks}
     trailing={trailing} text={text}>{children}</TriageDetailStorySteps>;
 }
 
-function TriageDetailStorySteps({ kind, children, loading, notice, changes, checks, trailing, text }: Readonly<{
+function TriageDetailStorySteps({ kind, lead, children, loading, notice, changes, checks, trailing, text }: Readonly<{
   kind: keyof typeof STORY_TITLES;
+  lead: React.ReactNode;
   children: React.ReactNode;
   loading: boolean | undefined;
   notice: React.ReactNode | undefined;
@@ -88,6 +91,7 @@ function TriageDetailStorySteps({ kind, children, loading, notice, changes, chec
     </HappierBodyEdgeContext.Provider>;
   const body = facts === null ? read : <Stack gap="medium">{read}{facts}</Stack>;
   return <Stack gap="large">
+    {lead}
     <Step marker={{ kind: 'number', value: 1 }}
       title={STORY_TITLES[kind].fallback}
       titleKey={STORY_TITLES[kind].key} trailing={trailing}>

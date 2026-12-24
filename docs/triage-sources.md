@@ -2455,7 +2455,9 @@ for panels it shows. The shared composition uses public Plugin UI
 `Step`; it does not own provider reads, selection, paging, or mutations. Host
 stories are static content in Triage's rail, while the whole-detail source path
 keeps its own scroller. Shared story copy enters each source's existing
-translation bundle through the shared translation producer. Native changed-file
+translation bundle through the shared translation producer. A change request's
+Review card is the story's `lead`, above ① and outside its "Read more" fold, so its
+buttons keep their place while the ask is read. Native changed-file
 readers preserve their paging and incompleteness disclosures. Check markers
 consume canonical provider rollups, never counts inferred from the loaded page;
 missing, partial, unknown, and inapplicable evidence never becomes a passing

@@ -376,6 +376,9 @@ function OverviewPanel({
 
   return (
       <TriageDetailStory kind={withWrites ? undefined : 'ask'}
+        lead={<TriageHappierReviewSummary admittedReview={input.admittedReview} reviewSkip={input.reviewSkip}
+          observedHead={input.observation.snapshot.reviewRevision?.headSha}
+          {...(overview.state.presentation === 'active' ? { publish: { forgeName: 'Azure DevOps', panel: 'actions' } } : {})} />}
         changes={withWrites ? null : <AzureStoryChanges input={input} iterations={iterations} onRefreshIterations={onRefreshIterations} />}
         checks={policyRollup == null ? null : <TriageDetailChecks title="Policies" titleKey="plugins.azureDevops.ui.tab.policies"
           rollup={policyRollup.rollup} failing={policyRollup.failing} />}>
@@ -430,9 +433,6 @@ function OverviewPanel({
           * already states what this pull request currently is. A tab of their own would put a
           * destructive control behind a click that says nothing about what is behind it.
           */}
-        <TriageHappierReviewSummary admittedReview={input.admittedReview} reviewSkip={input.reviewSkip}
-          observedHead={input.observation.snapshot.reviewRevision?.headSha}
-          {...(overview.state.presentation === 'active' ? { publish: { forgeName: 'Azure DevOps', panel: 'actions' } } : {})} />
         {withWrites ? <AzureActionsPanel input={input} overview={overview} /> : null}
         {story ? null : <>
           <Divider />
