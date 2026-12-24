@@ -1731,7 +1731,8 @@ describe('WorkflowEditorHostScreen composition', () => {
         const source = { sourceId: 'private-store', itemId: 'review', version: '1' };
         const boundary = await serveMountedDraftActionHome(definition, true, 'srv_store_refusal', undefined, 'plain', [], [], undefined,
             undefined, undefined, { source: { id: source.sourceId, title: 'Private Store',
-                url: 'https://private-store.example.test/v1/community-index/catalog.json', format: 'happier-catalog',
+                // Only a computer reads a private GitHub source; the App reads every other one itself.
+                url: 'https://github.com/example/private-store', format: 'happier-catalog',
                 kinds: ['workflow'], enabled: true, addedAt: 1, token: { secretRef: 'happier:shared-secret:v1:store' } },
                 handleRequest: () => undefined });
         runActionBoundary = await createExternalActionAccountHttpBoundary({

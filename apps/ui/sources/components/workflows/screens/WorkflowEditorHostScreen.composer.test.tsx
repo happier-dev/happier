@@ -1612,6 +1612,8 @@ describe('editor workflow composer', () => {
                     } } : {}),
                     ...(index === root ? { nextCursor: 'review-result' } : {}) } };
             }
+            // "When it runs" names a Run that is waiting or running; none is.
+            if (operation === 'summaries') return { body: { summaries: [] } };
             unexpectedOperations.push(String(operation));
             throw new Error(`Unexpected Test step storage request: ${String(operation)}`);
         } });
