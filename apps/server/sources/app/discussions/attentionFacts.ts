@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import { selectCurrentDocEditProposalV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
 import type { DiscussionAttentionFactsV1 } from '@happier-dev/protocol/discussions/models';
 import { ENCRYPTED_DATA_KEY_ENVELOPE_SUITES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
@@ -12,6 +13,7 @@ import { TASK_DISCUSSION_ID_PREFIX, taskRowIdForDiscussion } from './taskDiscuss
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { DISCUSSION_DEFAULT_PAGE_SIZE_V1, DISCUSSION_MAX_PAGE_SIZE_V1, type DiscussionAttentionQueryV1,
     type DiscussionAttentionResponseV1 } from '@happier-dev/protocol/discussions/api';
+import type { DiscussionArtifactSource } from './docPassages';
 import { discussionCandidateIdsSql, readDiscussionAttentionAccessInTx } from './access';
 import { countUnreadSummariesForAccountsInTx, countUnreadSummaryInTx, DISCUSSION_MESSAGE_SELECT, discussionUnreadMessageAuthorSql, isDiscussionCursorBehind, type AdmittedDiscussionMessageRow, type DiscussionCursorRow, type DiscussionMessageActors, type DiscussionMessageRow } from './projection';
 import { projectDiscussionsForViewerInTx, projectReadableMessageGroupsInTx } from './queries';
@@ -158,6 +160,11 @@ async function tryReadEmptyDiscussionAttentionPostgres(params: Readonly<{
     return discussionSuccess({ discussions: [], nextCursor: null, incomplete: false });
 }
 
+/** Suggestions on one Doc passage replace each other; proposals for Canvas nodes stand side by side. */
+function isDocSource(source: DiscussionArtifactSource | null | undefined): boolean {
+    return source != null && source.kind !== 'canvas';
+}
+
 /**
  * One Home/Account attention page over original messages, private read cursors and
  * C5's live proposal authority. Reading is never a proposal disposition.
@@ -280,6 +287,17 @@ export async function readDiscussionAttention(input: Readonly<{
             groups: summaries.value.map(discussion => ({ discussionId: discussion.id, context: contexts.get(discussion.id)!,
                 rows: selectedByDiscussion.get(discussion.id)!, discussion: discussions.get(discussion.id)! })), unavailableDocSources: 'omit' });
         if (!readableGroups.ok) return readableGroups;
+        const openDocProposalDiscussionIds = summaries.value.map(discussion => discussion.id).filter(id => {
+            const group = readableGroups.value.get(id)!;
+            return group.messages.some(message => message.docEditProposalDispositionV1?.state === 'open'
+                && isDocSource(group.docSources.get(message.id)));
+        });
+        const proposalRows = openDocProposalDiscussionIds.length ? await tx.discussionMessage.findMany({
+            where: { discussionId: { in: openDocProposalDiscussionIds },
+                docEditProposalDispositionV1: { not: getActivePrismaRuntime().DbNull } },
+            select: { id: true, discussionId: true, seq: true } }) : [];
+        const currentDocProposalIds = new Map(openDocProposalDiscussionIds.map(id =>
+            [id, selectCurrentDocEditProposalV1(proposalRows.filter(row => row.discussionId === id))?.id]));
         for (const discussion of summaries.value) {
             const sourceRows = selectedByDiscussion.get(discussion.id)!;
             const readable = readableGroups.value.get(discussion.id)!;
@@ -290,7 +308,8 @@ export async function readDiscussionAttention(input: Readonly<{
                 const disposition = message.docEditProposalDispositionV1;
                 const source = readable.docSources.get(message.id);
                 let decision = false;
-                if (disposition?.state === 'open' && source) {
+                const replaced = isDocSource(source) && currentDocProposalIds.get(discussion.id) !== message.id;
+                if (disposition?.state === 'open' && source && !replaced) {
                     let admitted = decisions.get(source.ref.artifactId);
                     if (!admitted) {
                         admitted = admitArtifactEditProposalDecisionInTx(tx, { ...input, discussionId: discussion.id }, source).then(result => result.ok);

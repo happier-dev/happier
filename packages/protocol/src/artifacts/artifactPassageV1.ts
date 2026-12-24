@@ -20,6 +20,11 @@ export function selectDocPassageThreadAnchorMessageV1<M extends Pick<DiscussionO
   return anchor;
 }
 
+/** A later suggested edit replaces the ones before it in its Discussion for good, open or decided. */
+export function selectCurrentDocEditProposalV1<M extends Readonly<{ seq: number }>>(proposals: readonly M[]): M | null {
+  return proposals.reduce<M | null>((current, proposal) => !current || proposal.seq > current.seq ? proposal : current, null);
+}
+
 function refuse(code: string): never { throw Object.assign(new Error(code), { code }); }
 
 function contextMatches(source: string, target: DocPassageRefV1, start: number): boolean {

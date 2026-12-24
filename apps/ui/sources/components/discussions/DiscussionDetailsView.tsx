@@ -28,6 +28,7 @@ import {
 } from '@happier-dev/protocol/discussions/actions';
 import { isDiscussionDocEditProposalContentV1, readDiscussionAttachmentPayloadsV1, readDiscussionMentionedParticipantIdsV1,
     readDiscussionMessagePartsV1, type DiscussionMessagePartV1 } from '@happier-dev/protocol/discussions/content';
+import { selectCurrentDocEditProposalV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
 import type { TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { useDiscussionTaskSources } from './useDiscussionTaskSources';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
@@ -1316,14 +1317,10 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     }, [messageTimelineItems]);
     // A suggestion a later one in this thread replaced is history: it no longer asks its author to redo it.
     const supersededProposals = React.useMemo(() => {
-        const superseded = new Set<string>();
-        let latest: string | null = null;
-        for (const item of messageTimelineItems) {
-            if (item.kind !== 'human_message' || !item.message.content || !isDiscussionDocEditProposalContentV1(item.message.content)) continue;
-            if (latest) superseded.add(latest);
-            latest = item.message.id;
-        }
-        return superseded;
+        const proposals = messageTimelineItems.flatMap(item => item.kind === 'human_message' && item.message.content
+            && isDiscussionDocEditProposalContentV1(item.message.content) ? [item.message] : []);
+        const current = selectCurrentDocEditProposalV1(proposals);
+        return new Set(proposals.filter(proposal => proposal !== current).map(proposal => proposal.id));
     }, [messageTimelineItems]);
     const openRun = React.useCallback((item: Extract<DiscussionTimelineItem, { kind: 'agent_activity_reference' }>) => {
         const runId = item.entry.runId ?? item.subagent.runRef?.runId;

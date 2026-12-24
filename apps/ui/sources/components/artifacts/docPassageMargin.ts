@@ -1,6 +1,6 @@
 import type { DocPassageRefV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
 
-import { locateDocPassageThreadV1, locateDocPassageV1, selectDocPassageThreadAnchorMessageV1,
+import { locateDocPassageThreadV1, locateDocPassageV1, selectCurrentDocEditProposalV1, selectDocPassageThreadAnchorMessageV1,
   type DocPassageThreadLocationV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
 
@@ -106,9 +106,8 @@ function computeDocPassageMarginThread<M extends DocPassageMarginMessage>(
   // accepted into it, whether or not a later suggestion on the same words is still open.
   const { location, quote, quoteRevision, acceptedProposal } = locateDocPassageThreadV1({ target: passage,
     source, revision, messages: ordered });
-  // A later suggestion replaces the ones before it for good, open or decided. Accepted placement
-  // remains separate: declining a later suggestion must not erase its receipt behind the older Accept.
-  const proposal = proposals[proposals.length - 1] ?? null;
+  // Accepted placement remains separate: declining a later suggestion must not erase its receipt behind the older Accept.
+  const proposal = selectCurrentDocEditProposalV1(proposals);
   const open = (proposal?.docEditProposalDispositionV1?.state ?? 'open') === 'open' ? proposal : null;
   const openContent = open?.content && 'kind' in open.content && open.content.kind === 'doc_edit_proposal'
     ? open.content.proposal : null;

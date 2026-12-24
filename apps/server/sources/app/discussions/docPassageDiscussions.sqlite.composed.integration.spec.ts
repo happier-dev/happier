@@ -470,6 +470,37 @@ describe('Doc passage Discussions through the canonical writer and client codec 
         expect(await db.discussionMessage.count({ where: { discussionId } })).toBe(2);
     });
 
+    it('asks for a decision on the latest suggestion only, so accepting it leaves nothing to decide', async () => {
+        const { owner, passage, request } = await fixture();
+        const created = await createDiscussion({ authentication, actorAccountId: owner.id, request });
+        if (!created.ok) throw new Error(created.error);
+        const discussionId = created.value.discussion.id;
+        const suggest = async (after: string) => {
+            const posted = await postDiscussionMessage({ authentication, actorAccountId: owner.id, discussionId, request: {
+                localId: randomUUID(), mentionedAccountIds: [],
+                replyTarget: { kind: 'message', messageId: created.value.firstMessage.id },
+                content: { t: 'plain', v: { kind: 'doc_edit_proposal', proposal: {
+                    target: passage, baseRevision: passage.revision, before: passage.quote, after, reason: 'Clarify',
+                } } } } });
+            if (!posted.ok) throw new Error(posted.error);
+            return posted.value.message;
+        };
+        const decisions = async () => {
+            const read = await readDiscussionAttention({ authentication, actorAccountId: owner.id });
+            if (!read.ok) throw new Error(read.error);
+            return read.value.discussions.flatMap(entry => entry.occurrences)
+                .filter(occurrence => occurrence.type === 'decision').map(occurrence => occurrence.message.id);
+        };
+        const older = await suggest('once more');
+        expect(await decisions()).toEqual([older.id]);
+        const newer = await suggest('one more time');
+        expect(await decisions()).toEqual([newer.id]);
+        expect(await decideArtifactEditProposal({ authentication, actorAccountId: owner.id,
+            proposalRef: createDiscussionMessageRefV1({ serverId: 'test-home', discussionId }, newer),
+            expectedRevision: passage.revision, decision: 'decline' })).toMatchObject({ ok: true });
+        expect(await decisions()).toEqual([]);
+    });
+
     it.each(['first comment', 'reply'] as const)('settles the addressed Doc %s with one invited Session proposal before final completion', async entry => {
         const { owner, reader, doc, passage, request } = await fixture();
         const grantSourceAccess = (accessLevel: 'view' | 'edit') => inTx(tx => setArtifactAccessGrantInTx(tx, {
