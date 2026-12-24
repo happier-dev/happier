@@ -16,17 +16,15 @@ import { resourceGrantAccessSqlPredicate, resourceGrantArmWheres } from '@/app/t
 import { readMachineAudienceAccountIdsInTx, readMachineRecipientWorkInTx } from '@/app/machines/machineRecipientWork';
 import { createSavedSecretResourceInTx, listSavedSecretResourceMaterialsForAccountInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { inTx } from '@/storage/inTx';
-import { readArtifactCandidateAccess } from './artifactAccessService';
-import { artifactPageReadCaptureSql, materializeArtifactPageRead, type ArtifactPageReadCapture } from './artifactPageReadCapture';
-import { projectArtifactSourceReadersFromFacts } from './artifactSourceReaders';
-import { createProjectSourceInTx, resolveProjectSourceAccessInTx } from '@/app/projects/sources/projectSourceService';
+import { readArtifactCandidateAccess, readArtifactsForCallerInTx } from './artifactAccessService';
+import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol';
 import { listDeploymentDataPageInTx } from '@/app/deployments/deploymentAccountPageReadService';
 import { applyEnvValues, restoreEnv, snapshotEnv } from '@/testkit/env';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import type { Tx } from '@/storage/inTx';
-import { createDbMaintenanceClient, onDbClientQuery } from '@/storage/prisma';
+import { createDbMaintenanceClient } from '@/storage/prisma';
 
 describe('Artifact inventory through PostgreSQL wire protocol', () => {
     const originalEnv = snapshotEnv();
@@ -55,7 +53,7 @@ describe('Artifact inventory through PostgreSQL wire protocol', () => {
         }
     });
 
-    it('opens captured page content only through current Artifact grants and Account mode', async () => {
+    it('opens page content only through current Artifact grants and Account mode', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
         const artifact = await db.artifact.create({ data: {
@@ -64,13 +62,9 @@ describe('Artifact inventory through PostgreSQL wire protocol', () => {
             body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ value: 'Page content' })),
             dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER), headerVersion: 1, bodyVersion: 1,
         } });
-        const read = async (actorAccountId: string) => {
-            const [row] = await db.$queryRaw<Array<{ capture: ArtifactPageReadCapture }>>(artifactPageReadCaptureSql({
-                actorAccountId, artifactId: prismaRuntime.sql`${artifact.id}`,
-            }));
-            return materializeArtifactPageRead(row?.capture ?? null, { actorAccountId, sourceReaderAccounts: [] });
-        };
-        expect(await read(reader.id)).toEqual({ ok: false, error: 'artifact_not_found' });
+        const read = async (actorAccountId: string) =>
+            (await inTx(tx => readArtifactsForCallerInTx(tx, actorAccountId, [artifact.id]))).get(artifact.id);
+        expect(await read(reader.id)).toMatchObject({ ok: false, error: 'artifact_not_found' });
         expect(await read(owner.id)).toMatchObject({ ok: true, artifact: { id: artifact.id, access: 'owner', publicAudience: 'none' } });
         await db.artifactGrant.create({ data: { principalKind: 'account' as const, artifactId: artifact.id, accountId: reader.id,
             accessLevel: 'view', createdByAccountId: owner.id } });
@@ -79,7 +73,7 @@ describe('Artifact inventory through PostgreSQL wire protocol', () => {
         expect(await read(owner.id)).toMatchObject({ ok: false, error: 'artifact_content_unavailable' });
     });
 
-    it('derives captured readers from an actual Team Source content reference only while admin custody holds', async () => {
+    it('lists a Team Source environment with its content only while admin custody holds', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const member = await db.account.create({ data: { encryptionMode: 'plain' } });
         const team = await db.team.create({ data: { name: 'Captured Source custody' } });
@@ -105,26 +99,10 @@ describe('Artifact inventory through PostgreSQL wire protocol', () => {
             protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
             contentArtifactId: artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1,
         } });
-        const admission = await inTx(tx => resolveProjectSourceAccessInTx(tx, member.id, created.source.id));
-        if (!admission.ok) throw new Error(JSON.stringify(admission.failure));
-        const readers = [{ accountId: member.id, account: { status: member.status } }];
-        const capturedReaders = async () => {
-            const [row] = await db.$queryRaw<Array<{ capture: ArtifactPageReadCapture }>>(artifactPageReadCaptureSql({
-                actorAccountId: member.id, artifactId: prismaRuntime.sql`${artifact.id}`,
-            }));
-            return projectArtifactSourceReadersFromFacts({ artifact: row!.capture,
-                reference: { projectSourceId: environment.projectSourceId, contentArtifactId: environment.contentArtifactId,
-                    expectedStoredKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 },
-                admittedSource: admission, readers });
-        };
-        expect(await capturedReaders()).toEqual([]);
         await db.artifactGrant.create({ data: { principalKind: 'team' as const, artifactId: artifact.id, teamId: team.id,
             accessLevel: 'admin', createdByAccountId: owner.id } });
-        expect(await capturedReaders()).toEqual(readers);
         const pageEnv = snapshotEnv();
-        const statements: string[] = [];
-        const client = await createDbMaintenanceClient('pglite', session!.databaseUrl, { log: [{ emit: 'event', level: 'query' }] });
-        onDbClientQuery(client, event => statements.push(event.query));
+        const client = await createDbMaintenanceClient('pglite', session!.databaseUrl);
         // The framed PGlite harness holds runExclusive for a connection's lifetime.
         await db.$disconnect();
         try {
@@ -135,22 +113,16 @@ describe('Artifact inventory through PostgreSQL wire protocol', () => {
             const page = () => client.$transaction(tx => listDeploymentDataPageInTx(tx, member.id, {
                 serverId: `srv_${'c'.repeat(32)}`, projectSourceId: created.source.id, limit: 2,
             }));
-            const dataStatements = () => statements.filter(sql => !/^(BEGIN|COMMIT|ROLLBACK|SET TRANSACTION)/i.test(sql.trim()));
-            statements.length = 0;
             expect(await page()).toMatchObject({ ok: true, coverage: 'complete',
                 items: [{ environment: { id: environment.id } }], artifacts: [{ id: artifact.id }] });
-            expect.soft(dataStatements(), 'embedded Home page includes all Source and Artifact admission').toHaveLength(1);
             await client.artifactGrant.update({ where: { principalKind: 'team', artifactId_teamId: { artifactId: artifact.id, teamId: team.id } },
                 data: { accessLevel: 'edit' } });
-            statements.length = 0;
             expect(await page()).toMatchObject({ ok: true, coverage: 'partial', items: [], artifacts: [] });
-            expect.soft(dataStatements(), 'revoked custody is captured in the same page statement').toHaveLength(1);
         } finally {
             await client.$disconnect();
             restoreEnv(pageEnv);
             await db.$connect();
         }
-        expect(await capturedReaders()).toEqual([]);
     });
 
     it('excludes Team guests from resource SQL and grant queries while admitting explicit Group and Account guests', async () => {
@@ -182,16 +154,9 @@ describe('Artifact inventory through PostgreSQL wire protocol', () => {
                 AND ${resourceGrantAccessSqlPredicate({ actorAccountId: accountId,
                     resourceTablePrefix: 'Artifact', resourceIdColumn: 'artifactId' })}`);
             expect.soft(new Set(sqlRows.map(row => row.id)), `SQL audience for ${accountId}`).toEqual(new Set(expectedIds));
-            const captures = await db.$queryRaw<Array<{ capture: ArtifactPageReadCapture }>>(prismaRuntime.sql`
-                SELECT captured.capture FROM "Artifact" selected
-                CROSS JOIN LATERAL (${artifactPageReadCaptureSql({ actorAccountId: accountId,
-                    artifactId: prismaRuntime.sql`selected."id"` })}) captured
-                WHERE selected."id" IN (${prismaRuntime.join(artifactIds)})`);
-            const capturedIds = captures.flatMap(({ capture }) => {
-                const read = materializeArtifactPageRead(capture, { actorAccountId: accountId, sourceReaderAccounts: [] });
-                return read.ok ? [read.artifact.id] : [];
-            });
-            expect.soft(new Set(capturedIds), `captured audience for ${accountId}`).toEqual(new Set(expectedIds));
+            const reads = await inTx(tx => readArtifactsForCallerInTx(tx, accountId, artifactIds));
+            expect.soft(new Set([...reads].flatMap(([id, read]) => read.ok ? [id] : [])), `opened audience for ${accountId}`)
+                .toEqual(new Set(expectedIds));
             const arms = resourceGrantArmWheres(accountId);
             const [accountRows, teamRows, groupRows] = await Promise.all([
                 db.artifactGrant.findMany({ where: { principalKind: 'account', artifactId: { in: artifactIds }, ...arms.account }, select: { artifactId: true } }),

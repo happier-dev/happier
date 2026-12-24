@@ -5,14 +5,11 @@ import type { DeploymentDomainPageInputV1, DeploymentDataPageInputV1, Deployment
 import { prismaRuntime, getDbProviderFromEnv } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
-import type { AccountStatus } from '@/storage/enums.generated';
 import type { Tx } from '@/storage/inTx';
 import { SERVER_IDENTITY_CACHE_KEY, projectCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { projectSourceAccessCaptureSql, resolveProjectSourceAccessFromCapture, type ProjectSourceAccessCapture } from '@/app/projects/sources/projectSourceReadCapture';
 import { projectSourcePostgresVisibilitySql, resolveProjectSourceQueryScopeInTx } from '@/app/projects/sources/projectSourceQuery';
 import { resolveProjectSourcesAccessInTx, type ProjectSourceAccessResult } from '@/app/projects/sources/projectSourceService';
-import { artifactPageReadCaptureSql, materializeArtifactPageRead, type ArtifactPageReadCapture } from '@/app/artifacts/artifactPageReadCapture';
-import { projectArtifactSourceReadersFromFacts } from '@/app/artifacts/artifactSourceReaders';
 import { readArtifactsForCallerInTx } from '@/app/artifacts/artifactAccessService';
 import { projectArtifactHttpRead } from '@/app/artifacts/artifactHttpRead';
 import { deploymentFailure, projectDeploymentSourceAdmission, type DeploymentAuthentication, type DeploymentFailure } from './deploymentAdmission';
@@ -20,7 +17,7 @@ import { DEPLOYMENT_ENVIRONMENT_HEADER_SELECT, projectDeploymentEnvironmentHeade
 import { projectDeploymentDomainHeader } from './deploymentDomainService';
 import { projectDeploymentTargetHeader } from './deploymentTargetLinkService';
 import { projectDeploymentListRow, projectDeploymentSourcePresentation } from './deploymentListProjection';
-import { admitDeploymentStoredContentReadsInTx, projectDeploymentStoredContentAuthority, projectDeploymentStoredContentRevision, type DeploymentContentReference } from './deploymentStoredContent';
+import { admitDeploymentStoredContentReadsInTx, type DeploymentContentReference } from './deploymentStoredContent';
 import { openDeploymentReadCursor, refuseDeploymentReadCursor, sealDeploymentReadCursor } from './deploymentReadCursor';
 import { deploymentEnvironmentPrincipalSelect, type DeploymentEnvironmentPrincipalRow } from './deploymentEnvironmentDeployers';
 
@@ -39,8 +36,7 @@ type CapturedEnvironment = Omit<CapturedDates<Environment, 'createdAt' | 'update
     runtimeTargetLink?: CapturedRuntimeTargetLink | null;
 };
 type CapturedDomain = CapturedDates<Domain, 'createdAt' | 'updatedAt' | 'deletedAt' | 'observedAt'>;
-type Candidate = { key: string; environment: Environment; domain: Domain | null;
-    environmentArtifact: ArtifactPageReadCapture | null; domainArtifact: ArtifactPageReadCapture | null };
+type Candidate = { key: string; environment: Environment; domain: Domain | null };
 type CapturedCandidate = Omit<Candidate, 'environment' | 'domain'> & { environment: CapturedEnvironment; domain: CapturedDomain | null };
 type Capture = { serverIdentity: string | null; sources: ProjectSourceAccessCapture; candidates: CapturedCandidate[] };
 
@@ -54,8 +50,7 @@ async function capturePostgresPage(tx: Tx, actorAccountId: string, input: Input,
         'deletedAt', EXTRACT(EPOCH FROM d."deletedAt") * 1000, 'observedAt', EXTRACT(EPOCH FROM d."observedAt") * 1000)` : sql`NULL::jsonb`;
     const sourceScope = projectSourcePostgresVisibilitySql({ actorAccountId, includeDeleted: true });
     const rows = await tx.$queryRaw<Capture[]>(sql`WITH ${sourceScope.ctes}, page AS MATERIALIZED (
-        SELECT ${key} AS key, e."projectSourceId", e."contentArtifactId" AS "environmentArtifactId",
-            ${kind === 'domains' ? sql`d."contentArtifactId"` : sql`NULL::text`} AS "domainArtifactId",
+        SELECT ${key} AS key, e."projectSourceId",
             jsonb_build_object(
                 'id', e."id", 'projectSourceId', e."projectSourceId", 'createdByAccountId', e."createdByAccountId",
                 'revision', e."revision", 'protection', e."protection", 'purpose', e."purpose",
@@ -94,11 +89,8 @@ async function capturePostgresPage(tx: Tx, actorAccountId: string, input: Input,
         ORDER BY ${key} ASC LIMIT ${limit + 1}
     ) SELECT (SELECT "value" FROM "SimpleCache" WHERE "key" = ${SERVER_IDENTITY_CACHE_KEY}) AS "serverIdentity",
         (${projectSourceAccessCaptureSql({ actorAccountId: sql`${actorAccountId}`, sourceIds: sql`SELECT DISTINCT "projectSourceId" FROM page`, env: authentication.env })}) AS sources,
-        COALESCE((SELECT jsonb_agg(jsonb_build_object('key', p.key, 'environment', p.environment, 'domain', p.domain,
-            'environmentArtifact', ea.capture, 'domainArtifact', da.capture) ORDER BY p.key)
-            FROM page p
-            LEFT JOIN LATERAL (${artifactPageReadCaptureSql({ actorAccountId, artifactId: sql`p."environmentArtifactId"` })}) ea ON true
-            LEFT JOIN LATERAL (${artifactPageReadCaptureSql({ actorAccountId, artifactId: sql`p."domainArtifactId"` })}) da ON true), '[]'::jsonb) AS candidates`);
+        COALESCE((SELECT jsonb_agg(jsonb_build_object('key', p.key, 'environment', p.environment, 'domain', p.domain) ORDER BY p.key)
+            FROM page p), '[]'::jsonb) AS candidates`);
     const capture = rows[0]!;
     const candidates: Candidate[] = capture.candidates.map(row => ({ ...row,
         environment: { ...row.environment, createdAt: new Date(row.environment.createdAt), updatedAt: new Date(row.environment.updatedAt),
@@ -223,7 +215,6 @@ async function listAccountPage(tx: Tx, actorAccountId: string, input: Input, kin
                 candidates: result.candidates,
                 serverIdentity: projectCurrentServerIdentityId(result.capture.serverIdentity),
                 sources: await resolveProjectSourceAccessFromCapture(tx, { actorAccountId, authentication, capture: result.capture.sources }),
-                actorStatus: (result.capture.sources.actor?.status ?? 'disabled') as AccountStatus,
             };
         }
         const candidates = await capturePortablePage(tx, input, kind, windowCursor, limit, dialect, portableScopeWhere!);
@@ -234,7 +225,6 @@ async function listAccountPage(tx: Tx, actorAccountId: string, input: Input, kin
             sources: sourceIds.length
                 ? await resolveProjectSourcesAccessInTx(tx, actorAccountId, sourceIds, authentication, { includeDeleted: true })
                 : new Map<string, ProjectSourceAccessResult>(),
-            actorStatus: 'active' as AccountStatus, // Portable reads below acquire the caller through the incumbent Artifact owner.
         };
     };
     const artifacts = new Map<string, ReturnType<typeof projectArtifactHttpRead>>();
@@ -247,8 +237,7 @@ async function listAccountPage(tx: Tx, actorAccountId: string, input: Input, kin
         row: Candidate;
         source: Extract<ProjectSourceAccessResult, { ok: true }>;
         admission: ReturnType<typeof projectDeploymentSourceAdmission>;
-        selected: { reference: DeploymentContentReference; kind: string; capture: ArtifactPageReadCapture | null }[];
-        actorStatus: AccountStatus;
+        selected: { reference: DeploymentContentReference; kind: string }[];
     };
     let pageRows: AdmittedRow[];
     let nextCursorKey: string | null = null;
@@ -271,11 +260,11 @@ async function listAccountPage(tx: Tx, actorAccountId: string, input: Input, kin
                     continue;
                 }
                 const admission = projectDeploymentSourceAdmission(source);
-                const selected: { reference: DeploymentContentReference; kind: string; capture: ArtifactPageReadCapture | null }[] = [
-                    { reference: row.environment, kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, capture: row.environmentArtifact },
-                    ...(row.domain ? [{ reference: row.domain, kind: DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, capture: row.domainArtifact }] : []),
+                const selected: { reference: DeploymentContentReference; kind: string }[] = [
+                    { reference: row.environment, kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 },
+                    ...(row.domain ? [{ reference: row.domain, kind: DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1 }] : []),
                 ];
-                admitted.push({ row, source, admission, selected, actorStatus: window.actorStatus });
+                admitted.push({ row, source, admission, selected });
                 if (admitted.length > limit) break;
             }
             if (admitted.length > limit || window.candidates.length <= limit) break;
@@ -295,38 +284,29 @@ async function listAccountPage(tx: Tx, actorAccountId: string, input: Input, kin
                 return [];
             }
             const admission = projectDeploymentSourceAdmission(source);
-            const selected: { reference: DeploymentContentReference; kind: string; capture: ArtifactPageReadCapture | null }[] = [
-                { reference: row.environment, kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, capture: row.environmentArtifact },
-                ...(row.domain ? [{ reference: row.domain, kind: DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, capture: row.domainArtifact }] : []),
+            const selected: { reference: DeploymentContentReference; kind: string }[] = [
+                { reference: row.environment, kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 },
+                ...(row.domain ? [{ reference: row.domain, kind: DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1 }] : []),
             ];
-            return [{ row, source, admission, selected, actorStatus: window.actorStatus }];
+            return [{ row, source, admission, selected }];
         });
         nextCursorKey = window.candidates.length > limit ? window.candidates[limit - 1]!.key : null;
     }
-    const portableReads = postgres || pageRows.length === 0 ? null : await readArtifactsForCallerInTx(tx, actorAccountId,
+    // The Artifact owner admits and opens a page's bodies on every database.
+    const reads = pageRows.length === 0 ? null : await readArtifactsForCallerInTx(tx, actorAccountId,
         pageRows.flatMap(({ selected }) => selected.map(item => item.reference.contentArtifactId)));
-    const portableFailures = portableReads ? await admitDeploymentStoredContentReadsInTx(tx, portableReads,
+    const failures = reads ? await admitDeploymentStoredContentReadsInTx(tx, reads,
         pageRows.flatMap(({ admission, selected }) => selected.map(item => ({
             reference: item.reference, expectedStoredKind: item.kind, access: 'read', owner: admission.owner,
         })))) : [];
     let contentOffset = 0;
-    for (const { row, source, admission, selected, actorStatus } of pageRows) {
+    for (const { row, source, admission, selected } of pageRows) {
         const opened: ReturnType<typeof projectArtifactHttpRead>[] = [];
         for (const [index, item] of selected.entries()) {
-            if (!portableReads) {
-                const readers = item.capture ? projectArtifactSourceReadersFromFacts({ artifact: item.capture,
-                    reference: { projectSourceId: row.environment.projectSourceId, contentArtifactId: item.reference.contentArtifactId, expectedStoredKind: item.kind },
-                    admittedSource: source, readers: [{ accountId: actorAccountId, account: { status: actorStatus } }] }) : [];
-                const read = materializeArtifactPageRead(item.capture, { actorAccountId, sourceReaderAccounts: readers });
-                if (!read.ok || projectDeploymentStoredContentAuthority(read.artifact, admission.owner, item.kind, 'read', readers.length > 0)
-                    || projectDeploymentStoredContentRevision(read.artifact, item.reference)) break;
-                opened.push(projectArtifactHttpRead(read.artifact));
-            } else {
-                if (portableFailures[contentOffset + index]) break;
-                const read = portableReads.get(item.reference.contentArtifactId);
-                if (!read?.ok) break;
-                opened.push(projectArtifactHttpRead(read.artifact));
-            }
+            if (failures[contentOffset + index]) break;
+            const read = reads?.get(item.reference.contentArtifactId);
+            if (!read?.ok) break;
+            opened.push(projectArtifactHttpRead(read.artifact));
         }
         contentOffset += selected.length;
         if (opened.length !== selected.length) { partial = true; continue; }

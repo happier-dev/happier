@@ -41,7 +41,7 @@ async function contentAuthorityFailure(tx: Tx, artifact: AdmittedArtifact, owner
 }
 
 /** Captured readers use the same custody, visibility, access and kind decision as ordinary reads. */
-export function projectDeploymentStoredContentAuthority(artifact: AdmittedArtifact, owner: ProjectSourceOwnerV1,
+function projectDeploymentStoredContentAuthority(artifact: AdmittedArtifact, owner: ProjectSourceOwnerV1,
     expectedStoredKind: string, access: 'read' | 'write', ownerControlsContent: boolean,
 ): DeploymentFailure | null {
     const ownsContent = owner.kind === 'account' ? artifact.ownerAccountId === owner.accountId
@@ -142,7 +142,7 @@ export function deploymentContentReference(input: DeploymentContentReference): D
 }
 
 /** Current-head references share one exact revision decision across admission and projection. */
-export function projectDeploymentStoredContentRevision(artifact: Readonly<{ headerVersion: number; bodyVersion: number }>,
+function projectDeploymentStoredContentRevision(artifact: Readonly<{ headerVersion: number; bodyVersion: number }>,
     reference: DeploymentContentReference,
 ): DeploymentFailure | null {
     return artifact.headerVersion !== reference.contentHeaderVersion || artifact.bodyVersion !== reference.contentBodyVersion

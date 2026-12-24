@@ -910,12 +910,12 @@ function projectArtifactAdmittedHeader(row: Prisma.ArtifactGetPayload<{ select: 
         sharedTeamIds: resolveResourceGrantTeamIdsFromFacts(artifactGrantContributionFacts(row), actorAccountId) } } : read;
 }
 
-export type ArtifactPageReadRow = Prisma.ArtifactGetPayload<{ select: ReturnType<typeof artifactReadAdmissionSelect> }>
+type ArtifactPageReadRow = Prisma.ArtifactGetPayload<{ select: ReturnType<typeof artifactReadAdmissionSelect> }>
     & Pick<ArtifactAccessFacts, 'sourceReaderAccounts' | 'hostedDeploymentContent'>
     & Readonly<{ body: Uint8Array; bodyVersion: number; provenance: Uint8Array | null; currentRecipient?: CurrentAccountResourceRecipient }>;
 
-/** Composed page captures consume the ordinary Artifact admission and content projection. */
-export function projectArtifactPageReadRow(row: ArtifactPageReadRow, actorAccountId: string,
+/** A page row consumes the ordinary Artifact admission and content projection. */
+function projectArtifactPageReadRow(row: ArtifactPageReadRow, actorAccountId: string,
     publication: Parameters<typeof projectArtifactPublicAudience>[0]): ArtifactFullReadResult {
     const header = projectArtifactAdmittedHeader(row, actorAccountId);
     if (!header.ok) return header;
