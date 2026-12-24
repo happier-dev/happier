@@ -296,6 +296,13 @@ describe('GitHub SCM manifest', () => {
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.issueLabelRemove, {}, false],
     [GITHUB_TRIAGE_ACTION_IDS_V1.edit, {}, false],
     [GITHUB_TRIAGE_ACTION_IDS_V1.transition, {}, false],
+    [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestMarkReady, {}, false],
+    [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestUpdateBranch, {}, false],
+    [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestAddReviewers, {}, false],
+    [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestRemoveReviewers, {}, false],
+    [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.commentCreate, {}, false],
+    [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestRevert, {}, true],
+    [GITHUB_TRIAGE_ACTION_IDS_V1.create, {}, false],
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.issueDelete, {}, true],
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.issueTransfer, {}, true],
   ] as const)('uses host-proved person confirmation for %s %j', async (id, input, confirms) => {

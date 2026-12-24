@@ -79,8 +79,10 @@ describe('GitLab merge-request write declarations', () => {
     expect(declaration.dangerLevel).not.toBe('safe');
   });
 
-  it('takes a person’s own press as the yes for a change GitLab can undo, and still asks everybody else', () => {
-    const undoable = [
+  it('takes a person’s own press as the yes for a change that is not a publication or a merge, and still asks everybody else', () => {
+    const direct = [
+      GITLAB_TRIAGE_MUTATION_ACTION_IDS.mergeRequestMarkReady,
+      GITLAB_TRIAGE_MUTATION_ACTION_IDS.mergeRequestReviewerChange,
       GITLAB_TRIAGE_MUTATION_ACTION_IDS.mergeRequestClose,
       GITLAB_TRIAGE_MUTATION_ACTION_IDS.mergeRequestReopen,
       GITLAB_TRIAGE_MUTATION_ACTION_IDS.mergeRequestDiscussionResolution,
@@ -91,7 +93,7 @@ describe('GitLab merge-request write declarations', () => {
     ];
     const asks = (id: string, surface: string, authority?: 'present_user') =>
       pluginActionRequiresPresentUserIntent(declarationOf(id), surface, {}, authority);
-    expect(undoable.filter(id => asks(id, 'ui', 'present_user'))).toEqual([]);
+    expect(direct.filter(id => asks(id, 'ui', 'present_user'))).toEqual([]);
     expect(asks(GITLAB_TRIAGE_MUTATION_ACTION_IDS.mergeRequestMerge, 'ui', 'present_user')).toBe(true);
     expect(WRITE_IDS.filter(id => !asks(id, 'agent'))).toEqual([]);
   });

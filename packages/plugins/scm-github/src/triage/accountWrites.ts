@@ -996,6 +996,7 @@ const triagePullRequestLifecycleRoles = defineGithubAccountHttpActions({
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
       placementBindings: ['detailsPanel'],
       dangerLevel: 'externalSideEffect',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: {
           key: 'plugins.github.mutations.markReady.confirmation.title',
@@ -1135,6 +1136,7 @@ const triageReviewConversationRoles = defineGithubAccountHttpActions({
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
       placementBindings: ['detailsPanel'],
       dangerLevel: 'writesRemote',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: {
           key: 'plugins.github.mutations.updateBranch.confirmation.title',
@@ -1168,6 +1170,7 @@ const triageReviewConversationRoles = defineGithubAccountHttpActions({
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
       placementBindings: ['detailsPanel'],
       dangerLevel: 'externalSideEffect',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: {
           key: 'plugins.github.mutations.addReviewers.confirmation.title',
@@ -1201,6 +1204,7 @@ const triageReviewConversationRoles = defineGithubAccountHttpActions({
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
       placementBindings: ['detailsPanel'],
       dangerLevel: 'writesRemote',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: {
           key: 'plugins.github.mutations.removeReviewers.confirmation.title',
@@ -1300,6 +1304,7 @@ const triageTaskAndCommentRoles = defineGithubAccountHttpActions({
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
       placementBindings: ['detailsPanel'],
       dangerLevel: 'writesRemote',
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: { key: 'plugins.github.mutations.commentCreate.confirmation.title', fallback: 'Post this comment?' },
         body: {
@@ -1325,6 +1330,7 @@ const triageTaskAndCommentRoles = defineGithubAccountHttpActions({
       placementBindings: [],
       dangerLevel: sources.operations.create.declaration.dangerLevel,
       inputHints: { fields: [{ path: 'fields.scopeId', title: { key: 'bundledPlugins.shared.repository', fallback: 'Repository' }, widget: 'text' }] },
+      confirmationWhen: { presentUserUi: false },
       confirmation: {
         title: { key: 'plugins.github.mutations.issueCreate.confirmation.title', fallback: 'Create this issue?' },
         body: { key: 'plugins.github.mutations.issueCreate.confirmation.body', fallback: 'This creates a new issue on GitHub in the repository you selected.' },

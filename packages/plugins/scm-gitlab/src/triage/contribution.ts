@@ -619,6 +619,7 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
       description: 'Clears the draft flag of one merge request through GitLab’s own draft'
         + ' transition, which notifies every named reviewer.',
       dangerLevel: 'externalSideEffect' as const,
+      confirmationWhen: { presentUserUi: false as const },
       confirmation: {
         title: {
           key: 'plugins.gitlab.actions.mergeRequestMarkReady.confirm.title',
@@ -758,6 +759,7 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
       title: { key: 'plugins.scmGitlab.text.changeGitlabMergeRequestReviewers', fallback: 'Change GitLab merge request reviewers' },
       description: 'Adds or removes only the selected reviewers through GitLab’s native delta operation.',
       dangerLevel: 'writesRemote' as const,
+      confirmationWhen: { presentUserUi: false as const },
       confirmation: {
         title: { key: 'plugins.gitlab.actions.reviewerChange.confirm.title', fallback: 'Change reviewers?' },
         body: { key: 'plugins.gitlab.actions.reviewerChange.confirm.body', fallback: 'GitLab adds or removes only the selected reviewers.' },

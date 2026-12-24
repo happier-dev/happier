@@ -150,7 +150,8 @@ describe('Triage plugin manifest', () => {
     // SIMPLIFY-CHALLENGE-1106 #5/M1 changes the default, never a person's Ask preference.
     for (const id of [TRIAGE_ADMINISTER_SAVED_VIEW_ACTION_LOCAL_ID_V1, TRIAGE_ADMINISTER_ACTION_ACTION_LOCAL_ID_V1,
       TRIAGE_SOURCES_ADMINISTER_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_LINK_ACTION_LOCAL_ID_V1,
-      TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1, TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1]) {
+      TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1, TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1,
+      TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1]) {
       const action = PLUGIN_MANIFEST.contributes.actions.find(entry => entry.id === id);
       if (!action) throw new Error(`Missing reversible Action: ${id}`);
       const gate = (ask = false) => createPluginActionPresentUserGate({ resolve: () => ({ status: 'resolved', action,
@@ -161,7 +162,10 @@ describe('Triage plugin manifest', () => {
           authorization: { generation: { targetGeneration: '1', desiredGeneration: '1', appliedGeneration: '1' },
             resourceSelections: [], scopedGrants: [], serviceAvailability: [], operatingSystemAuthorization: [] } },
       }) });
-      const input = id === TRIAGE_ADMINISTER_ACTION_ACTION_LOCAL_ID_V1 ? { kind: 'saveDefaults' } : {};
+      const input = id === TRIAGE_ADMINISTER_ACTION_ACTION_LOCAL_ID_V1 ? { kind: 'saveDefaults' }
+        // Choosing the Action and the Session is the person's yes to send there.
+        : id === TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1
+          ? { handoff: { sessionChoice: { kind: 'existing' }, delivery: 'send' } } : {};
       expect(await gate().admit({ surface: 'ui', invocationSurface: 'ui', invocationAuthority: 'present_user', input }), id)
         .toMatchObject({ status: 'admitted' });
       expect(await gate(true).admit({ surface: 'ui', invocationSurface: 'ui', invocationAuthority: 'present_user', input }), `${id} explicit Ask`)

@@ -333,6 +333,7 @@ describe('Azure DevOps Triage source contribution conformance', () => {
 it.each([
   AZURE_DEVOPS_TRIAGE_MUTATION_ACTION_IDS.abandon,
   AZURE_DEVOPS_TRIAGE_MUTATION_ACTION_IDS.reactivate,
+  AZURE_DEVOPS_TRIAGE_MUTATION_ACTION_IDS.requestReview,
   AZURE_DEVOPS_TRIAGE_MUTATION_ACTION_IDS.threadStatus,
 ])('skips only the present person UI prompt for %s', id => {
   const action = PluginActionContributionV2Schema.parse(PLUGIN_MANIFEST.contributes.actions?.find(action => action.id === id));

@@ -166,7 +166,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         placementBindings: [],
         dangerLevel: 'writesLocal',
         confirmationWhen: {
-          presentUserUi: TRIAGE_EXISTING_SESSION_INPUT,
+          presentUserUi: false,
           default: { op: 'not', predicate: TRIAGE_NEW_SESSION_COMPOSE_INPUT },
         },
         sessionTarget: { field: 'handoff.sessionChoice.session', cardinality: 'one' },

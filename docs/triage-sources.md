@@ -2110,8 +2110,8 @@ The helper preserves the standard approval/failure envelope and action-owned
 recovery; an uncertain send is not permission to start again.
 
 For an existing Session, supply the Session selector in
-`handoff.sessionChoice.session`. With `handoff.delivery` set to `send`, the host
-confirmation shows the bound Session and `handoff.configuredActionId`, using
+`handoff.sessionChoice.session`. With `handoff.delivery` set to `send`, the approval
+shown for an Agent, a token or a saved Ask names the bound Session and `handoff.configuredActionId`, using
 the action's catalog label when available. It explains that the entry and
 instructions go to the existing Session. Callers can omit `sendPresentation`.
 The mounted Session snapshot also supplies the optional `recipientStopNotice`.
@@ -2936,9 +2936,11 @@ The current [Action declarations](../packages/plugins/scm-github/src/manifest.ts
 make enqueue, dequeue and auto-merge cancellation direct for a host-proved
 present person. Merge, explicit without-waiting Merge and enabling auto-merge
 retain confirmation; enabling may merge immediately. GitHub and GitLab changes
-that can be undone (labels, assignees, milestone, Project fields, relationships,
-close and reopen, resolved threads, saved edits) also take the person's own press
-as the yes. Consequential agent
+other than publishing a review, merging, reverting and deleting (labels,
+assignees, reviewers, milestone, Project fields, relationships, ready for review,
+branch update, a new issue or comment, close and reopen, resolved threads, saved
+edits) also take the person's own press as the yes, as does sending an entry to a
+Session the person picked. Consequential agent
 invocations retain approval by default under the shared Action policy and its
 explicit settings overrides. These are **0.3 development-source contracts**:
 automated/package and loaded-runtime verification is pending. Final header/phone
