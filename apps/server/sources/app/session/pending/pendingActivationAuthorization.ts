@@ -13,10 +13,10 @@ import { TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { acquireSessionAccountCursorLocksInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
 import { getActivePrismaRuntime } from '@/storage/db';
-import { publishManagedWakeChangeInTx, readManagedPendingActivationHoldReasonInTx, resolveManagedWakeTargetInTx } from '@/app/machines/managed/managedWake';
+import { isEmbedVisitorStartRefusedInTx, publishManagedWakeChangeInTx, readManagedPendingActivationHoldReasonInTx, resolveManagedWakeTargetInTx } from '@/app/machines/managed/managedWake';
 import { projectManagedMachine } from '@/app/machines/managed/managedRows';
 import type { AccountChangePublication } from '@/app/changes/markAccountChanged';
-import { isCurrentSessionInputMachineTargetInTx, areCurrentSessionInputMachineTargetsInTx, readRetainedSessionMachineBinding, readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
+import { type InputStartSender, isCurrentSessionInputMachineTargetInTx, areCurrentSessionInputMachineTargetsInTx, readRetainedSessionMachineBinding, readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
 import { readPendingSessionInputAdmission } from './pendingInputAdmission';
 export { readPendingOwnerInputAdmission } from './pendingInputAdmission';
 import { SESSION_ACCESS_SESSION_BATCH_SIZE, type EffectiveSessionAccess } from '@/app/session/access/sessionAccess';
@@ -97,9 +97,12 @@ function readStoredActivationFailure(value: unknown) {
     } catch { return undefined; }
 }
 
-/** Read-only sibling projection; the predecessor's closed authorization envelope stays unchanged. */
+/**
+ * Read-only sibling projection; the predecessor's closed authorization envelope stays unchanged. A start that still
+ * waits has details only when it was refused: the computer has to come on some other way, by its owner's press for one.
+ */
 export function mapPendingActivationFailureDetails(row: object): PendingActivationFailureDetailsV1 | undefined {
-    if (mapPendingActivationAuthorization(row)?.status !== 'failed') return undefined;
+    if (!mapPendingActivationAuthorization(row)) return undefined;
     const failure = readStoredActivationFailure(Reflect.get(row, 'pendingActivationFailureCode'));
     if (!failure || !('reason' in failure)) return undefined;
     const { failureCode: _code, ...details } = failure;
@@ -154,6 +157,8 @@ export function shouldArmPendingActivationAuthorization(params: Readonly<{
 /** Queue diagnostics use current admitted placement; they never create activation or block ordinary delivery. */
 export async function readPendingActivationHoldReasonsInTx(tx: Tx, input: Readonly<{
     sessionId: string; actorAccountId: string; rows: readonly PendingMessageRowRaw[];
+    /** An Embed's visitor reads the queue with the owner's Account, but learns nothing about the owner's computers. */
+    forEmbedVisitor?: boolean;
 }>): Promise<ReadonlyMap<string, PendingActivationHoldReasonV1>> {
     const holds = new Map<string, PendingActivationHoldReasonV1>();
     if (input.rows.length === 0) return holds;
@@ -168,6 +173,8 @@ export async function readPendingActivationHoldReasonsInTx(tx: Tx, input: Readon
         target: SessionInputMachineTargetV1;
         localIds: string[];
         resumeRequested: boolean;
+        sender?: InputStartSender;
+        failed: boolean;
     }>();
     for (const row of input.rows) {
         if (row.status !== 'queued' || row.targetExecutionRunId != null || row.deliveryState != null
@@ -183,13 +190,15 @@ export async function readPendingActivationHoldReasonsInTx(tx: Tx, input: Readon
         const targetKey = JSON.stringify(target);
         let group = targetGroups.get(targetKey);
         if (!group) {
-            group = { target, localIds: [], resumeRequested: false };
+            group = { target, localIds: [], resumeRequested: false, failed: false };
             targetGroups.set(targetKey, group);
         }
         group.localIds.push(row.localId);
         if (waitingRequestId !== null && row.localId === waitingRequestId) {
             group.resumeRequested = true;
+            group.sender = receipt;
         }
+        if (activation?.status === 'failed' && row.localId === activation.requestId) group.failed = true;
     }
     if (targetGroups.size === 0) return holds;
     const groups = [...targetGroups.values()];
@@ -199,8 +208,12 @@ export async function readPendingActivationHoldReasonsInTx(tx: Tx, input: Readon
     for (let index = 0; index < groups.length; index += 1) {
         if (!currentFlags[index]) continue;
         const group = groups[index]!;
-        const reason = await readManagedPendingActivationHoldReasonInTx(tx, { actorAccountId: session.accountId,
-            machineId: group.target.machineId, homeId: group.target.homeId, resumeRequested: group.resumeRequested });
+        // After a start that failed only a person goes on: an encrypted chat, for one, needs its owner to resume it.
+        const reason = input.forEmbedVisitor && group.failed && !session.active ? 'waits_for_person' as const
+            : await readManagedPendingActivationHoldReasonInTx(tx, { actorAccountId: session.accountId,
+                machineId: group.target.machineId, homeId: group.target.homeId, resumeRequested: group.resumeRequested,
+                startRefused: session.pendingActivationFailureCode !== null,
+                ...(input.forEmbedVisitor ? { forEmbedVisitor: { sender: group.sender } } : {}) });
         if (reason) {
             for (const localId of group.localIds) holds.set(localId, reason);
         }
@@ -215,14 +228,20 @@ export const PENDING_ACTIVATION_ARMING_SESSION_SELECT = {
     lastActiveAt: true,
     pendingActivationRequestId: true,
     pendingActivationRequestedAt: true,
+    pendingActivationStatus: true,
     pendingActivationManagedTarget: true,
 } as const;
 
 const AUTHORIZATION_SELECT = {
     ...PENDING_ACTIVATION_ARMING_SESSION_SELECT,
-    pendingActivationStatus: true,
     pendingActivationFailureCode: true,
 } as const;
+
+function storeActivationFailure(failureCode: PendingActivationFailureCodeV1, details: PendingActivationFailureDetailsV1): string {
+    return JSON.stringify(StoredActivationFailureTupleSchema.parse([
+        failureCode, details.reason, details.spawnErrorCode ?? null, details.runtimeReason ?? null,
+    ]));
+}
 
 function clearAuthorizationData() { return {
     pendingActivationRequestId: null,
@@ -281,6 +300,8 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
     now?: Date;
     /** `false`: the sender starts Sessions themselves ("Never automatically"). */
     resumeWhenAvailable?: boolean;
+    /** The Session's owner asks for this start themselves. It then starts the computer even for an Embed visitor's message. */
+    askedByOwner?: boolean;
     /** This transaction wrote the row from its own target admission while holding the placement's controller locks. */
     admittedInTransaction?: Readonly<{
         pending: Prisma.SessionPendingMessageGetPayload<{ select: typeof ACTIVATION_ELIGIBILITY_SELECT }>;
@@ -375,13 +396,22 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
     if ((params.currentAccess.level !== 'owner' || !resumeRequested) && !managedTarget && !runnerGone) return undefined;
     if (inputAdmissionReceipt.issuer === 'authenticatedMachine' && !managedTarget && !admittedTarget) return undefined;
     if (priorTarget && managedTarget && priorTarget.managedId !== managedTarget.managedId) return undefined;
+    const sender: InputStartSender = ownerAdmission.sentByEmbedVisitor && params.askedByOwner
+        ? { sentByEmbedVisitor: true, embedVisitorMayStartComputer: 'any' } : ownerAdmission;
+    if (sender !== ownerAdmission) await params.tx.sessionPendingMessage.update({
+        where: { sessionId_localId: { sessionId: params.sessionId, localId: params.requestId } },
+        data: { inputAdmissionReceipt: { ...inputAdmissionReceipt, ...sender } }, select: { id: true } });
+    const startRefused = managedTarget !== undefined
+        && await isEmbedVisitorStartRefusedInTx(params.tx, { actorAccountId, machineId: managedTarget.enrolledMachineId, sender });
+    // A start that is already on its way brings this message along; taking its place would cancel it.
+    if (startRefused && session.pendingActivationStatus === 'waiting' && session.pendingActivationRequestId !== params.requestId) return undefined;
     await params.tx.session.update({
         where: { id: params.sessionId },
         data: {
             pendingActivationRequestId: params.requestId,
             pendingActivationRequestedAt: requestedAt,
             pendingActivationStatus: 'waiting',
-            pendingActivationFailureCode: null,
+            pendingActivationFailureCode: startRefused ? storeActivationFailure('managed_start_refused', { reason: 'ineligible' }) : null,
             pendingActivationManagedTarget: managedTarget ?? getActivePrismaRuntime().DbNull,
         },
         select: { id: true },
@@ -526,10 +556,7 @@ export async function markPendingActivationAuthorizationFailedInTx(params: Reado
         },
         data: {
             pendingActivationStatus: 'failed',
-            pendingActivationFailureCode: params.failureDetails ? JSON.stringify(StoredActivationFailureTupleSchema.parse([
-                params.failureCode, params.failureDetails.reason,
-                params.failureDetails.spawnErrorCode ?? null, params.failureDetails.runtimeReason ?? null,
-            ])) : params.failureCode,
+            pendingActivationFailureCode: params.failureDetails ? storeActivationFailure(params.failureCode, params.failureDetails) : params.failureCode,
         },
     });
     return updated.count > 0;

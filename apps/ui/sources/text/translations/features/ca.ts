@@ -6679,6 +6679,8 @@ const embedSettingsTranslations = { ca: translated({
                 always: "Sempre",
                 send: "Enviar missatges",
                 sendDescription: "Inclou aturar l’agent i adjuntar fitxers.",
+                visitorsStartComputer: "Els visitants poden engegar aquest ordinador",
+                visitorsStartComputerDescription: "Llavors un missatge engega el teu ordinador al núvol quan està aturat i tu pagues el que cobra el proveïdor. Si està desactivat, els missatges esperen fins que l’engeguis.",
                 changeModel: "Canviar de model",
                 permissionModes: "Modes de permís",
                 permissionModesDescription: "Els xats només mostren un selector de mode si es permet més d’un mode. Una sessió en un mode no permès aquí pot rebutjar els missatges de la gent.",
@@ -17759,6 +17761,8 @@ const sessionEmbeddedTranslations = { ca: translated({
         regionLabel: ({ title }) => `Sessió: ${title}`,
         newChatWelcome: 'En què treballem?',
         stoppedByPerson: 'Algú ha aturat aquest xat. Cal que el reprengui perquè puguis enviar un missatge.',
+        messageWaits: 'Ara mateix ningú pot respondre. El teu missatge està en espera.',
+        nobodyCanAnswer: 'Ara mateix ningú pot respondre. Pots escriure igualment i el teu missatge esperarà.',
     }) } as const;
 
 return { sessionEmbeddedTranslations };

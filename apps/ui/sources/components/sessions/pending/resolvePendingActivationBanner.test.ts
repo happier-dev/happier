@@ -56,6 +56,15 @@ describe('resolvePendingActivationBanner', () => {
         expect(resolvePendingActivationBanner({ ...input, autoResumeAdmission: 'archived' }))
             .toMatchObject({ kind: 'waiting', primaryAction: null });
     });
+    it('tells an Embed\'s visitor only that their message waits, whatever else is known about the computer', () => {
+        const input = { activeAt: 100, active: false, machineReachable: false, canWrite: true, authorization: failed,
+            pendingMessages: [rows[0]!, { ...rows[1]!, pendingActivationHoldReason: 'waits_for_person' as const }] };
+        const waits = { kind: 'waiting_for_owner', row: input.pendingMessages[1], holdReason: 'waits_for_person',
+            primaryAction: null, secondaryAction: null, settingsAction: 'settings' };
+        for (const canStart of [true, false]) expect(resolvePendingActivationBanner({ ...input, canStart })).toEqual(waits);
+        expect(resolvePendingActivationBanner({ ...input, resumingAt: 1 })).toEqual(waits);
+        expect(resolvePendingActivationBanner({ ...input, active: true, machineReachable: true })).toBeNull();
+    });
     it('keeps unknown Machine queues generic and closed until observed reachability returns', () => {
         const input = { activeAt: 100, active: false, machineReachable: null, canWrite: true, pendingMessages: rows };
         expect(resolvePendingActivationBanner(input)).toMatchObject({ kind: 'queued', primaryAction: null });

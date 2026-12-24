@@ -91,7 +91,7 @@ export async function readSessionAttentionSignalPageInTx(tx: Tx, input: Readonly
     const accounts = sql.join(input.accountIds);
     const after = (id: Prisma.Sql) => input.cursor === undefined ? sql.empty : sql.sql`AND ${id} > ${input.cursor}`;
     const nativePressure = sql.sql`
-        (s.${name('pendingBlockedCount')} > 0 OR s.${name('pendingActivationStatus')} = 'failed'
+        (s.${name('pendingBlockedCount')} > 0 OR s.${name('pendingActivationFailureCode')} IS NOT NULL
             OR s.${name('pendingSharedActionConfirmationCount')} > 0
             OR (s.active = false AND s.${name('pendingCount')} > 0 AND EXISTS (
                 SELECT 1 FROM ${name('SessionPendingMessage')} pm

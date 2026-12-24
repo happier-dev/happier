@@ -19,9 +19,17 @@ import type { VerifiedEphemeralSessionRunnerPrincipal } from "@happier-dev/proto
 /** The standing of an API token that decides whose request its message is. */
 type ApiTokenSender = Readonly<{ grant: ApiTokenGrantV1; parentTokenId: string | null; embedConfig: EmbedConfigV1 | null }>;
 
-/** An Embed's page gives each visitor a child of its token. Every other token is its Account's own. */
-export function isEmbedVisitorToken(token: Readonly<{ parentTokenId: string | null; embedConfig: unknown }> | undefined): boolean {
-    return Boolean(token?.parentTokenId && token.embedConfig);
+/** An Embed's visitor. Its owner may let visitors start a stopped cloud computer; without that choice they don't. */
+export type EmbedVisitorSender = Readonly<{ sentByEmbedVisitor: true; embedVisitorMayStartComputer?: 'own' }>;
+
+/**
+ * An Embed's page gives each visitor a child of its token. Every other token is its Account's own.
+ * The config always comes from the Embed's own key: a visitor's token stores none.
+ */
+export function readEmbedVisitorSender(token: Readonly<{ parentTokenId: string | null; embedConfig: unknown }> | undefined): EmbedVisitorSender | undefined {
+    if (!token?.parentTokenId || !token.embedConfig) return undefined;
+    const allowed = (token.embedConfig as Pick<EmbedConfigV1, 'visitorsMayStartComputer'>).visitorsMayStartComputer === true;
+    return { sentByEmbedVisitor: true, ...(allowed ? { embedVisitorMayStartComputer: 'own' as const } : {}) };
 }
 
 export type SessionAccessAuthentication = Readonly<{
@@ -39,7 +47,7 @@ export type SessionAccessAuthentication = Readonly<{
     /** PAT ceiling retained until signed admission proves every Session operand's captured resource scope. */
     apiTokenGrant?: ApiTokenGrantV1;
     /** An Embed's visitor uses this Account's token: another person, without an Account of their own. */
-    sentByEmbedVisitor?: true;
+    sentByEmbedVisitor?: EmbedVisitorSender;
     /** Verified caller constraints also survive signed Action-effect admission. */
     callerInputConstraints?: CallerInputConstraintsV1;
     /** Home-signed scope of the installed decision's non-publishing reply settlement. */
@@ -95,6 +103,7 @@ export function readSessionAccessAuthenticationFromRequest(request: Readonly<{
         ?? (request.externalActionExecutionAuthorized === true
             ? request.externalActionExecutionAuthorizationBinding?.sessionActionOrigin?.caller.sessionId : undefined);
     const tokenEpoch = signedAuthentication?.tokenEpoch ?? request.authTokenEpoch;
+    const embedVisitor = readEmbedVisitorSender(request.apiTokenPrincipal);
     return {
         env: process.env,
         authority,
@@ -120,7 +129,7 @@ export function readSessionAccessAuthenticationFromRequest(request: Readonly<{
         ...(request.apiTokenPrincipal
             && !(request.externalActionExecutionAuthorized === true && request.externalActionSessionAccessAdmitted === true)
             ? { apiTokenGrant: request.apiTokenPrincipal.grant } : {}),
-        ...(isEmbedVisitorToken(request.apiTokenPrincipal) ? { sentByEmbedVisitor: true } : {}),
+        ...(embedVisitor ? { sentByEmbedVisitor: embedVisitor } : {}),
         ...(tokenEpoch !== undefined ? { tokenEpoch } : {}),
         ...(request.sessionRuntimePrincipal
             ? { sessionRuntimePrincipal: request.sessionRuntimePrincipal }
@@ -140,6 +149,7 @@ export function readSessionAccessAuthenticationFromSocket(socket: Pick<Socket, "
     const runtimePrincipal = admission?.kind === "session-runtime" || admission?.kind === "machine-runtime"
         ? admission.principal : undefined;
     const apiTokenPrincipal = socket.data.apiTokenPrincipal as ApiTokenSender | undefined;
+    const embedVisitor = readEmbedVisitorSender(apiTokenPrincipal);
     return {
         env: process.env,
         authority: runtimePrincipal ? "account_automation" : socket.data.authAuthority,
@@ -148,7 +158,7 @@ export function readSessionAccessAuthenticationFromSocket(socket: Pick<Socket, "
         ...(apiTokenPrincipal ? { apiTokenGrant: apiTokenPrincipal.grant,
             callerInputConstraints: { models: apiTokenPrincipal.grant.models, permissionModes: apiTokenPrincipal.grant.permissionModes },
         } : {}),
-        ...(isEmbedVisitorToken(apiTokenPrincipal) ? { sentByEmbedVisitor: true } : {}),
+        ...(embedVisitor ? { sentByEmbedVisitor: embedVisitor } : {}),
     };
 }
 

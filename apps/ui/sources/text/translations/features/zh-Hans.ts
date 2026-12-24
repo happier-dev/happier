@@ -6576,6 +6576,8 @@ const embedSettingsTranslations = { 'zh-Hans': translated({
                 always: "始终",
                 send: "发送消息",
                 sendDescription: "包括停止智能体和附加文件。",
+                visitorsStartComputer: "访客可以启动这台电脑",
+                visitorsStartComputerDescription: "开启后，消息会启动你已停止的云电脑，费用由你按提供商的收费支付。关闭时，消息会等待，直到你启动它。",
                 changeModel: "更换模型",
                 permissionModes: "权限模式",
                 permissionModesDescription: "只有允许多个模式时，对话中才会显示模式选择。如果会话以此处未允许的模式运行，用户的消息可能会被拒绝。",
@@ -17648,6 +17650,8 @@ const sessionEmbeddedTranslations = { 'zh-Hans': translated({
         regionLabel: ({ title }) => `会话：${title}`,
         newChatWelcome: '我们要做什么？',
         stoppedByPerson: '有人停止了此聊天。对方需要恢复聊天，你才能发送消息。',
+        messageWaits: '现在没有人可以回复。你的消息正在等待。',
+        nobodyCanAnswer: '现在没有人可以回复。你仍然可以发送消息，消息会等待处理。',
     }) } as const;
 
 return { sessionEmbeddedTranslations };

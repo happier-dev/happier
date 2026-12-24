@@ -40,6 +40,8 @@ export const english = {
             always: "Always",
             send: "Send messages",
             sendDescription: "Includes stopping the agent and attaching files.",
+            visitorsStartComputer: "Visitors may start this computer",
+            visitorsStartComputerDescription: "A message then starts your cloud computer when it’s stopped, and you pay what its provider charges. When off, messages wait until you start it.",
             changeModel: "Change model",
             permissionModes: "Permission modes",
             permissionModesDescription: "Chats show a mode picker only when more than one mode is allowed. A session that runs in a mode you don’t allow here can refuse people’s messages.",

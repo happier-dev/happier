@@ -7,6 +7,9 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { API_TOKEN_FULL_GRANT_V1, evaluateApiTokenGrantV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { projectLegacySessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { buildEmbedParentGrantV1 } from '@happier-dev/protocol/embed';
 import { projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -85,6 +88,10 @@ let reconnectRequired = false;
 let poolUnavailable = false;
 let runtimeReloadRequired = false;
 let revoked = false;
+/** What Home answers a visitor whose message may not start the owner's stopped computer, and the queue it then keeps. */
+let waitsForPerson: 'open' | 'send' | null = null;
+const queue: Array<Record<string, unknown>> = [];
+let encryptedDetail: Record<string, unknown> | null = null;
 let admittedGrant: ApiTokenGrantV1 = API_TOKEN_FULL_GRANT_V1;
 const endpointUrl = 'https://session-pane.test';
 const { setRuntimeFetch, resetRuntimeFetch } = await import('@/sync/http/client');
@@ -93,18 +100,27 @@ const { AppPaneProvider } = await import('@/components/appShell/panes/AppPanePro
 const { SessionViewerSourceAccountScopeProvider } = await import('@/components/sessions/viewer/SessionViewerSourceAccountScope');
 const { resolveAdmittedEmbedServerCredentialAccountScope } = await import('@/sync/domains/scope/serverCredentialAccountScope');
 const sourceSession = createSessionFixture({ id: 's1', serverId: endpointUrl,
-    active: false, presence: 0, activeAt: 100, seq: 0,
+    active: false, presence: 0, activeAt: 100, seq: 0, pendingCount: 0, pendingVersion: 0,
     metadata: { flavor: 'codex', codexSessionId: 'private-native-context',
         machineId: 'private-machine', path: '/private/session', homeDir: '/private', host: 'test', version: '999.0.0' },
 });
 const request: Parameters<typeof setRuntimeFetch>[0] = async (input, init) => {
         const path = new URL(String(input)).pathname;
-        if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
+        if (path === '/v1/features') {
+            const features = createRootLayoutFeaturesResponse();
+            return Response.json({ ...features, capabilities: { ...features.capabilities, session: { pendingInput: { protocolVersion: 5 } } } });
+        }
         if (path === '/v2/cursor') return Response.json({ cursor: 0, changesFloor: 0 });
-        if (path === '/v2/sessions/s1') return Response.json(createPlainSessionByIdResponseFixture(sourceSession));
+        if (path === '/v2/sessions/s1') return Response.json(encryptedDetail ? { session: encryptedDetail } : createPlainSessionByIdResponseFixture(sourceSession));
         if (path === '/v1/sessions/s1/turns') return Response.json(buildSessionTurnsProjectionV1({ sessionId: 's1', updatedAt: 1, turns: [] }));
         if (path === '/v1/sessions/s1/messages') return Response.json({ messages: [], hasMore: false, nextBeforeSeq: null });
-        if (path === '/v2/sessions/s1/pending') return Response.json({ pending: [] });
+        if (path === '/v2/sessions/s1/pending' && init?.method === 'POST') {
+            const body = JSON.parse(String(init.body));
+            const row = { ...body, status: 'queued', position: queue.length, createdAt: 1, updatedAt: 1, activationHoldReason: 'waits_for_person' };
+            queue.push(row);
+            return Response.json({ didWrite: true, pending: row, requestedAction: body.requestedAction, pendingCount: queue.length, pendingVersion: queue.length });
+        }
+        if (path === '/v2/sessions/s1/pending') return Response.json({ pending: queue, pendingCount: queue.length, pendingVersion: queue.length });
         if (init?.method !== 'POST' || !path.startsWith('/v1/actions/')) throw new Error(`Unexpected frame request: ${path}`);
         actions.push({ path, body: JSON.parse(String(init.body)) });
         const actionId = path.slice('/v1/actions/'.length);
@@ -121,6 +137,11 @@ const request: Parameters<typeof setRuntimeFetch>[0] = async (input, init) => {
             target: { kind: 'session', sessionId: 's1' } }).ok) {
             const error = projectExternalActionHttpError('credential_scope_denied');
             return Response.json(error.payload, { status: error.statusCode });
+        }
+        if (actionId === (waitsForPerson === 'open' ? 'session.open' : waitsForPerson === 'send' ? 'session.message.send' : null)) {
+            return Response.json({ v: 1, actionId, execution: { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+                failureCause: { phase: 'machines.managed.wake', errorClass: 'Error', errorCode: 'target_unavailable', httpStatus: null,
+                    nativeErrorReason: 'waits_for_person' } } });
         }
         if (actionId === 'session.open') return Response.json({ v: 1, actionId, execution: runtimeReloadRequired
             ? { ok: false, errorCode: 'SPAWN_VALIDATION_FAILED', error: 'Private validation detail', details: {
@@ -168,6 +189,9 @@ describe('inactive Session in the admitted frame realm', () => {
         poolUnavailable = false;
         runtimeReloadRequired = false;
         revoked = false;
+        waitsForPerson = null;
+        queue.length = 0;
+        encryptedDetail = null;
         modalState.current?.spies.alert.mockReset();
         storage.setState({ machines: {}, machineListByServerId: {} });
     });
@@ -185,7 +209,7 @@ describe('inactive Session in the admitted frame realm', () => {
         });
         const grant: ApiTokenGrantV1 = { ...parentGrant,
             actions: { families: controls === 'resume-only' ? [] : parentGrant.actions!.families.filter(family => family !== 'session_targeting'),
-                ids: controls === 'send-only' || controls === 'view-only' ? parentGrant.actions!.ids
+                ids: controls === 'send-only' || controls === 'view-only' ? parentGrant.actions!.ids.filter(id => id !== 'session.open')
                     : [...parentGrant.actions!.ids, 'session.open'] },
             targets: { sessions: [controls === 'other-session' ? 's2' : 's1'], machines: [] },
         };
@@ -284,6 +308,77 @@ describe('inactive Session in the admitted frame realm', () => {
                 expect(resumeAndSendActions()).toHaveLength(1);
             } else expect(modalState.current?.spies.alert).not.toHaveBeenCalled();
             expect(readSessionOwnerMetadataView(storage.getState().sessions.s1)).toBeNull();
+        } finally {
+            await screen?.unmount();
+            sync.disposeEmbedSession();
+            encryption.dispose();
+        }
+    });
+
+    it.each(['open', 'send', 'encrypted'] as const)('leaves a message with Home when nobody can answer, and says only that (%s)', async refusedAt => {
+        const encryption = await createEmbedEncryption();
+        const encrypted = refusedAt === 'encrypted';
+        let sessionKey: string | null = null;
+        if (encrypted) {
+            const dataKey = new Uint8Array(32).fill(19);
+            const owner = await createEmbedEncryption();
+            await owner.encryption.initializeSessions(new Map([['s1', dataKey]]));
+            sessionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey,
+                recipientPublicKey: decodeBase64(encryption.embedPublicKey, 'base64url'), randomBytes: n => new Uint8Array(n).fill(5) }), 'base64');
+            encryptedDetail = { id: 's1', createdAt: 1, updatedAt: 1, seq: 0, active: false, activeAt: 100, encryptionMode: 'e2ee', dataEncryptionKey: null,
+                metadataLayoutVersion: 1, metadataVersion: 1, metadata: await owner.encryption.getSessionEncryption('s1')!.encryptRaw({ v: 1 }),
+                agentStateVersion: 0, agentState: null, pendingCount: 0, pendingVersion: 0, share: { accessLevel: 'edit', canApprovePermissions: false },
+                responsibleAccountId: null, responsibleAccount: null,
+                effectiveAccess: { v: 1, level: 'edit', sources: [], capabilities: projectLegacySessionAccessCapabilitiesV1({ level: 'edit' }) } };
+        }
+        const credentials = { token: `hap_v1_11111111-1111-4111-8111-111111111111_${'A'.repeat(43)}` };
+        const grant: ApiTokenGrantV1 = { ...buildEmbedParentGrantV1({ send: true, approve: false, changeModel: false, models: null, permissionModes: null,
+            sites: [], create: null }, { v: 1, ui: { attachments: false }, newChat: null, organization: { folderId: null, tagIds: [] }, style: null }),
+            targets: { sessions: ['s1'], machines: [] } };
+        admittedGrant = grant;
+        waitsForPerson = encrypted ? null : refusedAt;
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            await sync.create(credentials, encryption.encryption, undefined, {
+                scope: { kind: 'embedSession', sessionId: 's1' }, endpointUrl, accountId: 'account-a', accountMode: encrypted ? 'e2ee' : 'plain', sessionKey, approvalGranted: false,
+                composerOptionsInput: {}, composerOptionsGrant: grant, isCurrent: () => true,
+            });
+            const binding = resolveAdmittedEmbedServerCredentialAccountScope(endpointUrl);
+            if (binding.kind !== 'bound' || !binding.lifetime) throw new Error('Frame admission has no current lifetime');
+            const lifetime = binding.lifetime;
+            screen = await renderScreen(<DestinationInstanceHost tabId="frame-session" ref={{ kind: 'session', params: { id: 's1' } }}
+                pathname="/session/s1" focused visible navigation={{ push: vi.fn(), pushRetainingCurrent: vi.fn(), replace: vi.fn(), back: vi.fn() }}>
+                <SessionView id="s1" routeServerId={endpointUrl} presentation={{ kind: 'embedded', composer: 'auto', attachments: false, navigation: 'none' }} />
+            </DestinationInstanceHost>, { wrapper: ({ children }: React.PropsWithChildren) => <InjectedAuthProvider credentials={credentials}>
+                <SessionViewerSourceAccountScopeProvider accountLifetime={lifetime}><AppPaneProvider>{children}</AppPaneProvider></SessionViewerSourceAccountScopeProvider>
+            </InjectedAuthProvider> });
+            await flushHookEffects();
+            const input = () => screen!.tree.findByType('AgentInput' as never);
+            if (refusedAt === 'open') {
+                // Resume alone has no message to keep.
+                await act(async () => { await input().props.connectionStatus.action.onPress(); });
+                expect(modalState.current?.spies.alert).toHaveBeenCalledExactlyOnceWith('session.embedded.nobodyCanAnswer');
+                modalState.current?.spies.alert.mockReset();
+            }
+            await act(async () => { input().props.onChangeText('Is anybody there?'); });
+            await act(async () => { input().props.onSend(); });
+            await vi.waitFor(() => expect(queue).toHaveLength(1));
+            expect(queue[0]).toMatchObject({ requestedAction: { v: 1, kind: 'send_now' } });
+            if (encrypted) {
+                // Only its owner can resume an encrypted chat, so the frame doesn't ask for it, and Home reads no text.
+                expect(resumeAndSendActions()).toHaveLength(0);
+                expect(JSON.stringify(queue[0])).not.toContain('Is anybody there?');
+            } else expect(queue[0]).toMatchObject({ content: { t: 'plain', v: { content: { text: 'Is anybody there?' } } } });
+            expect(queue[0]).not.toHaveProperty('resumeWhenAvailable', false);
+            await vi.waitFor(() => expect(readComposerText(input())).toBe(''));
+            expect(modalState.current?.spies.alert).not.toHaveBeenCalled();
+            await act(async () => { await sync.fetchPendingMessages('s1'); });
+            expect(input().props.connectionStatus).toMatchObject({ text: 'session.embedded.messageWaits' });
+            expect(input().props.connectionStatus.action).toBeUndefined();
+            // Somebody started the computer and the message was taken: the line leaves by itself.
+            queue.length = 0;
+            await act(async () => { await sync.fetchPendingMessages('s1'); });
+            expect(input().props.connectionStatus?.text).not.toBe('session.embedded.messageWaits');
         } finally {
             await screen?.unmount();
             sync.disposeEmbedSession();

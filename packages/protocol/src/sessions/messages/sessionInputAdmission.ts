@@ -1092,6 +1092,11 @@ const SESSION_FOLLOW_INPUT_RECEIPT_FIELDS_V1 = {
    * Only an Embed's visitor. Never set for a guest or collaborator: other readers rely on that.
    */
   sentByEmbedVisitor: z.optional(z.literal(true)),
+  /**
+   * Private to Home: which stopped cloud computer that visitor's input may start. `own`: the Embed allowed it, for a
+   * computer of its owner's own. `any`: the chat's owner asked for this start, as for a message of their own.
+   */
+  embedVisitorMayStartComputer: z.optional(z.enum(['own', 'any'])),
 };
 
 export const SessionInputAdmissionReceiptV1Schema = lazyZodSchema(() => z.discriminatedUnion('issuer', [

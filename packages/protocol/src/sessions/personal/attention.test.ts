@@ -32,6 +32,10 @@ it("waits for the owner only while a closed Session holds somebody else's messag
   expect(isOthersMessageWaitingForOwnerV1(waiting)).toBe(true);
   // A start that failed is over: the message waits again.
   expect(isOthersMessageWaitingForOwnerV1({ ...waiting, pendingActivationStatus: 'failed' })).toBe(true);
+  // An Embed visitor's message is stored as the owner's, and its refused start keeps waiting for the computer.
+  const refused = { ...waiting, pendingFromOthersCount: 0, pendingActivationStatus: 'waiting', pendingStartRefused: true };
+  expect(isOthersMessageWaitingForOwnerV1(refused)).toBe(true);
+  expect(isOthersMessageWaitingForOwnerV1({ ...refused, active: true })).toBe(false);
   for (const quiet of [{ active: true }, { archivedAt: 1 }, { pendingActivationStatus: 'waiting' }, { pendingFromOthersCount: 0 }, { pendingFromOthersCount: undefined }]) {
     expect(isOthersMessageWaitingForOwnerV1({ ...waiting, ...quiet }), JSON.stringify(quiet)).toBe(false);
   }

@@ -11,6 +11,9 @@ export const en = {
     /** The embedded new chat's line above the composer, before anything has been said. */
     newChatWelcome: 'What should we work on?',
     stoppedByPerson: 'Someone stopped this chat. They need to resume it before you can send a message.',
+    /** A visitor's message that Home keeps until the owner starts the stopped computer. Never names that computer. */
+    messageWaits: 'Nobody can answer right now. Your message is waiting.',
+    nobodyCanAnswer: 'Nobody can answer right now. You can still write, and your message will wait.',
 };
 
 

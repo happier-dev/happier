@@ -6,12 +6,14 @@ import {
     DEFAULT_EMBED_DRAFT,
     buildEmbedGrant,
     buildEmbedUpdateInput,
+    isEmbedEnforcedEdit,
     listEmbedSummaryParts,
     readEmbedDraft,
     readEmbedDraftIssue,
     setEmbedNewChat,
     setEmbedConnectedServices,
     setEmbedSessions,
+    setEmbedVisitorsMayStartComputer,
     type EmbedDraft,
 } from './embedDraft';
 
@@ -102,6 +104,14 @@ describe('embed draft', () => {
         expect(newChat).toEqual({ tokenId: original.tokenId, embedConfig: expect.objectContaining({ newChat: { enabled: true } }) });
 
         expect(buildEmbedUpdateInput(original, readEmbedDraft(original))).toBeNull();
+    });
+
+    it('saves whether visitors may start the computer without signing anybody out, and turning it off leaves no trace', () => {
+        const original = summaryFor(draft());
+        const on = setEmbedVisitorsMayStartComputer(readEmbedDraft(original), true);
+        expect(buildEmbedUpdateInput(original, on)).toEqual({ tokenId: original.tokenId, embedConfig: { ...original.embedConfig, visitorsMayStartComputer: true } });
+        expect(isEmbedEnforcedEdit(original, on)).toBe(false);
+        expect(buildEmbedUpdateInput(original, setEmbedVisitorsMayStartComputer(on, false))).toBeNull();
     });
 
     it('rebuilds the grant for an access edit and for an organization edit while creation is on', () => {

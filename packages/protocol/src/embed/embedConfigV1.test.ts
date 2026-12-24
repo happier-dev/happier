@@ -10,6 +10,7 @@ describe('EmbedConfigV1', () => {
   it('accepts the saved presentation and placement contract and rejects copied authority or unknown nested fields', () => {
     const config = { v: 1, ui: { attachments: true }, newChat: { enabled: true }, organization: { folderId: null, tagIds: ['lead'] }, style: null };
     expect(EmbedConfigV1Schema.parse(config)).toEqual(config);
+    expect(EmbedConfigV1Schema.parse({ ...config, visitorsMayStartComputer: true })).toEqual({ ...config, visitorsMayStartComputer: true });
     for (const invalid of [
       { ...config, send: true },
       { ...config, ui: { attachments: true, approve: true } },
@@ -17,6 +18,7 @@ describe('EmbedConfigV1', () => {
       { ...config, organization: { folderId: null, tagIds: ['lead', 'lead'] } },
       { ...config, style: { v: 1, css: '' } },
       { ...config, ui: { attachments: 'true' } },
+      { ...config, visitorsMayStartComputer: 'true' },
     ]) expect(EmbedConfigV1Schema.safeParse(invalid).success).toBe(false);
   });
 

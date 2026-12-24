@@ -45,7 +45,7 @@ import { enqueuePendingMessageByAuthenticatedMachine, updatePendingRequestedActi
 import { accessPendingRequesterBootstrap } from '@/app/session/pending/pendingRequesterBootstrap';
 import { listWaitingGuestStarts, refuseGuestStart } from '@/app/session/pending/guestStartRefusal';
 import { SESSION_PENDING_RESET_START_RELEASE_EVENT_V1, PendingResetStartReleaseRequestV1Schema, type PendingResetStartReleaseResponseV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
-import { isEmbedVisitorToken, readSessionAccessAuthenticationFromSocket } from '@/app/session/access/sessionAccessAuthentication';
+import { readEmbedVisitorSender, readSessionAccessAuthenticationFromSocket } from '@/app/session/access/sessionAccessAuthentication';
 import { emitPendingChanged } from '@/app/session/pending/publishPendingMutation';
 import { executeExternalSessionHistoricalImportCommand } from "@/app/session/externalSessionHistoricalImportCommand";
 import type { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
@@ -262,13 +262,14 @@ export function registerSessionPendingEnqueueHandler(
             const driveReach = verifiedInvocation
                 ? readVerifiedBindingDriveCaller(verifiedInvocation.binding) ?? null
                 : { callerMachineId: sourceMachineId };
+            const embedVisitor = verifiedInvocation && 'embedConfig' in verifiedInvocation.principal
+                ? readEmbedVisitorSender(verifiedInvocation.principal) : undefined;
             const result = await enqueuePendingMessageByAuthenticatedMachine({
                 ...(verifiedInvocation
                     && (verifiedInvocation.verifiedPresentSessionSpawnFirstInput === true
                         || verifiedInvocation.binding.verifiedPresentSessionInput === true)
                     ? { verifiedSignedSenderAccountId: verifiedInvocation.principal.accountId } : {}),
-                ...(verifiedInvocation && 'embedConfig' in verifiedInvocation.principal
-                    && isEmbedVisitorToken(verifiedInvocation.principal) ? { sentByEmbedVisitor: true } : {}),
+                ...(embedVisitor ? { sentByEmbedVisitor: embedVisitor } : {}),
                 followSourceApp: { forwardRpcForUser: createServerRpcForwarder({ io: socket.nsp.server }) },
                 sourceAuthentication: readSessionAccessAuthenticationFromSocket(socket),
                 driveReach,

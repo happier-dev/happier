@@ -73,6 +73,7 @@ function projectWakeBinding(homeId: string, row: StoredManagedMachine | undefine
     return { binding: { homeId, managedId: row.id, enrolledMachineId: target.machineId,
         expectedIntentRevision: row.intentRevision, controller: controllerBinding, reason: 'admitted-work' as const },
         controllerAccountId: controllerBinding ? controller?.accountId : undefined,
+        owners: { actorAccountId: target.actorAccountId, custodianAccountId: row.custodianAccountId },
         controllerRole: role, canControlPower: role === 'manage' && hasManagedProviderPowerAction(row),
         wakeOnAcceptedMessage: row.wakeOnAcceptedMessage, inspectionRequired: runtime.inspectionRequired, wakeState: runtime.wakeState,
         poweringOff: runtime.state === 'stopping',

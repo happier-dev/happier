@@ -124,6 +124,8 @@ export type SubmitSessionUserMessageOptions = Readonly<{
     /** How ordinary input may resume an inactive/offline runtime. */
     sessionInactiveResumePolicy?: SessionInactiveResumePolicy;
     explicitMode?: MessageSendMode;
+    /** An Embed's visitor writes while nobody can answer: Home keeps the message until a person starts the chat. */
+    homeKeepsMessage?: true;
     forceImmediate?: boolean;
     /** Action explicitly selected for an already-durable row. */
     requestedAction?: PendingRequestedActionV1;

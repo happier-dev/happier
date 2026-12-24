@@ -72,17 +72,19 @@ function formatRuleReadStatesSignature(
     return out;
 }
 
-type OthersMessageFacts = Readonly<Pick<Session, 'active' | 'pendingBlockedCount' | 'pendingFromOthersCount' | 'pendingActivationAuthorization'>>;
+type OthersMessageFacts = Readonly<Pick<Session, 'active' | 'pendingBlockedCount' | 'pendingFromOthersCount'
+    | 'pendingActivationAuthorization' | 'pendingActivationFailureDetails'>>;
 
 function hasFailedPendingDelivery(facts: OthersMessageFacts): boolean {
     return (facts.pendingBlockedCount ?? 0) > 0 || facts.pendingActivationAuthorization?.status === 'failed';
 }
 
-/** The only thing held here is somebody else's message, which the owner's Resume delivers: nothing has failed. */
+/** The only thing held here is somebody else's message, which goes out once the owner starts or resumes: nothing has failed. */
 export function isOnlyOthersMessageWaiting(facts: OthersMessageFacts, archivedAt: Session['archivedAt']): boolean {
     return !hasFailedPendingDelivery(facts) && isOthersMessageWaitingForOwnerV1({
         active: facts.active, archivedAt, pendingFromOthersCount: facts.pendingFromOthersCount,
-        pendingActivationStatus: facts.pendingActivationAuthorization?.status });
+        pendingActivationStatus: facts.pendingActivationAuthorization?.status,
+        pendingStartRefused: facts.pendingActivationFailureDetails != null });
 }
 
 /**

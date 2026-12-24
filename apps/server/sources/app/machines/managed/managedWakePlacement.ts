@@ -2,7 +2,7 @@ import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/
 import type { Prisma, SessionPendingMessage } from '@prisma/client';
 import { ManagedWakeTargetV1Schema, type ManagedWakeTargetV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { areCurrentSessionInputMachineTargetsInTx, readStoredSessionMachineBinding } from '@/app/session/messages/sessionInputAdmission';
+import { areCurrentSessionInputMachineTargetsInTx, mayInputStartComputer, readStoredSessionMachineBinding } from '@/app/session/messages/sessionInputAdmission';
 import { readPendingSessionInputAdmission } from '@/app/session/pending/pendingInputAdmission';
 import { getDbProviderFromEnv } from '@/storage/db';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
@@ -119,7 +119,8 @@ export async function readManagedWakeForPendingReplayInTx(tx: Tx, session: Manag
 }
 
 /** Pending recovery and the census consume the same exact binding and receipt owners. */
-export async function readPendingManagedWakeTargetsInTx(tx: Tx, sessions: readonly ManagedWakeSession[]): Promise<ReadonlyMap<string, ManagedWakeTargetV1>> {
+export async function readPendingManagedWakeTargetsInTx(tx: Tx, sessions: readonly ManagedWakeSession[],
+    options?: Readonly<{ onlyStartingByItself: boolean }>): Promise<ReadonlyMap<string, ManagedWakeTargetV1>> {
     const retained = sessions.flatMap(session => {
         const target = readStoredPendingManagedWakeTarget(session);
         return target && session.archivedAt === null ? [{ session, target }] : [];
@@ -147,8 +148,10 @@ export async function readPendingManagedWakeTargetsInTx(tx: Tx, sessions: readon
         const binding = bindings[index];
         if (!binding || !hasManagedWakeAuthority(binding.controllerRole, binding.wakeOnAcceptedMessage, 'session-input')) return [];
         const current = ManagedWakeTargetV1Schema.parse({ ...binding.binding, origin: target.origin });
-        const admittedTarget = readPendingManagedWakeInputTarget(session,
-            byPending.get(pendingWakeKey(session.id, session.pendingActivationRequestId!)), current);
+        const pending = byPending.get(pendingWakeKey(session.id, session.pendingActivationRequestId!));
+        if (options?.onlyStartingByItself && pending && !mayInputStartComputer(
+            readPendingSessionInputAdmission({ sessionId: session.id, accountId: session.accountId, pending }), binding.owners)) return [];
+        const admittedTarget = readPendingManagedWakeInputTarget(session, pending, current);
         return admittedTarget ? [{ sessionId: session.id, current, admittedTarget }] : [];
     });
     const currentness = await areCurrentSessionInputMachineTargetsInTx(tx, candidates.map(candidate => candidate.admittedTarget), {

@@ -35,6 +35,7 @@ export const EMBED_SETTINGS = defineSettingsPage({
             titleKey: 'settingsEmbeds.capabilities.title',
             settings: {
                 send: {},
+                visitorsStartComputer: {},
                 approve: {},
                 changeModel: {},
                 permissionModes: {},

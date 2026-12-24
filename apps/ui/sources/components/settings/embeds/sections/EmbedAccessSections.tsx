@@ -8,13 +8,15 @@ import {
     summarizeApiTokenGrantTargets,
 } from '@/components/settings/apiTokens/grant/ApiTokenGrantEditor';
 import { useApiTokenGrantNames } from '@/components/settings/apiTokens/grant/useApiTokenGrantCatalogs';
+import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
+import { useActiveMachineFacts } from '@/sync/store/hooks';
 import { SettingAnchor, SettingRow } from '@/components/settings/shell/SettingRow';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { t } from '@/text';
 
-import { buildEmbedGrant, readEmbedDraftIssue, type EmbedDraft } from '../embedDraft';
+import { buildEmbedGrant, readEmbedDraftIssue, setEmbedVisitorsMayStartComputer, type EmbedDraft } from '../embedDraft';
 import { EMBED_SETTINGS } from '../embedsSettings';
 
 export type EmbedDraftSectionProps = Readonly<{
@@ -82,6 +84,23 @@ export const EmbedTargetsSection = React.memo(function EmbedTargetsSection(props
     );
 });
 
+/**
+ * Whether a visitor's message could start a computer here: the Embed sends, and its chats can run on one of the
+ * person's own cloud computers. An encrypted chat needs its owner to resume it, so there the choice is not offered.
+ */
+function useCanVisitorsStartComputer(draft: EmbedDraft): boolean {
+    const machines = useActiveMachineFacts(draft.access.send);
+    const encryptionMode = useAccountEncryptionMode({ enabled: draft.access.send });
+    if (!draft.access.send) return false;
+    // A choice already made stays visible, so it can be taken back.
+    if (draft.config.visitorsMayStartComputer) return true;
+    const targets = draft.access.targets ?? null;
+    // Chosen chats can run on any computer; chosen computers are exactly those.
+    const reach = targets === null || targets.sessions.length > 0 ? null : targets.machines;
+    return encryptionMode === 'plain' && machines.some(machine => Boolean(machine.managedMachineRef) && !machine.isShared
+        && !machine.revokedAt && (reach === null || reach.includes(machine.id)));
+}
+
 /** What people can do: every row is enforced by the grant (plan 04 §4.2). */
 export const EmbedCapabilitiesSection = React.memo(function EmbedCapabilitiesSection(props: EmbedDraftSectionProps & Readonly<{
     onOpenPermissionModes: () => void;
@@ -89,6 +108,7 @@ export const EmbedCapabilitiesSection = React.memo(function EmbedCapabilitiesSec
 }>) {
     const part = useEmbedGrantPart(props);
     const { draft, onChange, disabled } = props;
+    const canStartComputer = useCanVisitorsStartComputer(draft);
     const setAccess = (patch: Partial<EmbedDraft['access']>) => onChange({ ...draft, access: { ...draft.access, ...patch } });
     return (
         <ItemGroup title={t('settingsEmbeds.capabilities.title')}>
@@ -113,6 +133,23 @@ export const EmbedCapabilitiesSection = React.memo(function EmbedCapabilitiesSec
                     />
                 )}
             />
+            {canStartComputer ? (
+                <SettingRow
+                    setting={EMBED_SETTINGS.settings.visitorsStartComputer}
+                    testID="settings-embed-visitors-start-computer"
+                    subtitleLines={0}
+                    showChevron={false}
+                    rightElement={(
+                        <Switch
+                            testID="settings-embed-visitors-start-computer-switch"
+                            accessibilityLabel={t('settingsEmbeds.capabilities.visitorsStartComputer')}
+                            value={draft.config.visitorsMayStartComputer === true}
+                            disabled={disabled}
+                            onValueChange={(allowed) => onChange(setEmbedVisitorsMayStartComputer(draft, allowed))}
+                        />
+                    )}
+                />
+            ) : null}
             <SettingAnchor setting={EMBED_SETTINGS.settings.approve}>
                 <ApiTokenGrantApproveRow {...part} onDescription={t('settingsEmbeds.capabilities.approveOn')} />
             </SettingAnchor>

@@ -221,6 +221,7 @@ import { resolveSessionComposerStateFromAuthoringContext } from "@/components/se
 import { buildArmedAgentContinuationTransitionInput, continueSessionWithArmedAgent, prepareArmedAgentContinuation, reconcileArmedAgentContinuationDisposition, type ArmedAgentContinuationCanonicalFacts, type ArmedAgentContinuationInputCustody, type ArmedAgentContinuationLabels, type ArmedAgentContinuationNotice } from "@/sync/domains/session/input/continueSessionWithArmedAgent";
 import { resolveSessionComposerSendDestination, type SessionComposerSendDestination, type SessionComposerSendRoute } from "@/sync/domains/session/input/resolveSessionComposerSendDestination";
 import { submitAppSessionComposerMessage } from "@/components/sessions/transcript/source/appSessionTranscriptActions";
+import { isWaitingForPersonRefusal } from "@/sync/ops/actions/submitSessionMessage";
 import { requireActionSuccess } from "@/sync/ops/actions/frontDoorRuntimeActionExecutor";
 import { HappyError } from "@/utils/errors/errors";
 import { getErrorMessage } from "@/utils/errors/getErrorMessage";
@@ -1716,7 +1717,7 @@ export function useSessionComposerController({
         machineAccessRemoved: sessionMachineAccessRemoved,
     });
     const waitingForOwner = useProjectDashboardOwner(sessionRouteServerId ?? '',
-        pendingActivationPresentation?.kind === 'waiting_for_owner' ? session.ownerAccountId ?? null : null);
+        pendingActivationPresentation?.kind === 'waiting_for_owner' && !pendingActivationPresentation.holdReason ? session.ownerAccountId ?? null : null);
     const waitingForOwnerName = waitingForOwner?.named ? waitingForOwner.displayName : null;
     const [pendingActivationActionBusy, setPendingActivationActionBusy] = React.useState(false);
     const goalControlMachineId = controlMachineTarget?.machineId ?? machineId;
@@ -4921,7 +4922,9 @@ export function useSessionComposerController({
 
     // Handle resuming an inactive session
     const handleResumeSession = React.useCallback(async (opts?: { silent?: boolean; approvedNewDirectoryCreation?: boolean;
-        invocation?: CurrentUiContextCommandInvocation; heldOriginalLocalId?: string }): Promise<boolean> => {
+        invocation?: CurrentUiContextCommandInvocation; heldOriginalLocalId?: string;
+        /** An Embed's visitor may not start the stopped computer: a Send lets Home keep the message instead. */
+        onWaitsForPerson?: () => void }): Promise<boolean> => {
         const silent = opts?.silent === true;
         const resumeMachineId = reachableMachineTarget?.machineId ?? ownerMetadata?.machineId ?? null;
         const resumeDirectory = reachableMachineTarget?.basePath ?? ownerMetadata?.path ?? null;
@@ -5016,6 +5019,11 @@ export function useSessionComposerController({
             if (!result.ok) {
                 if (isEmbedWindowContext() && result.errorCode === 'held_by_person') {
                     maybeAlert(t('session.embedded.stoppedByPerson'));
+                    return false;
+                }
+                if (isEmbedWindowContext() && isWaitingForPersonRefusal(result)) {
+                    if (opts?.onWaitsForPerson) opts.onWaitsForPerson();
+                    else if (!silent) Modal.alert(t('session.embedded.nobodyCanAnswer'));
                     return false;
                 }
                 if (showCloudConsent(result.errorCode, result.error)) return false;
@@ -6188,6 +6196,9 @@ export function useSessionComposerController({
         // A managed wake keeps its own badge and popover, which own its observed stages.
         const pendingQueueMachineName = getMachineSentenceName(sessionMachineRecord);
         const pendingQueueLine = React.useMemo<SessionViewPendingQueueLine | null>(() => {
+            if (pendingActivationPresentation?.holdReason === 'waits_for_person') {
+                return { text: t('session.embedded.messageWaits'), wrapText: true, action: null, color: sessionStatus.statusColor };
+            }
             // A queued message blocked by the Session's account is the one cause: the presenter's words,
             // with the account chooser as its next action, instead of the activation's own failure title.
             if (sessionDeliveryFailure && !pendingActivationPresentation?.managedWakeProjection) {
@@ -8283,9 +8294,16 @@ export function useSessionComposerController({
                             return;
                         }
 
+                        let homeKeepsMessage = false;
                         const ensureReadyForComposerSend = async () => {
-                            if (isEmbedWindowContext() && outboundDestination.kind === 'sessionAgent' && !isSessionActive && resumeEligibility === 'unknown'
-                                && !(await handleResumeSession())) return false;
+                            if (isEmbedWindowContext() && outboundDestination.kind === 'sessionAgent' && !isSessionActive && resumeEligibility === 'unknown') {
+                                // Only its owner's own proof resumes an encrypted chat, so a visitor's message goes straight to Home's queue.
+                                homeKeepsMessage = session.encryptionMode !== 'plain';
+                                if (!homeKeepsMessage) {
+                                    const resumed = await handleResumeSession({ onWaitsForPerson: () => { homeKeepsMessage = true; } });
+                                    if (!resumed && !homeKeepsMessage) return false;
+                                }
+                            }
                             return await externalSessionTakeover.ensureReadyForSend();
                         };
 
@@ -8806,6 +8824,7 @@ export function useSessionComposerController({
                                         sessionId,
                                         localId: attachmentUpload.messageLocalId,
                                         session: sessionForSubmit,
+                                        ...(homeKeepsMessage ? { homeKeepsMessage: true as const } : {}),
                                         // Omitting the recipient keeps the main Session's exact fast
                                         // path; an attached run is the same canonical admission with
                                         // one extra destination fact.
@@ -9082,6 +9101,7 @@ export function useSessionComposerController({
                                     ...(redirectActionContext ? { actionContext: { surface: 'ui', ...redirectActionContext } } : {}),
                                     sessionId,
                                     session: sessionForSubmit,
+                                    ...(homeKeepsMessage ? { homeKeepsMessage: true as const } : {}),
                                     ...(directSendAttempt ? { localId: directSendAttempt.localId } : {}),
                                     // Omitting the recipient keeps the main Session's exact fast
                                     // path: no target object, target query, or capability check.

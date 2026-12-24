@@ -34,7 +34,7 @@ import {
 import { projectSessionFollowFacts } from "./followFacts";
 import { readLiveNativeRequestCounts } from "./pendingRequestAttention";
 import { loadSessionRuleReadStatesInTx, type SessionRuleReadStates } from "./readState";
-import { mapPendingActivationAuthorization } from "@/app/session/pending/pendingActivationAuthorization";
+import { mapPendingActivationAuthorization, mapPendingActivationFailureDetails } from "@/app/session/pending/pendingActivationAuthorization";
 
 /** Even a detail without personal facts needs access and the requesting Account's envelope. */
 export function createSessionProjectionWithoutViewerSelect(accountId: string, context: SessionAccessProjectionContext = {}) {
@@ -272,7 +272,7 @@ function projectSessionViewerAttentionState(params: Readonly<{
         // input remains queued. The activation owner clears this fact on recovery.
         pendingBlockedCount: live ? row.pendingBlockedCount
             + (mapPendingActivationAuthorization(row)?.status === 'failed' ? 1 : 0)
-            + (ownedByMe && isOthersMessageWaitingForOwnerV1(row) ? 1 : 0) : 0,
+            + (ownedByMe && isOthersMessageWaitingForOwnerV1({ ...row, pendingStartRefused: mapPendingActivationFailureDetails(row) !== undefined }) ? 1 : 0) : 0,
         pendingPermissionRequestCount: nativeRequests.permission + (live ? row.pendingSharedActionConfirmationCount : 0),
         pendingUserActionRequestCount: nativeRequests.userAction,
         capabilities: {

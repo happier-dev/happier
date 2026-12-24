@@ -1,6 +1,7 @@
 import { z } from 'zod/mini';
 import { HomeSessionLifecycleReasonSchema } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { SESSION_ACCESS_SESSION_BATCH_SIZE, type EffectiveSessionAccess } from "@/app/session/access/sessionAccess";
+import type { EmbedVisitorSender } from "@/app/session/access/sessionAccessAuthentication";
 import { SessionInputAdmissionReceiptV1Schema, type SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { SessionInputMachineTargetV1Schema, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -377,7 +378,7 @@ export class SessionInputPermissionModesDisjointError extends Error {
 export function buildSessionInputAdmissionReceipt(input: (
     | Readonly<{ issuer: "authenticatedAccount"; access: EffectiveSessionAccess; verifiedPresentUser?: true; callerInputConstraints?: CallerInputConstraintsV1; admittedTarget?: SessionInputMachineTargetV1 }>
     | Readonly<{ issuer: "authenticatedMachine"; callerInputConstraints?: CallerInputConstraintsV1; admittedTarget?: SessionInputMachineTargetV1 }>
-    ) & Readonly<{ nextTurnNote?: SessionInputAdmissionReceiptV1['nextTurnNote']; sentByEmbedVisitor?: true }>,
+    ) & Readonly<{ nextTurnNote?: SessionInputAdmissionReceiptV1['nextTurnNote']; sentByEmbedVisitor?: EmbedVisitorSender }>,
 ): SessionInputAdmissionReceiptV1 {
     const models = input.callerInputConstraints?.models ?? null;
     let permissionModes = input.callerInputConstraints?.permissionModes ?? null;
@@ -390,7 +391,7 @@ export function buildSessionInputAdmissionReceipt(input: (
     }
     const constraints = models !== null || permissionModes !== null
         ? { callerInputConstraints: { models, permissionModes } } : {};
-    const sender = input.sentByEmbedVisitor ? { sentByEmbedVisitor: true } : {};
+    const sender = input.sentByEmbedVisitor ?? {};
     if (input.issuer === "authenticatedMachine") {
         return getReceiptSchema().parse({ v: 1, issuer: input.issuer, ...constraints, ...sender,
             ...(input.nextTurnNote ? { nextTurnNote: input.nextTurnNote } : {}),
@@ -413,6 +414,18 @@ export function buildSessionInputAdmissionReceipt(input: (
     });
 }
 
+/** Who wrote the input, as far as starting a computer depends on it. */
+export type InputStartSender = Pick<SessionInputAdmissionReceiptV1, 'sentByEmbedVisitor' | 'embedVisitorMayStartComputer'>;
+
+/**
+ * Accepted input starts a stopped cloud computer by itself, except an Embed visitor's: theirs starts only a computer of the
+ * Embed owner's own that the Embed allows them, or the one the chat's owner asked for.
+ */
+export function mayInputStartComputer(sender: InputStartSender | undefined, computer: Readonly<{ actorAccountId: string; custodianAccountId: string }>): boolean {
+    return !sender?.sentByEmbedVisitor || sender.embedVisitorMayStartComputer === 'any'
+        || sender.embedVisitorMayStartComputer === 'own' && computer.custodianAccountId === computer.actorAccountId;
+}
+
 /** Shared transcript readers receive attribution, never the native-only private rule proof. */
 export function projectSessionInputAdmissionReceipt(
     value: unknown,
@@ -424,11 +437,12 @@ export function projectSessionInputAdmissionReceipt(
     let publicReceipt: unknown = value;
     if (typeof value === 'object' && !Array.isArray(value)) {
         const record = value as Record<string, unknown>;
-        if ('followSources' in record || 'followRelations' in record || 'verifiedPresentUser' in record) {
-            // Only the current publisher receives the sender fact. Follow
-            // custody remains private to Home even in that reply.
+        if ('followSources' in record || 'followRelations' in record || 'verifiedPresentUser' in record
+            || 'embedVisitorMayStartComputer' in record) {
+            // Only the current publisher receives the sender fact. Follow custody and
+            // what an Embed allows its visitors remain private to Home even in that reply.
             const { followSources: _privateFollowSources, followRelations: _privateFollowRelations,
-                verifiedPresentUser, ...attribution } = record;
+                embedVisitorMayStartComputer: _privateEmbedChoice, verifiedPresentUser, ...attribution } = record;
             if (options?.nativeAdmission && 'verifiedPresentUser' in record) {
                 publicReceipt = { ...attribution, verifiedPresentUser };
             } else if (record.issuer === 'authenticatedMachine' && 'verifiedPresentUser' in record) {

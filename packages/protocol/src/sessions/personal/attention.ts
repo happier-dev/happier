@@ -115,7 +115,7 @@ function count(value: number): number {
 }
 
 /**
- * Somebody else's queued message waits for the owner's Resume: the Session is closed and no start is on its way.
+ * Somebody else's queued message waits for the owner: the Session is closed and no start is on its way.
  * It counts toward `pendingBlockedCount` for the Session owner only; delivery itself has not failed.
  */
 export function isOthersMessageWaitingForOwnerV1(input: Readonly<{
@@ -124,9 +124,11 @@ export function isOthersMessageWaitingForOwnerV1(input: Readonly<{
   /** Queued messages by Accounts other than the owner; absent on Homes that don't count them. */
   pendingFromOthersCount?: number | null;
   pendingActivationStatus?: string | null;
+  /** The waiting start was refused: an Embed's visitor may not start the computer, so only its owner's press does. */
+  pendingStartRefused?: boolean;
 }>): boolean {
-  return !input.active && input.archivedAt == null && count(input.pendingFromOthersCount ?? 0) > 0
-    && input.pendingActivationStatus !== 'waiting';
+  return !input.active && input.archivedAt == null
+    && (input.pendingActivationStatus === 'waiting' ? input.pendingStartRefused === true : count(input.pendingFromOthersCount ?? 0) > 0);
 }
 
 /**

@@ -335,7 +335,8 @@ function shouldRejectInactiveNonResumablePendingWake(
     opts: SubmitSessionUserMessageOptions,
     decision: SessionMessageDeliveryDecision,
 ): boolean {
-    if (decision.mode !== 'server_pending') return false;
+    // A person starts this Session later; whether the sender could is beside the point.
+    if (decision.mode !== 'server_pending' || opts.homeKeepsMessage) return false;
     return !canSendUserMessageToSession(opts.session, {
         resumeCapabilityOptions: opts.resumeCapabilityOptions,
     });

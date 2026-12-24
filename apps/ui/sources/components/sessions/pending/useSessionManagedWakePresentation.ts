@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { deriveManagedWakeProjection, readManagedWakeAuthorization } from '@/sync/domains/pending/managedWakeProjection';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useStorage, useMachineListStatusForServer } from '@/sync/domains/state/storage';
@@ -21,7 +22,8 @@ export function useSessionManagedWakePresentation(input: Readonly<{
     /** The presenting surface's presentation by subscription; a hidden surface keeps its last observed wake. */
     active?: Readonly<{ get: () => boolean; subscribe: (listener: () => void) => () => void }>;
 }>) {
-    const authorization = input.session ? readManagedWakeAuthorization(input.session) : null;
+    // The stages of a computer's start belong to its owner; an Embed's visitor sees only their own waiting message.
+    const authorization = input.session && !isEmbedWindowContext() ? readManagedWakeAuthorization(input.session) : null;
     const reconnectSignal = useStorage(
         state => authorization ? state.socketLastConnectedAt : null,
         authorization ? SOCKET_LAST_CONNECTED_SCOPE : EMPTY_STORAGE_SCOPE,

@@ -212,11 +212,41 @@ stopped stays stopped until a signed-in person resumes it. A read-only Embed
 has no Open grant. Existing grants are retained, and Send alone still grants
 message submission only.
 
+A visitor's message doesn't start the owner's stopped cloud computer. The optional
+`visitorsMayStartComputer` in the key's `embedConfig` allows it ("Visitors may start this computer");
+missing means off. It allows only the owner's own computers, never one of another person that the chat runs on.
+Only the key's owner can set it. A child credential carries no configuration of its own:
+Home reads the parent's. When Home admits the message it writes the choice into the receipt beside
+`sentByEmbedVisitor`, as `embedVisitorMayStartComputer: 'own'`, which never leaves Home. A later change of the
+switch counts for later messages. When the chat's owner presses **Send when online**, **Send now** or **Retry**
+for the message, Home writes `'any'`: the start is then the owner's, as for a message of their own.
+`mayInputStartComputer` (`sessionInputAdmission.ts`) alone decides whether the message starts a computer. It
+gets the sender from the receipt, or from `readEmbedVisitorSender` (`sessionAccessAuthentication.ts`) for a
+direct request. The computer's own choices come first: with **Start it for new messages and runs**
+off or a saved **Ask first** the switch starts nothing, and it never applies to a Team's computer. With an installed
+controller, a message that may not start the computer still puts an Ask in the owner's Inbox. A computer
+that Home runs itself has no Ask, and one with waking turned off asks nobody. The chat itself then tells its
+owner: the waiting start keeps its state `waiting` and carries `managed_start_refused` in the activation's
+failure code, which `isOthersMessageWaitingForOwnerV1` counts like a guest's waiting message. The chat is
+marked as needing its owner in the Session list, the Inbox and the badge. With waking on, the owner starts the
+computer from the chat; with waking off, from the computer's page. Because the start still waits, the message
+also goes out by itself once the computer is on. A refused start never replaces one that is already waiting.
+No push with a text of its own is sent for such a message.
+
+A visitor's request that would need a start is answered at once with `waits_for_person`; the frame then
+puts the message in Home's queue. A new chat's first message has no Session that could keep it, so there the
+request still waits for the owner's Ask, or is refused on a computer that Home runs. A visitor reading the
+queue gets one hold reason, `waits_for_person`, only while the computer is stopped and their message may not
+start it, or after a start failed. The frame then says that nobody can answer right now and that the message
+waits. It never names a computer, provider or price, and shows none of the wake's stages. The text goes with the reason.
+
 On an encrypted Account, an awake chat receives input through the Session's
 encrypted message channel. The frame holds only the allowed Session key.
 Resuming an encrypted chat requires the owner's signed authorization for
 starting work from a limited credential. Until that is available, a
-signed-in person resumes the chat. The owner's app uses its private metadata
+signed-in person resumes the chat; the frame puts a visitor's message in Home's queue
+without asking for a resume. The switch above isn't offered on an encrypted Account,
+because starting the computer alone wouldn't answer anybody. The owner's app uses its private metadata
 to detect unsupported continuations. API-token Action transport preserves
 validated HTTP refusal codes, including `invalid_token` after revocation.
 

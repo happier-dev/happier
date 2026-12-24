@@ -12,7 +12,7 @@ import { verifyHostedRestrictedWorkflowRunGrantInTx } from '@/app/automations/au
 import { HostedRestrictedRunDeliveryV2Schema } from '@happier-dev/protocol/automations/automationApiV3';
 import type { MachineAdmission } from '@happier-dev/protocol/machines/machineAccessV1';
 import { isExternalActionManagedWakeRootV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isSessionSpawnNewActionIdV1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ManagedFiniteWakeRequestV1Schema, MANAGED_FINITE_WAKE_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { MachineInstallationPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -30,7 +30,7 @@ import { ACCOUNT_DISPLAY_PROFILE_SELECT, resolveAccountDisplayLabelV1 } from '@/
 import { resolveExternalActionExecutionMachineAdmissionInTx, verifyCurrentExternalActionPrincipalInTx, verifyCurrentExternalActionPrincipal } from '@/app/auth/externalActionExecutionAuthorization';
 import { readAdmittedExternalActionHandoffMachineInTx } from '@/app/auth/externalActionHandoffAdmission';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
-import { isCurrentSessionInputMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
+import { isCurrentSessionInputMachineTargetInTx, mayInputStartComputer, type InputStartSender } from '@/app/session/messages/sessionInputAdmission';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { emitAutomationRunUpdatedToMachineOnly } from '@/app/automations/automationChangePublisher';
 import { db } from '@/storage/db';
@@ -58,10 +58,10 @@ import { hasManagedWakeAuthority, isManagedWakeMessageActionId, isManagedWakeOwn
 import { readManagedWakeSessionIdsForGuestsInTx, readManagedWakeSessionsInTx, readPendingManagedWakeTargetsInTx,
     readPendingManagedWakeInputTarget, readSessionContextWakePlacementsInTx, type ContextWakePlacementScope } from './managedWakePlacement';
 import { readPendingSessionInputAdmission } from '@/app/session/pending/pendingInputAdmission';
-import { isEmbedVisitorToken } from '@/app/session/access/sessionAccessAuthentication';
+import { readEmbedVisitorSender } from '@/app/session/access/sessionAccessAuthentication';
 
 type FiniteWakePreparation = Readonly<{ kind: 'not-needed' | 'ready'; isCurrent(): Promise<boolean> }>
-    | Readonly<{ kind: 'unavailable'; reason?: Extract<ReturnType<typeof resolveManagedWakeAvailabilityV1>, { kind: 'unavailable' }>['reason'];
+    | Readonly<{ kind: 'unavailable'; reason?: Extract<ReturnType<typeof resolveManagedWakeAvailabilityV1>, { kind: 'unavailable' }>['reason'] | Extract<PendingActivationHoldReasonV1, 'waits_for_person'>;
         /** The installed controller's own refusal code, so the Action result names why it could not wake. */
         controllerErrorCode?: string; failureCause?: ActionFailureCauseV1 }>
     | Readonly<{ kind: 'submitted-unknown' }>;
@@ -170,8 +170,9 @@ export async function prepareManagedFiniteActionWake(input: Readonly<{
 }>): Promise<FiniteWakePreparation> {
     const binding = await auth.verifyExternalActionExecutionAuthorization(input.actionOrigin.token);
     if (input.signal.aborted || !binding || !sameManagedInput(binding, input.actionOrigin.binding)
-        || !isExternalActionManagedWakeRootV1(binding)
-        || !await verifyCurrentExternalActionPrincipal(binding)) return { kind: 'unavailable' };
+        || !isExternalActionManagedWakeRootV1(binding)) return { kind: 'unavailable' };
+    const principal = await verifyCurrentExternalActionPrincipal(binding);
+    if (!principal) return { kind: 'unavailable' };
     // This finite request admits once. The HTTP/socket owner cancels its local
     // steps; guest dispatch and controller Home calls admit as new requests.
     const isCurrent = async (): Promise<boolean> => !input.signal.aborted;
@@ -193,7 +194,7 @@ export async function prepareManagedFiniteActionWake(input: Readonly<{
         if (!placement) return { nothingToStart: true as const };
         const joiningStart = binding.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && placement.wakeState === 'starting';
         return { nothingToStart: false as const, joiningStart, wake: projectManagedWakeTarget(wakeInput, placement),
-            controllerCustodianAccountId: placement.controllerAccountId };
+            wakeOnAcceptedMessage: placement.wakeOnAcceptedMessage, owners: placement.owners, controllerCustodianAccountId: placement.controllerAccountId };
     });
     if (!initial || input.signal.aborted) return { kind: 'unavailable' };
     if (initial.nothingToStart) return { kind: 'not-needed', isCurrent };
@@ -201,6 +202,12 @@ export async function prepareManagedFiniteActionWake(input: Readonly<{
     // waiting for guest registration, then let its ordinary Pending owner take input.
     if (initial.joiningStart) return { kind: 'ready', isCurrent };
     const target = initial.wake;
+    // Nobody may be there to answer an Ask, so an Embed's visitor doesn't wait inside this request. Their message goes to
+    // the Home, which keeps it and asks. Only a new chat's first message has no Session yet that could keep it.
+    const visitor = 'embedConfig' in principal ? readEmbedVisitorSender(principal) : undefined;
+    const startsByItself = initial.wakeOnAcceptedMessage && mayInputStartComputer(visitor, initial.owners) && isManagedWakeMessageActionId(binding.actionId);
+    const asksForNewChat = target?.controller !== undefined && isSessionSpawnNewActionIdV1(binding.actionId);
+    if (visitor && !startsByItself && !asksForNewChat) return { kind: 'unavailable', reason: 'waits_for_person' };
     if (!target) return { kind: 'unavailable' };
     const finiteWake = resolveManagedFiniteWakeControllerV1(target);
     if (finiteWake.kind === 'unavailable') return await startHomeRunMachine(target, binding.accountId, input.signal) ?? finiteWake;
@@ -342,11 +349,30 @@ async function resolveManagedWakeTargetsInTx(tx: Tx, inputs: readonly ManagedWak
 /** Same binding and power-role owner as wake admission; this read cannot arm or start anything. */
 export async function readManagedPendingActivationHoldReasonInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; machineId: string; homeId: string; resumeRequested: boolean;
+    /** An Embed's visitor reads: they learn only that nobody can answer until somebody starts this computer. */
+    forEmbedVisitor?: Readonly<{ sender: InputStartSender | undefined }>;
+    /** The waiting start was refused to an Embed's visitor: with waking on, the owner's press is what starts it. */
+    startRefused?: boolean;
 }>): Promise<PendingActivationHoldReasonV1 | undefined> {
     const current = await readManagedWakeTargetBindingInTx(tx, input);
     if (!current?.inspectionRequired || current.binding.homeId !== input.homeId) return undefined;
+    if (input.forEmbedVisitor) {
+        return current.wakeState !== 'asleep' || input.resumeRequested && current.wakeOnAcceptedMessage
+            && mayInputStartComputer(input.forEmbedVisitor.sender, current.owners) ? undefined : 'waits_for_person';
+    }
     if (!hasManagedWakeAuthority(current.controllerRole, current.wakeOnAcceptedMessage, 'session-input')) return 'managed_power_required';
-    return input.resumeRequested ? undefined : 'resume_not_requested';
+    return input.resumeRequested && !(input.startRefused && current.wakeOnAcceptedMessage) ? undefined : 'resume_not_requested';
+}
+
+/**
+ * An Embed visitor's input for a stopped computer that it doesn't start and about which nobody is asked: an installed
+ * controller asks only while waking is on, and the Home has nobody to ask. The Session itself then tells its owner.
+ */
+export async function isEmbedVisitorStartRefusedInTx(tx: Tx, input: Readonly<{ actorAccountId: string; machineId: string; sender: InputStartSender }>): Promise<boolean> {
+    if (!input.sender.sentByEmbedVisitor) return false;
+    const current = await readManagedWakeTargetBindingInTx(tx, input);
+    if (!current || !current.poweringOff && !(current.inspectionRequired && current.wakeState === 'asleep')) return false;
+    return !current.wakeOnAcceptedMessage || !current.binding.controller && !mayInputStartComputer(input.sender, current.owners);
 }
 
 /** Accepted origins invalidate the same policy reader as managed resource changes. */
@@ -866,7 +892,7 @@ async function assertManagedWakeOriginCurrentInternalInTx(tx: Tx, input: Readonl
         // A followed Session's text is its source's. Input a computer passed on names its author only when Home verified one.
         const receipt = pending && readPendingSessionInputAdmission({ sessionId: session.id, accountId: session.accountId, pending });
         causedByAccountId = receipt && !receipt.followDeliveryV1 ? receipt.actorAccountId ?? null : null;
-        startsByItself = receipt?.sentByEmbedVisitor !== true;
+        startsByItself = mayInputStartComputer(receipt ?? undefined, { actorAccountId, custodianAccountId: row.custodianAccountId });
     } else if (target.origin.kind === 'workflow-assignment') {
         const origin = target.origin;
         const run = await tx.automationRun.findUnique({ where: { id: origin.runId }, select: {
@@ -926,7 +952,8 @@ async function assertManagedWakeOriginCurrentInternalInTx(tx: Tx, input: Readonl
         actorAccountId = binding.accountId;
         finiteActionId = binding.actionId;
         startsByItself = isManagedWakeMessageActionId(binding.actionId)
-            ? !('embedConfig' in principal && isEmbedVisitorToken(principal))
+            ? mayInputStartComputer('embedConfig' in principal ? readEmbedVisitorSender(principal) : undefined,
+                { actorAccountId: binding.accountId, custodianAccountId: row.custodianAccountId })
             : (principal.authority === 'present_user' || 'grant' in principal && !isApiTokenGrantRestrictedV1(principal.grant))
                 && binding.accountId === row.custodianAccountId && isManagedWakeOwnPressActionId(binding.actionId);
     } else {
@@ -991,7 +1018,8 @@ async function readAcceptedWorkWakeTargetsInTx(tx: Tx, input: Readonly<{
     }
     if (waitingSessionIds.length > 0) {
         const wakeSessions = await readManagedWakeSessionsInTx(tx, waitingSessionIds);
-        const currentTargets = await readPendingManagedWakeTargetsInTx(tx, wakeSessions);
+        // An installed controller asks its owner about input that may not start the computer. The Home has nobody to ask.
+        const currentTargets = await readPendingManagedWakeTargetsInTx(tx, wakeSessions, { onlyStartingByItself: !input.controller });
         for (const sessionId of waitingSessionIds) {
             const current = currentTargets.get(sessionId);
             if (current && current.homeId === input.homeId

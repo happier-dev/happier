@@ -6636,6 +6636,8 @@ const embedSettingsTranslations = { ja: translated({
                 always: "常に",
                 send: "メッセージを送信",
                 sendDescription: "エージェントの停止とファイルの添付を含みます。",
+                visitorsStartComputer: "訪問者がこのコンピューターを起動できる",
+                visitorsStartComputerDescription: "オンにすると、停止中のクラウドコンピューターがメッセージで起動し、プロバイダーの料金はあなたが支払います。オフの場合、メッセージはあなたが起動するまで待機します。",
                 changeModel: "モデルを変更",
                 permissionModes: "権限モード",
                 permissionModesDescription: "複数のモードが許可されているときだけ、チャットにモード選択が表示されます。ここで許可していないモードで動作しているセッションは、利用者のメッセージを拒否することがあります。",
@@ -17708,6 +17710,8 @@ const sessionEmbeddedTranslations = { ja: translated({
         regionLabel: ({ title }) => `セッション: ${title}`,
         newChatWelcome: '何に取り組みましょうか？',
         stoppedByPerson: 'このチャットは誰かが停止しました。メッセージを送信するには、その人が再開する必要があります。',
+        messageWaits: '現在、応答できる人がいません。メッセージは待機中です。',
+        nobodyCanAnswer: '現在、応答できる人がいません。メッセージは送信でき、そのまま待機します。',
     }) } as const;
 
 return { sessionEmbeddedTranslations };

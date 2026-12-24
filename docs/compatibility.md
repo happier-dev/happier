@@ -1048,6 +1048,14 @@ An older Home omits the field. Its visitors' messages, and those it stored earli
 owner's, as they did before; update the Home for the visitor's limits to apply. 0.2 has no Embeds. No
 client may supply the field: Home builds every receipt itself.
 
+The stored receipt may also carry `embedVisitorMayStartComputer` (`own` or `any`). Home removes it from every
+projection, so no App or Session process sees it. A stored message without it doesn't start a stopped cloud
+computer. A start refused for such a message stays `waiting` and has `pendingActivationFailureDetails`; before,
+only a failed start had them. An App that doesn't know this shows the ordinary waiting line. The key's
+closed `embedConfig` gains the optional `visitorsMayStartComputer`: an unpublished 0.3 App without the field
+can't read a key that has it until it is updated. An App that doesn't know the hold reason `waits_for_person`
+ignores it and shows the ordinary waiting line.
+
 ## Session accepted-workspace failure cause (unreleased 0.3)
 
 An unavailable `projectContextSource` can carry the existing optional

@@ -6703,6 +6703,8 @@ const embedSettingsTranslations = { pl: translated({
                 always: "Zawsze",
                 send: "Wysyłanie wiadomości",
                 sendDescription: "Obejmuje zatrzymywanie agenta i dołączanie plików.",
+                visitorsStartComputer: "Odwiedzający mogą uruchomić ten komputer",
+                visitorsStartComputerDescription: "Wiadomość uruchamia wtedy Twój zatrzymany komputer w chmurze, a Ty płacisz tyle, ile pobiera dostawca. Gdy wyłączone, wiadomości czekają, aż go uruchomisz.",
                 changeModel: "Zmiana modelu",
                 permissionModes: "Tryby uprawnień",
                 permissionModesDescription: "Czaty pokazują wybór trybu tylko wtedy, gdy dozwolony jest więcej niż jeden tryb. Sesja działająca w trybie, na który tu nie zezwalasz, może odrzucać wiadomości osób.",
@@ -17790,6 +17792,8 @@ const sessionEmbeddedTranslations = { pl: translated({
         regionLabel: ({ title }) => `Sesja: ${title}`,
         newChatWelcome: 'Nad czym pracujemy?',
         stoppedByPerson: 'Ktoś zatrzymał ten czat. Musi go wznowić, zanim będzie można wysłać wiadomość.',
+        messageWaits: 'Teraz nikt nie może odpowiedzieć. Twoja wiadomość czeka.',
+        nobodyCanAnswer: 'Teraz nikt nie może odpowiedzieć. Możesz mimo to napisać, a wiadomość poczeka.',
     }) } as const;
 
 return { sessionEmbeddedTranslations };

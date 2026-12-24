@@ -118,7 +118,10 @@ describe('readSessionWorkStatusFacts', () => {
             const row = buildSessionListRenderableFromSession(session);
             return [session, row, buildSessionFromListRenderable(row)];
         };
-        for (const session of forms(closed)) {
+        // An Embed visitor's message is stored as the owner's own: its refused start says that it waits for them.
+        const visitors = { ...closed, pendingFromOthersCount: 0, pendingActivationFailureDetails: { reason: 'ineligible' as const },
+            pendingActivationAuthorization: { v: 1 as const, requestId: 'visitor', requestedAt: NOW, status: 'waiting' as const } };
+        for (const session of [...forms(closed), ...forms(visitors)]) {
             const status = getSessionStatus(session, NOW);
             expect(status).toMatchObject({ bucket: 'needs_you', actionRequiredReason: 'blocked_input', statusText: 'inbox.messageWaitingResume' });
             expect(shouldShowAbortButtonForSessionState(status.state, status.actionRequiredReason)).toBe(false);
@@ -135,7 +138,7 @@ describe('readSessionWorkStatusFacts', () => {
         }
         // A push that says the message is gone ends the mark before the Home's facts are read again; an older Home never sets it.
         const stale = { ...viewer, attention: addSessionPersonalAttentionReasonV1(viewer.attention, 'pending_blocked') };
-        for (const quiet of [...forms({ ...closed, pendingCount: 0, pendingFromOthersCount: 0, viewer: stale }), ...forms({ ...closed, pendingFromOthersCount: undefined }),
+        for (const quiet of [...forms({ ...visitors, pendingActivationFailureDetails: null }), ...forms({ ...closed, pendingCount: 0, pendingFromOthersCount: 0, viewer: stale }), ...forms({ ...closed, pendingFromOthersCount: undefined }),
             ...forms({ ...closed, archivedAt: NOW })]) {
             expect(getSessionStatus(quiet, NOW).statusText).not.toBe('inbox.messageWaitingResume');
             expect(getSessionStatus(quiet, NOW).bucket).not.toBe('needs_you');

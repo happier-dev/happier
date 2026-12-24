@@ -51,6 +51,22 @@ read your settings, documents and other Sessions, use your hosting account, or c
 name. This also applies to work the Agent starts by itself afterwards, until you write in the
 Session yourself. If you remove the embed settings from a key, its visitors' credentials end.
 
+### When your cloud computer is stopped
+
+By default, a visitor's message doesn't start a stopped cloud computer. The visitor reads that nobody
+can answer right now and that their message is waiting. You find the chat in your Inbox, either as a request
+to start the computer or marked as waiting for you. The message is answered once the computer is on.
+There's no push notification with the message's text.
+
+To let messages start it, turn on **Visitors may start this computer** under **Settings → Embeds**, beneath
+**Send messages**. You then pay what the computer's provider charges for each start. The computer's own
+settings come first: if you turned off **Start it for new messages and runs**, or told Happier to ask
+first before it starts, it doesn't start by itself. Only your own computers start this way, never a Team's or
+another person's.
+
+You see the switch when you have a cloud computer that the embed's chats can run on. It isn't available on an
+account with end-to-end encryption, where you resume an idle chat yourself.
+
 The host package's `mountHappierSession` and React `HappierSession` surface accept
 the Happier UI URL, a Session id and a `getCredential` callback. That callback
 calls your backend, which uses the SDK's `embed.createCredential`. Supply a useful

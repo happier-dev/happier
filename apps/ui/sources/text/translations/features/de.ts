@@ -6690,6 +6690,8 @@ const embedSettingsTranslations = { de: translated({
                 always: "Immer",
                 send: "Nachrichten senden",
                 sendDescription: "Umfasst das Stoppen des Agenten und das Anhängen von Dateien.",
+                visitorsStartComputer: "Besucher dürfen diesen Computer starten",
+                visitorsStartComputerDescription: "Eine Nachricht startet dann deinen gestoppten Cloud-Computer, und du zahlst, was der Anbieter berechnet. Wenn aus, warten Nachrichten, bis du ihn startest.",
                 changeModel: "Modell wechseln",
                 permissionModes: "Berechtigungsmodi",
                 permissionModesDescription: "Chats zeigen eine Modusauswahl nur, wenn mehr als ein Modus erlaubt ist. Eine Sitzung, die in einem hier nicht erlaubten Modus läuft, kann Nachrichten von Personen ablehnen.",
@@ -17760,6 +17762,8 @@ const sessionEmbeddedTranslations = { de: translated({
         regionLabel: ({ title }) => `Session: ${title}`,
         newChatWelcome: 'Woran arbeiten wir?',
         stoppedByPerson: 'Jemand hat diesen Chat gestoppt. Erst wenn die Person ihn fortsetzt, kannst du eine Nachricht senden.',
+        messageWaits: 'Gerade kann niemand antworten. Deine Nachricht wartet.',
+        nobodyCanAnswer: 'Gerade kann niemand antworten. Du kannst trotzdem schreiben, deine Nachricht wartet dann.',
     }) } as const;
 
 return { sessionEmbeddedTranslations };

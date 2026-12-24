@@ -102,6 +102,12 @@ export function setEmbedConnectedServices(
     };
 }
 
+/** Off is the absent choice, so an Embed that never had it and one that turned it off are the same. */
+export function setEmbedVisitorsMayStartComputer(draft: EmbedDraft, allowed: boolean): EmbedDraft {
+    const { visitorsMayStartComputer: _current, ...config } = draft.config;
+    return { ...draft, config: allowed ? { ...config, visitorsMayStartComputer: true } : config };
+}
+
 /** The new-chat composer is a host choice that needs session creation; without it the choice stays off. */
 export function setEmbedNewChat(draft: EmbedDraft, enabled: boolean): EmbedDraft {
     const newChat = draft.access.create !== null && enabled ? { enabled: true } : null;

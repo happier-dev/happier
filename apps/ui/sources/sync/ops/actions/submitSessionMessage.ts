@@ -13,6 +13,14 @@ import { SESSION_INPUT_ACCOUNT_SCOPE_RETIRED_ERROR_CODE, type HomeResumeIntent, 
 import { storage } from '@/sync/domains/state/storage';
 import type { SessionMessageDelivery } from './sessionMessageDelivery';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
+import type { PendingActivationHoldReasonV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
+
+/** Home's answer to an Embed's visitor whose message may not start the owner's stopped computer. */
+export function isWaitingForPersonRefusal(result: Readonly<{ failureCause?: unknown }>): boolean {
+    const cause = result.failureCause;
+    return typeof cause === 'object' && cause !== null && 'nativeErrorReason' in cause
+        && cause.nativeErrorReason === ('waits_for_person' satisfies PendingActivationHoldReasonV1);
+}
 
 /** The admitted domain submit owner chooses mode/interrupt; Home owns every resulting delivery effect. */
 function createHomeDeliverySubmitPort(port: SessionSubmitPort, args: Parameters<SessionMessageDelivery>[0],
@@ -67,13 +75,18 @@ function readSendReceipt(result: ActionExecuteResult) {
 
 /** Composer and option-chip Send share Action admission; the incumbent submit owner keeps delivery and draft custody. */
 export async function submitUiSessionMessage(port: SessionSubmitPort, options: SubmitSessionUserMessageOptions): Promise<SubmitSessionUserMessageResult> {
-    if (isEmbedWindowContext()) {
+    const embedded = isEmbedWindowContext();
+    // The frame hands the message to Home's queue, which keeps it for the Session and asks the owner.
+    const keepAtHome = () => submitSessionUserMessage(port, { ...options, homeKeepsMessage: true, explicitMode: 'server_pending',
+        requestedAction: options.requestedAction ?? { v: 1, kind: 'send_now' } });
+    if (embedded) {
         const { sync } = await import('@/sync/sync');
         const scope = sync.getEmbedSessionRequestContext();
         if (!scope?.isCurrent() || scope.sessionId !== options.sessionId) {
             return { type: 'rejected', persistence: 'none', errorCode: SESSION_INPUT_ACCOUNT_SCOPE_RETIRED_ERROR_CODE,
                 wake: { attempted: false, state: 'not_needed' } };
         }
+        if (options.homeKeepsMessage) return await keepAtHome();
         if (scope.accountMode !== 'plain' || options.session.encryptionMode !== 'plain') {
             // Session input carries the frame's Session cipher and child authority.
             // The public Action carrier has no encrypted Session-input body.
@@ -135,6 +148,11 @@ export async function submitUiSessionMessage(port: SessionSubmitPort, options: S
     // An admitted local effect retains the submit owner's failure/custody result.
     // Admission refusals still throw below because no local effect ran.
     if (submitted && (submitted.type === 'send_failed' || submitted.type === 'wake_failed' || submitted.type === 'rejected')) return submitted;
+    if (embedded && !execution.ok && isWaitingForPersonRefusal(execution)) {
+        // Nothing is starting, whatever an earlier resume announced.
+        storage.getState().clearSessionResuming(options.sessionId);
+        return await keepAtHome();
+    }
     const sent = readSendReceipt(execution);
     if (submitted) return submitted;
     // API-token clients receive the canonical remote receipt; their callback

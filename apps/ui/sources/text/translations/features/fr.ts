@@ -6714,6 +6714,8 @@ const embedSettingsTranslations = { fr: translated({
                 always: "Toujours",
                 send: "Envoyer des messages",
                 sendDescription: "Inclut l’arrêt de l’agent et l’ajout de fichiers.",
+                visitorsStartComputer: "Les visiteurs peuvent démarrer cet ordinateur",
+                visitorsStartComputerDescription: "Un message démarre alors ton ordinateur cloud s’il est arrêté, et tu paies ce que facture son fournisseur. Si l’option est désactivée, les messages attendent que tu le démarres.",
                 changeModel: "Changer de modèle",
                 permissionModes: "Modes d’autorisation",
                 permissionModesDescription: "Les discussions n’affichent un sélecteur de mode que si plusieurs modes sont autorisés. Une session dans un mode non autorisé ici peut refuser les messages des personnes.",
@@ -17795,6 +17797,8 @@ const sessionEmbeddedTranslations = { fr: translated({
         regionLabel: ({ title }) => `Session : ${title}`,
         newChatWelcome: 'Sur quoi travaillons-nous ?',
         stoppedByPerson: 'Quelqu’un a arrêté cette discussion. Cette personne doit la reprendre avant que tu puisses envoyer un message.',
+        messageWaits: 'Personne ne peut répondre pour le moment. Ton message est en attente.',
+        nobodyCanAnswer: 'Personne ne peut répondre pour le moment. Tu peux quand même écrire, ton message attendra.',
     }) } as const;
 
 return { sessionEmbeddedTranslations };

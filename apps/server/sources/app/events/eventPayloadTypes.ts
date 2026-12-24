@@ -13,7 +13,7 @@ import type { AutomationRunCause } from '@happier-dev/protocol/automations/run-c
 import type { AutomationRunStateChangedHostEventV1 } from '@happier-dev/protocol/plugins/events/hostReferencesV1';
 import type { ExternalSessionTranscriptInvalidationV1 } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
 import type { ExecutionRunSessionUpdateState } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import type { PendingActivationAuthorizationV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
+import type { PendingActivationAuthorizationV1, PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import type { ParticipantExecutionRunRecipientRoutingIdentityV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import type { PrimaryTurnStatusV1, SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { SessionMessageDeliveryResolutionV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
@@ -168,6 +168,7 @@ export type UpdateEvent = {
     changedByAccountId?: string;
     meaningfulActivityAt?: number;
     pendingActivationAuthorization?: PendingActivationAuthorizationV1 | null;
+    pendingActivationFailureDetails?: PendingActivationFailureDetailsV1 | null;
 } | {
     type: 'automation-upsert';
     actionIndex?: ActionAutomationIndexChangeV1;

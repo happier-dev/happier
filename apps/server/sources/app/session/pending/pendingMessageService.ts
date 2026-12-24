@@ -46,7 +46,7 @@ import {
     type SessionAccessProjectionRow,
     type EffectiveSessionAccess,
 } from "@/app/session/access/sessionAccess";
-import { isEmbedVisitorToken, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
+import { readEmbedVisitorSender, type EmbedVisitorSender, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { buildSessionAccessWhere } from '@/app/session/access/sessionAccessWhere';
 import type { PendingResetStartsReadInputV1, PendingResetStartsReadResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { ApiTokenGrantV1Schema, type CallerInputConstraintsV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
@@ -501,7 +501,8 @@ async function projectPendingSessionMessageRows(sessionId: string, actorAccountI
     }
     return inReadSnapshot(async tx => {
         const pending = await projectPendingMessageRows(tx, rows);
-        const holds = await readPendingActivationHoldReasonsInTx(tx, { sessionId, actorAccountId, rows });
+        const holds = await readPendingActivationHoldReasonsInTx(tx, { sessionId, actorAccountId, rows,
+            forEmbedVisitor: authentication.sentByEmbedVisitor !== undefined });
         // A shared viewer can inspect Pending without seeing the owning Account's
         // original input pointer. Read exact stored roots in a batch; never infer
         // an exchange from the newest transcript message.
@@ -890,9 +891,10 @@ async function withEmbedVisitorSenderInTx(tx: Tx, input: Readonly<{
     if (input.localId !== buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: input.sessionTag })) return receipt;
     const token = await tx.accountApiToken.findUnique({ where: { id: input.createdByApiTokenId },
         select: { parentTokenId: true, accessGrant: true, parent: { select: { embedConfig: true } } } });
-    if (!token || !isEmbedVisitorToken({ parentTokenId: token.parentTokenId, embedConfig: token.parent?.embedConfig })) return receipt;
+    const sentByEmbedVisitor = token ? readEmbedVisitorSender({ parentTokenId: token.parentTokenId, embedConfig: token.parent?.embedConfig }) : undefined;
+    if (!token || !sentByEmbedVisitor) return receipt;
     const grant = createStoredReadSchema(ApiTokenGrantV1Schema).safeParse(token.accessGrant).data;
-    return { ...receipt, ...buildSessionInputAdmissionReceipt({ issuer: "authenticatedMachine", sentByEmbedVisitor: true,
+    return { ...receipt, ...buildSessionInputAdmissionReceipt({ issuer: "authenticatedMachine", sentByEmbedVisitor,
         callerInputConstraints: receipt.callerInputConstraints ?? grant }) };
 }
 
@@ -2203,7 +2205,7 @@ export async function enqueuePendingMessageByAuthenticatedMachine(params: Readon
     /** Requester from the original Action's verified signed person proof. */
     verifiedSignedSenderAccountId?: string;
     /** An Embed's visitor signed the Action that sends this. */
-    sentByEmbedVisitor?: true;
+    sentByEmbedVisitor?: EmbedVisitorSender;
     usageTimingV1?: UsageTimingBoundsV1 | null;
     nextTurnNote?: SessionInputAdmissionReceiptV1['nextTurnNote'];
     followSourceApp?: Pick<Fastify, 'forwardRpcForUser'>;
@@ -3609,6 +3611,13 @@ export async function updatePendingRequestedAction(params: Readonly<{
             );
             await acquireSessionAccountCursorLocksInTx(tx, [sessionId], controllerAccountIds);
             const requested = requestedActionResult.data;
+            const shouldArmActivation = activationAccess.status === "allowed" && targetExecutionRunId === null && shouldArmPendingActivationAuthorization({
+                requestedAction: requested,
+                resumeWhenAvailable: params.resumeWhenAvailable,
+            });
+            // A visitor's token has the owner's access, and a computer that releases a reset asks for nobody.
+            const askedByOwner = activationAccess.status === "allowed" && activationAccess.access.level === "owner"
+                && !params.authentication.sentByEmbedVisitor && !params.automaticResetReleaseTarget;
             const resetTarget = requested.kind === "reset_start" || params.automaticResetReleaseTarget
                 ? await readCurrentPendingResetStartTargetInTx(tx, sessionId, existing,
                     params.automaticResetReleaseTarget ? undefined : actorUserId)
@@ -3636,10 +3645,6 @@ export async function updatePendingRequestedAction(params: Readonly<{
                 if (retained !== 1) {
                     return { ok: false, error: "action-conflict" } as const;
                 }
-                const shouldArmActivation = activationAccess.status === "allowed" && targetExecutionRunId === null && shouldArmPendingActivationAuthorization({
-                    requestedAction: requestedActionResult.data,
-                    resumeWhenAvailable: params.resumeWhenAvailable,
-                });
                 const session = await reconcileSessionPendingQueueStateInTx(tx, sessionId);
                 const activationTarget = shouldArmActivation
                     ? await armPendingActivationAuthorizationInTx({
@@ -3647,6 +3652,7 @@ export async function updatePendingRequestedAction(params: Readonly<{
                         sessionId,
                         requestId: localId,
                         currentAccess: activationAccess.access,
+                        askedByOwner,
                         ...(params.resumeWhenAvailable === true ? { resumeWhenAvailable: true as const } : {}),
                     })
                     : undefined;
@@ -3694,16 +3700,13 @@ export async function updatePendingRequestedAction(params: Readonly<{
             if (updatedCount !== 1) {
                 return { ok: false, error: "action-conflict" } as const;
             }
-            const shouldArmActivation = activationAccess.status === "allowed" && targetExecutionRunId === null && shouldArmPendingActivationAuthorization({
-                requestedAction: requestedActionResult.data,
-                resumeWhenAvailable: params.resumeWhenAvailable,
-            });
             const activationTarget = shouldArmActivation
                 ? await armPendingActivationAuthorizationInTx({
                     tx,
                     sessionId,
                     requestId: localId,
                     currentAccess: activationAccess.access,
+                    askedByOwner,
                     ...(params.resumeWhenAvailable === true ? { resumeWhenAvailable: true as const } : {}),
                 })
                 : undefined;

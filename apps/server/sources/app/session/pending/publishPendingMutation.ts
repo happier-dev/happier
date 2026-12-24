@@ -8,7 +8,7 @@ import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/
 import { ExecutionRunIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { randomKeyNaked } from '@/utils/keys/randomKeyNaked';
 import { log } from '@/utils/logging/log';
-import { mapPendingActivationAuthorization, readPendingActivationTargetsInTx, type PendingActivationTarget } from './pendingActivationAuthorization';
+import { mapPendingActivationAuthorization, mapPendingActivationFailureDetails, readPendingActivationTargetsInTx, type PendingActivationTarget } from './pendingActivationAuthorization';
 import { SESSION_ACCESS_SESSION_BATCH_SIZE } from '@/app/session/access/sessionAccess';
 import type { ParticipantExecutionRunRecipientRoutingIdentityV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import { getDbProviderFromEnv } from '@/config/databaseProvider';
@@ -146,6 +146,7 @@ export async function emitPendingChanged(params: {
         ? await loadPendingActivationPublicationState(params.sessionId)
         : { publication: mappedActivation ?? null, target: undefined };
     const pendingActivationAuthorization = activationState.publication;
+    const pendingActivationFailureDetails = mapPendingActivationFailureDetails(session) ?? null;
     const seenRunIds = new Set<string>();
     const pendingExecutionRunIds: string[] = [];
     let pendingFromOthersCount = 0;
@@ -171,7 +172,7 @@ export async function emitPendingChanged(params: {
         await eventRouter.emitUpdate({
             userId: accountId,
             payload: buildPendingChangedUpdate(
-                { sessionId: params.sessionId, ...projection.value,
+                { sessionId: params.sessionId, ...projection.value, pendingActivationFailureDetails,
                     ...(accountId === session.accountId ? { pendingFromOthersCount } : {}),
                     ...(accountId === session.accountId && pendingExecutionRunIds.length > 0 ? { pendingExecutionRunIds } : {}) },
                 cursor,

@@ -55,6 +55,10 @@ export function resolvePendingActivationBanner(input: Readonly<{
     const canStart = input.canStart !== false;
     const managedWakeProjection = input.managedWakeProjection;
     const rows = input.pendingMessages.filter(isEligiblePendingUserRow).sort(comparePendingRows);
+    // Home says this only to an Embed's visitor. It is all they learn, whatever else is known about the computer.
+    const waitsForPerson = input.active ? undefined : rows.find(row => row.pendingActivationHoldReason === 'waits_for_person');
+    if (waitsForPerson) return { kind: 'waiting_for_owner', row: waitsForPerson, holdReason: 'waits_for_person',
+        primaryAction: null, secondaryAction: null, settingsAction: 'settings' };
     if (canStart && !input.active && input.resumingAt == null && rows.length > 0 && input.autoResumeAdmission === 'held_by_person') {
         return { kind: input.machineReachable === false ? 'held_offline' : 'held', row: rows[0], primaryAction: input.machineReachable === true ? 'resume' : null,
             secondaryAction: null, settingsAction: 'settings', ...(input.holdCause ? { holdCause: input.holdCause } : {}) };

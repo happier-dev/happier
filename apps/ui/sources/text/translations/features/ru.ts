@@ -6711,6 +6711,8 @@ const embedSettingsTranslations = { ru: translated({
                 always: "Всегда",
                 send: "Отправка сообщений",
                 sendDescription: "Включает остановку агента и прикрепление файлов.",
+                visitorsStartComputer: "Посетители могут запускать этот компьютер",
+                visitorsStartComputerDescription: "Тогда сообщение запускает ваш остановленный облачный компьютер, а вы платите столько, сколько берёт провайдер. Если выключено, сообщения ждут, пока вы его не запустите.",
                 changeModel: "Смена модели",
                 permissionModes: "Режимы разрешений",
                 permissionModesDescription: "Выбор режима показывается в чатах, только если разрешено больше одного режима. Сессия в режиме, который здесь не разрешён, может отклонять сообщения людей.",
@@ -17800,6 +17802,8 @@ const sessionEmbeddedTranslations = { ru: translated({
         regionLabel: ({ title }) => `Сессия: ${title}`,
         newChatWelcome: 'Над чем поработаем?',
         stoppedByPerson: 'Кто-то остановил этот чат. Этот человек должен возобновить его, прежде чем вы сможете отправить сообщение.',
+        messageWaits: 'Сейчас никто не может ответить. Ваше сообщение ждёт.',
+        nobodyCanAnswer: 'Сейчас никто не может ответить. Вы всё равно можете написать, и сообщение подождёт.',
     }) } as const;
 
 return { sessionEmbeddedTranslations };

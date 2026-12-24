@@ -6597,6 +6597,8 @@ const embedSettingsTranslations = { 'zh-Hant': translated({
                 always: "一律",
                 send: "傳送訊息",
                 sendDescription: "包括停止代理程式與附加檔案。",
+                visitorsStartComputer: "訪客可以啟動這部電腦",
+                visitorsStartComputerDescription: "開啟後，訊息會啟動你已停止的雲端電腦，費用由你按供應商的收費支付。關閉時，訊息會等待，直到你啟動它。",
                 changeModel: "變更模型",
                 permissionModes: "權限模式",
                 permissionModesDescription: "只有允許多種模式時，對話中才會顯示模式選擇。如果工作階段以此處未允許的模式執行，使用者的訊息可能會被拒絕。",
@@ -17668,6 +17670,8 @@ const sessionEmbeddedTranslations = { 'zh-Hant': translated({
         regionLabel: ({ title }) => `工作階段：${title}`,
         newChatWelcome: '我們要做什麼？',
         stoppedByPerson: '有人停止了這個聊天。對方需要恢復聊天，你才能傳送訊息。',
+        messageWaits: '現在沒有人可以回覆。你的訊息正在等待。',
+        nobodyCanAnswer: '現在沒有人可以回覆。你仍然可以傳送訊息，訊息會等待處理。',
     }) } as const;
 
 return { sessionEmbeddedTranslations };

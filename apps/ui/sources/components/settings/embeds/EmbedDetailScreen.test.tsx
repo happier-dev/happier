@@ -101,7 +101,7 @@ afterEach(async () => {
 type Harness = Awaited<ReturnType<typeof createApiTokenSettingsControllerHarness>>;
 const { t } = await import('@/text');
 
-async function renderCreate(harness: Harness, phone = false) {
+async function renderCreate(harness: Harness, phone = false, wrapper?: React.ComponentType<React.PropsWithChildren>) {
     const { ApiTokenSettingsScope } = await import('../apiTokens/collection/ApiTokenSettingsScope');
     const { EmbedCreateScreen } = await import('./EmbedDetailScreen');
     const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
@@ -114,7 +114,7 @@ async function renderCreate(harness: Harness, phone = false) {
         ref={{ kind: 'settings', params: { pageId: 'embeds/new' } }} pathname="/settings/embeds/new"
         focused visible phone navigation={{ push: runtime.push, replace: runtime.replace, back: () => {} }}>
         {page}
-    </DestinationInstanceHost> : page);
+    </DestinationInstanceHost> : page, wrapper ? { wrapper } : undefined);
 }
 
 /** Lets the real controller's requests settle into the mounted screen. */
@@ -225,6 +225,42 @@ describe('Settings → Embeds detail (create, real token controller)', () => {
         await until(() => expect(harness.controller.getState().encryptionAvailability).toBe('plain'));
         expect(screen.findByTestId('settings-embed-sessions-switch')?.props.disabled).toBe(true);
     }, 180_000);
+    it.each([
+        { given: 'an own cloud computer', offered: true },
+        { given: 'an encrypted Account', mode: 'e2ee' as const, offered: false },
+        { given: 'an own computer that is not in the cloud', machine: { managedMachineRef: null }, offered: false },
+        { given: 'a cloud computer of somebody else', machine: { isShared: true }, offered: false },
+    ])('offers visitors to start the computer only where a message can start one: $given', async ({ mode, machine, offered }) => {
+        const harness = await createApiTokenSettingsControllerHarness({ mode: mode ?? 'plain' });
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        storage.getState().applyMachines([createMachineFixture({ id: 'cloud', activeAt: Date.now(), isShared: false,
+            managedMachineRef: { homeId: harness.scope.serverId, managedId: '22222222-2222-4222-8222-222222222222' }, ...machine })],
+        true, { sourceServerId: harness.scope.serverId });
+        const { InjectedAuthProvider, getCurrentAuth } = await import('@/auth/context/AuthContext');
+        const { fetchAccountEncryptionMode } = await import('@/sync/api/account/apiAccountEncryptionMode');
+        const credentials = getCurrentAuth()!.credentials!;
+        const screen = await renderCreate(harness, false, ({ children }) =>
+            <InjectedAuthProvider credentials={credentials}>{children}</InjectedAuthProvider>);
+        await act(async () => { expect((await fetchAccountEncryptionMode(credentials)).mode).toBe(mode ?? 'plain'); });
+        const choice = () => screen.findByTestId('settings-embed-visitors-start-computer-switch');
+        if (!offered) {
+            expect(choice()).toBeNull();
+            return;
+        }
+        await until(() => expect(choice()).toBeTruthy());
+        expect(choice()!.props.value).toBe(false);
+        // An Embed that can't send starts nothing.
+        await act(async () => { screen.findByTestId('settings-embed-send-switch')!.props.onValueChange(false); });
+        expect(choice()).toBeNull();
+        await act(async () => { screen.findByTestId('settings-embed-send-switch')!.props.onValueChange(true); });
+        await until(() => expect(choice()).toBeTruthy());
+        await act(async () => { choice()!.props.onValueChange(true); });
+        act(() => { screen.changeTextByTestId('settings-embed-name', 'Leads'); });
+        await screen.pressByTestIdAsync('settings-embed-create');
+        await until(() => expect(createRequests(harness.requests)).toHaveLength(1));
+        expect(createRequests(harness.requests)[0]!.body.embedConfig).toMatchObject({ visitorsMayStartComputer: true });
+    }, 180_000);
+
     it.each([true, false])('gives the new-embed title to one chrome owner (phone=%s)', async (phone) => {
         const harness = await createApiTokenSettingsControllerHarness({ mode: 'plain' });
         const screen = await renderCreate(harness, phone);

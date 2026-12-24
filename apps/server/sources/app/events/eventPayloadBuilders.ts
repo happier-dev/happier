@@ -10,7 +10,7 @@ import { type UpdatePayload, type EphemeralPayload, type EphemeralEvent } from "
 import { MachineKindFromLegacyProjectionSchema, type MachineKind } from '@happier-dev/protocol/machines/machineKind';
 import { SESSION_MESSAGE_USER_ATTENTION_IMPACT, type SessionMessageAttentionImpact } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { parseSessionRuntimeActivityProjectionFields } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
-import { type PendingActivationAuthorizationV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
+import { type PendingActivationAuthorizationV1, type PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { type ManagedWakeTargetV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { type ParticipantExecutionRunRecipientRoutingIdentityV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import { validateSessionMetadataRecipientProjectionWithAdmittedOwnerV1, type SessionMetadataRecipientProjectionV1, type SessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -445,6 +445,7 @@ export function buildPendingChangedUpdate(
         meaningfulActivityAt?: Date | number;
         pendingActivationRequestId?: string;
         pendingActivationAuthorization?: PendingActivationAuthorizationV1 | null;
+        pendingActivationFailureDetails?: PendingActivationFailureDetailsV1 | null;
         managedWakeTargetV1?: ManagedWakeTargetV1;
     },
     updateSeq: number,
@@ -471,6 +472,7 @@ export function buildPendingChangedUpdate(
     if (data.pendingActivationAuthorization !== undefined) {
         body.pendingActivationAuthorization = data.pendingActivationAuthorization;
     }
+    if (data.pendingActivationFailureDetails !== undefined) body.pendingActivationFailureDetails = data.pendingActivationFailureDetails;
     if (data.managedWakeTargetV1) body.managedWakeTargetV1 = data.managedWakeTargetV1;
     if (typeof meaningfulActivityAt === "number" && Number.isFinite(meaningfulActivityAt)) {
         body.meaningfulActivityAt = meaningfulActivityAt;
