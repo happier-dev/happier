@@ -1117,11 +1117,12 @@ export default {
         {
           title: 'Every provider in one menu',
           claim: `${PROVIDER_COUNT} machine providers, all picked from the same menu`,
-          body: 'Lima VMs, Docker and Dev container sandboxes, Lume macOS VMs, Docker Sandboxes and cloud sandboxes are all picked from the same menu, and each shows its price, stopped-billing rule and how long it keeps data before you confirm. Happier Cloud puts Boat first for funded cloud computers, Home operators can choose and order providers, and you can still bring E2B or other supported accounts.',
+          body: 'Lima VMs, Docker and Dev container sandboxes, Lume macOS VMs, Docker Sandboxes and cloud sandboxes are all picked from the same menu, and with your own provider account you see the price, the stopped-billing rule and how long data is kept before you confirm. A Home can also provide cloud computers itself: its owners connect the providers and put them in order, and you start one without a provider account.',
           specs: [
-            ['Local &amp; cloud', 'Lima VMs, Docker &amp; Dev containers, Lume, Copy once, and cloud sandboxes'],
+            ['Local & cloud', 'Lima VMs, Docker &amp; Dev containers, Lume, Copy once, and cloud sandboxes'],
             ['From a phone or browser', listNames(providerNames((p) => p.browser))],
-            ['Before you confirm', 'Price, stopped billing and data retention, per provider'],
+            ['Before you confirm', 'Price, stopped billing and data retention, on your own provider account'],
+            ['Provided by a Home', `${listNames(providerNames((p) => p.home))}, in the order its owners choose`],
             ['Cua', 'Local Cua and Cua on your own cloud account'],
           ],
           pic: pickerFigure({ label: 'Machine providers in the picker' }),
@@ -1194,11 +1195,19 @@ export default {
         ],
         [
           'Do stopped cloud machines still cost money?',
-          "Stopped Happier-funded cloud computers incur no compute charge while stopped and keep your files for 30 days with a warning before deletion. On your own provider account it depends on the provider: Hetzner and DigitalOcean continue billing compute while stopped, Fly resets the root filesystem while keeping volumes, Modal lifetimes are finite, and Boat schedules stopped-disk deletion dates. Happier displays each provider's exact native price, stopped-billing rule, and retention TTL before you confirm.",
+          "A cloud computer your Home provides uses no hours while it is stopped. Its files stay for 30 days after the stop, and you are reminded before they are deleted. On your own provider account it depends on the provider: Hetzner and DigitalOcean continue billing compute while stopped, Fly resets the root filesystem while keeping volumes, Modal lifetimes are finite, and Boat schedules stopped-disk deletion dates. Happier displays each provider's exact native price, stopped-billing rule, and retention TTL before you confirm.",
+        ],
+        [
+          'Can I use a cloud computer without an account at a provider?',
+          'Yes, if your Home provides them. The machine picker then has an entry for your own hours and one for each Team whose plan includes hours for you, with what is left. You need no provider account and see no key. Hours count only while the computer runs. When they run out it stops, and it can start again when they renew. If you leave the Team or the plan no longer includes hours, its files stay for 30 days after the stop. The operator of the Home can technically read what is on them. An encrypted Account uses them for Workflows that run with all your devices off.',
+        ],
+        [
+          'Can my own Home provide cloud computers to its people?',
+          `Yes. The Home’s owners connect ${listNames(providerNames((p) => p.home))} once and set the order. A new computer starts on the first provider that is active, within its limits and has the size; if that start fails, Happier tries the next one. Owners say whether everyone may start one and how many hours each person gets; on a Home with plans, the plans decide. Nobody else sees the key.`,
         ],
         [
           'Where do I see which cloud machines are running, and stop them?',
-          'In Machines, under Cloud. Each row says who pays (Personal or your Team), hours left, and—while the machine runs—when it stops by itself. Stop and wake controls live in the row’s menu, from your phone too. People you only let use a machine see neither the payer nor Stop.',
+          'In Machines, under Cloud. Each row says who pays and, while the machine runs, when it stops by itself. The page of a cloud computer your Home provides also shows the hours left. Stop and wake controls live in the row’s menu, from your phone too. People you only let use a machine see neither the payer nor Stop.',
         ],
         [
           'Can I share a Machine with someone on an encrypted Account?',

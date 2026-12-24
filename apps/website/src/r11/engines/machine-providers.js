@@ -4,6 +4,7 @@
 // machine provisioner title. Vercel's title is "Vercel" with kind "sandbox"; the site uses Vercel's product name.
 // `ready`: ready in 0.3 (the rest ship as preview plugins). `browser`: the provisioner is browserReachable, so it can be
 // started from a phone or browser with no machine online. `mark` is a key of engines/marks-r11.js MARKS.
+// `home`: a Home can connect it to provide cloud computers (its plugin package declares hosted sizes).
 // Add a provider here and every consumer picks it up; never copy these names into page data.
 
 /** Running straight on a computer you own; not a plugin. */
@@ -48,7 +49,14 @@ export const PROVIDERS = [
     where: 'cloud',
     browser: true,
   },
-  { id: 'e2b', name: 'E2B', mark: 'e2b', where: 'cloud', browser: true },
+  {
+    id: 'e2b',
+    name: 'E2B',
+    mark: 'e2b',
+    where: 'cloud',
+    browser: true,
+    home: true,
+  },
   {
     id: 'daytona',
     name: 'Daytona',
@@ -67,7 +75,7 @@ export const PROVIDERS = [
   { id: 'fly', name: 'Fly Machines', mark: 'fly', where: 'cloud' },
   { id: 'railway', name: 'Railway', mark: 'railway', where: 'cloud' },
   { id: 'freestyle', name: 'Freestyle', mark: 'freestyle', where: 'cloud' },
-  { id: 'boat', name: 'Boat', mark: 'boat', where: 'cloud' },
+  { id: 'boat', name: 'Boat', mark: 'boat', where: 'cloud', home: true },
   { id: 'maritime', name: 'Maritime', mark: 'maritime', where: 'cloud' },
   { id: 'superserve', name: 'Superserve', mark: 'superserve', where: 'cloud' },
   { id: 'agent37', name: 'Agent37', mark: 'agent37', where: 'cloud' },
