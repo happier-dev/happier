@@ -64,7 +64,8 @@ const relationCatalogFields = [
 export function postgresqlFailureCause(error: unknown): DatabaseFailureCauseV1 {
     const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'action_failed';
     const position = error instanceof Error && 'position' in error && typeof error.position === 'string' ? Number(error.position) : undefined;
-    const source = /^[0-9A-Z]{5}$/.test(code) ? 'engine' : 'transport';
+    // Every SQLSTATE has a digit; a five-letter code such as EPIPE is the socket's own.
+    const source = /^(?=.*[0-9])[0-9A-Z]{5}$/.test(code) ? 'engine' : 'transport';
     const hint = source === 'engine' && error instanceof Error && 'hint' in error && typeof error.hint === 'string'
         ? error.hint : undefined;
     return { source, code,

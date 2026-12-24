@@ -86,11 +86,13 @@ it.each(losses)('reports an unknown outcome when the connection is lost during C
     await connection.close().catch(() => {});
 });
 
-it.each(losses)('never reports an unknown outcome when the connection is lost before COMMIT (%s)', async loss => {
+it.each(losses)('names the lost connection, not a cancellation, when it is lost before COMMIT (%s)', async loss => {
     const { connection, seen } = await openLosingConnection(update, loss);
-    const result = await connection.execute(input);
-    expect(result).toMatchObject({ ok: false });
-    expect(result).not.toMatchObject({ status: 'outcome_unknown' });
+    // Nobody canceled: the failure names what the server or the socket said.
+    const code = loss.startsWith('57P01') ? '57P01' : loss;
+    expect(await connection.execute(input)).toMatchObject({ ok: false, status: 'failed',
+        code: loss.startsWith('57P01') ? 'database_engine_error' : 'database_transport_error',
+        cause: { code, source: loss.startsWith('57P01') ? 'engine' : 'transport' } });
     expect(seen).not.toContain('COMMIT');
     await connection.close().catch(() => {});
 });

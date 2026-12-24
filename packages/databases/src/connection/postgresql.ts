@@ -241,12 +241,14 @@ export async function openPostgresqlConnection(connectionString: string, signal?
         } catch (error) {
             const failureCause = postgresqlFailureCause(error);
             const stats = executionOptions.stats;
+            // Closing a lost connection below is cleanup, not a cancellation.
+            const closedByOwner = closed;
             if (transaction && !closed && !indexAdvice) {
                 try { await query({ text: 'ROLLBACK', values: [] }); }
                 catch { await close().catch(() => {}); }
             }
             if (!indexAdvice && (committing || signalsBackend) && (closed || operationSignal?.aborted || postgresqlFailureCause(error).source === 'transport')) return { ok: false, status: 'outcome_unknown', code: 'database_outcome_unknown', cause: postgresqlFailureCause(error) };
-            if (operationSignal?.aborted || closed) return { ok: false, status: 'cancelled', code: 'database_cancelled' };
+            if (operationSignal?.aborted || closedByOwner) return { ok: false, status: 'cancelled', code: 'database_cancelled' };
             if (error instanceof PostgresqlOperationError) return error.failure;
             if (error instanceof PostgresqlInputError) return { ok: false, status: 'failed', code: error.code, reason: error.reason };
             if (input.operation === 'stats.enable' && failureCause.code === '42501') {
