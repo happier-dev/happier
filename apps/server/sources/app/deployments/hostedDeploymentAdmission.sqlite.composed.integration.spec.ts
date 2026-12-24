@@ -2218,9 +2218,9 @@ describe('hosted deployment admission', () => {
             // Override the driver delegate at the database boundary and preserve its
             // original method, which Prisma exposes through a model proxy.
             const deployment = db.deployment;
-            const findFirst = deployment.findFirst;
-            const readQueue = vi.fn(findFirst.bind(deployment)).mockRejectedValueOnce(new Error('database connection dropped'));
-            Object.assign(deployment, { findFirst: readQueue });
+            const findMany = deployment.findMany;
+            const readQueue = vi.fn(findMany.bind(deployment)).mockRejectedValueOnce(new Error('database connection dropped'));
+            Object.assign(deployment, { findMany: readQueue });
             vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
             try {
                 const worker = startDeploymentWorker();
@@ -2246,7 +2246,7 @@ describe('hosted deployment admission', () => {
                 await vi.advanceTimersByTimeAsync(60_000);
                 expect(readQueue).not.toHaveBeenCalled();
             } finally {
-                Object.assign(deployment, { findFirst });
+                Object.assign(deployment, { findMany });
             }
         });
     });

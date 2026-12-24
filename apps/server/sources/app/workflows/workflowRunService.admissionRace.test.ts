@@ -64,6 +64,8 @@ beforeEach(async () => {
             attempt: 0,
             claimedByMachineId: null,
             workflowCustodyState: "pending",
+            subjectKind: null,
+            subjectKey: null,
             originDeliveryAckRevision: null,
             workflowAcceptedSnapshotEnvelope: mocks.acceptedEnvelope,
             executionInputEnvelope: mocks.acceptedEnvelope,
@@ -86,6 +88,7 @@ beforeEach(async () => {
             simpleCache: { findUnique: async () => null },
             session: { findMany: async () => [] },
             sessionFollowEdge: { findMany: async () => [] },
+            accountSessionFollow: { findMany: async () => [] },
             automationTrigger: { findMany: async () => [] },
             workflowRunInvocation: { groupBy: async () => [] },
             automationRun: {
@@ -153,6 +156,12 @@ it("selects exact-machine terminal custody, cancellation and interrupted uncerta
                     "outcome_uncertain",
                 ] },
                 workflowCustodyState: "pending",
+                // A Run that is still cleaning up after a cancel keeps its worker (ee9ffa2d0c9).
+                OR: [
+                    { workflowHasCleanup: null },
+                    { workflowHasCleanup: false },
+                    { workflowInvocations: { none: { parentRecordId: null, lifecycle: "cancel_requested" } } },
+                ],
                 workflowInvocations: { some: { OR: [
                     { lifecycle: "cancel_requested" },
                     { parentRecordId: null, lifecycle: "cancelled" },
@@ -161,6 +170,11 @@ it("selects exact-machine terminal custody, cancellation and interrupted uncerta
             {
                 state: "interrupted",
                 workflowCustodyState: "pending",
+                OR: [
+                    { workflowHasCleanup: null },
+                    { workflowHasCleanup: false },
+                    { workflowInvocations: { none: { parentRecordId: null, lifecycle: "cancel_requested" } } },
+                ],
             },
         ],
     });

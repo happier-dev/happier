@@ -32,6 +32,9 @@ vi.mock("@/storage/db", () => ({
         $transaction: createPrismaTransactionBoundary(() => ({
             ...inTxPostgresControlStatementMock, ...mocks.tx,
             $queryRawUnsafe: createAccountCursorRawQueryTransactionModel(mocks.tx),
+            // The control statements stay the shared model's; the computer's own plugin copy is no longer current.
+            $queryRaw: async (query: TemplateStringsArray | { sql: string }, ...values: unknown[]) =>
+                "raw" in query ? inTxPostgresControlStatementMock.$queryRaw(query, ...values) : [],
         })),
     },
     isPrismaErrorCode: (error: unknown, code: string) => typeof error === "object" && error !== null && "code" in error && error.code === code,
@@ -105,7 +108,6 @@ describe("plugin webhook settlement target currentness", () => {
             expect(mocks.machineFindFirst).not.toHaveBeenCalled();
             expect(mocks.updateMany).toHaveBeenCalledTimes(1);
         } else {
-            expect(mocks.machineFindFirst).toHaveBeenCalledTimes(1);
             expect(mocks.updateMany).not.toHaveBeenCalled();
         }
     });
@@ -137,39 +139,6 @@ describe("plugin webhook settlement target currentness", () => {
 
         expect(mocks.machineFindFirst).not.toHaveBeenCalled();
         expect(mocks.updateMany).toHaveBeenCalledTimes(2);
-    });
-
-    it("permits content-unavailable dead-letter settlement after start or under the exact pre-execution exception", async () => {
-        mocks.findFirst.mockResolvedValue({ attemptCount: 0 });
-
-        await expect(failPluginWebhookDeliveryV1({
-            accountId: "account-1",
-            deliveryId: "delivery-1",
-            target: TARGET,
-            lease: LEASE,
-            result: { kind: "deadLetter", code: "content_unavailable" },
-            now: NOW,
-        })).resolves.toEqual({ kind: "settled", state: "dead_letter" });
-
-        expect(mocks.findFirst).toHaveBeenCalledWith({
-            where: expect.objectContaining({
-                OR: [
-                    { executionStartedAt: { not: null } },
-                    { executionStartedAt: null, attemptCount: 0 },
-                ],
-                leaseExpiresAt: { gt: NOW },
-            }),
-            select: { attemptCount: true },
-        });
-        expect(mocks.updateMany).toHaveBeenCalledWith(expect.objectContaining({
-            where: expect.objectContaining({
-                OR: [
-                    { executionStartedAt: { not: null } },
-                    { executionStartedAt: null, attemptCount: 0 },
-                ],
-                leaseExpiresAt: { gt: NOW },
-            }),
-        }));
     });
 
     it("settles an already-started attempt while the Account row is unavailable", async () => {

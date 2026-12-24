@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import fastify from 'fastify';
 import { Pool } from 'pg';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { deriveAccountMlDsa65PublicKey, signInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -164,6 +164,12 @@ async function createSignedArm(input: Readonly<{
 }
 
 describe('private provision broker arm route', () => {
+    // The first Home database of a file migrates its template; the cases below then only copy it.
+    beforeAll(async () => {
+        const warm = await createLightSqliteHarness({ tempDirPrefix: 'private-provision-template-' });
+        await warm.close();
+    }, 120_000);
+
     it('rejects a foreign Account signature before pinning the exact arm', async () => {
         const storage = await createBrokerTestDatabase();
         const pool = new Pool({ connectionString: storage.url });

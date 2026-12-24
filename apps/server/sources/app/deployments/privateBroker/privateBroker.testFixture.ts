@@ -12,7 +12,16 @@ import { createPrivateBrokerDataViewArmSigningInputV1, createPrivateBrokerDataVi
     type PrivateBrokerDataViewRequestV1, type PrivateBrokerDataViewCancelV1 } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
 import { createBrokerEffectSigningInputV1, type PrivateBrokerEffectRequestV1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
 
+import { Pool } from 'pg';
+
 import { FramedPgliteSocketServer } from '@/storage/pgliteFramedSocketServer.mjs';
+
+// PGlite has one session: a pool's idle connection keeps every other reader out until it ends, ten seconds by default.
+const connect = Pool.prototype.connect as (this: Pool, ...args: unknown[]) => unknown;
+Pool.prototype.connect = function (this: Pool, ...args: unknown[]) {
+    this.options.idleTimeoutMillis = 1;
+    return connect.apply(this, args);
+} as typeof Pool.prototype.connect;
 
 export async function createBrokerTestDatabase() {
     const database = new PGlite();

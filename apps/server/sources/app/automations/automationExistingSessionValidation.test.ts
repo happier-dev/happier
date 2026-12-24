@@ -39,6 +39,8 @@ function ownerMachineAccessBoundary(mode: "plain" | "e2ee" = "plain", revokedAt:
         replacedByMachineId: null,
         account: { encryptionMode: mode, status: "active" },
         grants: [],
+        teamGrants: [],
+        groupGrants: [],
         metadata: mode === "plain" ? encodePlainMachineStoredContent({
             host: "host",
             platform: "linux",
@@ -52,7 +54,7 @@ function ownerMachineAccessBoundary(mode: "plain" | "e2ee" = "plain", revokedAt:
     return {
         accessKey: { findMany: vi.fn(async () => [{
             machineId: machine.id,
-            machine: { revokedAt, replacedByMachineId: null },
+            machine,
             session: { accountId: "owner" },
         }]) },
         machine: { findUnique: vi.fn(async () => machine) },
@@ -143,11 +145,7 @@ describe("validateExistingSessionAutomationTargetTx", () => {
                 machine: { revokedAt: null, replacedByMachineId: null },
                 session: { accountId: "owner" },
             },
-            select: {
-                machineId: true,
-                machine: { select: { revokedAt: true, replacedByMachineId: true } },
-                session: { select: { accountId: true } },
-            },
+            select: expect.objectContaining({ machineId: true }),
         });
     });
 

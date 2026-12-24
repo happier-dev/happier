@@ -22,6 +22,7 @@ vi.mock("@/storage/prisma", async (importOriginal) => {
 });
 vi.mock("./accountChange", () => ({
     markPluginWebhookAccountChangedInTxV1: mocks.markAccountChanged,
+    markPluginWebhookAccountsChangedBatchInTxV1: mocks.markAccountChanged,
 }));
 
 import { ageOverduePluginWebhookDeliveriesV1 } from "./claimStore";
@@ -86,7 +87,7 @@ describe("plugin webhook overdue queue aging", () => {
             where: expect.objectContaining({
                 state: "queued",
                 OR: [{
-                    id: "delivery-expired",
+                    id: "delivery-expired", accountId: "account-1", targetPluginId: "acme.github",
                     revision: 5,
                     metadataDeleteAt: new Date("2026-08-11T00:00:00.000Z"),
                     nextAttemptAt: { lte: now },
@@ -124,7 +125,7 @@ describe("plugin webhook overdue queue aging", () => {
         }));
         expect(mocks.updateMany).toHaveBeenCalledWith(expect.objectContaining({
             where: expect.objectContaining({
-                OR: [{ id: "delivery-never-claimed", revision: 2, metadataDeleteAt: now }],
+                OR: [{ id: "delivery-never-claimed", accountId: "account-1", targetPluginId: "acme.github", revision: 2, metadataDeleteAt: now }],
             }),
             data: expect.objectContaining({
                 state: "dead_letter",
