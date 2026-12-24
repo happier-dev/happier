@@ -185,7 +185,7 @@ function requireDesignArtifactHome(context: PluginAccountActionContext, target: 
     if (target.serverId !== context.accountScope?.serverId) fail('design_content_unavailable', 'Select a Design Artifact on this Home.');
 }
 
-function openDesignArtifactRef(context: PluginAccountActionContext, target: ArtifactRef, selected?: z.infer<typeof revision>) {
+export function openDesignArtifactRef(context: PluginAccountActionContext, target: ArtifactRef, selected?: z.infer<typeof revision>) {
     requireDesignArtifactHome(context, target);
     return openDesignArtifact(context, target.artifactId, selected);
 }

@@ -7,7 +7,7 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/prot
 import type { z } from 'zod/v4';
 
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
-import { conflict, decodeDesignWorkContent, defineDesignAccountAction, designActionJsonSchema } from './designActions.js';
+import { conflict, decodeDesignWorkContent, defineDesignAccountAction, designActionJsonSchema, openDesignArtifactRef } from './designActions.js';
 import { groupDesignProposalOperations } from './designCommentActions.js';
 import { DesignProposalCreateInputSchema, DesignProposalCreateResultSchema } from './designProposalContracts.js';
 import { DESIGN_PACKAGE_MIME_V1 } from '../artifacts/designPackageV1.js';
@@ -24,8 +24,12 @@ export async function proposeCanvasEdit(input: z.infer<typeof CanvasEditProposeI
     return projectNativeJsonValueForTransport({ ...result, designName, changeCount });
 }
 
-export const prepareCanvasEditCandidate: PrepareCanvasEditCandidateV1 = (proposal, artifact, bytes) => {
-    const { work, media } = decodeDesignWorkContent(artifact, bytes, { prepareSnapshotRewrite: true });
+type CanvasEditCandidateArgs = Parameters<PrepareCanvasEditCandidateV1>;
+
+/** The Work with the proposed edit applied. Says why when the edit doesn't fit the design. */
+function applyCanvasEdit(proposal: Pick<CanvasEditCandidateArgs[0], 'target' | 'operations'>, artifact: CanvasEditCandidateArgs[1],
+    bytes: CanvasEditCandidateArgs[2], options: Parameters<typeof decodeDesignWorkContent>[2]) {
+    const { work, media } = decodeDesignWorkContent(artifact, bytes, options);
     const { target } = proposal;
     const frame = Object.hasOwn(work.frames, target.frameId) ? work.frames[target.frameId] : undefined;
     if (!frame || frame.frameRevision !== target.frameRevision || !Object.hasOwn(frame.layerTree.nodes, target.nodeId)
@@ -38,7 +42,12 @@ export const prepareCanvasEditCandidate: PrepareCanvasEditCandidateV1 = (proposa
     const edited = editDesignWorkLayers(work, target.frameId, operations.data, artifact.revision.bodyVersion + 1);
     const parsed = DesignWorkV1Schema.safeParse(edited.work);
     if (!parsed.success) throw new PluginError({ code: 'design_invalid_edit', message: 'The proposed edit has invalid scene references.' });
-    const snapshot = JSON.stringify(parsed.data);
+    return { work: parsed.data, media };
+}
+
+export const prepareCanvasEditCandidate: PrepareCanvasEditCandidateV1 = (proposal, artifact, bytes) => {
+    const { work, media } = applyCanvasEdit(proposal, artifact, bytes, { prepareSnapshotRewrite: true });
+    const snapshot = JSON.stringify(work);
     return media?.rewriteSnapshot ? { mime: DESIGN_PACKAGE_MIME_V1, bytes: media.rewriteSnapshot(snapshot) } : snapshot;
 };
 
@@ -60,7 +69,12 @@ export const designProposalActions = {
     },
     [ids.proposalsCreate]: {
         ...defineDesignAccountAction(ids.proposalsCreate, { key: 'plugins.design.actions.proposals.create', fallback: 'Propose a Design edit' }, DesignProposalCreateInputSchema, true,
-            ({ designName, ...input }, context) => proposeCanvasEdit(input, context, { designName }), { invokingUi: true }),
+            async ({ designName, ...input }, context) => {
+                // An edit that doesn't fit goes back to its author, not to the reviewer.
+                const { artifact, bytes } = await openDesignArtifactRef(context, input.target.ref, input.target.baseRevision);
+                applyCanvasEdit(input, artifact, bytes, { includeAssets: false });
+                return proposeCanvasEdit(input, context, { designName });
+            }, { invokingUi: true }),
         confirmation: { title: { key: 'plugins.design.text.shareThisProposalQuestion', fallback: 'Share this proposal?' }, body: { key: 'plugins.design.text.reviewersCanChooseWhetherToApplyIt', fallback: 'Reviewers can choose whether to apply it.' }, confirmLabel: { key: 'plugins.design.text.propose', fallback: 'Propose' },
             // The title comes from the design itself; `designName` only words the transcript receipt.
             inputFields: [{ path: 'target.ref', title: { key: 'plugins.design.text.design', fallback: 'Design' } }, { path: 'rationale', title: { key: 'plugins.design.text.why', fallback: 'Why' } }] },

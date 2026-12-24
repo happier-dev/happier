@@ -299,7 +299,7 @@ it.each([false, true])('returns the Design name, grouped changes, and pinned bas
         const target = { v: 1, ref, frameId, frameRevision, nodeId: 'copy', baseRevision: revision };
         const operations = [
             { op: 'set_text', nodeId: 'copy', text: 'Choose a plan' },
-            { op: 'set_styles', nodeId: 'copy', styles: { color: 'red' } },
+            { op: 'set_styles', nodeId: 'card', styles: { color: 'red' } },
             { op: 'insert_layers', parentId: 'card', layerTree: { roots: ['badge'], nodes: { badge: { kind: 'text', text: 'New' } } } },
         ];
         const result = await f.invoke(ids.proposalsCreate, { target, operations, localId: 'proposal-summary', designName: 'Shown Design',
@@ -311,11 +311,22 @@ it.each([false, true])('returns the Design name, grouped changes, and pinned bas
     } finally { await f.dispose(); }
 });
 
+it('refuses a proposal that cannot be applied, with the reason, before anyone has to review it', async () => {
+    const f = await createDesignMixFixture({ team: true });
+    try {
+        const { ref, frameId, frameRevision } = selection.destination;
+        await expect(f.invoke(ids.proposalsCreate, {
+            target: { v: 1, ref, frameId, frameRevision, nodeId: 'card', baseRevision: revision },
+            operations: [{ op: 'set_text', nodeId: 'card', text: 'Choose a plan' }], localId: 'proposal-on-a-box',
+        })).rejects.toMatchObject({ code: 'design_invalid_edit', message: 'The selected layer has no text value.' });
+        expect(f.proposals).toHaveLength(0);
+    } finally { await f.dispose(); }
+});
+
 it('writes the proposal even when its transcript title is unavailable', async () => {
     const f = await createDesignMixFixture({ team: true });
     try {
         const { ref, frameId, frameRevision } = selection.destination;
-        f.inaccessible.add(ref.artifactId);
         await expect(f.invoke(ids.proposalsCreate, {
             target: { v: 1, ref, frameId, frameRevision, nodeId: 'copy', baseRevision: revision },
             operations: [{ op: 'set_text', nodeId: 'copy', text: 'Choose a plan' }],
@@ -324,7 +335,6 @@ it('writes the proposal even when its transcript title is unavailable', async ()
             firstMessage: { content: { proposal: { target: { ref, baseRevision: revision } } } },
         });
         expect(f.proposals).toHaveLength(1);
-        expect(f.artifactReads).toEqual([]);
     } finally { await f.dispose(); }
 });
 
@@ -509,7 +519,7 @@ it.each([false, true])('returns the Design name, grouped changes, and pinned bas
         const target = { v: 1, ref, frameId, frameRevision, nodeId: 'copy', baseRevision: revision };
         const operations = [
             { op: 'set_text', nodeId: 'copy', text: 'Choose a plan' },
-            { op: 'set_styles', nodeId: 'copy', styles: { color: 'red' } },
+            { op: 'set_styles', nodeId: 'card', styles: { color: 'red' } },
             { op: 'insert_layers', parentId: 'card', layerTree: { roots: ['badge'], nodes: { badge: { kind: 'text', text: 'New' } } } },
         ];
         const result = await f.invoke(ids.proposalsCreate, { target, operations, localId: 'proposal-summary', designName: 'Shown Design',
