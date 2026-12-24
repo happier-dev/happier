@@ -718,8 +718,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     if (!limitedToken && resolveEncryption === input.resolveEncryption && encryption.accountContentEncryption) {
       openedOwnTransport = { encryption };
     }
-    openedByRunnerSession = !limitedToken && resolveEncryption === input.resolveEncryption && request.target.kind === 'session'
-      && input.currentSessionId === request.target.sessionId;
+    openedByRunnerSession = !limitedToken && resolveEncryption === input.resolveEncryption && input.currentSessionId !== undefined;
     decodedInput = opened.input;
     decodedWorkflowPreparation = opened.workflowPreparation;
     registryThemeContent = opened.registryThemeContent;

@@ -3479,6 +3479,8 @@ async function runHostedSessionRuntime(
     readNativeSessionId: () => runtimeForInFlightSteer?.readSessionIdentity().sessionId ?? null,
     resolveRoleContext: resolveSessionRolePromptContext,
     daemonBridge: daemonTurnContributionsBridge,
+    accountWithheld: runtimeAuthority.scope === 'session',
+    pluginRuntimeRegistry: config.pluginRuntimeRegistryLease?.registry,
     readSessionSkills: () => runnerSkills,
     readOperationContext: readSessionOpenAccountOperation,
   });

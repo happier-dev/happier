@@ -16,7 +16,8 @@ import { readReadOnlySkillContentV1 } from '@happier-dev/protocol/prompts/librar
 import type { SkillLibraryItemV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
 import type { SessionSkillPlanV1 } from '@happier-dev/protocol/prompts/library/skills/resolveSessionSkillPlanV1';
 import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
-import { resolvePluginPromptAssetBlocks, resolvePluginToolPromptContributions } from '@/plugins/runtime/hooks/execution/dispatchAgentTurnHooks';
+import { resolvePluginPromptAssetBlocks, resolvePluginToolPromptContributions, resolvePluginToolPromptContributionsThroughRuntimeRegistry } from '@/plugins/runtime/hooks/execution/dispatchAgentTurnHooks';
+import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { resolveEffectiveCodingPromptPlan } from './resolveEffectiveCodingPrompt';
 import { resolveSessionProjectComputeGuidance } from './resolveProjectComputeGuidance';
 import { prepareSessionPromptStackInputs } from './sessionPromptStack';
@@ -151,6 +152,10 @@ export function createSessionPromptPlanResolver(params: Readonly<{
   readSessionSkills?: () => Readonly<{ plan: SessionSkillPlanV1; indexItems: readonly SkillLibraryItemV1[] }> | null;
   resolveRoleContext?: (signal?: AbortSignal) => Promise<SessionRolePromptContextV1 | null>;
   daemonBridge?: DaemonAgentRuntimeTurnContributionsBridge;
+  /** A Runner has its own Session sign-in and no Account. */
+  accountWithheld?: boolean;
+  /** The plugin runtime of a Session host that has no daemon. */
+  pluginRuntimeRegistry?: PluginRuntimeRegistryLease['registry'];
   /** Captures fresh material from the same admitted Home/Account for one preparation. */
   readOperationContext?: () => SavedSecretOperationContextV1 | undefined;
 }>): SessionPromptPlanResolver {
@@ -212,7 +217,7 @@ export function createSessionPromptPlanResolver(params: Readonly<{
     // fences rather than serializing these reads or reusing an older plan.
     const sessionMetadata = params.session.getMetadataSnapshot();
     // Without an Account there is no Project to read, whatever the Session's metadata names.
-    const accountWithheld = isSessionAccountWithheld();
+    const accountWithheld = params.accountWithheld === true || isSessionAccountWithheld();
     const admittedProjectKey = accountWithheld ? null : params.session.getProjectKey?.();
     const protectedProjectRead = params.opts.accountSettingsContext?.sessionHostLaunchOnly === true
       && params.opts.credentials.requesterSessionCredentialScope?.requesterSession?.sessionId === scope.sessionId;
@@ -317,16 +322,16 @@ export function createSessionPromptPlanResolver(params: Readonly<{
           ...scope,
           ...(resolvedExcludePluginIds?.length ? { excludePluginIds: resolvedExcludePluginIds } : {}),
         };
-        return params.daemonBridge
-          ? await params.daemonBridge.resolvePrompt(promptScope)
-          : {
-              promptAssetBlocks: await resolvePluginPromptAssetBlocks({ ...promptScope, agentId: params.agentId,
-                onOptionalUnavailable: () => { optionalPromptAssetsUnavailable = true; } }),
-              optionalPromptAssetsUnavailable,
-              toolPromptContributions: await resolvePluginToolPromptContributions(
-                resolvedExcludePluginIds?.length ? { excludePluginIds: resolvedExcludePluginIds } : undefined,
-              ),
-            };
+        if (params.daemonBridge) return await params.daemonBridge.resolvePrompt(promptScope);
+        const registry = params.pluginRuntimeRegistry;
+        const assetScope = { ...promptScope, agentId: params.agentId,
+          onOptionalUnavailable: () => { optionalPromptAssetsUnavailable = true; } };
+        const promptAssetBlocks = await (registry ? registry.resolvePromptAssetBlocks(assetScope)
+          : resolvePluginPromptAssetBlocks(assetScope));
+        const toolScope = resolvedExcludePluginIds?.length ? { excludePluginIds: resolvedExcludePluginIds } : undefined;
+        return { promptAssetBlocks, optionalPromptAssetsUnavailable,
+          toolPromptContributions: await (registry ? resolvePluginToolPromptContributionsThroughRuntimeRegistry(registry, toolScope)
+            : resolvePluginToolPromptContributions(toolScope)) };
       })(),
       (async () => {
         const prepared = await prepareSessionPromptStackInputs({
