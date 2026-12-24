@@ -304,7 +304,7 @@ export function SaveQueryFlow(
           blocked ??
           t(
             'plugins.database.savedQuery.savedAs',
-            'Saved as a draft, revision {revision}',
+            'Saves as a draft, revision {revision}',
             { revision: String(nextRevision) },
           )
         }

@@ -216,7 +216,7 @@
   "plugins.database.savedQuery.audience": "Who can use it",
   "plugins.database.savedQuery.onlyYou": "Only you",
   "plugins.database.savedQuery.teamView": "{team}, view only",
-  "plugins.database.savedQuery.savedAs": "Saved as a draft, revision {revision}",
+  "plugins.database.savedQuery.savedAs": "Saves as a draft, revision {revision}",
   "plugins.database.savedQuery.save": "Save query",
   "plugins.database.savedQuery.shareConsequence": "People in {team} get view access to this SQL. They can run it using their own access to the database.",
   "plugins.database.savedQuery.shareTitle": "Share {name}",

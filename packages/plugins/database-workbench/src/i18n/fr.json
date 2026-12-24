@@ -215,7 +215,7 @@
   "plugins.database.savedQuery.audience": "Qui peut l’utiliser",
   "plugins.database.savedQuery.onlyYou": "Toi uniquement",
   "plugins.database.savedQuery.teamView": "{team}, lecture seule",
-  "plugins.database.savedQuery.savedAs": "Enregistrée comme brouillon, révision {revision}",
+  "plugins.database.savedQuery.savedAs": "Sera enregistrée comme brouillon, révision {revision}",
   "plugins.database.savedQuery.save": "Enregistrer la requête",
   "plugins.database.savedQuery.shareConsequence": "Les membres de {team} obtiennent un accès en lecture à ce SQL. Ils peuvent l’exécuter avec leur propre accès à la base de données.",
   "plugins.database.savedQuery.shareTitle": "Partager {name}",

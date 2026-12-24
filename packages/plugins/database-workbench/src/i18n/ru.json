@@ -215,7 +215,7 @@
   "plugins.database.savedQuery.audience": "Кто может использовать",
   "plugins.database.savedQuery.onlyYou": "Только вы",
   "plugins.database.savedQuery.teamView": "{team}, только просмотр",
-  "plugins.database.savedQuery.savedAs": "Сохранён как черновик, версия {revision}",
+  "plugins.database.savedQuery.savedAs": "Будет сохранён как черновик, версия {revision}",
   "plugins.database.savedQuery.save": "Сохранить запрос",
   "plugins.database.savedQuery.shareConsequence": "Участники {team} получат доступ к просмотру этого SQL. Они смогут запускать его со своим собственным доступом к базе данных.",
   "plugins.database.savedQuery.shareTitle": "Поделиться {name}",

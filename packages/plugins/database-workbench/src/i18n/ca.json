@@ -215,7 +215,7 @@
   "plugins.database.savedQuery.audience": "Qui la pot fer servir",
   "plugins.database.savedQuery.onlyYou": "Només tu",
   "plugins.database.savedQuery.teamView": "{team}, només visualització",
-  "plugins.database.savedQuery.savedAs": "Desada com a esborrany, revisió {revision}",
+  "plugins.database.savedQuery.savedAs": "Es desarà com a esborrany, revisió {revision}",
   "plugins.database.savedQuery.save": "Desa la consulta",
   "plugins.database.savedQuery.shareConsequence": "Les persones de {team} obtenen accés de visualització a aquest SQL. El poden executar amb el seu propi accés a la base de dades.",
   "plugins.database.savedQuery.shareTitle": "Comparteix {name}",

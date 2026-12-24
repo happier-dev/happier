@@ -215,7 +215,7 @@
   "plugins.database.savedQuery.audience": "Kto może z niego korzystać",
   "plugins.database.savedQuery.onlyYou": "Tylko Ty",
   "plugins.database.savedQuery.teamView": "{team}, tylko podgląd",
-  "plugins.database.savedQuery.savedAs": "Zapisano jako szkic, wersja {revision}",
+  "plugins.database.savedQuery.savedAs": "Zostanie zapisane jako szkic, wersja {revision}",
   "plugins.database.savedQuery.save": "Zapisz zapytanie",
   "plugins.database.savedQuery.shareConsequence": "Osoby z {team} otrzymają dostęp do podglądu tego SQL. Mogą go uruchamiać przy użyciu własnego dostępu do bazy danych.",
   "plugins.database.savedQuery.shareTitle": "Udostępnij {name}",

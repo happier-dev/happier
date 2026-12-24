@@ -215,7 +215,7 @@
   "plugins.database.savedQuery.audience": "谁可以使用",
   "plugins.database.savedQuery.onlyYou": "仅你自己",
   "plugins.database.savedQuery.teamView": "{team}，仅可查看",
-  "plugins.database.savedQuery.savedAs": "已保存为草稿，修订版 {revision}",
+  "plugins.database.savedQuery.savedAs": "将保存为草稿，修订版 {revision}",
   "plugins.database.savedQuery.save": "保存查询",
   "plugins.database.savedQuery.shareConsequence": "{team} 中的成员将获得此 SQL 的查看权限。他们可以使用自己对数据库的访问权限运行它。",
   "plugins.database.savedQuery.shareTitle": "共享 {name}",

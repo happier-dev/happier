@@ -215,7 +215,7 @@
   "plugins.database.savedQuery.audience": "Wer sie nutzen kann",
   "plugins.database.savedQuery.onlyYou": "Nur du",
   "plugins.database.savedQuery.teamView": "{team}, nur Ansicht",
-  "plugins.database.savedQuery.savedAs": "Als Entwurf gespeichert, Revision {revision}",
+  "plugins.database.savedQuery.savedAs": "Wird als Entwurf gespeichert, Revision {revision}",
   "plugins.database.savedQuery.save": "Abfrage speichern",
   "plugins.database.savedQuery.shareConsequence": "Personen in {team} erhalten Leserecht auf dieses SQL. Sie können es mit ihrem eigenen Zugriff auf die Datenbank ausführen.",
   "plugins.database.savedQuery.shareTitle": "{name} teilen",

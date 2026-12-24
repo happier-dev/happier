@@ -215,7 +215,7 @@
   "plugins.database.savedQuery.audience": "使用できる人",
   "plugins.database.savedQuery.onlyYou": "自分のみ",
   "plugins.database.savedQuery.teamView": "{team}（閲覧のみ）",
-  "plugins.database.savedQuery.savedAs": "下書きとして保存しました（リビジョン {revision}）",
+  "plugins.database.savedQuery.savedAs": "下書きとして保存されます（リビジョン {revision}）",
   "plugins.database.savedQuery.save": "クエリを保存",
   "plugins.database.savedQuery.shareConsequence": "{team} のメンバーは、この SQL を閲覧できるようになります。メンバーは自分自身のデータベースアクセス権で実行できます。",
   "plugins.database.savedQuery.shareTitle": "{name} を共有",
