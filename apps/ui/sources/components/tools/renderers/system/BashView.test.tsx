@@ -86,6 +86,35 @@ describe('BashView', () => {
         expect(stdout(makeToolCall({ name: 'Bash', state: 'completed', input, result: { stdout: 'built' } }))).toBe('built');
         expect(stdout(makeToolCall({ name: 'Bash', state: 'completed', input, result: { exitCode: 0 } }))).toBeUndefined();
     });
+    it('keeps the text a person was reading when the command ends while its row stays open', async () => {
+        commandViewSpy.mockClear();
+        const { BashView } = await import('./BashView');
+        const lastProps = () => commandViewSpy.mock.calls.at(-1)?.[0] as { stdout: string | null; error: string | null };
+        const text = `first\n${'x'.repeat(3000)}\nlast`;
+        const input = { command: 'build', _acp: { status: 'running', content: [{ type: 'text', text }] } };
+        const running = makeToolCall({ id: 'build', name: 'Bash', state: 'running', input, result: undefined });
+        // The result's own output is stored apart: the row knows only that it can be opened.
+        const ended = makeToolCall({ id: 'build', name: 'Bash', state: 'completed', input, result: { exitCode: 0 },
+            toolOutputAvailability: { status: 'available' } });
+        const view = (tool: typeof running) => React.createElement(BashView, makeToolViewProps(tool, { detailLevel: 'summary' }));
+
+        const open = await renderScreen(view(running));
+        const shown = lastProps().stdout;
+        expect(shown).toMatch(/last$/);
+        await open.update(view(ended));
+        expect(lastProps().stdout).toBe(shown);
+        await open.update(view({ ...ended, state: 'error', result: { exitCode: 1, errorMessage: 'exit 1' } }));
+        expect(lastProps()).toMatchObject({ stdout: shown, error: 'exit 1' });
+        // The complete output replaces it once the result carries it.
+        await open.update(view({ ...ended, result: { exitCode: 0, stdout: 'complete' } }));
+        expect(lastProps().stdout).toBe('complete');
+        // Another call drawn by the same row, and a row opened after the end, show only the command.
+        await open.update(view({ ...ended, id: 'other' }));
+        expect(lastProps().stdout).toBeNull();
+        await renderScreen(view(ended));
+        expect(lastProps().stdout).toBeNull();
+    });
+
     it('tails long stdout by default', async () => {
         commandViewSpy.mockClear();
         codeViewSpy.mockClear();

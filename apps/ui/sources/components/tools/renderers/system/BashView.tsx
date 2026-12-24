@@ -82,11 +82,19 @@ export const BashView = React.memo<ToolViewProps>((props) => {
     const hatchProgress = React.useMemo(() => isFullView ? null : readHatchPetProgressPresentation({ tool: props.tool, messages: props.messages }),
         [isFullView, props.tool, props.messages]);
     const display = getBashDisplay(props.tool, isFullView);
+    // What a person read while the command ran stays after its end for as long as this row stays open.
+    // The call still carries that text; its complete output is stored apart and opens in the details.
+    const [readWhileRunningId, setReadWhileRunningId] = React.useState<string | null>(null);
+    if (state === 'running' && readWhileRunningId !== props.tool.id) setReadWhileRunningId(props.tool.id);
+    const readStreams = state !== 'running' && readWhileRunningId === props.tool.id && !display.stdout && !display.stderr
+        && props.tool.toolOutputAvailability?.status === 'available' ? extractStdStreams(props.tool.input?._acp) : null;
     const { command, rawCommandTrimmed, didStripPrelude, workingDirectory, error } = display;
     const maxStreamingChars = isFullView ? LIVE_TOOL_OUTPUT_MAX_CHARS : 2000;
     const maxCompletedChars = 6000;
-    const streamingStdout = display.stdout ? (find.active ? display.stdout : tailTextWithEllipsis(display.stdout, maxStreamingChars)) : null;
-    const streamingStderr = display.stderr ? (find.active ? display.stderr : tailTextWithEllipsis(display.stderr, maxStreamingChars)) : null;
+    const liveStdout = readStreams?.stdout?.trim() ? readStreams.stdout : display.stdout;
+    const liveStderr = readStreams?.stderr?.trim() ? readStreams.stderr : display.stderr;
+    const streamingStdout = liveStdout ? (find.active ? liveStdout : tailTextWithEllipsis(liveStdout, maxStreamingChars)) : null;
+    const streamingStderr = liveStderr ? (find.active ? liveStderr : tailTextWithEllipsis(liveStderr, maxStreamingChars)) : null;
     const completedStdout =
         display.stdout ? (isFullView || !display.stdoutIsStream ? display.stdout : tailTextWithEllipsis(display.stdout, maxCompletedChars)) : null;
     const completedStderr =
@@ -98,8 +106,8 @@ export const BashView = React.memo<ToolViewProps>((props) => {
             <ToolSectionView>
                 <CommandView 
                     command={command}
-                    stdout={state === 'running' ? streamingStdout : (state === 'completed' ? completedStdout : null)}
-                    stderr={state === 'running' ? streamingStderr : (state === 'completed' ? completedStderr : null)}
+                    stdout={state === 'running' || readStreams ? streamingStdout : (state === 'completed' ? completedStdout : null)}
+                    stderr={state === 'running' || readStreams ? streamingStderr : (state === 'completed' ? completedStderr : null)}
                     error={error}
                     commandFindRanges={find.ranges('tool-command')}
                     stdoutFindRanges={find.ranges('tool-stdout')}

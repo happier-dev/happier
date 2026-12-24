@@ -75,6 +75,12 @@ Account. The opened part lives only in the expanded view. A row correction or
 reconnect retires the displayed bytes and checks the same row again. A known
 expired result displays its applied days directly.
 
+A command's transcript row doesn't request the part. If the row was open while the
+command ran, it keeps showing the live text it had already received until the row
+closes or the App reloads; the details still open the complete output. Keeping that
+text loads and stores nothing. A row opened after the command ended shows only the
+command.
+
 A supported historical import may submit a comparison digest of the original normalized
 inline envelope through its authorized write transaction. Plain envelopes use canonical
 JSON and ciphertext uses the original encoded string. A matching existing inline
