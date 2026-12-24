@@ -1544,13 +1544,14 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(verify?.request.permissionMode).toBe('read_only');
     expect(verify?.options).toMatchObject({ reviewVerification: { reviewId, verify: true } });
   });
+  // Someone else's computer never holds the keys of an encrypted Account and can't save these verdicts,
+  // so the encrypted case runs on the person's own computer.
   it.each([
-    { mode: 'plain' as const, approvalProfileId: undefined },
-    { mode: 'e2ee' as const, approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID },
-  ])('reopens both Team verifier Run verdicts and applies the finding only after the person accepts it ($mode)', ({ mode, approvalProfileId }) =>
+    { mode: 'plain' as const, custodian: 'installed-account', approvalProfileId: undefined },
+    { mode: 'e2ee' as const, custodian: 'team-reviewer', approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID },
+  ])('reopens both Team verifier Run verdicts and applies the finding only after the person accepts it ($mode)', ({ mode, custodian, approvalProfileId }) =>
     withConfiguredDaemonTestHome({ prefix: 'team-review-verifier-', machineId: 'machine' }, async ({ homeDir }) => {
       const requester = 'team-reviewer';
-      const custodian = 'installed-account';
       const workflowRunId = '00000000-0000-4000-8000-000000000a11';
       const { installationId } = await readOrCreateInstallationIdentity();
       const machineAdmission = { actorAccountId: requester, custodianAccountId: custodian,
@@ -1569,7 +1570,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
           serverId: 'home', serverHttpBaseUrl: 'https://home.example.test', pluginActionExecutionOwner: 'current_process',
           actionsSettingsProvider: { getActionsSettings: () => defaultActions } });
       };
-      const installedCredentials = { token: tokenFor(custodian), encryption: null };
+      const installedCredentials = custodian === requester ? requesterCredentials : { token: tokenFor(custodian), encryption: null };
       const installedExecutor = createCliActionExecutorFromCredentials({
         credentials: installedCredentials, readCredentials: async () => installedCredentials,
         serverId: 'home', serverIdentityId: 'srv_home', serverApiUrl: 'https://home.example.test',
@@ -1756,7 +1757,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
           if (first) {
             const decision = decisionFor('finding');
             const writesBeforeRefusals = post.mock.calls.length;
-            const foreign = await nativeTools(custodian);
+            const foreign = await nativeTools('installed-account');
             const unassignedInstallation = await nativeTools(requester, '00000000-0000-4000-8000-000000000a12');
             await expect(foreign('reviews.comments.setDisposition', decision))
               .resolves.toMatchObject({ ok: false, errorCode: 'review_comment_account_custody_denied' });
