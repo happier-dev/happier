@@ -14,5 +14,13 @@
   "plugins.machine.upstash-box.actions.exec": "Esegui un comando nell’istanza guest Upstash Box",
   "plugins.machine.upstash-box.actions.put-file": "Scrivi un file nell’istanza guest Upstash Box",
   "plugin.machineUpstashBox.name": "Macchine Upstash Box",
-  "plugin.machineUpstashBox.description": "Crea e gestisci sandbox Upstash Box come normali macchine Happier."
+  "plugin.machineUpstashBox.description": "Crea e gestisci sandbox Upstash Box come normali macchine Happier.",
+  "plugins.machineUpstashBox.text.retainedStorageIncludingSnapshots": "Spazio di archiviazione conservato, istantanee comprese",
+  "plugins.machineUpstashBox.text.manageThisUpstashBoxSandboxQuestion": "Gestire questa sandbox Upstash Box?",
+  "plugins.machineUpstashBox.text.upstashBoxBillsActiveCpuAndRetained": "Upstash Box addebita la CPU attiva e lo spazio di archiviazione conservato. La pausa automatica per inattività dipende dal piano Upstash, non dall’attività in Happier. L’arresto conserva i file; l’eliminazione rimuove definitivamente la box attiva.",
+  "plugins.machineUpstashBox.text.anUpstashBoxApiKey": "Una chiave API Upstash Box.",
+  "plugins.machineUpstashBox.text.buildThisUpstashBoxSnapshotQuestion": "Creare questa istantanea Upstash Box?",
+  "plugins.machineUpstashBox.text.buildCpuAndRetainedStorageChargesApply": "Vengono addebitati la CPU di build e lo spazio di archiviazione conservato. La box di build in pausa viene conservata con l’istantanea per il recupero. Gli account con variabili d’ambiente configurate non possono preparare istantanee.",
+  "plugins.machineUpstashBox.text.deleteThisUpstashBoxSnapshotQuestion": "Eliminare questa istantanea Upstash Box?",
+  "plugins.machineUpstashBox.text.deletingRemovesThePreparedSnapshotAndIts": "L’eliminazione rimuove definitivamente l’istantanea preparata e la sua box di build."
 }

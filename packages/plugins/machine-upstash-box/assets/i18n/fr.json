@@ -14,5 +14,13 @@
   "plugins.machine.upstash-box.actions.exec": "Exécuter une commande dans l’instance invitée Upstash Box",
   "plugins.machine.upstash-box.actions.put-file": "Écrire un fichier dans l’instance invitée Upstash Box",
   "plugin.machineUpstashBox.name": "Machines Upstash Box",
-  "plugin.machineUpstashBox.description": "Créer et gérer des bacs à sable Upstash Box comme des machines Happier ordinaires."
+  "plugin.machineUpstashBox.description": "Créer et gérer des bacs à sable Upstash Box comme des machines Happier ordinaires.",
+  "plugins.machineUpstashBox.text.retainedStorageIncludingSnapshots": "Stockage conservé, instantanés compris",
+  "plugins.machineUpstashBox.text.manageThisUpstashBoxSandboxQuestion": "Gérer ce bac à sable Upstash Box ?",
+  "plugins.machineUpstashBox.text.upstashBoxBillsActiveCpuAndRetained": "Upstash Box facture le CPU actif et le stockage conservé. La mise en pause automatique en cas d’inactivité dépend du forfait Upstash, pas de l’activité dans Happier. L’arrêt conserve les fichiers ; la suppression efface définitivement la box active.",
+  "plugins.machineUpstashBox.text.anUpstashBoxApiKey": "Une clé API Upstash Box.",
+  "plugins.machineUpstashBox.text.buildThisUpstashBoxSnapshotQuestion": "Créer cet instantané Upstash Box ?",
+  "plugins.machineUpstashBox.text.buildCpuAndRetainedStorageChargesApply": "Le CPU de build et le stockage conservé sont facturés. La box de build en pause est conservée avec l’instantané pour permettre une récupération. Les comptes ayant des variables d’environnement configurées ne peuvent pas préparer d’instantanés.",
+  "plugins.machineUpstashBox.text.deleteThisUpstashBoxSnapshotQuestion": "Supprimer cet instantané Upstash Box ?",
+  "plugins.machineUpstashBox.text.deletingRemovesThePreparedSnapshotAndIts": "La suppression efface définitivement l’instantané préparé et sa box de build."
 }

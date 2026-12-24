@@ -14,5 +14,13 @@
   "plugins.machine.upstash-box.actions.exec": "Wykonaj polecenie w systemie gościa Upstash Box",
   "plugins.machine.upstash-box.actions.put-file": "Zapisz plik w systemie gościa Upstash Box",
   "plugin.machineUpstashBox.name": "Maszyny Upstash Box",
-  "plugin.machineUpstashBox.description": "Twórz piaskownice Upstash Box i zarządzaj nimi jak zwykłymi maszynami Happier."
+  "plugin.machineUpstashBox.description": "Twórz piaskownice Upstash Box i zarządzaj nimi jak zwykłymi maszynami Happier.",
+  "plugins.machineUpstashBox.text.retainedStorageIncludingSnapshots": "Zachowana pamięć, w tym migawki",
+  "plugins.machineUpstashBox.text.manageThisUpstashBoxSandboxQuestion": "Zarządzać tą piaskownicą Upstash Box?",
+  "plugins.machineUpstashBox.text.upstashBoxBillsActiveCpuAndRetained": "Upstash Box nalicza opłaty za aktywny procesor i zachowaną pamięć. Automatyczne wstrzymanie w bezczynności zależy od planu Upstash, a nie od aktywności Happier. Zatrzymanie zachowuje pliki; usunięcie trwale kasuje działający box.",
+  "plugins.machineUpstashBox.text.anUpstashBoxApiKey": "Klucz API Upstash Box.",
+  "plugins.machineUpstashBox.text.buildThisUpstashBoxSnapshotQuestion": "Zbudować tę migawkę Upstash Box?",
+  "plugins.machineUpstashBox.text.buildCpuAndRetainedStorageChargesApply": "Naliczane są opłaty za procesor kompilacji i zachowaną pamięć. Wstrzymany box kompilacji jest zachowany razem z migawką na potrzeby odzyskiwania. Konta ze skonfigurowanymi zmiennymi środowiskowymi nie mogą przygotowywać migawek.",
+  "plugins.machineUpstashBox.text.deleteThisUpstashBoxSnapshotQuestion": "Usunąć tę migawkę Upstash Box?",
+  "plugins.machineUpstashBox.text.deletingRemovesThePreparedSnapshotAndIts": "Usunięcie trwale kasuje przygotowaną migawkę i należący do Ciebie box kompilacji."
 }

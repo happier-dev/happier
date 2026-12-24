@@ -14,5 +14,13 @@
   "plugins.machine.upstash-box.actions.exec": "Executar no sistema convidado do Upstash Box",
   "plugins.machine.upstash-box.actions.put-file": "Gravar arquivo no sistema convidado do Upstash Box",
   "plugin.machineUpstashBox.name": "Máquinas Upstash Box",
-  "plugin.machineUpstashBox.description": "Crie e gerencie sandboxes Upstash Box como máquinas normais do Happier."
+  "plugin.machineUpstashBox.description": "Crie e gerencie sandboxes Upstash Box como máquinas normais do Happier.",
+  "plugins.machineUpstashBox.text.retainedStorageIncludingSnapshots": "Armazenamento retido, incluindo instantâneos",
+  "plugins.machineUpstashBox.text.manageThisUpstashBoxSandboxQuestion": "Gerenciar este sandbox do Upstash Box?",
+  "plugins.machineUpstashBox.text.upstashBoxBillsActiveCpuAndRetained": "O Upstash Box cobra pela CPU ativa e pelo armazenamento retido. A pausa automática nativa por inatividade depende do plano da Upstash, não da atividade no Happier. Parar mantém os arquivos; excluir remove permanentemente a caixa ativa.",
+  "plugins.machineUpstashBox.text.anUpstashBoxApiKey": "Uma chave de API do Upstash Box.",
+  "plugins.machineUpstashBox.text.buildThisUpstashBoxSnapshotQuestion": "Compilar este instantâneo do Upstash Box?",
+  "plugins.machineUpstashBox.text.buildCpuAndRetainedStorageChargesApply": "Cobram-se a CPU de build e o armazenamento retido. A caixa de build pausada é mantida junto com o instantâneo para recuperação. Contas com variáveis de ambiente configuradas não podem preparar instantâneos.",
+  "plugins.machineUpstashBox.text.deleteThisUpstashBoxSnapshotQuestion": "Excluir este instantâneo do Upstash Box?",
+  "plugins.machineUpstashBox.text.deletingRemovesThePreparedSnapshotAndIts": "Excluir remove permanentemente o instantâneo preparado e a caixa de build própria dele."
 }

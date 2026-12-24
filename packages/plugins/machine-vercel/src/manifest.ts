@@ -74,7 +74,7 @@ export const PLUGIN = definePlugin({
       scope: { serviceRefs: [ACCOUNT_ID], operations: ['use'], materializationKinds: ['httpHeaders', 'environment'] } },
   ], optional: [] },
   connectedAccountDescriptors: { [ACCOUNT_ID]: {
-    declaration: { title: label('account'), description: 'Saved to your Happier account for deploys and sandboxes from any of your signed-in machines.', ui: { category: 'cloud-machines', shortName: 'Vercel' }, capabilities: ['usage'], accountQuota: true, authentication: {
+    declaration: { title: label('account'), description: { key: 'plugins.machineVercel.text.savedToYourHappierAccountForDeploys', fallback: 'Saved to your Happier account for deploys and sandboxes from any of your signed-in machines.' }, ui: { category: 'cloud-machines', shortName: 'Vercel' }, capabilities: ['usage'], accountQuota: true, authentication: {
       account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'oauth', modes: [{
       // No callbackUrl: the attempt uses the Home's Connected Account relay. The Home advertises the public client.
       id: 'oauth', kind: 'oauthAuthorizationCode', credentialKind: 'oauth', title: label('signIn'), scopes: [...vercelOAuthScopes], pkce: 'required',
@@ -172,7 +172,7 @@ export const PLUGIN = definePlugin({
         }
       } },
     'prepare-build': { ...defaults, title: { key: 'plugins.machine.vercel.actions.prepare-build', fallback: 'Build Vercel prepared snapshot' }, dangerLevel: 'writesRemote', changesAccount: true,
-      confirmation: { title: 'Build this Vercel snapshot?', body: 'Provider charges apply for runtime and snapshot storage. See https://vercel.com/docs/sandbox/pricing for current pricing.' },
+      confirmation: { title: { key: 'plugins.machineVercel.text.buildThisVercelSnapshotQuestion', fallback: 'Build this Vercel snapshot?' }, body: { key: 'plugins.machineVercel.text.providerChargesApplyForRuntimeAndSnapshot', fallback: 'Provider charges apply for runtime and snapshot storage. See https://vercel.com/docs/sandbox/pricing for current pricing.' } },
       inputSchema: PREPARATION_SCHEMAS.buildInput, resultSchema: PREPARATION_SCHEMAS.buildResult,
       async run(input, context) { return (await preparationRuntime(context)).build(input); } },
     'prepare-inspect': { ...defaults, title: { key: 'plugins.machine.vercel.actions.prepare-inspect', fallback: 'Inspect Vercel prepared snapshot' }, dangerLevel: 'safe',

@@ -14,5 +14,13 @@
   "plugins.machine.upstash-box.actions.exec": "Ejecutar en la instancia invitada de Upstash Box",
   "plugins.machine.upstash-box.actions.put-file": "Escribir un archivo en la instancia invitada de Upstash Box",
   "plugin.machineUpstashBox.name": "Máquinas de Upstash Box",
-  "plugin.machineUpstashBox.description": "Crea y gestiona entornos aislados de Upstash Box como máquinas normales de Happier."
+  "plugin.machineUpstashBox.description": "Crea y gestiona entornos aislados de Upstash Box como máquinas normales de Happier.",
+  "plugins.machineUpstashBox.text.retainedStorageIncludingSnapshots": "Almacenamiento retenido, incluidas las instantáneas",
+  "plugins.machineUpstashBox.text.manageThisUpstashBoxSandboxQuestion": "¿Gestionar este entorno aislado de Upstash Box?",
+  "plugins.machineUpstashBox.text.upstashBoxBillsActiveCpuAndRetained": "Upstash Box factura la CPU activa y el almacenamiento retenido. La pausa automática por inactividad nativa depende del plan de Upstash, no de la actividad en Happier. Detener conserva los archivos; eliminar borra de forma permanente la caja activa.",
+  "plugins.machineUpstashBox.text.anUpstashBoxApiKey": "Una clave de API de Upstash Box.",
+  "plugins.machineUpstashBox.text.buildThisUpstashBoxSnapshotQuestion": "¿Compilar esta instantánea de Upstash Box?",
+  "plugins.machineUpstashBox.text.buildCpuAndRetainedStorageChargesApply": "Se cobran la CPU de compilación y el almacenamiento retenido. La caja de compilación en pausa se conserva junto con la instantánea para poder recuperarla. Las cuentas con variables de entorno configuradas no pueden preparar instantáneas.",
+  "plugins.machineUpstashBox.text.deleteThisUpstashBoxSnapshotQuestion": "¿Eliminar esta instantánea de Upstash Box?",
+  "plugins.machineUpstashBox.text.deletingRemovesThePreparedSnapshotAndIts": "Al eliminar se borran de forma permanente la instantánea preparada y su caja de compilación propia."
 }

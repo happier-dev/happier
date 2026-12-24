@@ -14,5 +14,13 @@
   "plugins.machine.upstash-box.actions.exec": "Im Upstash-Box-Gast ausführen",
   "plugins.machine.upstash-box.actions.put-file": "Datei im Upstash-Box-Gast schreiben",
   "plugin.machineUpstashBox.name": "Upstash Box-Rechner",
-  "plugin.machineUpstashBox.description": "Upstash Box-Sandboxes als normale Happier-Rechner anlegen und verwalten."
+  "plugin.machineUpstashBox.description": "Upstash Box-Sandboxes als normale Happier-Rechner anlegen und verwalten.",
+  "plugins.machineUpstashBox.text.retainedStorageIncludingSnapshots": "Aufbewahrter Speicher, einschließlich Momentaufnahmen",
+  "plugins.machineUpstashBox.text.manageThisUpstashBoxSandboxQuestion": "Diese Upstash-Box-Sandbox verwalten?",
+  "plugins.machineUpstashBox.text.upstashBoxBillsActiveCpuAndRetained": "Upstash Box berechnet aktive CPU und aufbewahrten Speicher. Das automatische Pausieren bei Inaktivität richtet sich nach dem Upstash-Tarif, nicht nach der Aktivität in Happier. Beim Stoppen bleiben die Dateien erhalten; beim Löschen wird die laufende Box dauerhaft entfernt.",
+  "plugins.machineUpstashBox.text.anUpstashBoxApiKey": "Ein API-Schlüssel für Upstash Box.",
+  "plugins.machineUpstashBox.text.buildThisUpstashBoxSnapshotQuestion": "Diese Upstash-Box-Momentaufnahme erstellen?",
+  "plugins.machineUpstashBox.text.buildCpuAndRetainedStorageChargesApply": "Es fallen Kosten für CPU beim Bauen und aufbewahrten Speicher an. Die pausierte Build-Box wird zusammen mit der Momentaufnahme zur Wiederherstellung aufbewahrt. Konten mit eingerichteten Umgebungsvariablen können keine Momentaufnahmen vorbereiten.",
+  "plugins.machineUpstashBox.text.deleteThisUpstashBoxSnapshotQuestion": "Diese Upstash-Box-Momentaufnahme löschen?",
+  "plugins.machineUpstashBox.text.deletingRemovesThePreparedSnapshotAndIts": "Beim Löschen werden die vorbereitete Momentaufnahme und die zugehörige Build-Box dauerhaft entfernt."
 }

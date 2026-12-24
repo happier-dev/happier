@@ -14,5 +14,13 @@
   "plugins.machine.upstash-box.actions.exec": "Upstash Box のゲスト環境で実行",
   "plugins.machine.upstash-box.actions.put-file": "Upstash Box のゲスト環境にファイルを書き込む",
   "plugin.machineUpstashBox.name": "Upstash Box マシン",
-  "plugin.machineUpstashBox.description": "Upstash Box のサンドボックスを通常の Happier マシンとして作成・管理します。"
+  "plugin.machineUpstashBox.description": "Upstash Box のサンドボックスを通常の Happier マシンとして作成・管理します。",
+  "plugins.machineUpstashBox.text.retainedStorageIncludingSnapshots": "保持されるストレージ（スナップショットを含む）",
+  "plugins.machineUpstashBox.text.manageThisUpstashBoxSandboxQuestion": "このUpstash Boxサンドボックスを管理しますか？",
+  "plugins.machineUpstashBox.text.upstashBoxBillsActiveCpuAndRetained": "Upstash Boxは、アクティブなCPUと保持されるストレージに課金します。ネイティブのアイドル時の自動一時停止は、Happierの動作ではなくUpstashのプランに基づきます。停止してもファイルは保持され、削除すると稼働中のボックスが完全に削除されます。",
+  "plugins.machineUpstashBox.text.anUpstashBoxApiKey": "Upstash BoxのAPIキー。",
+  "plugins.machineUpstashBox.text.buildThisUpstashBoxSnapshotQuestion": "このUpstash Boxスナップショットをビルドしますか？",
+  "plugins.machineUpstashBox.text.buildCpuAndRetainedStorageChargesApply": "ビルドのCPUと、保持されるストレージの料金が発生します。一時停止したビルド用ボックスは、復旧用にスナップショットとともに保持されます。環境変数が設定されたアカウントでは、スナップショットを準備できません。",
+  "plugins.machineUpstashBox.text.deleteThisUpstashBoxSnapshotQuestion": "このUpstash Boxスナップショットを削除しますか？",
+  "plugins.machineUpstashBox.text.deletingRemovesThePreparedSnapshotAndIts": "削除すると、準備済みのスナップショットと、所有しているビルド用ボックスが完全に削除されます。"
 }

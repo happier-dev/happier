@@ -14,5 +14,13 @@
   "plugins.machine.upstash-box.actions.exec": "Executa a la instància convidada d'Upstash Box",
   "plugins.machine.upstash-box.actions.put-file": "Escriu un fitxer a la instància convidada d'Upstash Box",
   "plugin.machineUpstashBox.name": "Màquines Upstash Box",
-  "plugin.machineUpstashBox.description": "Crea i gestiona entorns aïllats de Upstash Box com a màquines normals de Happier."
+  "plugin.machineUpstashBox.description": "Crea i gestiona entorns aïllats de Upstash Box com a màquines normals de Happier.",
+  "plugins.machineUpstashBox.text.retainedStorageIncludingSnapshots": "Emmagatzematge retingut, incloses les instantànies",
+  "plugins.machineUpstashBox.text.manageThisUpstashBoxSandboxQuestion": "Vols gestionar aquest entorn aïllat d’Upstash Box?",
+  "plugins.machineUpstashBox.text.upstashBoxBillsActiveCpuAndRetained": "Upstash Box factura la CPU activa i l’emmagatzematge retingut. La pausa automàtica per inactivitat nativa depèn del pla d’Upstash, no de l’activitat a Happier. Aturar conserva els fitxers; eliminar esborra de manera permanent la caixa activa.",
+  "plugins.machineUpstashBox.text.anUpstashBoxApiKey": "Una clau d’API d’Upstash Box.",
+  "plugins.machineUpstashBox.text.buildThisUpstashBoxSnapshotQuestion": "Vols compilar aquesta instantània d’Upstash Box?",
+  "plugins.machineUpstashBox.text.buildCpuAndRetainedStorageChargesApply": "Es cobren la CPU de compilació i l’emmagatzematge retingut. La caixa de compilació en pausa es conserva amb la instantània per poder-la recuperar. Els comptes amb variables d’entorn configurades no poden preparar instantànies.",
+  "plugins.machineUpstashBox.text.deleteThisUpstashBoxSnapshotQuestion": "Vols eliminar aquesta instantània d’Upstash Box?",
+  "plugins.machineUpstashBox.text.deletingRemovesThePreparedSnapshotAndIts": "En eliminar-la s’esborren de manera permanent la instantània preparada i la seva caixa de compilació pròpia."
 }

@@ -14,5 +14,13 @@
   "plugins.machine.upstash-box.actions.exec": "在 Upstash Box 客體系統中執行",
   "plugins.machine.upstash-box.actions.put-file": "寫入 Upstash Box 客體系統檔案",
   "plugin.machineUpstashBox.name": "Upstash Box 機器",
-  "plugin.machineUpstashBox.description": "將 Upstash Box 沙盒當作一般 Happier 機器建立和管理。"
+  "plugin.machineUpstashBox.description": "將 Upstash Box 沙盒當作一般 Happier 機器建立和管理。",
+  "plugins.machineUpstashBox.text.retainedStorageIncludingSnapshots": "保留的儲存空間（包括快照）",
+  "plugins.machineUpstashBox.text.manageThisUpstashBoxSandboxQuestion": "管理此 Upstash Box 沙盒？",
+  "plugins.machineUpstashBox.text.upstashBoxBillsActiveCpuAndRetained": "Upstash Box 對使用中的 CPU 和保留的儲存空間計費。原生的閒置自動暫停取決於 Upstash 的方案，而不是 Happier 的活動。停止會保留檔案；刪除則永久移除執行中的盒子。",
+  "plugins.machineUpstashBox.text.anUpstashBoxApiKey": "Upstash Box API 金鑰。",
+  "plugins.machineUpstashBox.text.buildThisUpstashBoxSnapshotQuestion": "建置此 Upstash Box 快照？",
+  "plugins.machineUpstashBox.text.buildCpuAndRetainedStorageChargesApply": "會產生建置所用 CPU 和保留儲存空間的費用。已暫停的建置盒子會與快照一起保留，以便復原。已設定環境變數的帳戶無法準備快照。",
+  "plugins.machineUpstashBox.text.deleteThisUpstashBoxSnapshotQuestion": "刪除此 Upstash Box 快照？",
+  "plugins.machineUpstashBox.text.deletingRemovesThePreparedSnapshotAndIts": "刪除會永久移除已準備好的快照及其自有的建置盒子。"
 }

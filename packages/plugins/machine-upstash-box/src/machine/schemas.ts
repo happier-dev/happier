@@ -15,7 +15,7 @@ export type UpstashBoxResource = ProtocolSchemaOutput<typeof UpstashBoxResourceS
 export type UpstashBoxOperation = ProtocolSchemaOutput<typeof UpstashBoxOperationSchema>;
 export const CONTRIBUTION = { pluginId: 'happier.machine.upstash-box', localId: 'upstash-box' } as const;
 export const BILLING = { location: 'cloud', stoppedBilling: 'not-billed', storageCharges: [{
-  label: 'Retained storage, including snapshots', amount: '0.10', currency: 'USD', unit: 'GB-month',
+  label: { key: 'plugins.machineUpstashBox.text.retainedStorageIncludingSnapshots', fallback: 'Retained storage, including snapshots' }, amount: '0.10', currency: 'USD', unit: 'GB-month',
   source: 'https://upstash.com/pricing/box', observedAt: Date.UTC(2026, 10, 5),
 }] } as const;
 export const ROLE_SCHEMAS = defineMachineProvisionerSchemas({ launch: UpstashBoxLaunchSchema, resource: UpstashBoxResourceSchema });

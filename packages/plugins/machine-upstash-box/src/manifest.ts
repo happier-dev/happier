@@ -17,14 +17,14 @@ export { ROLE_SCHEMAS, prepareStoredSchemas } from './machine/schemas.js';
 const defaults = { scopes: ['global'], surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'], hostAccess: ['native-api', ACCOUNT_PURPOSE],
   execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
 } as const;
-const confirmation = { title: 'Manage this Upstash Box sandbox?', body: 'Upstash Box bills active CPU and retained storage. Native idle auto-pause is based on the Upstash plan, not Happier activity. Stopping retains files; deleting permanently removes the live box.' };
+const confirmation = { title: { key: 'plugins.machineUpstashBox.text.manageThisUpstashBoxSandboxQuestion', fallback: 'Manage this Upstash Box sandbox?' }, body: { key: 'plugins.machineUpstashBox.text.upstashBoxBillsActiveCpuAndRetained', fallback: 'Upstash Box bills active CPU and retained storage. Native idle auto-pause is based on the Upstash plan, not Happier activity. Stopping retains files; deleting permanently removes the live box.' } };
 const retention = { supportedIntents: ['start', 'stop', 'resume', 'delete'] } as const;
 const runtime = (context: PluginAccountActionContext | PluginInvocationContext) => createUpstashBoxNativeClient(nativeFetch(context), context.signal, context.invokedAtMs);
 const preparationRuntime = (context: PluginAccountActionContext | PluginInvocationContext) => createUpstashBoxPreparationClient(nativeFetch(context), context.signal);
 
 export const MACHINE_PROVISIONER = {
   title: 'Upstash Box', icon: 'cloud', resourceKind: 'upstash-box-sandbox', schemaVersion: 1,
-  enrollmentRole: 'sandbox', kindTitle: 'Sandbox', description: 'Retained cloud sandboxes',
+  enrollmentRole: 'sandbox', kindTitle: { key: 'bundledPlugins.shared.sandbox', fallback: 'Sandbox' }, description: { key: 'bundledPlugins.shared.retainedCloudSandboxes', fallback: 'Retained cloud sandboxes' },
   launchSchema: UpstashBoxLaunchSchema.jsonSchema, resourceSchema: UpstashBoxResourceSchema.jsonSchema,
   resourceIdPath: 'boxId', platforms: ['darwin', 'linux', 'win32'], prerequisites: [], browserReachable: true,
   billing: BILLING, retention,
@@ -84,7 +84,7 @@ export const PLUGIN = definePlugin({
           checklist: ['Open Upstash Box in the [Upstash Console] and create a Box API key.', 'Copy the Box API key and paste it here.'],
           shapeHint: 'Use a Box API key starting with box_, not a Redis REST token or Developer API key.' },
         credentialFieldKeys: { token: 'token' }, directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
-        fields: [{ id: 'token', title: 'API key', description: 'An Upstash Box API key.', schema: { type: 'string', minLength: 1 }, secret: true }],
+        fields: [{ id: 'token', title: { key: 'bundledPlugins.shared.apiKey', fallback: 'API key' }, description: { key: 'plugins.machineUpstashBox.text.anUpstashBoxApiKey', fallback: 'An Upstash Box API key.' }, schema: { type: 'string', minLength: 1 }, secret: true }],
       }] } }, runtime: connectedAccountRuntime, accountRuntime: connectedAccountPortableRuntime,
   } },
   machineProvisioners: { [CONTRIBUTION.localId]: MACHINE_PROVISIONER },
@@ -114,14 +114,14 @@ export const PLUGIN = definePlugin({
     'observe-cleanup': { ...defaults, title: { key: 'plugins.machine.upstash-box.actions.observe-cleanup', fallback: 'Observe Upstash Box deletion' }, dangerLevel: 'safe', inputSchema: RECONCILIATION.cleanupInput, resultSchema: RECONCILIATION.cleanupResult,
       async run(input, context) { return runtime(context).cleanup(input.nativeOperation); } },
     'prepare-build': { ...defaults, title: { key: 'plugins.machine.upstash-box.actions.prepare-build', fallback: 'Build Upstash Box prepared snapshot' }, dangerLevel: 'writesRemote', changesAccount: true,
-      confirmation: { title: 'Build this Upstash Box snapshot?', body: 'Build CPU and retained storage charges apply. The paused build box is retained with the snapshot for recovery. Accounts with configured environment variables cannot prepare snapshots.' },
+      confirmation: { title: { key: 'plugins.machineUpstashBox.text.buildThisUpstashBoxSnapshotQuestion', fallback: 'Build this Upstash Box snapshot?' }, body: { key: 'plugins.machineUpstashBox.text.buildCpuAndRetainedStorageChargesApply', fallback: 'Build CPU and retained storage charges apply. The paused build box is retained with the snapshot for recovery. Accounts with configured environment variables cannot prepare snapshots.' } },
       inputSchema: PREPARATION_SCHEMAS.buildInput, resultSchema: PREPARATION_SCHEMAS.buildResult,
       async run(input, context) { return preparationRuntime(context).build(input, () => context.services.machineProvisioners.waitForNativeObservation()); } },
     'prepare-inspect': { ...defaults, title: { key: 'plugins.machine.upstash-box.actions.prepare-inspect', fallback: 'Inspect Upstash Box prepared snapshot' }, dangerLevel: 'safe',
       inputSchema: PREPARATION_SCHEMAS.inspectInput, resultSchema: PREPARATION_SCHEMAS.inspectResult,
       async run(input, context) { return preparationRuntime(context).inspect('nativeOperation' in input ? { nativeOperation: input.nativeOperation.value } : input); } },
     'prepare-destroy': { ...defaults, title: { key: 'plugins.machine.upstash-box.actions.prepare-destroy', fallback: 'Delete Upstash Box prepared snapshot' }, dangerLevel: 'destructive', changesAccount: true,
-      confirmation: { title: 'Delete this Upstash Box snapshot?', body: 'Deleting removes the prepared snapshot and its owned build box permanently.' },
+      confirmation: { title: { key: 'plugins.machineUpstashBox.text.deleteThisUpstashBoxSnapshotQuestion', fallback: 'Delete this Upstash Box snapshot?' }, body: { key: 'plugins.machineUpstashBox.text.deletingRemovesThePreparedSnapshotAndIts', fallback: 'Deleting removes the prepared snapshot and its owned build box permanently.' } },
       inputSchema: PREPARATION_SCHEMAS.destroyInput, resultSchema: PREPARATION_SCHEMAS.destroyResult,
       async run(input, context) { return preparationRuntime(context).destroy({
         ...(input.artifact === undefined ? {} : { artifact: input.artifact.value }),

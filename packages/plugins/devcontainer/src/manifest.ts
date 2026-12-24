@@ -67,9 +67,9 @@ function bytes(value: string) {
   return Buffer.from(value, 'base64');
 }
 export const DEVCONTAINER_MACHINE_PROVISIONER = {
-  title: 'Docker container', icon: 'cube', resourceKind: 'devcontainer', schemaVersion: 1,
+  title: { key: 'plugins.devcontainer.text.dockerContainer', fallback: 'Docker container' }, icon: 'cube', resourceKind: 'devcontainer', schemaVersion: 1,
   nestedChild: true,
-  description: 'Containers from your chosen image',
+  description: { key: 'plugins.devcontainer.text.containersFromYourChosenImage', fallback: 'Containers from your chosen image' },
   enrollmentRole: 'sandbox',
   launchSchema: DevcontainerReviewQuerySchema.jsonSchema, resourceSchema: DevcontainerResourceSchema.jsonSchema,
   resourceIdentityPath: 'containerId',
@@ -135,7 +135,7 @@ export const DEVCONTAINER_PLUGIN = definePlugin({
   machineProvisioners: { [DEVCONTAINER_PROVISIONER_ID]: DEVCONTAINER_MACHINE_PROVISIONER },
   actions: {
     'prepare-build': { ...defaults, title: { key: 'plugins.devcontainer.actions.prepare-build', fallback: 'Prepare container image' }, dangerLevel: 'writesLocal',
-      confirmation: { title: 'Build this prepared container image?' },
+      confirmation: { title: { key: 'plugins.devcontainer.text.buildThisPreparedContainerImageQuestion', fallback: 'Build this prepared container image?' } },
       inputSchema: preparationSchemas.buildInput, resultSchema: preparationSchemas.buildResult,
       async run(input, context) {
         try {
@@ -158,7 +158,7 @@ export const DEVCONTAINER_PLUGIN = definePlugin({
         return observed;
       } },
     'prepare-destroy': { ...defaults, title: { key: 'plugins.devcontainer.actions.prepare-destroy', fallback: 'Delete owned prepared container image' }, dangerLevel: 'destructive',
-      confirmation: { title: 'Delete this prepared container image?' },
+      confirmation: { title: { key: 'plugins.devcontainer.text.deleteThisPreparedContainerImageQuestion', fallback: 'Delete this prepared container image?' } },
       inputSchema: preparationSchemas.destroyInput, resultSchema: preparationSchemas.destroyResult,
       async run(input, context) {
         const reference = input.artifact ?? input.nativeOperation!;
@@ -167,7 +167,7 @@ export const DEVCONTAINER_PLUGIN = definePlugin({
       } },
     'install-runtime': { changesAccount: true, title: { key: 'plugins.devcontainer.actions.install-runtime', fallback: 'Install container runtime' }, scopes: ['machine'], surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
       execution: { target: 'daemon' }, dangerLevel: 'writesLocal',
-      confirmation: { title: 'Install the container runtime on this computer?', confirmLabel: 'Install' },
+      confirmation: { title: { key: 'plugins.devcontainer.text.installTheContainerRuntimeOnThisComputerQuestion', fallback: 'Install the container runtime on this computer?' }, confirmLabel: 'Install' },
       inputSchema: RuntimeRepairInputSchema, resultSchema: defineProtocolJsonValue(),
       async run(input, context) {
         // The host validates this JSON input against the recipe-owned mode schema.
@@ -178,31 +178,31 @@ export const DEVCONTAINER_PLUGIN = definePlugin({
       inputSchema: defineProtocolObject({ runtime: DevcontainerRuntimeSchema }, { policy: 'closed' }),
       resultSchema: defineProtocolLiteral(null) },
     'install-cli': { changesAccount: true, title: { key: 'plugins.devcontainer.actions.install-cli', fallback: 'Install Dev Containers CLI' }, scopes: ['machine'], surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], execution: { target: 'daemon' }, dangerLevel: 'writesLocal',
-      confirmation: { title: 'Install Dev Containers CLI on this computer?', confirmLabel: 'Install' },
+      confirmation: { title: { key: 'plugins.devcontainer.text.installDevContainersCliOnThisComputerQuestion', fallback: 'Install Dev Containers CLI on this computer?' }, confirmLabel: 'Install' },
       inputSchema: DEVCONTAINER_ROLE_SCHEMAS.checkInput, resultSchema: defineProtocolLiteral(null),
       async run(_input, context) { await context.services.managedServices.dependencies.ensure(devcontainerDependencyId, { signal: context.signal }); return null; } },
     options: { ...defaults, title: { key: 'plugins.devcontainer.actions.options', fallback: 'Review Devcontainer effects' }, dangerLevel: 'safe',
       inputSchema: DevcontainerReviewQuerySchema, resultSchema: MachineProvisionerOptionsResultV1Schema,
       inputHints: { fields: [
         // The image is the one thing the form asks; everything else keeps a default and sits under Advanced.
-        { path: 'configuration.image', title: 'Container image', widget: 'text', role: 'image', description: 'Any image this computer can pull, for example ubuntu:24.04.',
+        { path: 'configuration.image', title: { key: 'plugins.devcontainer.text.containerImage', fallback: 'Container image' }, widget: 'text', role: 'image', description: { key: 'plugins.devcontainer.text.anyImageThisComputerCanPullFor', fallback: 'Any image this computer can pull, for example ubuntu:24.04.' },
           visibleWhen: { op: 'eq', path: 'configuration.kind', value: 'image' }, requiredWhen: { op: 'eq', path: 'configuration.kind', value: 'image' } },
-        { path: 'configuration.setupScript', title: 'Container script', widget: 'textarea',
-          description: 'Runs inside the container when it is created, before Happier joins.', visibleWhen: { op: 'eq', path: 'configuration.kind', value: 'image' } },
-        { path: 'runtime', title: 'Container runtime', widget: 'select', defaultValue: 'docker', options: [
+        { path: 'configuration.setupScript', title: { key: 'plugins.devcontainer.text.containerScript', fallback: 'Container script' }, widget: 'textarea',
+          description: { key: 'plugins.devcontainer.text.runsInsideTheContainerWhenItIs', fallback: 'Runs inside the container when it is created, before Happier joins.' }, visibleWhen: { op: 'eq', path: 'configuration.kind', value: 'image' } },
+        { path: 'runtime', title: { key: 'plugins.devcontainer.text.containerRuntime', fallback: 'Container runtime' }, widget: 'select', defaultValue: 'docker', options: [
           { value: 'docker', label: 'Docker' }, { value: 'podman', label: 'Podman' },
         ] },
-        { path: 'workspaceFolder', title: 'Configuration folder on this computer', widget: 'text',
-          description: 'Contains the configuration and build sources. Project files are placed separately in the container.',
+        { path: 'workspaceFolder', title: { key: 'plugins.devcontainer.text.configurationFolderOnThisComputer', fallback: 'Configuration folder on this computer' }, widget: 'text',
+          description: { key: 'plugins.devcontainer.text.containsTheConfigurationAndBuildSourcesProject', fallback: 'Contains the configuration and build sources. Project files are placed separately in the container.' },
           visibleWhen: { op: 'not', predicate: { op: 'eq', path: 'configuration.kind', value: 'image' } },
           requiredWhen: { op: 'not', predicate: { op: 'eq', path: 'configuration.kind', value: 'image' } } },
-        { path: 'configuration.kind', title: 'Build from', widget: 'select', defaultValue: 'image', options: [
-          { value: 'image', label: 'Container image' }, { value: 'file', label: 'An existing devcontainer.json' }, { value: 'inline', label: 'Devcontainer JSON' },
+        { path: 'configuration.kind', title: { key: 'plugins.devcontainer.text.buildFrom', fallback: 'Build from' }, widget: 'select', defaultValue: 'image', options: [
+          { value: 'image', label: { key: 'plugins.devcontainer.text.containerImage', fallback: 'Container image' } }, { value: 'file', label: { key: 'plugins.devcontainer.text.anExistingDevcontainerJson', fallback: 'An existing devcontainer.json' } }, { value: 'inline', label: { key: 'plugins.devcontainer.text.devcontainerJson', fallback: 'Devcontainer JSON' } },
         ] },
-        { path: 'configPath', title: 'devcontainer.json path on this computer', widget: 'text',
+        { path: 'configPath', title: { key: 'plugins.devcontainer.text.devcontainerJsonPathOnThisComputer', fallback: 'devcontainer.json path on this computer' }, widget: 'text',
           visibleWhen: { op: 'or', any: [{ op: 'eq', path: 'configuration.kind', value: 'file' }, { op: 'not', predicate: { op: 'truthy', path: 'configuration.kind' } }] },
           requiredWhen: { op: 'or', any: [{ op: 'eq', path: 'configuration.kind', value: 'file' }, { op: 'not', predicate: { op: 'truthy', path: 'configuration.kind' } }] } },
-        { path: 'configuration.config', title: 'Devcontainer configuration', description: 'JSON or JSONC. Relative paths resolve from the workspace .devcontainer folder.', widget: 'textarea',
+        { path: 'configuration.config', title: { key: 'plugins.devcontainer.text.devcontainerConfiguration', fallback: 'Devcontainer configuration' }, description: { key: 'plugins.devcontainer.text.jsonOrJsoncRelativePathsResolveFrom', fallback: 'JSON or JSONC. Relative paths resolve from the workspace .devcontainer folder.' }, widget: 'textarea',
           visibleWhen: { op: 'eq', path: 'configuration.kind', value: 'inline' }, requiredWhen: { op: 'eq', path: 'configuration.kind', value: 'inline' } },
       ] },
       async run(input, context) {
@@ -237,7 +237,7 @@ export const DEVCONTAINER_PLUGIN = definePlugin({
         return podman.available ? podman : docker;
       } },
     acquire: { ...defaults, title: { key: 'plugins.devcontainer.actions.acquire', fallback: 'Realize Devcontainer child' }, dangerLevel: 'writesLocal', inputSchema: DEVCONTAINER_ROLE_SCHEMAS.acquireInput,
-      confirmation: { title: 'Create Devcontainer', body: 'Runs the reviewed host and child setup hooks on this controller.', confirmLabel: 'Create' },
+      confirmation: { title: { key: 'plugins.devcontainer.text.createDevcontainer', fallback: 'Create Devcontainer' }, body: { key: 'plugins.devcontainer.text.runsTheReviewedHostAndChildSetup', fallback: 'Runs the reviewed host and child setup hooks on this controller.' }, confirmLabel: 'Create' },
       resultSchema: DEVCONTAINER_RECONCILIATION_SCHEMAS.result,
       async run(input, context) { try {
         return await (await provider(context, input.launch)).acquire({ ...input.launch,
@@ -248,7 +248,7 @@ export const DEVCONTAINER_PLUGIN = definePlugin({
           return { kind: 'unknown' as const, recovery: { reference: input.launch.configPath ?? input.managedId ?? '', reason: code(error) } };
         } } },
     bootstrap: { ...defaults, title: { key: 'plugins.devcontainer.actions.bootstrap', fallback: 'Resolve private child enrollment transport' }, dangerLevel: 'writesLocal',
-      confirmation: { title: 'Prepare Devcontainer enrollment' },
+      confirmation: { title: { key: 'plugins.devcontainer.text.prepareDevcontainerEnrollment', fallback: 'Prepare Devcontainer enrollment' } },
       inputSchema: DEVCONTAINER_ROLE_SCHEMAS.bootstrapInput, resultSchema: MachineProvisionerBootstrapCarrierV1Schema,
       async run(input, context) { return (await provider(context, input.resource)).bootstrap(input.resource); } },
     inspect: { ...defaults, title: { key: 'plugins.devcontainer.actions.inspect', fallback: 'Inspect retained Devcontainer' }, dangerLevel: 'safe', inputSchema: DEVCONTAINER_ROLE_SCHEMAS.resourceInput,
@@ -256,13 +256,13 @@ export const DEVCONTAINER_PLUGIN = definePlugin({
       async run(input, context) { try { return await (await provider(context, input.resource)).inspect(input.resource); }
         catch (error) { return { observedAt: context.invokedAtMs, availability: 'unavailable' as const, reason: code(error) }; } } },
     resize: { ...defaults, title: { key: 'plugins.devcontainer.actions.resize', fallback: 'Resize container' }, dangerLevel: 'writesLocal', inputSchema: DEVCONTAINER_ROLE_SCHEMAS.resizeInput,
-      confirmation: { title: 'Resize this container?' }, resultSchema: MachineProvisionerResizeResultV1Schema,
+      confirmation: { title: { key: 'plugins.devcontainer.text.resizeThisContainerQuestion', fallback: 'Resize this container?' } }, resultSchema: MachineProvisionerResizeResultV1Schema,
       async run(input, context) {
         try { return await (await provider(context, { runtime: input.resource.runtime })).resize(input.resource, input.size); }
         catch (error) { return { kind: 'refused' as const, code: code(error) }; }
       } },
     power: { ...defaults, title: { key: 'plugins.devcontainer.actions.power', fallback: 'Change Devcontainer power' }, dangerLevel: 'writesLocal', inputSchema: DEVCONTAINER_ROLE_SCHEMAS.powerInput,
-      confirmation: { title: 'Change Devcontainer power' },
+      confirmation: { title: { key: 'plugins.devcontainer.text.changeDevcontainerPower', fallback: 'Change Devcontainer power' } },
       resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) {
         if (input.intent !== 'start' && input.intent !== 'stop') return { kind: 'refused' as const, code: 'unsupported_intent' };
@@ -270,7 +270,7 @@ export const DEVCONTAINER_PLUGIN = definePlugin({
         catch (error) { return { kind: 'unknown' as const, code: code(error) }; }
       } },
     destroy: { ...defaults, title: { key: 'plugins.devcontainer.actions.destroy', fallback: 'Delete exact Devcontainer installation' }, dangerLevel: 'destructive',
-      confirmation: { title: 'Delete Devcontainer', body: 'Deletes this container, preserving bind-mounted sources and named volumes.', confirmLabel: 'Delete' },
+      confirmation: { title: { key: 'plugins.devcontainer.text.deleteDevcontainer', fallback: 'Delete Devcontainer' }, body: { key: 'plugins.devcontainer.text.deletesThisContainerPreservingBindMountedSources', fallback: 'Deletes this container, preserving bind-mounted sources and named volumes.' }, confirmLabel: 'Delete' },
       inputSchema: DEVCONTAINER_RECONCILIATION_SCHEMAS.destroyInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) {
         const operation = 'resource' in input ? input.resource : input.nativeOperation;
@@ -278,7 +278,7 @@ export const DEVCONTAINER_PLUGIN = definePlugin({
         try { return await (await provider(context, { runtime: selection.runtime })).destroy(operation); }
         catch (error) { return { kind: 'unknown' as const, code: code(error) }; } } },
     rebuild: { ...defaults, title: { key: 'plugins.devcontainer.actions.rebuild', fallback: 'Rebuild exact Devcontainer installation' }, dangerLevel: 'destructive',
-      confirmation: { title: 'Rebuild Devcontainer', body: 'Replaces this container and runs the reviewed host and child setup hooks.', confirmLabel: 'Rebuild' },
+      confirmation: { title: { key: 'plugins.devcontainer.text.rebuildDevcontainer', fallback: 'Rebuild Devcontainer' }, body: { key: 'plugins.devcontainer.text.replacesThisContainerAndRunsTheReviewed', fallback: 'Replaces this container and runs the reviewed host and child setup hooks.' }, confirmLabel: 'Rebuild' },
       inputSchema: DEVCONTAINER_ROLE_SCHEMAS.rebuildInput, resultSchema: DEVCONTAINER_ROLE_SCHEMAS.rebuildResult,
       async run(input, context) { return (await provider(context, input.resource)).rebuild(input.resource, input.reviewedEffectDigest, input.guestHome); } },
     reconcile: { ...defaults, title: { key: 'plugins.devcontainer.actions.reconcile', fallback: 'Observe Devcontainer replacement' }, dangerLevel: 'safe',
@@ -291,7 +291,7 @@ export const DEVCONTAINER_PLUGIN = definePlugin({
         const selection = 'launch' in input.nativeOperation ? input.nativeOperation.launch : input.nativeOperation;
         return (await provider(context, selection)).reconcile(input.nativeOperation); } },
     exec: { ...defaults, title: { key: 'plugins.devcontainer.actions.exec', fallback: 'Execute private child bootstrap IO' }, dangerLevel: 'writesLocal',
-      confirmation: { title: 'Execute Devcontainer enrollment' },
+      confirmation: { title: { key: 'plugins.devcontainer.text.executeDevcontainerEnrollment', fallback: 'Execute Devcontainer enrollment' } },
       inputSchema: DEVCONTAINER_ROLE_SCHEMAS.execInput, resultSchema: MachineProvisionerNativeExecResultV1Schema,
       async run(input, context) {
         const result = await (await provider(context, input.resource)).exec(input.resource, input.argv,
@@ -300,14 +300,14 @@ export const DEVCONTAINER_PLUGIN = definePlugin({
           stderrBase64: Buffer.from(result.stderr).toString('base64'), stdoutTruncated: result.stdoutTruncated, stderrTruncated: result.stderrTruncated };
       } },
     stream: { ...defaults, title: { key: 'plugins.devcontainer.actions.stream', fallback: 'Open a private child channel' }, dangerLevel: 'writesLocal',
-      confirmation: { title: 'Open a Devcontainer channel' },
+      confirmation: { title: { key: 'plugins.devcontainer.text.openADevcontainerChannel', fallback: 'Open a Devcontainer channel' } },
       inputSchema: DEVCONTAINER_ROLE_SCHEMAS.streamInput, resultSchema: MachineProvisionerNativeStreamResultV1Schema,
       async run(input, context) {
         const channel = await (await provider(context, input.resource)).stream(input.resource, input.argv);
         try { return { termination: await channel.waitForExit() }; } finally { await channel.dispose(); }
       } },
     'put-file': { ...defaults, title: { key: 'plugins.devcontainer.actions.put-file', fallback: 'Write private child bootstrap payload' }, dangerLevel: 'writesLocal',
-      confirmation: { title: 'Write Devcontainer enrollment payload' },
+      confirmation: { title: { key: 'plugins.devcontainer.text.writeDevcontainerEnrollmentPayload', fallback: 'Write Devcontainer enrollment payload' } },
       inputSchema: DEVCONTAINER_ROLE_SCHEMAS.putFileInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) { return (await provider(context, input.resource)).putFile(input.resource, input.guestPath, bytes(input.bytesBase64), input.mode); } },
   },

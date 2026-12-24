@@ -14,5 +14,13 @@
   "plugins.machine.upstash-box.actions.exec": "在 Upstash Box 客户机中运行",
   "plugins.machine.upstash-box.actions.put-file": "写入 Upstash Box 客户机文件",
   "plugin.machineUpstashBox.name": "Upstash Box 机器",
-  "plugin.machineUpstashBox.description": "将 Upstash Box 沙盒作为普通 Happier 机器创建和管理。"
+  "plugin.machineUpstashBox.description": "将 Upstash Box 沙盒作为普通 Happier 机器创建和管理。",
+  "plugins.machineUpstashBox.text.retainedStorageIncludingSnapshots": "保留的存储（包括快照）",
+  "plugins.machineUpstashBox.text.manageThisUpstashBoxSandboxQuestion": "管理此 Upstash Box 沙盒？",
+  "plugins.machineUpstashBox.text.upstashBoxBillsActiveCpuAndRetained": "Upstash Box 对活跃的 CPU 和保留的存储计费。原生的空闲自动暂停取决于 Upstash 的套餐，而不是 Happier 的活动。停止会保留文件；删除则永久移除运行中的盒子。",
+  "plugins.machineUpstashBox.text.anUpstashBoxApiKey": "Upstash Box API 密钥。",
+  "plugins.machineUpstashBox.text.buildThisUpstashBoxSnapshotQuestion": "构建此 Upstash Box 快照？",
+  "plugins.machineUpstashBox.text.buildCpuAndRetainedStorageChargesApply": "会产生构建所用 CPU 和保留存储的费用。已暂停的构建盒子会与快照一起保留，以便恢复。配置了环境变量的账户无法准备快照。",
+  "plugins.machineUpstashBox.text.deleteThisUpstashBoxSnapshotQuestion": "删除此 Upstash Box 快照？",
+  "plugins.machineUpstashBox.text.deletingRemovesThePreparedSnapshotAndIts": "删除会永久移除已准备好的快照及其自有的构建盒子。"
 }
