@@ -612,9 +612,7 @@ export function createVoiceToolHandlers(
     const defaultTarget = input && input.sessionId === undefined && !hasNaturalSessionReference
       && getActionSpec(actionId).sessionTarget?.field === 'sessionId' ? currentAddress : null;
     const memoryQuery = actionId === 'memory.search' ? asPlainObject(input?.query) : null;
-    const useBoundMemoryProject = memoryQuery !== null && memoryQuery.scope === undefined;
     const serverId = boundAddress?.serverId ?? defaultTarget?.serverId
-      ?? (useBoundMemoryProject ? currentAddress?.serverId : null)
       ?? ctx?.serverId ?? capturedTargetServerId ?? (
       !hasNaturalSessionReference ? currentAddress?.serverId ?? deps.currentServerId : null
     ) ?? (actionId === 'session.list' ? getActiveServerSnapshot().serverId : null)
@@ -623,16 +621,12 @@ export function createVoiceToolHandlers(
         ? resolvePreferredServerIdForSessionId(input.sessionId.trim()) ?? null : null);
     let actionInput = boundAddress ? { ...input, returnToSessionId: boundAddress.sessionId }
       : defaultTarget ? { ...input, sessionId: defaultTarget.sessionId } : parameters;
-    if (useBoundMemoryProject) {
+    if (memoryQuery && memoryQuery.scope === undefined) {
       const projectRef = currentAddress
         && (!ctx?.serverId || areServerProfileIdentifiersEquivalent(ctx.serverId, currentAddress.serverId))
         ? resolveBoundMemoryProject(storage.getState(), currentAddress) : null;
-      if (!projectRef) {
-        return serializeVoiceActionExecuteResult(actionId, {
-          ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
-        }, { canonicalResult });
-      }
-      actionInput = { ...input, query: { ...memoryQuery, scope: { type: 'project', projectRef } } };
+      // No Project to search in, so nothing narrows the search.
+      actionInput = { ...input, query: { ...memoryQuery, scope: projectRef ? { type: 'project', projectRef } : { type: 'global' } } };
     }
     if (actionId === SETTINGS_LIST_ACTION_ID_V1 && input) {
       const budget = voiceToolDiscoveryResultByteBudget(ctx?.callId);

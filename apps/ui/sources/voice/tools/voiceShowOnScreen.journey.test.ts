@@ -269,6 +269,19 @@ describe('Voice shows a Run or a message on the screen', () => {
         expect(call.shown()).toEqual([{ path: '/session/amber-notes', home: call.serverId, message: '25' }]);
     });
 
+    // As the model calls it by itself, in a call that no Session is bound to.
+    it.each([
+        ['no scope and a field that does not exist', { corpora: ['sessions', 'documents'], minItems: 1, query: 'delivery Thursday', v: 1, mode: 'auto' }],
+        ['no scope and a field that does not exist, Sessions only', { minItems: 1, v: 1, corpora: ['sessions'], query: 'Thursday', mode: 'auto' }],
+        ['only no scope', { corpora: ['sessions', 'documents'], query: 'delivery Thursday', v: 1, mode: 'auto' }],
+        ['only a field that does not exist', { corpora: ['sessions', 'documents'], minItems: 1, query: 'delivery Thursday', v: 1, mode: 'auto', scope: { type: 'global' } }],
+    ])('finds where it was decided with %s', async (_name, query) => {
+        call = await startCall();
+        const found = await call.calls('memorySearch', { machineId: MACHINE, query });
+        expect(found, JSON.stringify(found)).toMatchObject({ status: 'success', output: { hits: [{ sessionId: 'amber-notes',
+            messages: expect.arrayContaining([expect.objectContaining({ seq: 25 })]) }] } });
+    });
+
     it('finds the place without the words while messages are not shared', async () => {
         call = await startCall({ shareRecentMessages: false });
         const found = await search();

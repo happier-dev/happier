@@ -3223,10 +3223,12 @@ describe('voice tool handlers', () => {
     const { decodeVoiceToolInput } = await import('./voiceActionExecution');
     expect(decodeVoiceToolInput('memorySearch', { machineId, query })).toMatchObject({ ok: true });
     const foreignHome = JSON.parse(await tools.action_execute!({ actionId: 'memory.search', input: { machineId, query } }, { serverId: homeB }));
-    expect(foreignHome).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+    // The other Home answers for itself (nobody is signed in there), and the bound Project is not searched instead.
+    expect(foreignHome).toMatchObject({ ok: false, errorCode: 'approval_context_unavailable' });
     storage.setState({ projectAccountRows: null });
-    expect(await search({ machineId, query })).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
-    expect(daemonRpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_MEMORY_SEARCH)).toHaveLength(2);
+    expect(await search({ machineId, query })).toMatchObject({ ok: true, result: { hits: [] } });
+    expect(daemonRpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_MEMORY_SEARCH)
+      .map(([request]) => (request.payload as { scope: { type: string } }).scope.type)).toEqual(['global', 'project', 'global']);
   });
 
   it.each(['session_stop', 'action_execute'] as const)(
