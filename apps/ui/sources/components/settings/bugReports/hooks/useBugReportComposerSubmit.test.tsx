@@ -5,8 +5,6 @@ import { renderScreen } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { installBugReportHooksCommonModuleMocks } from './bugReportHooksTestHelpers';
-import { ApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { BugReportSubmitOutputSchema, type BugReportDraftInput } from '@happier-dev/protocol/actions/specs/bugReport';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -22,7 +20,7 @@ installDisconnectedServerSocketBoundary(socket => {
 });
 
 const alerts = vi.fn(async () => {});
-const confirms = vi.fn(async () => false);
+const confirms = vi.fn(async (..._args: unknown[]) => false);
 const back = vi.fn();
 installBugReportHooksCommonModuleMocks({
   modal: async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: { alert: alerts, confirm: confirms } }).module,
@@ -32,6 +30,8 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 
 await import('@/sync/domains/state/storage');
+// Loads the App's dialogs and text, so it follows the boundaries above.
+const { holdNativeConfirmation } = await import('@/dev/testkit/harness/nativeConfirmation');
 const { useBugReportComposerSubmit } = await import('./useBugReportComposerSubmit');
 const { useBugReportComposerModel } = await import('./useBugReportComposerModel');
 const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
@@ -82,20 +82,21 @@ function ModelComposer() {
   return React.createElement('Text', { testID: 'model', model });
 }
 
-async function approveSubmit(screen: Awaited<ReturnType<typeof renderScreen>>) {
-  const created = new Promise<void>(resolve => homes.artifacts(serverId).afterNextCreate(async () => { resolve(); }));
+async function presentSubmit(screen: Awaited<ReturnType<typeof renderScreen>>) {
+  const confirmation = holdNativeConfirmation();
   let pending: Promise<void> = Promise.resolve();
   await act(async () => { pending = screen.findByTestId('submit')!.props.onPress(); });
-  expect(await Promise.race([created.then(() => 'approval'), pending.then(() => 'settled')])).toBe('approval');
-  const artifact = homes.artifacts(serverId).list()[0]!;
-  await waitForHomeGovernance(() => expect(getSharedBlockingApprovalCoordinator().getLiveWaiterCount(artifact.id)).toBe(1));
-  const request = ApprovalRequestSchema.parse(JSON.parse(homes.artifacts(serverId).readPlainBody(artifact.id)!));
-  await act(async () => {
-    await getSharedBlockingApprovalCoordinator().resolveBlockingDecision({
-      artifactId: artifact.id, request, decision: 'approve', decisionAuthority: 'present_user',
-    });
-    await pending;
-  });
+  await waitForHomeGovernance(() => expect(confirmation.presented).toHaveLength(1));
+  // The person's own Ask is answered where they pressed Submit; it leaves nothing in the Inbox.
+  expect(homes.artifacts(serverId).list()).toEqual([]);
+  return async (approved: boolean) => {
+    await act(async () => { confirmation.settle(approved); await pending; });
+  };
+}
+
+async function approveSubmit(screen: Awaited<ReturnType<typeof renderScreen>>) {
+  const settle = await presentSubmit(screen);
+  await settle(true);
 }
 
 describe('bug report Submit form through Action admission', () => {
@@ -127,7 +128,6 @@ describe('bug report Submit form through Action admission', () => {
     await restoreConnectionToActiveServer({ token });
   });
   afterEach(async () => {
-    getSharedBlockingApprovalCoordinator().dispose();
     const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
     await disconnectActiveServerConnection();
     await homes.reset();
@@ -140,35 +140,14 @@ describe('bug report Submit form through Action admission', () => {
     await persistPreRestartBugReportSnapshot(snapshot);
     await expect(peekPreRestartBugReportSnapshot()).resolves.toEqual(snapshot);
     const screen = await renderScreen(React.createElement(Composer));
-    const created = new Promise<void>(resolve => homes.artifacts(serverId).afterNextCreate(async () => { resolve(); }));
-    let pending: Promise<void> = Promise.resolve();
-    await act(async () => { pending = screen.findByTestId('submit')!.props.onPress(); });
-    const admission = await Promise.race([
-      created.then(() => ({ phase: 'approval' as const, alerts: [] })),
-      pending.then(() => ({ phase: 'settled' as const, alerts: alerts.mock.calls })),
-    ]);
-    expect(admission).toEqual({ phase: 'approval', alerts: [] });
-    await waitForHomeGovernance(() => expect(homes.artifacts(serverId).list()).toHaveLength(1));
-    const artifact = homes.artifacts(serverId).list()[0]!;
-    const storedApproval = homes.artifacts(serverId).readPlainBody(artifact.id)!;
-    const request = ApprovalRequestSchema.parse(JSON.parse(storedApproval));
-    await waitForHomeGovernance(() => expect(getSharedBlockingApprovalCoordinator().getLiveWaiterCount(artifact.id)).toBe(1));
+    const settle = await presentSubmit(screen);
+    expect(alerts).not.toHaveBeenCalled();
     expect(reportRequests).toEqual([]);
     expect(back).not.toHaveBeenCalled();
     await expect(peekPreRestartBugReportSnapshot()).resolves.toEqual(snapshot);
     expect(screen.findByTestId('submit')!.props.submitting).toBe(true);
-    expect(request.actionArgs).toMatchObject({ draft: { acceptedPrivacyNotice: false },
-      destination: { providerUrl: feature.providerUrl, issueOwner: 'happier-dev', issueRepo: 'happier' } });
-    expect(request.actionArgs).not.toHaveProperty('draft.title');
-    expect(request.actionArgs).not.toHaveProperty('draft.summary');
-    expect(storedApproval).not.toContain(draft.title);
-    expect(storedApproval).not.toContain(draft.summary);
-    await act(async () => {
-      const result = await createDefaultActionExecutor().execute('approval.request.decide', { artifactId: artifact.id, decision },
-        { surface: 'ui', serverId });
-      expect(result.ok).toBe(true);
-      await pending;
-    });
+    await settle(decision === 'approve');
+    expect(homes.artifacts(serverId).list()).toEqual([]);
     if (decision === 'approve') {
       expect(reportRequests).toEqual([
         { path: '/v1/reports/session', body: expect.objectContaining({ form: expect.objectContaining({ title: draft.title,
@@ -181,8 +160,10 @@ describe('bug report Submit form through Action admission', () => {
       expect(back).toHaveBeenCalledOnce();
     } else {
       expect(reportRequests).toEqual([]);
-      expect(confirms).not.toHaveBeenCalled();
+      expect(alerts).not.toHaveBeenCalled();
+      expect(confirms).toHaveBeenCalledOnce();
       expect(back).not.toHaveBeenCalled();
+      expect(screen.findByTestId('submit')!.props.submitting).toBe(false);
       await expect(peekPreRestartBugReportSnapshot()).resolves.toEqual(snapshot);
     }
     await screen.unmount();
@@ -205,24 +186,16 @@ describe('bug report Submit form through Action admission', () => {
     await persistPreRestartBugReportSnapshot(snapshot);
     await expect(peekPreRestartBugReportSnapshot()).resolves.toEqual(snapshot);
     const screen = await renderScreen(React.createElement(Composer, { value: { ...draft, includeDiagnostics: true, acceptedPrivacyNotice: false } }));
-    let pending: Promise<void> = Promise.resolve();
     try {
-      const created = new Promise<void>(resolve => homes.artifacts(serverId).afterNextCreate(async () => { resolve(); }));
-      await act(async () => { pending = screen.findByTestId('submit')!.props.onPress(); });
-      expect(await Promise.race([created.then(() => 'approval'), pending.then(() => 'settled')])).toBe('approval');
-      const artifact = homes.artifacts(serverId).list()[0]!;
-      await waitForHomeGovernance(() => expect(getSharedBlockingApprovalCoordinator().getLiveWaiterCount(artifact.id)).toBe(1));
+      const settle = await presentSubmit(screen);
       expect(reportRequests).toEqual([]);
-      const request = ApprovalRequestSchema.parse(JSON.parse(homes.artifacts(serverId).readPlainBody(artifact.id)!));
-      await act(async () => {
-        await getSharedBlockingApprovalCoordinator().resolveBlockingDecision({ artifactId: artifact.id, request,
-          decision: 'reject', decisionAuthority: 'present_user' });
-        await pending;
-      });
+      await settle(false);
+      expect(confirms).toHaveBeenCalledOnce();
+      expect(alerts).not.toHaveBeenCalled();
       expect(reportRequests).toEqual([]);
       expect(back).not.toHaveBeenCalled();
       await expect(peekPreRestartBugReportSnapshot()).resolves.toEqual(snapshot);
-    } finally { getSharedBlockingApprovalCoordinator().dispose(); await pending; await screen.unmount(); }
+    } finally { await screen.unmount(); }
   });
 
   it('submits the reviewed diagnostic bytes through approval without collecting again or persisting private content', async () => {
@@ -235,8 +208,7 @@ describe('bug report Submit form through Action admission', () => {
       expect(reportRequests).toContainEqual({ path: '/uploads/0', body: artifact.content });
       expect(reportRequests.filter(request => request.path.startsWith('/uploads/'))).toHaveLength(1);
       expect(collectDiagnosticsArtifacts).toHaveBeenCalledOnce();
-      const approval = homes.artifacts(serverId).list()[0]!;
-      expect(homes.artifacts(serverId).readPlainBody(approval.id)).not.toContain(artifact.content);
+      expect(homes.artifacts(serverId).list()).toEqual([]);
       expect(back).toHaveBeenCalledOnce();
     } finally { await screen.unmount(); }
   });
@@ -304,7 +276,9 @@ describe('bug report Submit form through Action admission', () => {
       expect(JSON.stringify(reportRequests)).not.toContain(snapshot.errorDetails);
       await expect(peekPreRestartBugReportSnapshot()).resolves.toEqual(snapshot);
       expect(back).not.toHaveBeenCalled();
-      expect(confirms).toHaveBeenCalledOnce();
+      // One question for the submission, one offering the public issue instead.
+      expect(confirms).toHaveBeenCalledTimes(2);
+      expect(confirms).toHaveBeenLastCalledWith('bugReports.composer.alerts.submitFailedTitle', expect.any(String), expect.anything());
       expect(screen.findByTestId('submit')!.props.submitting).toBe(false);
     } finally { await screen.unmount(); }
   });

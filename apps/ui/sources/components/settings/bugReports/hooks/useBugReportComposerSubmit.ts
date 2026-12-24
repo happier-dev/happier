@@ -4,7 +4,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { Modal } from '@/modal';
 import { BugReportSubmitOutputSchema } from '@happier-dev/protocol/actions/specs/bugReport';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { t } from '@/text';
 import { clearBugReportUserActionTrail, recordBugReportUserAction } from '@/utils/system/bugReportActionTrail';
@@ -94,6 +94,8 @@ export function useBugReportComposerSubmit(input: Readonly<{
         ...(sessionTarget?.accountId ? { expectedAccountId: sessionTarget.accountId } : {}),
       });
       if (!executed.ok) {
+        // The person's own No sends nothing and needs no explanation.
+        if (isActionApprovalDeclinedErrorCode(executed.errorCode)) return;
         // A refusal is not a service failure and must not offer a fallback
         // that could send the same report after its approval was declined.
         if (executed.errorCode !== 'bug_report_submission_failed') {
