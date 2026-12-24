@@ -23,9 +23,9 @@ export const DESIGN_SETTINGS_ARTIFACT = 'design-settings-native';
 export const DESIGN_EXPLORE_ARTIFACT = 'design-explore-native';
 
 export const designPlacements = [
-    { id: DESIGN_PAGE_ID, title: 'Design', icon: 'edit', description: 'The design system, breakpoints and design work for this Project.',
+    { id: DESIGN_PAGE_ID, title: { key: 'plugins.design.text.design', fallback: 'Design' }, icon: 'edit', description: { key: 'plugins.design.text.theDesignSystemBreakpointsAndDesignWork', fallback: 'The design system, breakpoints and design work for this Project.' },
         container: 'appPage', target: { kind: 'project' }, renderer: DESIGN_PROJECT_RENDERER },
-    { id: DESIGN_DETAILS_ID, title: 'Design', container: 'detailsTab', target: { kind: 'session' },
+    { id: DESIGN_DETAILS_ID, title: { key: 'plugins.design.text.design', fallback: 'Design' }, container: 'detailsTab', target: { kind: 'session' },
         renderer: DESIGN_PAGE_RENDERER, instancePolicy: 'multiple' },
     { id: DESIGN_PANEL_CARD_ID, title: DESIGN_PANEL_CARD_TITLE, container: 'widget', target: { kind: 'session' },
         description: { key: 'plugins.design.panelCard.description', fallback: 'Follow a design panel’s run in the session you choose.' },
@@ -39,13 +39,13 @@ export const designPlacements = [
                 properties: { serverId: { type: 'string', minLength: 1 }, sessionId: { type: 'string', minLength: 1 } } },
             artifactId: { type: 'string', minLength: 1 }, panelRunId: { type: 'string', minLength: 1 },
         } }, sessionInputPath: 'session' },
-    { id: DESIGN_HOME_ID, title: 'Design', icon: 'edit', description: 'Screens and design systems you and your agents shape together.',
+    { id: DESIGN_HOME_ID, title: { key: 'plugins.design.text.design', fallback: 'Design' }, icon: 'edit', description: { key: 'plugins.design.text.screensAndDesignSystemsYouAndYour', fallback: 'Screens and design systems you and your agents shape together.' },
         container: 'appPage', target: { kind: 'app' }, renderer: DESIGN_HOME_RENDERER, placement: { kind: 'rail' } },
     // Studio draws its own pill header (Back, title, Machine chip), so the host draws no second one.
-    { id: DESIGN_STUDIO_ID, title: 'Design Studio', icon: 'edit', headerStyle: 'canvas',
+    { id: DESIGN_STUDIO_ID, title: { key: 'plugins.design.text.designStudio', fallback: 'Design Studio' }, icon: 'edit', headerStyle: 'canvas',
         container: 'appPage', target: { kind: 'app' }, renderer: DESIGN_PAGE_RENDERER },
-    { id: DESIGN_PROJECT_REPO_FILE_VIEWER_ID, title: 'Design Studio',
+    { id: DESIGN_PROJECT_REPO_FILE_VIEWER_ID, title: { key: 'plugins.design.text.designStudio', fallback: 'Design Studio' },
         container: 'detailsTab', target: { kind: 'project' }, renderer: DESIGN_PAGE_RENDERER, instancePolicy: 'singleton' },
-    { id: DESIGN_SESSION_REPO_FILE_VIEWER_ID, title: 'Design Studio',
+    { id: DESIGN_SESSION_REPO_FILE_VIEWER_ID, title: { key: 'plugins.design.text.designStudio', fallback: 'Design Studio' },
         container: 'detailsTab', target: { kind: 'session' }, renderer: DESIGN_PAGE_RENDERER, instancePolicy: 'singleton' },
 ] satisfies PluginUiViewV2Input[];

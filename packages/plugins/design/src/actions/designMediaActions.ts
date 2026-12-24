@@ -164,7 +164,7 @@ export const designMediaActions = {
     ),
     [DESIGN_ACTION_IDS.assetsImport]: {
         ...mutation, title: { key: 'plugins.design.actions.assets.import', fallback: 'Import Design assets' }, cli: { path: ['design', 'assets', 'import'] },
-        confirmation: { title: 'Import assets?', body: 'Save the selected media in this Design Work.', confirmLabel: 'Import' },
+        confirmation: { title: { key: 'plugins.design.text.importAssetsQuestion', fallback: 'Import assets?' }, body: { key: 'plugins.design.text.saveTheSelectedMediaInThisDesign', fallback: 'Save the selected media in this Design Work.' }, confirmLabel: 'Import' },
         hostAccess: [designCheckoutAccess.id], inputSchema: designActionJsonSchema(importImage),
         async run(value: JsonValue, context: PluginInvocationContext) {
             const input = importImage.parse(value);
@@ -181,7 +181,7 @@ export const designMediaActions = {
     },
     [DESIGN_ACTION_IDS.fontsAdd]: {
         ...mutation, title: { key: 'plugins.design.actions.fonts.add', fallback: 'Add Google Font to Design' }, cli: { path: ['design', 'fonts', 'add'] },
-        confirmation: { title: 'Add font?', body: 'Save the selected font in this Design Work.', confirmLabel: 'Add' },
+        confirmation: { title: { key: 'plugins.design.text.addFontQuestion', fallback: 'Add font?' }, body: { key: 'plugins.design.text.saveTheSelectedFontInThisDesign', fallback: 'Save the selected font in this Design Work.' }, confirmLabel: 'Add' },
         hostAccess: [designCheckoutAccess.id], inputSchema: designActionJsonSchema(addFont),
         async run(value: JsonValue, context: PluginInvocationContext) {
             const input = addFont.parse(value);

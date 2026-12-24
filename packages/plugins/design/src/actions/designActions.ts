@@ -488,8 +488,8 @@ export function defineDesignAccountAction<Schema extends z.core.$ZodType>(localI
         ...(surfaces.includes('cli') ? { cli: { path: ['design', ...localId.split('/')] } } : {}),
         surfaces,
         ...(write ? { confirmation: options.confirmation ?? {
-            title: `${typeof title === 'string' ? title : title.fallback}?`,
-            body: 'Save these changes to your Home.',
+            title: typeof title === 'string' ? `${title}?` : { key: `${title.key}.confirm`, fallback: `${title.fallback}?` },
+            body: { key: 'plugins.design.text.saveTheseChangesToYourHome', fallback: 'Save these changes to your Home.' },
             confirmLabel: 'Save',
         } } : {}),
         ...(options.confirmVerb ? { confirmVerb: options.confirmVerb } : {}),
@@ -994,11 +994,11 @@ export const designActions = {
     }, {
         invokingUi: true, confirmInUi: true,
         surfaces: [...designAccountActionSurfaces],
-        confirmVerb: 'Restore',
+        confirmVerb: { key: 'plugins.design.text.restore', fallback: 'Restore' },
         confirmation: {
-            title: 'Restore Design version?',
-            body: 'Restore the selected snapshot as the current version.',
-            confirmLabel: 'Restore',
+            title: { key: 'plugins.design.text.restoreDesignVersionQuestion', fallback: 'Restore Design version?' },
+            body: { key: 'plugins.design.text.restoreTheSelectedSnapshotAsTheCurrent', fallback: 'Restore the selected snapshot as the current version.' },
+            confirmLabel: { key: 'plugins.design.text.restore', fallback: 'Restore' },
         },
     }),
 };

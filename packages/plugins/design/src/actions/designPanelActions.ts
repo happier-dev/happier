@@ -167,15 +167,15 @@ export const designPanelStartAction = {
                 executionTarget: session ? { kind: 'session' } : { kind: 'detached_run' },
             }, { signal: context.signal, ...(session ? { sessionAddress: session } : {}) });
         }),
-    confirmVerb: 'Draw',
+    confirmVerb: { key: 'plugins.design.text.draw', fallback: 'Draw' },
     confirmation: {
         // A first round, Try again, Regenerate and Explore again all draw, with any number of engines.
-        title: 'Draw designs?', body: 'These engines draw from the brief. The designs appear on the session’s Board.', confirmLabel: 'Draw',
-        inputFields: [{ path: 'target.ref', title: 'Design' }, { path: 'brief', title: 'Brief' }, { path: 'engines', title: 'Engines' }],
-        variant: { when: { op: 'truthy' as const, path: 'improve' }, title: 'Keep improving this design?',
-            body: 'One engine redraws the design and the other reviews it, for up to the number of rounds below. Every round stays on the session’s Board.', confirmLabel: 'Keep improving',
-            inputFields: [{ path: 'improve.ref', title: 'Design' }, { path: 'improve.revision.bodyVersion', title: 'Revision' }, { path: 'improve.rounds', title: 'Rounds, at most' },
-                { path: 'engines', title: 'Improve with' }, { path: 'judgeEngine', title: 'Review with' }, { path: 'brief', title: 'Brief' }] },
+        title: { key: 'plugins.design.text.drawDesignsQuestion', fallback: 'Draw designs?' }, body: { key: 'plugins.design.text.theseEnginesDrawFromTheBriefThe', fallback: 'These engines draw from the brief. The designs appear on the session’s Board.' }, confirmLabel: { key: 'plugins.design.text.draw', fallback: 'Draw' },
+        inputFields: [{ path: 'target.ref', title: { key: 'plugins.design.text.design', fallback: 'Design' } }, { path: 'brief', title: { key: 'plugins.design.text.brief', fallback: 'Brief' } }, { path: 'engines', title: { key: 'plugins.design.text.engines', fallback: 'Engines' } }],
+        variant: { when: { op: 'truthy' as const, path: 'improve' }, title: { key: 'plugins.design.text.keepImprovingThisDesignQuestion', fallback: 'Keep improving this design?' },
+            body: { key: 'plugins.design.text.oneEngineRedrawsTheDesignAndThe', fallback: 'One engine redraws the design and the other reviews it, for up to the number of rounds below. Every round stays on the session’s Board.' }, confirmLabel: 'Keep improving',
+            inputFields: [{ path: 'improve.ref', title: { key: 'plugins.design.text.design', fallback: 'Design' } }, { path: 'improve.revision.bodyVersion', title: { key: 'plugins.design.text.revision', fallback: 'Revision' } }, { path: 'improve.rounds', title: { key: 'plugins.design.text.roundsAtMost', fallback: 'Rounds, at most' } },
+                { path: 'engines', title: { key: 'plugins.design.text.improveWith', fallback: 'Improve with' } }, { path: 'judgeEngine', title: { key: 'plugins.design.text.reviewWith', fallback: 'Review with' } }, { path: 'brief', title: { key: 'plugins.design.text.brief', fallback: 'Brief' } }] },
     },
     description: 'Before starting a panel, use the Session’s Ask the user Action to ask one decision question and wait if the audience, desired feeling, or trade-off is still open and would change the design. Start directly for a clear request, including Styles of the same approach, or for a sent Explore badge.',
     sessionTarget: { field: 'sessionId', cardinality: 'one' } as const,

@@ -313,11 +313,11 @@ export const designCommentActions = {
     },
     [ids.commentsReply]: {
         ...defineDesignAccountAction(ids.commentsReply, { key: 'plugins.design.actions.comments.reply', fallback: 'Post a Design comment' }, CanvasCommentReplyInputV1Schema, true, writeComment, { invokingUi: true }),
-        confirmation: { title: 'Post this comment?', body: 'Share it in the Design discussion.', confirmLabel: 'Post' },
+        confirmation: { title: { key: 'plugins.design.text.postThisCommentQuestion', fallback: 'Post this comment?' }, body: { key: 'plugins.design.text.shareItInTheDesignDiscussion', fallback: 'Share it in the Design discussion.' }, confirmLabel: 'Post' },
     },
     [ids.commentsAskAgent]: {
         ...defineDesignAccountAction(ids.commentsAskAgent, { key: 'plugins.design.actions.comments.ask-agent', fallback: 'Ask an agent about this Design' }, CanvasCommentAskAgentInputV1Schema, true,
             ({ sessionId, ...input }, context) => writeComment(input, context, sessionId)),
-        confirmation: { title: 'Ask this agent?', body: 'Send the comment to the selected Session.', confirmLabel: 'Ask' },
+        confirmation: { title: { key: 'plugins.design.text.askThisAgentQuestion', fallback: 'Ask this agent?' }, body: { key: 'plugins.design.text.sendTheCommentToTheSelectedSession', fallback: 'Send the comment to the selected Session.' }, confirmLabel: 'Ask' },
     },
 };

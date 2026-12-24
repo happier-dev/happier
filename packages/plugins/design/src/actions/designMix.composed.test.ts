@@ -63,7 +63,7 @@ it('shows the design a round is saved to when the round was compared with anothe
                 value: { decision: 'done', better: true, reason: 'It reads calmer.', notes: [] } },
         };
         const { title, rows } = asks(designPanelResultActions[ids.panelSaveVariant], input);
-        expect(title).toBe('Save this round?');
+        expect(title).toMatchObject({ fallback: 'Save this round?' });
         expect(rows).toEqual([
             expect.objectContaining({ title: 'Design', reference: { kind: 'artifact', id: 'destination' } }),
             expect.objectContaining({ title: 'Name after saving', value: 'Calmer' }),

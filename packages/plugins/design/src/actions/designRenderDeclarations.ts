@@ -82,7 +82,7 @@ export const designRenderActions = {
         resultSchema: { type: 'object', additionalProperties: true },
         readOnly: pdfRead, dangerLevel: 'writesRemote',
         confirmationWhen: { presentUserUi: false, default: { op: 'not', predicate: pdfRead }, cli: { op: 'not', predicate: pdfRead } },
-        confirmation: { title: 'Save a Design screenshot?' },
+        confirmation: { title: { key: 'plugins.design.text.saveADesignScreenshotQuestion', fallback: 'Save a Design screenshot?' } },
     },
     [DESIGN_ACTION_IDS.stylesRead]: declaration({ key: 'plugins.design.actions.styles.read', fallback: 'Read computed Design styles' }, ['styles', 'read'], stylesInput),
     [DESIGN_ACTION_IDS.lint]: declaration({ key: 'plugins.design.actions.lint', fallback: 'Check a rendered Design frame' }, ['lint'], lintInput),

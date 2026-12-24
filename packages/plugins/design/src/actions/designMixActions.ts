@@ -82,7 +82,7 @@ const handoffInput = z.strictObject({
 });
 
 export const DESIGN_MIX_ATTACHMENT = defineComposerAttachment({
-    title: 'Design selection',
+    title: { key: 'plugins.design.text.designSelection', fallback: 'Design selection' },
     icon: 'preview',
     cardinality: 'one',
     display: { kind: 'badge' },
@@ -246,10 +246,10 @@ function proposalAnchor(frame: DesignFrameV1, input: MixInput): string {
 
 /** Everything the session gets, read from what is sent. A field the request leaves out has no row. */
 const implementFields = [
-    { path: 'destination.ref', title: 'Design' }, { path: 'destination.revision.bodyVersion', title: 'Revision' },
-    { path: 'sessionId', title: 'Session' }, { path: 'instruction', title: 'Instruction' },
-    { path: 'variants.[].ref', title: 'With parts from' }, { path: 'variants.[].instruction', title: 'About those parts' },
-    { path: 'intentNotes', title: 'Design notes' },
+    { path: 'destination.ref', title: { key: 'plugins.design.text.design', fallback: 'Design' } }, { path: 'destination.revision.bodyVersion', title: { key: 'plugins.design.text.revision', fallback: 'Revision' } },
+    { path: 'sessionId', title: { key: 'bundledPlugins.shared.session', fallback: 'Session' } }, { path: 'instruction', title: { key: 'plugins.design.text.instruction', fallback: 'Instruction' } },
+    { path: 'variants.[].ref', title: { key: 'plugins.design.text.withPartsFrom', fallback: 'With parts from' } }, { path: 'variants.[].instruction', title: { key: 'plugins.design.text.aboutThoseParts', fallback: 'About those parts' } },
+    { path: 'intentNotes', title: { key: 'plugins.design.text.designNotes', fallback: 'Design notes' } },
 ];
 
 export const designMixActions = {
@@ -283,8 +283,8 @@ export const designMixActions = {
             const saved = await save(context, basis, prepared.work);
             return { kind: 'applied', ...saved, frameRevision: prepared.frame.frameRevision, mappings: prepared.mappings };
         }, { invokingUi: true, confirmInUi: true, surfaces: [...designAccountActionSurfaces] }),
-        confirmVerb: 'Apply',
-        confirmation: { title: 'Apply these parts?', body: 'The design gets a new revision. In a shared design it becomes a proposal instead.', confirmLabel: 'Apply' },
+        confirmVerb: { key: 'plugins.design.text.apply', fallback: 'Apply' },
+        confirmation: { title: { key: 'plugins.design.text.applyThesePartsQuestion', fallback: 'Apply these parts?' }, body: { key: 'plugins.design.text.theDesignGetsANewRevisionIn', fallback: 'The design gets a new revision. In a shared design it becomes a proposal instead.' }, confirmLabel: { key: 'plugins.design.text.apply', fallback: 'Apply' } },
     },
     [ids.mixHandoff]: {
         ...defineDesignAccountAction(ids.mixHandoff, { key: 'plugins.design.actions.mix.handoff', fallback: 'Send Design mix to agent' }, handoffInput, true, async (input, context) => {
@@ -332,10 +332,10 @@ export const designMixActions = {
             const result = await context.services.actions.execute(request.actionId, request.input, { signal: context.signal });
             return projectNativeJsonValueForTransport(result);
         }, { confirmInUi: true, surfaces: [...designAccountActionSurfaces] }),
-        confirmVerb: 'Implement',
-        confirmation: { title: 'Implement this design?', body: 'This session gets the design and starts building it.', confirmLabel: 'Implement', inputFields: implementFields,
-            variant: { when: { op: 'truthy' as const, path: 'draftFrame' }, title: 'Implement this unsaved round?',
-                body: 'This session gets a round that isn’t saved in the design, and starts building it.', confirmLabel: 'Implement', inputFields: implementFields } },
+        confirmVerb: { key: 'plugins.design.text.implement', fallback: 'Implement' },
+        confirmation: { title: { key: 'plugins.design.text.implementThisDesignQuestion', fallback: 'Implement this design?' }, body: { key: 'plugins.design.text.thisSessionGetsTheDesignAndStarts', fallback: 'This session gets the design and starts building it.' }, confirmLabel: { key: 'plugins.design.text.implement', fallback: 'Implement' }, inputFields: implementFields,
+            variant: { when: { op: 'truthy' as const, path: 'draftFrame' }, title: { key: 'plugins.design.text.implementThisUnsavedRoundQuestion', fallback: 'Implement this unsaved round?' },
+                body: { key: 'plugins.design.text.thisSessionGetsARoundThatIsnt', fallback: 'This session gets a round that isn’t saved in the design, and starts building it.' }, confirmLabel: { key: 'plugins.design.text.implement', fallback: 'Implement' }, inputFields: implementFields } },
         sessionTarget: { field: 'sessionId', cardinality: 'one' } as const,
     },
 };

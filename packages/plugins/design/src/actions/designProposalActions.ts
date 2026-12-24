@@ -55,15 +55,15 @@ export const designProposalActions = {
             { invokingUi: true, personOnly: true }),
         // The open review shows the change, and its Accept or Decline is the decision. Every other caller is asked.
         confirmationWhen: { presentUserUi: false },
-        confirmVerb: 'Decide',
-        confirmation: { title: 'Decide this proposal?', body: 'Accept applies the proposed scene operations. Decline closes the proposal.', confirmLabel: 'Decide' },
+        confirmVerb: { key: 'plugins.design.text.decide', fallback: 'Decide' },
+        confirmation: { title: { key: 'plugins.design.text.decideThisProposalQuestion', fallback: 'Decide this proposal?' }, body: { key: 'plugins.design.text.acceptAppliesTheProposedSceneOperationsDecline', fallback: 'Accept applies the proposed scene operations. Decline closes the proposal.' }, confirmLabel: { key: 'plugins.design.text.decide', fallback: 'Decide' } },
     },
     [ids.proposalsCreate]: {
         ...defineDesignAccountAction(ids.proposalsCreate, { key: 'plugins.design.actions.proposals.create', fallback: 'Propose a Design edit' }, DesignProposalCreateInputSchema, true,
             ({ designName, ...input }, context) => proposeCanvasEdit(input, context, { designName }), { invokingUi: true }),
-        confirmation: { title: 'Share this proposal?', body: 'Reviewers can choose whether to apply it.', confirmLabel: 'Propose',
+        confirmation: { title: { key: 'plugins.design.text.shareThisProposalQuestion', fallback: 'Share this proposal?' }, body: { key: 'plugins.design.text.reviewersCanChooseWhetherToApplyIt', fallback: 'Reviewers can choose whether to apply it.' }, confirmLabel: 'Propose',
             // The title comes from the design itself; `designName` only words the transcript receipt.
-            inputFields: [{ path: 'target.ref', title: 'Design' }, { path: 'rationale', title: 'Why' }] },
+            inputFields: [{ path: 'target.ref', title: { key: 'plugins.design.text.design', fallback: 'Design' } }, { path: 'rationale', title: 'Why' }] },
         resultSchema: designActionJsonSchema(DesignProposalCreateResultSchema),
     },
 };

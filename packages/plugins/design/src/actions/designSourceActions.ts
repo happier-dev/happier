@@ -276,7 +276,7 @@ export const designSourceActions = {
             if (!result.ok) unavailable(result.error, 'The Design System could not be attached.');
             return { sourceId: result.source.id, revision: result.source.revision, source: result.source };
         }, { invokingUi: true, confirmInUi: true }),
-        confirmVerb: 'Attach',
-        confirmation: { title: 'Attach Design System?', body: 'Use the selected revision for new Sessions in this Project.', confirmLabel: 'Attach' },
+        confirmVerb: { key: 'plugins.design.text.attach', fallback: 'Attach' },
+        confirmation: { title: { key: 'plugins.design.text.attachDesignSystemQuestion', fallback: 'Attach Design System?' }, body: { key: 'plugins.design.text.useTheSelectedRevisionForNewSessions', fallback: 'Use the selected revision for new Sessions in this Project.' }, confirmLabel: { key: 'plugins.design.text.attach', fallback: 'Attach' } },
     },
 } as const;

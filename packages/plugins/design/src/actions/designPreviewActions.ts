@@ -199,10 +199,10 @@ export const designPreviewActions = {
             return { ref: { serverId, artifactId: created.artifactId }, revision: created.revision, frozen };
         }, { invokingUi: true, confirmInUi: true, settings: true }),
         changesAccount: true,
-        confirmVerb: 'Publish',
-        confirmation: { title: 'Publish this Design preview?', body: 'Save a frozen copy of this version so you can create a public link.',
-            confirmLabel: 'Publish', variant: { when: { op: 'truthy' as const, path: 'existingPreviewRef.artifactId' },
-                title: 'Update link to latest?', body: 'Anyone with the current link will see the latest saved version of this Work.',
+        confirmVerb: { key: 'plugins.design.text.publish', fallback: 'Publish' },
+        confirmation: { title: { key: 'plugins.design.text.publishThisDesignPreviewQuestion', fallback: 'Publish this Design preview?' }, body: { key: 'plugins.design.text.saveAFrozenCopyOfThisVersion', fallback: 'Save a frozen copy of this version so you can create a public link.' },
+            confirmLabel: { key: 'plugins.design.text.publish', fallback: 'Publish' }, variant: { when: { op: 'truthy' as const, path: 'existingPreviewRef.artifactId' },
+                title: { key: 'plugins.design.text.updateLinkToLatestQuestion', fallback: 'Update link to latest?' }, body: { key: 'plugins.design.text.anyoneWithTheCurrentLinkWillSee', fallback: 'Anyone with the current link will see the latest saved version of this Work.' },
                 confirmLabel: 'Update link' } },
     },
 };

@@ -165,8 +165,8 @@ export const plugin = definePlugin({
       { locale: 'zh-Hant', resourceId: 'i18n-zh-hant' },
     ],
         views: designPlacements,
-        settingsGroups: [{ id: 'design', title: 'Design', icon: 'settings' }],
-        settingsPages: [{ id: 'preferences', title: 'Design', group: { kind: 'plugin', localId: 'design' },
+        settingsGroups: [{ id: 'design', title: { key: 'plugins.design.text.design', fallback: 'Design' }, icon: 'settings' }],
+        settingsPages: [{ id: 'preferences', title: { key: 'plugins.design.text.design', fallback: 'Design' }, group: { kind: 'plugin', localId: 'design' },
             renderer: DESIGN_SETTINGS_RENDERER, keywords: ['Design', 'breakpoints', 'responsive'] }],
         renderers: [{
             id: DESIGN_PAGE_RENDERER, kind: 'hostedWeb', source: { kind: 'artifact', artifact: DESIGN_PAGE_RENDERER },
