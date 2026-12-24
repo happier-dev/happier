@@ -121,7 +121,9 @@ describe('SessionRightPanelGitView (inactive session resume)', () => {
         seedSession({ machineOnline: true, path: '' });
         const screen = await renderScreen(<runtime.Wrapper><SessionRightPanelGitView sessionId="s1" serverId={runtime.serverId} scopeId="session:s1" /></runtime.Wrapper>);
         expect(storage.getState().getProjectForSession('s1', runtime.serverId)).toBeNull();
-        expect(screen.findHostByTestId('session-rightpanel-git-loading')).not.toBeNull();
+        // Without a folder no snapshot can come: the pane says so instead of loading without end.
+        expect(screen.findHostByTestId('session-rightpanel-git-loading')).toBeNull();
+        expect(screen.getTextContent()).toContain('files.pane.workspaceUnavailableReason');
         expect(screen.findHostByTestId('session-rightpanel-git-surface:history')).toBeNull();
     });
 });

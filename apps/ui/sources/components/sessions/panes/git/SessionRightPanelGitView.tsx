@@ -20,6 +20,7 @@ import { getInactiveSessionUiState } from '@/components/sessions/model/inactiveS
 import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
 import { useSessionCheckoutReachability } from '@/components/sessions/model/useSessionCheckoutReachability';
 import { CheckoutUnreachableState } from '@/components/workspaces/reachability/checkoutReachability';
+import { RepositoryTreeRootErrorState } from '@/components/workspaces/files/repositoryTree/RepositoryTreeRootErrorState';
 import { canStartSession } from '@/sync/domains/session/control/sessionStartAccess';
 import { useSessionResumeAction } from '@/components/sessions/model/SessionResumeContext';
 import { emitSessionResumeRequest } from '@/components/sessions/model/sessionResumeRequests';
@@ -692,6 +693,8 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
         if (startingLabel === undefined && checkoutReachability.unreachable) {
             return <CheckoutUnreachableState reachability={checkoutReachability} testID="session-rightpanel-git-unreachable" />;
         }
+        // Somebody else's Session doesn't say which folder it works in, so no snapshot will come.
+        if (startingLabel === undefined && session && !sessionPath) return <RepositoryTreeRootErrorState kind="unavailable" />;
         return (
             <SurfaceStateCard testID="session-rightpanel-git-loading" kind="loading" title={startingLabel ?? t('common.loading')} />
         );
