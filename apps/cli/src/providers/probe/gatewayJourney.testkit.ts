@@ -575,15 +575,11 @@ export async function exerciseGatewayStreamJourney(input: Readonly<{
     expect(first.native.events.filter(event => event.kind === 'turn-cancelled')).toHaveLength(1);
     await (await survivor.native.send('after-cancel'))();
     expect([...survivor.native.stored.values()]).toContainEqual({ type: 'message', message: 'SENTINEL:after-cancel' });
-    // Cancelling an outstanding exchange marks the child unavailable. The
-    // survivor's next request opens one replacement with its admitted claim.
-    const recoveredPid = Number(await readFile(processFile, 'utf8'));
-    expect(recoveredPid).not.toBe(originalPid);
-    expect(await waitForProcessExit(originalPid, { timeoutMs: 0 })).toBe(true);
-    const recoveredStarts = [...baselineStarts, String(recoveredPid)];
-    expect((await readFile(join(gateway.directory, 'gateway-starts'), 'utf8')).trim().split('\n')).toEqual(recoveredStarts);
+    // Cancelling one exchange ends only that exchange; the shared child keeps serving the survivor.
+    expect(Number(await readFile(processFile, 'utf8'))).toBe(originalPid);
+    expect((await readFile(join(gateway.directory, 'gateway-starts'), 'utf8')).trim().split('\n')).toEqual(baselineStarts);
     await first.native.close(); await first.endpoint.cleanup(); await first.access.retire();
-    expect(await waitForProcessExit(recoveredPid, { timeoutMs: 0 })).toBe(false);
+    expect(await waitForProcessExit(originalPid, { timeoutMs: 0 })).toBe(false);
     await (await survivor.native.send('after-close'))();
     expect([...survivor.native.stored.values()]).toContainEqual({ type: 'message', message: 'SENTINEL:after-close' });
 
@@ -591,15 +587,15 @@ export async function exerciseGatewayStreamJourney(input: Readonly<{
     await vi.waitFor(() => expect(upstream.held.has('hold:outage')).toBe(true));
     await vi.waitFor(() => expect([...survivor.native.stored.values()])
       .toContainEqual({ type: 'message', message: 'unfinished prefix' }));
-    process.kill(recoveredPid, 'SIGTERM');
-    expect(await waitForProcessExit(recoveredPid)).toBe(true);
+    process.kill(originalPid, 'SIGTERM');
+    expect(await waitForProcessExit(originalPid)).toBe(true);
     await interrupted();
     expect([...survivor.native.stored.values()].filter(body => body.type === 'message' && body.message === 'unfinished prefix')).toEqual([]);
     expect([...survivor.native.stored.values()].filter(body => body.type === 'message' && body.message === 'Interrupted answer settled')).toHaveLength(1);
     await input.deliverPending(async text => { await (await survivor.native.send(text))(); });
     const replacementPid = Number(await readFile(processFile, 'utf8'));
-    expect(replacementPid).not.toBe(recoveredPid);
-    expect((await readFile(join(gateway.directory, 'gateway-starts'), 'utf8')).trim().split('\n')).toEqual([...recoveredStarts, String(replacementPid)]);
+    expect(replacementPid).not.toBe(originalPid);
+    expect((await readFile(join(gateway.directory, 'gateway-starts'), 'utf8')).trim().split('\n')).toEqual([...baselineStarts, String(replacementPid)]);
     expect(upstream.effects.filter(text => text === 'hold:outage')).toHaveLength(1);
     expect(upstream.effects.filter(text => text === 'pending-fresh')).toHaveLength(1);
     expect(survivor.native.sends.filter(text => text === 'pending-fresh')).toHaveLength(1);
