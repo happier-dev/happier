@@ -62,6 +62,10 @@ export function isHomeMonitorTransitionEventV1(ref: Readonly<{ pluginId: string;
     && (ref.localId === HOME_MONITOR_EVENT_REFS_V1.failed.localId || ref.localId === HOME_MONITOR_EVENT_REFS_V1.recovered.localId
       || ref.localId === HOME_MONITOR_EVENT_REFS_V1.daemonOffline.localId);
 }
+/** A check the Home runs itself: the source it is saved under, or an event only the Home writes. */
+export function isHomeMonitorEventV1(ref: Readonly<{ pluginId?: unknown; localId?: unknown }>): boolean {
+  return Object.values(HOME_MONITOR_EVENT_REFS_V1).some(own => own.pluginId === ref.pluginId && own.localId === ref.localId);
+}
 export const HEALTH_CHECK_KINDS_V1 = ['http', 'certificate', 'tcp', 'dns', 'heartbeat'] as const;
 /** Only this bounded metadata can accompany an E2EE template as Home-authored evidence. */
 const HomeMonitorIncidentPayloadV1Schema = lazyZodSchema(() => {

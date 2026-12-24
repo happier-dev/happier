@@ -45,6 +45,7 @@ import { AutomationRunExecutionInputV1Schema, toAutomationRunExecutionInputV1Ori
 import { AutomationRunPluginEventTriggerEvidenceV1Schema, matchesCauseEvidence } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { AutomationEventAdmitDefinitionSelectorV1Schema, type AutomationEventAdmitDefinitionSelectorV1 } from '@happier-dev/protocol/automations/automationEventV1';
 import { readAutomationTriggerDefinitionStoredPayloadV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
+import { isHomeMonitorEventV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { readAdmittedEventTriageEntryV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { AutomationPullRequestTriggerSchema } from '@happier-dev/protocol/automations/pullRequestTrigger';
 import { AutomationConversationOccurrenceEvidenceV1Schema, AutomationPluginEventOccurrenceEvidenceV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
@@ -2444,6 +2445,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       const matchedOccurrence = occurrence?.success && matchesCauseEvidence(claim.automationCause, occurrence.data)
         ? occurrence.data : undefined;
       const cause = claim.automationCause;
+      // A Home check starts with the saved approvals, so nothing but the Home's own status may carry its name.
+      if (!matchedOccurrence && cause.kind === 'trigger' && cause.triggerKind === 'pluginEvent'
+        && isHomeMonitorEventV1(cause.evidence.eventRef)) return refuse('trigger_evidence', 'content_unavailable');
       let approvedRunCrypto: WorkflowRunEncryptionV1['runCrypto'] | undefined;
       let expectedHeadSha: string | undefined;
       let admissionRevision = claim.expectedRevision;

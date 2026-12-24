@@ -46,7 +46,7 @@ export function readWorkflowApprovalStarts(set: WorkflowTriggerSetV1 | null, dra
     const triggerSet = set?.context;
     const pointsAtSaved = set?.target?.kind === 'workflow' && parseWorkflowDefinitionRefV1(set.target.ref)?.kind === 'artifact';
     return [{ sourceKind: 'interactive' }, ...projectWorkflowTriggerRows(set, draft).filter((row) => row.enabled).map(({ trigger }): WorkflowApprovalStart => ({
-        sourceKind: resolveWorkflowTriggerSourceKindV1(trigger.kind),
+        sourceKind: resolveWorkflowTriggerSourceKindV1(trigger.kind, trigger.kind === 'pluginEvent' ? trigger.eventRef : undefined),
         ...(triggerSet === undefined ? {} : { triggerSet }),
         ...('defaultApprovalProfileId' in trigger && trigger.defaultApprovalProfileId !== undefined ? { trigger: trigger.defaultApprovalProfileId } : {}),
         ...('approvalProfileUnavailable' in trigger && trigger.approvalProfileUnavailable ? { triggerUnread: true as const } : {}),

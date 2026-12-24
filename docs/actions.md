@@ -11717,7 +11717,10 @@ Agent files with `approval.request.create` needs the same person as its direct c
 `APPROVAL_PROFILE_CHOICE_FIELDS_V1` names the two fields that choose a profile; a
 test walks every Action input schema and fails when another field appears.
 Work an outside event starts (a pull request, a failed check, a plugin event) runs
-under External / Restricted unless a person chose otherwise. For such a trigger any
+under External / Restricted unless a person chose otherwise. A check the Home runs
+itself counts like a schedule instead: only the Home writes its event
+(`isHomeMonitorEventV1`), with fixed values and nothing from the checked site.
+`resolveWorkflowTriggerSourceKindV1` decides this for every reader. For an outside trigger any
 other choice asks, including the Agent's own profile and explicit `null`, also inside
 an inline Workflow and when a saved trigger starts reacting to outside events.
 Known limit: a trigger that points at a saved Workflow by reference is admitted

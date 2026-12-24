@@ -33,6 +33,7 @@ import type { SessionInputCausalPermissionAuthorityV1 } from '../sessions/messag
 import type { AutomationRunCause } from '../automations/automationRunCause.js';
 import { AutomationTriggerKindSchema, type AutomationTriggerKind } from '../automations/automationTriggerIdentity.js';
 import { readRecord } from '../inputs/inputRecords.js';
+import { isHomeMonitorEventV1 } from '../deployments/healthCheckV1.js';
 export {
   ApprovalProfileIdV1ProtocolSchema,
   ApprovalProfileIdV1Schema,
@@ -113,9 +114,13 @@ const READ_ONLY_APPROVAL_PROFILE_V1: ApprovalProfileV1 = Object.freeze({
   actions: Object.freeze({ [SESSION_TOOLS_CALL_ACTION_ID_V1]: Object.freeze({ enabled: false }) }),
 });
 
-export function resolveWorkflowTriggerSourceKindV1(triggerKind: AutomationTriggerKind): SessionOriginSourceKindV1 {
+/**
+ * A check the Home runs itself counts like a schedule: the person set up the check and what it starts, and only the
+ * Home writes its event, with fixed values and no text from the site it checks. Any other plugin event is outside.
+ */
+export function resolveWorkflowTriggerSourceKindV1(triggerKind: AutomationTriggerKind, eventRef?: unknown): SessionOriginSourceKindV1 {
   switch (triggerKind) {
-    case 'pluginEvent': return 'plugin_event';
+    case 'pluginEvent': return isHomeMonitorEventV1(readRecord(eventRef)) ? 'schedule' : 'plugin_event';
     case 'prComment':
     case 'ciFailed': return 'external_channel';
     case 'schedule': return 'schedule';
@@ -141,8 +146,9 @@ export function choosesApprovalProfileV1(value: unknown, differsFromInherited: (
 }
 
 export function isOutsideTriggerV1(trigger: unknown): boolean {
-  const kind = AutomationTriggerKindSchema.safeParse(readRecord(trigger).kind);
-  return kind.success && isOutsideStartSourceKindV1(resolveWorkflowTriggerSourceKindV1(kind.data));
+  const { kind, eventRef } = readRecord(trigger);
+  const parsed = AutomationTriggerKindSchema.safeParse(kind);
+  return parsed.success && isOutsideStartSourceKindV1(resolveWorkflowTriggerSourceKindV1(parsed.data, eventRef));
 }
 
 /** Whether a saved trigger's change lets an outside event start work under anything but the restricted default. */
@@ -151,7 +157,9 @@ export function loosensOutsideStartV1(trigger: unknown, choices: unknown): boole
 }
 
 export function resolveAutomationRunSourceKindV1(cause: AutomationRunCause | undefined): SessionOriginSourceKindV1 {
-  if (cause?.kind === 'trigger') return resolveWorkflowTriggerSourceKindV1(cause.triggerKind);
+  if (cause?.kind === 'trigger') {
+    return resolveWorkflowTriggerSourceKindV1(cause.triggerKind, cause.triggerKind === 'pluginEvent' ? cause.evidence.eventRef : undefined);
+  }
   return cause?.kind === 'conversation' ? 'external_channel' : 'interactive';
 }
 

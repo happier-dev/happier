@@ -5,10 +5,22 @@ import {
   applyApprovalProfileOverlayV1,
   ApprovalProfileV1Schema,
   evaluateApprovalProfileSessionAttentionAutoDecisionV1,
+  loosensOutsideStartV1,
   resolveProfiledActionsSettingsV1,
   resolveSessionApprovalProfileReferenceV1,
 } from './approvalProfiles.js';
+import { HOME_MONITOR_EVENT_REFS_V1 } from '../deployments/healthCheckV1.js';
 import { bindApprovalProfileV1 } from './approvalProfileArtifactV1.js';
+
+it('takes a saved choice for a check the Home runs like one for a schedule, and for any other plugin event as an outside start', () => {
+  const choice = { approvalProfileId: null };
+  const check = { kind: 'pluginEvent', eventRef: HOME_MONITOR_EVENT_REFS_V1.monitor };
+  expect(loosensOutsideStartV1({ kind: 'schedule' }, choice)).toBe(false);
+  expect(loosensOutsideStartV1(check, choice)).toBe(false);
+  expect(loosensOutsideStartV1({ ...check, eventRef: { ...check.eventRef, pluginId: 'com.acme.lookalike' } }, choice)).toBe(true);
+  expect(loosensOutsideStartV1({ ...check, eventRef: { ...check.eventRef, localId: 'webhook' } }, choice)).toBe(true);
+  expect(loosensOutsideStartV1({ kind: 'pluginEvent' }, choice)).toBe(true);
+});
 
 describe('approval profile overlay', () => {
   const account = normalizeActionsSettingsV1({

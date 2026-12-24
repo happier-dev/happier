@@ -52,6 +52,7 @@ import { ActionIdSchema, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_AC
 import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -1030,13 +1031,13 @@ describe('scoped workflow claim admission', () => {
       await expect(harness.coordinate(request)).rejects.toBe(captured);
       return { snapshot: harness.snapshots[0] as WorkflowAcceptedSnapshotV1, envelope: harness.acceptedEnvelopes[0]! };
     };
-    const approval = (snapshot: WorkflowAcceptedSnapshotV1, actionId: ActionId, input: unknown) => {
+    const approval = (snapshot: WorkflowAcceptedSnapshotV1, actionId: ActionId, input: unknown, settings: unknown = { v: 1, approvalWaivedSurfaces: {
+      [SESSION_SPAWN_NEW_ACTION_ID_V1]: ['agent'], [SESSION_MESSAGE_SEND_ACTION_ID_V1]: ['agent'],
+    } }) => {
       const step = actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
         ? snapshot.materializedLeaves.find(leaf => leaf.blockId === 'spawn') : undefined;
       return resolveActionApprovalRouting({ actionId, input, spec: getActionSpec(actionId),
-        settings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
-          [SESSION_SPAWN_NEW_ACTION_ID_V1]: ['agent'], [SESSION_MESSAGE_SEND_ACTION_ID_V1]: ['agent'],
-        } }),
+        settings: ActionsSettingsV1Schema.parse(settings),
         context: buildWorkflowActionContext({ runId, authorization: snapshot.authorization, origin: snapshot.origin,
           approvalProfileId: step?.selection.approvalProfileId, workflowApprovalProfileSource: step?.approvalProfileSource }),
       });
@@ -1166,6 +1167,32 @@ describe('scoped workflow claim admission', () => {
     expect(approval(replaySnapshot.content, SESSION_SPAWN_NEW_ACTION_ID_V1, spawnInput)).toMatchObject({
       required: true, approvalProfileSource: 'outside_start',
     });
+
+    // A check the Home runs counts like a schedule; the same event under another plugin's name stays outside.
+    const runCheckEvent = async (eventRef: Readonly<{ pluginId: string; localId: string }>) => {
+      const failed = { ...base, eventRef, payload: { transition: 'failed' } };
+      const { harness, request } = configureCase(null);
+      await expect(harness.coordinate({ ...request,
+        automationCause: { ...pluginCause, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: failed }),
+          evidence: { ...pluginCause.evidence, eventRef } },
+        automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: { ...evidence, ...failed } }) })).rejects.toBe(captured);
+      return harness.snapshots[0] as WorkflowAcceptedSnapshotV1;
+    };
+    const homeCheck = await runCheckEvent(HOME_MONITOR_EVENT_REFS_V1.failed);
+    expect(homeCheck.origin?.newSessionApprovalProfileId).toBeUndefined();
+    expect(homeCheck.origin?.outsideStartSourceKind).toBeUndefined();
+    expect(approval(homeCheck, SESSION_SPAWN_NEW_ACTION_ID_V1, spawnInput).required).toBe(false);
+    expect(approval(homeCheck, SESSION_SPAWN_NEW_ACTION_ID_V1, spawnInput, { v: 1,
+      actions: { [SESSION_SPAWN_NEW_ACTION_ID_V1]: { approvalRequiredSurfaces: ['agent'] } } }).required).toBe(true);
+    const lookalike = await runCheckEvent({ ...HOME_MONITOR_EVENT_REFS_V1.failed, pluginId: 'com.acme.lookalike' });
+    expect(approval(lookalike, SESSION_SPAWN_NEW_ACTION_ID_V1, spawnInput)).toMatchObject({ required: true, approvalProfileSource: 'outside_start' });
+    // Another plugin's event that the Home names as its own check does not start.
+    const renamedEvent = configureCase(null);
+    await expect(renamedEvent.harness.coordinate({ ...renamedEvent.request, automationCause: { ...pluginCause,
+      evidence: { ...pluginCause.evidence, eventRef: HOME_MONITOR_EVENT_REFS_V1.failed } } })).resolves.toMatchObject({
+      admission: 'refused', reason: 'content_unavailable',
+    });
+    expect(renamedEvent.harness.snapshots).toHaveLength(0);
 
     const stale = configureCase(storedProfile(null, 2));
     await expect(stale.harness.coordinate(stale.request)).resolves.toMatchObject({
