@@ -541,17 +541,21 @@ export function createAdmissionBroker({ root,
     const projects = isCoherence(item) ? normalizeIdentityProjects(identityProjects(item)) : [];
     return JSON.stringify([SCOPE_PEAK_PREFIX, resourceClass, scope, projects]);
   }
-  // Focused classes carry both unit tests and heavier wrappers. Use the
-  // command's own successful peaks once measured, retaining a cold fallback.
-  function focusedPeakKey(item) {
+  // A class carries commands of different sizes: focused unit tests and their
+  // wrappers, or CLI typechecks (7-10 GiB on nl3, 2026-12-24) and CLI builds
+  // (17 GiB). Use the command's own measured peaks once it has some; a cold
+  // command keeps the class peak. Comparisons follow their project set, and
+  // browser classes book the class's largest peak (nl4 102 GiB).
+  function commandPeakKey(item) {
     const resourceClass = item.resourceClass ?? item.className;
-    if (!FOCUSED_TEST_ADMISSION_CLASSES.includes(resourceClass)) return;
+    if (isCoherence(item) || HEAVYWEIGHT_COMMAND_RESOURCES[resourceClass]?.reservesMeasuredClassPeak) return;
     const key = item.identityKey ?? identityKey(item);
-    return key && JSON.stringify([SCOPE_PEAK_PREFIX, resourceClass, key, []]);
+    const own = key && JSON.stringify([SCOPE_PEAK_PREFIX, resourceClass, key, []]);
+    return own === scopePeakKey(item) ? undefined : own;
   }
   function recordedScopePeakKiB(item) {
     const history = recordedIdentityPeaks();
-    const peaks = (history.get(focusedPeakKey(item)) ?? history.get(scopePeakKey(item)))?.samples;
+    const peaks = (history.get(commandPeakKey(item)) ?? history.get(scopePeakKey(item)))?.samples;
     return peaks ? Math.max(...peaks) : null;
   }
   function recordedClassPeakKiB(resourceClass) {
@@ -696,8 +700,8 @@ export function createAdmissionBroker({ root,
       const peak = slot.peakWorkingSetKiB > 0 && sampleGapMs <= 2 * DEFAULT_FILE_CHANGE_CATCH_UP_MS
         ? Math.min(slot.peakWorkingSetKiB, kernelPeak) : kernelPeak;
       append(scopeKey, peak);
-      const focusedKey = focusedPeakKey(slot);
-      if (focusedKey) append(focusedKey, peak);
+      const commandKey = commandPeakKey(slot);
+      if (commandKey) append(commandKey, peak);
     }
     if (memoryKey && (measuredExit(slot.exitCode) || !successfulWorkingSetClasses.has(resourceClass))) {
       if (measuredExit(slot.exitCode) && !successfulWorkingSetClasses.has(resourceClass)) {

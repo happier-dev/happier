@@ -2549,6 +2549,35 @@ test('a compiler test suite keeps its own peak and never sizes ordinary compilat
   assert.equal(await floor(suite), 23.5 * gib, 'a typecheck cannot shrink the suite');
 });
 
+test('a measured command books its own peak while a cold command keeps the class peak', linux, async t => {
+  // nl3 2026-12-24: CLI builds (17 GiB) set compilation-cli's class peak, so
+  // every CLI typecheck (7-10 GiB) booked 17.3 GiB and four of them held 40 GiB.
+  const gib = 1024 * 1024;
+  let peakKiB = 17 * gib;
+  const { root } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB: 96 * gib, totalMemoryKiB: 128 * gib }),
+    readSlotMemoryPeakBytes: () => peakKiB * 1024,
+  });
+  const identity = { className: 'validation', resourceClass: 'compilation-cli', component: 'apps/cli', projects: ['.'] };
+  const build = { ...identity, entry: 'pnpm --filter @happier-dev/cli run build' };
+  const typecheck = { ...identity, entry: 'pnpm typecheck' };
+  const run = async item => {
+    const slot = await (await acquire(root, 2 * gib, t, item)).admit();
+    await slot.report({ kind: 'slot-completed', status: 1 });
+    await slot.release();
+    while ((await requestAdmissionSample(root)).activeCount) await new Promise(resolve => setImmediate(resolve));
+    return slot.reserved.floorKiB;
+  };
+  const floor = async item => (await requestAdmissionSample(root, { kind: 'sample',
+    identity: { ...item, floorKiB: 2 * gib } })).identityFloorKiB;
+  await run(build);
+  peakKiB = 7 * gib;
+  assert.equal(await run(typecheck), 17 * gib, 'an unmeasured command books the class peak');
+  assert.equal(await floor(typecheck), 7 * gib);
+  assert.equal(await floor(build), 17 * gib, 'a typecheck cannot shrink the build');
+  assert.equal(await floor({ ...identity, entry: 'pnpm run build:declarations' }), 17 * gib);
+});
+
 test('full coherence sizes the admitted project set independently of smaller comparisons', linux, async t => {
   const gib = 1024 * 1024;
   let peakKiB = 15507496;
