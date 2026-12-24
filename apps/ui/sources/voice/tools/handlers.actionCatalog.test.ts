@@ -214,7 +214,7 @@ describe('Voice Action reference catalog', () => {
       await admitVoiceVisualTurn(ledger, lookTurn, scope);
       expect(JSON.parse(await execute!({ actionId: 'computer.input', input: { captureId: 'fresh', operation: { kind: 'click', x: 0, y: 0 } } },
         { serverId, callId: 'fourth', personTurnSeq: lookTurn, turnOrigin: 'person', attachImage }))).toMatchObject({
-        ok: false, errorCode: 'access_denied', details: { explanation: expect.stringMatching(/no request to tap.*share it with Voice again/i) },
+        ok: false, errorCode: 'access_denied', details: { explanation: expect.stringMatching(/^I didn't press or type anything.*share it with Voice again/) },
       });
       expect(input).toHaveBeenCalledTimes(inputs);
     } finally {

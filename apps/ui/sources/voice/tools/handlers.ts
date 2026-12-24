@@ -56,6 +56,7 @@ import { acquireAdmittedSessionReferenceCorpusOptions } from './actionImpl/admit
 import type { VoiceCurrentUiToolPort } from './currentUiContextToolPort';
 import { resolveVoiceActionExecution, resolveVoiceExecutionSpec, VOICE_ACTION_EXECUTE_TOOL_NAME } from './voiceActionExecution';
 import { isVoiceActionAvailableInState } from './resolveDisabledVoiceActionIds';
+import { t } from '@/text';
 import { jsonError, jsonOk, serializeVoiceActionExecuteResult, voiceToolDiscoveryResultByteBudget, type VoiceSpawnObservedSession } from './voiceActionResult';
 import { announceVoiceApprovalTap, executeSpokenAction, withSpokenActionAuthority, type SpokenActionTurnOrigin } from './executeSpokenAction';
 import { createVoiceSpokenDecisionLedger, readLocalVoiceSpokenDecisionLedger, type VoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
@@ -520,7 +521,7 @@ export function createVoiceToolHandlers(
       }
       if (!result.ok && result.errorCode === 'access_denied' && actionId === COMPUTER_INPUT_ACTION_ID && share?.access === 'see') {
         return format({ ...result, details: {
-          explanation: 'Nothing was pressed or typed. This is shared with Voice to look at only, and there is no request to tap. Say that the person can stop sharing and share it with Voice again with "See and use it" on.',
+          explanation: `I didn't press or type anything, because I can only look at this. To let me use it, stop sharing and share it with Voice again with "${t('computerUse.picker.accessValue')}" on.`,
         } });
       }
       if (!result.ok || !held.computer) return format(result);
