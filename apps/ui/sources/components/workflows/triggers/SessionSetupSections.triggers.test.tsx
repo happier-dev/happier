@@ -1090,6 +1090,26 @@ describe('the Session Info page Automations section', () => {
     expect(screen.findByTestId('subject-triggers:set-1:trig-2-switch')?.props.value).toBe(true);
   });
 
+  it('saves changed inputs of a saved Workflow without sending back what the Home bound to it', async () => {
+    const ref = 'builtin:plan-with-a-panel';
+    answer([WorkflowTriggerSetV1Schema.parse({ ...triggerSet([lifecycleTrigger('trig-1', true)]), target: { kind: 'workflow', ref } })]);
+    rows = rows.map(row => {
+      const recipe = row.executionRecipe as { workflow: { t: 'plain'; v: Record<string, unknown> } };
+      return AutomationDefinitionDetailSchema.parse({ ...row, executionRecipe: { ...recipe, workflow: { t: 'plain',
+        v: AutomationStoredWorkflowDefinitionV2Schema.parse({ ...recipe.workflow.v, inputs: { topic: 'before' },
+          workflowTarget: { workflowDefinitionId: ref, owner: null } }) } } });
+    });
+    const screen = await renderScreen(<SessionInfoSetup sessionId="session-1" />);
+    await vi.waitFor(() => expect(screen.findByTestId(ROW)).not.toBeNull());
+    await screen.pressByTestIdAsync(ROW);
+    const { TriggerPopover } = await import('./TriggerPopover');
+    await vi.waitFor(() => expect(screen.findAllByType(TriggerPopover)).toHaveLength(1), { timeout: 5_000 });
+    const popover = screen.findByType(TriggerPopover).props;
+    await act(async () => popover.onSubmit(popover.initial, { target: { kind: 'workflow', ref }, trigger: null, inputs: { topic: 'after' } }));
+    const write = automationHttp.mock.calls.find(([url, init]) => url.pathname === '/v3/automations/set-1' && init?.method === 'PUT');
+    expect(JSON.parse(String(write?.[1]?.body))).toMatchObject({ executionRecipe: { workflow: { t: 'plain', v: { inputs: { topic: 'after' } } } } });
+  });
+
   it('draws the Session trigger that runs the built-in review as "Review my changes", and Off turns that trigger off (U8-R2 SH2)', async () => {
     answer([triggerSet([lifecycleTrigger('trig-1', true)])]);
     // The Session's trigger links the built-in review (a saved workflow), so its recipe holds no inline steps.

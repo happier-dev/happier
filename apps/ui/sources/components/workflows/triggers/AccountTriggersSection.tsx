@@ -565,6 +565,7 @@ function AccountTriggerPopover(props: Readonly<{
                         ...(!onlyTimeMayChange && base.context ? (({ workspace: _workspace, inlineDefinition: _inlineDefinition, onComplete: _onComplete,
                             actionApprovals: _actionApprovals, deploymentTriggers: _deploymentTriggers,
                             approvalProfileId: _approvalProfileId, approvalProfileChosen: _approvalProfileChosen,
+                            workflowTarget: _workflowTarget, presetTarget: _presetTarget,
                             ...context }) => context)(base.context) : {}),
                         ...(deploymentTrigger ? { actionApproval: actionApproval ?? savedActionApproval } : {}),
                         ...(managedGithubRepositoryId === undefined ? {} : { managedGithubRepositoryId }),
