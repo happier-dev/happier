@@ -140,7 +140,7 @@ beforeEach(async () => {
     const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
     clearDaemonMergedProjectionCacheForTests();
     // With no observed heartbeat, the canonical presence owner uses the active bit.
-    storage.getState().applyMachines([createMachineFixture({ id: 'm1', activeAt: 0 })]);
+    storage.getState().applyMachines([createMachineFixture({ id: 'm1', activeAt: 0, storageMode: 'plain' })]);
 });
 function panelProps() {
     return { workspaceRef: { id: 'wr_1', serverId: runtime.serverId, machineId: 'm1', rootPath: '/repo', createdAtMs: 1 },
@@ -191,7 +191,8 @@ describe('ProjectRightPanel right-sidebar registry tabs', () => {
     it('shows Scripts unavailable rather than inventing an unaccepted checkout target', async () => {
         const screen = await mount(createBuiltinPaneDestination('scripts'));
         expect(screen.findHostByTestId('project-rightpanel-tab:scripts')).not.toBeNull();
-        expect(screen.findHostByTestId('project-rightpanel-scripts-unavailable')).not.toBeNull();
+        expect(screen.findHostByTestId('project-checkout-unavailable')).not.toBeNull();
+        expect(screen.findHostByTestId('project-server-folder-unavailable')).toBeNull();
         expect(inspectedWorkspaces).toEqual([]);
     });
     it('renders the real Scripts inspection for the accepted selected checkout and retains it while hiding its page launcher', async () => {
@@ -407,7 +408,7 @@ describe('ProjectRightPanel right-sidebar registry tabs', () => {
         vi.useFakeTimers({ toFake: ['Date'] });
         try {
             vi.setSystemTime(expiresAt);
-            await act(async () => storage.getState().applyMachines([{ ...machine, seq: machine.seq + 1, active: false, updatedAt: expiresAt }]));
+            await act(async () => storage.getState().applyMachines([{ ...machine, seq: machine.seq + 1, active: false, presenceProtocolVersion: 1, updatedAt: expiresAt }]));
             await flushHookEffects();
             const host = await pluginHost(screen);
             expect(host.props.projectionInteractionEnabled).toBe(false);

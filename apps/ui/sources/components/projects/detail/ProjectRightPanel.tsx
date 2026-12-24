@@ -598,7 +598,7 @@ function ProjectRightPanelContent(props: ProjectRightPanelProps & Readonly<{
                         <RetainedPanelSurface isActive={activeTab === 'scripts'} testID="project-rightpanel-surface-scripts">
                             <React.Suspense fallback={<PaneLoadingFallback />}>
                                 {scriptsWorkspace ? <ProjectScriptsBody workspace={scriptsWorkspace} presentation="rail" testID="project-rightpanel-scripts" outputScopeId={props.scopeId} />
-                                    : <ServerFolderUnavailableState />}
+                                    : <ServerFolderUnavailableState addressUnknown={!checkoutWorkspace} />}
                             </React.Suspense>
                         </RetainedPanelSurface>
                     ) : null}

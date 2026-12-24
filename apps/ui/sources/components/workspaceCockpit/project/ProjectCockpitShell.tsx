@@ -229,7 +229,7 @@ function ProjectCockpitPage(props: ProjectCockpitShellProps & Pick<ProjectSurfac
     if (props.surface === 'scripts') {
         const scriptsWorkspace = checkoutWorkspace ? resolveProjectScriptsWorkspace(checkoutWorkspace) : null;
         return scriptsWorkspace ? <ProjectScriptsBody workspace={scriptsWorkspace} testID="project-scripts-screen" onOpenServices={openServices} outputScopeId={props.scopeId} />
-            : <ServerFolderUnavailableState />;
+            : <ServerFolderUnavailableState addressUnknown={!checkoutWorkspace} />;
     }
 
     if (props.surface === 'context') {
