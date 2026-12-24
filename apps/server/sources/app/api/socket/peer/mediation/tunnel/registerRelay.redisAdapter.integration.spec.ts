@@ -276,7 +276,14 @@ async function startCluster(relayCaps: Readonly<{
         partitionRedisA: () => redisAProxy.partition(),
         healRedisA: async () => {
             redisAProxy.heal();
-            await waitForCondition(() => redisA.status === "ready");
+            // The grant check and the replica's subscriber have their own connections, each back on its own clock.
+            // Until then a new tunnel is refused with "route_unavailable", as during the partition.
+            const admission = admissionRedisByIo.get(ioA);
+            await waitForCondition(() => redisA.status === "ready" && (!admission || admission.status === "ready"));
+            await vi.waitFor(async () => {
+                const sockets = await ioA.timeout(500).fetchSockets();
+                expect(sockets.some(socket => !ioA.sockets.sockets.has(socket.id))).toBe(true);
+            }, { timeout: 6_000 });
         },
         close: async () => {
             await ioA.close();
