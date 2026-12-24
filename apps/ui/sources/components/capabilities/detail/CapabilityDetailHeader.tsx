@@ -34,6 +34,8 @@ export function CapabilityDetailHeader(props: Readonly<{
     monoVerified?: boolean;
     /** Unsaved edits on the page (Save). */
     primaryAction?: PageHeaderPrimaryAction;
+    /** The way out of an unsaved draft (Back to the Team it started from). */
+    cancelAction?: PageHeaderPrimaryAction;
     testID: string;
 }>): React.ReactElement {
     const meta = React.useMemo(() => {
@@ -61,6 +63,7 @@ export function CapabilityDetailHeader(props: Readonly<{
                 : undefined}
             actionsPlacement="page"
             primaryAction={props.primaryAction}
+            cancelAction={props.cancelAction}
             {...(props.details ? { details: props.details, detailsPlacement: 'column' as const } : {})}
         />
     );
