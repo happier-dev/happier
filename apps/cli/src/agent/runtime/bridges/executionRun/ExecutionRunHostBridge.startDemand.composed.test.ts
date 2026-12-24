@@ -163,4 +163,28 @@ describe('ExecutionRunHostBridge new Run demand', () => {
       }
     } });
   });
+
+  it('reports a failed Run as an operation when somebody started it, and not when Happier only wanted a title', async () => {
+    const agentTargetKey = 'agent:test.c42.attribution/agent';
+    await withAdmittedSessionRun({ directOwner: true, accountSettings: {
+      backgroundTasksDefaultRunnerV1: { v: 1, modelSelection: { agentTargetKey, providerConnectionId: null, modelId: 'default' } },
+    }, run: async fixture => {
+      fixture.nativeOpen.mockRejectedValue(new Error('The Agent refused to open.'));
+      const { requesterWorkAttributionV1 } = fixture;
+      const started = await fixture.start({ requesterWorkAttributionV1 });
+      await fixture.bridge!.waitForTerminal(started.runId);
+      const title = await fixture.start({ requesterWorkAttributionV1,
+        intent: 'task', backendTarget: undefined, permissionMode: 'no_tools', retentionPolicy: 'ephemeral',
+        runClass: 'bounded', ioMode: 'request_response',
+        intentInput: { taskId: 'session_title', input: { userText: 'Review this change', currentTitle: null } },
+      });
+      await fixture.bridge!.waitForTerminal(title.runId);
+      expect(fixture.bridge!.get(started.runId)).toMatchObject({ status: 'failed' });
+      expect(fixture.bridge!.get(title.runId)).toMatchObject({ status: 'failed' });
+      const { accountId, machineId } = requesterWorkAttributionV1;
+      const operations = await fixture.bridge!.projectSetupOperations.list({ accountId, machineId });
+      expect(operations.map(({ operationId, state }) => ({ operationId, state })))
+        .toEqual([{ operationId: started.runId, state: 'failed' }]);
+    } });
+  });
 });

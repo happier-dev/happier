@@ -1,4 +1,5 @@
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions';
+import { readExecutionRunBackgroundTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import type { ActionOperationDomainOwner, ActionOperationOwnerUpdate, ActionOperationScope, ActionOperationQueryScope } from '@/daemon/actionOperations/actionOperationTypes';
 import { normalizeWorkspaceRootPathV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { createActionOperationSetupReview } from '@/daemon/actionOperations/actionOperationSetupReview';
@@ -85,10 +86,18 @@ export function createExecutionRunProjectSetup(input: Readonly<{
   readRun(): ExecutionRunState | undefined;
   publish(): void;
 }>) {
-  return createExecutionRunProjectSetupProjection({ ...input, readBaseSnapshot() {
+  const setup = createExecutionRunProjectSetupProjection({ ...input, readBaseSnapshot() {
     const run = input.readRun();
     if (!run) return null;
     return projectExecutionRunSetupBase(run, input.scope);
+  } });
+  const run = input.readRun();
+  const task = run && readExecutionRunBackgroundTaskIdV1(run);
+  if (!task || task === 'scm_commit_message') return setup;
+  // Nobody started this Run, so it is shown only for a Project preparation somebody has to answer.
+  return Object.freeze({ ...setup, snapshot(base?: Parameters<typeof setup.snapshot>[0]) {
+    const snapshot = setup.snapshot(base);
+    return snapshot?.domainRef ? snapshot : null;
   } });
 }
 

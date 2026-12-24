@@ -5900,6 +5900,9 @@ launch still enforces the chosen policy. Replay reports an unsupported summary r
 through the existing failure result so the person can choose a compatible
 runner or replay recent messages. Pi declares no-tools support as false and
 refuses an exclusive empty tool allowlist before native launch.
+A Run for a session title, dictation cleanup or memory hint has no Action
+operation of its own unless its Project needs preparing, so its failure stays
+with the task and never asks for attention.
 
 The commit message stores its choice in the Account setting
 `scmCommitMessageGeneratorRunnerV1` (null is Auto). The 0.2 Agent id
