@@ -73,6 +73,13 @@ describe.each(['web', 'ios'] as const)('forgetting on %s', (os) => {
         expect(loadChangesCursor({ ...scope, accountId: 'account-b' })).toBe('8');
     });
 
+    it('spares an Account that signed in again since', async () => {
+        const device = await openDevice(os);
+        await device.forgetStoredAccounts({ homeIds: ['srv_a'], except: [b] });
+        expect(await device.held(a)).toEqual(nothing);
+        expect(await device.held(b)).toEqual(everything);
+    });
+
     it('removes what waits for every Account of a forgotten Home', async () => {
         const device = await openDevice(os);
         await device.forgetStoredAccounts({ homeIds: ['srv_a'] });
@@ -80,4 +87,21 @@ describe.each(['web', 'ios'] as const)('forgetting on %s', (os) => {
         expect(await device.held(b)).toEqual(nothing);
         expect(await device.held(elsewhere)).toEqual(everything);
     });
+});
+
+it('says when the browser could not remove its records, and removes them when it is asked again', async () => {
+    const device = await openDevice('web');
+    // The browser gives up on one removal, as it does when its disk is full.
+    const refused = vi.spyOn(IDBObjectStore.prototype, 'getAllKeys').mockImplementationOnce(function (this: IDBObjectStore) {
+        const request = this.count();
+        this.transaction.abort();
+        return request as never;
+    });
+    try {
+        expect(await device.forgetStoredAccounts({ homeIds: ['srv_a'] }).then(() => 'removed', () => 'refused')).toBe('refused');
+        expect(refused).toHaveBeenCalled();
+        await device.forgetStoredAccounts({ homeIds: ['srv_a'] });
+        expect(await device.held(a)).toEqual(nothing);
+        expect(await device.held(elsewhere)).toEqual(everything);
+    } finally { refused.mockRestore(); }
 });

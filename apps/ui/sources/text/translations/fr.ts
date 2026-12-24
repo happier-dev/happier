@@ -17209,6 +17209,8 @@ settingsSession: {
     deleteAccountFinishing: "Tu es déconnecté, et plus personne ne peut ouvrir ton contenu. Ton Home supprime les données restantes.",
     deleteAccountFinishingCleanupFailed: "Ton compte est en cours de suppression, et plus personne ne peut ouvrir ton contenu. Cet appareil n’a pas pu terminer la déconnexion. Réessaie pour effacer ses informations de connexion.",
     deleteAccountDeletedTitle: "Compte supprimé",
+    storedDataKeptTitle: "Des données restent sur cet appareil",
+    storedDataKeptBody: "Happier n’a pas pu effacer tout ce qu’il gardait ici. Des brouillons, des messages non envoyés et des listes enregistrées peuvent encore se trouver sur cet appareil.",
     deleteAccountCleanupFailedTitle: "Compte supprimé",
     deleteAccountOauthRevokeUnconfirmed: "Happier a supprimé ton compte, mais n’a pas pu confirmer la révocation de l’accès par tous les fournisseurs OAuth connectés. Ouvre les paramètres de chaque fournisseur et révoque l’accès de Happier.",
     deleteAccountCleanupFailed: "Le Home a confirmé la suppression, mais cet appareil n’a pas pu terminer l’effacement des données locales. Rouvre Happier et déconnecte-toi si le compte apparaît encore.",

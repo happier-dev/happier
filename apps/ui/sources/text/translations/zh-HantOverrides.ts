@@ -14373,6 +14373,8 @@ settingsSession: {
         deleteAccountFinishing: "你已登出，任何人都無法再開啟你的內容。你的 Home 正在刪除剩餘資料。",
         deleteAccountFinishingCleanupFailed: "正在刪除你的帳戶，任何人都無法再開啟你的內容。此裝置未能完成登出。請重試以清除此裝置的登入資訊。",
         deleteAccountDeletedTitle: "帳戶已刪除",
+        storedDataKeptTitle: "此裝置上仍有資料",
+        storedDataKeptBody: "Happier 未能刪除此處儲存的全部資料。草稿、未傳送的訊息和已儲存的清單可能仍在此裝置上。",
         deleteAccountCleanupFailedTitle: "帳戶已刪除",
         deleteAccountOauthRevokeUnconfirmed: "Happier 已刪除你的帳戶，但無法確認所有已連接的 OAuth 提供者都已撤銷存取權限。請開啟各提供者的帳戶設定，手動撤銷 Happier 的存取權限。",
         deleteAccountCleanupFailed: "Home已確認刪除，但此裝置未能完成本機資料清理。請重新開啟 Happier；如果仍顯示此帳戶，請登出。",

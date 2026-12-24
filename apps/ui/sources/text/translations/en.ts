@@ -19555,6 +19555,8 @@ const enSettingsAccount = {
   deleteAccountFinishing: "You’re signed out, and nobody can open your content any more. Your Home is deleting the remaining data.",
   deleteAccountFinishingCleanupFailed: "Your account is being deleted, and nobody can open your content any more. This device couldn’t finish signing out. Retry to clear its sign-in.",
   deleteAccountDeletedTitle: 'Account deleted',
+  storedDataKeptTitle: "Some data is still on this device",
+  storedDataKeptBody: "Happier couldn’t delete everything it kept here. Drafts, unsent messages and saved lists can still be on this device.",
   deleteAccountCleanupFailedTitle: 'Account deleted',
   deleteAccountOauthRevokeUnconfirmed: 'Happier deleted your account, but could not confirm that every connected OAuth provider revoked access. Open each provider’s account settings and revoke Happier there.',
   deleteAccountCleanupFailed:

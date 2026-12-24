@@ -15,6 +15,8 @@ import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/se
 import { forgetUnusedHomeClientCertificate } from '@/sync/runtime/homeClientCertificates/runtime';
 import { forgetSavedHomeCertificateSelection } from '@/hooks/home/useHomeClientCertificate';
 import { forgetStoredAccounts, storedHomeIds } from '@/sync/domains/state/forgetStoredAccounts';
+import { forgetLastSignInMethod } from '@/sync/domains/state/onboardingUiState';
+import { offerStoredAccountsRemovalAgain } from '@/components/settings/account/offerStoredAccountsRemovalAgain';
 import { loadExpoPushTokensToUnregister } from '@/sync/domains/state/pushTokenRegistration';
 import { unregisterPushTokenForHomeBestEffort } from '@/sync/engine/account/syncAccount';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -147,7 +149,12 @@ async function removeStoppedServerProfile(
     if (getServerProfileById(profileId)) {
         await removeServerProfile(profileId);
     }
-    await forgetStoredAccounts({ homeIds });
+    // The Home is gone already; the person hears what this device could not remove once the rest is done.
+    const removed = await forgetStoredAccounts({ homeIds }).then(() => true, cause => {
+        console.warn('[storage] Some data of a forgotten Home could not be removed from this device.', cause);
+        return false;
+    });
+    forgetLastSignInMethod();
     const addresses = profile ? resolveRetainedHomeAddresses(profile) : [serverUrl];
     const origins = new Set(addresses.map(address => resolveHomeClientCertificateOrigin(address)).filter(origin => origin !== null));
     if (origins.size > 0) {
@@ -162,5 +169,6 @@ async function removeStoppedServerProfile(
         pushCleanupTargets.map(async (target) =>
             await unregisterPushTokenForHomeBestEffort(target)),
     ), { tag: 'removeServerProfileUiAction.unregisterPushToken' });
+    if (!removed) fireAndForget(offerStoredAccountsRemovalAgain({ homeIds }), { tag: 'removeServerProfileUiAction.removeStoredAgain' });
     return { kind: 'completed' };
 }

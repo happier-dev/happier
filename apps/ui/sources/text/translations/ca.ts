@@ -16436,6 +16436,8 @@ settingsSession: {
         deleteAccountFinishing: "Has tancat la sessió i ja ningú no pot obrir el teu contingut. El teu Home està suprimint les dades restants.",
         deleteAccountFinishingCleanupFailed: "El teu compte s’està suprimint i ja ningú no pot obrir el teu contingut. Aquest dispositiu no ha pogut acabar de tancar la sessió. Torna-ho a provar per esborrar-ne les dades d’inici de sessió.",
         deleteAccountDeletedTitle: "Compte suprimit",
+        storedDataKeptTitle: "Encara queden dades en aquest dispositiu",
+        storedDataKeptBody: "Happier no ha pogut esborrar tot el que desava aquí. Pot ser que encara hi hagi esborranys, missatges sense enviar i llistes desades en aquest dispositiu.",
         deleteAccountCleanupFailedTitle: "Compte suprimit",
         deleteAccountOauthRevokeUnconfirmed: "Happier ha suprimit el teu compte, però no ha pogut confirmar que tots els proveïdors OAuth connectats hagin revocat l’accés. Obre la configuració de cada proveïdor i revoca-hi l’accés de Happier.",
         deleteAccountCleanupFailed: "El Home ha confirmat la supressió, però aquest dispositiu no ha pogut acabar d’esborrar les dades locals. Torna a obrir Happier i tanca la sessió si el compte encara apareix.",

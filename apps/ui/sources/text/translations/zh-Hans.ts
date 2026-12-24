@@ -16873,6 +16873,8 @@ settingsSession: {
     deleteAccountFinishing: "你已退出登录，任何人都无法再打开你的内容。你的 Home 正在删除剩余数据。",
     deleteAccountFinishingCleanupFailed: "正在删除你的账户，任何人都无法再打开你的内容。此设备未能完成退出登录。请重试以清除此设备的登录信息。",
     deleteAccountDeletedTitle: "账户已删除",
+    storedDataKeptTitle: "此设备上仍有数据",
+    storedDataKeptBody: "Happier 未能删除此处保存的全部数据。草稿、未发送的消息和已保存的列表可能仍在此设备上。",
     deleteAccountCleanupFailedTitle: "账户已删除",
     deleteAccountOauthRevokeUnconfirmed: "Happier 已删除你的账户，但无法确认所有已连接的 OAuth 提供商都已撤销访问权限。请打开每个提供商的账户设置，手动撤销 Happier 的访问权限。",
     deleteAccountCleanupFailed: "Home已确认删除，但此设备未能完成本地数据清理。请重新打开 Happier；如果仍显示此账户，请退出登录。",

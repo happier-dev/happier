@@ -416,8 +416,13 @@ export function AuthProvider({ children, initialCredentials }: { children: React
             setIsAuthenticated(false);
             await switchConnectionToActiveServer();
             // This device is signed out already; what it could not remove must not keep the Homes from hearing it.
+            const storedAccounts = { homeIds: listServerProfiles().flatMap(profile => storedHomeIds(resolveServerProfileScopeId(profile))) };
             await Promise.all([
-                forgetStoredAccounts({ homeIds: listServerProfiles().flatMap(profile => storedHomeIds(resolveServerProfileScopeId(profile))) }),
+                forgetStoredAccounts(storedAccounts).catch(async cause => {
+                    console.warn('[storage] Some data of the forgotten Accounts could not be removed from this device.', cause);
+                    const { offerStoredAccountsRemovalAgain } = await import('@/components/settings/account/offerStoredAccountsRemovalAgain');
+                    fireAndForget(offerStoredAccountsRemovalAgain(storedAccounts), { tag: 'AuthContext.logout.removeStoredAgain' });
+                }),
                 ...signedInHomes.map(async home => {
                     const scope = homeAccountCredentialScope(home.serverId, home.credentials.token);
                     if (scope) await removeRunnerCreatorCustodyForAccount(scope);

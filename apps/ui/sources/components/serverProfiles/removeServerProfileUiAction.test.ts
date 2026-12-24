@@ -555,4 +555,29 @@ describe('removeServerProfileUiAction — this computer stops serving the Home f
         expect(accounts.map(account => persistence.loadPendingAccountSettings(account))).toEqual([{}, {}, { useProfiles: true }, { useProfiles: true }]);
         localStorageHandle.restore();
     });
+
+    it('forgets the Home, says that data stayed on this device, and offers to remove it again', async () => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        const localStorageHandle = installLocalStorageMock();
+        const profiles = await import('@/sync/domains/server/serverProfiles');
+        const profile = await profiles.upsertServerProfile({ serverUrl: 'https://kept-data.example.test', name: 'Kept data' });
+        const { lastSignInMethodState } = await import('@/sync/domains/state/onboardingUiState');
+        lastSignInMethodState.set('method', 'key_challenge');
+        const stored = await import('@/sync/domains/state/forgetStoredAccounts');
+        // The browser refuses its database when the Home is forgotten and at the first retry.
+        const forget = vi.spyOn(stored, 'forgetStoredAccounts')
+            .mockRejectedValueOnce(new Error('QuotaExceededError')).mockRejectedValueOnce(new Error('QuotaExceededError'));
+        modalSpies.confirms = 0;
+        modalSpies.confirmAnswers = [true, true];
+
+        const { removeServerProfileUiAction } = await import('./removeServerProfileUiAction');
+        await expect(removeServerProfileUiAction({ profileId: profile.id, serverUrl: profile.serverUrl })).resolves.toEqual({ kind: 'completed' });
+
+        await vi.waitFor(() => expect(forget).toHaveBeenCalledTimes(3));
+        expect(modalSpies.confirms).toBe(2);
+        expect(new Set(forget.mock.calls.map(([accounts]) => JSON.stringify(accounts.homeIds))).size).toBe(1);
+        expect(profiles.getServerProfileById(profile.id)).toBeNull();
+        expect(lastSignInMethodState.read('method') ?? undefined).toBeUndefined();
+        localStorageHandle.restore();
+    });
 });

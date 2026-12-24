@@ -89,6 +89,33 @@ describe('AuthContext archive operation retirement', () => {
         }
     });
 
+    it('offers the removal again after a sign-out everywhere, and spares an Account that signed in meanwhile', async () => {
+        const { homeA, homeB, credentialsA, credentialsB } = await prepareHomes();
+        await setActiveServerId(homeA.serverId);
+        const { settingsParse } = await import('@/sync/domains/settings/settings');
+        const { loadAccountSettings, saveAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
+        const stored = await import('@/sync/domains/state/forgetStoredAccounts');
+        const { Modal } = await import('@/modal');
+        const [a, b] = [{ serverId: homeA.serverId, accountId: 'account-a' }, { serverId: homeB.serverId, accountId: 'account-b' }];
+        // The browser refuses its database once.
+        const forget = vi.spyOn(stored, 'forgetStoredAccounts').mockRejectedValueOnce(new Error('QuotaExceededError'));
+        const confirm = vi.spyOn(Modal, 'confirm').mockImplementationOnce(async () => {
+            // Another tab signs in at Home B while the question is open.
+            await TokenStorage.setCredentialsForServerUrl(homeB.serverUrl, homeB, credentialsB);
+            saveAccountSettings(b, settingsParse({ useProfiles: true }), 4);
+            return true;
+        });
+        const screen = await renderScreen(<AuthProvider initialCredentials={credentialsA}><></></AuthProvider>);
+        try {
+            saveAccountSettings(a, settingsParse({ useProfiles: true }), 3);
+            await act(async () => { await expect(getCurrentAuth()!.logout({ scope: 'all-credentials' })).resolves.toMatchObject({ kind: 'completed' }); });
+            await vi.waitFor(() => expect(loadAccountSettings(a).version).toBeNull());
+            expect(confirm).toHaveBeenCalledOnce();
+            expect(forget).toHaveBeenCalledTimes(2);
+            expect(loadAccountSettings(b).version).toBe(4);
+        } finally { await screen.unmount(); }
+    });
+
     it.each([['focused-home', true], ['all-credentials', false]] as const)('after a %s logout this device still holds the saved settings: %s', async (scope, kept) => {
         const { homeA, homeB, credentialsA } = await prepareHomes();
         await setActiveServerId(homeA.serverId);

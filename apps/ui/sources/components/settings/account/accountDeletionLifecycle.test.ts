@@ -71,6 +71,19 @@ describe('completeAccountDeletion', () => {
     }
     expect([loadAccountSettings(other).version, loadPendingAccountSettings(other)]).toEqual([3, { useProfiles: true }]);
   });
+  it('says when this device could not remove what it kept, and a retry removes only that', async () => {
+    const forget = await import('@/sync/domains/state/forgetStoredAccounts');
+    // The browser refuses its database once.
+    const stored = vi.spyOn(forget, 'forgetStoredAccounts').mockRejectedValueOnce(new Error('QuotaExceededError'));
+    const remote = vi.fn(async () => ({ status: 'deleted' as const, unconfirmedExternalSteps: [] }));
+    const logout = vi.fn(async (o?: Readonly<{ beforeMutation?: () => void | Promise<void> }>) => { await o?.beforeMutation?.(); return { kind: 'completed' as const }; });
+    const failure = await completeAccountDeletion({ target, deleteCurrentAccount: remote, replace: vi.fn(), logout }).catch(error => error);
+    expect(failure).toBeInstanceOf(AccountDeletedLocalCleanupError);
+    await expect((failure as AccountDeletedLocalCleanupError).retryLocalCleanup()).resolves.toMatchObject({ kind: 'completed', erasure: { status: 'deleted' } });
+    expect(remote).toHaveBeenCalledOnce();
+    expect(logout).toHaveBeenCalledOnce();
+    expect(stored).toHaveBeenCalledTimes(2);
+  });
   it.each([['is deleted', undefined], ['could not be deleted', 'key_challenge']] as const)('when the Account %s, the next sign-in here is offered as last time: %s', async (_name, method) => {
     const { lastSignInMethodState } = await import('@/sync/domains/state/onboardingUiState');
     lastSignInMethodState.set('method', 'key_challenge');

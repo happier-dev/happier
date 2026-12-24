@@ -17444,6 +17444,8 @@ settingsSession: {
         deleteAccountFinishing: "Du bist abgemeldet, und niemand kann deine Inhalte mehr öffnen. Dein Home löscht die restlichen Daten.",
         deleteAccountFinishingCleanupFailed: "Dein Konto wird gelöscht, und niemand kann deine Inhalte mehr öffnen. Die Abmeldung auf diesem Gerät konnte nicht abgeschlossen werden. Versuche es erneut, um die Anmeldedaten hier zu entfernen.",
         deleteAccountDeletedTitle: "Konto gelöscht",
+        storedDataKeptTitle: "Auf diesem Gerät sind noch Daten",
+        storedDataKeptBody: "Happier konnte nicht alles löschen, was hier gespeichert war. Entwürfe, nicht gesendete Nachrichten und gespeicherte Listen können noch auf diesem Gerät sein.",
         deleteAccountCleanupFailedTitle: "Konto gelöscht",
         deleteAccountOauthRevokeUnconfirmed: "Happier hat dein Konto gelöscht, konnte aber den Widerruf des Zugriffs bei allen verbundenen OAuth-Anbietern nicht bestätigen. Öffne die Kontoeinstellungen der Anbieter und widerrufe dort den Zugriff für Happier.",
         deleteAccountCleanupFailed: "Das Home hat die Löschung bestätigt, aber dieses Gerät konnte die lokalen Daten nicht vollständig entfernen. Öffne Happier erneut und melde dich ab, falls das Konto noch erscheint.",

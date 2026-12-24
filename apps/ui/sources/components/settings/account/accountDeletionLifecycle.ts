@@ -47,6 +47,8 @@ export async function completeAccountDeletion(params: Readonly<{
 }>): Promise<AccountDeletionLifecycleResult> {
     let erasure: AccountErasureResponseV1 | null = null;
     let manualRevokeRequired = false;
+    /** Set once this device has signed out; a retry then repeats only what it could not remove. */
+    let signedOut: AuthCredentialLifecycleResult | null = null;
     const abortError = () => {
         const error = new Error('account_deletion_canceled');
         error.name = 'AbortError';
@@ -60,7 +62,7 @@ export async function completeAccountDeletion(params: Readonly<{
     const attempt = async (deleteRemotely: boolean): Promise<AccountDeletionLifecycleResult> => {
         try {
             if (deleteRemotely && !params.target.isCurrent()) throw abortError();
-            const lifecycle = await params.logout({
+            const lifecycle = signedOut ?? await params.logout({
                 localOnly: true,
                 beforeMutation: async () => {
                     if (deleteRemotely) {
@@ -105,9 +107,10 @@ export async function completeAccountDeletion(params: Readonly<{
                 },
             });
             if (erasure && lifecycle.kind === 'completed') {
+                signedOut = lifecycle;
+                forgetLastSignInMethod();
                 const { serverId, accountId } = params.target.scope;
                 await forgetStoredAccounts({ homeIds: storedHomeIds(serverId), accountId });
-                forgetLastSignInMethod();
                 await TokenStorage.forgetNativeConfirmedAccountErasure(params.target.scope);
             }
             return { ...lifecycle, erasure, ...(manualRevokeRequired ? { manualRevokeRequired: true as const } : {}) };

@@ -17459,6 +17459,8 @@ settingsSession: {
     deleteAccountFinishing: "Sua sessão foi encerrada e ninguém mais pode abrir seu conteúdo. Seu Home está excluindo os dados restantes.",
     deleteAccountFinishingCleanupFailed: "Sua conta está sendo excluída e ninguém mais pode abrir seu conteúdo. Este dispositivo não conseguiu terminar de encerrar a sessão. Tente novamente para limpar os dados de login dele.",
     deleteAccountDeletedTitle: "Conta excluída",
+    storedDataKeptTitle: "Ainda há dados neste dispositivo",
+    storedDataKeptBody: "O Happier não conseguiu apagar tudo o que guardava aqui. Rascunhos, mensagens não enviadas e listas salvas ainda podem estar neste dispositivo.",
     deleteAccountCleanupFailedTitle: "Conta excluída",
     deleteAccountOauthRevokeUnconfirmed: "O Happier excluiu sua conta, mas não conseguiu confirmar que todos os provedores OAuth conectados revogaram o acesso. Abra as configurações de cada provedor e revogue o acesso do Happier.",
     deleteAccountCleanupFailed: "O Home confirmou a exclusão, mas este dispositivo não conseguiu terminar de limpar os dados locais. Reabra o Happier e saia se a conta ainda aparecer.",

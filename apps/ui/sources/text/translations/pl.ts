@@ -17184,6 +17184,8 @@ settingsSession: {
     deleteAccountFinishing: "Wylogowano cię i nikt nie może już otworzyć twoich treści. Twój Home usuwa pozostałe dane.",
     deleteAccountFinishingCleanupFailed: "Twoje konto jest usuwane i nikt nie może już otworzyć twoich treści. Na tym urządzeniu nie udało się dokończyć wylogowania. Spróbuj ponownie, aby usunąć z niego dane logowania.",
     deleteAccountDeletedTitle: "Konto usunięte",
+    storedDataKeptTitle: "Na tym urządzeniu są jeszcze dane",
+    storedDataKeptBody: "Happier nie mógł usunąć wszystkiego, co tu przechowywał. Szkice, niewysłane wiadomości i zapisane listy mogą nadal być na tym urządzeniu.",
     deleteAccountCleanupFailedTitle: "Konto usunięte",
     deleteAccountOauthRevokeUnconfirmed: "Happier usunął Twoje konto, ale nie mógł potwierdzić cofnięcia dostępu u wszystkich połączonych dostawców OAuth. Otwórz ustawienia konta u każdego dostawcy i cofnij tam dostęp Happier.",
     deleteAccountCleanupFailed: "Home potwierdził usunięcie, ale to urządzenie nie zakończyło czyszczenia danych lokalnych. Otwórz Happier ponownie i wyloguj się, jeśli konto nadal jest widoczne.",
