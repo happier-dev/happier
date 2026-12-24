@@ -3758,15 +3758,17 @@ export function createCodexAppServerRuntime(
     publishedThreadId = null;
     nativeReadyThreadId = null;
     startedEmptyThreadPolicyKey = null;
-    let disposeHost = Promise.resolve();
-    if (!hostDisposed && params.host.dispose) {
-      hostDisposed = true;
-      disposeHost = params.host.dispose();
-    }
-    await Promise.all([
-      currentClient?.dispose() ?? Promise.resolve(),
-      disposeHost,
+    const releasesHost = !hostDisposed && params.host.dispose !== undefined;
+    if (releasesHost) hostDisposed = true;
+    const [clientRelease, hostRelease] = await Promise.allSettled([
+      currentClient?.dispose(),
+      releasesHost ? params.host.dispose?.() : undefined,
     ]);
+    // What did not end stays here for the next Stop.
+    if (clientRelease.status === 'rejected') client ??= currentClient;
+    if (hostRelease.status === 'rejected') hostDisposed = false;
+    if (clientRelease.status === 'rejected') throw clientRelease.reason;
+    if (hostRelease.status === 'rejected') throw hostRelease.reason;
   };
 
   const buildConnectedServiceRuntimeIdentity = (

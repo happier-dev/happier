@@ -4425,6 +4425,8 @@ export function createClaudeUnifiedTerminalTurnOperations(
         }
       } catch (error) {
         terminalHostDisposeError = error;
+        // The terminal still runs; the next Stop closes this same one.
+        state.handle = handle;
         params.ctx.logger.warn('[ClaudeUnifiedTerminal] terminal host dispose failed', { error });
       } finally {
         try {

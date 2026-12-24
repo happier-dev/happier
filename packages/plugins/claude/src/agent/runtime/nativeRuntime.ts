@@ -11,6 +11,7 @@ import type {
   AgentRuntimeContext,
   AgentRuntimeFactory,
   AgentPermissionIntent,
+  AgentSessionDisposeReason,
   AgentSessionModel,
   AgentSessionOpenRequest,
   AgentSessionProviderBinding,
@@ -553,6 +554,17 @@ function readClaudeSessionCompactionCapability(mode: 'agentSdk' | 'unifiedTermin
   return AGENT_DEFINITION.core.runtimeKinds.byKind[mode].overrides.sessionCapabilities.compaction;
 }
 
+/** A release in progress is shared, a finished one isn't repeated, and one that failed can be tried again. */
+function createClaudeRelease(
+  release: (reason?: AgentSessionDisposeReason) => Promise<void>,
+): (reason?: AgentSessionDisposeReason) => Promise<void> {
+  let attempt: Promise<void> | null = null;
+  return reason => attempt ??= release(reason).catch((error: unknown) => {
+    attempt = null;
+    throw error;
+  });
+}
+
 /**
  * Native AgentRuntime projection over Claude's provider operations. This consumes the operation
  * owner directly: the reachable native path never constructs or adapts a predecessor session
@@ -567,6 +579,13 @@ export function createClaudeNativeSessionRuntimeFromOperations(
   const listeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
   let sequence = 0;
   let disposed = false;
+  const release = createClaudeRelease(async (reason) => {
+    try {
+      await operations.disposeProviderSession(reason ?? 'runtime_recovery');
+    } finally {
+      await onDispose?.();
+    }
+  });
   let appliedConfiguration = request.configuration;
   let currentProviderBinding = request.providerBinding;
   let bufferedEvents: AgentSessionPreAdmissionBuffer<NativeSessionEventInput> | null = null;
@@ -1278,7 +1297,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
       return { dispose: () => { listeners.delete(listener); } };
     },
     async dispose(reason) {
-      if (disposed) return;
+      if (disposed) return await release(reason);
       disposed = true;
       bufferedEvents?.dispose();
       bufferedEvents = null;
@@ -1293,11 +1312,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
       modelsBinding?.dispose();
       modelListeners.clear();
       listeners.clear();
-      try {
-        await operations.disposeProviderSession(reason ?? 'runtime_recovery');
-      } finally {
-        await onDispose?.();
-      }
+      await release(reason);
     },
   };
 }
@@ -1308,6 +1323,7 @@ function createClaudeExecutionRunConversationFromOperations(
 ): AgentExecutionRunConversationRuntimeV1 {
   const listeners = new Set<Parameters<AgentExecutionRunConversationRuntimeV1['watch']>[0]>();
   let disposed = false;
+  const release = createClaudeRelease(async () => await operations.disposeProviderSession('runtime_recovery'));
   let bufferedEvents: AgentSessionPreAdmissionBuffer<AgentExecutionRunConversationEventV1> | null = null;
   let steering = false;
   const { emit, prepareReplay } = createAgentSessionPreAdmissionOutput((event, emittedAtMs = Date.now()) => {
@@ -1390,13 +1406,13 @@ function createClaudeExecutionRunConversationFromOperations(
       return { dispose: () => { listeners.delete(listener); } };
     },
     async dispose() {
-      if (disposed) return;
+      if (disposed) return await release();
       disposed = true;
       bufferedEvents?.dispose();
       bufferedEvents = null;
       unsubscribe();
       listeners.clear();
-      await operations.disposeProviderSession('runtime_recovery');
+      await release();
     },
   };
 }

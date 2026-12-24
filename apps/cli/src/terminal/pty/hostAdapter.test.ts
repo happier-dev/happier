@@ -656,6 +656,25 @@ describe('createPtyTerminalHostAdapter', () => {
     });
   });
 
+  it('keeps an Agent that did not end at the first Stop for the next one', async () => {
+    let refusals = 1;
+    const agent = Object.assign(new FakePtyProcess(), {
+      async terminateTree() {
+        if (refusals-- > 0) throw new Error('The Agent did not end');
+        agent.emitExit({ exitCode: 0 });
+      },
+    });
+    const adapter = createPtyTerminalHostAdapter({ ptyProvider: createFakeProviderWithProcess(() => agent).provider });
+    const handle = await adapter.createOrAttachHost({
+      sessionName: 'second-stop', workingDirectory: '/repo', spawnArgv: ['agent'], spawnEnv: {}, isolatedEnv: true,
+    });
+
+    await expect(adapter.dispose(handle)).rejects.toThrow();
+    await expect(adapter.evaluateLiveness(handle)).resolves.toMatchObject({ paneDead: false });
+    await adapter.dispose(handle);
+    expect(refusals).toBe(-1);
+  });
+
   it('disposes an exited PTY session automatically before respawning the same session name', async () => {
     const fake = createFakeProvider();
     const adapter = createPtyTerminalHostAdapter({

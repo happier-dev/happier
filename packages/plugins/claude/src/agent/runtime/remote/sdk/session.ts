@@ -1124,6 +1124,16 @@ export function createClaudeAgentSdkTurnOperations(
         steerAvailabilityListener(available);
     };
     let runtimeDisposePromise: Promise<void> | null = null;
+    /** What a Stop could not release; the next Stop tries exactly this again. */
+    let unreleased: Array<Readonly<{ dispose(): Promise<void> }>> = [];
+    const releaseAll = async (owners: ReadonlyArray<Readonly<{ dispose(): Promise<void> }>>): Promise<unknown[]> => {
+        const results = await Promise.allSettled(owners.map(async owner => await owner.dispose()));
+        return results.flatMap((result, index) => {
+            if (result.status === 'fulfilled') return [];
+            unreleased.push(owners[index]!);
+            return [result.reason];
+        });
+    };
     const pendingNativeStarts: Array<Readonly<{
         providerSessionId: string; payload: Readonly<Record<string, unknown>>; observedAt: number;
     }>> = [];
@@ -3639,9 +3649,22 @@ export function createClaudeAgentSdkTurnOperations(
         },
         async disposeProviderSession() {
             if (runtimeDisposePromise) return await runtimeDisposePromise;
+            const failWith = (errors: readonly unknown[]): void => {
+                if (errors.length === 1) throw errors[0];
+                if (errors.length > 1) {
+                    throw new AggregateError(errors, 'Claude SDK session cleanup failed', { cause: errors[0] });
+                }
+            };
+            const alreadyStopped = runtimeDisposed;
             runtimeDisposed = true;
             publishSteerAvailability();
             runtimeDisposePromise = (async () => {
+                if (alreadyStopped) {
+                    const owners = unreleased;
+                    unreleased = [];
+                    failWith(await releaseAll(owners));
+                    return;
+                }
                 await compactionControl.dispose();
                 const queriesToDispose = new Set(
                     providerActivityLedger.getRegisteredQueryOwners()
@@ -3707,23 +3730,18 @@ export function createClaudeAgentSdkTurnOperations(
                 } finally {
                     const hooksToDispose = sessionHookBinding;
                     sessionHookBinding = null;
-                    const hookDisposals = await Promise.allSettled([
-                        ...(pendingLocalHooks ? [pendingLocalHooks.hooks.dispose()] : []),
-                        ...localHooksToDispose.map(scope => scope.hooks.dispose()),
-                        ...(hooksToDispose ? [hooksToDispose.dispose()] : []),
-                    ]);
-                    cleanupErrors.push(...hookDisposals.flatMap(result => result.status === 'rejected' ? [result.reason] : []));
+                    cleanupErrors.push(...await releaseAll([
+                        ...(pendingLocalHooks ? [pendingLocalHooks.hooks] : []),
+                        ...localHooksToDispose.map(scope => scope.hooks),
+                        ...(hooksToDispose ? [hooksToDispose] : []),
+                    ]));
                     await terminalStartupInstructions?.cleanup().catch(() => {
                         params.ctx.logger.warn('[ClaudeAgentSdk] Terminal startup instruction cleanup failed', {
                             error: 'terminal_startup_instruction_cleanup_failed',
                         });
                     });
                     terminalStartupInstructions = undefined;
-                    const queryDisposals = await Promise.allSettled(
-                        Array.from(queriesToDispose, queryToDispose => queryToDispose.dispose()),
-                    );
-                    cleanupErrors.push(...queryDisposals.flatMap(result =>
-                        result.status === 'rejected' ? [result.reason] : []));
+                    cleanupErrors.push(...await releaseAll([...queriesToDispose]));
                     effectiveModelListeners.clear();
                     usageObservationListeners.clear();
                     try {
@@ -3741,13 +3759,11 @@ export function createClaudeAgentSdkTurnOperations(
                         terminalLaunchArgs = undefined;
                     }
                 }
-                if (cleanupErrors.length === 1) throw cleanupErrors[0];
-                if (cleanupErrors.length > 1) {
-                    throw new AggregateError(cleanupErrors, 'Claude SDK session cleanup failed', {
-                        cause: cleanupErrors[0],
-                    });
-                }
-            })();
+                failWith(cleanupErrors);
+            })().catch((error: unknown) => {
+                runtimeDisposePromise = null;
+                throw error;
+            });
             await runtimeDisposePromise;
         },
     };

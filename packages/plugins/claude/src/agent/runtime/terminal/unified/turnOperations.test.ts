@@ -8401,6 +8401,9 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       vi.mocked(terminalHost.service.dispose).mockResolvedValue(undefined);
       await operations.disposeProviderSession();
     }
+    // A terminal that did not close at the first Stop is still there for the second one.
+    const closed = vi.mocked(terminalHost.service.dispose).mock.calls.map(([handle]) => handle);
+    expect(closed).toEqual(disposition === 'failed' ? [closed[0], closed[0]] : [closed[0]]);
   });
 
   it.each([

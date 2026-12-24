@@ -103,6 +103,33 @@ describe('createCodexSharedAppServer', () => {
       } finally { await client.dispose(); }
     } finally { await server.dispose(); }
   });
+  it.skipIf(process.platform === 'win32')('keeps a shared server that did not end for the next Stop', async () => {
+    const processEnv = { HOME: osBoundary.home };
+    let peer: Awaited<ReturnType<typeof createCodexControlSocketFixture>> | undefined;
+    const result = Promise.withResolvers<PluginProcessResult>();
+    const refused = new Error('The server process did not end');
+    const endProcess = vi.fn(async () => { await peer?.close(); result.resolve(versionResult('')); }).mockRejectedValueOnce(refused);
+    const exec = {
+      withSpawnAdmission: admitTestExecSpawn, prepareNativeSocketDirectory: prepareTestNativeSocketDirectory,
+      systemTools: { resolve: async () => ({ executable: { kind: 'systemTool', id: 'codex-cli' } }) },
+      run: async (request: Parameters<ExecService['run']>[0]) => versionResult(request.args.includes('--version') ? 'codex-cli 0.162.1' : ''),
+      clients: { connectJsonRpc: connectFixtureClient },
+      spawn: async (request: Parameters<ExecService['spawn']>[0]) => {
+        const listenUrl = request.args[request.args.indexOf('--listen') + 1]!;
+        peer = await createCodexControlSocketFixture(listenUrl.slice('unix://'.length), message =>
+          message.id === undefined ? undefined : message.method === 'initialize' ? { userAgent: 'codex/0.162.1' } : {});
+        return { wait: () => result.promise, waitForExit: async () => (await result.promise).termination, dispose: endProcess };
+      },
+    } as unknown as ExecService; // Only the native process boundary is substituted.
+    const server = await createCodexSharedAppServer({ exec, processEnv, platform: 'linux' });
+    if (!server) throw new Error('Expected shared server');
+    const client = await server.createClient({ cwd: osBoundary.home, processEnv, configOverrides: [], disableUserMcpServers: false });
+    await client.dispose();
+    await expect(server.dispose()).rejects.toBe(refused);
+    await server.dispose();
+    await server.dispose();
+    expect(endProcess).toHaveBeenCalledTimes(2);
+  });
   it('refuses an exclusive tool list before spawning an unqualified shared runtime', async () => {
     // Exec is the native process boundary. An unsupported binary must never
     // receive the confinement configuration before eligibility is decided.

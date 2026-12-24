@@ -307,7 +307,6 @@ export function createCodexNativeAppServerRuntimeHost(params: Readonly<{
       });
     } } : {}),
     dispose: async () => {
-      if (mediaDisposed) return;
       mediaDisposed = true;
       const sources = await Promise.allSettled(mediaSourceRoots.values());
       mediaSourceRoots.clear();
@@ -669,6 +668,7 @@ function createCodexNativeAppServerConversationRuntime(
   ) => void>();
   let sequence = 0;
   let disposed = false;
+  let release: Promise<void> | null = null;
   let bufferedEvents: AgentSessionPreAdmissionBuffer<Readonly<{
     event: NativeSessionEventInput;
     emittedAtMs: number;
@@ -916,17 +916,24 @@ function createCodexNativeAppServerConversationRuntime(
       return { dispose: () => { listeners.delete(listener); } };
     },
     async dispose() {
-      if (disposed) return;
       disposed = true;
       bufferedEvents?.dispose();
       bufferedEvents = null;
-      try {
-        await onDispose?.();
-        await appServer.dispose('session_closed');
-      } finally {
-        subscription();
-        listeners.clear();
-      }
+      // A release in progress is shared, a finished one isn't repeated, and one that failed can be tried again.
+      release ??= (async () => {
+        try {
+          await onDispose?.();
+        } finally {
+          await appServer.dispose('session_closed').finally(() => {
+            subscription();
+            listeners.clear();
+          });
+        }
+      })().catch((error: unknown) => {
+        release = null;
+        throw error;
+      });
+      await release;
     },
   };
   if (scope.kind === 'session') {

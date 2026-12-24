@@ -478,7 +478,10 @@ export function createPtyTerminalHostAdapter(params?: Readonly<{
       const session = sessions.get(handle.sessionName);
       if (!session) return;
       // The Agent's tree (through its holder), then the terminal.
-      if (!session.ended) await terminals.requestStop({ terminalId: session.terminalId });
+      if (!session.ended && (await terminals.requestStop({ terminalId: session.terminalId })).kind === 'unconfirmed') {
+        // It stays here, so the next Stop can end it.
+        throw new Error(`Failed to end the Agent in terminal ${handle.sessionName}`);
+      }
       closeSession(handle.sessionName, session);
     },
   };

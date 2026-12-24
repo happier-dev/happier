@@ -780,6 +780,50 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     } finally { pendingDrain.resolve(); await operations.resetOrDisposeRuntime(); }
   });
 
+  it('releases the Agent at a second Stop when the first could not, and leaves another Session alone', async () => {
+    const exec = createSdkExecFixture();
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+    // Host services are the plugin's external SDK boundary; no host store is read here.
+    const context = { session: { services: {
+      activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+    } } } as unknown as AgentSessionRuntimeContext;
+    const spawn = exec.spawnClient.getMockImplementation();
+    if (!spawn) throw new Error('Expected the Agent process fixture');
+    const open = async (sessionId: string) => {
+      const agentProcess = { running: true };
+      const release = vi.fn(async () => { agentProcess.running = false; });
+      exec.spawnClient.mockImplementationOnce(async (...args: unknown[]) => ({ ...await spawn(...args), dispose: release }));
+      const operations = createClaudeAgentSdkProviderOperations({ ctx, directory: '/tmp/claude-project', launchEnv: {},
+        happierSessionId: sessionId, permissionMode: 'default' });
+      const runtime = createClaudeNativeSessionRuntimeFromOperations(operations, { kind: 'create', sessionId, cwd: '/tmp/claude-project' }, context);
+      await expect(operations.sendProviderTurnPrompt('hello')).resolves.toEqual({ kind: 'accepted' });
+      return { operations, runtime, release, agentProcess };
+    };
+    const sibling = await open('sdk-sibling');
+    const stopped = await open('sdk-stopped');
+    const refused = new Error('The Agent process did not end');
+    stopped.release.mockRejectedValueOnce(refused);
+
+    await expect(Promise.allSettled([stopped.runtime.dispose('session_closed'), stopped.runtime.dispose('session_closed')]))
+      .resolves.toEqual([{ status: 'rejected', reason: refused }, { status: 'rejected', reason: refused }]);
+    expect(stopped.agentProcess.running).toBe(true);
+    const ending = Promise.withResolvers<void>();
+    stopped.release.mockImplementationOnce(async () => { await ending.promise; stopped.agentProcess.running = false; });
+    const bothStops = Promise.all([stopped.runtime.dispose('session_closed'), stopped.runtime.dispose('session_closed')]);
+    await vi.waitFor(() => expect(stopped.release).toHaveBeenCalledTimes(2));
+    ending.resolve();
+    await bothStops;
+    expect(stopped.agentProcess.running).toBe(false);
+    const releases = stopped.release.mock.calls.length;
+    await stopped.runtime.dispose('session_closed');
+    expect(stopped.release).toHaveBeenCalledTimes(releases);
+
+    expect(sibling.agentProcess.running).toBe(true);
+    await expect(sibling.operations.steerProviderTurn('and this')).resolves.toEqual({ kind: 'accepted' });
+    const reopened = await open('sdk-stopped');
+    await Promise.all([sibling.runtime.dispose(), reopened.runtime.dispose()]);
+  });
+
   it.each([undefined, 0])('witnesses native MCP inventory and deduplicated calls through successful SDK completion (queued count %s)', async queuedTurnCount => {
     const exec = createSdkExecFixture();
     const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });

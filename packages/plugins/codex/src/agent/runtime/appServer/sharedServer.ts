@@ -538,10 +538,11 @@ export async function createCodexSharedAppServer(params: Readonly<{
 
   const dispose = async () => {
     if (disposed) return;
-    disposed = true;
     await initialClient?.dispose().catch(() => undefined);
     initialClient = null;
-    await serverProcess?.dispose().catch(() => undefined);
+    // A server that did not end stays here for the next Stop; its connection ends with it.
+    await serverProcess?.dispose();
+    disposed = true;
     await dependencies.removeRuntimeDirectory(runtimeDirectory);
   };
 
