@@ -125,7 +125,7 @@ describe('consented native accounting collector', () => {
             publishNativeBatch: async (_rows, _signal, _links, _held, fact) => {
                 if (fact) told.push(`${fact.sourceRootKey}:${fact.status}`);
                 await new Promise(resolve => setImmediate(resolve));
-                return { acknowledgedCount: 0, coverageConfirmed: false };
+                return { acknowledgedCount: 0 };
             },
             deleteHistory: async () => ({ success: true, deletedEventCount: 0 }),
         });

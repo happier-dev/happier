@@ -22,6 +22,7 @@ import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherP
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { TransactionDeadlineExceededError } from '@/storage/transactionErrors';
+import { createDeferred } from '@/testkit/createDeferred';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { createFakeSocket, getSocketHandler } from '../testkit/socketHarness';
@@ -660,7 +661,7 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
             expect(wakes).toHaveBeenCalledWith({ kind: 'machine', machineId: machine.id });
 
             // Its newer word is never replaced by an older one that was held up.
-            const heldUp = Promise.withResolvers<void>();
+            const heldUp = createDeferred<void>();
             admissions.push(() => heldUp.promise);
             const older = say({ kind: 'busy' });
             await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(renewedAt));

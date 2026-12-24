@@ -23,6 +23,7 @@ import { TeamSummaryV1Schema, resolveTeamAdmissionProjectionV1 } from '@happier-
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams/capabilities';
 import { ExternalActionRequesterInvocationV1Schema, projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { resolveManagedAcquireReviewV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { createPrepareSessionSpawnInput } from './prepareSessionSpawnInput';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -99,7 +100,7 @@ it.each([
   // Without the Pool, the Home would start the computer and not count it toward the Pool's "At most".
   expect(prepared.defaults.managedPresetAcquisition?.selection)
     .toEqual({ kind: 'preset', homeId: 'home', id: 'preset', revision: 4, poolId: 'pool' });
-  expect(prepared.defaults.managedPresetAcquisition?.controller).toEqual(controller);
+  expect(resolveManagedAcquireReviewV1(prepared.defaults.managedPresetAcquisition!).controller).toEqual(controller);
   expect(prepared.input.executionTarget).toEqual({ serverId: 'home', machineId: asks });
 });
 
