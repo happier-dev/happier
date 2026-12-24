@@ -398,6 +398,18 @@ describe('definePlugin', () => {
             .toEqual({ documentation: 'https://example.com/account' });
         expect(plugin.manifest.contributes.connectedAccountDescriptors?.[0]?.authentication)
             .toEqual(declaration.authentication);
+        expect(plugin.manifest.contributes.connectedAccountDescriptors?.[0]?.capabilities).toBeUndefined();
+
+        // A runtime that answers a connection test declares it, wherever it runs and beside what the author declared.
+        const testConnection = async () => ({ status: 'ok' as const });
+        const capabilitiesOf = (definition: object) => definePlugin({
+            id: 'example.tested-connected-account', version: '0.1.0',
+            connectedAccountDescriptors: { account: { declaration: { ...declaration, capabilities: ['usage'] },
+                runtime: {} as PluginConnectedAccountRuntime, ...definition } },
+        }).manifest.contributes.connectedAccountDescriptors?.[0]?.capabilities;
+        expect(capabilitiesOf({})).toEqual(['usage']);
+        expect(capabilitiesOf({ runtime: { testConnection } })).toEqual(['usage', 'connectionTest']);
+        expect(capabilitiesOf({ accountRuntime: { testConnection } })).toEqual(['usage', 'connectionTest']);
     });
 
     it('omits undeclared cold defaults while retaining explicit empty declarations', () => {

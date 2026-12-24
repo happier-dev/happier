@@ -36,6 +36,8 @@ export const QualifiedAccountDetail = React.memo(function QualifiedAccountDetail
         legacyServiceId: ConnectedServiceId | null;
         serverId?: string;
         testConnectionMachineId?: string;
+        /** The service declares a connection test. */
+        offersConnectionTest?: boolean;
         machineId?: string | null;
         providerUsageProfile?: Pick<QualifiedConnectedAccountProfileV4, 'ref' | 'credentialRevision' | 'configurationRevision' | 'kind'>;
     }>,
@@ -72,7 +74,7 @@ export const QualifiedAccountDetail = React.memo(function QualifiedAccountDetail
         <ConnectedAccountActionApprovalNotice execution={connectionTest.execution} testID="connected-account-test-approval-pending" />
         <QualifiedAccountDetailView
             {...props}
-            testConnection={connectionTest.control}
+            testConnection={props.offersConnectionTest ? connectionTest.control : undefined}
             providerEmail={props.identity.email}
             providerAccountId={props.identity.accountId}
             authenticationMachineName={authenticationMachineName}

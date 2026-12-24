@@ -137,6 +137,8 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
     machineId?: string | null;
     /** Test placement uses the selected Machine even when its optional Account augmentation is absent. */
     testConnectionMachineId?: string;
+    /** The service declares a connection test. */
+    offersConnectionTest?: boolean;
     machineSetupSection?: React.ReactNode;
     machineScopeLine?: React.ReactNode;
     /** The selected account retains its page while this controller-owned sign-in runs. */
@@ -473,6 +475,7 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
                 key={JSON.stringify([props.serverId, account.ref.service.pluginId, account.ref.service.localId, account.ref.accountId])}
                 serverId={props.serverId}
                 testConnectionMachineId={props.testConnectionMachineId}
+                offersConnectionTest={props.offersConnectionTest}
                 machineId={props.machineId}
                 machineSetupSection={props.machineSetupSection}
                 machineScopeLine={props.machineScopeLine}

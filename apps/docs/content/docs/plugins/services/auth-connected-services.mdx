@@ -20,6 +20,10 @@ also returns unsupported when the callback is absent; it does not substitute
 `status()` or infer remote success from stored credentials. UI and CLI callers
 use the shared `connectedServices.accounts.testConnection` Action.
 
+`definePlugin` declares the callback for you: the service's descriptor carries
+`connectionTest` when its runtime implements `testConnection`, and an account
+page offers **Test** only for those services.
+
 ## Authentication-mode presentation in development
 
 In unreleased 0.3 development source, a manual authentication mode can declare

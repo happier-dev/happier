@@ -25,6 +25,9 @@ import type { QualifiedConnectedAccountCredentialPayloadV1 } from './qualifiedCo
 /** A service declares this capability when its browser sign-in runs with the OAuth client its Home configured. */
 export const CONNECTED_ACCOUNT_HOME_OAUTH_CLIENT_CAPABILITY = 'homeOAuthClient';
 
+/** The plugin definition declares this for a service whose runtime answers a connection test. */
+export const CONNECTED_ACCOUNT_CONNECTION_TEST_CAPABILITY = 'connectionTest';
+
 const PluginConnectedAccountAuthenticationFieldV2Schema =
   lazyZodSchema(() => z.pipe(PluginSettingFieldV2Schema, z.transform((field) => ({
     ...field,

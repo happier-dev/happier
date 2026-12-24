@@ -4206,7 +4206,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
             status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned', credentialRevision,
             configurationReady: true, configurationRevision: null });
         const other = { ...saved, ref: { service, accountId: 'account-2' } };
-        installDescription({ ...described, accounts: [] });
+        installDescription({ ...described, descriptor: { ...described.descriptor, capabilities: ['connectionTest'] }, accounts: [] });
         storage.getState().applyProfile({ ...profileDefaults, id: 'account-a', connectedAccountsV4: [saved, other] });
         const nativeControl = handleControl;
         let supported = true;

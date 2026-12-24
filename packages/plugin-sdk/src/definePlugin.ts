@@ -1,5 +1,6 @@
 import type { PluginCrewContributionV1 } from '@happier-dev/protocol/plugins/contributions/crews';
 import { preparePluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { CONNECTED_ACCOUNT_CONNECTION_TEST_CAPABILITY } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { EXTERNAL_SESSION_HOOKS_CATALOG_METADATA_KEY } from '@happier-dev/protocol/sessions/external/hookManagementV1';
 import type { ProtocolCollectionContractRefV1 } from './protocol/collectionContractRef.js';
 import { declaresCloudRuntimeBesideAcp } from '@happier-dev/protocol/plugins/contributions/catalog';
@@ -2211,10 +2212,26 @@ const SCM_BACKENDS_ADAPTER = runtimeDefinitionAdapter<PluginScmBackendDefinition
     runtimeReceiverPaths: [['*', 'runtime']],
     register: (api, localId, definition) => api.scm.registerBackend(localId, definition.runtime),
 });
-const CONNECTED_ACCOUNTS_ADAPTER = runtimeDefinitionAdapter<PluginConnectedAccountDefinition>({
+const CONNECTED_ACCOUNTS_RUNTIME_ADAPTER = runtimeDefinitionAdapter<PluginConnectedAccountDefinition>({
     authorKey: 'connectedAccountDescriptors',
     runtimeReceiverPaths: [['*', 'runtime'], ['*', 'accountRuntime']],
     register: (api, localId, definition) => api.connectedAccounts.register(localId, definition.runtime),
+});
+/** A runtime that can test a connection declares it, so an app offers the test only where it can answer. */
+const CONNECTED_ACCOUNTS_ADAPTER: DefinePluginFamilyAdapter = Object.freeze({
+    ...CONNECTED_ACCOUNTS_RUNTIME_ADAPTER,
+    project(input) {
+        const definitions = input.connectedAccountDescriptors as Readonly<Record<string, PluginConnectedAccountDefinition>> | undefined;
+        return {
+            connectedAccountDescriptors: runtimeDefinitionDeclarations(definitions ?? {}).map(declaration => {
+                const definition = definitions![declaration.id]!;
+                return definition.runtime?.testConnection || definition.accountRuntime?.testConnection
+                    ? Object.freeze({ ...declaration,
+                        capabilities: [...new Set([...declaration.capabilities ?? [], CONNECTED_ACCOUNT_CONNECTION_TEST_CAPABILITY])] })
+                    : declaration;
+            }),
+        } as unknown as DefinePluginFamilyProjection;
+    },
 });
 const REQUEST_INTERCEPTORS_ADAPTER = runtimeDefinitionAdapter<PluginRequestInterceptorDefinition>({
     authorKey: 'requestInterceptors',

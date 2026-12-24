@@ -125,7 +125,7 @@ import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHead
 import { resolveConnectedServiceRegistryEntryDisplayName } from '../model/resolveConnectedServiceDisplayName';
 import { ConnectedServiceMark } from '../ConnectedServiceMark';
 import { getConnectedAccountAuthentication, readConnectedServiceDeclaredCapabilities, type ConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
-import { isAccountDirectConnectedAccountModeV1, listConnectedAccountSecretCredentialKeysV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { CONNECTED_ACCOUNT_CONNECTION_TEST_CAPABILITY, isAccountDirectConnectedAccountModeV1, listConnectedAccountSecretCredentialKeysV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { resolveAccountDirectSaveTarget } from './accountDirectSaveTarget';
 import { randomUUID } from '@/platform/randomUUID';
 import { rankConnectedAccountSetupModes, resolveConnectedAccountLeadModeId, resolveConnectedAccountSetupMode } from '../setup/rankConnectedAccountSetupModes';
@@ -2275,6 +2275,8 @@ const ConnectedAccountServiceController = React.memo(
                 <ConnectedAccountServiceContent
                     machineId={focusedAccountHasMachineAugmentation ? machineId || null : null}
                     testConnectionMachineId={selectedMachineId || undefined}
+                    offersConnectionTest={[description?.descriptor.capabilities, serviceCapabilities].some(capabilities =>
+                        capabilities?.includes(CONNECTED_ACCOUNT_CONNECTION_TEST_CAPABILITY) === true)}
                     signInUnavailable={passiveSignInUnavailable
                         ? <SurfaceStateCard testID="qualified-account-detail:live-unavailable" size="line" kind="unavailable" title={t('common.unavailable')} />
                         : undefined}

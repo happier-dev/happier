@@ -105,7 +105,7 @@ export type QualifiedAccountDetailViewProps = Readonly<{
     keySection?: React.ReactNode;
     sharedWithTeamsAdministration?: React.ReactNode;
     onReconnect?: () => void;
-    /** One shared Action, presented in Sign-in and overflow for every connected account. */
+    /** One shared Action, presented in Sign-in or a key's overflow; absent when the service offers no test. */
     testConnection?: Readonly<{
         run(): void | Promise<void>;
         pending: boolean;
@@ -280,8 +280,6 @@ export const QualifiedAccountDetailView = React.memo(function QualifiedAccountDe
     // "email · ChatGPT Pro · in Codex pool" (lab `s2svc:account`): one line of facts, read left to right.
     const factSeparator = <Text style={stylesheet.factSeparator} accessibilityElementsHidden importantForAccessibility="no">·</Text>;
     const connectionTest = props.testConnection;
-    const connectionTestUnavailable = connectionTest?.disabledReason
-        ?? (!connectionTest ? t('connectedServicesSettings.testConnectionUnsupported') : undefined);
     const connectionTestTitle = t('connectedServicesSettings.testConnection');
     // A key has no sign-in (lab `muse-accounts` A1): Replace lives with the key and the page ends with "Remove key".
     const isKey = props.accessMode?.kind === 'apiKey';
@@ -410,10 +408,10 @@ export const QualifiedAccountDetailView = React.memo(function QualifiedAccountDe
                         // A key has no Sign-in section, so its connection test lives here.
                         actions={[
                             ...(providerAccount ? [{ id: 'copy-account-id', title: t('connectedServicesSettings.detailCopyAccountId'), onSelect: () => copyProviderAccountId(providerAccount) }] : []),
-                            ...(isKey ? [{ id: 'test-connection', title: connectionTestTitle,
-                                disabled: !connectionTest || Boolean(connectionTestUnavailable), loading: connectionTest?.pending,
-                                subtitle: connectionTestUnavailable ?? connectionTest?.message,
-                                onSelect: () => connectionTest?.run() }] : []),
+                            ...(isKey && connectionTest ? [{ id: 'test-connection', title: connectionTestTitle,
+                                disabled: Boolean(connectionTest.disabledReason), loading: connectionTest.pending,
+                                subtitle: connectionTest.disabledReason ?? connectionTest.message,
+                                onSelect: () => connectionTest.run() }] : []),
                             ...(share && compact ? [{ id: 'share', testID: `${testID}:share`, title: t('secretsSettings.share'), onSelect: (intent?: PageHeaderMenuIntent) => share(intent?.anchor) }] : []),
                             ...(onDisconnect ? [{
                                 id: 'disconnect', testID: `${testID}:menu:disconnect`, title: disconnectTitle,
@@ -475,10 +473,10 @@ export const QualifiedAccountDetailView = React.memo(function QualifiedAccountDe
                         second box inside it. */}
                     {signInFlow}
                     {/* One row, one decision: the row names what it checks and its last result; the button is the verb. */}
-                    <Item
+                    {connectionTest ? <Item
                         testID={`${testID}:test-connection`}
                         title={t('connectedServicesSettings.detailConnectionTitle')}
-                        subtitle={connectionTestUnavailable ?? connectionTest?.message ?? t('connectedServicesSettings.detailConnectionHint')}
+                        subtitle={connectionTest.disabledReason ?? connectionTest.message ?? t('connectedServicesSettings.detailConnectionHint')}
                         mode="info"
                         showChevron={false}
                         rightElement={<RoundButton
@@ -487,12 +485,12 @@ export const QualifiedAccountDetailView = React.memo(function QualifiedAccountDe
                             display="secondary"
                             title={t('connectedServicesSettings.detailConnectionTest')}
                             accessibilityLabel={connectionTestTitle}
-                            loading={connectionTest?.pending}
-                            disabled={!connectionTest || Boolean(connectionTestUnavailable) || connectionTest.pending}
-                            onPress={() => { void connectionTest?.run(); }}
+                            loading={connectionTest.pending}
+                            disabled={Boolean(connectionTest.disabledReason) || connectionTest.pending}
+                            onPress={() => { void connectionTest.run(); }}
                         />}
                         rightElementOutsidePressable
-                    />
+                    /> : null}
                     {/* A fact, not a control: the key exists because the account connected; its value stays sealed. */}
                     {props.includedApiKey ? <Item
                         testID={`${testID}:included-api-key`}

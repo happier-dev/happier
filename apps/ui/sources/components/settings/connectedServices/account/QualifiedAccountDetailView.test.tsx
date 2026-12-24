@@ -103,6 +103,14 @@ function hasTitle(root: ReactTestInstance, title: string): boolean {
     return root.findAll((node) => node.props?.title === title).length > 0;
 }
 
+it.each([null, { kind: 'apiKey' as const, keySuffix: null }])('offers no connection test for a service without one (access: %j)', async accessMode => {
+    const screen = await renderDetail({ status: 'connected', accessMode, onReconnect: vi.fn(), onDisconnect: vi.fn() });
+    expect(screen.findByTestId('qualified-account-detail:test-connection')).toBeNull();
+    expect(screen.findByTestId('qualified-account-detail:action:test-connection')).toBeNull();
+    const menuItems = screen.root.findAllByType(DropdownMenu).flatMap((menu) => menu.props.items as { id: string }[]);
+    expect(menuItems.map((item) => item.id)).not.toContain('test-connection');
+});
+
 it('offers the connection test once, in Sign-in, with its unsupported reason', async () => {
     const run = vi.fn(async () => {});
     const screen = await renderDetail({ testConnection: { run, pending: false } });
