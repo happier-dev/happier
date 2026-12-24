@@ -1,10 +1,10 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { createGitHubRegistryOperationV1, githubRegistryAdapterV1, readGitHubRepositoryV1, registryRelativePathV1 } from './github.js';
-import type { RegistryDetectedSourceV1, RegistryFetchContextV1, RegistryFormatAdapterV1, RegistrySkillFormatAdapterV1 } from './registryFormatAdapterV1.js';
+import type { RegistryDetectedSourceV1, RegistryFetchContextV1, RegistryFormatAdapterV1, RegistryHttpResultV1, RegistrySkillFormatAdapterV1 } from './registryFormatAdapterV1.js';
 import { REGISTRY_FORMAT_KINDS_V1, type RegistrySourceV1 } from '../registrySourcesV1.js';
 import { RegistryVendorPluginSummaryV1Schema } from '../registryItemsV1.js';
 import type { RegistryContentRefV1, RegistryItemSummaryV1, RegistryRemoteProvenanceV1, RegistrySkillItemV1, RegistryVendorPluginSummaryV1 } from '../registryItemsV1.js';
-import { RegistryFetchErrorV1 } from '../registryListV1.js';
+import { RegistryFetchErrorV1, type RegistrySourceStatusV1 } from '../registryListV1.js';
 import { normalizePluginGitRepositoryUrl, PluginGitCatalogSourceV1Schema, PluginGitCommitV1Schema } from '../../plugins/sourceSpecV1.js';
 import { PluginWorkflowContributionV1Schema } from '../../plugins/contributions/workflowDeclarationV1.js';
 
@@ -74,6 +74,11 @@ const marketplaceIndexPaths = [
 ];
 const marketplaceIndexSchema = z.object({ plugins: z.array(z.unknown()) });
 
+/** GitHub answers a missing file and a repository hidden from the reader alike. */
+function mayBeMissingFile(status: RegistrySourceStatusV1): boolean {
+  return status.state === 'invalid_source' || status.state === 'github_account_required';
+}
+
 function endsWithPath(path: string, suffix: string): boolean {
   return path === suffix || path.endsWith('/' + suffix);
 }
@@ -104,16 +109,18 @@ async function readMarketplaceIndex(
       return `https://raw.githubusercontent.com/${github.owner}/${github.repo}/${encodeURIComponent(ref ?? 'HEAD')}/${encodedPath}`;
     })
     : [source.url];
+  let missing: Extract<RegistryHttpResultV1<unknown>, { ok: false }> | undefined;
   for (const indexUrl of indexUrls) {
     const result = await ctx.http.getJson(indexUrl, credentials ? { source: credentials } : undefined);
     if (!result.ok) {
-      if (indexUrls.length === 1 || result.status.state !== 'invalid_source') return result;
+      if (indexUrls.length === 1 || !mayBeMissingFile(result.status)) return result;
+      missing ??= result;
       continue;
     }
     const value = marketplaceIndexSchema.safeParse(result.value).data;
     if (value || indexUrls.length === 1) return { ...result, value, repo, path, ref };
   }
-  return { ok: false as const, status: { state: 'invalid_source' as const } };
+  return missing ?? { ok: false as const, status: { state: 'invalid_source' as const } };
 }
 
 async function detectMarketplace(ctx: RegistryFetchContextV1, url: string): Promise<RegistryDetectedSourceV1 | null> {
@@ -189,7 +196,8 @@ export function createClaudeMarketplaceRegistryAdapterV1(operationGithub?: Regis
     if (item.payload.skill.ref.kind !== 'gitTree') throw new RegistryFetchErrorV1({ state: 'invalid_source' });
     const repo=readGitHubRepositoryV1(source.url);
     const manifest=repo ? await ctx.http.getJson(`https://raw.githubusercontent.com/${repo.owner}/${repo.repo}/${item.payload.skill.ref.commit}/${source.path?source.path+'/':''}.claude-plugin/plugin.json`,{source:req.source}) : null;
-    if(manifest&&!manifest.ok&&manifest.status.state!=='invalid_source')throw new RegistryFetchErrorV1(manifest.status);
+    // The skill was just read from this repository, so a manifest GitHub doesn't show is one the plugin doesn't have.
+    if(manifest&&!manifest.ok&&!mayBeMissingFile(manifest.status))throw new RegistryFetchErrorV1(manifest.status);
     const metadata=manifest?.ok&&manifest.value&&typeof manifest.value==='object'&&!Array.isArray(manifest.value)?manifest.value as Record<string,unknown>:{};
     return {...item,summary:{...item.summary,itemId:req.itemId},payload:{kind:'skill' as const,skill:{...item.payload.skill,
       notImported:{hooks:count(metadata.hooks??plugin.hooks),commands:count(metadata.commands??plugin.commands),mcpServers:count(metadata.mcpServers??plugin.mcpServers),agents:count(metadata.agents??plugin.agents)}}}};
