@@ -70,8 +70,9 @@ vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => {
   const { getPreferredLanguage } = await import('@/text/preferredLanguage');
-  return (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: key => {
+  return (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: (key, params) => {
     const locale = getPreferredLanguage();
+    if (key === 'agentStart.pane.replyTo') return `${key}:${String((params as { agent?: string } | undefined)?.agent)}`;
     return locale === 'en' ? key : `${locale}:${key}`;
   } });
 });
@@ -636,6 +637,17 @@ describe('SessionView composer typing', () => {
     const screen = await renderScreen();
     try {
       expect(findAgentInput(screen).props.modelContentOverride).toBeUndefined();
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('invites a reply to the installed Agent by its own name, not to the abstract Custom ACP Agent', async () => {
+    const acpConfiguredBackendV1 = { v: 1 as const, backendId: 'registry-goose', title: 'goose', updatedAt: 1 };
+    publishSessionOwnerMetadata(metadata => ({ ...metadata, flavor: 'custom-acp', agentPresentation: { agentId: 'custom-acp' }, acpConfiguredBackendV1 }));
+    const screen = await renderScreen();
+    try {
+      expect(findAgentInput(screen).props.placeholder).toBe('agentStart.pane.replyTo:goose');
     } finally {
       await screen.unmount();
     }

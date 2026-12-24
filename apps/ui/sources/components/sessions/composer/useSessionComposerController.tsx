@@ -1739,9 +1739,10 @@ export function useSessionComposerController({
         machineId: typeof machineId === 'string' && machineId.length > 0 ? machineId : null,
         cwd: ownerMetadata?.path ?? null,
     }), [sessionRouteServerId, machineId, ownerMetadata?.path]);
-    const currentAgentLabel = agentInputCore
-        ? formatAgentLikeIdForDisplay(agentInputCore.id)
-        : formatAgentLikeIdForDisplay(agentInputAgentType);
+    const currentAgentLabel = resolveSessionActionDefaultBackendTitle({
+        session,
+        fallbackTitle: formatAgentLikeIdForDisplay(agentInputCore?.id ?? agentInputAgentType),
+    });
     const managedWakeNames = React.useMemo(() => ({
         controllerName: managedWakeController ? getMachineSentenceName(managedWakeController) : t('common.machine'),
         machineName: managedPendingMachine?.launch?.name ?? (sessionMachineRecord ? getMachineSentenceName(sessionMachineRecord) : t('common.machine')),
