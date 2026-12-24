@@ -363,7 +363,7 @@
   "plugins.triage.surface.reviewChooser.partial": "Certains des moteurs de revue choisis n’ont pas démarré. Réessayer ne lance que ceux-là et laisse intactes les revues déjà en cours.",
   "plugins.triage.surface.reviewChooser.unknown": "Happier n’a pas pu confirmer le démarrage de la revue et ne la relancera pas.",
   "plugins.triage.surface.reviewChooser.openFailed": "La session liée n’a pas pu être ouverte.",
-  "plugins.triage.surface.reviewChooser.start": "Démarrer la revue",
+  "plugins.triage.surface.reviewChooser.preparing": "Préparation du code de la pull request et d’une session. Cela peut prendre une minute.",
   "plugins.triage.surface.reviewChooser.open": "Ouvrir la session",
   "plugins.triage.surface.failure.authentication": "Tu dois te reconnecter.",
   "plugins.triage.surface.failure.permission": "L’accès à ce compte a été refusé.",

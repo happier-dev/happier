@@ -594,12 +594,20 @@ function TriageEntryScopedActionRegion(props: Readonly<{
     };
     return { kind: 'ready' as const, request: startRequest };
   }, [props, readComparison]);
+  const [reviewBusy, setReviewBusy] = React.useState(false);
+  const pendingReview = controller.review;
   const onAction = React.useCallback(async (request: TriageEntryActionRequestV1) => {
+    // The Session for this Review is already made: only its form is asked for. New commits need new code.
+    if (request.action.target.kind === 'reviewStart' && pendingReview?.actionId === request.action.actionId
+      && (props.snapshot?.reviewRevision?.headSha ?? pendingReview.review.observed.headSha) === pendingReview.review.observed.headSha) {
+      if (!reviewBusy) controller.requestReviewForm();
+      return null;
+    }
     const resolved = await resolveStartRequest(request);
     if (resolved?.kind !== 'ready') return resolved;
     controller.start(resolved.request);
     return null;
-  }, [controller, resolveStartRequest]);
+  }, [controller, pendingReview, props.snapshot, resolveStartRequest, reviewBusy]);
   const prepareSend: NonNullable<TriageEntryActionControlsPropsV1['sendControl']>['prepare'] = async (request, options) => {
     // The displayed action narrows the chooser. Resolve the executable action only once a person picks.
     const selected = await selectTriageSendRecipientV1(host, { action: request.action, repository: props.repository }, options)
@@ -686,7 +694,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
             ...(props.taskSessionId === undefined ? {} : { linkSession: props.taskSessionId }) },
         })}
         onAction={onAction}
-        starting={starting}
+        starting={starting || reviewBusy}
         sendControl={{ prepare: prepareSend, onSettled: controller.settleAction }}
         {...(props.onEditAction === undefined ? {} : { onEditAction: props.onEditAction })}
         {...(props.repository === undefined ? {} : { repository: props.repository })}
@@ -765,13 +773,21 @@ function TriageEntryScopedActionRegion(props: Readonly<{
           fallback: text('plugins.triage.surface.automateUnavailable', 'Automations could not open for this pull request.'),
           diagnostics: automateRead === 'unavailable' ? [] : automateRead.codes,
         }} />}
+      {/* Making the pull request's checkout and its Session can take a minute, so this wait says what it is for. */}
+      {controller.phase.kind === 'starting' && controller.phase.review === true ? (
+        <Status tone="muted" labelKey="plugins.triage.surface.reviewChooser.preparing"
+          label="Getting the pull request’s code and a session ready. This can take a minute." />
+      ) : null}
       {controller.review === null ? null : (
         <TriagePullRequestReviewChooser
           pending={controller.review}
+          formRequest={controller.reviewFormRequest}
+          takeFormRequest={controller.takeReviewFormRequest}
+          onBusyChange={setReviewBusy}
           onFinished={retireReviewChooser}
         />
       )}
-      {/* The Review step above is what comes next; an unopened Session is not a problem while it waits. */}
+      {/* The Review form is what comes next; an unopened Session is not a problem while it waits. */}
       {controller.review !== null && sessionFailure === undefined ? null : renderEntrySessionNotice(notice, text, sessionFailure, (signIn) => { void host.openConnectedAccounts(signIn); })}
       {renderEntrySessionNotice(retainedNotice, text)}
       {sessionFailure === undefined || (notice !== null && (notice.failureCode === undefined || notice.failureDetails !== undefined)) ? null : (

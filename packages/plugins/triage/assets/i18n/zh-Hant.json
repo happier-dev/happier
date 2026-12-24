@@ -363,7 +363,7 @@
   "plugins.triage.surface.reviewChooser.partial": "你選擇的部分審查引擎沒有啟動。再試一次只會啟動這些引擎，已在執行的審查不受影響。",
   "plugins.triage.surface.reviewChooser.unknown": "Happier 無法確認審查是否已開始，因此不會再次啟動。",
   "plugins.triage.surface.reviewChooser.openFailed": "無法開啟已關聯的工作階段。",
-  "plugins.triage.surface.reviewChooser.start": "開始審查",
+  "plugins.triage.surface.reviewChooser.preparing": "正在準備拉取請求的程式碼和工作階段。可能需要一分鐘。",
   "plugins.triage.surface.reviewChooser.open": "開啟工作階段",
   "plugins.triage.surface.failure.authentication": "需要重新登入。",
   "plugins.triage.surface.failure.permission": "此帳戶的存取請求遭拒。",

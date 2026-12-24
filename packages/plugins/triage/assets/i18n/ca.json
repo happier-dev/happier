@@ -363,7 +363,7 @@
   "plugins.triage.surface.reviewChooser.partial": "Alguns dels motors de revisió que has triat no s’han iniciat. Tornar-ho a provar només inicia aquests i deixa intactes les revisions ja en curs.",
   "plugins.triage.surface.reviewChooser.unknown": "Happier no ha pogut confirmar si la revisió ha començat i no la tornarà a iniciar.",
   "plugins.triage.surface.reviewChooser.openFailed": "No s’ha pogut obrir la sessió enllaçada.",
-  "plugins.triage.surface.reviewChooser.start": "Inicia la revisió",
+  "plugins.triage.surface.reviewChooser.preparing": "S’estan preparant el codi de la pull request i una sessió. Pot trigar un minut.",
   "plugins.triage.surface.reviewChooser.open": "Obre la sessió",
   "plugins.triage.surface.failure.authentication": "Cal que tornis a iniciar sessió.",
   "plugins.triage.surface.failure.permission": "S’ha denegat l’accés a aquest compte.",

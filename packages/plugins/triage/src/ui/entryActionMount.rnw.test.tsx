@@ -537,6 +537,8 @@ const refreshMountedShell = new WeakMap<PluginUiTestkit, (trigger?: 'view' | 'ma
 
 /** How many times this mount opened the host's New Session surface. */
 let draftsOpened = 0;
+/** Review forms the prepared Session asked the host for; the reader closes each one. */
+let reviewForms: unknown[] = [];
 /** Exactly what each of those openings was seeded with. */
 let draftSeeds: unknown[] = [];
 /** Seeds handed to the host-owned New Session authoring surface. */
@@ -685,6 +687,10 @@ async function mountShell(harness: Harness, hostedDetail: boolean | Readonly<{ a
                             ? { kind: 'cancelled' } as never
                             : { kind: 'sessionAddress', session: pickedSession } as never;
                     }
+                    if ('hostAction' in request && request.hostAction.action === 'review.start') {
+                        reviewForms.push(request);
+                        return { kind: 'cancelled' } as never;
+                    }
                     draftsOpened += 1;
                     draftSeeds.push(request.draft);
                     if (chooseDraft) {
@@ -757,6 +763,7 @@ afterEach(async () => {
     pickedSession = null;
     sessionPicks = 0;
     draftsOpened = 0;
+    reviewForms = [];
     draftSeeds = [];
     newSessionSeeds = [];
     connectedAccountOpens = [];
@@ -1284,7 +1291,7 @@ describe('the entry action controls on the mounted detail header', () => {
         expect(invoker.callsFor('session.spawn_new')).toEqual([expect.objectContaining({ input: expect.objectContaining({
             directory: { kind: 'path', path: '/workspaces/example-review' },
         }) })]);
-        await expect.poll(() => mountedActionControls.get(shell)?.presentation('Start review')).toBeDefined();
+        await expect.poll(() => reviewForms).toHaveLength(1);
     });
 
     it('retries an unknown mounted delivery against the linked Session with the same delivery identity', async () => {
@@ -2042,10 +2049,7 @@ describe('the entry action controls on the mounted detail header', () => {
         await settle();
 
         expect(newSessionSeeds).toEqual([]);
-        await expect.poll(
-            () => mountedActionControls.get(shell)?.presentation('Start review'),
-            { timeout: 60_000 },
-        ).toBeDefined();
+        await expect.poll(() => reviewForms, { timeout: 60_000 }).toHaveLength(1);
         expect(harness.reviewEngineListRequests).toEqual([]);
         expect(harness.startRequests).toHaveLength(1);
         expect(harness.startRequests[0]).toMatchObject({
@@ -2085,7 +2089,32 @@ describe('the entry action controls on the mounted detail header', () => {
         });
         expect(harness.reviewEngineListRequests).toEqual([]);
         expect(draftsOpened).toBe(placement === 'resolved' ? 0 : 1);
+
+        // The reader closed the form: nothing stays in between, and the next press asks for the form
+        // of the Session that is already there.
+        await expect(shell.queryByRole('button', { name: 'Start review' })).resolves.toBeUndefined();
+        await pressAction(shell, 'Formal review');
+        await expect.poll(() => reviewForms).toHaveLength(2);
+        expect(harness.startRequests).toHaveLength(1);
     }, 60_000);
+
+    it('says what a Review waits for while its code and Session are being made', async () => {
+        const harness = createHarness({ formalReviewReady: true });
+        harness.setActions([{
+            actionId: 'formal-review', label: 'Formal review', enabled: true, appliesTo: ['pullRequest'],
+            profileId: 'profile-1', workspaceMode: 'pull_request',
+            target: { kind: 'reviewStart', promptInvocationId: 'review-prompt' },
+        }]);
+        resolveDirectStart(harness, '/workspaces/example');
+        harness.setStartResults([() => new Promise(() => undefined)]);
+        const shell = await mountShell(harness);
+        await openTheRow(shell);
+
+        await pressAction(shell, 'Formal review');
+
+        await expect.poll(() => document.body.textContent).toMatch(/Getting the pull request’s code and a session ready/);
+        expect(reviewForms).toEqual([]);
+    });
 
     it('opens the prepared-review composer for a custom ordinary-agent action keyed only by workspaceMode', async () => {
         const harness = createHarness({ formalReviewReady: true });
@@ -2252,10 +2281,7 @@ describe('the entry action controls on the mounted detail header', () => {
         });
         expect('prepareReviewWorkspaceSelection' in (harness.startRequests[1] ?? {})).toBe(false);
         expect(draftsOpened).toBe(0);
-        await expect.poll(
-            () => mountedActionControls.get(shell)?.presentation('Start review'),
-            { timeout: 60_000 },
-        ).toBeDefined();
+        await expect.poll(() => reviewForms, { timeout: 60_000 }).toHaveLength(1);
         expect(harness.reviewEngineListRequests).toEqual([]);
     });
 });

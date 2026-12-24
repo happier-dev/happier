@@ -1252,6 +1252,7 @@ async function createPluginUiTestkitInternal<TSurface>(
                 ...(failure.retryable ? { retryable: true } : {}),
                 ...(failure.details === undefined ? {} : { details: failure.details }),
                 ...(failure.data.failureCause === undefined ? {} : { failureCause: failure.data.failureCause }),
+                ...(failure.data.effectAttempted === undefined ? {} : { effectAttempted: failure.data.effectAttempted }),
                 ...(failure.remediation === undefined ? {} : { remediation: failure.remediation }),
                 ...(failure.actionHandlerInvocation === undefined ? {} : { actionHandlerInvocation: failure.actionHandlerInvocation }),
                 ...(failure.diagnostics === undefined ? {} : { diagnostics: [...failure.diagnostics] }),

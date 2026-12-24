@@ -363,7 +363,7 @@
   "plugins.triage.surface.reviewChooser.partial": "Część wybranych silników przeglądu nie wystartowała. Ponowna próba uruchomi tylko je, a już działające przeglądy pozostaną nietknięte.",
   "plugins.triage.surface.reviewChooser.unknown": "Happier nie mógł potwierdzić rozpoczęcia przeglądu i nie uruchomi go ponownie.",
   "plugins.triage.surface.reviewChooser.openFailed": "Nie udało się otworzyć powiązanej sesji.",
-  "plugins.triage.surface.reviewChooser.start": "Rozpocznij przegląd",
+  "plugins.triage.surface.reviewChooser.preparing": "Przygotowywanie kodu pull requestu i sesji. Może to potrwać minutę.",
   "plugins.triage.surface.reviewChooser.open": "Otwórz sesję",
   "plugins.triage.surface.failure.authentication": "Musisz zalogować się ponownie.",
   "plugins.triage.surface.failure.permission": "Odmówiono dostępu do tego konta.",

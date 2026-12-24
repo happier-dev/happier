@@ -282,7 +282,8 @@ export type TriageEntrySessionStartPhaseV1 =
     | Readonly<{ kind: 'resolving' }>
     /** A host chooser or confirmation owns the interaction. */
     | Readonly<{ kind: 'choosing' }>
-    | Readonly<{ kind: 'starting' }>
+    /** `review`: the pull request's code and a Session are being made for a Review the person asked for. */
+    | Readonly<{ kind: 'starting'; review?: true }>
     /** The configured Action retains its native receipt, refusal and recovery unchanged. */
     | Readonly<{ kind: 'handoffSettled'; result: TriageRunConfiguredActionResultV1 }>
     /** The orchestrator answered. Every arm — including its refusals — is here. */
@@ -307,8 +308,14 @@ export type TriageEntrySessionStartControllerV1 = Readonly<{
     configuredResult: TriageRunConfiguredActionResultV1 | null;
     /** The canonical custody's prompt, immutable while this orchestration can only resume. */
     pendingOrchestrationPrompt: string | null;
-    /** A linked selected-PR Session awaiting the reader's explicit engine choice. */
+    /** A linked selected-PR Session whose Review the reader has not started yet; it outlives a closed form. */
     review: TriagePendingPullRequestReviewV1 | null;
+    /** Counts the asks for that Review's start form: one when its Session is ready, one per later Review press. */
+    reviewFormRequest: number;
+    /** Another Review press on the Session that is already made. */
+    requestReviewForm: () => void;
+    /** True once per ask, so a returning or second mount never opens a form the reader already closed. */
+    takeReviewFormRequest: () => boolean;
     /** Ignored while a press is in flight; otherwise starts exactly one. */
     start: (request: TriageEntrySessionStartRequestV1) => void;
     prepareAction: (request: TriageEntrySessionStartRequestV1, options: Parameters<PluginUiActionControlController['prepare']>[0], session?: ActionSessionAddressV1) => ReturnType<PluginUiActionControlController['prepare']>;
@@ -332,6 +339,7 @@ const IDLE: TriageEntrySessionStartPhaseV1 = Object.freeze({ kind: 'idle' });
 const RESOLVING: TriageEntrySessionStartPhaseV1 = Object.freeze({ kind: 'resolving' });
 const CHOOSING: TriageEntrySessionStartPhaseV1 = Object.freeze({ kind: 'choosing' });
 const STARTING: TriageEntrySessionStartPhaseV1 = Object.freeze({ kind: 'starting' });
+const STARTING_REVIEW: TriageEntrySessionStartPhaseV1 = Object.freeze({ kind: 'starting', review: true });
 
 function unavailable(
     reason: TriageEntrySessionStartUnavailableReasonV1,
@@ -555,7 +563,19 @@ export function createTriageEntrySessionStartController(
     };
     const setPhase = (value: TriageEntrySessionStartPhaseV1) => { phase = value; notify(); };
     let review: TriagePendingPullRequestReviewV1 | null = null;
-    const setReview = (value: TriagePendingPullRequestReviewV1 | null) => { review = value; notify(); };
+    let reviewFormRequest = 0;
+    let reviewFormTaken = 0;
+    const setReview = (value: TriagePendingPullRequestReviewV1 | null) => {
+        review = value;
+        if (value !== null) reviewFormRequest += 1;
+        notify();
+    };
+    const requestReviewForm = () => { if (review !== null) { reviewFormRequest += 1; notify(); } };
+    const takeReviewFormRequest = () => {
+        if (review === null || reviewFormTaken === reviewFormRequest) return false;
+        reviewFormTaken = reviewFormRequest;
+        return true;
+    };
     // Read synchronously by `start`, so two presses in one tick cannot both pass
     // the gate the way a state read would.
     const inFlight = ({ current: false } as { current: boolean });
@@ -798,6 +818,7 @@ export function createTriageEntrySessionStartController(
             return;
         }
         inFlight.current = true;
+        const startingPhase = action.target.kind === 'reviewStart' ? STARTING_REVIEW : STARTING;
 
         // A retry of the SAME press on the SAME entry. Everything the first
         // press resolved — its references, its placement, the destination the
@@ -807,7 +828,7 @@ export function createTriageEntrySessionStartController(
         // phase to resume when the first press stopped at one.
         const retained = custody.current;
         if (retained && retained.actionId === action.actionId && sameTriageEntryReference(retained.input.entryRef, request.entryRef)) {
-            setPhase(STARTING);
+            setPhase(startingPhase);
             void (async () => {
                 try {
                     // A phase the first start actually reported resumes as that
@@ -862,7 +883,7 @@ export function createTriageEntrySessionStartController(
                             prepareReviewWorkspaceSelection: authorization.selection,
                         };
                         options = authorization.options;
-                        setPhase(STARTING);
+                        setPhase(startingPhase);
                     }
                     const result = await submitStart(input, options);
                     await settle(request, retained.input, result, retained.reviewInstructions, retained);
@@ -1145,7 +1166,7 @@ export function createTriageEntrySessionStartController(
                     startOptions = authorization.options;
                     if (action.target.kind === 'reviewStart') reviewInstructions = promptText!;
                 }
-                setPhase(STARTING);
+                setPhase(startingPhase);
                 // 3. A send travels with the start so it settles between link
                 //    and open. Compose returned above before anything existed.
                 const input: TriageStartEntrySessionInputV1 = {
@@ -1337,12 +1358,13 @@ export function createTriageEntrySessionStartController(
             review = { actionId: preparedAction.handoff.configuredActionId, sessionId: result.result.sessionId,
                 review: result.result.review, instructions: result.reviewInstructions,
                 ...(preparedComparison === undefined ? {} : { comparisonSource: preparedComparison }) };
+            reviewFormRequest += 1;
         }
         setPhase({ kind: 'handoffSettled', result });
     };
 
     const readSnapshot = (): TriageEntrySessionStartControllerV1 => Object.freeze({
-        phase, review, start, prepareAction, settleAction, configuredResult, reset, ...(authoringResult === undefined ? {} : { authoringResult }),
+        phase, review, reviewFormRequest, requestReviewForm, takeReviewFormRequest, start, prepareAction, settleAction, configuredResult, reset, ...(authoringResult === undefined ? {} : { authoringResult }),
         pendingOrchestrationPrompt: preparedAction?.singleIntent?.kind === 'orchestrate' && (configuredResult?.recovery !== undefined || configuredOutcomeUnknown)
             ? preparedAction.singleIntent.prompt : custody.current?.input.orchestrate === true
                 ? custody.current.input.delivery?.text ?? null : null,

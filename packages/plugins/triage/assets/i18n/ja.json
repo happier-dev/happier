@@ -363,7 +363,7 @@
   "plugins.triage.surface.reviewChooser.partial": "選んだレビューエンジンの一部が開始しませんでした。もう一度試すとそれらだけを開始し、すでに実行中のレビューはそのままです。",
   "plugins.triage.surface.reviewChooser.unknown": "レビュー開始を確認できなかったため、Happier は二重に開始しません。",
   "plugins.triage.surface.reviewChooser.openFailed": "リンク済みセッションを開けませんでした。",
-  "plugins.triage.surface.reviewChooser.start": "レビューを開始",
+  "plugins.triage.surface.reviewChooser.preparing": "プルリクエストのコードとセッションを準備しています。1分ほどかかることがあります。",
   "plugins.triage.surface.reviewChooser.open": "セッションを開く",
   "plugins.triage.surface.failure.authentication": "もう一度ログインする必要があります。",
   "plugins.triage.surface.failure.permission": "このアカウントへのアクセスが拒否されました。",

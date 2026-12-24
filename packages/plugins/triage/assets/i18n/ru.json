@@ -363,7 +363,7 @@
   "plugins.triage.surface.reviewChooser.partial": "Некоторые из выбранных движков проверки не запустились. Повторная попытка запустит только их, а уже идущие проверки останутся без изменений.",
   "plugins.triage.surface.reviewChooser.unknown": "Happier не смог подтвердить запуск проверки и не будет запускать её повторно.",
   "plugins.triage.surface.reviewChooser.openFailed": "Не удалось открыть связанную сессию.",
-  "plugins.triage.surface.reviewChooser.start": "Начать проверку",
+  "plugins.triage.surface.reviewChooser.preparing": "Готовим код запроса на слияние и сессию. Это может занять минуту.",
   "plugins.triage.surface.reviewChooser.open": "Открыть сессию",
   "plugins.triage.surface.failure.authentication": "Необходимо снова войти в систему.",
   "plugins.triage.surface.failure.permission": "Доступ к этой учётной записи отклонён.",

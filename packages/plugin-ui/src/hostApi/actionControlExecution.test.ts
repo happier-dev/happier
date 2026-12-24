@@ -33,6 +33,10 @@ describe('original host control settlement', () => {
       effectAttempted: true, failureCause, requestId: 'press-4', details: error.data }, text))
       .toMatchObject({ status: 'outcomeUnknown', code: error.code, requestId: 'press-4', failureCause, details });
   });
+  it('says that a page call which was refused may already have had an effect', () => {
+    const error = new PluginError({ code: 'binding_failed', message: 'The review was saved but not bound.', effectAttempted: true });
+    expect(projectPluginActionRejectionV1(error, text)).toMatchObject({ status: 'error', code: 'binding_failed', effectAttempted: true });
+  });
   it('keeps a host confirmation decline quiet in existing presenters', () => {
     expect(projectPluginActionControlExecutionV1({ ok: false, errorCode: 'approval_rejected', error: 'Declined' }, text))
       .toMatchObject({ status: 'error', code: 'plugin_action_current_intent_rejected' });

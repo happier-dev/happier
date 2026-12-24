@@ -363,7 +363,7 @@
   "plugins.triage.surface.reviewChooser.partial": "Einige der gewählten Review-Engines wurden nicht gestartet. Ein erneuter Versuch startet nur diese; die bereits laufenden Reviews bleiben unberührt.",
   "plugins.triage.surface.reviewChooser.unknown": "Happier konnte nicht bestätigen, ob das Review gestartet wurde. Es wird nicht ein zweites Mal gestartet.",
   "plugins.triage.surface.reviewChooser.openFailed": "Die verknüpfte Session konnte nicht geöffnet werden.",
-  "plugins.triage.surface.reviewChooser.start": "Review starten",
+  "plugins.triage.surface.reviewChooser.preparing": "Der Code des Pull Requests und eine Session werden vorbereitet. Das kann eine Minute dauern.",
   "plugins.triage.surface.reviewChooser.open": "Session öffnen",
   "plugins.triage.surface.failure.authentication": "Du musst dich erneut anmelden.",
   "plugins.triage.surface.failure.permission": "Der Zugriff auf dieses Konto wurde verweigert.",

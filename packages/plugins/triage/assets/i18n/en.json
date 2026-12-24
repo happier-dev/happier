@@ -364,7 +364,7 @@
   "plugins.triage.surface.reviewChooser.partial": "Some of the review engines you chose did not start. Trying again starts only those, and the reviews already running are left alone.",
   "plugins.triage.surface.reviewChooser.unknown": "Happier could not confirm whether the review started. It will not be started a second time.",
   "plugins.triage.surface.reviewChooser.openFailed": "The linked session could not be opened.",
-  "plugins.triage.surface.reviewChooser.start": "Start review",
+  "plugins.triage.surface.reviewChooser.preparing": "Getting the pull request’s code and a session ready. This can take a minute.",
   "plugins.triage.surface.reviewChooser.open": "Open session",
   "plugins.triage.surface.failure.authentication": "Needs you to sign in again.",
   "plugins.triage.surface.failure.permission": "Refused this account access.",

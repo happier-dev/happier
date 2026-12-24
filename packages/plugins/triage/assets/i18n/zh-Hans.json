@@ -363,7 +363,7 @@
   "plugins.triage.surface.reviewChooser.partial": "你选择的部分审查引擎没有启动。再次尝试只会启动这些引擎，已在运行的审查不受影响。",
   "plugins.triage.surface.reviewChooser.unknown": "Happier 无法确认审查是否已开始，因此不会再次启动。",
   "plugins.triage.surface.reviewChooser.openFailed": "无法打开已关联的会话。",
-  "plugins.triage.surface.reviewChooser.start": "开始审查",
+  "plugins.triage.surface.reviewChooser.preparing": "正在准备拉取请求的代码和会话。可能需要一分钟。",
   "plugins.triage.surface.reviewChooser.open": "打开会话",
   "plugins.triage.surface.failure.authentication": "需要重新登录。",
   "plugins.triage.surface.failure.permission": "此账户的访问请求被拒绝。",

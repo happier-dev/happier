@@ -363,7 +363,7 @@
   "plugins.triage.surface.reviewChooser.partial": "Alcuni dei motori di revisione scelti non sono partiti. Riprovare avvia solo quelli e lascia intatte le revisioni già in corso.",
   "plugins.triage.surface.reviewChooser.unknown": "Happier non ha potuto confermare l’avvio della revisione e non la avvierà una seconda volta.",
   "plugins.triage.surface.reviewChooser.openFailed": "Impossibile aprire la sessione collegata.",
-  "plugins.triage.surface.reviewChooser.start": "Avvia revisione",
+  "plugins.triage.surface.reviewChooser.preparing": "Preparazione del codice della pull request e di una sessione. Può richiedere un minuto.",
   "plugins.triage.surface.reviewChooser.open": "Apri sessione",
   "plugins.triage.surface.failure.authentication": "Devi accedere di nuovo.",
   "plugins.triage.surface.failure.permission": "L’accesso a questo account è stato rifiutato.",

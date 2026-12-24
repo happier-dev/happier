@@ -20,7 +20,7 @@ export type PluginActionExecution<Result = unknown> =
   | Readonly<{ status: 'idle' }>
   | Readonly<{ status: 'pending' }>
   | Readonly<{ status: 'success'; result: Result; requestId?: string }>
-  | Readonly<PluginActionFailureAuthorPayloadV1 & { status: 'error'; code: string; message: string; authoredMessage?: string; retryable: boolean; requestId?: string }>
+  | Readonly<PluginActionFailureAuthorPayloadV1 & { effectAttempted?: boolean; status: 'error'; code: string; message: string; authoredMessage?: string; retryable: boolean; requestId?: string }>
   | Readonly<PluginActionFailureAuthorPayloadV1 & { effectAttempted?: boolean; status: 'outcomeUnknown'; code: string; message: string; authoredMessage?: string; requestId?: string; retryable?: true }>;
 
 /**
@@ -106,7 +106,7 @@ export function projectPluginActionRejectionV1<Result>(error: unknown, translate
   const authorPayload = isPluginErrorData(carriedDetails) && carriedDetails.code === code
     ? readPluginActionFailureAuthorPayload(carriedDetails)
     : carriedDetails === undefined ? {} : { details: carriedDetails };
-  const effectAttempted = (error as { effectAttempted?: unknown } | null)?.effectAttempted
+  const effectAttempted = (error as { effectAttempted?: unknown } | null)?.effectAttempted ?? pluginError?.data.effectAttempted
     ?? (details && typeof details === 'object' ? Reflect.get(details, 'effectAttempted') : undefined);
   const metadata = { ...authorPayload, ...author,
     ...(authoredMessage === undefined ? {} : { authoredMessage }),
