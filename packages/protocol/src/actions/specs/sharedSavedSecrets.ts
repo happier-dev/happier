@@ -7,16 +7,60 @@ import {
   SHARED_SAVED_SECRET_ACTION_METHODS_V1,
   SHARED_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1,
   SHARED_SAVED_SECRET_ACTION_PATHS_V1,
+  type SavedSecretCatalogMutationsV1,
+  type SharedSavedSecretPromoteInputV1,
 } from '../../account/settings/savedSecretResourceActionsV1.js';
 import { isSharedSavedSecretClientReadActionIdV1, SHARED_SAVED_SECRET_HOME_READ_ACTION_IDS_V1 } from '../../account/settings/savedSecretResourceActionIdsV1.js';
-import { HostedWorkerSecretConsentV1Schema } from '../../account/settings/savedSecretResourceContentSchemaV1.js';
+import { HostedWorkerSecretConsentV1Schema, SavedSecretResourceStoredContentV1Schema } from '../../account/settings/savedSecretResourceContentSchemaV1.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 import { homeDomainActionRow } from './homeDomainRow.js';
 
 const READ_ACTIONS: ReadonlySet<string> = new Set(SHARED_SAVED_SECRET_HOME_READ_ACTION_IDS_V1);
 
-const createReviewSchema = lazyZodSchema(() => z.omit(SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1['secrets.shared.create'],
-  { storedContent: true, keyEnvelopes: true }));
+const consentReviewShape = { hostedWorkerConsents: z.optional(z.array(HostedWorkerSecretConsentV1Schema)) };
+const createReviewSchema = lazyZodSchema(() => z.extend(z.omit(SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1['secrets.shared.create'],
+  { storedContent: true, keyEnvelopes: true }), consentReviewShape));
+
+/**
+ * The operands a reviewer reads: who gets the secret and which hosted uses it allows, never its value or
+ * keys. Absent optional operands have no JSON value in approval previews and public receipts.
+ */
+function projectReviewOperands(input: object, shape: object): Record<string, unknown> {
+  const projection: Record<string, unknown> = Object.fromEntries(Object.entries(input).filter(
+    ([key, value]) => value !== undefined && Object.hasOwn(shape, key)));
+  if ('storedContent' in input && Object.hasOwn(shape, 'hostedWorkerConsents')) {
+    const content = SavedSecretResourceStoredContentV1Schema.parse(input.storedContent);
+    if (content.t === 'plain' && 'hostedWorkerConsents' in content.v && content.v.hostedWorkerConsents !== undefined) {
+      projection.hostedWorkerConsents = content.v.hostedWorkerConsents;
+    }
+  }
+  return projection;
+}
+
+/** What a promotion may change besides its secrets. The review names each one present, never its content. */
+const PROMOTION_CHANGES = {
+  nextSettings: 'Account Settings', profileMutations: 'Profiles', opaquePresetRewrites: 'Presets',
+  remoteHostMutation: 'Remote hosts', notificationChannelMutation: 'Notification channels',
+  connectedAccountCredentialMutation: 'Connected account credential',
+} as const;
+const PROMOTION_CATALOG_CHANGES = {
+  mcp: 'MCP servers', acp: 'ACP agents', providerConnections: 'Provider connections',
+  connectedConfigurations: 'Connected account configurations', connectedPurposes: 'Connected account purposes',
+  registrySources: 'Registry sources',
+} as const satisfies Record<keyof SavedSecretCatalogMutationsV1, string>;
+
+function namePromotionChanges(input: SharedSavedSecretPromoteInputV1): string[] {
+  const has = (value: unknown) => Array.isArray(value) ? value.length > 0 : value !== undefined && value !== null;
+  const named = (labels: Readonly<Record<string, string>>, source: object) =>
+    Object.entries(labels).flatMap(([key, label]) => has(Reflect.get(source, key)) ? [label] : []);
+  return [...named(PROMOTION_CHANGES, input), ...named(PROMOTION_CATALOG_CHANGES, input.catalogMutations ?? {})];
+}
+
+/** Recipients read by name. A Group id carries no Team here, so it stays an id. */
+const recipientReference: NonNullable<NonNullable<PreNormalizedActionSpec['approvalPresentation']>['referenceForField']> = (path, value) => {
+  const kind = /(?:^|\.)(account|team)Grants(?:\.\[\])?$/.exec(path)?.[1];
+  return typeof value === 'string' && value && (kind === 'account' || kind === 'team') ? { kind, id: value } : undefined;
+};
 
 const personDescriptions = {
   'secrets.shared.create': 'Save a new independently managed secret.',
@@ -73,15 +117,17 @@ export const SHARED_SAVED_SECRET_ACTION_SPECS: readonly PreNormalizedActionSpec[
     const reviewSchema = id === 'secrets.shared.create'
       ? createReviewSchema
       : id === 'secrets.shared.promote'
-        // Promotion's transaction operands can contain Settings and additional
-        // secret material. Review the Create metadata and Settings revision.
+        // Promotion's transaction operands can contain Settings and secret material.
+        // Review the Create metadata of every promoted secret and the Settings revision.
         ? lazyZodSchema(() => z.extend(createReviewSchema, {
           expectedSettingsVersion: SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1[id].shape.expectedSettingsVersion,
+          additionalSavedSecretResources: z.optional(z.array(createReviewSchema)),
+          alsoChanges: z.optional(z.string()),
         }))
         : id === 'secrets.shared.update'
           ? lazyZodSchema(() => z.extend(
             z.omit(SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1[id], { storedContent: true, keyEnvelopes: true }),
-            { hostedWorkerConsents: z.optional(z.array(HostedWorkerSecretConsentV1Schema)) },
+            consentReviewShape,
           ))
           : undefined;
     const observationSchema = reviewSchema ?? (id === 'secrets.shared.grants.set'
@@ -90,16 +136,13 @@ export const SHARED_SAVED_SECRET_ACTION_SPECS: readonly PreNormalizedActionSpec[
     const projectInput = observationSchema && ((input: unknown) => {
       const parsed = SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1[id].safeParse(input);
       if (!parsed.success) return {};
-      // Project only declared review operands. Absent optional operands have
-      // no JSON value in approval previews and public receipts.
-      const projection = Object.fromEntries(Object.entries(parsed.data).filter(
-        ([key, value]) => value !== undefined && Object.hasOwn(observationSchema.shape, key),
-      ));
-      if (id === 'secrets.shared.update' && 'storedContent' in parsed.data) {
-        const content = parsed.data.storedContent;
-        if (content.t === 'plain' && content.v.v === 1 && content.v.hostedWorkerConsents !== undefined) {
-          projection.hostedWorkerConsents = content.v.hostedWorkerConsents;
-        }
+      const projection = projectReviewOperands(parsed.data, observationSchema.shape);
+      if (id === 'secrets.shared.promote') {
+        const promotion = SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1[id].parse(input);
+        if (promotion.additionalSavedSecretResources) projection.additionalSavedSecretResources = promotion.additionalSavedSecretResources
+          .map(resource => projectReviewOperands(resource, createReviewSchema.shape));
+        const changes = namePromotionChanges(promotion);
+        if (changes.length) projection.alsoChanges = changes.join(', ');
       }
       return projection;
     });
@@ -136,8 +179,8 @@ export const SHARED_SAVED_SECRET_ACTION_SPECS: readonly PreNormalizedActionSpec[
       // Review uses the existing safe resource/audience projection; stored
       // content and recipient key envelopes remain executable operands only.
       ...(reviewSchema && projectInput ? { approvalPresentation: { summary: () => null, inputSchema: reviewSchema, inputHints: { fields: [] },
-        projectInput,
-      } } : {}),
+        projectInput, referenceForField: recipientReference,
+      } } : id === 'secrets.shared.grants.set' ? { approvalPresentation: { referenceForField: recipientReference } } : {}),
       // Observation redaction only. `create`/`promote`/`update` deliberately do NOT
       // declare `approvalInputCustody: 'live_only'`, and that is settled, not an
       // oversight: their `storedContent` is the explicit

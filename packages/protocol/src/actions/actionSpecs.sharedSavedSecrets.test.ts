@@ -237,6 +237,7 @@ describe('Shared Saved Secret Action contracts', () => {
       teamGrants: ['team-1'],
       groupGrants: ['group-1'],
       expectedSettingsVersion: 7,
+      alsoChanges: 'Account Settings',
     });
     expect(getActionSpec('secrets.shared.grants.set').projectObservationInput?.({
       resourceId: 'secret-1',
@@ -297,6 +298,33 @@ describe('Shared Saved Secret Action contracts', () => {
       kind: 'token',
       toMode: 'e2ee',
     });
+
+    // Everybody who gets a secret, and every hosted use, is part of what the approver reads.
+    const hostedWorkerConsents = [{ service: 'always_on', purpose: 'channel_status_notice' }];
+    const consented = { ...common, keyEnvelopes: undefined, storedContent: { t: 'plain',
+      v: { v: 1, name: 'CI token', kind: 'token', value: 'plain-value', hostedWorkerConsents } } };
+    expect(getActionSpec('secrets.shared.create').projectObservationInput?.(consented)).toMatchObject({ hostedWorkerConsents });
+    const batch = getActionSpec('secrets.shared.promote').projectObservationInput?.({
+      ...common, expectedSettingsVersion: 7, nextSettings: null, profileMutations: [],
+      referenceCensus: { accountMode: 'plain', profiles: { referenceGuardRevision: 0, rows: [] } },
+      additionalSavedSecretResources: [{ ...consented, resourceId: 'secret-2', accountGrants: ['account-3'] }],
+    });
+    expect(batch).toMatchObject({ additionalSavedSecretResources: [
+      { resourceId: 'secret-2', accountGrants: ['account-3'], hostedWorkerConsents },
+    ] });
+    expect(JSON.stringify(batch)).not.toContain('plain-value');
+    expect(batch).not.toHaveProperty('alsoChanges');
+    // Everything else a promotion writes is named, without its content.
+    const wide = getActionSpec('secrets.shared.promote').projectObservationInput?.({
+      ...common, expectedSettingsVersion: 7, nextSettings: { t: 'encrypted', c: 'sealed-settings-envelope' }, profileMutations: [],
+      catalogMutations: { mcp: { expectedRevision: 2, content: { t: 'encrypted', c: 'sealed-mcp-catalog' } } },
+      notificationChannelMutation: { expectedRevision: 3, content: { t: 'encrypted', c: 'sealed-channels' } },
+      referenceCensus: { accountMode: 'e2ee', profiles: { referenceGuardRevision: 0, rows: [] },
+        catalogs: { mcp: 2, acp: 'absent', providerConnections: 'absent', connectedConfigurations: 'absent',
+          connectedPurposes: 'absent' }, notificationChannels: { revision: 3, resourceRefs: [] } },
+    });
+    expect(wide).toMatchObject({ alsoChanges: 'Account Settings, Notification channels, MCP servers' });
+    expect(JSON.stringify(wide)).not.toContain('sealed-');
 
     for (const actionId of [
       'secrets.shared.create',

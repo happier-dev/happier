@@ -724,6 +724,35 @@ describe('daemon approval execution-origin currentness', () => {
     expect(reports).toEqual([]);
   });
 
+  it('refuses an approved secret share whose recipients, keys or revision differ from the reviewed ones', async () => {
+    const keyPair = tweetnacl.sign.keyPair();
+    const actionId = 'secrets.shared.grants.set';
+    const target = { kind: 'machine' as const, machineId: 'machine-1' };
+    const actionArgs = { resourceId: 'secret-1', expectedRevision: 1, accountGrants: ['approved'], teamGrants: [], groupGrants: [],
+      keyEnvelopes: [{ recipientAccountId: 'approved', encryptedDataKey: 'sealed', recipientContentPublicKeyFingerprint: 'key' }] };
+    const authorization = { v: 1 as const, token: 'opaque-home-authorization', binding: {
+      serverIdentityId: 'home-1', accountId: 'account-1', custodianAccountId: 'account-1', installationId: 'installation-1',
+      principalId: 'principal-1', credentialId: '11111111-1111-4111-8111-111111111111', grant: API_TOKEN_FULL_GRANT_V1,
+      machineId: 'machine-1', actionId, requestId: 'request-1', requestEnvelopeDigest: 'A'.repeat(43), target,
+    } };
+    const { sessionId: _sessionId, ...accountOrigin } = origin;
+    const shareOrigin: ApprovalExecutionOriginV1 = { ...accountOrigin, actionId, target, serverIdentityId: 'home-1',
+      principalId: 'principal-1', machineId: 'machine-1', externalActionExecutionAuthorization: authorization,
+      externalActionInputSignature: signExternalActionApprovalInputV1({ authorizationToken: authorization.token, actionId, target,
+        input: actionArgs, privateKey: keyPair.secretKey }) };
+    const request: ApprovalRequestV2 = { v: 2, status: 'approved', createdAtMs: 1, updatedAtMs: 2, createdBy: { surface: 'system' },
+      executionOriginV1: shareOrigin, actionId, actionArgs, summary: 'share', decision: { kind: 'approve', decidedAtMs: 2 } };
+    const isCurrent = createDaemonApprovalExecutionOriginCurrentness({ accountId: 'account-1', machineId: 'machine-1', serverId: 'home-1',
+      resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'home-1', machineId: 'machine-1' }),
+      resolveTarget: vi.fn(), isAccountCurrent: async () => true, listAccountApiTokens: vi.fn(),
+      externalActionMachinePublicKey: keyPair.publicKey, verifyExternalExecutionAuthorization: async () => true });
+    await expect(isCurrent({ origin: shareOrigin, request })).resolves.toBe(true);
+    for (const changed of [{ accountGrants: ['approved', 'added'] }, { expectedRevision: 2 },
+      { keyEnvelopes: [{ ...actionArgs.keyEnvelopes[0]!, recipientAccountId: 'added' }] }]) {
+      await expect(isCurrent({ origin: shareOrigin, request: { ...request, actionArgs: { ...actionArgs, ...changed } } })).resolves.toBe(false);
+    }
+  });
+
   it('keeps nested contributed PAT approval replay bound to its signed effect across a plugin update', async () => {
     const keyPair = tweetnacl.sign.keyPair();
     const actionArgs = { v: 1, teamId: 'team-1', membershipId: 'membership-1' };

@@ -95,6 +95,20 @@ describe('approval decision execution outcome', () => {
         expect(alert.mock.calls[0]?.[1]).toBe(presented.reason);
     });
 
+    it("shows an accepted approval's failed work as that work's failure, not as the person's sign-in", () => {
+        const execution = { executedAtMs: 1, ok: false as const, errorCode: 'present_user_required', error: 'present_user_required' };
+        alert.mockClear();
+        try {
+            assertApprovalExecutionSucceeded(execution);
+        } catch (error) {
+            alertApprovalFailure(error);
+        }
+        expect(alert.mock.calls[0]?.[1]).toBe(t('settingsActions.reasons.presentUserRequired'));
+        // The sign-in sentence stays for a decision this sign-in could not make.
+        expect(presentApprovalFailure(new HappyError('refused', false, { code: 'present_user_required' })).reason)
+            .toBe(t('approvals.decisionAuthorityError'));
+    });
+
     it('surfaces a recorded execution failure instead of accepting the decision as success', () => {
         const execution = {
             executedAtMs: 1,

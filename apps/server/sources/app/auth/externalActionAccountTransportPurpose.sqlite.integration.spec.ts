@@ -416,6 +416,206 @@ describe('signed Account Action transport purpose', () => {
     } finally { await app.close(); }
   });
 
+  describe('approved API-token Saved Secret changes', () => {
+    const consents = [{ service: 'always_on', purpose: 'channel_status_notice' }];
+    const createFixture = async (actionIds: string[] | null = null, computer: 'own' | 'shared' = 'own') => {
+      const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+      const [recipient, stranger] = await Promise.all([0, 1].map(async () => {
+        const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.userRelationship.create({ data: { fromUserId: account.id, toUserId: other.id, status: 'friend' } });
+        return other;
+      }));
+      const custodian = computer === 'own' ? account : stranger!;
+      const keys = tweetnacl.sign.keyPair();
+      const installationId = crypto.randomUUID();
+      const machine = await db.machine.create({ data: {
+        id: crypto.randomUUID(), accountId: custodian.id, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+        metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
+          homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
+        dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+      } });
+      if (custodian.id !== account.id) {
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: machine.id,
+          principal: { kind: 'account', accountId: account.id }, level: 'admin' }))).toMatchObject({ kind: 'saved' });
+      }
+      const target = { kind: 'machine', machineId: machine.id } as const;
+      const pat = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(),
+        label: plainPrivateLabel('Saved Secret changes'),
+        grant: { ...API_TOKEN_FULL_GRANT_V1, ...(actionIds ? { actions: { families: [], ids: actionIds } } : {}) } });
+      const principal = await auth.verifyPat(pat.token);
+      if (!principal.ok) throw new Error('Expected admitted API token');
+      const resourceId = crypto.randomUUID();
+      expect(await inTx(tx => createSavedSecretResourceInTx(tx, { accountId: account.id, ...secret(resourceId) })))
+        .toMatchObject({ ok: true, value: { revision: 1 } });
+      const app = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
+      app.setValidatorCompiler(validatorCompiler);
+      app.setSerializerCompiler(serializerCompiler);
+      enableAuthentication(app);
+      registerSavedSecretResourceRoutes(app);
+      const pathOf = (effect: SharedChange) => getActionSpec(effect).serverTransport!.path;
+      /** The owner's computer signs `signed`; the Home receives `body`. */
+      const send = async (rootActionId: string, input: unknown, effect: SharedChange, body: object, signed: object = body) => {
+        const root = await auth.mintExternalActionExecutionAuthorization({
+          accountId: account.id, serverIdentityId: await getOrCreateServerIdentityId(),
+          principalId: principal.principalId, credentialId: principal.credentialId, grant: principal.grant,
+          actionId: rootActionId, machineId: machine.id, target, requestId: crypto.randomUUID(), requestEnvelopeDigest: 'a'.repeat(43),
+        }, { input });
+        const path = pathOf(effect);
+        return await app.inject({ method: 'POST', url: path, payload: body, headers: {
+          ...currentAccountStoredContentCompatibilityHeaders,
+          [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,
+          [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: effect,
+          [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+          [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: root.token,
+            effectActionId: effect, target, installationId, requestId: root.binding.requestId, method: 'POST', path,
+            body: signed, privateKey: keys.secretKey }),
+        } });
+      };
+      const raw = (effect: SharedChange, body: object) => app.inject({ method: 'POST', url: pathOf(effect), payload: body,
+        headers: { authorization: `Bearer ${pat.token}` } });
+      const sharedWith = async (id: string) =>
+        (await db.savedSecretAccountGrant.findMany({ where: { resourceId: id } })).map(grant => grant.accountId);
+      return { account, recipient: recipient!, stranger: stranger!, resourceId, send, raw, sharedWith, close: () => app.close() };
+    };
+    type SharedChange = 'secrets.shared.delete' | 'secrets.shared.create' | 'secrets.shared.grants.set' | 'secrets.shared.promote' | 'secrets.shared.update';
+    const secret = (resourceId: string, name = 'Fixture') => ({ resourceId, displayName: name, kind: 'token' as const,
+      encryptionMode: 'plain' as const, storedContent: { t: 'plain' as const, v: { v: 1 as const, name, kind: 'token' as const, value: 'test-value' } } });
+    const promotion = { expectedSettingsVersion: 0, nextSettings: null, profileMutations: [],
+      referenceCensus: { accountMode: 'plain', profiles: { referenceGuardRevision: 'absent', rows: [] } } };
+
+    it('shares with the approved people only, and refuses a changed recipient or revision', async () => {
+      const f = await createFixture();
+      const actionId = 'secrets.shared.grants.set';
+      const input = { resourceId: f.resourceId, expectedRevision: 1, accountGrants: [f.recipient.id], teamGrants: [], groupGrants: [] };
+      try {
+        const raw = await f.raw(actionId, input);
+        expect(raw.statusCode).toBe(403);
+        expect(raw.json()).toEqual({ error: 'present_user_required' });
+        for (const changed of [{ ...input, accountGrants: [f.stranger.id] }, { ...input, expectedRevision: 2 }]) {
+          expect((await f.send(actionId, input, actionId, changed, input)).statusCode).toBe(401);
+        }
+        expect(await f.sharedWith(f.resourceId)).toEqual([]);
+        const shared = await f.send(actionId, input, actionId, input);
+        expect(shared.statusCode, shared.body).toBe(200);
+        expect(shared.json()).toEqual({ resourceId: f.resourceId, revision: 2 });
+        expect(await f.sharedWith(f.resourceId)).toEqual([f.recipient.id]);
+        // The approval named revision 1: it is spent once the secret moved on.
+        const again = await f.send(actionId, input, actionId, input);
+        expect(again.statusCode).toBe(409);
+        expect(again.json()).toEqual({ error: 'resource_changed' });
+
+        // A key may only go to somebody the approved audience contains.
+        const sealedId = crypto.randomUUID();
+        await db.savedSecretResource.create({ data: { id: sealedId, ownerAccountId: f.account.id, displayName: 'Sealed',
+          kind: 'token', encryptionMode: 'e2ee', storedContent: '{}' } });
+        const sealed = { ...input, resourceId: sealedId, keyEnvelopes: [{ recipientAccountId: f.stranger.id,
+          encryptedDataKey: encodeBase64(new Uint8Array(SESSION_DATA_KEY_ENVELOPE_BYTES_V1), 'base64'),
+          recipientContentPublicKeyFingerprint: 'content-key:v1:stranger' }] };
+        const unnamed = await f.send(actionId, sealed, actionId, sealed);
+        expect(unnamed.statusCode, unnamed.body).toBe(400);
+        expect(unnamed.json()).toEqual({ error: 'invalid_resource' });
+        expect(await f.sharedWith(sealedId)).toEqual([]);
+      } finally { await f.close(); }
+    });
+
+    it('carries out an approved update, promotion and shared creation', async () => {
+      const f = await createFixture();
+      try {
+        const update = { resourceId: f.resourceId, expectedRevision: 1, displayName: 'Renamed', kind: 'token',
+          storedContent: secret(f.resourceId, 'Renamed').storedContent };
+        const updated = await f.send('secrets.shared.update', update, 'secrets.shared.update', update);
+        expect(updated.statusCode, updated.body).toBe(200);
+        for (const [actionId, extra] of [['secrets.shared.promote', promotion], ['secrets.shared.create', {}]] as const) {
+          const body = { ...secret(crypto.randomUUID()), accountGrants: [f.recipient.id], ...extra };
+          expect((await f.raw(actionId, body)).statusCode).toBe(403);
+          const saved = await f.send(actionId, body, actionId, body);
+          expect(saved.statusCode, saved.body).toBe(200);
+          expect(await f.sharedWith(body.resourceId)).toEqual([f.recipient.id]);
+        }
+      } finally { await f.close(); }
+    });
+
+    it('keeps a personal secret Action to its owner', async () => {
+      const f = await createFixture(['secrets.link', 'secrets.update']);
+      try {
+        const link = { source: { contribution: { pluginId: 'acme.vault', localId: 'vault' }, machineId: 'controller', account: 'personal' } };
+        const own = { ...secret(crypto.randomUUID()), ...promotion };
+        const additional = secret(crypto.randomUUID());
+        for (const widened of [
+          { ...own, accountGrants: [f.recipient.id] },
+          { ...own, additionalSavedSecretResources: [{ ...additional, accountGrants: [f.recipient.id] }] },
+          { ...own, storedContent: { ...own.storedContent, v: { ...own.storedContent.v, hostedWorkerConsents: consents } } },
+        ]) {
+          const refused = await f.send('secrets.link', link, 'secrets.shared.promote', widened);
+          expect(refused.statusCode, refused.body).toBe(403);
+        }
+        expect(await db.savedSecretResource.count({ where: { ownerAccountId: f.account.id } })).toBe(1);
+        const linked = await f.send('secrets.link', link, 'secrets.shared.promote', own);
+        expect(linked.statusCode, linked.body).toBe(200);
+        // A scoped token never reaches the sharing Action it wasn't given.
+        const grants = { resourceId: f.resourceId, expectedRevision: 1, accountGrants: [f.recipient.id], teamGrants: [], groupGrants: [] };
+        expect((await f.send('secrets.update', { secretId: f.resourceId, expectedUpdatedAt: 1 }, 'secrets.shared.grants.set', grants)).statusCode).toBe(401);
+        expect(await f.sharedWith(f.resourceId)).toEqual([]);
+      } finally { await f.close(); }
+    });
+
+    const share = { pluginId: 'acme.sharing', localId: 'share' };
+    const pluginRoot = { rootActionId: ACTION_INVOKE_ACTION_ID_V1, rootInput: () => ({ action: share, input: {} }) };
+    const askRoot = { rootActionId: 'approval.request.create', rootInput: (actionArgs: unknown) => ({
+      actionId: 'secrets.shared.grants.set', actionArgs, summary: 'Share', createdBy: { surface: 'system' } }) };
+    it.each([
+      { ...pluginRoot, scope: 'full', actionIds: null, status: 200 },
+      { ...pluginRoot, scope: 'plugin-only', actionIds: [ACTION_INVOKE_ACTION_ID_V1, formatQualifiedPluginActionId(share)], status: 403 },
+      { ...askRoot, scope: 'full', actionIds: null, status: 200 },
+      { ...askRoot, scope: 'ask-only', actionIds: ['approval.request.create'], status: 403 },
+    ])('lets $rootActionId share only within its $scope token', async ({ rootActionId, rootInput, actionIds, status }) => {
+      const f = await createFixture(actionIds);
+      try {
+        const input = { resourceId: f.resourceId, expectedRevision: 1, accountGrants: [f.recipient.id], teamGrants: [], groupGrants: [] };
+        const answer = await f.send(rootActionId, rootInput(input), 'secrets.shared.grants.set', input);
+        expect(answer.statusCode, answer.body).toBe(status);
+        expect(await f.sharedWith(f.resourceId)).toEqual(status === 200 ? [f.recipient.id] : []);
+      } finally { await f.close(); }
+    });
+
+    it.each(['direct', 'plugin', 'ask', 'personal'] as const)("refuses a %s call signed by another person's computer", async root => {
+      const f = await createFixture(null, 'shared');
+      const { referenceCensus } = promotion;
+      const refs = { resourceId: f.resourceId, expectedRevision: 1 };
+      const changes: readonly (readonly [SharedChange, string | null, object])[] = [
+        // The computer's owner names themself.
+        ['secrets.shared.grants.set', null, { ...refs, accountGrants: [f.stranger.id], teamGrants: [], groupGrants: [] }],
+        ['secrets.shared.update', 'secrets.update', { ...refs, displayName: 'Replaced', kind: 'token', storedContent: secret(f.resourceId, 'Replaced').storedContent }],
+        ['secrets.shared.promote', 'secrets.link', { ...secret(crypto.randomUUID()), ...promotion }],
+        ['secrets.shared.delete', 'secrets.delete', { ...refs, expectedSettingsVersion: 0, referenceCensus }],
+      ];
+      const personalInput: Record<string, object> = {
+        'secrets.update': { secretId: f.resourceId, expectedUpdatedAt: 1 }, 'secrets.delete': { secretId: f.resourceId, expectedUpdatedAt: 1 },
+        'secrets.link': { source: { contribution: { pluginId: 'acme.vault', localId: 'vault' }, machineId: 'controller', account: 'personal' } },
+      };
+      try {
+        const statuses: Record<string, number> = {};
+        for (const [effect, personal, body] of changes) {
+          if (root === 'personal' && !personal) continue;
+          const answer = root === 'direct' ? await f.send(effect, body, effect, body)
+            : root === 'plugin' ? await f.send(pluginRoot.rootActionId, pluginRoot.rootInput(), effect, body)
+            : root === 'ask' ? await f.send(askRoot.rootActionId, { ...askRoot.rootInput(body), actionId: effect }, effect, body)
+            : await f.send(personal!, personalInput[personal!], effect, body);
+          statuses[effect] = answer.statusCode;
+        }
+        expect(statuses).toEqual(Object.fromEntries(Object.keys(statuses).map(effect => [effect, 403])));
+        expect(await db.savedSecretResource.findMany({ where: { ownerAccountId: f.account.id },
+          select: { id: true, revision: true, displayName: true } })).toEqual([{ id: f.resourceId, revision: 1, displayName: 'Fixture' }]);
+        expect(await f.sharedWith(f.resourceId)).toEqual([]);
+        // Saving a new secret of one's own from there stays possible.
+        if (root === 'personal') {
+          const own = secret(crypto.randomUUID());
+          expect((await f.send('secrets.create', { name: 'Fixture', kind: 'token' }, 'secrets.shared.create', own)).statusCode).toBe(200);
+        }
+      } finally { await f.close(); }
+    });
+  });
+
   it.each(['full', 'machine-scoped'] as const)('limits an admitted %s PAT Board Digest to its native Artifact and render effects', async (scope) => {
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
     const keys = tweetnacl.sign.keyPair();

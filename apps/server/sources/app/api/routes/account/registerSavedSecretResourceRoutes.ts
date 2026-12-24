@@ -4,6 +4,9 @@ import { z } from "zod/mini";
 import { SavedSecretResourceActionErrorV1Schema, SavedSecretResourceEnvelopeRepairInputV1Schema, SavedSecretResourceEnvelopeRepairOutputV1Schema, SavedSecretResourceRecipientEnvelopeInputV1Schema, SharedSavedSecretCreateInputV1Schema, SharedSavedSecretDeleteInputV1Schema, SharedSavedSecretDeleteOutputV1Schema, SharedSavedSecretGrantsSetInputV1Schema, SharedSavedSecretListInputV1Schema, SharedSavedSecretListOutputV1Schema, SharedHostedCredentialListInputV1Schema, SharedHostedCredentialListOutputV1Schema, SharedSavedSecretMutationOutputV1Schema, SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretPromoteOutputV1Schema, SharedSavedSecretUpdateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { savedSecretMaterialsPredecessorReadV1, SavedSecretResourceMaterialsResponseV1Schema, SavedSecretResourceEnvelopeCensusRequestV1Schema, SavedSecretResourceEnvelopeCensusResponseV1Schema, SavedSecretResourceOwedEnvelopeCensusResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { personalSavedSecretResourceMutationActionIdV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import type { FastifyRequest } from 'fastify';
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { getDbProviderFromEnv } from '@/storage/prisma';
 import { AccountSettingsPublicationConflict } from '@/app/accountSettings/writeAccountSettingsInTx';
@@ -69,6 +72,51 @@ function decodeEnvelopes(
     return decoded.every((envelope): envelope is NonNullable<typeof envelope> => envelope !== null)
         ? decoded
         : null;
+}
+
+type SavedSecretCustodyInput = Readonly<{
+    accountGrants?: readonly string[]; teamGrants?: readonly string[]; groupGrants?: readonly string[];
+    keyEnvelopes?: readonly Readonly<{ recipientAccountId: string }>[];
+    storedContent?: z.infer<typeof SharedSavedSecretCreateInputV1Schema>['storedContent'];
+}>;
+
+/** Nobody but the owner receives the secret, and no hosted worker may read it. */
+function keepsOwnerCustody(ownerAccountId: string, secret: SavedSecretCustodyInput): boolean {
+    return !secret.accountGrants?.length && !secret.teamGrants?.length && !secret.groupGrants?.length
+        && !secret.keyEnvelopes?.some(envelope => envelope.recipientAccountId !== ownerAccountId)
+        && !(secret.storedContent?.t === "plain" && "hostedWorkerConsents" in secret.storedContent.v
+            && secret.storedContent.v.hostedWorkerConsents?.length);
+}
+
+/**
+ * The person's own computer signed this token call. It asks under the person's approval settings and signs only the
+ * exact input it carries out; somebody else's computer the token may use has no say over the person's secrets.
+ */
+function isSignedByOwnComputer(request: FastifyRequest): boolean {
+    return request.externalActionExecutionCustodianAccountId === request.userId;
+}
+
+/**
+ * Whether an API token's signed call may make this change. A call for the sharing Action itself, or for a plugin
+ * Action or explicit approval request whose token also covers it, may name an audience. A personal secret Action
+ * (`secrets.create`, `.update`, `.link`, `.export`) reviewed no audience, so it keeps the secret with its owner.
+ */
+function isApiTokenSecretChangeAdmitted(
+    request: FastifyRequest,
+    actionId: "secrets.shared.create" | "secrets.shared.promote" | "secrets.shared.update" | "secrets.shared.grants.set",
+    secrets: readonly SavedSecretCustodyInput[],
+): boolean {
+    if (request.authTokenKind !== "api_token") return true;
+    const rootActionId = request.externalActionRootActionId ?? "";
+    const personal = personalSavedSecretResourceMutationActionIdV1(rootActionId) === actionId
+        && secrets.every(secret => keepsOwnerCustody(request.userId, secret));
+    // Saving a new secret of the person's own replaces nothing and tells nobody, so any computer the token may use can.
+    if (personal && actionId === "secrets.shared.create") return true;
+    if (!isSignedByOwnComputer(request)) return false;
+    if (personal || rootActionId === actionId) return true;
+    const grant = request.apiTokenPrincipal?.grant;
+    return (rootActionId === ACTION_INVOKE_ACTION_ID_V1 || rootActionId === "approval.request.create")
+        && !!grant && evaluateApiTokenGrantV1({ grant, actionId }).ok;
 }
 
 // Entity catalog routes consume the same wire-to-native envelope boundary.
@@ -292,15 +340,9 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
         const parsed = SharedSavedSecretCreateInputV1Schema.safeParse(request.body);
         if (!parsed.success) return reply.code(400).send({ error: "invalid_resource" });
         const body = parsed.data;
-        // A personal Action can create only owner custody. Sharing and hosted
-        // disclosure retain the person-class credential boundary.
-        if (request.authTokenKind === "api_token" && (
-            personalSavedSecretResourceMutationActionIdV1(request.externalActionRootActionId ?? "") !== createSavedSecretEffect
-            || body.accountGrants?.length || body.teamGrants?.length || body.groupGrants?.length
-            || body.keyEnvelopes?.some(envelope => envelope.recipientAccountId !== request.userId)
-            || (body.storedContent.t === "plain" && "hostedWorkerConsents" in body.storedContent.v
-                && body.storedContent.v.hostedWorkerConsents?.length)
-        )) return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
+        if (!isApiTokenSecretChangeAdmitted(request, createSavedSecretEffect, [body])) {
+            return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
+        }
         const keyEnvelopes = decodeEnvelopes(body.keyEnvelopes);
         if (!keyEnvelopes) return reply.code(400).send({ error: "invalid_resource" });
         const authentication = readTeamOperationAuthenticationFromRequest(request);
@@ -326,10 +368,11 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
         return reply.send(result.value);
     });
 
+    const requirePromotionAuthority = requireRouteActionAuthority("secrets.shared.promote", "account");
     routes.post(homeDomainActionPathForMethod("secrets.shared.promote", "POST"), {
         preHandler: [app.authenticate, async (request, reply) => {
             if (request.externalActionOwnedPrivateCredentialPromotionAdmitted === true) return;
-            return requirePresentUser(request, reply);
+            return requirePromotionAuthority(request, reply);
         }],
         schema: {
             body: SharedSavedSecretPromoteInputV1Schema,
@@ -344,6 +387,10 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
         const parsed = SharedSavedSecretPromoteInputV1Schema.safeParse(request.body);
         if (!parsed.success) return reply.code(400).send({ error: "invalid_resource" });
         const body = parsed.data;
+        if (request.externalActionOwnedPrivateCredentialPromotionAdmitted !== true
+            && !isApiTokenSecretChangeAdmitted(request, "secrets.shared.promote", [body, ...(body.additionalSavedSecretResources ?? [])])) {
+            return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
+        }
         const keyEnvelopes = decodeEnvelopes(body.keyEnvelopes);
         if (!keyEnvelopes) return reply.code(400).send({ error: "invalid_resource" });
         const additionalResources = (body.additionalSavedSecretResources ?? []).map(resource => {
@@ -402,7 +449,7 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
     });
 
     routes.post(homeDomainActionPathForMethod("secrets.shared.update", "POST"), {
-        preHandler: [app.authenticate, requirePresentUser],
+        preHandler: [app.authenticate, requireRouteActionAuthority("secrets.shared.update", "account")],
         schema: {
             body: SharedSavedSecretUpdateInputV1Schema,
             response: {
@@ -417,6 +464,9 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
         const parsed = SharedSavedSecretUpdateInputV1Schema.safeParse(request.body);
         if (!parsed.success) return reply.code(400).send({ error: "invalid_resource" });
         const body = parsed.data;
+        if (!isApiTokenSecretChangeAdmitted(request, "secrets.shared.update", [body])) {
+            return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
+        }
         const keyEnvelopes = decodeEnvelopes(body.keyEnvelopes);
         if (!keyEnvelopes) return reply.code(400).send({ error: "invalid_resource" });
         const result = await inTx((tx) => updateSavedSecretResourceInTx(tx, {
@@ -448,7 +498,7 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
     });
 
     routes.post(homeDomainActionPathForMethod("secrets.shared.grants.set", "POST"), {
-        preHandler: [app.authenticate, requirePresentUser],
+        preHandler: [app.authenticate, requireRouteActionAuthority("secrets.shared.grants.set", "account")],
         schema: {
             body: SharedSavedSecretGrantsSetInputV1Schema,
             response: {
@@ -462,6 +512,9 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
     }, async (request, reply) => {
         const parsed = SharedSavedSecretGrantsSetInputV1Schema.safeParse(request.body);
         if (!parsed.success) return reply.code(400).send({ error: "invalid_resource" });
+        if (!isApiTokenSecretChangeAdmitted(request, "secrets.shared.grants.set", [parsed.data])) {
+            return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
+        }
         const authentication = readTeamOperationAuthenticationFromRequest(request);
         const { automationScope, keyEnvelopes: encodedEnvelopes, ...body } = parsed.data;
         if (automationScope !== undefined) {
@@ -502,6 +555,9 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
             },
         },
     }, async (request, reply) => {
+        if (request.authTokenKind === "api_token" && !isSignedByOwnComputer(request)) {
+            return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
+        }
         const parsed = SharedSavedSecretDeleteInputV1Schema.safeParse(request.body);
         if (!parsed.success) return reply.code(400).send({ error: "invalid_resource" });
         const body = parsed.data;

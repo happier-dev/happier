@@ -129,6 +129,19 @@ describe('confidential Action review declarations', () => {
       expect(JSON.stringify(grant)).toContain('always_on');
       expect(JSON.stringify(grant)).toContain('channel_status_notice');
     }
+    if (actionId === 'secrets.shared.promote') {
+      // The promotion also replaces Account Settings: named, never shown.
+      expect(admission.presentation.rows).toContainEqual(expect.objectContaining({ kind: 'value', path: 'alsoChanges', value: 'Account Settings' }));
+      expect(visiblePaths).not.toContain('nextSettings');
+    }
+    if (actionId === 'secrets.shared.create' || actionId === 'secrets.shared.promote') {
+      const recipients = admission.presentation.rows.find(row => row.path === 'accountGrants');
+      expect(JSON.stringify(recipients)).toContain('"reference":{"kind":"account","id":"recipient"}');
+    }
+    if (mode === 'grant-team') {
+      const recipients = admission.presentation.rows.find(row => row.path === 'teamGrants');
+      expect(JSON.stringify(recipients)).toContain('"reference":{"kind":"team","id":"recipient-team"}');
+    }
     if (actionId === 'secrets.shared.grants.set') {
       for (const path of ['accountGrants', 'teamGrants', 'groupGrants']) {
         expect(admission.presentation.rows).toContainEqual(expect.objectContaining({ kind: 'value', path,

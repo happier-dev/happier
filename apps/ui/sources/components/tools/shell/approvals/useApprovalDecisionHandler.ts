@@ -107,7 +107,8 @@ export function presentApprovalFailure(
     if (providerCode.success && providerCode.data.startsWith('provider_')) {
         return { reason: t(presentProviderError(providerCode.data).descriptionKey), code: providerCode.data };
     }
-    if (error instanceof HappyError && error.code === 'present_user_required') {
+    // Once the decision is recorded, this code is the approved work's own refusal, not the person's sign-in.
+    if (error instanceof HappyError && error.code === 'present_user_required' && !(error instanceof ApprovalExecutionError)) {
         return { reason: t('approvals.decisionAuthorityError'), code: null };
     }
     // The reviewed change met a newer revision, so the executor applied nothing; its English diagnostic is not product copy.
