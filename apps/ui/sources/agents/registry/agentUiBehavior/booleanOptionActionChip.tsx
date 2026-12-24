@@ -7,7 +7,6 @@ import { tLoose } from '@/text';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { AGENT_INPUT_CHIP_ICON_SIZE_PX, AGENT_INPUT_MENU_ICON_SIZE_PX } from '@/components/sessions/agentInput/definitions/agentInputChipIconMetrics';
 import { getBooleanOptionActionChipPlacement, type BooleanOptionActionChipDefinition } from './booleanOptionChipPlacement';
-import { AgentInputRailChip } from '@/components/sessions/agentInput/definitions/agentInputChipRowReach';
 
 /**
  * The composer's declared boolean option chip.
@@ -57,7 +56,9 @@ export function createBooleanOptionActionChip(opts: BooleanOptionActionChipDefin
             },
         }),
         render: ({ chipStyle, showLabel, iconColor, textStyle }) => {
+            // Loaded at render: the store reads the Agent catalog, and both of these read the store.
             const { Text } = require('@/components/ui/text/Text') as typeof import('@/components/ui/text/Text');
+            const { AgentInputRailChip } = require('@/components/sessions/agentInput/definitions/agentInputChipRowReach') as typeof import('@/components/sessions/agentInput/definitions/agentInputChipRowReach');
             return (
                 <AgentInputRailChip
                     onPress={toggle}
