@@ -48,6 +48,11 @@ describe('provider error presentation', () => {
             .toBe('settingsProviders.errors.unverifiedTitle');
     });
 
+    it('says how to confirm an experimental model, also where the Provider page has nothing to review', () => {
+        expect(presentProviderError(createProviderErrorV1('provider_compatibility_unverified')).descriptionKey)
+            .toBe('settingsProvidersCollection.confirmModelAgain');
+    });
+
     it('names an unresolvable host from the typed probe cause, and keeps the generic sentence otherwise', () => {
         const cause = (errorCode: string) => ({ phase: 'providers.probe.resolve_host', errorCode, errorClass: 'Error', httpStatus: null });
         const unreachable = createProviderErrorV1('provider_endpoint_unreachable');
