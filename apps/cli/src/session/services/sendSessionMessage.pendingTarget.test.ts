@@ -8,6 +8,7 @@ import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createAccountEncryptionCurrentnessRequestFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { deriveSessionGitIdentityKeyV1, openSessionGitIdentityV1 } from '@happier-dev/protocol/scm/sessionGitIdentityV1';
 import { sendSessionMessage } from './sendSessionMessage';
+import { serializeAccessibleMachineRow, serializeMachineHostFacts } from '../../../../server/sources/app/machines/machineSerialization';
 import nacl from 'tweetnacl';
 import { encodeBase64 } from '@/api/encryption';
 import { admitOwnEncryptedPendingWake } from '@/daemon/sessionEncryption/ownMachineAccountKeys';
@@ -40,10 +41,15 @@ describe('ordinary Session Send selected pending target', () => {
     app.get(`/v2/sessions/${sessionId}`, async () => ({ session: createSessionRecordFixture({
       id: sessionId, active: false, share: null, encryptionMode: 'e2ee', dataEncryptionKey,
       metadata: encryptSessionPayload({ ctx, payload: { v: 1 } }), metadataLayoutVersion: 1, ownerMetadata }) }));
-    app.get('/v1/machines/machine-a', async () => ({ machine: { id: 'machine-a', kind: 'persistent', active: true, installationId: 'installation',
-        managedMachineRef: null, revokedAt: null, replacedByMachineId: null,
-        access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage',
-          resourceMode: 'e2ee', accessState: 'ready' } } }));
+    const machineRow = { id: 'machine-a', kind: 'persistent', managedResource: null, metadata: 'sealed', metadataVersion: 1,
+      daemonState: null, daemonStateVersion: 0, dataEncryptionKey: null, installationId: 'installation', seq: 1, active: true,
+      lastActiveAt: new Date(), revokedAt: null, createdAt: new Date(), updatedAt: new Date() };
+    const access = { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage' as const,
+      resourceMode: 'e2ee' as const, accessState: 'ready' as const };
+    // Home answers each projection with its own fields, so its real rows decide what the sender can name.
+    app.get('/v1/machines/machine-a', async request => ({ machine: request.headers.accept?.includes('host-facts')
+      ? serializeMachineHostFacts(machineRow, access)
+      : serializeAccessibleMachineRow(machineRow, { access, owned: true, callerDataEncryptionKey: null }) }));
     const stored: string[] = [];
     app.post(`/v2/sessions/${sessionId}/pending`, async request => {
       const body = request.body as { localId: string; ciphertext: string; requestedAction: unknown };

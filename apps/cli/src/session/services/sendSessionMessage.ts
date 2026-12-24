@@ -1599,8 +1599,9 @@ async function resolveOwnAccountPendingWakeTarget(params: Readonly<{
   const { accountId, sessionId, machineId, homeId } = params;
   if (!homeId || typeof machineId !== 'string' || !machineId) return null;
   const { listCurrentAccountMachines } = await import('@/api/machine/resolveCurrentAccountMachineTarget');
+  // The full row: Home's host facts don't name the installation.
   const [machine] = await listCurrentAccountMachines({ token: params.credentials.token, credentials: params.credentials,
-    projection: 'hostFacts', machineIds: [machineId], ...(params.signal ? { signal: params.signal } : {}) }).catch(() => []);
+    machineIds: [machineId], ...(params.signal ? { signal: params.signal } : {}) }).catch(() => []);
   return machine?.installationId && machine.access?.custodian.accountId === accountId
     ? { homeId, accountId, sessionId, machineId, installationId: machine.installationId } : null;
 }
