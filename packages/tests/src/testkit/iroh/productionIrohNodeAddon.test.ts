@@ -106,7 +106,7 @@ describe('production Iroh node addon custody', () => {
     writeFileSync(join(installedPackageDir, 'package.json'), JSON.stringify({
       name: '@happier-dev/iroh-native',
       type: 'module',
-      exports: { './node': './dist/nodeNative.js' },
+      exports: { './package.json': './package.json', './node': './dist/nodeNative.js' },
     }));
     writeFileSync(join(installedPackageDir, 'dist', 'nodeNative.js'), 'export {};');
 
@@ -120,17 +120,15 @@ describe('production Iroh node addon custody', () => {
     expect(existsSync(join(installedPackageDir, '.happier-testkit-source'))).toBe(false);
   });
 
-  it('uses the source package behind a workspace symlink without creating a consumer copy', () => {
+  it('uses the source package behind a workspace symlink, built or not, without creating a consumer copy', () => {
     const sourcePackageRoot = makeTempPackageRoot();
     const sourceAddonPath = resolveIrohNodeAddonPath(sourcePackageRoot);
     writeFileSync(sourceAddonPath, 'source addon bytes');
-    mkdirSync(join(sourcePackageRoot, 'dist'), { recursive: true });
     writeFileSync(join(sourcePackageRoot, 'package.json'), JSON.stringify({
       name: '@happier-dev/iroh-native',
       type: 'module',
-      exports: { './node': './dist/nodeNative.js' },
+      exports: { './package.json': './package.json', './node': './dist/nodeNative.js' },
     }));
-    writeFileSync(join(sourcePackageRoot, 'dist', 'nodeNative.js'), 'export {};');
     const installedPackageDir = join(sourcePackageRoot, 'node_modules', '@happier-dev', 'iroh-native');
     mkdirSync(join(sourcePackageRoot, 'node_modules', '@happier-dev'), { recursive: true });
     symlinkSync(sourcePackageRoot, installedPackageDir, 'dir');
@@ -151,7 +149,7 @@ describe('production Iroh node addon custody', () => {
     const packageJson = JSON.stringify({
       name: '@happier-dev/iroh-native',
       type: 'module',
-      exports: { './node': './dist/nodeNative.js' },
+      exports: { './package.json': './package.json', './node': './dist/nodeNative.js' },
     });
     writeFileSync(join(sourcePackageRoot, 'package.json'), packageJson);
     writeFileSync(join(sourcePackageRoot, 'dist', 'nodeNative.js'), 'export const current = true;');
@@ -191,7 +189,7 @@ describe('production Iroh node addon custody', () => {
     writeFileSync(join(installedPackageDir, 'package.json'), JSON.stringify({
       name: '@happier-dev/iroh-native',
       type: 'module',
-      exports: { './node': './dist/nodeNative.js' },
+      exports: { './package.json': './package.json', './node': './dist/nodeNative.js' },
     }));
     writeFileSync(join(installedPackageDir, 'dist', 'nodeNative.js'), 'export {};');
     writeFileSync(join(installedPackageDir, '.happier-testkit-source'), 'different-source');

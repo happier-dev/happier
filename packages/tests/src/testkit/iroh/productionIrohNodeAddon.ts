@@ -124,8 +124,8 @@ export function stageProductionIrohNodeAddonForConsumer(params: Readonly<{
   }
 
   const requireFromConsumer = createRequire(resolve(params.consumerDir, 'package.json'));
-  const nodeModulePath = requireFromConsumer.resolve('@happier-dev/iroh-native/node');
-  const consumerPackageRoot = dirname(dirname(nodeModulePath));
+  // A source checkout may have no built entry yet; the manifest is always there.
+  const consumerPackageRoot = dirname(requireFromConsumer.resolve('@happier-dev/iroh-native/package.json'));
   const consumerAddonPath = resolveIrohNodeAddonPath(consumerPackageRoot);
   if (consumerAddonPath !== params.sourceAddonPath) {
     mkdirSync(dirname(consumerAddonPath), { recursive: true });
