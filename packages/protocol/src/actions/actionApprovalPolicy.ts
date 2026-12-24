@@ -100,6 +100,12 @@ function usesMountedHostedUiDirectDefault(spec: ActionSpec, ctx: ApprovalInvocat
   return direct === true || direct?.(input) === true;
 }
 
+/** The person who made this call is still at it, so a live-only result waits there instead of with whoever decides the Ask. */
+export function originalPersonAwaitsLiveResult(spec: ActionSpec, ctx: ActionExecutorContext, input: unknown): boolean {
+  return isPresentUserHostInvocation(ctx) || isHomeAdmittedPresentUserHostInvocation(ctx, spec.id)
+    || usesMountedHostedUiDirectDefault(spec, ctx, input);
+}
+
 function isOwnUiInvocation(actionId: ActionSettingsActionId, ctx?: ApprovalInvocationContext | null): boolean {
   if (ctx?.surface !== 'ui' || ctx.callerSurface === 'foreign_session_html') return false;
   if (isPresentUserHostInvocation(ctx)) return true;
@@ -769,8 +775,7 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
   // requests also return the Artifact unless this host retains live custody.
   // Explicit proposal creation returns an Artifact and has no target invocation to retain.
   const originalPersonOwnsLiveResult = args.explicitApprovalRequest !== true && !!args.context
-    && (isPresentUserHostInvocation(args.context)
-    || isHomeAdmittedPresentUserHostInvocation(args.context, args.actionId));
+    && originalPersonAwaitsLiveResult(args.spec, args.context, args.input);
   const liveSideChatUiRoute = args.explicitApprovalRequest ? undefined : readSideChatUiApprovalRoute(args.actionId, args.context);
   const custodyStaysOnLiveInvocation = args.spec.approvalInputCustody === 'live_only'
     || args.spec.approvalResultCustody === 'live_only' && originalPersonOwnsLiveResult || !!liveSideChatUiRoute;

@@ -12198,7 +12198,8 @@ repeating the operation.
 
 The result-custody exception is `approvalResultCustody: 'live_only'`: its raw result
 must never become durable Artifact custody. An original present-user invocation
-retains blocking result custody; an automated request with durable input defers
+retains blocking result custody, and so does a press in an open plugin page for an Action
+that declares `mountedHostedUiDirect`: the page shows the Ask and then receives the result; an automated request with durable input defers
 the result to the deciding person. Explicit proposal creation also defers because
 it has no target invocation to retain. Each such row declares a required result
 and a safe observation projection, which the spec schema enforces. Examples include:

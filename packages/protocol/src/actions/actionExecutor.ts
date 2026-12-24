@@ -5963,7 +5963,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
                 ...retainedFieldIntent,
                 ...retainedSigned,
               }).finally(() => tokenExecution?.dispose());
-              return executed.ok ? projectApprovalInvocationResult(actionId, executed.exec, ctx) : executed;
+              return executed.ok ? projectApprovalInvocationResult(actionId, executed.exec, ctx, admittedInput) : executed;
             });
           }
 
@@ -5982,7 +5982,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             ...retainedFieldIntent,
             ...retainedSigned,
           }).finally(() => tokenExecution?.dispose());
-          return executed.ok ? projectApprovalInvocationResult(actionId, executed.exec, ctx) : executed;
+          return executed.ok ? projectApprovalInvocationResult(actionId, executed.exec, ctx, admittedInput) : executed;
         }
         const accountErasure = AccountErasureReviewV1Schema.safeParse(readRecord(preparedApproval.preview).accountErasure);
         return {

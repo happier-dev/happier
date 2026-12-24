@@ -8380,6 +8380,67 @@ it.each([
         .toBe(reaches === 'as automation' ? 'account_automation' : null);
 });
 
+it.each([
+    { press: 'the open page', mounted: true, decision: 'approve' },
+    { press: 'the open page', mounted: true, decision: 'reject' },
+    { press: 'a page that is not open', mounted: false, decision: 'approve' },
+] as const)('gives a new webhook address back to the person who wants to be asked ($press, $decision)', async ({ mounted, decision }) => {
+    const { createPluginWebhookEndpointHttpActionExecutor } = await import('@/sync/api/plugins/webhooks/endpointActions');
+    const { createBlockingApprovalCoordinator } = await import('@happier-dev/protocol/actions/blockingApprovalCoordinator');
+    const lifetime = clientAccountLifetime('webhook-home');
+    const pluginId = 'happier.channels';
+    const surface = surfaceContext(pluginId);
+    const action = 'plugin.webhook.endpoint.ensure';
+    const created = { webhookEndpointId: 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA', revision: 1, readiness: 'providerConfirmationRequired',
+        publicUrl: 'https://home.example.test/v1/plugins/webhooks/wh_ep_AAAAAAAAAAAAAAAAAAAAAA', oneTimeGeneratedSecret: 'shown-once' };
+    const request = vi.fn(async (_path: string, _init?: RequestInit) => new Response(JSON.stringify(created), { status: 200 }));
+    const send = createPluginWebhookEndpointHttpActionExecutor({ request: request as never });
+    const coordinator = createBlockingApprovalCoordinator();
+    let ask: ApprovalRequest | null = null;
+    const asked = Promise.withResolvers<void>();
+    const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+        approvalsCreate: async input => { ask = input.request; asked.resolve(); return { artifactId: 'address-approval' }; },
+        approvalsGet: async () => ask, approvalsUpdate: async input => { ask = input.request; return { ok: true }; },
+        isApprovalExecutionOriginCurrent: async () => true,
+        approvalsWaitForDecision: async input => await coordinator.waitForDecision({ ...input, readRequest: async () => ask }) as never,
+        approvalsResolveBlockingDecision: async input => await coordinator.resolveBlockingDecision(input),
+        pluginWebhookAction: ({ actionId, input, ...options }) => send(actionId as never, input, options) }));
+    const api = createPluginSurfaceActionHostApi({ surfaceContext: surface, callerBinding: mountedCallerBinding({ pluginId }),
+        callerSourceCustody: TARGET_SOURCE_CUSTODY, actionAccountLifetime: lifetime,
+        hostAction: { execute: executor.execute, context: {
+            serverId: lifetime.scope.serverId, runtimeAccountId: lifetime.scope.accountId, authority: 'present_user',
+            actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: { [action]: { approvalRequiredSurfaces: ['ui'] } } }),
+        } },
+    });
+    onTestFinished(() => { api.dispose?.(); lifetime.retire(); });
+    const press = api.handleRequest({ ...executeActionRequest({ action, input: {
+        webhookContribution: { pluginId: 'happier.channel.telegram', localId: 'updates' },
+        targetMaterialization: { machineId: 'machine-1', materializationId: 'materialization-1', pluginId: 'happier.channel.telegram' },
+        sourceInstanceId: 'channel:telegram:primary', setup: { kind: 'accountEndpointV1', credential: 'serverGenerated' },
+        idempotencyKey: 'ensure-telegram-primary-0001',
+    } }), surface }, mounted ? { activeMountedUi: true } : undefined);
+    await Promise.race([asked.promise, press.then(result => { throw new Error(JSON.stringify(result)); })]);
+    if (!mounted) {
+        // Nobody is at that page to receive the one-time secret; the person deciding the Ask gets it instead.
+        expect(await press).toMatchObject({ kind: 'approval_request_created', artifactId: 'address-approval' });
+        return;
+    }
+    expect(request).not.toHaveBeenCalled();
+    const decided = await executor.execute('approval.request.decide', { artifactId: 'address-approval', decision },
+        { surface: 'ui', authority: 'present_user', serverId: lifetime.scope.serverId, runtimeAccountId: lifetime.scope.accountId });
+    expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true });
+    if (decision === 'reject') {
+        expect(await press).toMatchObject({ code: 'approval_rejected' });
+        expect(request).not.toHaveBeenCalled();
+        return;
+    }
+    expect(await press).toEqual(created);
+    expect(request).toHaveBeenCalledOnce();
+    // The stored Ask names the address without its secret parts.
+    expect(JSON.stringify(ask)).not.toContain('shown-once');
+    expect(JSON.stringify(ask)).not.toContain(created.publicUrl);
+});
+
 it.each([[true, true], [false, true], [true, false]])('sends a hosted card’s feedback as the person who pressed Send (active=%s, own Home=%s)', async (active, ownHome) => {
     const lifetime = clientAccountLifetime('feedback-home');
     const pluginId = 'happier.design';

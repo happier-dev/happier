@@ -23,7 +23,7 @@ import { normalizeActionExecutorThrownError } from './resultProjection.js';
 import { isHomeAuthorizationRefusalCauseV1 } from '../externalActionAuthorizationRefusalPhase.js';
 import { ActionExecuteResultSchema, isActionOutcomeUnknownErrorCodeV1, withActionAutomationNoticesV1 } from '../actionExecutionResult.js';
 import { RpcError } from '../../rpc/errors.js';
-import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation } from '../invocationAuthority.js';
+import { originalPersonAwaitsLiveResult } from '../actionApprovalPolicy.js';
 import { rejectUnavailableSessionInputV1, SessionInputAdmissionResultV1Schema, SessionMessageSendResultV1Schema, type SessionInputAdmissionResultV1 } from '../../sessions/messages/sessionInputAdmission.js';
 import { SessionInputAdmissionRejectionCodeV1Schema } from '../../sessions/messages/sessionInputAdmissionRejectionV1.js';
 
@@ -176,9 +176,9 @@ export function projectActionExecutionObservation(actionId: ActionId, result: Ac
 
 /** Consent permits the effect; the original caller still owns result custody. */
 export function projectApprovalInvocationResult(actionId: ActionId, result: ActionExecuteResult,
-  context: ActionExecutorContext): ActionExecuteResult {
+  context: ActionExecutorContext, input: unknown): ActionExecuteResult {
   return result.ok && getActionSpec(actionId).approvalResultCustody === 'live_only'
-    && !isPresentUserHostInvocation(context) && !isHomeAdmittedPresentUserHostInvocation(context, actionId)
+    && !originalPersonAwaitsLiveResult(getActionSpec(actionId), context, input)
     ? { ok: false, errorCode: 'approval_result_held', error: 'approval_result_held',
       ...(result.operationCredentialUses?.length ? { operationCredentialUses: result.operationCredentialUses } : {}) }
     : result;
