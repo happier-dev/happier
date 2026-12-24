@@ -435,7 +435,6 @@
   "apps/cli/src/daemon/startup/createProductionDaemonWorkspaceSyncRuntime.test.ts": 1,
   "apps/cli/src/daemon/startup/executeSpawnSessionRequest.customAcp.composed.test.ts": 5,
   "apps/cli/src/daemon/startup/executeSpawnSessionRequest.runtimeCatalog.integration.test.ts": 26,
-  "apps/cli/src/daemon/startup/executeSpawnSessionRequest.spawnResumeGate.integration.test.ts": 18,
   "apps/cli/src/daemon/startup/pendingQueueNudge.test.ts": 3,
   "apps/cli/src/daemon/startup/prepareDaemonBootstrapContext.test.ts": 8,
   "apps/cli/src/daemon/startup/prepareDaemonMachineIrohRuntime.test.ts": 1,

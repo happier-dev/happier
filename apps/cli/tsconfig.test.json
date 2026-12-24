@@ -3082,7 +3082,6 @@
     "src/daemon/startup/executeSpawnSessionRequest.perfContracts.test.ts",
     "src/daemon/startup/executeSpawnSessionRequest.projectFiles.test.ts",
     "src/daemon/startup/executeSpawnSessionRequest.runtimeCatalog.integration.test.ts",
-    "src/daemon/startup/executeSpawnSessionRequest.spawnResumeGate.integration.test.ts",
     "src/daemon/startup/idleGraph.integration.test.ts",
     "src/daemon/startup/idlePluginActivation.test.ts",
     "src/daemon/startup/logConnectedServiceDaemonRestartDiagnostic.test.ts",
