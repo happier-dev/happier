@@ -38,18 +38,18 @@ const taskReady = 'task-ready';
 const taskPayload = defineProtocolObject({ task: TaskSubjectIdentityV1Schema }, closed);
 const facts = {
   [taskCreated]: {
-    title: 'Task created',
-    description: 'A new Task is added on this Home under your ownership.',
+    title: { key: 'plugins.triage.text.taskCreated', fallback: 'Task created' },
+    description: { key: 'plugins.triage.text.aNewTaskIsAddedOnThis', fallback: 'A new Task is added on this Home under your ownership.' },
     schema: taskPayload,
   },
   [taskLabeled]: {
-    title: 'Task labels changed',
-    description: 'Labels are added to or removed from a Task you own.',
+    title: { key: 'plugins.triage.text.taskLabelsChanged', fallback: 'Task labels changed' },
+    description: { key: 'plugins.triage.text.labelsAreAddedToOrRemovedFrom', fallback: 'Labels are added to or removed from a Task you own.' },
     schema: defineProtocolObject({ task: TaskSubjectIdentityV1Schema, labels: defineProtocolArray(defineProtocolString()) }, closed),
   },
   [taskReady]: {
-    title: 'Task becomes Ready',
-    description: 'A Task you own is ready to start, for example after a blocker completes.',
+    title: { key: 'plugins.triage.text.taskBecomesReady', fallback: 'Task becomes Ready' },
+    description: { key: 'plugins.triage.text.aTaskYouOwnIsReadyTo', fallback: 'A Task you own is ready to start, for example after a blocker completes.' },
     schema: taskPayload,
   },
 } as const;
@@ -88,8 +88,8 @@ const setupAction = (event: TaskEvent) => ({
   placementBindings: [],
   dangerLevel: 'safe' as const,
   readOnly: true, returnsContent: 'none' as const,
-  inputHints: { submitLabel: 'Use this source', fields: [
-    { path: 'serverId', title: 'Home', widget: 'select' as const,
+  inputHints: { submitLabel: { key: 'bundledPlugins.shared.useThisSource', fallback: 'Use this source' }, fields: [
+    { path: 'serverId', title: { key: 'bundledPlugins.shared.home', fallback: 'Home' }, widget: 'select' as const,
       inputType: { hostType: 'homeId' as const }, required: true },
   ] },
   inputSchema: setupSchema,

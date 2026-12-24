@@ -295,7 +295,7 @@ function createTriagePlugin(): TriagePlugin {
     contributionPoints: PLUGIN_TARGETED_CONTRIBUTION_POINT_DEFINITIONS,
     subjectKinds: taskSubjectKinds,
     events: taskEvents,
-    notifications: { 'source-attention': { kind: 'plugin', title: 'Source attention', eventIds: [] } },
+    notifications: { 'source-attention': { kind: 'plugin', title: { key: 'plugins.triage.text.sourceAttention', fallback: 'Source attention' }, eventIds: [] } },
     backgroundServices: [
       { declaration: { id: 'attention', title: 'Triage source attention' }, runner: runTriageAttention },
       ...taskEventBackgroundServices,
@@ -381,7 +381,7 @@ function createTriagePlugin(): TriagePlugin {
         inputHints: { fields: [] },
       },
       [TRIAGE_TASKS_CHECK_WRITE_ACTION_LOCAL_ID_V1]: {
-        title: 'Check an uncertain task write',
+        title: { key: 'plugins.triage.text.checkAnUncertainTaskWrite', fallback: 'Check an uncertain task write' },
         description: 'Rereads the exact task without retrying the write. A matching source answer releases the mounted hold.',
         dangerLevel: 'safe', readOnly: true,
         surfaces: ['ui', 'voice', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: [],
@@ -390,7 +390,7 @@ function createTriagePlugin(): TriagePlugin {
       },
 
       [TRIAGE_SOURCE_PANEL_REVEAL_ACTION_V1]: {
-        title: 'Reveal selected occurrence user details',
+        title: { key: 'plugins.triage.text.revealSelectedOccurrenceUserDetails', fallback: 'Reveal selected occurrence user details' },
         description: 'Reveals user details already read by the addressed active source panel. Concealment uses the ordinary mounted Action.',
         surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: [], dangerLevel: 'safe',
         confirmation: {
@@ -401,7 +401,7 @@ function createTriagePlugin(): TriagePlugin {
         inputSchema: TriageMountedSourceRevealInputV1Schema, resultSchema: TriageMountedUiResultV1Schema,
       },
       [TRIAGE_SOURCE_PANEL_INSERT_ACTION_V1]: {
-        title: 'Add selected occurrence to message',
+        title: { key: 'plugins.triage.text.addSelectedOccurrenceToMessage', fallback: 'Add selected occurrence to message' },
         description: 'Inserts the active source panel’s selected evidence reference into the bound draft through its existing Composer transaction.',
         surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: [], dangerLevel: 'safe',
         confirmation: {
@@ -412,13 +412,13 @@ function createTriagePlugin(): TriagePlugin {
         inputSchema: TriageMountedSourceInsertInputV1Schema, resultSchema: TriageMountedUiResultV1Schema,
       },
       [TRIAGE_NATIVE_FAILURE_ACTION_LOCAL_ID_V1]: {
-        title: 'Investigate a native failure', dangerLevel: 'safe',
+        title: { key: 'plugins.triage.text.investigateANativeFailure', fallback: 'Investigate a native failure' }, dangerLevel: 'safe',
         surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: [],
         execution: { target: 'client', client: { artifactId: 'triage-mounted-ui-action-native', exportName: 'activate' }, platforms: ['web', 'ios', 'android'] },
         inputSchema: TriageNativeFailureInputV1Schema, resultSchema: TriageNativeFailureResultV1Schema,
       },
       [TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1]: {
-        title: 'Control the mounted PRs & Issues view',
+        title: { key: 'plugins.triage.text.controlTheMountedPrsIssuesView', fallback: 'Control the mounted PRs & Issues view' },
         dangerLevel: 'safe',
         description: 'Control the addressed mounted page, including detail, tabs, linked-session selection/paging, views, lenses, bulk selection, refresh, entry/pin paging and active source selection/ordering, item expansion and paging. Source item operations use the source-declared list key advertised in current UI commands. On Tasks, setGroupExpanded with group completed and expanded true/false shows or hides the Done group on that page. On an addressed entry picker, attach or remove an entry from its exact Composer draft without sending. Read current UI context for its mountId and available commands. Sensitive reveal and insertion use their separate named Actions.',
         surfaces: ['ui', 'voice', 'agent', 'mcp', 'cli', 'plugin'],
@@ -429,7 +429,7 @@ function createTriagePlugin(): TriagePlugin {
       },
 
       [TRIAGE_PREPARE_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1]: {
-        title: 'Prepare a pull request review',
+        title: { key: 'plugins.triage.text.prepareAPullRequestReview', fallback: 'Prepare a pull request review' },
         description: 'Prepare the selected workspace for the pinned pull request comparison. For a manual review, resolve entries/resolve-resource-v1, read entries/read-detail-v1, then call entries/reobserve-v1 with includeComparisonSource:true. Pass kind:resolvedPullRequestForSession, the Session id, the configured instance from detail, and entryRef, observation and comparisonSource from reobserve. The person approves the pinned head before preparation.',
         surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
         placementBindings: [],
@@ -440,21 +440,21 @@ function createTriagePlugin(): TriagePlugin {
           cli: { op: 'eq', path: 'kind', value: 'resolvedPullRequestForSession' },
         },
         confirmation: {
-          title: 'Prepare this pull request review?',
-          body: 'This prepares the selected workspace and captures the selected pull request comparison.',
+          title: { key: 'plugins.triage.text.prepareThisPullRequestReviewQuestion', fallback: 'Prepare this pull request review?' },
+          body: { key: 'plugins.triage.text.thisPreparesTheSelectedWorkspaceAndCaptures', fallback: 'This prepares the selected workspace and captures the selected pull request comparison.' },
           confirmLabel: 'Prepare review',
           inputFields: [
-            { path: 'entryRef.collisionScope', title: 'Repository' },
-            { path: 'entryRef.entryId', title: 'Pull request' },
-            { path: 'comparisonSource.locator.headOid', title: 'Head revision' },
-            { path: 'instance.instance.sourceInstanceId', title: 'Connected source' },
-            { path: 'sessionId', title: 'Session checkout' },
+            { path: 'entryRef.collisionScope', title: { key: 'bundledPlugins.shared.repository', fallback: 'Repository' } },
+            { path: 'entryRef.entryId', title: { key: 'bundledPlugins.shared.pullRequest', fallback: 'Pull request' } },
+            { path: 'comparisonSource.locator.headOid', title: { key: 'bundledPlugins.shared.headRevision', fallback: 'Head revision' } },
+            { path: 'instance.instance.sourceInstanceId', title: { key: 'plugins.triage.text.connectedSource', fallback: 'Connected source' } },
+            { path: 'sessionId', title: { key: 'plugins.triage.text.sessionCheckout', fallback: 'Session checkout' } },
           ],
         },
         inputHints: { fields: [
           // `kind` belongs to the manual input and `reviewRules` to the selected one. Naming both keeps the whole union
           // in the form; naming one alone would narrow it to that input and drop the other's fields.
-          { path: 'kind', title: 'Kind', widget: 'json',
+          { path: 'kind', title: { key: 'plugins.triage.text.kind', fallback: 'Kind' }, widget: 'json',
             visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'reviewRules' } } },
           { path: 'reviewRules.ignorePaths', title: { key: 'plugins.triage.review.rules.ignorePaths', fallback: 'Paths to ignore' },
             widget: 'text_list', listSeparator: 'newline', placeholder: 'dist/**',
@@ -469,7 +469,7 @@ function createTriagePlugin(): TriagePlugin {
         run: createTriagePreparePullRequestReviewActionHandler(),
       },
       [TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1]: {
-        title: 'Start a session on an entry',
+        title: { key: 'plugins.triage.text.startASessionOnAnEntry', fallback: 'Start a session on an entry' },
         description: 'Creates or rejoins one session for a pull request, issue or error group, records the link, and opens it.',
         // The UI press supplies intent; explicit Ask remains with the shared gate.
         surfaces: ['ui', 'voice', 'agent', 'mcp', 'cli', 'plugin'],
@@ -480,8 +480,8 @@ function createTriagePlugin(): TriagePlugin {
         dangerLevel: 'writesLocal',
         confirmationWhen: { presentUserUi: false },
         confirmation: {
-          title: 'Start a session on this entry?',
-          body: 'This creates or rejoins the selected session, records this entry as its work, and opens the session.',
+          title: { key: 'plugins.triage.text.startASessionOnThisEntryQuestion', fallback: 'Start a session on this entry?' },
+          body: { key: 'plugins.triage.text.thisCreatesOrRejoinsTheSelectedSession', fallback: 'This creates or rejoins the selected session, records this entry as its work, and opens the session.' },
           confirmLabel: 'Start session',
         },
         inputSchema: TriageStartEntrySessionInputV1Schema,
@@ -492,7 +492,7 @@ function createTriagePlugin(): TriagePlugin {
         run: createTriageStartEntrySessionActionHandler(),
       },
       [TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1]: {
-        title: 'Start a pull request review',
+        title: { key: 'plugins.triage.text.startAPullRequestReview', fallback: 'Start a pull request review' },
         description: 'Rereads the selected pull request and starts the chosen review engine.',
         surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
         placementBindings: [],
@@ -500,8 +500,8 @@ function createTriagePlugin(): TriagePlugin {
         dangerLevel: 'writesLocal',
         confirmationWhen: { presentUserUi: false },
         confirmation: {
-          title: 'Start this pull request review?',
-          body: 'This rereads the selected pull request and starts the chosen review engine.',
+          title: { key: 'plugins.triage.text.startThisPullRequestReviewQuestion', fallback: 'Start this pull request review?' },
+          body: { key: 'plugins.triage.text.thisRereadsTheSelectedPullRequestAnd', fallback: 'This rereads the selected pull request and starts the chosen review engine.' },
           confirmLabel: 'Start review',
         },
         inputSchema: TriageStartPullRequestReviewInputV1Schema,
@@ -544,9 +544,9 @@ function createTriagePlugin(): TriagePlugin {
         { locale: "zh-Hant", resourceId: "i18n-zh-hant" },
         { locale: "ja", resourceId: "i18n-ja" },
       ],
-      settingsGroups: [{ id: 'internal-tasks-group', title: 'Tasks', icon: 'settings', defaultRank: 40 }],
-      settingsPages: [{ id: 'internal-tasks', group: { kind: 'plugin', localId: 'internal-tasks-group' }, title: 'Happier tasks',
-        subtitle: 'Keep personal work in your Happier Account.', keywords: ['tasks', 'personal'], icon: 'settings', defaultRank: 10, renderer: 'internal-task-settings' }],
+      settingsGroups: [{ id: 'internal-tasks-group', title: { key: 'plugins.triage.text.tasks', fallback: 'Tasks' }, icon: 'settings', defaultRank: 40 }],
+      settingsPages: [{ id: 'internal-tasks', group: { kind: 'plugin', localId: 'internal-tasks-group' }, title: { key: 'plugins.triage.text.happierTasks', fallback: 'Happier tasks' },
+        subtitle: { key: 'plugins.triage.text.keepPersonalWorkInYourHappierAccount', fallback: 'Keep personal work in your Happier Account.' }, keywords: ['tasks', 'personal'], icon: 'settings', defaultRank: 10, renderer: 'internal-task-settings' }],
       views: [{
         // The one full-page destination. `View details` in the Composer picker
         // opens exactly this local id, which is why the constant is imported
@@ -776,7 +776,7 @@ function createTriagePlugin(): TriagePlugin {
       attachments: {
         [TRIAGE_ENTRY_ATTACHMENT_LOCAL_ID_V1]: {
           title: TRIAGE_DISPLAY_NAME,
-          description: 'Attach a pull request, issue or error group to this message.',
+          description: { key: 'plugins.triage.text.attachAPullRequestIssueOrError', fallback: 'Attach a pull request, issue or error group to this message.' },
           icon: TRIAGE_ENTRIES_CONTROL_ICON_V1,
           // A draft may reference several entries; the picker is a multi-select.
           cardinality: 'many',

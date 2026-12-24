@@ -18,7 +18,7 @@ export const TaskSubjectIdentityV1Schema = defineProtocolObject({
 
 export const taskSubjectKinds = {
   [TASK_SUBJECT_KIND]: {
-    label: 'Task',
+    label: { key: 'plugins.triage.text.task', fallback: 'Task' },
     icon: 'task',
     identitySchema: TaskSubjectIdentityV1Schema.jsonSchema,
     listAction: LIST_TASK_SUBJECTS_ACTION,
@@ -50,7 +50,7 @@ export async function readOwnedTaskAutomationInventory(
 }
 
 export const taskSubjectListAction = {
-  title: 'List Task automation subjects',
+  title: { key: 'plugins.triage.text.listTaskAutomationSubjects', fallback: 'List Task automation subjects' },
   surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'],
   placementBindings: [],
   execution: { ...TRIAGE_DATA_ACTION_EXECUTION_V1, invokingUi: true },

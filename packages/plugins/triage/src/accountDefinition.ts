@@ -160,7 +160,7 @@ const TRIAGE_NEW_SESSION_COMPOSE_INPUT = { op: 'and', all: [
 /** Account registrations shared by the full declaration and portable activation. */
 export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
 [TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1]: {
-        title: 'Run a configured entry action',
+        title: { key: 'plugins.triage.text.runAConfiguredEntryAction', fallback: 'Run a configured entry action' },
         description: 'Runs the selected Ask, Fix, Review or custom action for one or many entries at the chosen destination.',
         surfaces: ['ui', 'plugin', 'agent', 'mcp', 'cli'],
         placementBindings: [],
@@ -210,19 +210,19 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         run: createTriageRunConfiguredActionHandler(),
       },
 [TRIAGE_WORK_ITEMS_TRANSITION_ACTION_LOCAL_ID_V1]: {
-        title: 'Change Work Item status', description: 'Changes the selected item to the target state.',
+        title: { key: 'plugins.triage.text.changeWorkItemStatus', fallback: 'Change Work Item status' }, description: 'Changes the selected item to the target state.',
         inputHints: { fields: [
-          { path: 'itemId', title: 'Item', widget: 'text' },
-          { path: 'transitionId', title: 'Target state', widget: 'text' },
+          { path: 'itemId', title: { key: 'bundledPlugins.shared.item', fallback: 'Item' }, widget: 'text' },
+          { path: 'transitionId', title: { key: 'plugins.triage.text.targetState', fallback: 'Target state' }, widget: 'text' },
         ] },
         surfaces: ['ui', 'voice', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: [], dangerLevel: 'writesRemote', hostAccess: ['account-storage'],
         confirmation: {
-          title: 'Change this task’s status?',
-          body: 'This applies the selected status transition in its source.',
+          title: { key: 'plugins.triage.text.changeThisTasksStatusQuestion', fallback: 'Change this task’s status?' },
+          body: { key: 'plugins.triage.text.thisAppliesTheSelectedStatusTransitionIn', fallback: 'This applies the selected status transition in its source.' },
           confirmLabel: 'Change status',
           inputFields: [
-            { path: 'itemId', title: 'Item' },
-            { path: 'transitionId', title: 'New status' },
+            { path: 'itemId', title: { key: 'bundledPlugins.shared.item', fallback: 'Item' } },
+            { path: 'transitionId', title: { key: 'bundledPlugins.shared.newStatus', fallback: 'New status' } },
           ],
         },
         execution: { ...TRIAGE_DATA_ACTION_EXECUTION_V1, invokingUi: true },
@@ -233,7 +233,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
 ...REVIEW_ACTIONS_V1,
 [TRIAGE_TASKS_LIST_ACTION_LOCAL_ID_V1]: {
         readOnly: true, returnsContent: 'none',
-        title: 'List tasks',
+        title: { key: 'plugins.triage.text.listTasks', fallback: 'List tasks' },
         description: 'Reads the current task kinds from configured sources through the shared list window.',
         surfaces: ['ui', 'voice', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: [],
         inputSchema: TriageListEntriesInputV1Schema,
@@ -243,13 +243,13 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         run: createTriageListEntriesActionHandler({ taskOnly: true }),
       },
 [TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1]: {
-        title: 'Create a task',
+        title: { key: 'plugins.triage.text.createATask', fallback: 'Create a task' },
         description: 'Creates a task in the selected place with the supplied details.',
         inputHints: { fields: [
-          { path: 'fields.title', title: 'Title', widget: 'text' },
-          { path: 'fields.body', title: 'Description', widget: 'textarea' },
-          { path: 'placeId', title: 'Place', widget: 'text' },
-          { path: 'initialStatusId', title: 'Initial state', widget: 'text' },
+          { path: 'fields.title', title: { key: 'bundledPlugins.shared.title', fallback: 'Title' }, widget: 'text' },
+          { path: 'fields.body', title: { key: 'bundledPlugins.shared.description', fallback: 'Description' }, widget: 'textarea' },
+          { path: 'placeId', title: { key: 'bundledPlugins.shared.place', fallback: 'Place' }, widget: 'text' },
+          { path: 'initialStatusId', title: { key: 'plugins.triage.text.initialState', fallback: 'Initial state' }, widget: 'text' },
         ] },
         surfaces: ['ui', 'voice', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: [],
         // The selected source Action owns the effect and its approval default.
@@ -260,7 +260,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         run: createTriageCreateTaskActionHandler(),
       },
       [TRIAGE_TASKS_SET_ORIGIN_REVIEW_ACTION_LOCAL_ID_V1]: {
-        title: 'Link or unlink selected Review findings',
+        title: { key: 'plugins.triage.text.linkOrUnlinkSelectedReviewFindings', fallback: 'Link or unlink selected Review findings' },
         description: 'Repairs the Review relationship on an existing task without creating another task or copying findings.',
         surfaces: ['ui', 'voice', 'plugin', 'agent', 'mcp', 'cli'], placementBindings: [], changesAccount: true,
         inputSchema: TriageSetTaskOriginReviewInputV1Schema,
@@ -269,7 +269,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         run: createTriageSetTaskOriginReviewActionHandler(),
       },
       [TRIAGE_TASKS_READ_ORIGIN_REVIEW_ACTION_LOCAL_ID_V1]: {
-        title: 'Read a task Review relationship',
+        title: { key: 'plugins.triage.text.readATaskReviewRelationship', fallback: 'Read a task Review relationship' },
         description: 'Reads selected Review and finding identities; opening the Review requires its own access.',
         surfaces: ['ui', 'voice', 'plugin', 'agent', 'mcp', 'cli'], placementBindings: [],
         dangerLevel: 'safe', readOnly: true,
@@ -279,11 +279,11 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         run: createTriageReadTaskOriginReviewActionHandler(),
       },
 [TRIAGE_TASKS_SET_ORIGIN_ERROR_ACTION_LOCAL_ID_V1]: {
-        title: 'Link or unlink a task origin error',
+        title: { key: 'plugins.triage.text.linkOrUnlinkATaskOriginError', fallback: 'Link or unlink a task origin error' },
         description: 'Records the selected origin error on an existing task without creating another task.',
         inputHints: { fields: [
-          { path: 'entryRef.entryId', title: 'Item', widget: 'text' },
-          { path: 'originError', title: 'Origin error', widget: 'json' },
+          { path: 'entryRef.entryId', title: { key: 'bundledPlugins.shared.item', fallback: 'Item' }, widget: 'text' },
+          { path: 'originError', title: { key: 'plugins.triage.text.originError', fallback: 'Origin error' }, widget: 'json' },
         ] },
         surfaces: ['ui', 'voice', 'plugin', 'agent', 'mcp', 'cli'], placementBindings: [], changesAccount: true,
         inputSchema: TriageSetTaskOriginErrorInputV1Schema,
@@ -292,7 +292,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         run: createTriageSetTaskOriginErrorActionHandler(),
       },
 [TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1]: {
-        title: 'Read a task origin error',
+        title: { key: 'plugins.triage.text.readATaskOriginError', fallback: 'Read a task origin error' },
         description: 'Reads the exact origin error selected for this task.',
         surfaces: ['ui', 'voice', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: [],
         dangerLevel: 'safe', readOnly: true,
@@ -302,12 +302,12 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         run: createTriageReadTaskOriginErrorActionHandler(),
       },
 [TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1]: {
-        title: 'Edit a task',
+        title: { key: 'plugins.triage.text.editATask', fallback: 'Edit a task' },
         description: 'Updates the selected task with the supplied changes.',
         inputHints: { fields: [
-          { path: 'entryRef.entryId', title: 'Item', widget: 'text' },
-          { path: 'fields', title: 'Changes', widget: 'json' },
-          { path: 'expectedVersion', title: 'Task version', widget: 'number' },
+          { path: 'entryRef.entryId', title: { key: 'bundledPlugins.shared.item', fallback: 'Item' }, widget: 'text' },
+          { path: 'fields', title: { key: 'plugins.triage.text.changes', fallback: 'Changes' }, widget: 'json' },
+          { path: 'expectedVersion', title: { key: 'plugins.triage.text.taskVersion', fallback: 'Task version' }, widget: 'number' },
         ] },
         surfaces: ['ui', 'voice', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: [],
         inputSchema: TriageEditTaskActionInputV1Schema,
@@ -317,14 +317,14 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         run: createTriageEditTaskActionHandler(),
       },
 [TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1]: {
-        title: 'Change a task’s status',
+        title: { key: 'plugins.triage.text.changeATasksStatus', fallback: 'Change a task’s status' },
         description: 'Changes the selected task to the target state.',
         inputHints: { fields: [
-          { path: 'entryRef.entryId', title: 'Item', widget: 'text' },
-          { path: 'transitionId', title: 'Target state', widget: 'text' },
-          { path: 'fieldValues', title: 'Transition fields', widget: 'json' },
-          { path: 'expectedVersion', title: 'Task version', widget: 'number' },
-          { path: 'claim', title: 'Claim operation', widget: 'json' },
+          { path: 'entryRef.entryId', title: { key: 'bundledPlugins.shared.item', fallback: 'Item' }, widget: 'text' },
+          { path: 'transitionId', title: { key: 'plugins.triage.text.targetState', fallback: 'Target state' }, widget: 'text' },
+          { path: 'fieldValues', title: { key: 'bundledPlugins.shared.transitionFields', fallback: 'Transition fields' }, widget: 'json' },
+          { path: 'expectedVersion', title: { key: 'plugins.triage.text.taskVersion', fallback: 'Task version' }, widget: 'number' },
+          { path: 'claim', title: { key: 'plugins.triage.text.claimOperation', fallback: 'Claim operation' }, widget: 'json' },
         ] },
         surfaces: ['ui', 'voice', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: [],
         inputSchema: TriageTransitionTaskActionInputV1Schema,
@@ -334,24 +334,24 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         run: createTriageTransitionTaskActionHandler(),
       },
 [TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1]: {
-        title: 'Delete a Happier task',
+        title: { key: 'plugins.triage.text.deleteAHappierTask', fallback: 'Delete a Happier task' },
         description: 'Permanently deletes the addressed Happier task.',
         surfaces: ['ui', 'agent', 'mcp', 'cli'], placementBindings: [],
         dangerLevel: 'destructive',
         inputHints: { fields: [
-          { path: 'taskId', title: 'Task', widget: 'text', required: true },
-          { path: 'ownerAccountId', title: 'Task owner', widget: 'text' },
-          { path: 'scope', title: 'Task Home and Account', widget: 'json' },
+          { path: 'taskId', title: { key: 'plugins.triage.text.task', fallback: 'Task' }, widget: 'text', required: true },
+          { path: 'ownerAccountId', title: { key: 'plugins.triage.text.taskOwner', fallback: 'Task owner' }, widget: 'text' },
+          { path: 'scope', title: { key: 'plugins.triage.text.taskHomeAndAccount', fallback: 'Task Home and Account' }, widget: 'json' },
         ] },
         confirmation: {
-          title: 'Delete this task?',
-          body: 'This permanently deletes the Happier task.',
+          title: { key: 'plugins.triage.text.deleteThisTaskQuestion', fallback: 'Delete this task?' },
+          body: { key: 'plugins.triage.text.thisPermanentlyDeletesTheHappierTask', fallback: 'This permanently deletes the Happier task.' },
           confirmLabel: 'Delete task',
           inputFields: [
-            { path: 'taskId', title: 'Task' },
-            { path: 'ownerAccountId', title: 'Task owner' },
-            { path: 'scope.serverId', title: 'Home' },
-            { path: 'scope.accountId', title: 'Account' },
+            { path: 'taskId', title: { key: 'plugins.triage.text.task', fallback: 'Task' } },
+            { path: 'ownerAccountId', title: { key: 'plugins.triage.text.taskOwner', fallback: 'Task owner' } },
+            { path: 'scope.serverId', title: { key: 'bundledPlugins.shared.home', fallback: 'Home' } },
+            { path: 'scope.accountId', title: { key: 'plugins.triage.text.account', fallback: 'Account' } },
           ],
         },
         inputSchema: TriageDeleteTaskActionInputV1Schema,
@@ -360,24 +360,24 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         run: deleteTriageTask,
       },
 [TRIAGE_TASKS_LINK_ACTION_LOCAL_ID_V1]: {
-        title: 'Link a task to a session',
+        title: { key: 'plugins.triage.text.linkATaskToASession', fallback: 'Link a task to a session' },
         description: 'Links the selected task to the session.',
         inputHints: { fields: [
-          { path: 'entryRef.entryId', title: 'Item', widget: 'text' },
-          { path: 'sessionId', title: 'Session', widget: 'json' },
+          { path: 'entryRef.entryId', title: { key: 'bundledPlugins.shared.item', fallback: 'Item' }, widget: 'text' },
+          { path: 'sessionId', title: { key: 'bundledPlugins.shared.session', fallback: 'Session' }, widget: 'json' },
         ] },
         surfaces: ['ui', 'voice', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: [],
         dangerLevel: 'writesLocal',
         confirmationWhen: { presentUserUi: false },
         sessionTarget: { field: 'sessionId', cardinality: 'one' },
         confirmation: {
-          title: 'Link this task to the session?',
-          body: 'This records the task as work for the selected session in this Happier Account.',
+          title: { key: 'plugins.triage.text.linkThisTaskToTheSessionQuestion', fallback: 'Link this task to the session?' },
+          body: { key: 'plugins.triage.text.thisRecordsTheTaskAsWorkFor', fallback: 'This records the task as work for the selected session in this Happier Account.' },
           confirmLabel: 'Link task',
           inputFields: [
-            { path: 'entryRef.entryId', title: 'Item' },
-            { path: 'sessionId', title: 'Session' },
-            { path: 'display.locator.displayPath', title: 'Location' },
+            { path: 'entryRef.entryId', title: { key: 'bundledPlugins.shared.item', fallback: 'Item' } },
+            { path: 'sessionId', title: { key: 'bundledPlugins.shared.session', fallback: 'Session' } },
+            { path: 'display.locator.displayPath', title: { key: 'plugins.triage.text.location', fallback: 'Location' } },
           ],
         },
         inputSchema: TriageLinkEntryToSessionInputV1Schema,
@@ -427,7 +427,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         run: createTriageSearchEntriesActionHandler(),
       },
 [TRIAGE_SET_ENTRY_PINNED_ACTION_LOCAL_ID_V1]: {
-        title: 'Pin or unpin an entry',
+        title: { key: 'plugins.triage.text.pinOrUnpinAnEntry', fallback: 'Pin or unpin an entry' },
         description: 'Keeps one pull request, issue or error group at the top of the list, or removes that mark again.',
         // Every caller reaches the same reversible user-mark writer.
         surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
@@ -442,7 +442,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         run: createTriageSetEntryPinnedActionHandler(),
       },
 [TRIAGE_SET_FIX_PULL_REQUEST_ACTION_LOCAL_ID_V1]: {
-        title: 'Link or unlink a fix pull request',
+        title: { key: 'plugins.triage.text.linkOrUnlinkAFixPullRequest', fallback: 'Link or unlink a fix pull request' },
         description: 'Records, or removes, the pull request that fixes one issue or error group.',
         // The caller is this plugin's own mounted detail affordance, like Pin.
         surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
@@ -458,7 +458,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
       },
 [TRIAGE_READ_FIX_PULL_REQUESTS_ACTION_LOCAL_ID_V1]: {
         readOnly: true, returnsContent: 'none',
-        title: 'Read the fix pull requests',
+        title: { key: 'plugins.triage.text.readTheFixPullRequests', fallback: 'Read the fix pull requests' },
         description: 'Reads the pull requests linked as fixes for one issue or error group.',
         surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
         placementBindings: [],
@@ -471,7 +471,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
       },
 [TRIAGE_LIST_PINNED_ENTRIES_ACTION_LOCAL_ID_V1]: {
         readOnly: true, returnsContent: 'none',
-        title: 'Read the pinned entries',
+        title: { key: 'plugins.triage.text.readThePinnedEntries', fallback: 'Read the pinned entries' },
         description: 'Reads one bounded page of the entries the user pinned, newest first.',
         surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
         placementBindings: [],
@@ -483,7 +483,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         run: createTriageListPinnedEntriesActionHandler(),
       },
 [TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1]: {
-        title: 'Link an entry to a session',
+        title: { key: 'plugins.triage.text.linkAnEntryToASession', fallback: 'Link an entry to a session' },
         description: 'Records that a pull request, issue or error group is being worked on in one session.',
         // Reversible relationship writes are Direct on every surface.
         surfaces: ['ui', 'plugin', 'agent', 'mcp', 'cli'],
@@ -501,7 +501,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         run: createTriageLinkEntryToSessionActionHandler(),
       },
 [TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1]: {
-        title: 'Read source session links',
+        title: { key: 'plugins.triage.text.readSourceSessionLinks', fallback: 'Read source session links' },
         description: 'Reads relationships owned by configured sources for the selected session.',
         surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'], placementBindings: [],
         readOnly: true,
@@ -516,7 +516,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         observeRead: observeTriageSourceSessionLinks,
       },
 [TRIAGE_VERIFY_EXISTING_REVIEW_WORKSPACE_ACTION_LOCAL_ID_V1]: {
-        title: 'Verify an existing review workspace',
+        title: { key: 'plugins.triage.text.verifyAnExistingReviewWorkspace', fallback: 'Verify an existing review workspace' },
         description: 'Checks the accepted Session checkout against the currently authorized pull request without preparing or changing it.',
         surfaces: ['ui', 'plugin', 'agent', 'mcp', 'cli'],
         placementBindings: [],
@@ -529,7 +529,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         run: createTriageVerifyExistingReviewWorkspaceActionHandler(),
       },
 [TRIAGE_UNLINK_ENTRY_FROM_SESSION_ACTION_LOCAL_ID_V1]: {
-        title: 'Unlink an entry from a session',
+        title: { key: 'plugins.triage.text.unlinkAnEntryFromASession', fallback: 'Unlink an entry from a session' },
         description: 'Removes the record that a pull request, issue or error group is being worked on in one session.',
         // Every admitted caller uses the same reversible relationship default.
         surfaces: ['ui', 'plugin', 'agent', 'mcp', 'cli'],
@@ -543,7 +543,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         run: createTriageUnlinkEntryFromSessionActionHandler(),
       },
 [TRIAGE_SOURCES_ADMINISTER_ACTION_LOCAL_ID_V1]: {
-        title: 'Configure a source',
+        title: { key: 'plugins.triage.text.configureASource', fallback: 'Configure a source' },
         description: 'Creates, reconfigures, removes or restores one configured pull-request, issue or error-group source.',
         // Settings and automated invocations share the configured-instance writer.
         surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
@@ -554,8 +554,8 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         changesAccount: true,
         confirmationWhen: { presentUserUi: false },
         confirmation: {
-          title: 'Apply this source change?',
-          body: 'This creates, reconfigures, removes, or restores the selected source in this Happier Account. Removing a source takes its entries out of the list; your pins and Session links stay.',
+          title: { key: 'plugins.triage.text.applyThisSourceChangeQuestion', fallback: 'Apply this source change?' },
+          body: { key: 'plugins.triage.text.thisCreatesReconfiguresRemovesOrRestoresThe', fallback: 'This creates, reconfigures, removes, or restores the selected source in this Happier Account. Removing a source takes its entries out of the list; your pins and Session links stay.' },
           confirmLabel: 'Apply change',
         },
         inputSchema: TriageSourceAdministrationActionInputV1Schema,
@@ -571,7 +571,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
       },
 [TRIAGE_SOURCES_READ_CONFIGURED_ACTION_LOCAL_ID_V1]: {
         readOnly: true, returnsContent: 'none',
-        title: 'Read the sources you configured',
+        title: { key: 'plugins.triage.text.readTheSourcesYouConfigured', fallback: 'Read the sources you configured' },
         description: 'Reads the pull-request, issue and error-group sources the calling source has configured, so it can change or remove one.',
         // Host automated callers may discover admitted sources. Plugin callers
         // remain scoped to their own source by the canonical caller owner.
@@ -586,7 +586,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
       },
 [TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1]: {
         readOnly: true, returnsContent: 'none',
-        title: 'Read the durable facts of one entry',
+        title: { key: 'plugins.triage.text.readTheDurableFactsOfOneEntry', fallback: 'Read the durable facts of one entry' },
         description: 'Reads the configured connection and linked Sessions for an exact entry. First resolve a GitHub issue or pull request URL with entries/resolve-resource-v1, or search entries/search-v1. Pass v:1, its entryRef and sourceInstanceId from sourceInstance.sourceInstanceId. On kind read, result.instance is the configured instance required by source read and mutation Actions. The localRef uses kindId, collisionScope and entryId from entryRef; routingToken comes from the resolved locator. Non-secret configuration: instance.configuration.token contains source-selection data, not a credential. Copy the entire returned instance unchanged into source read and mutation Action inputs; never replace its configuration with [REDACTED]. Credentials are acquired internally through the account binding. Keep configuration contents out of user-facing prose. No mounted UI is required.',
         // Explicit reads select any admitted source in the invoking Account,
         // including nested configured runs; callerSource owns source admission.
@@ -600,7 +600,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         run: createTriageReadEntryDetailActionHandler(),
       },
 [TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1]: {
-        title: 'Resolve a GitHub issue or other resource URL',
+        title: { key: 'plugins.triage.text.resolveAGithubIssueOrOtherResource', fallback: 'Resolve a GitHub issue or other resource URL' },
         description: 'Resolve a GitHub issue or pull request URL before pin issue, unpin, subscribe or other source Actions, without scanning the list. Pass v:1 and resource:{kind:"issue",url:"https://github.com/OWNER/REPO/issues/NUMBER"}; pull requests use kind:"pullRequest" and /pull/NUMBER. For a manual review, pass v:1, kind:"pullRequestForSession", the link or number as reference, and sessionId. The resolved result contains entryRef, sourceInstance and locator.routingToken. Next call happier.triage/actions/entries/read-detail-v1 with v:1, entryRef and sourceInstanceId:sourceInstance.sourceInstanceId to obtain result.instance. For source Actions, use that instance, localRef:{kindId,collisionScope,entryId} from entryRef, and routingToken from locator.routingToken. Keep these returned values unchanged; do not invent routing fields. The returned instance.configuration.token is non-secret source-selection data required by source Actions; pass it unchanged rather than substituting [REDACTED], while keeping its contents out of user-facing prose. A missing route or unavailable result cannot be used for a write.',
         surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
         placementBindings: [],
@@ -614,7 +614,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
       },
 [TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1]: {
         readOnly: true,
-        title: 'Re-read an entry after a provider change',
+        title: { key: 'plugins.triage.text.reReadAnEntryAfterAProvider', fallback: 'Re-read an entry after a provider change' },
         description: 'Reads the exact selected entry through its configured source. Pass lastKnownLocator from the selected list observation or resolved resource. For source Actions, use the current observation.outcome.locator on a present result. For a pull request Review, pass includeComparisonSource:true and use the returned comparisonSource as singleIntent.comparison in sessions/run-configured-v1.',
         surfaces: ['ui', 'plugin', 'agent', 'mcp', 'cli'],
         placementBindings: [],
@@ -625,7 +625,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         run: createTriageReobserveEntryActionHandler(),
       },
 [TRIAGE_READ_PULL_REQUEST_STATUS_ACTION_LOCAL_ID_V1]: {
-        title: 'Read pull request status',
+        title: { key: 'plugins.triage.text.readPullRequestStatus', fallback: 'Read pull request status' },
         description: 'Reads checks, reviews, mergeability and branches for the exact selected pull request.',
         surfaces: ['ui', 'plugin', 'agent', 'mcp', 'cli'],
         placementBindings: [],
@@ -640,7 +640,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
       },
 [TRIAGE_READ_SAVED_VIEWS_ACTION_LOCAL_ID_V1]: {
         readOnly: true, returnsContent: 'none',
-        title: 'Read the saved views',
+        title: { key: 'plugins.triage.text.readTheSavedViews', fallback: 'Read the saved views' },
         description: 'Reads the saved filter and order views. Select one on this device with ui/mounted-v1 selectSavedView.',
         surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
         placementBindings: [],
@@ -651,7 +651,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         run: createTriageReadSavedViewsActionHandler(),
       },
 [TRIAGE_ADMINISTER_SAVED_VIEW_ACTION_LOCAL_ID_V1]: {
-        title: 'Save, update or delete a view',
+        title: { key: 'plugins.triage.text.saveUpdateOrDeleteAView', fallback: 'Save, update or delete a view' },
         description: 'Creates, renames, updates or removes one saved filter and order view. Selection uses ui/mounted-v1 selectSavedView on the addressed client.',
         // The same mounted UI surface as the list read: the caller is this plugin's
         // own mounted lens control, which holds no Settings member of its own.
@@ -663,8 +663,8 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         changesAccount: true,
         confirmationWhen: { presentUserUi: false },
         confirmation: {
-          title: 'Apply this saved-view change?',
-          body: 'This creates, renames, updates, or removes a saved PRs & Issues view in this Happier Account.',
+          title: { key: 'plugins.triage.text.applyThisSavedViewChangeQuestion', fallback: 'Apply this saved-view change?' },
+          body: { key: 'plugins.triage.text.thisCreatesRenamesUpdatesOrRemovesA', fallback: 'This creates, renames, updates, or removes a saved PRs & Issues view in this Happier Account.' },
           confirmLabel: 'Apply change',
         },
         inputSchema: TriageAdministerSavedViewInputV1Schema,
@@ -675,7 +675,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
       },
 [TRIAGE_READ_ACTIONS_ACTION_LOCAL_ID_V1]: {
         readOnly: true, returnsContent: 'none',
-        title: 'Read the configured actions',
+        title: { key: 'plugins.triage.text.readTheConfiguredActions', fallback: 'Read the configured actions' },
         description: 'Reads the configured set of things a reader can start from a pull request, issue or error group.',
         // The editor and external handoff surfaces read this same Account owner.
         surfaces: ['ui', 'plugin', 'agent', 'mcp', 'cli'],
@@ -687,7 +687,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         run: createTriageReadActionsActionHandler(),
       },
 [TRIAGE_ADMINISTER_ACTION_ACTION_LOCAL_ID_V1]: {
-        title: 'Add, change, remove, reorder or restore actions',
+        title: { key: 'plugins.triage.text.addChangeRemoveReorderOrRestoreActions', fallback: 'Add, change, remove, reorder or restore actions' },
         description: 'Creates, renames, disables, reconfigures, removes or reorders one configured action, or restores the shipped defaults.',
         surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
         placementBindings: [],
@@ -697,8 +697,8 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         changesAccount: true,
         confirmationWhen: { presentUserUi: false },
         confirmation: {
-          title: 'Apply this configured-action change?',
-          body: 'This adds, changes, removes, enables, disables, reorders, or restores the default entry actions in this Happier Account.',
+          title: { key: 'plugins.triage.text.applyThisConfiguredActionChangeQuestion', fallback: 'Apply this configured-action change?' },
+          body: { key: 'plugins.triage.text.thisAddsChangesRemovesEnablesDisablesReorders', fallback: 'This adds, changes, removes, enables, disables, reorders, or restores the default entry actions in this Happier Account.' },
           confirmLabel: 'Apply change',
         },
         inputSchema: TriageAdministerActionInputV1Schema,
