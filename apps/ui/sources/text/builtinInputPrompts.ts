@@ -132,6 +132,7 @@ const ACTION_FIELD_LABEL_KEYS: Readonly<Record<string, TranslationKeyNoParams>> 
   "Command": "workflows.page.fields.command",
   "Environment": "workflows.page.fields.env",
   "JSON body": "workflows.page.fields.body",
+  "Provider connection": "settingsVoice.mode.openaiRealtimeConnection",
   "Webhook URL": "workflows.page.fields.url",
   "Also write a walkthrough": "reviewWalkthrough.dialog.alsoWalkthrough",
   "Browser profile": "browserShell.profile.title",

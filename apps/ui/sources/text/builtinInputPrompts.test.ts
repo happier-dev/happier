@@ -49,6 +49,7 @@ describe('host input declarations read in the viewer’s language', () => {
       [INBOX_NOTICE_REMINDER_SET_ACTION_ID_V1, (path: string) => path === 'remindAt'],
       [PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1.submit, (path: string) => path.startsWith('batch.')],
       [PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1.status, (path: string) => path.startsWith('batch.')],
+      ['providers.models.experimental.confirm', (path: string) => path === 'connectionId'],
       ['browser.extensions.install', (path: string) => path === 'machineId' || path === 'profileId'],
     ] as const;
     for (const [actionId, isPresented] of partialForms) {
