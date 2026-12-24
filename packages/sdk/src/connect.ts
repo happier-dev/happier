@@ -1271,7 +1271,7 @@ function createClient(
             // Home admits the initial X-Wing pin when it serves the token wrapper.
             // Only a recovery rotation adds a separate fingerprint to currentness.
             const hasInitialEnrollment = currentness?.data.pqEnrollmentAvailable === true
-              && rotatedFingerprint === undefined && writePolicy.writeRule === 'current';
+              && rotatedFingerprint === undefined;
             if ((!hasInitialEnrollment && rotatedFingerprint !== fingerprint)
                 || writePolicy.writeRule === 'current' && !contentRoot) {
               throw contentRefusal();

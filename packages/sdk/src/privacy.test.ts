@@ -265,7 +265,7 @@ async function serve(params: Readonly<{
 }
 
 describe('SDK protected invocation lifecycle through real HTTP', () => {
-  it.each(['initial enrollment', 'recovery rotation'] as const)(
+  it.each(['new Account before its first current write', 'initial enrollment', 'recovery rotation'] as const)(
     'uses the switched Home policy after %s and opens the protected reply', async (accountState) => {
     const contentRoot = new Uint8Array(32).fill(28);
     const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
@@ -277,13 +277,15 @@ describe('SDK protected invocation lifecycle through real HTTP', () => {
       contentPrivateKey: material.machineKey, contentRoot, randomBytes: length => new Uint8Array(length).fill(4) });
     const server = await serve({
       bootstrap: response => server.send(response, { ...accessResponse, encryptionAccess: access }),
-      currentness: () => ({ mode: 'e2ee', version: 2, updatedAt: 2, accountScopedWriteV2At: 1,
+      currentness: () => ({ mode: 'e2ee', version: 2, updatedAt: 2,
+        accountScopedWriteV2At: accountState === 'new Account before its first current write' ? null : 1,
         signingKeyFingerprint: null, contentKeyFingerprint: null,
         pqEnrollmentAvailable: true,
         ...(accountState === 'recovery rotation'
           ? { rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(recipient.publicKey) }
           : {}) }),
-      requestMaterial: { type: 'contentRoot', contentRoot },
+      ...(accountState === 'new Account before its first current write' ? {}
+        : { requestMaterial: { type: 'contentRoot' as const, contentRoot } }),
     });
     const client = connect({ endpoint: server.endpoint, token: credential });
     try {
