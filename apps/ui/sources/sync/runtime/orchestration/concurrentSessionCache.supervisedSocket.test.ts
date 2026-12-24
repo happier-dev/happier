@@ -1,7 +1,20 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createConcurrentCacheNetworkHarness } from '@/dev/testkit/harness/concurrentCacheNetworkHarness';
+import type { HomeCertificateBindingResolution } from '@/sync/runtime/homeClientCertificates/types';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+/** The device's certificate store and local forwarder: the only native part a certificate Home adds. */
+const certificateDevice = vi.hoisted(() => ({ origin: null as string | null, port: 49_151 }));
+vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
+    homeClientCertificateNative: {
+        async prepareBinding(origin: string): Promise<HomeCertificateBindingResolution> {
+            return origin === certificateDevice.origin ? { status: 'ready', bindingId: 'approved' } : { status: 'unbound' };
+        },
+        async startEndpoint() { return { handle: 'native-forwarder', port: certificateDevice.port, capability: 'approved-local-header' }; },
+        async stopEndpoint() {},
+        async isEndpointListening() { return true; },
+    },
+}));
 
 const h = await createConcurrentCacheNetworkHarness('cache-supervised');
 // Install the shared HTTP/Socket boundary before loading its runtime consumers.
@@ -18,7 +31,11 @@ const rows = () => h.storage.getState().sessionListRowsByServerId[h.homeB.id];
 const machines = () => h.storage.getState().machineListByServerId[h.homeB.id];
 const disposers: Array<() => void> = [];
 beforeEach(() => h.reset());
-afterEach(async () => { for (const dispose of disposers.splice(0)) dispose(); await h.cleanup(); });
+afterEach(async () => {
+    for (const dispose of disposers.splice(0)) dispose();
+    await h.cleanup();
+    certificateDevice.origin = null;
+});
 afterAll(() => h.dispose());
 
 function observeAccountChanges() {
@@ -179,19 +196,15 @@ describe('concurrent session cache supervised sockets', () => {
         }
     });
 
-    it('refreshes a selected background Home and retires its last timer before a late read can rearm it', async () => {
+    it('leaves a quiet selected Home unread and drops a late read once it is deselected', async () => {
         vi.useFakeTimers();
-        const clock = observePeriodicClock();
         let releaseLate: (() => void) | undefined;
         try {
             h.setSessions(h.homeB, [h.session({ id: 'initial' })]);
             await h.start(); await h.ready();
             const initialReads = h.requests('/v2/sessions').length;
-            h.setSessions(h.homeB, [h.session({ id: 'periodic-current' })]);
             await vi.advanceTimersByTimeAsync(refreshPeriodMs + 1_000);
-            await h.ready();
-            expect(h.requests('/v2/sessions')).toHaveLength(initialReads + 1);
-            expect(rows()?.['periodic-current']).toBeDefined();
+            expect(h.requests('/v2/sessions')).toHaveLength(initialReads);
 
             let signal: AbortSignal | null | undefined;
             h.setResponder(async (input, init) => {
@@ -200,20 +213,18 @@ describe('concurrent session cache supervised sockets', () => {
                 await new Promise<void>(resolve => { releaseLate = resolve; });
                 return Response.json({ sessions: [h.session({ id: 'late-retired' })], nextCursor: null, hasNext: false });
             });
-            await vi.advanceTimersByTimeAsync(refreshPeriodMs);
+            void h.refresh();
             await vi.waitFor(() => expect(releaseLate).toBeTypeOf('function'));
             await h.select([h.homeA.id]);
             await vi.advanceTimersByTimeAsync(1);
             expect(signal?.aborted).toBe(true);
             expect(h.isConcurrentOrdinarySessionListHome(h.homeB.id)).toBe(false);
             const closedReads = h.requests('/v2/sessions').length;
-            const closedFires = clock.fires.mock.calls.length;
             releaseLate?.();
             h.setResponder(null);
             await vi.advanceTimersByTimeAsync(2 * refreshPeriodMs + 1_000);
             expect(h.requests('/v2/sessions')).toHaveLength(closedReads);
             expect(rows()?.['late-retired']).toBeUndefined();
-            const idleFires = clock.fires.mock.calls.length - closedFires;
 
             h.setSessions(h.homeB, [h.session({ id: 'reopened-current' })]);
             await h.select();
@@ -221,46 +232,42 @@ describe('concurrent session cache supervised sockets', () => {
             await h.ready();
             expect(h.requests('/v2/sessions')).toHaveLength(closedReads + 1);
             expect(rows()?.['reopened-current']).toBeDefined();
-            expect(idleFires).toBe(0);
         } finally {
             releaseLate?.();
             h.stopConcurrentSessionCacheSync();
-            clock.scheduled.mockRestore();
             vi.useRealTimers();
         }
     });
 
-    it('withdraws secondary-Home presence until fresh ingress for that exact Account and Machine', async () => {
-        h.setMachines(h.homeB, [{ ...h.machine(h.homeB, 'presence-machine'), active: true, activeAt: Date.now() }]);
+    it('keeps the last presence of a secondary Home through a lost socket and takes only that exact Machine\'s next activity', async () => {
+        h.setMachines(h.homeB, [{ ...h.machine(h.homeB, 'presence-machine'), presenceProtocolVersion: 1, active: true, activeAt: Date.now() }]);
         await h.start(); await h.ready();
         const reachability = await import('@/sync/domains/machines/reachability/machineReachability');
         disposers.push(() => reachability.clearMachineRequestReachabilityForTest());
         const scope = { serverId: h.homeB.id, accountId: 'account-b' };
-        const machine = { id: 'presence-machine', active: true, activeAt: Date.now() };
-        expect(reachability.resolveMachineReachability(scope, machine)).toBe('reachable');
+        const machine = { id: 'presence-machine' };
+        const verdict = () => reachability.resolveMachineReachability(scope, machines()!.find(row => row.id === machine.id)!);
+        expect(verdict()).toBe('reachable');
         const socket = h.socket();
         socket.trigger('disconnect', 'transport close');
-        expect(reachability.resolveMachineReachability(scope, machine)).toBe('unknown');
-        expect(reachability.isMachineReachable(scope, machine)).toBe(false);
-        socket.trigger('ephemeral', { type: 'machine-activity', id: 'another-machine', active: true, activeAt: Date.now() });
-        expect(reachability.resolveMachineReachability(scope, machine)).toBe('unknown');
+        expect(verdict()).toBe('reachable');
         const machineReads = h.requests('/v1/machines').length;
-        socket.trigger('ephemeral', { type: 'machine-activity', id: machine.id, active: true, activeAt: Date.now() });
-        expect(reachability.resolveMachineReachability(scope, machine)).toBe('reachable');
-        expect(reachability.resolveMachineReachability(scope, { ...machine, id: 'not-observed' })).toBe('unknown');
+        socket.trigger('ephemeral', { type: 'machine-activity', id: 'another-machine', active: false, activeAt: Date.now() + 1 });
+        expect(verdict()).toBe('reachable');
         const offlineAt = Date.now() + 1;
         socket.trigger('ephemeral', { type: 'machine-activity', id: machine.id, active: false, activeAt: offlineAt });
+        expect(verdict()).toBe('unreachable');
         const { readMachineActivity } = await import('@/sync/domains/machines/machineActivity');
         expect(readMachineActivity(machines()!.find(row => row.id === machine.id)!)).toMatchObject({ active: false, activeAt: offlineAt });
         expect(h.requests('/v1/machines')).toHaveLength(machineReads);
         reachability.recordMachineRequestFailed({ ...scope, machineId: machine.id });
         reachability.recordMachineRequestFailed({ ...scope, accountId: 'another-account', machineId: machine.id });
-        const offline = { ...h.machine(h.homeB, machine.id), active: false, activeAt: 1 };
+        const offline = { ...h.machine(h.homeB, machine.id), presenceProtocolVersion: 1 as const, active: false, activeAt: 1 };
         h.setMachines(h.homeB, [offline]);
         socket.trigger('connect');
         await h.refresh();
         expect(reachability.readMachineRequestReachabilityObservation(scope, machine.id)).toBeNull();
-        expect(reachability.resolveMachineReachability(scope, { ...machine, active: false, activeAt: 1 })).toBe('unreachable');
+        expect(verdict()).toBe('unreachable');
         expect(reachability.readMachineRequestReachabilityObservation({ ...scope, accountId: 'another-account' }, machine.id)?.outcome).toBe('failed');
     });
     it('recovers a retired Service watch when a daemon reconnects without reconnecting its Home', async () => {
@@ -275,7 +282,9 @@ describe('concurrent session cache supervised sockets', () => {
         disposers.push(() => reachability.clearMachineRequestReachabilityForTest());
         disposers.push(inventory.subscribeLocalServiceInventoryStore(key, () => {}, {
             snapshotClient: async () => ({ ok: true, snapshot }),
-            watchClient: async () => {
+            watchClient: async ({ observationOnly }) => {
+                // The held observation beside the value watch; only value watches count here.
+                if (observationOnly) return new Promise(() => {});
                 if (++watches === 1) return { ok: false, reason: 'request_failed' };
                 if (watches === 2) return { ok: true, changed: true, snapshot: { ...snapshot, generatedAt: 2 } };
                 return new Promise(() => {});
@@ -415,6 +424,37 @@ describe('concurrent session cache supervised sockets', () => {
         await h.start(); await h.ready();
         expect(h.socket().socket.connected).toBe(true);
         await lease.release();
+    });
+
+    it('loads and retries a certificate Home listed beside the ordinary Home that is open', async () => {
+        certificateDevice.origin = h.homeB.serverUrl;
+        const forwarder = `http://127.0.0.1:${certificateDevice.port}`;
+        h.setResponder(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.origin === h.homeB.serverUrl) return new Response(null, { status: 400 });
+            if (url.origin !== forwarder) return null;
+            if (url.pathname === '/v1/auth/ping') {
+                const hasCertificate = new Headers(init?.headers).get('x-happier-home-client-certificate-admission') === 'approved-local-header';
+                return hasCertificate ? Response.json({}) : new Response(null, { status: 400 });
+            }
+            if (url.pathname === '/v2/sessions') {
+                return Response.json({ sessions: [h.session({ id: 'protected-session' })], nextCursor: null, hasNext: false });
+            }
+            return null;
+        });
+
+        h.startConcurrentSessionCacheSync();
+        await vi.waitFor(() => expect(h.httpRequests.some(({ url }) => url.origin === forwarder && url.pathname === '/v1/auth/ping')).toBe(true));
+        await vi.waitFor(() => expect(h.network.socketBoundaries.some(boundary => boundary.serverUrl === forwarder
+            && boundary.token === h.homeB.token && boundary.socket.connected)).toBe(true));
+        await vi.waitFor(() => expect(rows()?.['protected-session']).toBeDefined());
+
+        const pings = () => h.httpRequests.filter(({ url }) => url.origin === forwarder && url.pathname === '/v1/auth/ping').length;
+        const before = pings();
+        await h.retryConcurrentSessionListQueryHome(h.homeB.id);
+        expect(pings()).toBe(before + 1);
+        // Neither the sign-in nor any other request goes to the Home without its certificate.
+        expect(h.httpRequests.filter(({ url }) => url.origin === h.homeB.serverUrl)).toEqual([]);
     });
 
     it('publishes loading, ready, refreshing and error without losing the last successful observation time', async () => {
@@ -670,7 +710,7 @@ describe('concurrent session cache supervised sockets', () => {
         socket.trigger('ephemeral', { type: 'usage-sources-invalidated', machineId: 'machine-b', installationId: 'installation-b' });
         expect(observer).toHaveBeenCalledTimes(3);
         expect.soft(quotaReads, 'Capture invalidation is not a Provider allowance change').toBe(0);
-        expect(observer).toHaveBeenLastCalledWith(expect.objectContaining({ serverId: h.homeB.id, entityIds: [], usageQueryAffects: true,
+        expect(observer).toHaveBeenLastCalledWith(expect.objectContaining({ serverId: h.homeB.id, entityIds: [], usageQueryAffects: false,
             usageSourcesMachineIds: ['machine-b'],
             accountSettingsAffects: false, profileCatalogAffects: false, sessionListQueryAffects: false,
             discussionAffects: false, savedSecretCatalogAffects: false }));

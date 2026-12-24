@@ -59,10 +59,13 @@ export async function installSessionOpsNetworkBoundary() {
     let socketConfigurator: ((boundary: SessionOpsSocketBoundary) => void) | null = null;
     const sockets: Array<{ disconnect(): unknown }> = [];
     const socketBoundaries: SessionOpsSocketBoundary[] = [];
+    /** Every Socket.IO dial with the Home address and options it carried. */
+    const socketDials = vi.fn<(serverUrl: string, options: SessionOpsSocketOptions) => void>();
     const { createSocketIoBoundaryStub } = await import('../mocks/socketIo');
     const { SOCKET_RPC_EVENTS } = await import('@happier-dev/protocol/socketRpc');
     const { RPC_ERROR_CODES } = await import('@happier-dev/protocol/rpc');
     const createSocket: SessionOpsSocketFactory = (serverUrl, options) => {
+        socketDials(serverUrl, options);
         const boundary = createSocketIoBoundaryStub();
         const { socket } = boundary;
         sockets.push(socket);
@@ -197,6 +200,7 @@ export async function installSessionOpsNetworkBoundary() {
             return credentialRequests;
         },
         socketBoundaries,
+        socketDials,
         resetRequests() {
             // The global UI cleanup retires runtimeFetch after every test.
             setRuntimeFetch(runtimeFetchBoundary);
@@ -206,6 +210,7 @@ export async function installSessionOpsNetworkBoundary() {
             requests.length = 0;
             httpRequests.length = 0;
             socketBoundaries.length = 0;
+            socketDials.mockClear();
             responses.clear();
             rpcResponder = null;
             rpcAckResponder = null;

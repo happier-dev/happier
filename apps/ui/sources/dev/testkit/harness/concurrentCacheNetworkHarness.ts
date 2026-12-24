@@ -44,8 +44,6 @@ export async function createConcurrentCacheNetworkHarness(suite: string) {
     const pool = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
     const { storage } = await import('@/sync/domains/state/storageStore');
     const { TokenStorage } = await import('@/auth/storage/tokenStorage');
-    const socketModule = await import('socket.io-client');
-    let io = vi.spyOn(socketModule, 'io');
     const featureClient = await import('@/sync/api/capabilities/serverFeaturesClient');
     const originalProfileIds = new Set(profiles.listServerProfiles().map(profile => profile.id));
     const homes = await Promise.all(['a', 'b', 'c'].map(id =>
@@ -122,14 +120,13 @@ export async function createConcurrentCacheNetworkHarness(suite: string) {
     }
     return {
         ...cache, network, profiles, pool, storage, TokenStorage, homeA, homeB, homeC, httpRequests, select,
-        get io() { return io; },
+        io: network.socketDials,
         async reset() {
             vi.stubGlobal('__TAURI_INTERNALS__', nativePort);
             await cleanup();
             rejectWrites = false;
             process.env.EXPO_PUBLIC_HAPPY_MULTI_SERVER_CONCURRENT = '1';
             network.resetRequests();
-            io.mockRestore(); io = vi.spyOn(socketModule, 'io');
             featureClient.resetServerFeaturesClientForTests();
             responder = null; sessions.clear(); machines.clear(); httpRequests.length = 0;
             network.setHttpResponder(serve);
@@ -152,7 +149,7 @@ export async function createConcurrentCacheNetworkHarness(suite: string) {
             for (const home of homes) if (!originalProfileIds.has(home.id) && profiles.getServerProfileById(home.id)) {
                 await profiles.removeServerProfile(home.id);
             }
-            io.mockRestore(); bridge.dispose(); vi.unstubAllGlobals();
+            bridge.dispose(); vi.unstubAllGlobals();
         },
         setResponder(value: HttpResponder | null) { responder = value; },
         setSessions(home: typeof homeB, rows: SessionRow[]) { sessions.set(home.serverUrl, rows); },

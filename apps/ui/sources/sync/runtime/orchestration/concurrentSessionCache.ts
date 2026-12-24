@@ -1085,6 +1085,7 @@ export async function retryConcurrentSessionListQueryHome(serverIdRaw: string): 
         await invalidateServerReachabilitySupervisor({
             serverUrl: entry.serverUrl,
             token: entry.credentials.token,
+            certificateEndpoint: entry.irohLease?.certificateEndpoint,
             supersede: true,
         });
         if (isManagedServerActive(entry) && entry.reachabilityState.phase === 'online') {
@@ -1896,7 +1897,7 @@ async function connectManagedServer(
             });
         }
         fireAndForget(entry.socketSupervisor.start(), { tag: 'concurrentSessionCache.socket' });
-    }, credentials.token);
+    }, credentials.token, irohLease.certificateEndpoint);
 
     await acquireManagedServerReachability(entry);
 }

@@ -21,8 +21,6 @@ async function installHarness(options: Readonly<{ includeMachineInventory?: bool
         groups: [{ id: 'main', name: 'Main', serverIds: [homeA.id, homeB.id], presentation: 'grouped' }],
         activeTargetKind: 'group', activeTargetId: 'main',
     }));
-    const socketModule = await import('socket.io-client');
-    const io = vi.spyOn(socketModule, 'io');
     const pendingPings: Array<{ token: string | null; respond(): void }> = [];
     network.setHttpResponder(async (input, init) => {
         const path = new URL(String(input)).pathname;
@@ -62,7 +60,6 @@ async function installHarness(options: Readonly<{ includeMachineInventory?: bool
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         await TokenStorage.removeCredentialsForServerUrl(homeB.serverUrl, { serverId: homeB.id });
         await network.dispose();
-        io.mockRestore();
         for (const home of [homeB, homeA]) {
             const profile = profiles.getServerProfileById(home.id);
             if (profile) await profiles.removeServerProfile(profile.id);
@@ -72,7 +69,7 @@ async function installHarness(options: Readonly<{ includeMachineInventory?: bool
     cache.startConcurrentSessionCacheSync();
     if (!options.realClock) await vi.advanceTimersByTimeAsync(1);
     if (!options.failingPing) await vi.waitFor(() => expect(pendingPings).toHaveLength(1));
-    return { ...cache, network, homeB, profiles, pool, pendingPings, io };
+    return { ...cache, network, homeB, profiles, pool, pendingPings, io: network.socketDials };
 }
 
 async function resetHarness(): Promise<void> {
