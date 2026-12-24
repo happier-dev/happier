@@ -716,7 +716,8 @@ describe('the site surface', () => {
           } }];
           if (kind === 'crawlPage') return [{ kind, id: JSON.stringify([crawlId, site.baseUrl]), value: {
             crawlId, page: { url: site.baseUrl, statusCode: 200, robotsMeta: 'noindex', title: 'Docs',
-              inSitemap: false, schemaTypes: [], jsonLd: 'absent', fetchedAt: 2 },
+              inSitemap: false, schemaTypes: [], jsonLd: 'absent', fetchedAt: 2,
+              analysis: { canonicals: [], hreflang: [], edges: [], schemaIssues: [], emptyShell: false, contentDigest: null, fingerprint: null } },
           } }];
           return [];
         },

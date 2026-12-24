@@ -219,13 +219,15 @@ it('crawls a streaming site twice, reads an enriched audit across SQLite cursors
     disposals.push(() => host.dispose());
 
     const action = (id: string, input: JsonValue) => host.invokeAction(id, input, placement);
+    // The test host has no Machine relay, so history reads start where the Account's own read hands over to the Site's Machine.
+    const read = (id: string, input: JsonValue) => host.invokeAction(id, input, { ...placement, surface: 'plugin' });
     const { site } = await action(ids.siteSave, { baseUrl: origin, displayName: 'Growth', serverId: 'home',
         homeMachineId: materialization.machineId, gscProperty: origin, gscConnectedAccountId: 'search' }) as { site: { id: string } };
     const siteId = site.id;
     const first = await action(ids.crawlRun, { siteId }) as { crawlId: string };
     expect(first).toMatchObject({ state: 'succeeded', pagesTotal: sitemap.length });
-    await expect(action(ids.crawlDiff, { siteId, crawlId: first.crawlId })).resolves.toMatchObject({ banners: ['first_crawl'] });
-    const firstPage = await action(ids.pagesList, { siteId, crawlId: first.crawlId, limit: 1 });
+    await expect(read(ids.crawlDiffLocal, { siteId, crawlId: first.crawlId })).resolves.toMatchObject({ banners: ['first_crawl'] });
+    const firstPage = await read(ids.pagesListLocal, { siteId, crawlId: first.crawlId, limit: 1 });
     expect(firstPage).toMatchObject({ nextCursor: origin + '/', items: [{ url: origin + '/', h1: 'Growth & search',
         schemaTypes: ['FAQPage', 'WebPage'], ogImage: null, ttfbMs: expect.any(Number) }] });
 
@@ -233,7 +235,7 @@ it('crawls a streaming site twice, reads an enriched audit across SQLite cursors
     const second = await action(ids.crawlRun, { siteId }) as { crawlId: string };
     expect(second).toMatchObject({ state: 'succeeded', pagesTotal: sitemap.length });
     const start = sqlite.queryRows.length;
-    const diff = (after?: string) => action(ids.crawlDiff, { siteId, crawlId: second.crawlId, ...(after ? { after } : {}) }) as
+    const diff = (after?: string) => read(ids.crawlDiffLocal, { siteId, crawlId: second.crawlId, ...(after ? { after } : {}) }) as
         Promise<{ previousCrawlId: string; nextCursor: string | null; changes: Array<{ code: string }>; banners: string[] }>;
     const firstDiff = await diff();
     expect(firstDiff.previousCrawlId).toBe(first.crawlId);
@@ -264,10 +266,10 @@ it('crawls a streaming site twice, reads an enriched audit across SQLite cursors
         },
     };
     const auditStart = sqlite.queryRows.length;
-    const auditPlacement = { ...placement, services: { targetedContributions: catalog } };
-    expect(await host.invokeAction(ids.audit, { siteId }, auditPlacement)).toMatchObject({ extensions: [] });
+    const auditPlacement = { ...placement, surface: 'plugin' as const, services: { targetedContributions: catalog } };
+    expect(await host.invokeAction(ids.auditLocal, { siteId }, auditPlacement)).toMatchObject({ extensions: [] });
     expect(request).not.toHaveBeenCalled();
-    const audit = await host.invokeAction(ids.audit, { siteId, includeExtensions: true }, auditPlacement) as {
+    const audit = await host.invokeAction(ids.auditLocal, { siteId, includeExtensions: true }, auditPlacement) as {
         findings: Array<{ code: string; severity: string; urls: string[] }>;
     };
     expect(audit).toMatchObject({ sourceErrors: [], crawl: { crawlId: second.crawlId }, detailPruned: false });
@@ -306,13 +308,18 @@ it('crawls a streaming site twice, reads an enriched audit across SQLite cursors
     expect(network?.scope).toMatchObject({ targets: expect.arrayContaining([GSC_API_ORIGIN, GSC_TOKEN_ORIGIN]
         .map(origin => ({ kind: 'fixedOrigin', origin }))), methods: ['POST'] });
 
-    for (const target of ['http://127.0.0.1', 'http://10.0.0.5', '/rebound-robots']) {
+    for (const target of ['http://127.0.0.1', 'http://10.0.0.5']) {
         robotsRedirect = target;
-        if (target === '/rebound-robots') lookup.mockResolvedValueOnce(publicAnswer).mockResolvedValueOnce([{ address: '127.0.0.1', family: 4 }]);
         const before = connect.mock.calls.length;
         await expect(action(ids.crawlRun, { siteId })).rejects.toMatchObject({ code: 'site_address_disallowed' });
         expect(connect.mock.calls.length - before).toBe(1);
     }
+    // A crawl keeps the public address it checked first, so a later private answer is never asked for or used.
+    robotsRedirect = '/rebound-robots';
+    const lookups = lookup.mock.calls.length;
+    lookup.mockResolvedValueOnce(publicAnswer).mockResolvedValueOnce([{ address: '127.0.0.1', family: 4 }]);
+    await expect(action(ids.crawlRun, { siteId })).resolves.toMatchObject({ state: 'failed', pagesTotal: 0 });
+    expect(lookup.mock.calls.length - lookups).toBe(1);
 
     const now = Date.now();
     await sqlite.db.execute('UPDATE crawl_pages SET fetched_at = 0 WHERE crawl_id = ?', [first.crawlId]);
