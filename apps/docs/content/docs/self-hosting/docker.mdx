@@ -46,6 +46,9 @@ Tags:
 The first start of 0.3 upgrades the database. There is no way back to 0.2
 afterwards. If you want one, stop Happier and make a backup before you update.
 
+Let running answers finish before you update: the update from 0.2 can cut off an
+answer that is just being written.
+
 - **SQLite and PostgreSQL:** an interrupted upgrade goes on at the next start.
 - **MySQL:** an interrupted upgrade can't go on, so you need a backup:
   1. Stop all Happier servers.
