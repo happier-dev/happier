@@ -183,6 +183,61 @@ process.stdout.write(JSON.stringify({ loggedIn })); process.exitCode = loggedIn 
     }
   });
 
+  it.each([
+    { version: 'opencode v2.6.7', state: 'logged_in', ran: [['--version'], ['auth', 'list', '--standalone']] },
+    { version: '1.19.6', state: 'logged_in', ran: [['--version'], ['auth', 'list']] },
+    { version: 'custom build', state: 'unknown', ran: [['--version']] },
+  ])('checks the OpenCode sign-in of $version without starting its background service', async ({ version, state, ran }) => {
+    const { activate: activateOpenCode, PLUGIN_MANIFEST: openCodeManifest } = await import('@happier-dev/plugins-opencode');
+    const dir = createTempDirSync('happier-opencode-sign-in-check-');
+    let activation: Awaited<ReturnType<typeof createPluginTestkit>> | undefined;
+    try {
+      activation = await createPluginTestkit({ manifest: openCodeManifest, module: { activate: activateOpenCode } });
+      // Only the external binary is substituted. As the real one does, version 2 starts its background
+      // service (which interrupts running conversations) unless told not to, and version 1 refuses the flag.
+      const script = join(dir, 'opencode.cjs');
+      const commandLog = join(dir, 'commands.jsonl');
+      const service = join(dir, 'background-service');
+      writeFileSync(script, `
+        const fs = require('node:fs');
+        const args = process.argv.slice(2);
+        fs.appendFileSync(${JSON.stringify(commandLog)}, JSON.stringify(args) + '\\n');
+        const version = ${JSON.stringify(version)};
+        const standalone = args.includes('--standalone');
+        if (args[0] === '--version') process.stdout.write(version);
+        else if (version.startsWith('1.') && standalone) process.exitCode = 1;
+        else {
+          if (!version.startsWith('1.') && !standalone) fs.writeFileSync(${JSON.stringify(service)}, '');
+          process.stdout.write('OpenAI alice@example.test oauth');
+        }
+      `);
+      const tool = writeExecutableShimSync({
+        dir, fileName: process.platform === 'win32' ? 'opencode-fixture.cmd' : 'opencode-fixture',
+        contents: process.platform === 'win32'
+          ? `@echo off\r\n"${process.execPath}" "${script}" %*\r\n`
+          : `#!/bin/sh\nexec '${process.execPath.replace(/'/g, `'\\''`)}' '${script.replace(/'/g, `'\\''`)}' "$@"\n`,
+      });
+      const manifest = normalizePluginManifestV2(openCodeManifest);
+      const cli = manifest.contributes.agents?.find(agent => agent.id === 'opencode')?.cli;
+      const cliAuth = activation.registration('agents', 'opencode')?.cliAuth;
+      if (!cli || !cliAuth) throw new Error('Expected the shipped OpenCode CLI authorization hook');
+      const authSpec = await projectAgentCliAuthCatalogEntry({
+        agentId: 'opencode', pluginId: manifest.id, cli, cliAuth, isCurrent: () => true,
+        systemTools: [{ id: 'opencode-cli', title: 'OpenCode fixture', executableNames: [tool] }],
+        hostAccess: manifest.hostAccess,
+      }).getCliAuthSpec?.();
+
+      const status = await detectNativeAgentCliAuthStatus({ agentId: 'opencode', resolvedPath: tool, authSpec, cwd: dir });
+
+      expect(existsSync(service)).toBe(false);
+      expect(status).toMatchObject({ state });
+      expect(readFileSync(commandLog, 'utf8').trim().split('\n').map(line => JSON.parse(line) as string[])).toEqual(ran);
+    } finally {
+      await activation?.dispose();
+      removeTempDirSync(dir);
+    }
+  });
+
   it('runs an admitted declared tool in the final launch environment without disclosing that environment', async () => {
     const dir = createTempDirSync('happier-auth-command-env-');
     try {

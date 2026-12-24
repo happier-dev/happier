@@ -269,9 +269,9 @@ export const OPENCODE_PLUGIN = definePlugin({
         observesLocalCredentials: true,
         detectAuthStatus: async ({ runDeclaredSystemToolCommand }) =>
           await detectOpenCodeCliAuthStatus({
-            runAuthList: async () => await runDeclaredSystemToolCommand({
+            runCommand: async args => await runDeclaredSystemToolCommand({
               toolId: OPEN_CODE_SYSTEM_TOOL_ID,
-              args: ['auth', 'list'],
+              args,
               timeoutMs: 6_000,
             }),
           }),

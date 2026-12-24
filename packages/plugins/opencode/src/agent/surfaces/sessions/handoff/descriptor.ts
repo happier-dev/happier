@@ -16,7 +16,7 @@ import {
   type OpenCodeSessionAffinity,
 } from '../../../identity/affinity.js';
 import { buildOpenCodeAgentRuntimeDescriptorV1 } from '../../../identity/runtimeDescriptor.js';
-import type { OpenCodeServerDialect } from '../../../runtime/server/dialect.js';
+import { openCodeOneOffCommandArgs, type OpenCodeServerDialect } from '../../../runtime/server/dialect.js';
 import { resolveOpenCodeManagedServerDialect } from '../../../runtime/server/managedServerDialect.js';
 import { OPEN_CODE_SYSTEM_TOOL_ID } from '../../../systemTool.js';
 import { describeOpenedOpenCodeTranscriptSource, type OpenCodeExternalSessionSource } from '../external/client.js';
@@ -118,8 +118,7 @@ async function importOpenCodeSession(params: Readonly<{
     });
     const result = await exec.run({
       executable,
-      // V2 otherwise starts OpenCode's own background service and leaves it running.
-      args: params.dialect === 'v2' ? ['session', 'import', '--standalone', file] : ['import', file],
+      args: [...(params.dialect === 'v2' ? ['session', 'import'] : ['import']), ...openCodeOneOffCommandArgs(params.dialect), file],
       cwd: { root: 'workspace', relativePath: '' },
       requiredFiles: [file],
       unsetEnvKeys: params.ownHome ? ['OPENCODE_DB'] : ['XDG_DATA_HOME', 'OPENCODE_DB'],

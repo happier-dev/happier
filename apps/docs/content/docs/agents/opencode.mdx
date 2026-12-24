@@ -46,6 +46,8 @@ OpenCode supports machine-local auth management in **Settings → Agents → Ope
 
 Happier reads OpenCode’s local auth state through the CLI’s own auth listing flow when available. For the shared user guide, see [Agent authentication](/agents/provider-authentication).
 
+In 0.3 development, this check doesn't start OpenCode 2's background service. That service marks conversations that are running as interrupted when it starts, so an `opencode` command you run yourself in a terminal can still do that to a running session. Add `--standalone` to the command to avoid it. If Happier can't read the installed OpenCode version, the check reports an unknown state.
+
 In 0.3 development, you can start a session with a free OpenCode model or a Provider you configured directly in OpenCode even when **Check now** reports an empty local credential inventory. The selected model's Provider determines which credentials the session needs.
 
 When you have **Full** access to someone else's Machine, Happier starts OpenCode in a private home for your Session. You can use a public free model without signing in. The Session skips the Project's OpenCode configuration. With OpenCode 1.19.0, it also skips Project instructions from `AGENTS.md` and skill discovery in the `.claude/skills` and `.agents/skills` directories. This behavior applies to 0.3 development.

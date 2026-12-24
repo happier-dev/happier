@@ -14,7 +14,7 @@ describe('OpenCode CLI auth helpers', () => {
 
   it('interprets a successful bounded auth-list command without raw credential fallback', async () => {
     await expect(detectOpenCodeCliAuthStatus({
-      runAuthList: async () => ({ ok: true, stdout: 'OpenAI alice@example.com oauth' }),
+      runCommand: async args => args[0] === '--version' ? { ok: true, stdout: '1.19.6' } : { ok: true, stdout: 'OpenAI alice@example.com oauth' },
     })).resolves.toEqual({
       state: 'logged_in',
       method: 'oauth_cli',
@@ -25,7 +25,7 @@ describe('OpenCode CLI auth helpers', () => {
 
   it('reports missing credentials when auth list output is empty', async () => {
     await expect(detectOpenCodeCliAuthStatus({
-      runAuthList: async () => ({ ok: true, stdout: '   ' }),
+      runCommand: async args => args[0] === '--version' ? { ok: true, stdout: '1.19.6' } : { ok: true, stdout: '   ' },
     })).resolves.toEqual({
       state: 'logged_out',
       reason: 'missing_credentials',
@@ -38,7 +38,7 @@ describe('OpenCode CLI auth helpers', () => {
   it('reports missing credentials for the native empty credential inventory', async () => {
     // OpenCode 1.19.0 prints its inventory heading even when no credentials exist.
     await expect(detectOpenCodeCliAuthStatus({
-      runAuthList: async () => ({ ok: true, stdout: '┌  Credentials ~/.local/share/opencode/auth.json\n│\n└  0 credentials\n' }),
+      runCommand: async args => args[0] === '--version' ? { ok: true, stdout: '1.19.6' } : { ok: true, stdout: '┌  Credentials ~/.local/share/opencode/auth.json\n│\n└  0 credentials\n' },
     })).resolves.toMatchObject({ state: 'logged_out', reason: 'missing_credentials', accountLabel: null });
   });
 
@@ -47,13 +47,13 @@ describe('OpenCode CLI auth helpers', () => {
     '┌  Credentials ~/.local/share/opencode/auth.json\n└  0 credentials\n┌  Environment\n│  ●  OpenAI OPENAI_API_KEY\n└  1 environment variable\n',
   ])('retains sign-in for a populated native credential or environment inventory', async (stdout) => {
     await expect(detectOpenCodeCliAuthStatus({
-      runAuthList: async () => ({ ok: true, stdout }),
+      runCommand: async args => args[0] === '--version' ? { ok: true, stdout: '1.19.6' } : { ok: true, stdout },
     })).resolves.toMatchObject({ state: 'logged_in', method: 'oauth_cli', source: 'command' });
   });
 
   it('reports missing credentials when auth list command fails', async () => {
     await expect(detectOpenCodeCliAuthStatus({
-      runAuthList: async () => ({ ok: false, stdout: '' }),
+      runCommand: async args => args[0] === '--version' ? { ok: true, stdout: '1.19.6' } : { ok: false, stdout: '' },
     })).resolves.toEqual({
       state: 'logged_out',
       reason: 'missing_credentials',

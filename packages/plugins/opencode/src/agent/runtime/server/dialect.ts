@@ -48,6 +48,15 @@ export function readOpenCodeCliVersionDialect(version: string | null | undefined
 }
 
 /**
+ * What every one-off OpenCode command of ours adds. A V2 command otherwise starts OpenCode's own
+ * background service and leaves it running; at its start that service takes every running
+ * conversation of the data folder as interrupted, also those of a live server. V1 has neither.
+ */
+export function openCodeOneOffCommandArgs(dialect: OpenCodeServerDialect): readonly string[] {
+  return dialect === 'v2' ? ['--standalone'] : [];
+}
+
+/**
  * The legacy liveness route, mounted only by the V1 instance server
  * (`packages/opencode/src/server/routes/instance/httpapi/groups/global.ts`).
  * The V2 server package declares no `/global/*` group, so a healthy answer here
