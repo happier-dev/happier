@@ -79,6 +79,31 @@ describe('acquireTerminalAuthEnrollmentRuntime', () => {
     vi.unstubAllGlobals();
   });
 
+  it('signs in over the declared HTTPS Home without waiting for a native dial', async () => {
+    const native = nativeEnrollmentBoundary(new IrohError('transport_timeout', 'private-native-detail'));
+
+    const acquired = await acquireTerminalAuthEnrollmentRuntime(DESCRIPTOR, {
+      createSession: async input => await createNodeIrohHomeTunnelSession({ ...input, native }),
+      classifyFailure: classifyIrohHomeCarrierFailure,
+    });
+
+    expect(acquired).toMatchObject({ ok: true, runtime: { carrier: 'https', runtimeOrigin: DESCRIPTOR.canonicalServerUrl } });
+    expect(native.createEndpoint).not.toHaveBeenCalled();
+    expect(native.ensureHomeTunnel).not.toHaveBeenCalled();
+  });
+
+  it('reaches its Home natively when the declared origin answers as another Home', async () => {
+    const fetchMock = serveHomeFeatures('srv_other_home');
+    const native = nativeEnrollmentBoundary();
+    const acquired = await acquireTerminalAuthEnrollmentRuntime(GUEST_DESCRIPTOR, {
+      createSession: async input => await createNodeIrohHomeTunnelSession({ ...input, native }),
+      classifyFailure: classifyIrohHomeCarrierFailure,
+    });
+    expect(acquired).toMatchObject({ ok: true, runtime: { carrier: 'iroh', runtimeOrigin: 'http://127.0.0.1:48123' } });
+    expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).has('Authorization')).toBe(false);
+    if (acquired.ok) await acquired.close();
+  });
+
   it.each([
     ['reports another Home', 'srv_other_home', 'fail_closed', 'identity_mismatch'],
     ['cannot prove a Home', null, 'unavailable', 'unavailable'],
@@ -111,18 +136,18 @@ describe('acquireTerminalAuthEnrollmentRuntime', () => {
   });
 
   it.each([undefined, 'home_unreachable', 'transport_timeout', 'transport_closed', 'transport', 'unknown', 'invalid_preamble', 'unsupported_alpn', 'endpoint_config_conflict'] as const)(
-    'acquires a direct-only guest Home or falls back before acquisition (%s)', async code => {
-      envScope.patch({ HAPPIER_HOME_CARRIER_POLICY: 'automatic' });
+    'acquires a Home without a reachable declared origin natively or names both failed routes (%s)', async code => {
+      serveHomeFeatures(null);
       // Only the native OS boundary is substituted; selection, session and classifier stay real.
       const native = nativeEnrollmentBoundary(code ? new IrohError(code, 'private-native-detail') : undefined);
       const acquired = await acquireTerminalAuthEnrollmentRuntime(GUEST_DESCRIPTOR, {
         createSession: async input => await createNodeIrohHomeTunnelSession({ ...input, native }),
         classifyFailure: classifyIrohHomeCarrierFailure,
       });
-      expect(acquired).toMatchObject({ ok: true, runtime: code
-        ? { carrier: 'https', runtimeOrigin: GUEST_DESCRIPTOR.canonicalServerUrl,
-          irohAttempt: { outcome: 'unavailable', reason: code } }
-        : { carrier: 'iroh', runtimeOrigin: 'http://127.0.0.1:48123' } });
+      expect(acquired).toMatchObject(code
+        ? { ok: false, reason: 'unavailable', carrierFailure: { attemptedCarrier: 'https', reason: 'unavailable',
+          irohAttempt: { outcome: 'unavailable', reason: code } } }
+        : { ok: true, runtime: { carrier: 'iroh', runtimeOrigin: 'http://127.0.0.1:48123' } });
       expect(native.ensureHomeTunnel).toHaveBeenCalledOnce();
       if (acquired.ok) await acquired.close();
       expect(native.shutdownEndpoint).toHaveBeenCalledOnce();
@@ -130,7 +155,7 @@ describe('acquireTerminalAuthEnrollmentRuntime', () => {
   );
 
   it('configures the finite Account endpoint with the declared Home relay before dialing', async () => {
-    envScope.patch({ HAPPIER_HOME_CARRIER_POLICY: 'automatic' });
+    serveHomeFeatures(null);
     const native = nativeEnrollmentBoundary();
     const relayed = HomeConnectionDescriptorV1Schema.parse({ ...GUEST_DESCRIPTOR, endpoints: [
       GUEST_DESCRIPTOR.endpoints[0], { kind: 'iroh', endpointId: 'a'.repeat(64), relayUrls: ['https://relay.example.test/'] },
@@ -147,6 +172,7 @@ describe('acquireTerminalAuthEnrollmentRuntime', () => {
   });
 
   it('honors an explicit direct-only relay policy even when Home advertises a relay', async () => {
+    serveHomeFeatures(null);
     envScope.patch({ HAPPIER_IROH_RELAY_POLICY: 'disabled' });
     const native = nativeEnrollmentBoundary();
     const relayed = HomeConnectionDescriptorV1Schema.parse({ ...GUEST_DESCRIPTOR, endpoints: [
@@ -167,23 +193,22 @@ describe('acquireTerminalAuthEnrollmentRuntime', () => {
     { HAPPIER_IROH_RELAY_URLS: 'not-a-url' },
     { HAPPIER_IROH_RELAY_URLS: 'https://relay.example.test,,https://other.example.test' },
     { HAPPIER_IROH_RELAY_POLICY: 'disabled', HAPPIER_IROH_RELAY_URLS: 'https://relay.example.test' },
-  ])('keeps invalid relay configuration out of native acquisition and uses declared HTTPS (%j)', async env => {
+  ])('keeps invalid relay configuration out of native acquisition (%j)', async env => {
     envScope.patch(env);
+    serveHomeFeatures(null);
     const native = nativeEnrollmentBoundary();
     const acquired = await acquireTerminalAuthEnrollmentRuntime(GUEST_DESCRIPTOR, {
       createSession: async input => await createNodeIrohHomeTunnelSession({ ...input, native }),
       classifyFailure: classifyIrohHomeCarrierFailure,
     });
-    try {
-      expect(acquired).toMatchObject({ ok: true,
-        runtime: { carrier: 'https', runtimeOrigin: GUEST_DESCRIPTOR.canonicalServerUrl } });
-      expect(native.createEndpoint).not.toHaveBeenCalled();
-      expect(native.ensureHomeTunnel).not.toHaveBeenCalled();
-    } finally { if (acquired.ok) await acquired.close(); }
+    expect(acquired).toMatchObject({ ok: false, carrierFailure: { irohAttempt: { outcome: 'unavailable' } } });
+    expect(native.createEndpoint).not.toHaveBeenCalled();
+    expect(native.ensureHomeTunnel).not.toHaveBeenCalled();
   });
 
   it.each(['identity_mismatch', 'relay_auth_failed', 'invalid_descriptor'] as const)(
     'retains the attempted carrier and closed %s reason without retargeting', async code => {
+      serveHomeFeatures(null);
       const native = nativeEnrollmentBoundary(new IrohError(code, 'private-native-detail'));
       const acquired = await acquireTerminalAuthEnrollmentRuntime(GUEST_DESCRIPTOR, {
         createSession: async input => await createNodeIrohHomeTunnelSession({ ...input, native }),
@@ -223,6 +248,7 @@ describe('acquireTerminalAuthEnrollmentRuntime', () => {
   });
 
   it('uses fresh Account-client identities for independent terminal auth acquisitions', async () => {
+    serveHomeFeatures(null);
     const homeDir = join(process.cwd(), '.tmp-terminal-auth-identity');
     envScope.patch({ HAPPIER_HOME_DIR: homeDir });
     // The native addon is the OS boundary; keep the real session owner underneath.
@@ -280,7 +306,8 @@ describe('acquireTerminalAuthEnrollmentRuntime', () => {
     }
   });
 
-  it('projects an Iroh-first lease into an explicit authenticated enrollment runtime', async () => {
+  it('projects a native lease into an explicit authenticated enrollment runtime', async () => {
+    serveHomeFeatures(null);
     const release = vi.fn(async () => {});
     const shutdown = vi.fn(async () => {});
     const acquired = await acquireTerminalAuthEnrollmentRuntime(DESCRIPTOR, {
@@ -310,6 +337,7 @@ describe('acquireTerminalAuthEnrollmentRuntime', () => {
   });
 
   it('threads caller cancellation into the native Home tunnel acquisition boundary', async () => {
+    serveHomeFeatures(null);
     const controller = new AbortController();
     const observedSignals: Array<AbortSignal | undefined> = [];
     const acquired = await acquireTerminalAuthEnrollmentRuntime(DESCRIPTOR, {
@@ -336,6 +364,7 @@ describe('acquireTerminalAuthEnrollmentRuntime', () => {
   });
 
   it('always shuts down the native session when lease release fails', async () => {
+    serveHomeFeatures(null);
     const releaseFailure = new Error('release failed');
     const release = vi.fn(async () => { throw releaseFailure; });
     const shutdown = vi.fn(async () => {});
@@ -361,6 +390,7 @@ describe('acquireTerminalAuthEnrollmentRuntime', () => {
   });
 
   it('reports both lease release and session shutdown failures after settling both', async () => {
+    serveHomeFeatures(null);
     const releaseFailure = new Error('release failed');
     const shutdownFailure = new Error('shutdown failed');
     const acquired = await acquireTerminalAuthEnrollmentRuntime(DESCRIPTOR, {
@@ -387,31 +417,8 @@ describe('acquireTerminalAuthEnrollmentRuntime', () => {
     expect((failure as AggregateError).errors).toEqual([releaseFailure, shutdownFailure]);
   });
 
-  it('uses exact descriptor HTTPS only when policy authorizes fallback', async () => {
-    const shutdown = vi.fn(async () => {});
-    const acquired = await acquireTerminalAuthEnrollmentRuntime(DESCRIPTOR, {
-      createSession: async () => ({
-        ensureHomeTunnel: async () => { throw new Error('unavailable'); },
-        shutdown,
-      }),
-      classifyFailure: () => ({ fallbackAllowed: true }),
-    });
-
-    expect(acquired.ok && acquired.runtime).toEqual({
-      runtimeOrigin: 'https://home.example.test',
-      carrier: 'https',
-      irohAttempt: { outcome: 'unavailable', reason: 'unknown' },
-      authenticatedCredentialDestination: {
-        kind: 'https',
-        applicationUrl: 'https://home.example.test',
-      },
-    });
-    if (!acquired.ok) throw new Error('expected fallback runtime');
-    await acquired.close();
-    expect(shutdown).toHaveBeenCalledOnce();
-  });
-
   it('returns fail-closed and shuts down the native session when policy refuses fallback', async () => {
+    serveHomeFeatures(null);
     const shutdown = vi.fn(async () => {});
     const acquired = await acquireTerminalAuthEnrollmentRuntime(DESCRIPTOR, {
       createSession: async () => ({

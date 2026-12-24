@@ -178,7 +178,6 @@ describe('terminal auth enrollment client', () => {
         runtime: {
           runtimeOrigin: DESCRIPTOR.canonicalServerUrl,
           carrier: 'https',
-          irohAttempt: { outcome: 'unavailable', reason: 'transport_timeout' },
           authenticatedCredentialDestination: { kind: 'https', applicationUrl: DESCRIPTOR.canonicalServerUrl },
         },
         snapshot,
@@ -186,7 +185,7 @@ describe('terminal auth enrollment client', () => {
     } catch (error) { failure = error; }
     expect(failure).toMatchObject({ code });
     if (code === 'HOME_FEATURES_NETWORK') expect(failure).toMatchObject({ carrierFailure: {
-      attemptedCarrier: 'https', reason: 'transport', irohAttempt: { outcome: 'unavailable', reason: 'transport_timeout' },
+      attemptedCarrier: 'https', reason: 'transport',
     } });
     expect(classifyServerEndpointError(failure).kind).toBe(kind);
   });

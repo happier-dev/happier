@@ -14,7 +14,6 @@ export type TerminalAuthEnrollmentRuntime = Readonly<{
   /** Explicit acquired runtime origin. A daemon-global publication is never consulted. */
   runtimeOrigin: string;
   carrier: 'https' | 'iroh';
-  irohAttempt?: HomeEnrollmentCarrierFailure['irohAttempt'];
   /** Descriptor endpoint or EndpointId authenticated by the acquisition owner. */
   authenticatedCredentialDestination: HomeCredentialDestinationSelectionV1 | null;
 }>;
@@ -66,8 +65,7 @@ export class HomeFeaturesUnreadableError extends TerminalAuthEnrollmentVerificat
   }
 }
 
-export function readTerminalAuthHomeIdentity(snapshot: CliServerFeaturesSnapshot, carrier?: TerminalAuthEnrollmentRuntime['carrier'],
-  irohAttempt?: TerminalAuthEnrollmentRuntime['irohAttempt']): string | null {
+export function readTerminalAuthHomeIdentity(snapshot: CliServerFeaturesSnapshot, carrier?: TerminalAuthEnrollmentRuntime['carrier']): string | null {
   if (snapshot.status === 'unsupported') {
     if (snapshot.reason === 'invalid_payload') throw new HomeFeaturesUnreadableError();
     throw new TerminalAuthEnrollmentVerificationError(
@@ -79,8 +77,7 @@ export function readTerminalAuthHomeIdentity(snapshot: CliServerFeaturesSnapshot
     if (snapshot.reason === 'network') {
       throw new TerminalAuthEnrollmentVerificationError(
         'HOME_FEATURES_NETWORK', 'The selected Home features could not be reached. Check connectivity and retry.',
-        { cause: { code: 'ERR_NETWORK' }, authCategory: snapshot.transportCategory ?? 'network_error', ...(carrier ? { carrierFailure: { attemptedCarrier: carrier, reason: 'transport',
-          ...(irohAttempt ? { irohAttempt } : {}) } } : {}) },
+        { cause: { code: 'ERR_NETWORK' }, authCategory: snapshot.transportCategory ?? 'network_error', ...(carrier ? { carrierFailure: { attemptedCarrier: carrier, reason: 'transport' } } : {}) },
       );
     }
     if (snapshot.reason === 'timeout') {
@@ -185,7 +182,7 @@ export function verifyTerminalAuthEnrollmentRuntime(params: Readonly<{
   phase?: HomeAuthorityMismatchFacts['authorityPhase'];
 }>): VerifiedTerminalAuthEnrollmentRuntime {
   normalizedOrigin(params.runtime.runtimeOrigin);
-  const observedIdentity = readTerminalAuthHomeIdentity(params.snapshot, params.runtime.carrier, params.runtime.irohAttempt);
+  const observedIdentity = readTerminalAuthHomeIdentity(params.snapshot, params.runtime.carrier);
   if (!observedIdentity) {
     throw new TerminalAuthEnrollmentVerificationError(
       'HOME_IDENTITY_MISSING', 'Unable to verify the selected Home identity: the features response has no Home identity',
