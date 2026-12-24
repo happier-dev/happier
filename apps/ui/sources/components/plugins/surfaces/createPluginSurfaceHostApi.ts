@@ -418,13 +418,10 @@ export function createPluginSurfaceHostApi(
         if (!error) return result;
         const flagged = result !== null && typeof result === 'object'
             && pluginSurfaceHostApiErrorPayloads.get(result)?.connectionPendingEligible === true;
-        // A nested Action names its own reason as the code; an offline Machine is still the mount's to explain.
-        const machineUnavailable = error.diagnostics?.includes('plugin_surface_contributed_action_unavailable:machine_unavailable') === true;
-        if (error.code !== 'unavailable' && !flagged && !machineUnavailable) return result;
         // An entered Action may report the same diagnostic as a cold daemon
         // gate. Only the dispatcher's exact pre-invocation signal permits
         // replay here; nested continuations wait below their entered caller.
-        const eligible = request.method !== 'executeAction' || flagged;
+        const eligible = flagged || (request.method !== 'executeAction' && error.code === 'unavailable');
         const pending = eligible ? waitForConnectionSettlement(error, request, options) : null;
         // Only the controller's positive, pre-invocation readiness refusal can
         // enter this wait. Domain results and settled outages stay terminal.
@@ -436,6 +433,8 @@ export function createPluginSurfaceHostApi(
             }
             return pending.then(() => dispatchRequest(request, options));
         }
+        // An Action names its own reason as the code. The diagnostics decide whether the mount has the sentence for it:
+        // an offline Machine, or a plugin on that Machine that is too old to save.
         const resolved = input.resolveUnavailableError?.(error, request) ?? error;
         return resolved === error ? result : createPluginSurfaceHostApiError(resolved.code, resolved.diagnostics, resolved.message, resolved);
     };

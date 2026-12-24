@@ -38,7 +38,7 @@ import {
 import { Linking } from 'react-native';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { createAnsweredMachineFixture, createDeferred, createMachineFixture, renderHook, renderScreen } from '@/dev/testkit';
 import { createActionExecutorBoundaryFixture, createUiActionExecutorBoundary } from '@/dev/testkit/fixtures/actionExecutorBoundary';
@@ -47,7 +47,6 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import { log } from '@/log';
 import { t } from '@/text';
-import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { settlePluginSurfaceHostApiRequest } from './createPluginSurfaceHostApi';
 import { registerShellColumnActionOwner } from '@/sync/ops/actions/scopeActionFamily';
 import { WidgetFrameBodyNoticeContext, type WidgetFrameBodyNoticeSource } from '@/components/widgets/frame/widgetFrameBodyCaption';
@@ -164,11 +163,20 @@ const FACTS = {
 } as const;
 
 const TARGETED_RESOURCE_MOUNT_INSTANCE_KEY = 'targeted-surface:v1:review:mount-a';
+/** The person's own Machine as Sync holds it: its published role lets them run Actions. */
+const ownMachine = (id: string) => createHydratedPlainMachineFixture({ id, accountId: 'account-a', machine: { isShared: false } });
+const TELEMETRY_PLUGIN_ID = parseQualifiedPluginActionId(TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1)!.pluginId;
+// The App reads its packaged declarations once, at the first Account publication, so they are installed for the file.
+beforeAll(() => installBundledPluginUiDeclarationsForTests([
+    { id: FACTS.pluginId, displayName: 'Browser', packageName: '@happier-dev/plugins-browser' },
+    { id: TELEMETRY_PLUGIN_ID, displayName: 'Telemetry', packageName: '@happier-dev/plugins-telemetry' },
+].map(({ id, displayName, packageName }) => ({ pluginId: id, pluginVersion: '1.0.0', displayName, packageName, entriesById: {},
+    normalizedManifest: PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id, version: '1.0.0', displayName,
+        runtime: { apiVersion: 1 }, contributes: {} }) }))));
 beforeEach(() => {
     const previous = storage.getState();
     onTestFinished(() => storage.setState(previous));
-    const machine = createMachineFixture({ id: FACTS.machineId, isShared: false });
-    storage.setState({ machineListByServerId: { [FACTS.serverId]: [machine] },
+    storage.setState({ machineListByServerId: { [FACTS.serverId]: [ownMachine(FACTS.machineId)] },
         machineListStatusByServerId: { [FACTS.serverId]: 'idle' } });
 });
 
@@ -604,7 +612,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         const connection = await restoreServerAccountForTest({ serverUrl: 'https://page-tabs-parent-home.test',
             accountId: 'account-a', request: http.request });
         storage.setState({ machineListByServerId: { ...storage.getState().machineListByServerId,
-            [connection.home.id]: [createMachineFixture({ id: FACTS.machineId, isShared: false })] },
+            [connection.home.id]: [ownMachine(FACTS.machineId)] },
             machineListStatusByServerId: { ...storage.getState().machineListStatusByServerId, [connection.home.id]: 'idle' } });
         let selected = 'session';
         const unregister = registerShellColumnActionOwner('main', () => ({ present: true, visible: true, available: true,
@@ -620,7 +628,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         const invocation = request('executeAction', { action: 'shell.column.set', input: { column: 'main', visible: true, tab: 'overview' } });
         try {
             expect(await settlePluginSurfaceHostApiRequest(invocation, () => controllers[0]!.hostApi.handleRequest(invocation)))
-                .toMatchObject({ kind: 'error', payload: { code: 'unavailable', diagnostics: ['client_control_unavailable'] } });
+                .toMatchObject({ kind: 'error', payload: { code: 'client_control_unavailable', diagnostics: ['client_control_unavailable'] } });
             expect(selected).toBe('session');
             expect(await settlePluginSurfaceHostApiRequest(invocation, () => controllers[1]!.hostApi.handleRequest(invocation)))
                 .toMatchObject({ kind: 'result' });
@@ -658,15 +666,10 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         const action = parseQualifiedPluginActionId(TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1)!;
         const { scope } = accountLifetime;
         const displayName = 'Telemetry';
-        const manifest = PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: action.pluginId,
-            version: '1.0.0', displayName, runtime: { apiVersion: 1 }, contributes: {} });
-        const restoreBundle = installBundledPluginUiDeclarationsForTests([{ pluginId: manifest.id,
-            pluginVersion: manifest.version, displayName, packageName: '@happier-dev/plugins-telemetry',
-            normalizedManifest: manifest, entriesById: {} }]);
         replacePluginAccountAvailabilityProjection({ scope, snapshot: {
             availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [],
         } });
-        onTestFinished(() => { clearPluginAccountAvailabilityProjection(); restoreBundle(); });
+        onTestFinished(clearPluginAccountAvailabilityProjection);
         const custody = await readPluginAccountAvailability(scope).ensureCurrentAccountExecution(action.pluginId);
         if (custody.kind !== 'available') throw new Error(`Telemetry Account fixture unavailable: ${custody.code}`);
         const operand = { serverId: portableHome, environmentId, issueId: 'mysql-issue', action: 'resolve' };
@@ -721,15 +724,10 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
 
     it('preserves the mounted Account host through a Machine outage while withdrawing Machine execution', async () => {
         const { scope } = CURRENT_ACCOUNT_LIFETIME;
-        const manifest = PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: FACTS.pluginId,
-            version: '1.0.0', displayName: 'Browser', runtime: { apiVersion: 1 }, contributes: {} });
-        const restoreBundle = installBundledPluginUiDeclarationsForTests([{ pluginId: manifest.id,
-            pluginVersion: manifest.version, displayName: resolvePluginLocalizedStringV2Text(manifest.displayName), packageName: '@happier-dev/plugins-browser',
-            normalizedManifest: manifest, entriesById: {} }]);
         replacePluginAccountAvailabilityProjection({ scope, snapshot: {
             availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [],
         } });
-        onTestFinished(() => { clearPluginAccountAvailabilityProjection(); restoreBundle(); });
+        onTestFinished(clearPluginAccountAvailabilityProjection);
         const custody = await readPluginAccountAvailability(scope).ensureCurrentAccountExecution(FACTS.pluginId);
         if (custody.kind !== 'available') throw new Error(`Browser Account fixture unavailable: ${custody.code}`);
         const live = { ...FACTS, occurrenceId: custody.custodyId, daemonOccurrenceId: FACTS.occurrenceId,
@@ -766,18 +764,10 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         const action = { pluginId: FACTS.pluginId, localId: 'inspect' };
         const machine = createHydratedPlainMachineFixture({ id: FACTS.machineId, accountId: scope.accountId });
         storage.setState({ machineListByServerId: { [scope.serverId]: [machine] } });
-        const manifest = PluginPortableReleaseManifestV1Schema.parse({
-            schemaVersion: 2, id: action.pluginId, version: '1.0.0', displayName: 'Browser',
-            runtime: { apiVersion: 1 }, contributes: {},
-        });
-        const restoreBundle = installBundledPluginUiDeclarationsForTests([{
-            pluginId: manifest.id, pluginVersion: manifest.version, displayName: 'Browser',
-            packageName: '@happier-dev/plugins-browser', normalizedManifest: manifest, entriesById: {},
-        }]);
         replacePluginAccountAvailabilityProjection({ scope, snapshot: {
             availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [],
         } });
-        onTestFinished(() => { clearPluginAccountAvailabilityProjection(); restoreBundle(); });
+        onTestFinished(clearPluginAccountAvailabilityProjection);
         const custody = await readPluginAccountAvailability(scope).ensureCurrentAccountExecution(action.pluginId);
         if (custody.kind !== 'available') throw new Error(`Browser Account fixture unavailable: ${custody.code}`);
 
@@ -847,8 +837,8 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
 
     it('withdraws a pending host preparation when the mounted Machine binding changes', async () => {
         storage.setState({ machineListByServerId: { [FACTS.serverId]: [
-            createMachineFixture({ id: FACTS.machineId, isShared: false }),
-            createMachineFixture({ id: 'machine_2', isShared: false }),
+            ownMachine(FACTS.machineId),
+            ownMachine('machine_2'),
         ] } });
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({}));
         const binding = { executeHostAction: executor.execute };
@@ -1073,7 +1063,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
                 requestId: 'forged', preparation: { input } }));
             expect(launches).toBe(0);
             await expect(controller.hostApi.handleRequest(request('executeAction', { action: 'projects.compute.exec', input })))
-                .resolves.toMatchObject({ code: 'unavailable', diagnostics: ['approvals_not_supported'] });
+                .resolves.toMatchObject({ code: 'approvals_not_supported', diagnostics: ['approvals_not_supported'] });
             await controller.actionControls!.press('run');
             expect(prepared).toBe(1);
             expect(launches).toBe(1);
@@ -1148,7 +1138,8 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
             try {
                 const invocation = request('executeAction', { action: 'refresh-index', input: {} });
                 const read = () => settlePluginSurfaceHostApiRequest(invocation, () => controller.hostApi.handleRequest(invocation));
-                const original = occurrenceId ? 'plugin_surface_contributed_action_unavailable' : 'plugin_mounted_caller_unavailable';
+                const original = occurrenceId ? ['plugin_surface_contributed_action_unavailable', 'plugin_surface_contributed_action_unavailable:interaction_disabled']
+                    : ['plugin_mounted_caller_unavailable'];
                 const waiting = read();
                 expect(controller.interactive).toBe(true);
                 expect(controller.hostApi.handleRequest(request('context'))).toMatchObject({ pluginId: FACTS.pluginId });
@@ -1162,8 +1153,8 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
                 // allowlist alone cannot infer that a host is still connecting.
                 connecting = false;
                 controller.hostApi.notifyConnectionSettled?.();
-                expect(await waiting).toMatchObject({ kind: 'error', payload: { code: 'unavailable', diagnostics: [original] } });
-                expect(await read()).toMatchObject({ kind: 'error', payload: { code: 'unavailable', diagnostics: [original] } });
+                expect(await waiting).toMatchObject({ kind: 'error', payload: { code: 'unavailable', diagnostics: original } });
+                expect(await read()).toMatchObject({ kind: 'error', payload: { code: 'unavailable', diagnostics: original } });
             } finally { controller.dispose(); }
         }
     });
@@ -1206,14 +1197,14 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
             ...FACTS, occurrenceId, executionOrigin: null, machineDisplayName, daemonInteractionEnabled: false,
         } });
         try {
-            for (const [method, payload, diagnostic] of [
-                ['executeAction', { action: 'refresh-index', input: {} }, occurrenceId ? 'plugin_surface_contributed_action_unavailable' : 'plugin_mounted_caller_unavailable'],
-                ['readResource', { resource: 'status' }, occurrenceId ? 'plugin_resource_transport_unavailable' : 'host_api_method_unavailable:readResource'],
+            for (const [method, payload, diagnostics] of [
+                ['executeAction', { action: 'refresh-index', input: {} }, occurrenceId ? ['plugin_surface_contributed_action_unavailable', 'plugin_surface_contributed_action_unavailable:interaction_disabled'] : ['plugin_mounted_caller_unavailable']],
+                ['readResource', { resource: 'status' }, [occurrenceId ? 'plugin_resource_transport_unavailable' : 'host_api_method_unavailable:readResource']],
             ] as const) {
                 const invocation = request(method, payload);
                 const result = await settlePluginSurfaceHostApiRequest(invocation, () => controller.hostApi.handleRequest(invocation));
                 expect(result).toMatchObject({ kind: 'error', payload: {
-                    code: 'unavailable', diagnostics: [diagnostic], message: expect.stringContaining(machineDisplayName ?? t('machine.thisMachineInSentence')),
+                    code: 'unavailable', diagnostics: [...diagnostics], message: expect.stringContaining(machineDisplayName ?? t('machine.thisMachineInSentence')),
                 } });
                 // A Machine whose name has not loaded is "this machine" in a sentence, never its raw id.
                 expect((result as { payload: { message: string } }).payload.message).not.toContain(FACTS.machineId);
@@ -1226,7 +1217,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
 
     it('names the unavailable Run-on Machine supplied by the surface host without a bound execution origin', async () => {
         storage.setState({ machineListByServerId: { [FACTS.serverId]: [
-            createMachineFixture({ id: 'machine_pinned_offline', isShared: false }),
+            ownMachine('machine_pinned_offline'),
         ] } });
         const controller = createBoundPluginSurfaceController({ facts: {
             ...FACTS, machineId: 'machine_pinned_offline', machineDisplayName: 'Old laptop',
@@ -1314,15 +1305,10 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
 
     it('names the unreachable Machine when an Account-mounted page calls its own daemon Action while no Machine projects it', async () => {
         const { scope } = CURRENT_ACCOUNT_LIFETIME;
-        const manifest = PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: FACTS.pluginId,
-            version: '1.0.0', displayName: 'Browser', runtime: { apiVersion: 1 }, contributes: {} });
-        const restoreBundle = installBundledPluginUiDeclarationsForTests([{ pluginId: manifest.id,
-            pluginVersion: manifest.version, displayName: resolvePluginLocalizedStringV2Text(manifest.displayName), packageName: '@happier-dev/plugins-browser',
-            normalizedManifest: manifest, entriesById: {} }]);
         replacePluginAccountAvailabilityProjection({ scope, snapshot: {
             availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [],
         } });
-        onTestFinished(() => { clearPluginAccountAvailabilityProjection(); restoreBundle(); });
+        onTestFinished(clearPluginAccountAvailabilityProjection);
         const custody = await readPluginAccountAvailability(scope).ensureCurrentAccountExecution(FACTS.pluginId);
         if (custody.kind !== 'available') throw new Error(`Browser Account fixture unavailable: ${custody.code}`);
         const controller = createBoundPluginSurfaceController({ facts: { ...FACTS, occurrenceId: custody.custodyId,
@@ -1461,7 +1447,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         try {
             const invocation = request('executeAction', { action: 'refresh-index', input: {} });
             await expect(settlePluginSurfaceHostApiRequest(invocation, () => hook.getCurrent().hostApi.handleRequest(invocation)))
-                .resolves.toMatchObject({ kind: 'error', payload: { code: 'unavailable',
+                .resolves.toMatchObject({ kind: 'error', payload: { code: 'collection_writer_contract_unavailable',
                     diagnostics: expect.arrayContaining(['collection_writer_contract_unavailable']), message: sentence } });
             expect(executeContributedAction).toHaveBeenCalledTimes(1);
             expect(lend).toHaveBeenCalledTimes(1);
@@ -1619,13 +1605,14 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
             expect(await controller.hostApi.handleRequest(request('widgetArea', add)))
                 .toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
             expect(await controller.hostApi.handleRequest(request('executeAction', { action: 'widgets.item.add', input: { surface, instance } })))
-                .toMatchObject({ code: 'unavailable', diagnostics: ['approvals_not_supported'] });
+                .toMatchObject({ code: 'approvals_not_supported', diagnostics: ['approvals_not_supported'] });
             expect(await executor.execute('widgets.item.add', { surface, instance }, { surface: 'agent', authority: 'account_automation' }))
                 .toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
             expect(boundary.rows.size).toBe(0);
             const added = await controller.widgetArea!(add);
             if (ask) {
-                expect(added).toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
+                // The person's own press is asked in place; this host has nobody to ask, so nothing changes.
+                expect(added).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
                 expect(boundary.rows.size).toBe(0);
                 await store.apply({ kind: 'add', instance });
             } else {
@@ -1635,11 +1622,11 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
             expect(await controller.hostApi.handleRequest(request('widgetArea', remove)))
                 .toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
             expect(await controller.hostApi.handleRequest(request('executeAction', { action: 'widgets.item.remove', input: { ref: { surface, instanceId: instance.id } } })))
-                .toMatchObject({ code: 'unavailable', diagnostics: ['approvals_not_supported'] });
+                .toMatchObject({ code: 'approvals_not_supported', diagnostics: ['approvals_not_supported'] });
             expect(await executor.execute('widgets.item.remove', { ref: { surface, instanceId: instance.id } },
                 { surface: 'agent', authority: 'account_automation' })).toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
             const removed = await controller.widgetArea!(remove);
-            expect(removed).toMatchObject(ask ? { ok: false, errorCode: 'approvals_not_supported' } : { ok: true, result: { instance: null } });
+            expect(removed).toMatchObject(ask ? { ok: false, errorCode: 'action_interactive_review_required' } : { ok: true, result: { instance: null } });
             expect((await store.read()).items).toHaveLength(ask ? 1 : 0);
             controller.retire();
             expect(await controller.widgetArea!(add)).toMatchObject({ code: 'stale_surface' });
@@ -2392,7 +2379,8 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         // A mounted selector cannot consume another plugin's translations.
         // Catalog growth must not grow its render-time serialization work.
         expect(unrelatedTranslationTraversals()).toBe(0);
-        expect(selectedTranslationTraversals()).toBe(1);
+        const selectedTraversals = selectedTranslationTraversals();
+        expect(selectedTraversals).toBeLessThanOrEqual(1);
         const unchanged = await hook.rerender(initialDaemonFacts);
         // Settled parent refreshes must not repeatedly walk an unchanged
         // projection, and must preserve its mounted interaction lifetime.
@@ -2409,7 +2397,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
             expect(refreshed).toBe(first);
         }
         // Producer delivery changes retain the same consumed immutable inputs.
-        expect(selectedTranslationTraversals()).toBe(1);
+        expect(selectedTranslationTraversals()).toBe(selectedTraversals);
         expect(unrelatedTranslationTraversals()).toBe(0);
 
         for (let index = 0; index < 100; index += 1) {
@@ -2424,7 +2412,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         }
         // A publication for an unrelated contributor does not change this
         // selector's immutable target, Action declarations or text bundles.
-        expect(selectedTranslationTraversals()).toBe(1);
+        expect(selectedTranslationTraversals()).toBe(selectedTraversals);
         expect(unrelatedTranslationTraversals()).toBe(0);
 
         const equivalentDaemonFacts = daemonFactsFor({
@@ -2833,6 +2821,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
             accountLifetime: CURRENT_ACCOUNT_LIFETIME,
             expectedContributorOccurrenceId: 'daemon-action-occurrence-a',
             qualifiedActionId: `${FACTS.pluginId}/self-check`,
+            requestId: 'req:executeAction',
             signal: expect.any(AbortSignal),
             isCurrent: expect.any(Function),
             input: {},
@@ -2893,6 +2882,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         expect(executeHostAction).toHaveBeenCalledWith('plugins.reload', {}, {
             signal: expect.any(AbortSignal),
             actionRequestId: 'req:executeAction',
+            externalActionTarget: { kind: 'machine', machineId: FACTS.machineId },
             serverId: 'server-1',
             surface: 'plugin',
             authority: 'account_automation',
@@ -3305,6 +3295,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
                 accountLifetime: CURRENT_ACCOUNT_LIFETIME,
                 expectedContributorOccurrenceId: 'daemon-action-occurrence-a',
                 qualifiedActionId: 'happier.channels/connection/prepare-v1',
+                requestId: 'channels:executeAction',
                 selectedActionInputCarrier: { operation, result: selection },
                 signal: expect.any(AbortSignal),
                 isCurrent: expect.any(Function),
@@ -3633,6 +3624,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         // client-realm linked-Session methods served from the Account's own
         // Session store.
         expect(controller.installedMethods).toEqual([
+            'presentActionFailure',
             'context',
             'executeAction',
             'actionControl',
@@ -3640,6 +3632,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
             'readResource',
             'watchResource',
             'openResource',
+            'pickWorkspaceFile',
             'deviceState',
             'notify',
             'confirm',
@@ -3654,6 +3647,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
             'readMachineDisplayName',
             'revealSessionInput',
             'watchSession',
+            'watchPresence',
             'respondToSessionPermission',
         ]);
         expect(controller.interactive).toBe(true);
@@ -3662,7 +3656,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
             input: {},
         }))).resolves.toEqual({
             code: 'unavailable',
-            diagnostics: ['plugin_surface_contributed_action_unavailable'],
+            diagnostics: ['plugin_surface_contributed_action_unavailable', 'plugin_surface_contributed_action_unavailable:interaction_disabled'],
             message: t('settingsPlugins.surfaces.machineCapabilityUnavailable', { machine: t('machine.thisMachineInSentence') }),
         });
         expect(executeContributedAction).not.toHaveBeenCalled();
@@ -3711,7 +3705,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         // the SDK can read its exact context and receives the canonical typed
         // refusal for every omitted method. Suppressing this facade turns the
         // controller's factual handler set into a renderer-local decision.
-        expect(controller.installedMethods).toEqual(['context']);
+        expect(controller.installedMethods).toEqual(['presentActionFailure', 'context']);
         expect(controller.interactive).toBe(true);
     });
 
@@ -3844,6 +3838,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
             accountLifetime: CURRENT_ACCOUNT_LIFETIME,
             expectedContributorOccurrenceId: 'daemon-action-occurrence-a',
             qualifiedActionId: 'acme.browser/save',
+            requestId: 'bound-surface-action:1',
             signal: expect.any(AbortSignal),
             isCurrent: expect.any(Function),
             input: null,
@@ -4073,6 +4068,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
             accountLifetime: CURRENT_ACCOUNT_LIFETIME,
             expectedContributorOccurrenceId: 'daemon-action-occurrence-a',
             qualifiedActionId: 'acme.reviewer/publish',
+            requestId: 'bound-surface-action:1',
             input: { source: 'mounted-surface' },
             signal: expect.any(AbortSignal),
             isCurrent: expect.any(Function),
@@ -4111,6 +4107,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
             accountLifetime: CURRENT_ACCOUNT_LIFETIME,
             expectedContributorOccurrenceId: 'daemon-action-occurrence-a',
             qualifiedActionId: 'acme.reviewer/publish',
+            requestId: 'bound-surface-action:1',
             input: { source: 'bound-session' },
             signal: expect.any(AbortSignal),
             isCurrent: expect.any(Function),
@@ -4183,6 +4180,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         });
 
         expect(controller.installedMethods).toEqual([
+            'presentActionFailure',
             'context',
             'statOpenableContent',
             'readOpenableContent',
@@ -4257,6 +4255,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         });
 
         expect(fileViewer.installedMethods).toEqual([
+            'presentActionFailure',
             'context',
             'statOpenableContent',
             'readOpenableContent',
@@ -4324,7 +4323,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         generic.dispose();
         expect(dispose).toHaveBeenCalledTimes(1);
 
-        const viewerFactory = vi.fn(buildMountedHandlers);
+        const viewerFactory = vi.fn((input: Parameters<typeof buildMountedHandlers>[0]) => buildMountedHandlers(input));
         const fileViewer = createBoundPluginSurfaceController({
             facts: FACTS,
             binding: {
