@@ -159,10 +159,11 @@ export const PLANS_PAGE = {
     includesPack: `Includes the ${SUPPORTER_PACK.name}`,
     finePrint: `Prices are in US dollars. Monthly subscriptions renew until you cancel. On the web, the ${SUPPORTER_PACK.name} is also available as a one-time purchase. In the App Store and Google Play, it comes in fixed amounts.`,
     fileStorageNote: plansRelease.fileStorageLive ? null : 'Cloud file storage limits are planned for Happier 0.3.',
-    teamsHeading: 'Teams',
+    /** Null until Teams are released: the site doesn't talk about them before. */
+    teamsHeading: plansRelease.teamsLive ? 'Teams' : null,
     teamsBody: plansRelease.teamsLive
         ? `The first ${TEAMS_PLAN.freeMembers === 3 ? 'three' : TEAMS_PLAN.freeMembers} people are free, then ${usd(TEAMS_PLAN.monthlyUsdPerAdditionalMember)} a person a month. Members of a team that pays for seats get Plus history, and every team feature is included at every size.`
-        : `Teams arrive with Happier 0.3. The first ${TEAMS_PLAN.freeMembers === 3 ? 'three' : TEAMS_PLAN.freeMembers} people will be free, then ${usd(TEAMS_PLAN.monthlyUsdPerAdditionalMember)} a person a month. Members of a team that pays for seats will get Plus history, and every team feature will be included at every size.`,
+        : null,
     faqHeading: 'Questions',
 } as const;
 
