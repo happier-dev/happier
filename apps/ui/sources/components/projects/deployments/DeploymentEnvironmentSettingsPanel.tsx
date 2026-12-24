@@ -27,7 +27,7 @@ import {
   type DropdownMenuItem,
 } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
-import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
+import { useRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
@@ -822,8 +822,9 @@ function ChecksRows(props: SectionProps) {
         );
       })}
       {/* Before the first deploy nothing runs that could answer, so Health alone speaks; an unanswered read is a
-          failure only once something is deployed (UI-FIDELITY-R5 D4). */}
-      {runtimeTargetLink?.activeDeploymentId ? <DeploymentTabState
+          failure only once something is deployed (UI-FIDELITY-R5 D4). A platform has no computer whose services could
+          still report, so Health alone speaks there too. */}
+      {runtimeTargetLink?.activeDeploymentId && !(runtimeTargetLink.targetKind !== 'ownServer' && checks.result.status === 'empty') ? <DeploymentTabState
         result={checks.result}
         testID={props.testID}
         errorTitle={t('projects.deployments.checksErrorTitle')}
@@ -882,12 +883,13 @@ function BackupRows(props: SectionProps) {
       });
       return configuredResult;
     } : null, [actions, configured, editing, retentionChange.press, props.detail.environment]);
-  const setup = editing && actions && lifetime ? <DeploymentBackupSetup
-    detail={props.detail} serverId={editing.serverId} testID={props.testID} review={editing.review}
-    onChanged={editing.onChanged} machineName={props.machineName} onAddDatabase={props.onAddDatabase}
-    lifetime={lifetime} actions={{ configureBackup: actions.configureBackup,
-      addBackupSchedule: actions.addBackupSchedule,
-      prepareConfigurationDefaults: editing.actions.prepareConfigurationDefaults ?? actions.prepareConfigurationDefaults }} /> : null;
+  const setupProps = editing && actions && lifetime ? {
+    detail: props.detail, serverId: editing.serverId, testID: props.testID, review: editing.review,
+    onChanged: editing.onChanged, machineName: props.machineName, onAddDatabase: props.onAddDatabase,
+    lifetime, actions: { configureBackup: actions.configureBackup,
+      addBackupSchedule: actions.addBackupSchedule, followBackupSchedules: actions.followBackupSchedules,
+      prepareConfigurationDefaults: editing.actions.prepareConfigurationDefaults ?? actions.prepareConfigurationDefaults } } : null;
+  const setup = setupProps ? <DeploymentBackupSetup {...setupProps} /> : null;
   // Owner 2026-11-17: where a Database page exists it owns the backup operations (back up, restore, drill, saved
   // copies) and history (P9); this section keeps the configuration and links there. Without one, the operations have
   // no other home and stay here.
@@ -937,7 +939,7 @@ function BackupRows(props: SectionProps) {
       />
       <DeploymentBackupDestinationRow detail={props.detail} configuration={backup} actions={actions}
         lifetime={props.lifetime ?? undefined} testID={props.testID} machineName={props.machineName}
-        onOpenRecovery={props.review?.openRecovery} />
+        onOpenRecovery={props.review?.openRecovery} setup={setupProps} />
       <DeploymentBackupCredentialRows
         detail={props.detail} configuration={backup} lifetime={actions ? props.lifetime ?? null : null}
         actions={actions} review={props.review ?? null} onChanged={editing?.onChanged ?? noop}
@@ -1033,6 +1035,16 @@ function PreviewOfRow(props: SectionProps) {
   );
 }
 
+function TemplatePreviewRow(props: Readonly<{
+  row: ReturnType<typeof useDeploymentEnvironmentRowParts>[number];
+  testID: string;
+  onPress: () => void;
+}>) {
+  const { row } = props;
+  return <Item testID={props.testID} title={row.title} subtitle={row.subtitle} subtitleLeading={row.subtitleLeading}
+    detail={useRelativeTime(row.changedAtMs)} onPress={props.onPress} />;
+}
+
 /**
  * The previews made from this Environment (P44's exact template children), one page at a time: each says its
  * pull request by its name, the latest attempt's trouble or where it runs, and how long ago it changed — the
@@ -1055,13 +1067,10 @@ function TemplatePreviewRows(
   return (
     <>
       {rows.map((row) => (
-        <Item
+        <TemplatePreviewRow
           key={row.environmentId}
           testID={`${props.testID}.${row.environmentId}`}
-          title={row.title}
-          subtitle={row.subtitle}
-          subtitleLeading={row.subtitleLeading}
-          detail={formatRelativeTime(row.changedAtMs)}
+          row={row}
           onPress={() => router.push(deploymentEnvironmentRoute({
             serverId: props.lifetime.scope.serverId, projectSourceId: row.projectSourceId, environmentId: row.environmentId,
           }))}

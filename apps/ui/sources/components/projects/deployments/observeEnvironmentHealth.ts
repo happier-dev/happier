@@ -398,7 +398,8 @@ function createEnvironmentHealthObservation(lifetime: ServerAccountScopeLifetime
             return { machineId: member.machineId, installationId: member.installationId, services, status,
                 ...(failure ? { failure } : {}) };
         });
-        const status = members.length === 0 ? 'unavailable' : members.every(member => member.status === 'ready') ? 'ready'
+        // An app on a platform runs on no computer, so there is nothing to read here and nothing that failed to answer.
+        const status = members.length === 0 ? (link && link.targetKind !== 'ownServer' ? 'ready' : 'unavailable') : members.every(member => member.status === 'ready') ? 'ready'
             : members.some(member => member.status === 'loading') ? 'loading'
             : members.some(member => member.status === 'ready') ? 'partial' : 'unavailable';
         const currentEdge = edge?.getSnapshot();

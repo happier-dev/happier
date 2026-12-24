@@ -445,6 +445,24 @@ it.each([true, false])('keeps selected Domain facts on unavailability, with acti
     expect(retirementCallbacks.size).toBe(0);
 });
 
+it('has nothing to read on a computer for an app that runs on a platform', async () => {
+    const link = createDeploymentTargetLinkHeaderV1({ targetKind: 'workers', machines: [], members: [],
+        source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.cloudflare', localId: 'workers' } } });
+    const detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId, runtimeTargetLinkId: link.id }),
+        targetLinks: [{ targetLink: link }] });
+    const scope = { serverId, accountId: 'account' };
+    const transport = createDeploymentReadTransport({ scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) });
+    const abort = new AbortController();
+    const publish = vi.fn();
+    transport.observeEnvironmentHealth!(scope, { ...detail, runtimeTargetLink: link, builtInUrls: null, memberVersions: {}, secretRevisions: [] },
+        publish, { signal: abort.signal });
+    try {
+        await vi.waitFor(() => expect(publish).toHaveBeenLastCalledWith(
+            expect.objectContaining({ status: 'ready', members: [] }), expect.objectContaining({ status: 'unknown', n: 0 })));
+        expect(publish.mock.calls.map(([feed]) => feed.status)).not.toContain('unavailable');
+    } finally { abort.abort(); }
+});
+
 it('shares current edge health between a three-Environment list and the selected page', async () => {
     const base = createDeploymentEnvironmentDetailV1();
     const link = createDeploymentTargetLinkHeaderV1({ machines: ['joining'],

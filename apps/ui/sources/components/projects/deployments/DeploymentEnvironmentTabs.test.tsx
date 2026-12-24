@@ -1564,6 +1564,33 @@ describe('Environment → Settings: checks, backups, previews', () => {
     } finally { await screen.unmount(); controller.retire(); }
   });
 
+  it('leaves an app on a platform without a failed service health read, or a Retry that cannot help', async () => {
+    await homes.reset();
+    const serverId = await homes.addHome({ name: 'Platform health', serverUrl: 'https://platform-health.test',
+      serverIdentityId: 'srv_platform_health', accountId: 'account-owner', currentAccount: true });
+    homes.answer(serverId, 'POST /v3/automations/query', { body: { savedHealthWatchers: [], nextCursor: null } });
+    const account = await captureLazyActionAccountContext(serverId);
+    const targetLink = createDeploymentTargetLinkHeaderV1({ targetKind: 'workers', machines: [], members: [],
+      source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.cloudflare', localId: 'workers' } } });
+    const detail = createDeploymentEnvironmentDetailV1({
+      environment: createDeploymentEnvironmentHeaderV1({ serverId, runtimeTargetLinkId: targetLink.id }), targetLinks: [{ targetLink }] });
+    const { createDeploymentReadTransport } = await import('./deploymentReadTransport');
+    const { observeEnvironmentHealth } = createDeploymentReadTransport(account.accountLifetime);
+    const { screen, controller, settle } = await renderTab('settings', detail, { observeEnvironmentHealth },
+      { lifetime: account.accountLifetime });
+    const { t } = await import('@/text');
+    const id = 'project-deployments.environment.settings.checks-alerts';
+    try {
+      expect(await settle(`${id}.health`)).not.toBeNull();
+      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('projects.deployments.monitoring.notChecked')));
+      expect(controller.scope.serverId).toBe(serverId);
+      expect(screen.findByTestId(`${id}.error`)).toBeNull();
+      // Nor a line about services that could still report: no computer runs any.
+      expect(screen.findByTestId(`${id}.empty`)).toBeNull();
+      expect(screen.findByTestId(`${id}.loading`)).toBeNull();
+    } finally { await screen.unmount(); controller.retire(); account.dispose(); await homes.reset(); }
+  });
+
   it('opens the health-check trigger editor for this Environment on its controller without creating a trigger', async () => {
     const { PluginEventAutomationEditor } = await import('@/components/automations/editor/PluginEventAutomationEditor');
     await homes.reset();
@@ -1757,6 +1784,32 @@ describe('Environment → Settings: checks, backups, previews', () => {
       if (!mountedDisposed) { await mounted.screen.unmount(); mounted.controller.retire(); }
       account.dispose(); await homes.reset();
     }
+  });
+
+  it('keeps saying how long ago a preview changed while Settings stays open', async () => {
+    await homes.reset();
+    const serverId = await homes.addHome({ name: 'Preview ages', serverUrl: 'https://preview-ages.test', accountId: 'account-owner', currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    const base = createDeploymentEnvironmentDetailV1();
+    const detail = createDeploymentEnvironmentDetailV1({ content: { ...base.content, previewTemplate: {
+      v: 1, enabled: true, forkPreviews: 'off', repository: { kind: 'github', deployment: 'https://github.com', repository: 'acme/shop' },
+      runtimeTargetLinkId: base.environment.runtimeTargetLinkId!, domain: null, bindingBlueprints: [], data: [] } } });
+    const changedAtMs = Date.UTC(2026, 0, 1);
+    const preview = createDeploymentEnvironmentHeaderV1({ serverId, id: 'preview-17', purpose: 'preview', previewRepositoryId: 'repository',
+      previewTemplateEnvironmentId: detail.environment.id, previewPullRequestId: 'pr:17', previewTargetLinkId: 'target', updatedAtMs: changedAtMs });
+    await account.createArtifactDocument({ artifactId: preview.contentArtifactId,
+      header: { kind: 'deployment-environment.v1', title: 'Preview 17' }, body: '{}' });
+    homes.answer(serverId, '/v1/deployments/environments', { body: { ok: true, items: [preview], nextCursor: null } });
+    const { formatRelativeTime } = await import('@/utils/time/formatShortRelativeTime');
+    vi.useFakeTimers({ now: changedAtMs, shouldAdvanceTime: true });
+    const { screen, controller, settle } = await renderTab('settings', detail, {}, { lifetime: account.accountLifetime });
+    const id = 'project-deployments.environment.settings.previews.preview-17';
+    try {
+      expect(await settle(id)).not.toBeNull();
+      expect(screen.getTextContent()).toContain(formatRelativeTime(changedAtMs, changedAtMs));
+      await act(async () => { await vi.advanceTimersByTimeAsync(60 * 60_000); });
+      expect(screen.getTextContent()).toContain(formatRelativeTime(changedAtMs, changedAtMs + 60 * 60_000));
+    } finally { await screen.unmount(); vi.useRealTimers(); controller.retire(); account.dispose(); await homes.reset(); }
   });
 
   it('shows the preview template it carries: on, where previews run, their address, data and that forks get none', async () => {
