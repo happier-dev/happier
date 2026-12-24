@@ -649,7 +649,7 @@ describe('executeBoundedBackendRun', () => {
       await execution;
     });
 
-    it.each([false, true])('admits a waiting follow-up only for a bounded Run without a fixed result (fixed=%s)', async fixed => {
+    it.each([false, true])('admits waiting follow-ups in order only for a bounded Run without a fixed result (fixed=%s)', async fixed => {
       let finishFirst!: () => void;
       const firstTurn = new Promise<void>(resolve => { finishFirst = resolve; });
       let observeCancel!: () => void;
@@ -665,9 +665,10 @@ describe('executeBoundedBackendRun', () => {
       });
       const extraReply = new Promise<Error | null>((resolve) => {
         ctrl.admittedLiveInterventions.push({
-          message: 'one too many', delivery: 'prompt', resolve: () => resolve(null), reject: resolve,
+          message: 'second follow-up', delivery: 'prompt', resolve: () => resolve(null), reject: resolve,
         });
       });
+      let thirdReply: Promise<Error | null> | undefined;
       const run = executeBoundedBackendRun({
         runId: 'bounded-wait', callId: 'call', sidechainId: 'side', startedAtMs: 0,
         params: {
@@ -680,9 +681,19 @@ describe('executeBoundedBackendRun', () => {
         parentProvider: 'codex', getNowMs: () => 1, boundedTimeoutMs: null, finishRun: async () => {},
       });
       try {
-        expect(await Promise.race([extraReply, cancellation])).toMatchObject({ executionRunErrorCode: 'execution_run_busy' });
         if (fixed) {
+          expect(await Promise.race([extraReply, cancellation])).toMatchObject({ executionRunErrorCode: 'execution_run_busy' });
           expect(await firstReply).toMatchObject({ executionRunErrorCode: 'execution_run_busy' });
+        } else {
+          // Another message arriving in the same turn joins the ones that already wait.
+          thirdReply = new Promise<Error | null>((resolve) => {
+            ctrl.admittedLiveInterventions.push({
+              message: 'third follow-up', delivery: 'prompt', resolve: () => resolve(null), reject: resolve,
+            });
+          });
+          ctrl.admittedLiveInterventionsSignal?.resolve();
+          ctrl.admittedLiveInterventionsSignal = null;
+          await new Promise<void>(resolve => setImmediate(resolve));
         }
         expect(deliverInput).toHaveBeenCalledOnce();
         expect(cancel).not.toHaveBeenCalled();
@@ -690,10 +701,10 @@ describe('executeBoundedBackendRun', () => {
         finishFirst();
         await run;
       }
-      if (!fixed) await expect(firstReply).resolves.toBeNull();
+      if (!fixed) expect(await Promise.all([firstReply, extraReply, thirdReply])).toEqual([null, null, null]);
       expect(deliverInput.mock.calls.map(([, input]) => input.text)).toEqual(fixed
         ? [expect.stringContaining('initial task')]
-        : [expect.stringContaining('initial task'), 'follow-up']);
+        : [expect.stringContaining('initial task'), 'follow-up', 'second follow-up', 'third follow-up']);
     });
 
     it('allows retry after a typed pre-effect steer rejection', async () => {

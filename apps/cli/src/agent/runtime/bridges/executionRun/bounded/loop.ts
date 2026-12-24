@@ -132,8 +132,8 @@ export async function executeBoundedBackendRun(args: Readonly<{
     const prompt = profile.buildPrompt(start);
     const outputSchema = profile.buildNativeOutputSchema?.(start);
 
-    function waitForLiveIntervention(waiting: ExecutionRunLiveIntervention | undefined): Promise<void> {
-      if (backendCtrl.admittedLiveInterventions.some(candidate => candidate !== waiting)) return Promise.resolve();
+    function waitForLiveIntervention(waiting: ReadonlySet<ExecutionRunLiveIntervention>): Promise<void> {
+      if (backendCtrl.admittedLiveInterventions.some(candidate => !waiting.has(candidate))) return Promise.resolve();
       if (!backendCtrl.admittedLiveInterventionsSignal) {
         let resolve!: () => void;
         const promise = new Promise<void>((r) => {
@@ -344,14 +344,14 @@ export async function executeBoundedBackendRun(args: Readonly<{
       continuing = true;
       let turnEpoch = backendCtrl.turnEpoch;
       let completionPromise = waitForTurnComplete(sendPromptPromise);
-      let waitingFollowUp: ExecutionRunLiveIntervention | undefined;
+      const waitingFollowUps = new Set<ExecutionRunLiveIntervention>();
       const interventions = backendCtrl.admittedLiveInterventions;
 
       while (true) {
         if (backendCtrl.cancelled) return;
         const raced = await Promise.race([
           completionPromise.then(() => ({ t: 'complete' as const })).catch((e) => ({ t: 'error' as const, e })),
-          waitForLiveIntervention(waitingFollowUp).then(() => ({ t: 'external' as const })),
+          waitForLiveIntervention(waitingFollowUps).then(() => ({ t: 'external' as const })),
         ]);
 
         const drainSessionInput = backendCtrl.boundedInput?.attachment?.drain;
@@ -378,7 +378,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
         if (raced.t === 'error') throw raced.e;
         const candidate = completed
           ? (allowsFollowUp ? interventions[0] : undefined)
-          : interventions.find(message => message !== waitingFollowUp);
+          : interventions.find(message => !waitingFollowUps.has(message));
         if (backendCtrl.cancelled) return;
         if (!candidate) {
           if (completed) break;
@@ -386,7 +386,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
         }
         const next = candidate;
         interventions.splice(interventions.indexOf(next), 1);
-        if (next === waitingFollowUp) waitingFollowUp = undefined;
+        waitingFollowUps.delete(next);
         backendCtrl.activeLiveIntervention = next;
         const { causalPermissionAuthority, actionRequestAttributionV1, effectiveCallerPermissionMode } = next;
         const inputContext = causalPermissionAuthority || actionRequestAttributionV1 || effectiveCallerPermissionMode !== undefined
@@ -404,12 +404,13 @@ export async function executeBoundedBackendRun(args: Readonly<{
         const delivery = next.delivery;
         const action = resolveInFlightDeliveryAction({ delivery, hasSteer });
         const waitForNextTurn = () => {
-          if (!allowsFollowUp || (waitingFollowUp && interventions.includes(waitingFollowUp))) {
+          if (!allowsFollowUp) {
             next.reject(createExecutionRunCodedError('execution_run_busy', 'This Run cannot take another waiting message'));
             return;
           }
-          waitingFollowUp = next;
-          interventions.unshift(next);
+          // Behind the ones that already wait (at the front), before anything not looked at yet.
+          interventions.splice(interventions.filter(message => waitingFollowUps.has(message)).length, 0, next);
+          waitingFollowUps.add(next);
         };
 
         if (!completed && (action === 'wait' || action === 'steer_unavailable')) {
