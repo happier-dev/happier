@@ -33,6 +33,21 @@ describe('provider quota daily summary', () => {
     expect(merged.windows.map(window => [window.resetAtMs, window.peakUsed])).toEqual([[reset, 30], [reset + 80_000, 40]]);
   });
 
+  it('keeps one window per limit while a plan that will not renew ends before its reset', () => {
+    const read = (at: number, used: number): ProviderAccountUsageSnapshotV1 => ({ ...sample(day + at, used, day + 1000),
+      subscription: { status: 'subscribed', renewal: 'off', observedAtMs: day + at, staleAfterMs: 1000, currentPeriodEndAtMs: day + 900 } });
+    let summary = buildProviderAccountUsageDaySummaryV1({ recordId, dayStartAtMs: day, snapshots: [read(100, 10)] });
+    for (let round = 2; round <= 6; round++) {
+      summary = buildProviderAccountUsageDaySummaryV1({ recordId, dayStartAtMs: day, previous: summary, snapshots: [read(round * 100, round * 10)] });
+    }
+    expect(summary.windows).toMatchObject([{ meterId: 'hour', resetAtMs: day + 1000, peakUsed: 60,
+      firstObservedAtMs: day + 100, lastObservedAtMs: day + 600 }]);
+    // A summary stored before this rule holds the same window many times; the next build joins them again.
+    const repeated = { ...summary, windows: Array.from({ length: 32 }, () => summary.windows[0]!) };
+    expect(buildProviderAccountUsageDaySummaryV1({ recordId, dayStartAtMs: day, previous: repeated, snapshots: [read(700, 70)] }).windows)
+      .toMatchObject([{ peakUsed: 70, firstObservedAtMs: day + 100, lastObservedAtMs: day + 700 }]);
+  });
+
   it('seals and opens retained quota summaries using the admitted Account root', () => {
     const root = { type: 'contentRoot' as const, contentRoot: new Uint8Array(32).fill(8) };
     const [summary] = deriveProviderAccountUsageDayQuotaHistoryV1({ recordId, snapshots: [sample(day, 20, day + 1000)] });

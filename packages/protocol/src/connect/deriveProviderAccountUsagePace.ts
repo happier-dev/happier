@@ -299,15 +299,28 @@ export function readProviderAccountUsageWindowComparabilityReason(input: Readonl
   return compareWindowObservations(input.current, input.meterId, operands)(input.previous);
 }
 
+/** One limit window under unchanged terms. A plan that ends before the reset still has one window, just no forecast. */
+export function sharesProviderAccountUsageWindowTerms(input: Readonly<{ previous: ProviderAccountUsageSnapshotV1; current: ProviderAccountUsageSnapshotV1; meterId: string }>, operands = new ProviderAccountUsageDerivationOperands()): boolean {
+  return compareWindowTerms(input.current, input.meterId, operands)(input.previous) === null;
+}
+
 function compareWindowObservations(current: ProviderAccountUsagePaceReading, meterId: string, operands: ProviderAccountUsageDerivationOperands) {
+  const compareTerms = compareWindowTerms(current, meterId, operands);
+  const window = resolveProviderAccountUsagePaceWindow(current, meterId, operands);
+  const endsBeforeReset = window !== null && exceedsNonRenewingEntitlement(current, window);
+  return (previous: ProviderAccountUsageSnapshotV1) => {
+    const reason = compareTerms(previous);
+    return reason !== 'unknown_window' && endsBeforeReset ? 'entitlement_changed' : reason;
+  };
+}
+
+function compareWindowTerms(current: ProviderAccountUsagePaceReading, meterId: string, operands: ProviderAccountUsageDerivationOperands) {
   // A missing label is neutral. Keep the first label actually supplied in this comparison.
   let witnessedPlanLabel: string | null = null;
   return (previous: ProviderAccountUsageSnapshotV1): 'unknown_window' | 'entitlement_changed' | 'denominator_changed' | null => {
     const before = previous.meters.find(value => value.meterId === meterId);
     const after = current.meters.find(value => value.meterId === meterId);
     if (previous.recordId !== current.recordId || !before || !after) return 'unknown_window';
-    const currentWindow = resolveProviderAccountUsagePaceWindow(current, meterId, operands);
-    if (currentWindow && exceedsNonRenewingEntitlement(current, currentWindow)) return 'entitlement_changed';
     const previousFacts = operands.readSnapshot(previous);
     const currentFacts = operands.readSnapshot(current);
     const observedLabel = witnessedPlanLabel ?? currentFacts.planLabel;

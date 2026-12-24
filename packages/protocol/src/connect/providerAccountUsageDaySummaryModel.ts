@@ -2,7 +2,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { PROVIDER_ACCOUNT_USAGE_DAY_MS, ProviderAccountUsageRecordIdSchema, ProviderAccountUsageSnapshotV1Schema, type ProviderAccountUsageSnapshotV1 } from './providerAccountUsagePrimitives.js';
 
-import { findProviderAccountUsageCounterDropWitnesses, resolveProviderAccountUsagePaceWindow, hasProviderAccountUsageWitnessedReset, ProviderAccountUsageDerivationOperands, ProviderAccountUsageWindowGroups, readProviderAccountUsageWindowComparabilityReason, sameProviderAccountUsageResetClock } from './deriveProviderAccountUsagePace.js';
+import { findProviderAccountUsageCounterDropWitnesses, resolveProviderAccountUsagePaceWindow, hasProviderAccountUsageWitnessedReset, ProviderAccountUsageDerivationOperands, ProviderAccountUsageWindowGroups, sharesProviderAccountUsageWindowTerms, sameProviderAccountUsageResetClock } from './deriveProviderAccountUsagePace.js';
 import type { PackedProviderAccountUsageDaySummaryV1Schema } from './providerAccountUsageDaySummaryEncoding.js';
 
 const Time = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative()));
@@ -57,9 +57,9 @@ export function buildProviderAccountUsageDaySummaryV1(input: Readonly<{
   const groups = new ProviderAccountUsageWindowGroups<{ key: string; reading: ProviderAccountUsageSnapshotV1 }>();
   const key = (meterId: string, start: number | null, reset: number | null, reading: ProviderAccountUsageSnapshotV1) => {
     const duration = start === null || reset === null ? undefined : reset - start;
-    const group = groups.find(meterId, reset, duration, anchor => readProviderAccountUsageWindowComparabilityReason({
+    const group = groups.find(meterId, reset, duration, anchor => sharesProviderAccountUsageWindowTerms({
       previous: anchor.reading, current: reading, meterId,
-    }, operands) === null);
+    }, operands));
     if (group) return group.key;
     return groups.add(meterId, reset, duration, { key: JSON.stringify([meterId, start, reset, groups.values().length]), reading }).key;
   };
