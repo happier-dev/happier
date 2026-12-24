@@ -56,6 +56,11 @@ export function createResource<T>(load: (signal: AbortSignal) => Promise<T>, equ
         request = undefined;
         if (readers.size) void demand({ borrow: false });
     }
+    function refresh() {
+        if (disposed) return;
+        beforeRefresh?.();
+        invalidate();
+    }
     return {
         cancel,
         get: () => state,
@@ -112,11 +117,8 @@ export function createResource<T>(load: (signal: AbortSignal) => Promise<T>, equ
         },
         dispose() { if (disposed) return; disposed = true; cancel(); request = undefined; publish({ status: 'loading' }); readers.clear(); observers.clear(); },
         invalidate,
-        refresh() {
-            if (disposed) return;
-            beforeRefresh?.();
-            invalidate();
-        },
+        refresh,
+        retryFailed() { if (state.status === 'failed') refresh(); },
     };
 }
 export type WorkbenchResource<T> = ReturnType<typeof createResource<T>>;

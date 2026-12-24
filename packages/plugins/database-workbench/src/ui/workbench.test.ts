@@ -10,7 +10,7 @@ import { workbenchTargetKey, createWorkbenchInstance } from './workbench.js';
 const descriptor = createDatabaseDescriptorV1Fixture();
 const targetKey = workbenchTargetKey(descriptor.target);
 
-it('shows the rows on Try again after both of a table\'s reads failed', async () => {
+it('shows the rows after both of a table\'s reads failed and are asked again', async () => {
     const relation = { schema: 'public', name: 'items' };
     const columns = [{ name: 'id', nativeType: 'bigint', semanticType: 'integer', nullable: false, generated: false }] as const;
     let online = false;
@@ -31,6 +31,8 @@ it('shows the rows on Try again after both of a table\'s reads failed', async ()
     };
     const location: WorkbenchLocation = { targetKey, relation, mode: 'data', sort: [], columns: ['id'], page: { rows: 40, offset: 0 }, fkTrail: [] };
     const instance = createWorkbenchInstance({ client, scope: { kind: 'catalog' }, location, selectedTarget: descriptor,
+        activityResource: () => ({ getSnapshot: () => ({ value: null, loading: false, error: null }), subscribe: () => () => {},
+            retainAutoRefresh: () => () => {}, refresh: async () => {}, invalidate() {}, dispose() {} }),
         cataloguePageRows: 40, statementRanges: () => [], consoleStorage: () => ({ read: async () => null, write: async () => {} }) });
     const page = instance.page(location);
     const unsubscribe = page.subscribe(() => {});
@@ -38,7 +40,9 @@ it('shows the rows on Try again after both of a table\'s reads failed', async ()
         await page.demand();
         expect(page.get().status).toBe('failed');
         online = true;
-        page.refresh();
+        // Live activity keeps its own refresh; only the page's reads are repeated.
+        instance.activity(targetKey, { group: 'activity', page: { rows: 20 } });
+        instance.retryFailedReads(targetKey);
         await page.demand();
         expect(page.get()).toMatchObject({ status: 'ready', data: { rows: [{ cells: [{ value: '1' }] }] } });
     } finally { unsubscribe(); instance.close(); }

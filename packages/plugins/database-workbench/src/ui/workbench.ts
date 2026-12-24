@@ -72,7 +72,7 @@ type ApplyConflict = Extract<WorkbenchApplyOutcome, { kind: 'conflict' }>;
 export function createWorkbenchInstance(options: WorkbenchOptions) {
     const { client } = options;
     const reads = new AbortController();
-    const resources = new Map<string, { targetKey?: string; scope?: ResourceScope; resource: { invalidate(): void; dispose?(): void } }>();
+    const resources = new Map<string, { targetKey?: string; scope?: ResourceScope; resource: { invalidate(): void; retryFailed?(): void; dispose?(): void } }>();
     const targets = new Map<string, DatabaseDescriptorV1>();
     const local = createKeyedState<WorkbenchLocation>(() => options.location);
     const widths = createKeyedState<Readonly<Record<string, number>>>(() => ({}));
@@ -503,7 +503,7 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
         /** The database's Machine is back: what failed while it was away is read again, and answers stay. */
         retryFailedReads(targetKey: string) {
             for (const { targetKey: owner, resource } of resources.values()) {
-                if (owner === targetKey && resource.get().status === 'failed') resource.refresh();
+                if (owner === targetKey) resource.retryFailed?.();
             }
         },
         refresh(targetKey?: string, relation?: DatabaseRelationV1) {
