@@ -289,6 +289,64 @@ describe('workflowSessionStartup observation and pre-spawn concurrency contracts
     expect(observations.map(entry => entry.state)).toEqual(['running']);
   });
 
+  it.each([
+    ['the folder check is cut off', RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT, () => {
+      throw Object.assign(new Error('Machine transport closed'), { code: 'RPC_TRANSPORT_UNAVAILABLE' });
+    }],
+    ['the launch answers with a refusal', RPC_METHODS.SPAWN_HAPPY_SESSION, () => ({
+      type: 'error', errorCode: 'CHILD_EXITED_BEFORE_WEBHOOK', errorMessage: 'The Agent process ended',
+      errorDetail: { kind: 'launch_error', code: 'CHILD_EXITED_BEFORE_WEBHOOK', message: 'The Agent process ended' },
+    })],
+  ] as const)('ends a start the person stopped as cancelled when %s', async (_name, stoppedMethod, answer) => {
+    const credentials: persistence.StoredCredentials = { token: makeToken('account-stopped-start'), encryption: null };
+    installFreshStartupSuccessBoundaries(credentials);
+    const machineId = 'machine-1';
+    const stop = new AbortController();
+    const boundary = vi.mocked(machineRpc.callExactMachineRpc).getMockImplementation()!;
+    const stopping: typeof machineRpc.callExactMachineRpc = async request => {
+      if (request.method !== stoppedMethod) return await boundary(request);
+      stop.abort();
+      return answer();
+    };
+    vi.mocked(machineRpc.callExactMachineRpc).mockImplementation(stopping);
+    vi.mocked(machineRpc.callMachineRpc).mockImplementation(stopping as typeof machineRpc.callMachineRpc);
+    let settled: unknown;
+    const host: Parameters<typeof runAdmittedObservedWorkflowSessionStartup>[1] = {
+      serverId: 'server-1',
+      machineId,
+      observeExecution: (async (args: Parameters<typeof host.observeExecution>[0]) => {
+        settled = await args.execute({
+          operationAcceptance: { operationId: 'op-stopped' }, signal: stop.signal,
+        } as Parameters<typeof args.execute>[0]);
+        return settled;
+      }) as typeof host.observeExecution,
+      rpcContext: {},
+      transport: () => ({
+        spawn: (request, options) => machineRpc.callExactMachineRpc({
+          credentials, machineId, method: RPC_METHODS.SPAWN_HAPPY_SESSION, request, ...options,
+        }),
+        resolveSpawnSessionByNonce: async () => { throw new Error('No nonce fallback expected'); },
+      }),
+      observeOperation: async () => ActionOperationGetV1ResponseSchema.parse({ kind: 'found', operation: makeSnapshot({
+        operationId: 'op-stopped', requestId: 'workflow:stopped', machineId,
+        state: settled === undefined ? 'running' : 'cancelled', revision: settled === undefined ? 1 : 2,
+      }) }),
+      cancelOperation: async () => ({ ok: true }),
+      cleanupOnFailure: async () => {},
+    };
+
+    await expect(runAdmittedObservedWorkflowSessionStartup({
+      creationKey: 'workflow:stopped',
+      request: {
+        credentials, serverId: 'server-1', machineId, directory: process.cwd(), spawnNonce: 'workflow:stopped',
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        machineAdmissionTransport: vi.fn(),
+      },
+    }, host)).rejects.toBeDefined();
+    await expect.poll(() => settled).toMatchObject({ result: { type: 'error', code: 'cancelled' } });
+  });
+
   it('still emits onObservation for failed, cancelled, setupReview, and waiting_for_approval startup states', async () => {
     const credentials: persistence.StoredCredentials = { token: makeToken('account-opt-2-non-ok'), encryption: null };
     installFreshStartupSuccessBoundaries(credentials);

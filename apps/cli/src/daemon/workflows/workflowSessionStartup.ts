@@ -967,6 +967,9 @@ export async function runObservedWorkflowSessionStartup(
             if (result.ok && created.success && created.data.type === 'pending') return result;
             if (created.success && created.data.type === 'error') {
               try { await host.cleanupOnFailure(); } catch { /* Preserve the original startup refusal. */ }
+              // A stopped start answers with whatever its stop interrupted; the stop is the outcome.
+              if (operation.signal.aborted) return { ok: true, result: { type: 'error', code: 'cancelled', retryable: true,
+                ...('sessionId' in created.data && created.data.sessionId ? { sessionId: created.data.sessionId } : {}) } };
               return { ok: true, result: created.data };
             }
             if (!created.success || created.data.type !== 'success') {
