@@ -30,6 +30,7 @@ const boundary = await installSessionOpsNetworkBoundary();
 await loadSyncSingletonForTests();
 const { sync } = await import('@/sync/sync');
 const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+const { createSyncBackedSubmitPort } = await import('@/sync/domains/session/input/syncBackedSubmitPort');
 
 beforeEach(() => {
     boundary.resetRequests();
@@ -40,7 +41,10 @@ afterEach(() => vi.unstubAllGlobals());
 afterAll(() => boundary.dispose());
 
 describe('Send now on an inactive shared Session', () => {
-    it.each(['owner-sent', 'owner-signed-out', 'guest', 'view-only'] as const)('settles Send now for %s', async (outcome) => {
+    it.each([
+        ['owner-sent', false], ['owner-signed-out', false], ['guest', false], ['view-only', false],
+        ['owner-sent', true], ['owner-signed-out', true], ['guest', true],
+    ] as const)('settles Send now for %s (the computer also starts Sessions by itself: %s)', async (outcome, startsByItself) => {
         const owner = outcome === 'owner-sent' || outcome === 'owner-signed-out';
         const sent = outcome === 'owner-sent';
         const level = owner ? 'owner' : outcome === 'view-only' ? 'view' : 'edit';
@@ -108,6 +112,8 @@ describe('Send now on an inactive shared Session', () => {
             serverUrl, serverIdentityId, accountId, credentials,
             request: createSessionReadBatchFetchBoundary(async (input, init) => {
                 const url = new URL(String(input));
+                if (startsByItself && url.pathname === '/v1/features') return Response.json({ features: {},
+                    capabilities: { session: { runtimeActivity: { protocolVersion: 2 }, pendingInput: { protocolVersion: 5 } } } });
                 if (url.pathname === '/v2/account/settings') return Response.json({ content: null, version: 0 });
                 if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
                 if (url.pathname === '/v1/account/encryption/currentness') {
@@ -116,7 +122,9 @@ describe('Send now on an inactive shared Session', () => {
                 if (url.pathname === `/v2/sessions/${sessionId}`) return Response.json({ session: wireSession });
                 if (url.pathname === `/v2/sessions/${sessionId}/pending/${original.localId}/action`) {
                     expect(init?.method).toBe('PATCH');
-                    expect(JSON.parse(String(init?.body))).toEqual({ requestedAction: { v: 1, kind: 'send_now' } });
+                    // The press asks for the start itself, so the Home must not ask for a second one that may be refused.
+                    expect(JSON.parse(String(init?.body))).toEqual({ requestedAction: { v: 1, kind: 'send_now' },
+                        ...(startsByItself ? { resumeWhenAvailable: false } : {}) });
                     acceptedOriginal = original.localId;
                     return Response.json({ didUpdate: true, requestedAction: { v: 1, kind: 'send_now' } });
                 }
@@ -137,6 +145,12 @@ describe('Send now on an inactive shared Session', () => {
             const lifetime = captureActiveServerAccountScopeLifetime();
             if (!lifetime) throw new Error('Expected a restored Account');
             storage.getState().upsertPendingMessage(sessionId, { ...original, pendingOutboxScope: lifetime.scope });
+
+            const machine = storage.getState().machines[machineId];
+            if (startsByItself && machine) storage.setState({ machines: { ...storage.getState().machines,
+                [machineId]: { ...machine, daemonState: { ...machine.daemonState, daemonPendingSessionActivationSupported: true } } } });
+            if (startsByItself && owner) expect(await createSyncBackedSubmitPort().shouldDelegatePendingActivationToDaemon?.(
+                storage.getState().sessions[sessionId]!, lifetime.scope.serverId, machineId)).toBe(true);
 
             const executor = createDefaultActionExecutor();
             const execute = vi.spyOn(executor, 'execute');

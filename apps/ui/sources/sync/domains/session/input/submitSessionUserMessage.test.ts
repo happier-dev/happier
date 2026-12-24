@@ -42,6 +42,7 @@ function createPort() {
     const ensureSessionRuntimeForPendingInput = vi.fn(async () => ({ type: 'success' as const }));
     const shouldDelegatePendingActivationToDaemon = vi.fn(async () => false);
     const isMachineReachable = vi.fn(() => false);
+    const canOwnerStartSession = vi.fn(() => false);
     const sendMessage = vi.fn<SessionSubmitPort['sendMessage']>(async () => ({ localId: 'direct-1', seq: 2 }));
     const port: SessionSubmitPort = {
         enqueuePendingMessage,
@@ -50,10 +51,11 @@ function createPort() {
         ensureSessionRuntimeForPendingInput,
         shouldDelegatePendingActivationToDaemon,
         isMachineReachable,
+        canOwnerStartSession,
         sendMessage,
         isSessionTargetRemoteToActiveServer: () => false,
     };
-    return { port, enqueuePendingMessage, updatePendingRequestedAction, blockPendingDelivery, ensureSessionRuntimeForPendingInput, shouldDelegatePendingActivationToDaemon, isMachineReachable, sendMessage };
+    return { port, enqueuePendingMessage, updatePendingRequestedAction, blockPendingDelivery, ensureSessionRuntimeForPendingInput, shouldDelegatePendingActivationToDaemon, isMachineReachable, canOwnerStartSession, sendMessage };
 }
 
 function submitOptions(session: Session) {
@@ -1322,6 +1324,47 @@ describe('submitSessionUserMessage Pending action ownership', () => {
         expect(ensureSessionRuntimeForPendingInput).toHaveBeenCalledWith(expect.objectContaining({
             executionAuthorization: { provenance: 'user_request', requestId: 'durable-wake-1' },
         }));
+    });
+
+    describe('a waiting message sent now when the computer usually starts Sessions itself', () => {
+        const submit = (harness: ReturnType<typeof createPort>, kind: 'send_now' | 'steer_now' = 'send_now') => {
+            harness.shouldDelegatePendingActivationToDaemon.mockResolvedValue(true);
+            return submitSessionUserMessage(harness.port, {
+                ...submitOptions(createSession({ active: false, presence: 0 })),
+                localId: 'waiting-1', existingDurablePendingMessage: true, requestedAction: { v: 1, kind },
+                resumeTargetOverride: { machineId: 'm1', directory: '/tmp/project' },
+            });
+        };
+
+        // The Home asks for no start of its own for a message an older Home queued, and one it does ask for may be refused.
+        it.each(['send_now', 'steer_now'] as const)('starts the Session itself for its owner (%s)', async kind => {
+            const harness = createPort();
+            harness.canOwnerStartSession.mockReturnValue(true);
+            await expect(submit(harness, kind)).resolves.toMatchObject({ type: 'success', persistence: 'pending', localId: 'waiting-1' });
+            expect(harness.ensureSessionRuntimeForPendingInput).toHaveBeenCalledOnce();
+            expect(harness.ensureSessionRuntimeForPendingInput).toHaveBeenCalledWith(expect.objectContaining({
+                machineId: 'm1', executionAuthorization: { provenance: 'user_request', requestId: 'waiting-1' } }));
+            // A refused automatic start would block the message, and a started Session leaves a blocked one waiting.
+            expect(harness.updatePendingRequestedAction).toHaveBeenCalledExactlyOnceWith(
+                's1', 'waiting-1', { v: 1, kind }, { resumeWhenAvailable: false });
+            expect(harness.updatePendingRequestedAction).toHaveBeenCalledBefore(harness.ensureSessionRuntimeForPendingInput);
+        });
+
+        it('leaves the start to the computer when the person cannot start it from here', async () => {
+            const harness = createPort();
+            await expect(submit(harness)).resolves.toMatchObject({ type: 'success', persistence: 'pending' });
+            expect(harness.updatePendingRequestedAction).toHaveBeenCalledExactlyOnceWith('s1', 'waiting-1', { v: 1, kind: 'send_now' });
+            expect(harness.ensureSessionRuntimeForPendingInput).not.toHaveBeenCalled();
+        });
+
+        it('says so on the message when that start fails', async () => {
+            const harness = createPort();
+            harness.canOwnerStartSession.mockReturnValue(true);
+            harness.port.ensureSessionRuntimeForPendingInput = async () => ({ type: 'error',
+                errorCode: 'DAEMON_RPC_UNAVAILABLE', errorMessage: 'The computer did not answer' });
+            await expect(submit(harness)).resolves.toMatchObject({ type: 'wake_failed', persistence: 'pending', localId: 'waiting-1' });
+            expect(harness.blockPendingDelivery).toHaveBeenCalledWith('s1', 'waiting-1', 'session_input_target_unavailable', {});
+        });
     });
 
     it('returns a typed wake failure when newly queued input has no Resume target', async () => {

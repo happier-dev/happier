@@ -4,7 +4,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 
 import type { SessionSubmitPort } from './types';
-import { shouldDelegatePendingActivationToDaemon } from './pendingActivationWakeDecision';
+import { isMachineStartedByWaitingInput, shouldDelegatePendingActivationToDaemon } from './pendingActivationWakeDecision';
 import { isMachineReachable } from '@/sync/domains/machines/reachability/machineReachability';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -30,6 +30,12 @@ export const isSessionSubmitMachineReachable: NonNullable<SessionSubmitPort['isM
     return machine !== null && isMachineReachable(lifetime.scope, machine);
 };
 
+export const canOwnerStartSession: NonNullable<SessionSubmitPort['canOwnerStartSession']> = (session, machineId, options) => {
+    if (session.access?.role !== 'owner' || !isSessionSubmitMachineReachable(machineId, options)) return false;
+    const serverId = options?.accountLifetime?.scope.serverId ?? options?.serverId ?? session.serverId;
+    return !isMachineStartedByWaitingInput(resolveServerScopedMachine(storage.getState(), serverId, machineId));
+};
+
 export function createSyncBackedSubmitPort(syncRuntime: SyncSubmitRuntime = defaultSync): SessionSubmitPort {
     return {
         blockPendingDelivery: (sessionId, localId, reason, options) =>
@@ -52,6 +58,7 @@ export function createSyncBackedSubmitPort(syncRuntime: SyncSubmitRuntime = defa
                 getMachine: (targetMachineId) => storage.getState().machines[targetMachineId],
             }),
         isMachineReachable: isSessionSubmitMachineReachable,
+        canOwnerStartSession,
         refreshSessionForSubmit: (sessionId, options) =>
             syncRuntime.refreshSessionForSubmit(sessionId, options),
         isSessionTargetRemoteToActiveServer: (sessionId) =>

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { storage } from '@/sync/domains/state/storageStore';
 import { recordMachineRequestFailed, recordMachineRequestSucceeded, clearMachineRequestReachabilityForTest } from '@/sync/domains/machines/reachability/machineReachability';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 
 const updatePendingRequestedAction = vi.hoisted(() => vi.fn(async () => undefined));
@@ -46,6 +47,32 @@ describe('createSyncBackedSubmitPort', () => {
         } finally {
             storage.setState(previousState);
             clearMachineRequestReachabilityForTest();
+        }
+    });
+    it('lets only the owner of a Session start it from here, on a computer that takes their request now', () => {
+        const previousState = storage.getState();
+        const scope = { serverId: 'server-submit', accountId: 'account-submit' };
+        const accountLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        const now = { active: true, activeAt: Date.now() };
+        const machine = createMachineFixture({ id: 'machine-submit', ...now });
+        const lent = createMachineFixture({ id: 'machine-lent', ...now, access: {
+            custodian: { accountId: 'other-account', displayName: 'Other' }, role: 'use', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped' } });
+        const away = createMachineFixture({ id: 'machine-away', active: false, activeAt: 0 });
+        const machines = [machine, lent, away];
+        try {
+            publishMachineActivityForTest(machines);
+            storage.setState({ machines: Object.fromEntries(machines.map(entry => [entry.id, entry])),
+                machineListByServerId: { [scope.serverId]: machines } });
+            const port = createSyncBackedSubmitPort();
+            const canStart = (level: 'owner' | 'edit' | 'view', machineId = machine.id) => port.canOwnerStartSession?.(
+                createSessionFixture({ access: createSessionAccessFixture(level) }), machineId, { serverId: scope.serverId, accountLifetime });
+            expect(canStart('owner')).toBe(true);
+            expect(canStart('edit')).toBe(false);
+            expect(canStart('view')).toBe(false);
+            expect(canStart('owner', lent.id)).toBe(false);
+            expect(canStart('owner', away.id)).toBe(false);
+        } finally {
+            storage.setState(previousState);
         }
     });
     it('forwards the canonical Pending row action mutation', async () => {

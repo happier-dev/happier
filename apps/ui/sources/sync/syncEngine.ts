@@ -558,7 +558,7 @@ import {
 } from '@/sync/runtime/external/externalSessionTranscriptAuthority';
 import { filterExternalSessionTranscriptAuthorityMessages } from '@/sync/runtime/external/filterExternalSessionTranscriptAuthorityMessages';
 import { isMachineReachable, captureMachinePresenceObservation, resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
-import { isSessionSubmitMachineReachable } from '@/sync/domains/session/input/syncBackedSubmitPort';
+import { canOwnerStartSession, isSessionSubmitMachineReachable } from '@/sync/domains/session/input/syncBackedSubmitPort';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { readMachineInventoryRowReadiness, readObservedMachineDaemonStateVersion, resolveServerScopedMachineInventory } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { readStoredSessionRawRecord } from '@/sync/runtime/readStoredSessionContent';
@@ -6273,6 +6273,7 @@ class Sync {
                 if (embedScope) return false;
                 return isSessionSubmitMachineReachable(machineId, options);
             },
+            canOwnerStartSession: (session, machineId, options) => !embedScope && canOwnerStartSession(session, machineId, options),
             refreshSessionForSubmit: (targetSessionId, options) => {
                 assertScope(); return this.refreshSessionForSubmit(targetSessionId, options);
             },

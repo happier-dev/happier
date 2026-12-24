@@ -262,6 +262,11 @@ export interface SessionSubmitPort {
         serverId?: string | null;
         accountLifetime?: ServerAccountScopeLifetime;
     }>): boolean;
+    /** The person owns this Session and can ask its computer for the start themselves, now. */
+    canOwnerStartSession?(session: Session, machineId: string, options?: Readonly<{
+        serverId?: string | null;
+        accountLifetime?: ServerAccountScopeLifetime;
+    }>): boolean;
     refreshSessionForSubmit?(
         sessionId: string,
         options?: Readonly<{

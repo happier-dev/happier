@@ -172,7 +172,9 @@ details; this list is the overview.
   (see [Limited API tokens on an encrypted Account](#limited-api-tokens-on-an-encrypted-account))
   the computer that checked its call attaches the proof. Where
   the proof is needed, their message is held: the owner sees it waiting and can
-  press Retry. Workflows and Automations start the Session themselves, so their
+  press **Send now**. The App then asks a reachable computer for the start
+  itself, with the owner's Account proof on that request, and the message needs
+  none. Workflows and Automations start the Session themselves, so their
   messages are normally not held.
 - **Follow starts a stopped Session by the same rule.** On an encrypted Account
   nobody presses anything for a Follow wake, and it carries no Account proof. So

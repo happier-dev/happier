@@ -916,6 +916,22 @@ export async function submitSessionUserMessage(
     if (usesExistingDurablePendingMessage(effectiveOpts)) {
         const localId = effectiveOpts.localId!;
         const requestedAction = effectiveOpts.requestedAction ?? decision.requestedAction ?? { v: 1, kind: 'enqueue' as const };
+        const wakeRequested = requestedActionRequiresRuntimeActivation(requestedAction, effectiveOpts);
+        const wakeOpts = wakeRequested ? getPendingQueueWakeResumeOptions({
+            sessionId: effectiveOpts.sessionId,
+            session: effectiveOpts.session,
+            resumeCapabilityOptions: effectiveOpts.resumeCapabilityOptions,
+            resumeTargetOverride: effectiveOpts.resumeTargetOverride,
+            permissionOverride: effectiveOpts.permissionOverride,
+        }) : null;
+        const wakesFromUi = wakeOpts !== null && await shouldWakePendingInputFromUi(port, effectiveOpts, wakeOpts.machineId);
+        if (!isSubmitAccountLifetimeCurrent(effectiveOpts)) return accountScopeRetiredResult('send_failed', 'pending', localId);
+        // The owner pressed this message, so the press asks for the start itself. The computer's automatic start may be
+        // refused, or never asked for; asked for beside this one, its refusal would block the message for good.
+        const ownerStarts = wakeOpts !== null && !wakesFromUi && port.canOwnerStartSession?.(effectiveOpts.session, wakeOpts.machineId, {
+            serverId: effectiveOpts.serverId,
+            accountLifetime: effectiveOpts.accountLifetime,
+        }) === true;
         try {
             if (!port.updatePendingRequestedAction) {
                 throw new Error('Pending action mutation is unavailable');
@@ -924,7 +940,8 @@ export async function submitSessionUserMessage(
                 effectiveOpts.sessionId,
                 localId,
                 requestedAction,
-                ...((effectiveOpts.serverId || effectiveOpts.accountLifetime) ? [{
+                ...((ownerStarts || effectiveOpts.serverId || effectiveOpts.accountLifetime) ? [{
+                    ...(ownerStarts ? { resumeWhenAvailable: false } : {}),
                     ...(effectiveOpts.serverId ? { serverId: effectiveOpts.serverId } : {}),
                     ...(effectiveOpts.accountLifetime ? { accountLifetime: effectiveOpts.accountLifetime } : {}),
                     ...(effectiveOpts.actionContext ? { actionContext: effectiveOpts.actionContext } : {}),
@@ -941,18 +958,9 @@ export async function submitSessionUserMessage(
                 localId,
             };
         }
-        const wakeRequested = requestedActionRequiresRuntimeActivation(requestedAction, effectiveOpts);
-        const wakeOpts = wakeRequested ? getPendingQueueWakeResumeOptions({
-            sessionId: effectiveOpts.sessionId,
-            session: effectiveOpts.session,
-            resumeCapabilityOptions: effectiveOpts.resumeCapabilityOptions,
-            resumeTargetOverride: effectiveOpts.resumeTargetOverride,
-            permissionOverride: effectiveOpts.permissionOverride,
-        }) : null;
         if (!wakeOpts) {
             if (wakeRequested && !isSessionRuntimeRunning(effectiveOpts.session)) return pendingInputWakeUnavailable(localId);
-        } else if (await shouldWakePendingInputFromUi(port, effectiveOpts, wakeOpts.machineId)) {
-            if (!isSubmitAccountLifetimeCurrent(effectiveOpts)) return accountScopeRetiredResult('send_failed', 'pending', localId);
+        } else if (wakesFromUi || ownerStarts) {
             try {
                 const wakeResult = await port.ensureSessionRuntimeForPendingInput({
                     ...wakeOpts,

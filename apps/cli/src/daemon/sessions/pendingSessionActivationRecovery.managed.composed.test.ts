@@ -32,7 +32,7 @@ import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { encrypt, getRandomBytes } from '@/api/encryption';
 import * as installationStore from '@/daemon/identity/store';
 import { createLightSqliteHarness, type LightSqliteHarness } from '../../../../server/sources/testkit/lightSqliteHarness';
-import { db } from '../../../../server/sources/storage/db';
+import { db, getActivePrismaRuntime } from '../../../../server/sources/storage/db';
 import { inTx } from '../../../../server/sources/storage/inTx';
 import { auth } from '../../../../server/sources/app/auth/auth';
 import { setEligibleMachineAccessGrantInTx } from '../../../../server/sources/testkit/machineAccessGrant.testkit';
@@ -64,6 +64,14 @@ import type { StoredCredentials } from '@/persistence';
 import { activatePendingInactiveSession } from './activatePendingInactiveSession';
 import { retireOrphanedTerminalControlServiceability } from './retireOrphanedTerminalControlServiceability';
 import { legacyPidSessionTrackingKey } from './sessionTrackingKey';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { proveMachineRpcAccountRequestV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
+import type { RpcHandler } from '@/api/rpc/types';
+import { registerPrivateSpawnSessionRpcHandlers } from '@/rpc/handlers/sessionLifecycle';
+import { createSpawnNewSessionLifecycleActionHandler } from '@/session/actions/lifecycle/createSpawnNewSessionLifecycleActionHandler';
+import { validateEnvVarRecordStrict } from '@/terminal/runtime/envVarSanitization';
+import { selectPendingProviderInvocation } from '../../../../server/sources/app/session/pending/selectPendingProviderInvocation';
+import { prepareExecuteSpawnSessionRequest } from '../startup/prepareExecuteSpawnSessionRequest';
 
 describe('managed Pending rearm through Home and daemon reconnect', () => {
   let database: LightSqliteHarness;
@@ -100,6 +108,8 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
     { name: 'holds a Plain Session message when the folder changed after its sender proved it', source: 'plain-folder' },
     { name: 'holds a Plain Session message when the permission mode changed after its sender proved it', source: 'plain-mode' },
     { name: 'holds a Plain Session message without a proof although the real local conversation exists', source: 'plain-unproved' },
+    { name: 'refuses a released App message for an Agent without a readable conversation, then starts it by its owner\'s press', source: 'pressed' },
+    { name: 'refuses a released App message after a rename, then starts it by its owner\'s press', source: 'pressed-renamed' },
   ] as const)('$name', async ({ source }) => {
     const directory = await mkdtemp(join(tmpdir(), 'own-encrypted-pending-'));
     const app = createAuthenticatedTestApp({ authentication: 'real' });
@@ -164,11 +174,13 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
         observation: { observedAt: 1, availability: 'present', power: 'stopped', storage: 'retained' },
       } }) : null;
       const plain = source.startsWith('plain-');
-      const layout0 = source === 'released' || source === 'released-dead-runner' || source === 'starting' || source === 'other-folder' || source === 'proof-layout-0' || source === 'own-key-layout-0'
+      const pressed = source === 'pressed' || source === 'pressed-renamed';
+      const agentId = pressed ? 'opencode' as const : 'codex' as const;
+      const layout0 = source === 'released' || source === 'released-dead-runner' || source === 'starting' || source === 'other-folder' || source === 'proof-layout-0' || source === 'own-key-layout-0' || source === 'pressed'
         || plain && source !== 'plain-proof-migrated';
       const localConversation = source === 'plain-unproved' || source === 'released' || source === 'released-dead-runner' || source === 'starting' || source === 'other-folder' || source === 'swapped-key';
-      const migratedOwner = source === 'proof' || source === 'proof-before-key' || source === 'plain-proof-migrated' || source === 'unnamed' || source === 'unnamed-proof';
-      const olderKey = layout0 && source !== 'own-key-layout-0' || source === 'plain-proof-migrated' || source === 'proof' || source === 'proof-before-key' || source === 'other-session';
+      const migratedOwner = source === 'pressed-renamed' || source === 'proof' || source === 'proof-before-key' || source === 'plain-proof-migrated' || source === 'unnamed' || source === 'unnamed-proof';
+      const olderKey = layout0 && source !== 'own-key-layout-0' || source === 'plain-proof-migrated' || source === 'pressed-renamed' || source === 'proof' || source === 'proof-before-key' || source === 'other-session';
       const key = await createResourceDataKey({ credentials: { encryption: authoringEncryption }, mode: 'e2ee', purpose: 'session',
         suite: olderKey ? 'legacy' : 'self' });
       if (key.mode !== 'e2ee') throw new Error('Expected an encrypted Session key');
@@ -177,7 +189,7 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
         machineKey: getRandomBytes(32), publicKey: contentPublicKey } }, mode: 'e2ee', purpose: 'session', suite: 'legacy' }) : null;
       const served = replaced?.mode === 'e2ee' ? replaced : key;
       const vendorResumeId = randomUUID();
-      const nativeSession = { codexSessionId: vendorResumeId, runtimeDescriptorV1: {
+      const nativeSession = pressed ? { opencodeSessionId: vendorResumeId } : { codexSessionId: vendorResumeId, runtimeDescriptorV1: {
         v: 1 as const, agentId: 'codex', agent: { backendMode: 'appServer' },
       } };
       const creation = source === 'first' ? buildSessionCreationCorrespondence({
@@ -186,7 +198,7 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
           organization: { folderId: null, tagIds: [] }, requestedPermissionMode: 'read-only',
           agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
       }) : null;
-      const released02Metadata = { machineId, path: directory, host: 'own-host', flavor: 'codex', ...nativeSession,
+      const released02Metadata = { machineId, path: directory, host: 'own-host', flavor: agentId, ...nativeSession,
         permissionMode: 'read-only', permissionModeUpdatedAt: 5 };
       const migrated = createSessionOwnerMetadataV1({ metadata: released02Metadata }, 'stored');
       if (!migrated.ok) throw new Error('Expected released metadata to migrate');
@@ -195,7 +207,7 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
         : { v: 1, sessionId, workspace: { machineId, path: directory, ...(creation ? {} : { flavor: 'codex' }) },
           ...(creation ? { system: { sessionCreationCorrespondenceV1: creation } } : { nativeSession }),
           ...(guest ? { runtime: { permissionMode: 'read-only' as const, permissionModeUpdatedAt: 5 } } : {}) };
-      const sharedView = projectSessionSharedMetadataV1({ metadata: { flavor: 'codex',
+      const sharedView = projectSessionSharedMetadataV1({ metadata: { flavor: agentId,
         ...(source === 'away' || source === 'queue-only' ? {
           sessionGuardStateV1: { v: 1, kind: 'stopped', at: 5, rule: 'idle_sessions', idleMs: 900_000 } } : {}),
         ...(source === 'guest' && guest ? { teamShareStatementV1: { v: 1, teamIds: [], accountIds: [guest.id] } } : {}) } });
@@ -214,7 +226,7 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
         : source === 'own-key-layout-0' ? { ...released02Metadata, path: join(directory, 'other'), permissionMode: 'yolo' } : layout0 ? released02Metadata : sharedView;
       const ownerMetadata = layout0 ? null : sealOwnerView(ownerView);
       runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
-        happyHomeDir: join(directory, 'happier'), runtimeOptions: { pluginIds: [BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.codex.pluginId] } });
+        happyHomeDir: join(directory, 'happier'), runtimeOptions: { pluginIds: [BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[agentId].pluginId] } });
       // Without this file the proof has to be what starts the Session.
       if (localConversation) {
         const codexHome = join(directory, 'codex-home');
@@ -366,7 +378,7 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
         expect(spawn).not.toHaveBeenCalled();
       } else if (source !== 'unreadable' && source !== 'other-folder' && source !== 'unnamed-guest'
         && source !== 'swapped-key' && source !== 'other-session' && source !== 'unnamed' && source !== 'plain-text'
-        && source !== 'plain-folder' && source !== 'plain-mode' && source !== 'plain-unproved' && source !== 'own-key-layout-0') {
+        && source !== 'plain-folder' && source !== 'plain-mode' && source !== 'plain-unproved' && source !== 'own-key-layout-0' && !pressed) {
         expect(outcomes, JSON.stringify(homeStatuses)).toEqual([{ status: 'activated' }]);
         if (source === 'historical') {
           const refreshed = await db.sessionDataKeyEnvelope.findFirstOrThrow({ where: { sessionId, recipientAccountId: owner.id } });
@@ -384,6 +396,55 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
         }) })]);
         const held = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId } } });
         expect(held).toMatchObject({ status: 'queued', content: pending.content });
+        if (pressed) {
+          const readRow = () => db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId } } });
+          const press = async (payload: Record<string, unknown>) => {
+            const response = await app.inject({ method: 'PATCH', url: `/v2/sessions/${sessionId}/pending/${localId}/action`,
+              headers: { authorization: `Bearer ${token}` }, payload: { requestedAction, ...payload } });
+            expect(response.statusCode, response.body).toBe(200);
+            return await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { pendingActivationStatus: true } });
+          };
+          // The released Home stored no admission with the message, so a plain Send now asks no computer to start for it.
+          await db.sessionPendingMessage.update({ where: { sessionId_localId: { sessionId, localId } },
+            data: { inputAdmissionReceipt: getActivePrismaRuntime().DbNull } });
+          expect(await press({})).toEqual({ pendingActivationStatus: 'failed' });
+          expect(await press({ resumeWhenAvailable: false })).toEqual({ pendingActivationStatus: null });
+          const starts: unknown[] = [];
+          const handlers = new Map<string, RpcHandler>();
+          registerPrivateSpawnSessionRpcHandlers({
+            rpcHandlerManager: { registerHandler: (method, handler) => { handlers.set(method, handler); } },
+            spawnLifecycleHandler: createSpawnNewSessionLifecycleActionHandler({ serverId: homeId, stopSession: async () => true,
+              awaitAgentSessionOpen: async () => ({ status: 'opened', request: { kind: 'resume', sessionId, cwd: directory, providerSessionId: vendorResumeId } }),
+              // The Agent's process is the OS boundary; opening the Session and choosing the conversation stay real.
+              spawnSession: async options => {
+                const prepared = await prepareExecuteSpawnSessionRequest({ request: { credentials, options }, validateEnvVarRecordStrict });
+                starts.push(prepared);
+                return 'type' in prepared ? prepared : { type: 'success', sessionId };
+              } }),
+            requesterBootstrapBoundary: { serverId: homeId, serverHttpBaseUrl: serverUrl, happyHomeDir: join(directory, 'happier'),
+              getObservedServerIdentityId: () => homeId, installedCredentials: credentials },
+          });
+          const method = RPC_METHODS.SPAWN_HAPPY_SESSION;
+          const request = { type: 'resume-session', sessionId, directory, resume: vendorResumeId,
+            backendTarget: { kind: 'backend', backendId: agentId, sourceKind: 'built_in' },
+            executionAuthorization: { provenance: 'user_request', requestId: localId } };
+          const start = (encryption: Parameters<typeof resolveAccountProofKeys>[0]) => runWithServerHttpBaseUrl(serverUrl, async () =>
+            await handlers.get(method)!(proveMachineRpcAccountRequestV1({ machineId, method }, request, resolveAccountProofKeys(encryption)), {
+              signal: new AbortController().signal, callerAuthority: 'present_user', authenticatedHomeSocket: true,
+              verifyMachineAdmissionCurrent: async () => true,
+              machineAdmission: { actorAccountId: owner.id, custodianAccountId: owner.id, machineId,
+                installationId: identity.installationId, role: 'manage', encryptionMode: 'e2ee' },
+            }));
+          await expect(start({ encryption: { type: 'legacy', secret: getRandomBytes(32) } })).rejects.toMatchObject({ effectAttempted: false });
+          expect(starts).toEqual([]);
+          const started = await start(credentials);
+          expect(started, JSON.stringify(started)).toMatchObject({ type: 'success', sessionId });
+          expect(starts).toEqual([expect.objectContaining({ normalizedExistingSessionId: sessionId, catalogAgentId: agentId,
+            effectiveResume: vendorResumeId, sessionAttachPayload: expect.objectContaining({ encryptionMode: 'e2ee' }) })]);
+          // The started Session takes the message next.
+          expect(selectPendingProviderInvocation({ rows: [await readRow()], foregroundState: 'ready', deliveryTiming: 'after_runtime_idle',
+            readRuntimeActivity: () => 'idle' })).toEqual({ localId, providerAction: 'send' });
+        }
       }
     } finally {
       restore?.();
