@@ -25684,6 +25684,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         notFound: 'Aquesta execució ja no existeix.',
         notFoundTitle: 'Execució no trobada',
         accessDenied: 'No hi tens accés.',
+        chooseVisibleTeam: 'Aquest flux de treball està compartit amb un equip. Tria a «Visible per a» quin equip en pot veure les execucions.',
         conflict: 'Això ha canviat en un altre lloc. Actualitza per veure la versió actual; la teva feina local es conserva.',
         encryptedWorkflowPlainAccount: "El flux de treball de l’autor està xifrat d’extrem a extrem i no es pot obrir amb un compte sense xifrat.",
         mcpWebhookHomeUnreachable: "Aquesta Llar necessita una adreça HTTPS pública per rebre webhooks. Tria la consulta periòdica per rebre esdeveniments mentre la màquina estigui connectada.",

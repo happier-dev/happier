@@ -1135,6 +1135,12 @@ describe("Workflow Run live Team access (real SQLite)", () => {
                     headers: { "x-test-user-id": f.viewer.id } });
                 expect(unqualified.statusCode).toBe(403);
                 expect(unqualified.json()).toEqual({ error: "run_access_denied" });
+                // A policy the Home cannot judge refuses nobody for good: the Run is not admitted, and may be tried again.
+                await db.team.update({ where: { id: f.team.id }, data: { authenticationPolicy: { v: 99 } } });
+                const unjudged = await app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage", payload,
+                    headers: { "x-test-user-id": f.viewer.id, "x-test-authentication-evidence": JSON.stringify(authentication.authenticationEvidence) } });
+                expect(unjudged.statusCode).toBe(422);
+                expect(unjudged.json()).toEqual({ error: "content_unavailable" });
             });
         } finally { vi.unstubAllEnvs(); }
     });

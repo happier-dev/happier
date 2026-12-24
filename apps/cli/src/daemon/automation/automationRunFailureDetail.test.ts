@@ -19,7 +19,11 @@ describe('Automation Run failure detail sealing', () => {
     ['e2ee', true, true, 'encryption_setup_required', false],
     ['e2ee', true, true, 'encryption_inconsistent', false],
     ['plain', true, true, null, true], ['e2ee', true, true, null, true],
-  ] as const)('settles a %s Workflow admission refusal with matching content identity (%s), materialize Workflow (%s), unavailable recipient reason (%s), invalid input (%s)', async (mode, contentIdentityMatches, materializeWorkflow, recipientReason, invalidInput) => {
+    ...(['plain', 'e2ee'] as const).flatMap(mode => ([[422, 'visible_team_not_granted'], [403, 'run_access_denied'],
+      // Nothing is refused here: a key change, a person still to confirm, a Home that restarts or isn't reached.
+      [422, 'content_unavailable'], [409, 'workflow_requester_confirmation_required'], [503, 'storage_unavailable'], [null, null],
+    ] as const).map(homeAnswer => [mode, true, true, null, false, homeAnswer] as const)),
+  ] as const)('settles a %s Workflow admission refusal with matching content identity (%s), materialize Workflow (%s), unavailable recipient reason (%s), invalid input (%s), Home answer (%s)', async (mode, contentIdentityMatches, materializeWorkflow, recipientReason, invalidInput, homeAnswer?: readonly [number | null, string | null]) => {
     const witness = { mode, version: 41, contentKeyFingerprint: mode === 'plain' ? null : 'content-key-41' };
     const material = mode === 'e2ee' ? createAccountScopedCryptoMaterialSnapshotV1({
       accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret: new Uint8Array(32).fill(19) },
@@ -46,6 +50,8 @@ describe('Automation Run failure detail sealing', () => {
         recipients: [{ recipientAccountId: 'account-1', contentKey: { status: 'unavailable', reason: recipientReason },
           contentPublicKeyFingerprint: null, recipientContentPublicKeyFingerprint: null, encryptedDataKey: null }],
       };
+      if (homeAnswer) throw Object.assign(new Error('Home did not admit the Run'), { isAxiosError: true,
+        ...(homeAnswer[0] === null ? {} : { response: { status: homeAnswer[0], data: { error: homeAnswer[1] } } }) });
       throw new Error('unadmitted_run_must_not_write');
     });
     const machineAdmissionTransport = vi.fn(async () => { throw new Error('unadmitted_run_must_not_dispatch'); });
@@ -61,7 +67,7 @@ describe('Automation Run failure detail sealing', () => {
             capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
           } } } }
           : { protocolVersion: 1, results: { 'cli.muse': { ok: true, data: {
-            installed: recipientReason !== null, version: null, latestVersion: null, update: { supported: false, command: null },
+            installed: recipientReason !== null || homeAnswer !== undefined, version: null, latestVersion: null, update: { supported: false, command: null },
             signIn: { status: 'unknown', loginSupport: 'unsupported' }, platform: { supported: true },
             install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [],
           } } } },
@@ -131,6 +137,13 @@ describe('Automation Run failure detail sealing', () => {
         kind: 'available', failureCause: { errorCode: 'recipient_key_unavailable', nativeErrorReason: recipientReason },
       });
       expect(result).toEqual({ custodySettled: true });
+      return;
+    }
+    if (homeAnswer) {
+      expect(storage.mock.calls.map(([request]) => request.operation)).toEqual([mode === 'e2ee' ? 'run-key.census' : 'accepted-snapshot.resolve']);
+      const refused = homeAnswer[1] === 'visible_team_not_granted' || homeAnswer[1] === 'run_access_denied';
+      expect(failRun.mock.calls.map(([failure]) => failure.errorCode)).toEqual(refused ? [homeAnswer[1]] : []);
+      expect(result).toEqual({ custodySettled: refused });
       return;
     }
     expect(storage).not.toHaveBeenCalled();

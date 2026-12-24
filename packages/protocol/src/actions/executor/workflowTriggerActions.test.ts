@@ -4497,7 +4497,7 @@ describe('workflow trigger Automation composition', () => {
     const updated = await actions.update({ automationId: added.set.automationId, expectedRevision: added.set.revision, patch: { enabled: false } });
     expect(updated.set.context?.visibleTeamId).toBe('team-two');
   });
-  it('leaves a private trigger private and editable after its Workflow gains a Team audience', async () => {
+  it('keeps a saved audience and lets its triggers be switched off after the Workflow gains or loses a Team', async () => {
     const { deps } = fixture();
     let teamIds: string[] = [];
     const actions = createWorkflowTriggerActions({ ...deps, resolveWorkflowTeamIds: async () => teamIds });
@@ -4513,6 +4513,9 @@ describe('workflow trigger Automation composition', () => {
     expect(shared.set.context?.visibleTeamId).toBe('team-one');
     await expect(actions.update({ automationId, expectedRevision: shared.set.revision, patch: { visibleTeamId: null } }))
       .rejects.toMatchObject({ code: 'visible_team_not_granted' });
+    teamIds = [];
+    const lost = await actions.update({ automationId, triggerId, expectedRevision: shared.set.revision, patch: { enabled: false } });
+    expect(lost.set.context?.visibleTeamId).toBe('team-one');
   });
   it('does not project current one-shot recipes as predecessor Workflow triggers', async () => {
     const { rows, actions } = fixture();

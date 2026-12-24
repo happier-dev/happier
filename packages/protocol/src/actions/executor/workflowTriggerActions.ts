@@ -862,8 +862,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     const resolveTeamIds = deps.resolveWorkflowTeamIds;
     if (source?.kind === 'artifact' && !resolveTeamIds) refuse('target_unavailable');
     const teamIds = source?.kind === 'artifact' && resolveTeamIds ? await resolveTeamIds(source.artifactId) : [];
-    // A set saved private stays private through edits that leave its audience alone, also after its Workflow gains a Team.
-    if (savedAudience !== null || context.visibleTeamId !== null) {
+    // An edit that leaves a set's audience alone keeps it, also after its Workflow gains or loses a Team; the Home judges each start.
+    if (savedAudience === undefined || context.visibleTeamId !== savedAudience) {
       const visibility = resolveWorkflowRunVisibleTeamV1(teamIds, context.visibleTeamId);
       if (!visibility.ok) refuse(visibility.code);
       if (source?.kind === 'artifact') context.visibleTeamId = visibility.visibleTeamId;

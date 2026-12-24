@@ -25563,6 +25563,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         notFound: '該執行已不存在。',
         notFoundTitle: '找不到此執行',
         accessDenied: '你沒有存取權限。',
+        chooseVisibleTeam: '此工作流程已與團隊共享。請在「可見範圍」中選擇哪個團隊可以看到它的執行。',
         conflict: '它在別處被改動過。重新整理以查看目前版本；你的本機修改會保留。',
         encryptedWorkflowPlainAccount: "作者的工作流程採用端對端加密，無法使用未加密的帳戶開啟。",
         mcpWebhookHomeUnreachable: "這個 Home 需要公開的 HTTPS 位址才能接收 Webhook。請選擇輪詢，以便在機器上線時接收事件。",

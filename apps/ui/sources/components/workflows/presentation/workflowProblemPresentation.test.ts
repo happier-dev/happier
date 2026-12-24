@@ -222,6 +222,7 @@ describe('workflowProblemPresentation', () => {
     });
     it.each([
         ['access_denied', 'workflows.problem.accessDenied'],
+        ['visible_team_not_granted', 'workflows.problem.chooseVisibleTeam'],
         ['machine_reach_denied', 'workflows.problem.policyDeniedField'],
         ['approval_stale', 'workflows.run.approvalWantedBody'],
         ['workflow_requester_confirmation_required', 'workflows.run.approvalWantedBody'],

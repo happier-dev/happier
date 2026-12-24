@@ -25603,6 +25603,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         notFound: 'この実行はもうありません。',
         notFoundTitle: '実行が見つかりません',
         accessDenied: 'これにはアクセスできません。',
+        chooseVisibleTeam: 'このワークフローはチームと共有されています。「公開先」で、実行を見られるチームを選んでください。',
         conflict: 'これは別の場所で変更されました。更新して現在のバージョンを確認してください。ローカルの作業は残ります。',
         encryptedWorkflowPlainAccount: "作成者のワークフローはエンドツーエンドで暗号化されており、暗号化されていないアカウントでは開けません。",
         mcpWebhookHomeUnreachable: "Webhook を受信するには、このホームに公開 HTTPS アドレスが必要です。マシンがオンラインの間にイベントを受信するには、ポーリングを選択してください。",

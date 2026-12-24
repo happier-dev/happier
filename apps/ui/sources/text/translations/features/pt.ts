@@ -25652,6 +25652,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         notFound: 'Esta execução já não existe.',
         notFoundTitle: 'Execução não encontrada',
         accessDenied: 'Não tens acesso a isto.',
+        chooseVisibleTeam: 'Este fluxo de trabalho está partilhado com uma equipa. Escolhe em “Visível para” que equipa pode ver as suas execuções.',
         conflict: 'Isto mudou noutro sítio. Atualiza para veres a versão atual; o teu trabalho local é mantido.',
         encryptedWorkflowPlainAccount: "O fluxo de trabalho do autor tem encriptação de ponta a ponta e não pode ser aberto por uma conta sem encriptação.",
         mcpWebhookHomeUnreachable: "Este Home precisa de um endereço HTTPS público para receber webhooks. Escolhe a consulta periódica para receber eventos enquanto a máquina estiver online.",

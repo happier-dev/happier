@@ -25695,6 +25695,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         notFound: 'To uruchomienie już nie istnieje.',
         notFoundTitle: 'Nie znaleziono uruchomienia',
         accessDenied: 'Nie masz do tego dostępu.',
+        chooseVisibleTeam: 'Ten workflow jest udostępniony zespołowi. Wybierz w polu „Widoczne dla”, który zespół widzi jego uruchomienia.',
         conflict: 'To zmieniło się gdzie indziej. Odśwież, aby zobaczyć aktualną wersję; Twoja lokalna praca zostaje.',
         encryptedWorkflowPlainAccount: "Przepływ pracy autora jest szyfrowany end-to-end i nie można go otworzyć na nieszyfrowanym koncie.",
         mcpWebhookHomeUnreachable: "Ten dom potrzebuje publicznego adresu HTTPS, aby odbierać webhooki. Wybierz odpytywanie, aby odbierać zdarzenia, gdy maszyna jest online.",

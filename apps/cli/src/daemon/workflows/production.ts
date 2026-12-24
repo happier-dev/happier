@@ -3040,9 +3040,19 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       }
       const sourceArtifactId = 'definitionId' in created.snapshot.source ? created.snapshot.source.definitionId ?? null : null;
       const visibility = storedDefinition.data.visibleTeamId === undefined ? {} : { visibleTeamId: storedDefinition.data.visibleTeamId };
-      const census = accountEncryption?.witness.mode === 'e2ee'
-        ? WorkflowRunRecipientCensusResponseV1Schema.parse(await storage.execute({ operation: 'run-key.census', runId: claim.runId, sourceArtifactId, ...visibility }, claim.signal ? { signal: claim.signal } : {}))
+      const atHome = claim.signal ? { signal: claim.signal } : {};
+      /** Home decides who may start and see this Run. Its refusal ends the Run; any other failure leaves it to be claimed again. */
+      const refuseAtHome = (error: unknown): WorkflowTriggerAdmissionRefusal => {
+        const code = readAxiosResponseErrorCode(error);
+        if (code !== 'visible_team_not_granted' && code !== 'run_access_denied') throw error;
+        return refuse('home_admission', code);
+      };
+      const keyCensus = accountEncryption?.witness.mode === 'e2ee'
+        ? await storage.execute({ operation: 'run-key.census', runId: claim.runId, sourceArtifactId, ...visibility }, atHome)
+          .then(answer => WorkflowRunRecipientCensusResponseV1Schema.parse(answer), refuseAtHome)
         : undefined;
+      if (keyCensus && 'admission' in keyCensus) return keyCensus;
+      const census = keyCensus;
       let prepared;
       try {
         prepared = restricted ? {
@@ -3070,7 +3080,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ...sealMode({ witness: accountWitness, runCrypto: prepared.runCrypto }),
         accountId: params.accountId, runId: claim.runId, acceptedSnapshot: created.snapshot,
       });
-      const resolution = asRecord(await storage.execute({
+      const resolved = await storage.execute({
         operation: 'accepted-snapshot.resolve',
         ...startAuthorization,
         accountCurrentness: accountWitness,
@@ -3087,7 +3097,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ...(created.snapshot.resultDelivery ? { resultDelivery: { kind: created.snapshot.resultDelivery.kind } } : {}),
         recipientKeyEnvelopes: prepared.recipientKeyEnvelopes,
         ...(census ? { visibleTeamId: census.visibleTeamId } : visibility),
-      }, { ...(claim.signal ? { signal: claim.signal } : {}) }));
+      }, atHome).then(answer => ({ answer: asRecord(answer) }), refuseAtHome);
+      if ('admission' in resolved) return resolved;
+      const resolution = resolved.answer;
       if (typeof resolution.acceptedEnvelope !== 'string') throw new Error('workflow_storage_response_invalid');
       if (restricted) {
         if (resolution.acceptedEnvelope !== candidate

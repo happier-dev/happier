@@ -25744,6 +25744,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         notFound: 'Cette exécution n’existe plus.',
         notFoundTitle: 'Exécution introuvable',
         accessDenied: 'Tu n’as pas accès à cet élément.',
+        chooseVisibleTeam: 'Ce workflow est partagé avec une équipe. Choisis sous « Visible par » quelle équipe peut voir ses exécutions.',
         conflict: 'Ceci a changé ailleurs. Actualise pour voir la version actuelle ; ton travail local est conservé.',
         encryptedWorkflowPlainAccount: "Le workflow de l’auteur est chiffré de bout en bout et ne peut pas être ouvert avec un compte non chiffré.",
         mcpWebhookHomeUnreachable: "Ce Home a besoin d’une adresse HTTPS publique pour recevoir les webhooks. Choisissez l’interrogation périodique pour recevoir les événements tant que la machine est en ligne.",

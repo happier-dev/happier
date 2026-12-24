@@ -413,8 +413,13 @@ async function readQualifiedWorkflowAdmissionTeamsInTx(tx: Tx, input: Readonly<{
         ...input.authentication,
     });
     // Like the Team summary read, independent Home administration does not depend on Team authentication.
-    if (viewers.some(context => !context.homeAuthority.manageAllTeams && !qualifications.get(context.team.id)?.ok)) {
-        throw new WorkflowRunAccessError("run_access_denied");
+    const failures = viewers.filter(context => !context.homeAuthority.manageAllTeams)
+        .map(context => qualifications.get(context.team.id)).filter(result => !result?.ok);
+    if (failures.length > 0) {
+        // Only a sign-in the person can still make is a refusal, which ends the Run. A policy the Home cannot
+        // judge, also because its storage failed, admits nothing and leaves the Run to be claimed again.
+        throw new WorkflowRunAccessError(failures.every(result => result && !result.ok
+            && result.error === "team_authentication_unavailable") ? "content_unavailable" : "run_access_denied");
     }
     return viewers.map(context => context.team.id);
 }

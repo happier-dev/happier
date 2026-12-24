@@ -25606,6 +25606,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         notFound: 'Esta ejecución ya no existe.',
         notFoundTitle: 'Ejecución no encontrada',
         accessDenied: 'No tienes acceso a esto.',
+        chooseVisibleTeam: 'Este flujo de trabajo está compartido con un equipo. Elige en «Visible para» qué equipo puede ver sus ejecuciones.',
         conflict: 'Esto ha cambiado en otro sitio. Actualiza para ver la versión actual; tu trabajo local se conserva.',
         encryptedWorkflowPlainAccount: "El flujo de trabajo del autor está cifrado de extremo a extremo y no se puede abrir desde una cuenta sin cifrado.",
         mcpWebhookHomeUnreachable: "Este Home necesita una dirección HTTPS pública para recibir webhooks. Elige la consulta periódica para recibir eventos mientras la máquina esté conectada.",
