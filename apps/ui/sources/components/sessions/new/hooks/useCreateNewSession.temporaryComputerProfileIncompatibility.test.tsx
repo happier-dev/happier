@@ -167,7 +167,6 @@ describe('New Session Send on a Temporary computer with an unresolvable Profile'
                     },
                 } as never,
                 machineEnvPresence: { isPreviewEnvSupported: false, isLoading: false, meta: {}, refreshedAt: null, refresh: () => {} },
-                secrets: [],
                 secretBindingsByProfileId: {},
                 selectedSecretIdByProfileIdByEnvVarName: {},
                 resolveSavedSecretReference: () => ({ status: 'missing' }) as never,

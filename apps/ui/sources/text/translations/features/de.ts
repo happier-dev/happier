@@ -16903,6 +16903,8 @@ const de: SecretsSettingsCopy = {
     vaultAccountVerified: "Kontozugriff bestätigt",
     vaultVerifyUnsupported: "Diese Quelle bietet keinen Verbindungstest an.",
     vaultVerifyRateLimited: "Das Anfragelimit der Quelle ist erreicht. Warte kurz und versuche es erneut.",
+    vaultReadUnanswered: "Der Tresor, aus dem dieses Geheimnis stammt, hat nicht geantwortet. Prüfe, ob er läuft, und seine Adresse in den Einstellungen des Plugins, und versuche es erneut.",
+    vaultReadSignIn: "Der Tresor, aus dem dieses Geheimnis stammt, verlangt eine Anmeldung. Melde dich an oder entsperre ihn auf dem Rechner, der ihn liest, oder in den Einstellungen des Plugins, und versuche es erneut.",
     vaultVerifyDenied: "Prüfe den Kontozugriff oder verknüpfe dieses Geheimnis erneut.",
     vaultVerifyOffline: "Verbinde diesen Rechner erneut und versuche es noch einmal.",
     vaultVerifyUnavailable: "Richte diese Quelle auf einem Rechner ein, um sie zu testen.",

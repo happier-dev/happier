@@ -7,14 +7,13 @@ import type { AgentId } from '@/agents/catalog/catalog';
 import { t } from '@/text';
 import { getRequiredSecretEnvVarNames } from '@/sync/domains/profiles/profileSecrets';
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
-import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { PermissionMode, ModelMode } from '@/sync/domains/permissions/permissionTypes';
 import type { CLIAvailability } from '@/agents/machineAgents/machineAgentCliAvailability';
 import type { UseMachineEnvPresenceResult } from '@/hooks/machine/useMachineEnvPresence';
 import { prefetchMachineCapabilities } from '@/hooks/server/useMachineCapabilitiesCache';
 import { buildCliAvailabilityProbeState } from '@/components/sessions/new/modules/buildCliAvailabilityProbeState';
-import { getSecretSatisfaction } from '@/utils/secrets/secretSatisfaction';
+import { getSecretSatisfaction, type UsableSavedSecret } from '@/utils/secrets/secretSatisfaction';
 import type { SecretChoiceByProfileIdByEnvVarName } from '@/utils/secrets/secretRequirementApply';
 
 import type { AgentInputExtraActionChip, AgentInputExtraActionPresentation } from '@/components/sessions/agentInput';
@@ -72,7 +71,7 @@ export function useNewSessionWizardProps(params: Readonly<{
 
     // Secret satisfaction helpers
     machineEnvPresence: UseMachineEnvPresenceResult;
-    secrets: readonly SavedSecret[];
+    secrets: readonly UsableSavedSecret[];
     secretBindingsByProfileId: Record<string, Record<string, string>>;
     selectedSecretIdByProfileIdByEnvVarName: SecretChoiceByProfileIdByEnvVarName;
     sessionOnlySecretValueByProfileIdByEnvVarName: SecretChoiceByProfileIdByEnvVarName;

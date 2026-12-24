@@ -20,7 +20,7 @@ import { getTempData, storeTempData } from '@/utils/sessions/tempDataStore';
 import { ProfilesList } from '@/components/profiles/ProfilesList';
 import { useDeleteAiLaunchProfile, useProfileFavoriteIdsMutable } from '@/sync/store/settingsWriters';
 import { SecretRequirementModal, type SecretRequirementModalResult } from '@/components/secrets/requirements';
-import { useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalog';
+import { useUsableSavedSecrets } from '@/components/secrets/useSavedSecretCatalog';
 import { getSecretSatisfaction } from '@/utils/secrets/secretSatisfaction';
 import { useMachineEnvPresence } from '@/hooks/machine/useMachineEnvPresence';
 import { getActiveServerId } from '@/sync/domains/server/serverProfiles';
@@ -55,7 +55,7 @@ export default React.memo(function ProfilePickerScreen() {
         secretRequirementResultId?: string;
         spawnServerId?: string;
     }>();
-    const { personalSecrets: secrets } = useSavedSecretCatalog({ includeMaterial: true });
+    const secrets = useUsableSavedSecrets();
     const [secretBindingsByProfileId, setSecretBindingsByProfileId] = useCurrentSecretBindingsByProfileIdMutable();
     const deleteAiLaunchProfile = useDeleteAiLaunchProfile();
     const profiles = useAiLaunchProfilesForLegacyUi();

@@ -6,7 +6,7 @@ import { useSecretRequirementFlow } from '@/components/sessions/new/hooks/useSec
 import type { UseMachineEnvPresenceResult } from '@/hooks/machine/useMachineEnvPresence';
 import type { NewSessionDraft } from '@/sync/domains/state/persistence';
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
-import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
+import type { UsableSavedSecret } from '@/utils/secrets/secretSatisfaction';
 import type { SavedSecretReferenceResolution } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { getTempData } from '@/utils/sessions/tempDataStore';
 import type {
@@ -35,7 +35,7 @@ export function useNewSessionSecretSelectionState(params: Readonly<{
     selectedProfile: AIBackendProfile | null;
     secretBindingsByProfileId: SecretBindingsByProfileId;
     setSecretBindingsByProfileId: Parameters<typeof useSecretRequirementFlow>[0]['setSecretBindingsByProfileId'];
-    secrets: readonly SavedSecret[];
+    secrets: readonly UsableSavedSecret[];
     selectedMachineId: string | null;
     machineEnvPresence: UseMachineEnvPresenceResult;
     setSelectedProfileId: (id: string | null) => void;
@@ -63,7 +63,6 @@ export function useNewSessionSecretSelectionState(params: Readonly<{
     setSelectedSecretId: (next: string | null) => void;
     sessionOnlySecretValue: string | null;
     setSessionOnlySecretValue: (next: string | null) => void;
-    selectedSavedSecret: SavedSecret | null;
     activeSecretSource: 'sessionOnly' | 'saved' | 'machineEnv';
     secretRequirements: Array<{ name: string; required: boolean }>;
     shouldShowSecretSection: boolean;
@@ -146,16 +145,16 @@ export function useNewSessionSecretSelectionState(params: Readonly<{
             ?? params.secretBindingsByProfileId[params.selectedProfileId]?.[name];
         return ref ? [ref] : [];
     });
-    const savedSecretReferences = useSavedSecretReferenceResolver({ includeMaterial: true, refs: savedSecretRefs });
+    const savedSecretReferences = useSavedSecretReferenceResolver({ refs: savedSecretRefs });
     // A choice that is merely on its way is not a missing one, so nothing asks for it again.
     const savedSecretIsLoading = savedSecretRefs.some(ref => {
         const { status, errorCause, resolving, entry } = savedSecretReferences.resolve(ref);
         return status === 'temporarily_unavailable' && !errorCause && (resolving || entry?.materialStatus === 'ready');
     });
-    // The chosen secret counts whoever else may use it; `params.secrets` holds only the ones nobody else can.
+    // `params.secrets` is only read where Presets are listed; the chosen secret counts everywhere.
     const usableSecrets = React.useMemo(() => {
-        const chosen = savedSecretRefs.flatMap(ref => savedSecretReferences.resolve(ref).secret ?? []);
-        return [...params.secrets, ...chosen.filter(secret => !params.secrets.some(known => known.id === secret.id))];
+        const chosen = savedSecretRefs.filter(ref => savedSecretReferences.resolve(ref).status === 'ready');
+        return [...params.secrets, ...chosen.map(id => ({ id }))];
     // The reader changes identity with the references it was asked for and with their answers.
     }, [params.secrets, savedSecretReferences]);
 
@@ -229,11 +228,6 @@ export function useNewSessionSecretSelectionState(params: Readonly<{
             },
         }));
     }, [params.selectedProfileId, primarySecretEnvVarName]);
-
-    const selectedSavedSecret = React.useMemo(() => {
-        if (!selectedSecretId) return null;
-        return savedSecretReferences.resolve(selectedSecretId).secret;
-    }, [savedSecretReferences.resolve, selectedSecretId]);
 
     React.useEffect(() => {
         if (!params.selectedProfileId) return;
@@ -314,7 +308,6 @@ export function useNewSessionSecretSelectionState(params: Readonly<{
         setSelectedSecretId,
         sessionOnlySecretValue,
         setSessionOnlySecretValue,
-        selectedSavedSecret,
         activeSecretSource,
         secretRequirements,
         shouldShowSecretSection,

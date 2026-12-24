@@ -13,7 +13,7 @@ import type { Settings } from '@/sync/domains/settings/settings';
 
 import { resolveProfileMigrationStatus } from '@/components/profiles/migration/status';
 import { SecretRequirementModal, type SecretRequirementModalResult } from '@/components/secrets/requirements';
-import { useSavedSecretCatalogPersonalSecrets } from '@/components/secrets/useSavedSecretCatalog';
+import { useUsableSavedSecrets } from '@/components/secrets/useSavedSecretCatalog';
 import { Modal } from '@/modal';
 import { MACHINE_ADMINISTRATION_SELECTION_KEYS_V1 } from '@/sync/domains/machines/administration/selectionPreferences';
 import { machineAdministrationTargetsEqual } from '@/sync/domains/machines/administration/targetSelection';
@@ -98,7 +98,7 @@ export function useProfilesCollection(): ProfilesCollection {
         [profileEnabledByIdRaw],
     );
     const providerSettings = useProviderSettings(scope);
-    const secrets = useSavedSecretCatalogPersonalSecrets();
+    const secrets = useUsableSavedSecrets();
     const [secretBindingsByProfileId, setSecretBindingsByProfileId] = useCurrentSecretBindingsByProfileIdMutable();
     const deleteAiLaunchProfile = useDeleteAiLaunchProfile();
 

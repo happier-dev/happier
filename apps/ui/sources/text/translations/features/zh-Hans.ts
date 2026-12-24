@@ -16791,6 +16791,8 @@ const zhHans: SecretsSettingsCopy = {
     vaultAccountVerified: "已验证帐户访问权限",
     vaultVerifyUnsupported: "此来源不提供连接测试。",
     vaultVerifyRateLimited: "此来源已达到请求上限。请稍后重试。",
+    vaultReadUnanswered: "此密钥所在的保管库没有响应。请检查它是否正在运行，以及插件设置中的地址，然后重试。",
+    vaultReadSignIn: "此密钥所在的保管库需要登录。请在读取它的计算机上或插件设置中登录或解锁，然后重试。",
     vaultVerifyDenied: "请检查帐户访问权限，或重新关联此密钥。",
     vaultVerifyOffline: "重新连接此机器后再试。",
     vaultVerifyUnavailable: "请先在一台机器上配置此来源，然后测试连接。",

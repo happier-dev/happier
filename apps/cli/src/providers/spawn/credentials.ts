@@ -222,7 +222,8 @@ export function resolveProviderCredentialPlaintext(input: Readonly<{
     }
     const resolved = materializer.resolve(reference.secretId);
     if (resolved.status !== 'ready') return { ok: false as const,
-      error: createLaunchSecretReferenceOverlayProviderErrorV1(savedSecretOperationAdmissionReason(resolved.status), context) };
+      error: createLaunchSecretReferenceOverlayProviderErrorV1({
+        reason: savedSecretOperationAdmissionReason(resolved.status), failureCause: resolved.failureCause }, context) };
     return !resolved.value
       ? { ok: false as const, error: createProviderErrorV1('provider_secret_missing', context) }
       : { ok: true as const, value: resolved.value };

@@ -8,6 +8,7 @@ import {
 } from '@happier-dev/protocol/providers/errors';
 
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { PluginSecretSourceFailureV1Schema, SAVED_SECRET_VAULT_READ_PHASE_V1, type PluginSecretSourceFailureV1 } from '@happier-dev/protocol/plugins/contributions/secretSources';
 import type { ConnectedServiceCredentialKindRecovery } from '@happier-dev/protocol/connect/connectedServiceCredentialKind';
 import type { TranslationKeyNoParams } from '@/text';
 import { isMachineCustodyRefusal, resolveApprovalNotSupportedDescriptionKey } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
@@ -310,6 +311,24 @@ function resolveRefusalDescriptionKey({ failureCause }: ProviderErrorV1): Transl
         : resolveApprovalNotSupportedDescriptionKey(failureCause?.errorCode, failureCause);
 }
 
+const VAULT_READ_DESCRIPTION_KEYS = {
+    source_unavailable: 'secretsSettings.vaultReadUnanswered',
+    acquisition_failed: 'secretsSettings.vaultReadUnanswered',
+    cancelled: 'secretsSettings.vaultReadUnanswered',
+    native_unavailable: 'secretsSettings.vaultReadSignIn',
+    authentication_required: 'secretsSettings.vaultReadSignIn',
+    access_denied: 'secretsSettings.vaultVerifyDenied',
+    not_found: 'secretsSettings.vaultVerifyDenied',
+    rate_limited: 'secretsSettings.vaultVerifyRateLimited',
+} as const satisfies Record<PluginSecretSourceFailureV1['code'], TranslationKeyNoParams>;
+
+/** A linked Saved Secret whose vault gave no value: what the vault said, not what to do in Happier. */
+function resolveVaultReadDescriptionKey({ failureCause }: ProviderErrorV1): TranslationKeyNoParams | null {
+    if (failureCause?.phase !== SAVED_SECRET_VAULT_READ_PHASE_V1) return null;
+    const code = PluginSecretSourceFailureV1Schema.shape.code.safeParse(failureCause.errorCode);
+    return VAULT_READ_DESCRIPTION_KEYS[code.success ? code.data : 'source_unavailable'];
+}
+
 export function presentProviderError(input: unknown): ProviderErrorPresentation {
     const full = ProviderErrorV1Schema.safeParse(input);
     const codeCandidate = typeof input === 'object' && input !== null && 'code' in input
@@ -336,8 +355,12 @@ export function presentProviderError(input: unknown): ProviderErrorPresentation 
         titleKey: 'common.unavailable', descriptionKey: refusalDescriptionKey,
         action: null, severity: 'warning', scope: null, context,
     };
+    const vaultReadDescriptionKey = resolveVaultReadDescriptionKey(error);
     return {
         ...PRESENTATIONS[error.code],
+        ...(vaultReadDescriptionKey ? {
+            titleKey: 'settingsProviders.errors.secretUnavailableTitle' as const, descriptionKey: vaultReadDescriptionKey,
+        } : {}),
         ...(error.credentialKindRecovery ? {
             titleKey: 'common.unavailable' as const,
             descriptionKey: PROVIDER_CREDENTIAL_KIND_RECOVERY_DESCRIPTION_KEYS[error.credentialKindRecovery],

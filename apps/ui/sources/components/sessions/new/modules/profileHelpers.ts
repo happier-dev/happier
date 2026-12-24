@@ -83,6 +83,11 @@ export function materializeLaunchProfileEnvironment(input: Readonly<{
     if (!satisfaction.isSatisfied) return { ok: false, reason: 'secret_requirement_unsatisfied' };
 
     for (const item of satisfaction.items) {
+        // A saved secret somebody chose is never left out or replaced without a word, also when it is optional.
+        const chosen = (input.selectedSecretIds?.[item.envVarName] ?? input.defaultBindings?.[item.envVarName] ?? '').trim();
+        if (chosen && item.satisfiedBy !== 'sessionOnly' && item.savedSecretId !== chosen) {
+            return { ok: false, reason: 'secret_requirement_unsatisfied' };
+        }
         if (!item.isSatisfied || item.satisfiedBy === 'machineEnv') continue;
         let injected: string | null = null;
         if (item.satisfiedBy === 'sessionOnly') {

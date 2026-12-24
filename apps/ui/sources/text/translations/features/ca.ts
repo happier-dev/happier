@@ -16902,6 +16902,8 @@ const ca: SecretsSettingsCopy = {
     vaultAccountVerified: "Accés al compte verificat",
     vaultVerifyUnsupported: "Aquesta font no ofereix cap prova de connexió.",
     vaultVerifyRateLimited: "La font ha arribat al límit de sol·licituds. Espera i torna-ho a provar.",
+    vaultReadUnanswered: "El cofre d’on ve aquest secret no ha respost. Comprova que funciona i la seva adreça a la configuració del connector, i torna-ho a provar.",
+    vaultReadSignIn: "El cofre d’on ve aquest secret demana iniciar sessió. Inicia-la o desbloqueja’l a l’ordinador que el llegeix, o a la configuració del connector, i torna-ho a provar.",
     vaultVerifyDenied: "Comprova l’accés al compte o torna a enllaçar aquest secret.",
     vaultVerifyOffline: "Torna a connectar aquesta màquina i torna-ho a provar.",
     vaultVerifyUnavailable: "Configura aquesta font en una màquina per provar-la.",

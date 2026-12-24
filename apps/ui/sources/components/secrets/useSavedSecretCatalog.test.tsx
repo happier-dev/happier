@@ -755,7 +755,7 @@ describe('useSavedSecretCatalog resource authority', () => {
         if (!resource || !('resourceId' in resource)) throw new Error('Missing owner resource');
         home.resources[0] = SavedSecretResourceMaterialV1Schema.parse({ ...resource,
             entry: { ...entry, audience: { accounts: [], teams: [], groups: [] } } });
-        const { useSavedSecretReferenceResolver, useSavedSecretCatalogPersonalSecrets } = await import('./useSavedSecretCatalog');
+        const { useSavedSecretReferenceResolver, useUsableSavedSecrets } = await import('./useSavedSecretCatalog');
         const { invalidateSavedSecretCatalogProjection } = await import('@/sync/engine/settings/savedSecretCatalogEngine');
         const scope = home.scope;
         const unused = createRenderCommitCounter();
@@ -772,7 +772,7 @@ describe('useSavedSecretCatalog resource authority', () => {
         });
         const personalReader = await renderHook(() => {
             useRenderCommitCounter(personal);
-            return useSavedSecretCatalogPersonalSecrets({ scope });
+            return useUsableSavedSecrets({ scope });
         });
         await vi.waitFor(() => expect(selectedReader.getCurrent()).toMatchObject({ status: 'ready', secret: { id: entry.ref } }));
         expect(personalReader.getCurrent().map(secret => secret.id)).toEqual([entry.ref]);
@@ -797,7 +797,8 @@ describe('useSavedSecretCatalog resource authority', () => {
         expect(personalReader.getCurrent().map(secret => secret.id)).toEqual([entry.ref]);
         await act(async () => invalidateSavedSecretCatalog(scope));
         expect(selectedReader.getCurrent()).toMatchObject({ status: 'temporarily_unavailable', secret: null });
-        expect(personalReader.getCurrent()).toEqual([]);
+        // The value is withdrawn until it is read again; which secrets can be chosen is still known.
+        expect(personalReader.getCurrent()).toEqual(personalSecrets);
         expect(unused.read()).toEqual({ renders: 0, commits: 0 });
     });
 

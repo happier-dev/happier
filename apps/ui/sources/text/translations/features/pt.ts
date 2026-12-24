@@ -16896,6 +16896,8 @@ const pt: SecretsSettingsCopy = {
     vaultAccountVerified: "Acesso à conta verificado",
     vaultVerifyUnsupported: "Esta fonte não oferece um teste de conexão.",
     vaultVerifyRateLimited: "A fonte atingiu o limite de solicitações. Aguarde e tente novamente.",
+    vaultReadUnanswered: "O cofre de onde vem este segredo não respondeu. Verifique se ele está em execução e o endereço nas configurações do plugin e tente novamente.",
+    vaultReadSignIn: "O cofre de onde vem este segredo pede login. Entre ou desbloqueie-o no computador que o lê, ou nas configurações do plugin, e tente novamente.",
     vaultVerifyDenied: "Verifique o acesso da conta ou vincule este segredo novamente.",
     vaultVerifyOffline: "Reconecte esta máquina e tente novamente.",
     vaultVerifyUnavailable: "Configure esta fonte em uma máquina para testá-la.",

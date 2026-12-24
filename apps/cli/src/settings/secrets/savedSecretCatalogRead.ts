@@ -14,6 +14,7 @@ import { accountSettingsParse } from '@happier-dev/protocol/account/settings/acc
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 
 import type { SavedSecretResourceContentV1, SavedSecretResourceMaterialV1, SecretReferenceOverlayV1 } from '@happier-dev/protocol';
+import { SAVED_SECRET_VAULT_READ_PHASE_V1 } from '@happier-dev/protocol/plugins/contributions/secretSources';
 import type { SavedSecretExternalSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 
 import { resolveServerHttpBaseUrl } from "@/api/client/serverHttpBaseUrl";
@@ -408,6 +409,11 @@ export function acquireSavedSecretMaterializerForOperation(input: SavedSecretMat
   return acquireSavedSecretMaterializer(input, new Map());
 }
 
+/** What the linked vault answered, carried unchanged to whoever started the work that needed the value. */
+function vaultReadFailureCause(errorCode: string): ActionFailureCauseV1 {
+  return { phase: SAVED_SECRET_VAULT_READ_PHASE_V1, errorClass: 'Error', errorCode, httpStatus: null };
+}
+
 async function acquireSavedSecretMaterializer(input: SavedSecretMaterializerAcquisitionV1,
   contents: Map<string, SavedSecretResourceContentV1>): Promise<SavedSecretMaterializerV1> {
   const context = input.operationContext;
@@ -443,7 +449,8 @@ async function acquireSavedSecretMaterializer(input: SavedSecretMaterializerAcqu
       continue;
     }
     if (foreign && !context) {
-      acquisitions.set(ref, { status: 'temporarily_unavailable', sourceFailure: { code: 'source_unavailable', repair: 'configure' } });
+      acquisitions.set(ref, { status: 'temporarily_unavailable', sourceFailure: { code: 'source_unavailable', repair: 'configure' },
+        failureCause: vaultReadFailureCause('source_unavailable') });
       continue;
     }
     // On their own computer its runtime already is this person's; an exact read's context carries no Settings to look in.
@@ -455,7 +462,8 @@ async function acquireSavedSecretMaterializer(input: SavedSecretMaterializerAcqu
       : acquired.code === 'not_found' ? 'missing'
         : acquired.code === 'authentication_required' || acquired.code === 'native_unavailable' ? 'repair_required'
           : 'temporarily_unavailable',
-      sourceFailure: { code: acquired.code, ...(acquired.repair ? { repair: acquired.repair } : {}) } });
+      sourceFailure: { code: acquired.code, ...(acquired.repair ? { repair: acquired.repair } : {}) },
+      failureCause: vaultReadFailureCause(acquired.code) });
   }
   return createSavedSecretMaterializerFromSnapshotV1(snapshot, { isCurrent, externalAcquisitions: acquisitions,
     openedInstallationContents: contents });

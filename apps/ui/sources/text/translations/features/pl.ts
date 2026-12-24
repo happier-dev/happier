@@ -16933,6 +16933,8 @@ const pl: SecretsSettingsCopy = {
     vaultAccountVerified: "Potwierdzono dostęp do konta",
     vaultVerifyUnsupported: "To źródło nie udostępnia testu połączenia.",
     vaultVerifyRateLimited: "Źródło osiągnęło limit żądań. Odczekaj chwilę i spróbuj ponownie.",
+    vaultReadUnanswered: "Sejf, z którego pochodzi ten sekret, nie odpowiedział. Sprawdź, czy działa, oraz jego adres w ustawieniach wtyczki, i spróbuj ponownie.",
+    vaultReadSignIn: "Sejf, z którego pochodzi ten sekret, wymaga zalogowania. Zaloguj się lub odblokuj go na komputerze, który go odczytuje, albo w ustawieniach wtyczki, i spróbuj ponownie.",
     vaultVerifyDenied: "Sprawdź dostęp do konta lub połącz ponownie ten sekret.",
     vaultVerifyOffline: "Połącz ponownie tę maszynę i spróbuj jeszcze raz.",
     vaultVerifyUnavailable: "Skonfiguruj to źródło na maszynie, aby je przetestować.",

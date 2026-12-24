@@ -3511,7 +3511,8 @@ describe('requester Session lifecycle custody', () => {
       operationContext: context, secretSources: source.registry.secretSources });
     if (role === 'use') await expect(acquisition).rejects.toMatchObject({ reason: 'reference_forbidden' });
     else expect((await acquisition).resolve(ref)).toMatchObject(signedIn ? { status: 'ready', value: 'private-session-vault-value' }
-      : { status: 'temporarily_unavailable', sourceFailure: { code: 'source_unavailable', repair: 'configure' } });
+      : { status: 'temporarily_unavailable', sourceFailure: { code: 'source_unavailable', repair: 'configure' },
+        failureCause: { phase: 'secrets.vault_read', errorCode: 'source_unavailable' } });
     expect(nativeVaultReads).toBe(role === 'manage' && signedIn ? 1 : 0);
     expect(JSON.stringify(snapshot)).not.toContain('private-session-vault-value');
   });

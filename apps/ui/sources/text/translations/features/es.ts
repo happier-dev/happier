@@ -16801,6 +16801,8 @@ const es: SecretsSettingsCopy = {
     vaultAccountVerified: "Acceso a la cuenta verificado",
     vaultVerifyUnsupported: "Esta fuente no ofrece una prueba de conexión.",
     vaultVerifyRateLimited: "La fuente ha alcanzado el límite de solicitudes. Espera y vuelve a intentarlo.",
+    vaultReadUnanswered: "El almacén del que viene este secreto no ha respondido. Comprueba que está en marcha y su dirección en los ajustes del plugin, y vuelve a intentarlo.",
+    vaultReadSignIn: "El almacén del que viene este secreto pide iniciar sesión. Inicia sesión o desbloquéalo en el ordenador que lo lee, o en los ajustes del plugin, y vuelve a intentarlo.",
     vaultVerifyDenied: "Comprueba el acceso de la cuenta o vuelve a vincular este secreto.",
     vaultVerifyOffline: "Vuelve a conectar esta máquina e inténtalo de nuevo.",
     vaultVerifyUnavailable: "Configura esta fuente en una máquina para probarla.",

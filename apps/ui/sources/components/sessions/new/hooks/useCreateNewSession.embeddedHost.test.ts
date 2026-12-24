@@ -177,7 +177,6 @@ function createRetryParams(settings: Settings, overrides: Partial<CreateSessionP
     resumeSessionId: '',
     agentNewSessionOptions: null,
     machineEnvPresence: { isPreviewEnvSupported: false, isLoading: false, meta: {}, refreshedAt: null, refresh: () => {} },
-    secrets: [],
     secretBindingsByProfileId: {},
     selectedSecretIdByProfileIdByEnvVarName: {},
     resolveSavedSecretReference,

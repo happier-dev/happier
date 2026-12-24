@@ -16811,6 +16811,8 @@ const zhHant: SecretsSettingsCopy = {
     vaultAccountVerified: "已驗證帳戶存取權限",
     vaultVerifyUnsupported: "此來源不提供連線測試。",
     vaultVerifyRateLimited: "此來源已達請求上限。請稍候再試。",
+    vaultReadUnanswered: "此密鑰所在的保管庫沒有回應。請檢查它是否正在執行，以及外掛程式設定中的位址，然後重試。",
+    vaultReadSignIn: "此密鑰所在的保管庫需要登入。請在讀取它的電腦上或外掛程式設定中登入或解鎖，然後重試。",
     vaultVerifyDenied: "請檢查帳戶存取權限，或重新連結此密鑰。",
     vaultVerifyOffline: "重新連線到這台機器後再試。",
     vaultVerifyUnavailable: "請先在一台機器上設定此來源，再測試連線。",

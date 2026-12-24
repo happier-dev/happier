@@ -54,6 +54,8 @@ export const en = {
     vaultAccountVerified: "Account access verified",
     vaultVerifyUnsupported: "This source doesn’t offer a connection test.",
     vaultVerifyRateLimited: "The source reached its request limit. Wait, then try again.",
+    vaultReadUnanswered: "The vault this secret comes from didn’t answer. Check that it’s running, and its address in the plugin’s settings, then try again.",
+    vaultReadSignIn: "The vault this secret comes from asks for a sign-in. Sign in or unlock it on the computer that reads it, or in the plugin’s settings, then try again.",
     vaultVerifyDenied: "Check account access or relink this secret.",
     vaultVerifyOffline: "Reconnect this Machine, then try again.",
     vaultVerifyUnavailable: "Set up this source on a Machine to test it.",

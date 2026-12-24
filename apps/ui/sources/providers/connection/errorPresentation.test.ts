@@ -88,6 +88,17 @@ describe('provider error presentation', () => {
             descriptionKey: 'settingsProviders.errors.accountScopeRequiredDescription', action: 'enable_connection',
         });
     });
+    it.each([
+        ['source_unavailable', 'secretsSettings.vaultReadUnanswered'],
+        ['authentication_required', 'secretsSettings.vaultReadSignIn'],
+        ['access_denied', 'secretsSettings.vaultVerifyDenied'],
+        ['a_newer_code', 'secretsSettings.vaultReadUnanswered'],
+    ])('says what the vault of a linked secret answered: %s', (errorCode, descriptionKey) => {
+        expect(presentProviderError(createProviderErrorV1('provider_secret_unavailable', { failureCause: {
+            phase: 'secrets.vault_read', errorClass: 'Error', errorCode, httpStatus: null } }))).toMatchObject({
+            titleKey: 'settingsProviders.errors.secretUnavailableTitle', descriptionKey, action: 'retry',
+        });
+    });
     it('identifies unsupported effort without rejecting a compatible Provider and Agent pairing', () => {
         expect(presentProviderError(createProviderErrorV1('provider_model_config_option_unsupported'))).toMatchObject({
             titleKey: 'settingsProviders.errors.effortUnsupportedTitle',

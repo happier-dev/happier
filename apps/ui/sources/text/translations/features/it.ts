@@ -16910,6 +16910,8 @@ const it: SecretsSettingsCopy = {
     vaultAccountVerified: "Accesso all’account verificato",
     vaultVerifyUnsupported: "Questa fonte non offre un test di connessione.",
     vaultVerifyRateLimited: "La fonte ha raggiunto il limite di richieste. Attendi, poi riprova.",
+    vaultReadUnanswered: "La cassaforte da cui proviene questo segreto non ha risposto. Controlla che sia in funzione e il suo indirizzo nelle impostazioni del plugin, poi riprova.",
+    vaultReadSignIn: "La cassaforte da cui proviene questo segreto richiede l’accesso. Accedi o sbloccala sul computer che la legge, o nelle impostazioni del plugin, poi riprova.",
     vaultVerifyDenied: "Controlla l’accesso all’account o collega nuovamente questo segreto.",
     vaultVerifyOffline: "Riconnetti questa macchina e riprova.",
     vaultVerifyUnavailable: "Configura questa fonte su una macchina per verificarla.",

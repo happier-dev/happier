@@ -1,4 +1,4 @@
-import type { AIBackendProfile, SavedSecret } from './backendProfileSchema.js';
+import type { AIBackendProfile } from './backendProfileSchema.js';
 
 export type SecretSatisfactionSource =
   | 'none'
@@ -25,9 +25,12 @@ export type SecretSatisfactionResult = Readonly<{
   isSatisfied: boolean;
 }>;
 
+export type UsableSavedSecret = Readonly<{ id: string }>;
+
 export type SecretSatisfactionParams = Readonly<{
   profile: AIBackendProfile | null;
-  secrets: readonly SavedSecret[];
+  /** The secrets this person can use; only their identity counts, a linked one has no value here. */
+  secrets: readonly UsableSavedSecret[];
   /**
    * Per-profile default bindings from settings: envVarName -> savedSecretId.
    */
@@ -57,7 +60,7 @@ function normalizeId(id: string | null | undefined): string | null {
   return trimmed;
 }
 
-function hasSavedSecret(secrets: readonly SavedSecret[], id: string | null): boolean {
+function hasSavedSecret(secrets: readonly UsableSavedSecret[], id: string | null): boolean {
   if (!id) return false;
   return secrets.some((k) => k.id === id);
 }

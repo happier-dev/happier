@@ -268,7 +268,7 @@ describe('New Session selected credential launch gate', () => {
                     expect(projectionReads() - countBeforeOpen).toBe(0);
                     await paint();
                     await vi.waitFor(() => expect(projectionReads() - countBeforeOpen).toBeGreaterThan(0));
-                    // A Preset nobody chose opens no saved secret; the list that marks which ones are ready does, once.
+                    // Neither a Preset nobody chose nor the list that marks which ones are ready reads a secret's value.
                     const materialReadsBeforePreset = secretMaterialReads;
                     presets.push({ ...createEmptyCustomProfile(), id: 'needs-secret', name: 'Needs a secret',
                         envVarRequirements: [{ name: 'EXAMPLE_API_KEY', kind: 'secret', required: true }] });
@@ -280,12 +280,11 @@ describe('New Session selected credential launch gate', () => {
                         if (model.variant !== 'simple') throw new Error('Expected the compact launcher');
                         return model.simpleProps.profilePopover;
                     };
-                    expect(secretMaterialReads - materialReadsBeforePreset).toBe(0);
                     await act(async () => { popover()?.onRequestOpen?.(); });
-                    await vi.waitFor(() => expect(secretMaterialReads - materialReadsBeforePreset).toBe(1));
+                    await flushHookEffects();
                     await act(async () => { popover()?.onRequestClose?.(); });
                     await flushHookEffects();
-                    expect(secretMaterialReads - materialReadsBeforePreset).toBe(1);
+                    expect(secretMaterialReads - materialReadsBeforePreset).toBe(0);
                 } finally { await hook.unmount(); }
             } finally { vi.unstubAllGlobals(); }
             return;
@@ -325,11 +324,12 @@ describe('New Session selected credential launch gate', () => {
                 expect(selected.wizardProps.agent.acpConfigOptionOverrides?.overrides.reasoning_effort?.value).toBe('minimal');
             }
             if (source === 'native') {
-                // Only a Preset that asks for a secret needs to know which saved secrets there are.
+                // A Preset that asks for a secret needs to know which saved secrets there are, not their values.
                 presets.push({ ...createEmptyCustomProfile(), id: 'needs-secret', name: 'Needs a secret',
                     envVarRequirements: [{ name: 'EXAMPLE_API_KEY', kind: 'secret', required: true }] });
                 await act(async () => { await refreshProfileCatalog(scope); });
-                await vi.waitFor(() => expect(secretMaterialReads - materialReadsBeforeComposer).toBe(1));
+                await flushHookEffects();
+                expect(secretMaterialReads - materialReadsBeforeComposer).toBe(0);
             }
         } finally { await hook.unmount(); authoringRoute.agentType = 'claude'; }
     });

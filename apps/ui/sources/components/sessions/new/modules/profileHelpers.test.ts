@@ -215,6 +215,21 @@ describe('New Session launch Profile materialization', () => {
         });
     });
 
+    it('refuses a chosen optional secret that has no value here instead of leaving it out', () => {
+        const optional = { ...profile(),
+            envVarRequirements: [{ name: 'RUNNER_PROFILE_TOKEN', required: false, kind: 'secret' as const }] };
+        const launch = (selectedSecretIds: Record<string, string>) => materializeLaunchProfileEnvironment({
+            profile: optional,
+            selectedAgentProviderOwnedEnvironmentKeys: [],
+            secrets: [],
+            selectedSecretIds,
+            machineEnvReadyByName: { RUNNER_PROFILE_TOKEN: false },
+            decryptSecretValue: () => null,
+        });
+        expect(launch({ RUNNER_PROFILE_TOKEN: 'kept-in-a-vault' })).toEqual({ ok: false, reason: 'secret_requirement_unsatisfied' });
+        expect(launch({})).toEqual({ ok: true, environmentVariables: { PROFILE_MODE: 'reviewed' } });
+    });
+
     it('fails closed when selected SavedSecret material cannot be decrypted', () => {
         const result = materializeLaunchProfileEnvironment({
             profile: profile(),

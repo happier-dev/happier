@@ -449,7 +449,7 @@ async function mount(inputs: DaemonMergedProjectionInputs | null,
         permissionMode: 'default', modelMode: 'default',
         promptStore: createNewSessionPromptStore(''), resumeSessionId: '', agentNewSessionOptions: null,
         machineEnvPresence: { isPreviewEnvSupported: false, isLoading: false, meta: {}, refreshedAt: null, refresh: () => {} },
-        secrets: [], secretBindingsByProfileId: {}, selectedSecretIdByProfileIdByEnvVarName: {},
+        secretBindingsByProfileId: {}, selectedSecretIdByProfileIdByEnvVarName: {},
         resolveSavedSecretReference: (ref) => ({
             ref, kind: 'personal', status: 'temporarily_unavailable',
             entry: null, secret: null, revision: null, fingerprint: null,

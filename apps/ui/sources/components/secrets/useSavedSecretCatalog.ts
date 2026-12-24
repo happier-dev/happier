@@ -11,6 +11,7 @@ import { getStorage } from '@/sync/domains/state/storageStore';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import type { SavedSecret, SavedSecretName } from '@/sync/domains/settings/savedSecretTypes';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
+import type { UsableSavedSecret } from '@/utils/secrets/secretSatisfaction';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { Modal } from '@/modal';
 import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -305,24 +306,27 @@ function projectPersonalSavedSecrets(
   return usableSecrets.filter((secret) => privateRefs.has(secret.id));
 }
 
-/** The private usable list alone; catalog lifecycle and unrelated rows never re-render its reader. */
-export function useSavedSecretCatalogPersonalSecrets(
+/**
+ * Which secrets this person can choose, whoever else may use them. A secret linked to a vault has no value to
+ * read here, so usability is the catalog's own answer and no value is loaded for it.
+ */
+export function useUsableSavedSecrets(
   options?: Readonly<{ scope?: AccountSettingsScope | null; demanded?: boolean }>,
-): readonly SavedSecret[] {
-  const { scope, scopeIsActive, catalogEnabled, serverId, accountId, demanded } = useSavedSecretCatalogSource({ ...options, includeMaterial: true });
+): readonly UsableSavedSecret[] {
+  const { scope, scopeIsActive, catalogEnabled, serverId, accountId, demanded } = useSavedSecretCatalogSource({ ...options, includeMaterial: false });
   const readShallow = useShallow(React.useCallback(
     () => catalogEnabled && scopeIsActive && demanded
-      ? projectPersonalSavedSecrets(getSavedSecretCatalogSnapshot(scope)?.data ?? EMPTY_SHARED_ENTRIES,
-        getUsableSavedSecrets(scope, EMPTY_MATERIALIZED_SECRETS))
-      : EMPTY_MATERIALIZED_SECRETS,
+      ? (getSavedSecretCatalogSnapshot(scope)?.data ?? EMPTY_SHARED_ENTRIES).filter(entry => entry.materialStatus === 'ready' && entry.capabilities.use).map(entry => entry.ref)
+      : NO_SECRET_REFS,
     [serverId, accountId, catalogEnabled, scopeIsActive, scope, demanded],
   ));
   const read = React.useCallback(() => readShallow(undefined), [readShallow]);
-  return React.useSyncExternalStore(
+  const refs = React.useSyncExternalStore(
     catalogEnabled && demanded ? subscribeSavedSecretCatalogSnapshots : subscribeNoop,
     read,
     read,
   );
+  return React.useMemo(() => refs.map(id => ({ id })), [refs]);
 }
 
 /** Select only the failure fact needed by a mounted reader; never load material for an error notice. */
@@ -740,6 +744,7 @@ export function useSavedSecretCatalog(
   });
 }
 
+const NO_SECRET_REFS: readonly string[] = Object.freeze([]);
 const EMPTY_SHARED_ENTRIES: readonly SavedSecretCatalogEntryV1[] =
   Object.freeze([]);
 const EMPTY_CORRUPT_ENTRIES: readonly SavedSecretCatalogCorruptEntryV1[] =

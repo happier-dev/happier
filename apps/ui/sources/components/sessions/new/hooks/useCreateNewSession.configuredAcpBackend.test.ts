@@ -81,7 +81,6 @@ async function mount(overrides: Partial<CreateParams> = {}) {
         machineEnvPresence: {
             isPreviewEnvSupported: false, isLoading: false, meta: {}, refreshedAt: null, refresh: () => {},
         },
-        secrets: [],
         secretBindingsByProfileId: {},
         selectedSecretIdByProfileIdByEnvVarName: {},
         resolveSavedSecretReference: (ref) => ({

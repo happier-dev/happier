@@ -17,6 +17,8 @@ export const PluginSecretSourceFailureV1Schema = lazyZodSchema(() => z.strictObj
     repair: z.optional(z.enum(['install', 'unlock', 'configure', 'retry'])),
 }));
 export type PluginSecretSourceFailureV1 = z.infer<typeof PluginSecretSourceFailureV1Schema>;
+/** Failure-cause phase of reading a Saved Secret from its linked vault; its error code is a source failure code. */
+export const SAVED_SECRET_VAULT_READ_PHASE_V1 = 'secrets.vault_read';
 export const PluginSecretSourceOperationFailureV1Schema = lazyZodSchema(() => z.union([
     PluginSecretSourceFailureV1Schema, z.strictObject({ ok: z.literal(false), code: z.literal('unsupported') }),
 ]));

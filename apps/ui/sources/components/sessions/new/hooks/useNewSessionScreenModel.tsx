@@ -108,7 +108,7 @@ import { admitTeamCredentialSelection } from '@/components/sessions/teamCredenti
 import {
     resourceHasAvailableTeamCredentialProviderModel,
 } from '@/components/sessions/teamCredentials/teamCredentialProviderModelCurrentness';
-import { useSavedSecretCatalogPersonalSecrets } from '@/components/secrets/useSavedSecretCatalog';
+import { useUsableSavedSecrets } from '@/components/secrets/useSavedSecretCatalog';
 import { readExactActiveParentTurn, type ExactTurnAutomationPrefill } from '@/components/automations/sessionLifecycle/exactTurnAutomationPrefill';
 import { type PermissionMode, type ModelMode } from '@/sync/domains/permissions/permissionTypes';
 import {
@@ -279,6 +279,7 @@ import {
 } from '@/sync/domains/profiles/aiLaunchProfileCollection';
 import { useDeleteAiLaunchProfile, useProfileFavoriteIdsMutable } from '@/sync/store/settingsWriters';
 import type { NewSessionAgentPickerViewV1 } from '@/sync/domains/state/newSessionInteractionSchemas';
+import { refreshSavedSecretCatalog } from '@/sync/engine/settings/savedSecretCatalogEngine';
 import { getMaterializedSavedSecrets, resolveSavedSecretReference as resolveScopedSavedSecretReference } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { prepareRunnerMcpMaterial } from '@/sync/domains/ephemeralRunner/prepareRunnerMcpMaterial';
 import { createRunnerCreatorSecretReader } from '@/sync/domains/ephemeralRunner/runnerCreatorSecretReader';
@@ -1279,7 +1280,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     // Only a list of Presets marks which ones have their secret ready; the chosen Preset reads its own.
     const presetUsesSecret = React.useMemo(() => allProfiles.some((profile) =>
         getSecretSatisfaction({ profile, secrets: [] }).hasSecretRequirements), [allProfiles]);
-    const secrets = useSavedSecretCatalogPersonalSecrets({
+    const secrets = useUsableSavedSecrets({
         demanded: newSessionRouteIsFocused && newSessionLayoutPresented && presetUsesSecret
             && (startAsOpen || useEnhancedSessionWizard),
     });
@@ -3078,7 +3079,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         setSelectedSecretId,
         sessionOnlySecretValue,
         setSessionOnlySecretValue,
-        selectedSavedSecret,
         activeSecretSource,
         secretRequirements,
         shouldShowSecretSection,
@@ -4298,6 +4298,13 @@ export function useNewSessionScreenModel(input?: Readonly<{
                         reviewedProfile: selectedProfile, signal,
                     });
                     const currentSecretBindings = projectCurrentSecretBindingsByProfileId(currentProfiles);
+                    // Only here do values travel with the launch; choosing a Preset reads none.
+                    // A failed read stays with the catalog and refuses the launch below.
+                    if (currentSecretBindings[reviewedProfileId] || selectedSecretIdByProfileIdByEnvVarName[reviewedProfileId]) {
+                        await refreshSavedSecretCatalog(temporaryComputerTargetScope).catch(() => undefined);
+                        signal.throwIfAborted();
+                        context.assertCurrent();
+                    }
                     const sharedSecrets = getMaterializedSavedSecrets(temporaryComputerTargetScope);
                     const personalSecrets = exactAccountSettings?.secrets ?? [];
                     const launchSecrets = sharedSecrets.length === 0
@@ -5018,7 +5025,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         capabilitySelection,
         windowsRemoteSessionLaunchModeOverride,
         machineEnvPresence,
-        secrets,
         secretBindingsByProfileId,
         selectedSecretIdByProfileIdByEnvVarName,
         resolveSavedSecretReference,

@@ -16851,6 +16851,8 @@ const ja: SecretsSettingsCopy = {
     vaultAccountVerified: "アカウントへのアクセスを確認済み",
     vaultVerifyUnsupported: "このソースは接続テストに対応していません。",
     vaultVerifyRateLimited: "ソースのリクエスト上限に達しました。しばらく待ってから再試行してください。",
+    vaultReadUnanswered: "このシークレットの保管先が応答しませんでした。保管先が動作していることと、プラグイン設定のアドレスを確認してから、もう一度お試しください。",
+    vaultReadSignIn: "このシークレットの保管先でサインインが必要です。読み取りを行うコンピューターまたはプラグイン設定でサインインするかロックを解除してから、もう一度お試しください。",
     vaultVerifyDenied: "アカウントのアクセス権を確認するか、このシークレットを再リンクしてください。",
     vaultVerifyOffline: "このマシンを再接続してから再試行してください。",
     vaultVerifyUnavailable: "接続をテストするには、マシンでこのソースを設定してください。",
