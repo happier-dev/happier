@@ -72,3 +72,22 @@ it('discovers all social frame presets and captures Design work at their exact s
         }
     } finally { await kit.dispose(); }
 });
+
+it('gives Agents a first Design work they can save as it is', async () => {
+    let saved: unknown;
+    const actions = {
+        async execute(id: string, value: unknown) {
+            if (id !== 'artifact.create') throw new Error(`Unexpected native Action ${id}`);
+            const input = ArtifactActionInputSchemasV1[id].parse(value);
+            if ('body' in input) saved = JSON.parse(input.body as string);
+            return { artifactId: 'design-work', revision: { headerVersion: 1, bodyVersion: 1 } };
+        },
+    } as ActionsService;
+    const kit = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions } });
+    try {
+        const context = { surface: 'agent', accountScope: { serverId: 'home', accountId: 'requester' } } as const;
+        const { starterWork } = await kit.invokeAction(ids.guide, {}, context) as { starterWork: DesignWorkV1 };
+        await kit.invokeAction(ids.create, { title: 'Kettle shop', work: starterWork }, context);
+        expect(saved).toEqual(starterWork);
+    } finally { await kit.dispose(); }
+});

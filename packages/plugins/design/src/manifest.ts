@@ -3,6 +3,7 @@ import { definePlugin } from '@happier-dev/plugin-sdk';
 import { defineContributionProtocol } from '@happier-dev/plugin-sdk/contributions';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import { DESIGN_FRAME_PRESETS } from './artifacts/designFramePresets.js';
+import { starterWork } from './artifacts/designWorkCreation.js';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from './actions/designActionIds.js';
 import { DESIGN_REPO_MANIFEST_PATH_PATTERN } from './actions/designRepoContracts.js';
 import { designAccountStorageAccess, designActions } from './actions/designActions.js';
@@ -100,7 +101,7 @@ export const plugin = definePlugin({
         [DESIGN_ACTION_IDS.panelStart]: designPanelStartAction,
         [DESIGN_ACTION_IDS.guide]: {
             title: { key: 'plugins.design.actions.guide', fallback: 'Read the Design guide' },
-            description: 'Ask one Needs You decision question before designing if an open choice about the audience, desired feeling, or trade-off would change the design. Read the guide for Design work and branded social or Open Graph presets and capture.',
+            description: 'Ask one Needs You decision question before designing if an open choice about the audience, desired feeling, or trade-off would change the design. Read the guide before you create Design work, for a starter to save, and for branded social or Open Graph presets and capture.',
             surfaces: ['cli', 'mcp', 'agent', 'plugin'],
             cli: { path: ['design', 'guide'] },
             dangerLevel: 'safe',
@@ -115,6 +116,9 @@ export const plugin = definePlugin({
                     + 'If wording is the open choice, offer two or three versions in the question. '
                     + 'Start implementation when the person presses Implement or asks to build. Treat preferences and comments as feedback. '
                     + 'Describe relevant details from references in the brief because generators cannot open the attachments. Quote any wording the person wants kept.\n\n'
+                    + `When someone asks for several directions, options or variants, start a panel with ${DESIGN_ACTION_IDS.panelStart} so the designs appear side by side on the Session’s Board. `
+                    + `The panel needs a saved frame as its target. For something new, call ${DESIGN_ACTION_IDS.create} with a title and starterWork from this result as work, with its size and heading changed to fit. `
+                    + 'Then target frame page at frameRevision 1 with the artifactId and revision that call returned.\n\n'
                     + 'Open or create a Design work. Read a frame before editing. Send its frame revision with the Artifact revision or repository save basis. '
                     + 'After a conflict, reopen the work. Use the export Actions to get frame code or design tokens. '
                     + 'For branded social and Open Graph visuals, follow the project\'s DESIGN.md. '
@@ -124,6 +128,7 @@ export const plugin = definePlugin({
                     + 'For an Artifact, also supply its saved revision. For repository Work, select the exact Machine with the checkout. '
                     + 'Use a global screenshot invocation to save the PNG as a Happier Artifact.',
                 framePresets: DESIGN_FRAME_PRESETS,
+                starterWork,
             }),
         },
     },

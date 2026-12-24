@@ -11,6 +11,18 @@ export const emptyWork = {
     v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, roots: [], nodes: {}, frames: {}, viewports: [], themeModes: [], assets: [],
 } satisfies DesignWorkV1;
 
+/** The guide's first Design work: one phone page with a heading, so an Agent can save it and see how layers are written. */
+export const starterWork = {
+    ...emptyWork, roots: ['page'], nodes: { page: { kind: 'frame', title: 'Page', children: [] } },
+    viewports: [{ id: 'phone', name: 'Phone', width: 390, height: 844 }],
+    frames: { page: { frameId: 'page', frameRevision: 1, viewportId: 'phone', stylesheet: '', styles: {}, layerTree: {
+        roots: ['heading'], nodes: {
+            heading: { kind: 'element', namespace: 'html', tag: 'h1', children: ['heading-text'], attributes: {}, styles: { 'font-size': '32px' } },
+            'heading-text': { kind: 'text', text: 'Heading' },
+        },
+    } } },
+} satisfies DesignWorkV1;
+
 export type DesignWorkCreation = Readonly<{
     title: string; projectKey?: string; projectSourceId?: string; work?: DesignWorkV1;
 }>;
