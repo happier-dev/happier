@@ -346,6 +346,29 @@ export const EXECUTION_RUN_SESSION_SCOPE_HINT = {
 export const EXECUTION_RUN_WAIT_OBSERVATION_DESCRIPTION =
   'Timeout only ends this observation; it does not stop, retry, or start the run. Cancellation only ends this wait.';
 
+/** Voice names one Session, or none for the Runs of all of them. It knows no backend, so none is offered. */
+const ExecutionRunListVoiceInputSchema = lazyZodSchema(() => z.object({
+  sessionId: ExecutionRunScopeSessionIdSchema,
+  status: ExecutionRunListRequestSchema.shape.status,
+  limit: ExecutionRunListRequestSchema.shape.limit,
+}));
+
+const EXECUTION_RUN_LIST_FILTER_HINTS: ActionInputFieldHint[] = [
+  {
+    path: 'status',
+    title: 'Status',
+    widget: 'select',
+    options: [
+      { value: 'running', label: 'Running' },
+      { value: 'succeeded', label: 'Succeeded' },
+      { value: 'failed', label: 'Failed' },
+      { value: 'cancelled', label: 'Cancelled' },
+      { value: 'timeout', label: 'Timeout' },
+    ],
+  },
+  { path: 'limit', title: 'Max runs', widget: 'text' },
+];
+
 type ExecutionRunActionSpec<
   Id extends PreNormalizedActionSpec['id'],
   Input extends z.ZodMiniType,
@@ -367,7 +390,9 @@ export type ExecutionRunActionSpecs = readonly [
   ExecutionRunActionSpec<'execution.run.start', typeof ExecutionRunStartInputSchema, typeof ExecutionRunStartResponseSchema> & Readonly<{
     surfaceBindings: { plugin: { inputSchema: typeof ExecutionRunStartPluginInputSchema } };
   }>,
-  ExecutionRunActionSpec<'execution.run.list', ExecutionRunScopedInputSchema<typeof ExecutionRunListRequestSchema>, typeof ExecutionRunListResponseSchema>,
+  ExecutionRunActionSpec<'execution.run.list', ExecutionRunScopedInputSchema<typeof ExecutionRunListRequestSchema>, typeof ExecutionRunListResponseSchema> & Readonly<{
+    surfaceBindings: { voice: { inputSchema: typeof ExecutionRunListVoiceInputSchema; inputHints: { fields: ActionInputFieldHint[] } } };
+  }>,
   ExecutionRunActionSpec<'execution.run.get', typeof ExecutionRunGetInputSchema, typeof ExecutionRunGetResponseSchema>,
   ExecutionRunActionSpec<'execution.run.send', typeof DetachedExecutionRunSendInputSchema, typeof ExecutionRunSendResponseSchema>,
   ExecutionRunActionSpec<'execution.run.ensure', typeof ExecutionRunEnsureInputSchema, typeof StrictJsonValueSchema>,
@@ -504,7 +529,7 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
   {
     id: 'execution.run.list', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
     title: 'List execution runs',
-    description: `List agent execution runs in the selected scope. Saved workflow definitions are read with workflow.definition.list; workflow Run history is read with workflow.run.list. An empty runs result says only that this execution scope has no matching runs. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
+    description: `List agent execution runs in the selected scope. Saved workflow definitions are read with workflow.definition.list; workflow Run history is read with workflow.run.list. An empty runs result says only that this execution scope has no matching runs. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION} In Voice, omitting sessionId lists the Runs of all Sessions.`,
     safety: 'safe',
     placements: ['run_list', 'command_palette', 'slash_command', 'voice_panel'],
     prompting: { voiceHotPath: true },
@@ -517,21 +542,13 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
       fields: [
         EXECUTION_RUN_SESSION_SCOPE_HINT,
         { path: 'backendTarget', title: 'Backend target', widget: 'text' },
-        {
-          path: 'status',
-          title: 'Status',
-          widget: 'select',
-          options: [
-            { value: 'running', label: 'Running' },
-            { value: 'succeeded', label: 'Succeeded' },
-            { value: 'failed', label: 'Failed' },
-            { value: 'cancelled', label: 'Cancelled' },
-            { value: 'timeout', label: 'Timeout' },
-          ],
-        },
-        { path: 'limit', title: 'Max runs', widget: 'text' },
+        ...EXECUTION_RUN_LIST_FILTER_HINTS,
       ],
     },
+    surfaceBindings: { voice: { inputSchema: ExecutionRunListVoiceInputSchema, inputHints: { fields: [
+      { path: 'sessionId', title: 'Session id', description: 'One Session. Omit it for the Runs of all Sessions.', widget: 'text' },
+      ...EXECUTION_RUN_LIST_FILTER_HINTS,
+    ] } } },
     examples: {
       voice: { argsExample: '{"status":"running","limit":10}' },
     },

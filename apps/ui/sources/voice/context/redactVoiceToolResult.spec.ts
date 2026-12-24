@@ -823,17 +823,16 @@ describe('redactVoiceToolResultForProvider', () => {
       { ...SHARE_ALL, shareSessionSummary: false })).toEqual({ ok: true, result: { browserForm } });
   });
 
-  it('gives Voice only which Runs there are, and no computer names while the inventory is not shared', () => {
-    const marker = { runId: 'run-1', happySessionId: 's1', status: 'failed', intent: 'delegate', startedAtMs: 1, updatedAtMs: 2, finishedAtMs: 2 };
-    expect(redactVoiceActionExecutionResultForProvider('machines.runs.list', { ok: true, result: { runs: [{ ...marker, pid: 41, callId: 'call-1',
-      modelId: 'model-1', executionRunConnectedServicesLaunchV1: { profileId: 'work' }, process: { pid: 41, cmd: 'agent --flag' } }] } }, SHARE_ALL))
-      .toEqual({ ok: true, result: { runs: [marker] } });
+  it('names no computer in a list of Runs while the inventory is not shared', () => {
     const detail = { runId: 'run-1', sessionId: 's1', intent: 'delegate', status: 'failed', startedAtMs: 1 };
     const listed = (shareDeviceInventory: boolean) => redactVoiceActionExecutionResultForProvider('action.options.resolve', { ok: true, result: {
       optionsSourceId: 'execution.runs.ids', options: [{ value: 'run-1' }], executionRunDetails: [{ ...detail, machineLabel: 'Desk' }] } },
       { ...SHARE_ALL, shareDeviceInventory });
     expect(listed(true)).toMatchObject({ result: { executionRunDetails: [{ ...detail, machineLabel: 'Desk' }] } });
     expect(listed(false)).toEqual({ ok: true, result: { optionsSourceId: 'execution.runs.ids', options: [{ value: 'run-1' }], executionRunDetails: [detail] } });
+    const runs = { ok: true, runs: [{ ...detail, machineLabel: 'Desk' }] };
+    expect(redactVoiceToolResultForProvider('listExecutionRuns', runs, { ...SHARE_ALL, shareDeviceInventory: true })).toEqual(runs);
+    expect(redactVoiceToolResultForProvider('listExecutionRuns', runs, { ...SHARE_ALL, shareDeviceInventory: false })).toEqual({ ok: true, runs: [detail] });
   });
 
   it.each([
@@ -917,13 +916,13 @@ describe('redactVoiceToolResultForProvider', () => {
 
   it('withholds the Session text a Memory search or window quotes while recent messages are not shared', () => {
     const at = { sessionId: 's1', seqFrom: 1, seqTo: 2, createdAtFromMs: 1, createdAtToMs: 2 };
-    const found = { v: 1, ok: true, hits: [{ ...at, summary: 'PRIVATE SESSION TEXT', score: 1 },
+    const found = { v: 1, ok: true, hits: [{ ...at, summary: 'PRIVATE SESSION TEXT', score: 1, messages: [{ seq: 2, role: 'user', text: 'PRIVATE SESSION TEXT' }] },
       { type: 'artifact', location: 'facts', summary: 'A saved fact', score: 1 }] };
     const window = { v: 1, snippets: [{ ...at, text: 'PRIVATE SESSION TEXT' }], citations: [] };
     const off = { ...SHARE_ALL, shareRecentMessages: false }, on = { ...SHARE_ALL, shareRecentMessages: true };
     expect(redactVoiceToolResultForProvider('memorySearch', found, on)).toEqual(found);
     expect(redactVoiceToolResultForProvider('memorySearch', found, off)).toEqual({ ...found, hits: [
-      { ...at, score: 1, withheld: expect.stringContaining('Privacy & data') }, found.hits[1]] });
+      { ...at, score: 1, messages: [{ seq: 2, role: 'user' }], withheld: expect.stringContaining('Privacy & data') }, found.hits[1]] });
     expect(redactVoiceToolResultForProvider('memoryGetWindow', window, on)).toEqual(window);
     expect(redactVoiceToolResultForProvider('memoryGetWindow', window, off)).toMatchObject({ ok: false, errorCode: 'privacy_disabled' });
   });

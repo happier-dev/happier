@@ -1528,7 +1528,7 @@ describe('voice tool handlers', () => {
     const { createVoiceToolHandlers } = await import('./handlers');
     const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1' });
 
-    const res = await tools.listExecutionRuns({});
+    const res = await tools.listExecutionRuns({ sessionId: 's1' });
     expect(JSON.parse(res), res).toMatchObject({ runs: [] });
     expect(daemonRpc).toHaveBeenCalledWith({ serverUrl: homeUrlA, sessionId: 's1',
       method: SESSION_RPC_METHODS.EXECUTION_RUN_LIST, payload: {},

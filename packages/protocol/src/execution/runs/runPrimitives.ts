@@ -92,7 +92,7 @@ export type ExecutionRunTransportErrorCode = z.infer<typeof ExecutionRunTranspor
 /** What an Agent or Voice does next about a refusal whose code alone doesn't say it. */
 export function describeExecutionRunTransportNextStep(code: string): string | undefined {
   return code === 'execution_run_target_not_selected'
-    ? 'No Session on a Machine is chosen. Name the Session: pass its sessionId from listSessions. To find a Run without knowing its Session, use the Action action.options.resolve with {"optionsSourceId":"execution.runs.ids"}: it lists the Runs of all Sessions, newest first, each with its status and sessionId.' : undefined;
+    ? 'No Session on a Machine is chosen. Name the Session: pass its sessionId from listSessions.' : undefined;
 }
 
 /** Session prompt identity preserves the Run and the controller occurrence that owns the answer. */

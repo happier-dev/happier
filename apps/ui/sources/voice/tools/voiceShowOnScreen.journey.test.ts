@@ -4,6 +4,7 @@ import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { SessionReadBatchRequestV1Schema, SessionReadBatchResponseV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import type { VoiceRealtimeJsonValue, VoiceRealtimeToolResultV1 } from '@happier-dev/protocol/voice/realtime/events';
 import type { VoiceRealtimeCanonicalEvent } from '@happier-dev/plugin-sdk/voice/client';
 
@@ -26,6 +27,15 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc', a
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async importOriginal => ({
     ...await importOriginal<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc')>(),
     machineRpcWithServerScope: async (request: { method: string }) => {
+        if (request.method === 'daemon.memory.status') return {
+            v: 1, enabled: true, indexMode: 'deep', hintsIndexReady: true, deepIndexReady: true, activeIndexReady: true,
+            embeddingsEnabled: false, embeddingsMode: 'disabled', embeddingsPresetId: null, embeddingsProviderKind: null,
+            embeddingsModelId: null, embeddingsRuntimeState: 'unavailable', embeddingsUsingFallback: false,
+            tier1DbPath: null, deepDbPath: null, tier1DbBytes: null, deepDbBytes: null, documentSearchSupported: true,
+        };
+        // The index holds a range of messages as one text, without the place of each.
+        if (request.method === 'daemon.memory.search') return { v: 1, ok: true, documents: { state: 'ready' }, hits: [{ sessionId: 'amber-notes', seqFrom: 1, seqTo: 33,
+            createdAtFromMs: 1, createdAtToMs: 1, score: 0.9, summary: Object.values(WORK['amber-notes'].messages).map(text => `User: ${text}`).join('\n') }] };
         if (request.method !== 'daemon.executionRuns.list') throw new Error(`Unexpected Machine request ${request.method}`);
         return { runs: Object.entries(WORK).flatMap(([happySessionId, work]) => work.runs.map(entry => ({ ...entry, happySessionId, pid: 1, updatedAtMs: 1 }))) };
     },
@@ -43,9 +53,12 @@ const { registerMountedWorkspaceAction } = await import('@/components/appShell/w
 const { readVoicePrivacySettings } = await import('@/sync/domains/settings/readVoicePrivacySettings');
 const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
 const { storage } = await import('@/sync/domains/state/storage');
+const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+const { publishAppliedActiveServerRuntimeAvailability, publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const initial = storage.getState();
 
 const MACHINE = 'desk-machine';
+const SEARCH_ON = { 'memory.search': true };
 const run = (runId: string, status: ExecutionRunPublicState['status'], display: string): ExecutionRunPublicState => ({
     runId, callId: `call-${runId}`, sidechainId: `side-${runId}`, intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
     permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response', status, startedAtMs: 1,
@@ -55,6 +68,8 @@ const run = (runId: string, status: ExecutionRunPublicState['status'], display: 
 const WORK = {
     'blue-notes': { title: 'Blue notes', runs: [run('run-ok', 'succeeded', 'Review')], messages: { 3: 'The blue plan', 7: 'Ship blue' } },
     'red-notes': { title: 'Red notes', runs: [run('run-bad', 'failed', 'Review')], messages: { 4: 'Nothing here', 7: 'The red decision' } },
+    'amber-notes': { title: 'Amber notes', runs: [], messages: { 1: 'When does the van leave for Oslo?', 14: 'Is the delivery on Thursday or on Friday?',
+        25: 'Decided: we move the delivery to Oslo to Thursday, because the van is in repair.', 33: 'Thanks, that is all' } },
 } as const;
 type SessionId = keyof typeof WORK;
 const GONE = { ok: false, error: 'Not found', errorCode: 'execution_run_not_found' } as const;
@@ -67,11 +82,23 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
     const voice = { ...settingsDefaults.voice, providerId: 'local_conversation' as const, privacy: { ...settingsDefaults.voice.privacy, shareRecentMessages: true, ...privacy } };
     const features = createRootLayoutFeaturesResponse({ features: { encryption: { plaintextStorage: { enabled: true }, accountOptOut: { enabled: true } }, voice: { enabled: true } } });
     for (const path of ['/v1/features', '/v1/features/authenticated']) home.answer(serverId, path, { body: features });
-    home.answer(serverId, 'GET /v2/account/settings', { body: { content: { t: 'plain', v: { voice } }, version: 1 } });
+    home.answer(serverId, 'GET /v2/account/settings', { body: { content: { t: 'plain', v: { voice, featureToggles: SEARCH_ON } }, version: 1 } });
+    const records = new Map<string, ReturnType<typeof createPlainSessionCurrentProjectionRecordFixture>>();
+    home.answer(serverId, 'POST /v2/sessions/read-batch', { select: body => {
+        const { sessionIds, includeTurns } = SessionReadBatchRequestV1Schema.parse(body);
+        return { body: SessionReadBatchResponseV1Schema.parse({ results: sessionIds.map(sessionId => {
+            const session = records.get(sessionId);
+            return session ? { sessionId, detail: { status: 200, body: { session } },
+                ...(includeTurns === false ? {} : { turns: { status: 200, body: { v: 1, sessionId, updatedAt: 1, turns: [] } } }) }
+                : { sessionId, detail: { status: 404, body: { error: 'Session not found' } } };
+        }) }) };
+    } });
     const sessions = Object.fromEntries(Object.entries(WORK).map(([id, work]) => {
         const metadata = { path: `/work/${id}`, host: 'desk', machineId: MACHINE, summary: { text: work.title, updatedAt: 1 } };
+        const session = createPlainSessionCurrentProjectionRecordFixture({ id, seq: 40, active: true, metadata });
+        records.set(id, session);
         for (const query of ['', '?accessProjectionVersion=1']) {
-            home.answer(serverId, `/v2/sessions/${id}${query}`, { body: { session: createPlainSessionCurrentProjectionRecordFixture({ id, active: true, metadata }) } });
+            home.answer(serverId, `/v2/sessions/${id}${query}`, { body: { session } });
         }
         home.answer(serverId, `GET /v1/sessions/${id}/messages`, { select: (_body, request) => {
             const query = new URL(request.url).searchParams;
@@ -101,7 +128,9 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
         actionId: 'execution.run.get', execute: async () => GONE, failure: () => GONE });
     const desk = createAnsweredMachineFixture({ id: MACHINE, kind: 'persistent', active: true, activeAt: Date.now() });
     storage.setState(state => ({ ...state, profileScope: scope, sessions, machines: { [MACHINE]: desk },
-        machineListByServerId: { ...state.machineListByServerId, [serverId]: [desk] }, settings: { ...state.settings, voice: voice as typeof state.settings.voice } }));
+        machineListByServerId: { ...state.machineListByServerId, [serverId]: [desk] }, settings: { ...state.settings, featureToggles: { ...state.settings.featureToggles, ...SEARCH_ON }, voice: voice as typeof state.settings.voice } }));
+
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
 
     const opened: URL[] = [];
     const unmount = registerMountedWorkspaceAction(async ({ actionId, input }) => {
@@ -123,7 +152,7 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
             open: async ({ onControl }) => { deliver = onControl; }, close: async () => {}, sendControl: async () => {} } }),
         isSelectionCurrent: () => true, onCanonicalEvent: async () => {},
         createToolBarrier: ({ decisionLedger }) => createRealtimeToolBarrierForVoiceHandlers({
-            handlers: createVoiceToolHandlers({ resolveSessionId: () => null, currentServerId: serverId, decisionLedger }),
+            handlers: createVoiceToolHandlers({ resolveSessionId: () => null, currentServerId: scope.serverId, decisionLedger }),
             readRedactionPrefs: () => readVoicePrivacySettings(storage.getState().settings),
             submitResults: async (_id, results) => { answer(results); },
             continueResponse: async (_id, _signal, turnOrigin, personTurnSeq) => {
@@ -158,21 +187,23 @@ describe('Voice shows a Run or a message on the screen', () => {
     beforeEach(async () => { await home.reset(); });
     afterEach(async () => {
         await call.end();
+        publishAppliedActiveServerRuntimeAvailability(false);
         storage.setState(initial, true);
         await home.reset();
     });
 
-    it('opens the Run that failed, of the Session it belongs to', async () => {
+    // As the model calls it by itself: no Session, and a backend it made up from an id it had at hand.
+    it.each([
+        ['', {}],
+        [', whatever backend was made up', { backendId: 'srv_voice_shows' }],
+        [', whatever backend kind was made up', { backendTarget: { kind: 'machine', backendId: MACHINE } }],
+    ])('opens the Run that failed, of the Session it belongs to%s', async (_name, madeUp) => {
         call = await startCall();
-        // The person named no Session: the refusal says where the Runs of all of them are listed.
-        const refused = await call.calls('listExecutionRuns', { status: 'failed' });
-        expect(refused, JSON.stringify(refused)).toMatchObject({ status: 'error', errorCode: 'execution_run_target_not_selected' });
-        const [, optionsSourceId] = /"optionsSourceId":"([^"]+)"/.exec(refused.errorDetails.nextStep) ?? [];
-        const listed = await call.calls('action_execute', { actionId: 'action.options.resolve', input: { optionsSourceId } });
+        const listed = await call.calls('listExecutionRuns', { status: 'failed', ...madeUp });
         expect(listed, JSON.stringify(listed)).toMatchObject({ status: 'success' });
-        const runs: { sessionId: string; runId: string; status: string }[] = listed.output.result.executionRunDetails;
-        expect(runs.map(({ sessionId, status }) => [sessionId, status])).toEqual([['blue-notes', 'succeeded'], ['red-notes', 'failed']]);
-        const { sessionId, runId } = runs.find(({ status }) => status === 'failed')!;
+        const runs: { sessionId: string; runId: string }[] = listed.output.runs;
+        expect(runs).toEqual([{ runId: 'run-bad', sessionId: 'red-notes', intent: 'delegate', title: 'Review', status: 'failed', startedAtMs: 1 }]);
+        const { sessionId, runId } = runs[0]!;
         const result = await call.calls('openSession', { sessionId, destination: { kind: 'run', runId } });
         expect(result, JSON.stringify(result)).toMatchObject({ status: 'success' });
         expect(call.shown()).toEqual([{ path: '/session/red-notes/runs/run-bad', home: call.serverId, message: null }]);
@@ -215,11 +246,42 @@ describe('Voice shows a Run or a message on the screen', () => {
         expect(result, JSON.stringify(result)).toMatchObject({ status: 'error', errorCode: 'navigation_failed' });
     });
 
-    it('says how to name the Session when no Run list can be chosen', async () => {
+    it('lists the Runs of one Session when that Session is named', async () => {
         call = await startCall();
-        const result = await call.calls('listExecutionRuns', {});
-        expect(result, JSON.stringify(result)).toMatchObject({ status: 'error', errorCode: 'execution_run_target_not_selected' });
-        expect(JSON.stringify(result)).toContain('listSessions');
-        expect(JSON.stringify(result)).toContain('sessionId');
+        const listed = await call.calls('listExecutionRuns', { sessionId: 'blue-notes' });
+        expect(listed, JSON.stringify(listed)).toMatchObject({ status: 'success', output: { runs: [{ runId: 'run-ok' }] } });
+        expect(JSON.stringify(listed)).not.toContain('run-bad');
+    });
+
+    const search = () => call.calls('memorySearch', { machineId: MACHINE,
+        query: { v: 1, scope: { type: 'global' }, mode: 'auto', query: 'delivery Thursday', corpora: ['sessions', 'documents'] } });
+
+    it('opens the message where it was decided from what the search found', async () => {
+        call = await startCall();
+        const found = await search();
+        expect(found, JSON.stringify(found)).toMatchObject({ status: 'success' });
+        const [hit] = found.output.hits;
+        // The model knows the decision by its words, so the words have to come with their own place.
+        const decision = hit.messages?.find(({ text }: { text: string }) => text.startsWith('Decided:'));
+        expect(decision, JSON.stringify(found)).toBeDefined();
+        const result = await call.calls('openSession', { sessionId: hit.sessionId, destination: { kind: 'message', seq: decision.seq } });
+        expect(result, JSON.stringify(result)).toMatchObject({ status: 'success' });
+        expect(call.shown()).toEqual([{ path: '/session/amber-notes', home: call.serverId, message: '25' }]);
+    });
+
+    it('finds the place without the words while messages are not shared', async () => {
+        call = await startCall({ shareRecentMessages: false });
+        const found = await search();
+        expect(found.output.hits[0].messages.map(({ seq }: { seq: number }) => seq), JSON.stringify(found)).toEqual([14, 25]);
+        expect(JSON.stringify(found)).not.toContain('Thursday');
+    });
+
+    it('says that only the start is known when no message of the hit can be read', async () => {
+        call = await startCall();
+        home.answer(call.serverId, 'GET /v1/sessions/amber-notes/messages', { status: 500, body: { error: 'unavailable' } });
+        const found = await search();
+        const [hit] = found.output.hits;
+        expect(hit, JSON.stringify(found)).toMatchObject({ seqFrom: 1, summary: expect.stringContaining('Decided:'), messageUnknown: expect.any(String) });
+        expect(hit.messages).toBeUndefined();
     });
 });

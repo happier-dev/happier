@@ -307,7 +307,7 @@ function createMachineConnectionActionSpecs() {
     id: 'machines.runs.list', approval: {result: 'none'}, title: 'List machine run markers',
     description: 'Read existing daemon run and process markers. Manage sees the Machine inventory; Use sees only its attributed work. Requester Session Run reads remain separate.',
     safety: 'safe', sideEffectClass: 'read', executionPlacement: 'machine', placements: [],
-    surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: true, rpc: true },
+    surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: false, rpc: true },
     bindings: { mcpToolName: 'machines_runs_list', rpcMethod: RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST },
     cli: { commands: [{ path: ['machines', 'runs', 'list'], visibility: 'canonical' }] },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },

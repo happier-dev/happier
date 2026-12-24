@@ -115,7 +115,7 @@ const INVENTORY_OPTIONS_SOURCE_IDS: ReadonlySet<string> = new Set([
 
 const declarationLabelActions: ReadonlySet<string> = new Set([AGENT_BACKENDS_LIST_ACTION_ID_V1, SETTINGS_LIST_ACTION_ID_V1]);
 const MEMORY_SEARCH_ACTION_ID = 'memory.search' satisfies ActionId;
-const MACHINE_RUNS_LIST_ACTION_ID = 'machines.runs.list' satisfies ActionId;
+const EXECUTION_RUN_LIST_ACTION_ID = 'execution.run.list' satisfies ActionId;
 const actionCatalogActions: ReadonlySet<string> = new Set([ACTION_SPEC_SEARCH_ACTION_ID_V1, ACTION_SPEC_GET_ACTION_ID_V1]);
 const accountRequestReadActions: ReadonlySet<string> = new Set([APPROVAL_REQUEST_LIST_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1]);
 const actionResultActions: ReadonlySet<string> = new Set([ACTION_INVOKE_ACTION_ID_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID]);
@@ -414,8 +414,12 @@ function withholdSessionText(actionId: string, value: unknown): unknown {
   if (actionId === MEMORY_SEARCH_ACTION_ID && Array.isArray(result.hits)) {
     // A saved document is not Session text.
     return { ...result, hits: result.hits.map(hit => {
-      const { summary: _summary, ...place } = readResultRecord(hit);
-      return place.type === 'artifact' ? hit : { ...place, withheld: formatVoicePrivacyRefusal() };
+      const { summary: _summary, messages, ...place } = readResultRecord(hit);
+      return place.type === 'artifact' ? hit : { ...place,
+        ...(Array.isArray(messages) ? { messages: messages.map(message => {
+          const { text: _text, ...at } = readResultRecord(message);
+          return at;
+        }) } : {}), withheld: formatVoicePrivacyRefusal() };
     }) };
   }
   const isWord = RUN_ACTIONS.has(actionId) || isIntentRunStartActionIdV1(actionId) ? isRunWord
@@ -583,14 +587,12 @@ function projectModelList(value: unknown, prefs: VoiceToolResultRedactionPrefs):
   };
 }
 
-/** The Machine's own marker also holds processes, models and accounts. Voice needs which Runs there are and how far. */
-function projectMachineRunsForProvider(value: unknown): unknown {
-  const result = readResultRecord(value);
-  if (!Array.isArray(result.runs)) return value;
-  return { ...result, runs: result.runs.map(run => {
-    const { runId, happySessionId, status, intent, startedAtMs, updatedAtMs, finishedAtMs } = readResultRecord(run);
-    return { runId, happySessionId, status, intent, startedAtMs, updatedAtMs, ...(finishedAtMs === undefined ? {} : { finishedAtMs }) };
-  }) };
+/** A list of the Runs of all Sessions names the computer of each when there are several. */
+function withoutMachineLabels(runs: readonly unknown[]): unknown[] {
+  return runs.map(entry => {
+    const { machineLabel: _machineLabel, ...run } = readResultRecord(entry);
+    return run;
+  });
 }
 
 /** Voice status carries person-facing failure copy. The provider only needs closed recovery facts. */
@@ -679,10 +681,7 @@ export function redactVoiceToolResultForProvider(
         return { ok: false, errorCode: 'privacy_disabled', errorMessage: formatVoicePrivacyRefusal() };
       }
       if (source === EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID && prefs?.shareDeviceInventory !== true && Array.isArray(result.executionRunDetails)) {
-        value = { ...result, executionRunDetails: result.executionRunDetails.map(detail => {
-          const { machineLabel: _machineLabel, ...run } = readResultRecord(detail);
-          return run;
-        }) };
+        value = { ...result, executionRunDetails: withoutMachineLabels(result.executionRunDetails) };
       }
       const modelSource = MODEL_OPTIONS_SOURCE_IDS.has(source);
       if (modelSource || spawnModelField) {
@@ -710,7 +709,10 @@ export function redactVoiceToolResultForProvider(
       }
     }
   }
-  if (actionId === MACHINE_RUNS_LIST_ACTION_ID) value = projectMachineRunsForProvider(value);
+  const { runs } = readResultRecord(value);
+  if (actionId === EXECUTION_RUN_LIST_ACTION_ID && prefs?.shareDeviceInventory !== true && Array.isArray(runs)) {
+    value = { ...readResultRecord(value), runs: withoutMachineLabels(runs) };
+  }
   if (actionId === SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1) {
     return projectConnectedServicesList(value, prefs);
   }

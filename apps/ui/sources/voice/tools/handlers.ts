@@ -4,6 +4,9 @@ import { SETTINGS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/settin
 import { parseSessionAwarenessListResultV1 } from '@happier-dev/protocol/sessions/awareness/action';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ACTION_ID_FAMILIES_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, COMPUTER_CAPTURE_ACTION_ID, COMPUTER_INPUT_ACTION_ID, COMPUTER_RECORDING_ACTION_IDS_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, CURRENT_UI_CONTEXT_READ_ACTION_ID, CURRENT_UI_CONTEXT_REVEAL_ACTION_ID, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, isComputerVoiceShareActionId, isCurrentUiContextActionId, type ActionId, type ComputerVoiceShareActionId } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID } from '@happier-dev/protocol/inputs/inputTypes';
+import type { ExecutionRunOptionDetailV1 } from '@happier-dev/protocol/inputs/executionRunOptionDetailsV1';
+import { MemorySearchResultV1Schema } from '@happier-dev/protocol/memory/memorySearch';
 import { VoiceHeldItemV1Schema } from '@happier-dev/protocol/actions/specs/session/messages';
 import { isBrowserVoiceActionIdV1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { ComputerActionResultV1Schema } from '@happier-dev/protocol/computer/v1';
@@ -60,6 +63,7 @@ import { t } from '@/text';
 import { jsonError, jsonOk, serializeVoiceActionExecuteResult, voiceToolDiscoveryResultByteBudget, type VoiceSpawnObservedSession } from './voiceActionResult';
 import { announceVoiceApprovalTap, executeSpokenAction, withSpokenActionAuthority, type SpokenActionTurnOrigin } from './executeSpokenAction';
 import { createVoiceSpokenDecisionLedger, isVoiceActionApprovalPending, readLocalVoiceSpokenDecisionLedger, type VoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import { placeMemoryHits } from './actionImpl/placeMemoryHits';
 import { bindVoiceSessionSpawnInput } from './actionImpl/bindSessionSpawnInput';
 import { readVoiceSpawnAlternative } from './actionImpl/sessionSpawnAlternative';
 import { readSessionSpawnNewFailure } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
@@ -453,7 +457,7 @@ export function createVoiceToolHandlers(
   } satisfies NonNullable<Parameters<typeof createFrontDoorActionExecute>[1]>;
   const actionExecute = createFrontDoorActionExecute(undefined, actionExecuteOptions);
 
-  function readVisualToolScope(ctx: VoiceToolInvocationContext | undefined) {
+  function readToolAccountScope(ctx: VoiceToolInvocationContext | undefined) {
     const scope = deps.readVoiceAgentHandle?.()?.accountLifetime.scope ?? storage.getState().profileScope;
     const serverId = ctx?.serverId ?? deps.currentServerId;
     return scope && (!serverId || areServerProfileIdentifiersEquivalent(serverId, scope.serverId)) ? scope : null;
@@ -490,7 +494,7 @@ export function createVoiceToolHandlers(
     }
     const computer = isComputerVoiceShareActionId(actionId);
     if (computer || (ACTION_ID_FAMILIES_V1.media_annotation as readonly ActionId[]).includes(actionId)) {
-      const scopeForAnnotation = computer ? null : readVisualToolScope(ctx);
+      const scopeForAnnotation = computer ? null : readToolAccountScope(ctx);
       const held = await (computer ? readTurnVisualTools(ctx) : scopeForAnnotation && captureVisualTools(scopeForAnnotation));
       const format = (result: ActionExecuteResult) => serializeVoiceActionExecuteResult(actionId, result, { canonicalResult });
       if (!held) {
@@ -660,10 +664,13 @@ export function createVoiceToolHandlers(
       spawnSelection = bound.input;
     }
     const defaultSessionId = currentAddress?.sessionId ?? (deps.resolveCurrentSessionAddress ? null : await deps.resolveSessionId(null));
+    // Without a Session these are the Runs of all of them: the one list the Run forms choose from.
+    const allRuns = actionId === 'execution.run.list' && !normalizeId(input?.sessionId);
     const actionRequestId = resolveVoiceActionRequestId(ctx);
     const waitingRequests = actionRequestId && !ctx?.approvalStaysWithCaller
       ? (await getRegisteredVoiceVisualFeature())?.waitingRequests : undefined;
-    const invoke = (sendExecute = invocationExecute, signal = ctx?.signal) => executeSpokenAction(sendExecute, actionId, actionInput, {
+    const invoke = (sendExecute = invocationExecute, signal = ctx?.signal) => executeSpokenAction(sendExecute, allRuns ? 'action.options.resolve' : actionId, allRuns
+      ? { actionId, fieldPath: 'sessionId', optionsSourceId: EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID } : actionInput, {
         surface: 'voice',
         voiceActionTransport: 'mounted_client',
         ...(actionId === 'session.spawn_new' ? { onSessionCreationPrepared: (selection: Parameters<typeof readVoiceSpawnAlternative>[0]) => {
@@ -672,7 +679,7 @@ export function createVoiceToolHandlers(
         } } : {}),
         ...(deps.readVoiceAgentHandle?.()?.accountLifetime.scope.accountId
           ? { expectedAccountId: deps.readVoiceAgentHandle()?.accountLifetime.scope.accountId } : {}),
-        defaultSessionId,
+        defaultSessionId: allRuns ? null : defaultSessionId,
         ...(serverId ? { serverId } : {}),
         ...(actionRequestId ? { actionRequestId } : {}),
         ...(signal ? { signal } : {}),
@@ -734,6 +741,18 @@ export function createVoiceToolHandlers(
       || (!res.ok && res.errorCode === 'cancelled')
     )) {
       return jsonError('tool_cancelled', 'tool_cancelled');
+    }
+    const listed = allRuns && res.ok
+      ? (res.result as { executionRunDetails?: readonly ExecutionRunOptionDetailV1[] }).executionRunDetails : undefined;
+    if (listed) {
+      res = { ...res, result: { runs: listed.filter(run => input?.status === undefined || run.status === input.status)
+        .slice(0, typeof input?.limit === 'number' ? input.limit : undefined) } };
+    }
+    const found = memoryQuery && res.ok ? MemorySearchResultV1Schema.safeParse(res.result) : null;
+    const foundScope = found?.success ? readToolAccountScope(ctx) : null;
+    if (found?.success && foundScope) {
+      res = { ...res, result: await placeMemoryHits(found.data, { query: String(memoryQuery?.query), scope: foundScope,
+        context: { surface: 'voice', serverId: foundScope.serverId, ...(ctx?.signal ? { signal: ctx.signal } : {}) } }) };
     }
     let spawnObservedSession: VoiceSpawnObservedSession | undefined;
     if (actionId === 'session.spawn_new' && res.ok) {

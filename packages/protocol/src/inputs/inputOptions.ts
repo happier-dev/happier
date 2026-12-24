@@ -757,10 +757,10 @@ export async function resolveInputOptions(params: Readonly<{
     } else if (readFrom.length === 0 && machines.length > 0) {
       return { ok: false, errorCode: 'machine_offline', error: 'machine_offline' };
     }
-    const { createActionExecutor } = await import('../actions/actionExecutor.js');
-    const executor = createActionExecutor(deps);
+    const readOwner = params.executeOwnerAction
+      ?? (await import('../actions/actionExecutor.js')).createActionExecutor(deps).execute;
     const reads = await Promise.all(readFrom.map(async machine => ({ machine,
-      read: await executor.execute('machines.runs.list', { machineId: machine.id }, ctx) })));
+      read: await readOwner('machines.runs.list', { machineId: machine.id }, ctx) })));
     ctx.signal?.throwIfAborted();
     const answered = reads.flatMap(({ machine, read }) => read.ok ? [{ machine, runs: readRecordListProperty(read.result, 'runs') as unknown as DaemonExecutionRunEntry[] }] : []);
     if (answered.length === 0 && reads[0] && !reads[0].read.ok) return reads[0].read;

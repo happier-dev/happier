@@ -16,7 +16,7 @@ export const SessionOpenDestinationSchema = lazyZodSchema(() => z.discriminatedU
   z.strictObject({ kind: z.literal('message'), seq: z.int().check(z.positive()) }),
 ]));
 /** Voice's tool list keeps a field's description but not its named shape, so this states both. */
-export const SESSION_OPEN_DESTINATION_DESCRIPTION = 'What to show in the Session. A Run: {"kind":"run","runId":"<from that Session\'s Run list>"}. A message: {"kind":"message","seq":<that message\'s own seq from getSessionTranscript>}. A memory search hit covers many messages: find the message in that Session\'s transcript first. Omit it to show the Session itself.';
+export const SESSION_OPEN_DESTINATION_DESCRIPTION = 'What to show in the Session. A Run: {"kind":"run","runId":"<from that Session\'s Run list>"}. A message: {"kind":"message","seq":<that message\'s own seq>}. Omit it to show the Session itself.';
 export type SessionOpenDestination = z.infer<typeof SessionOpenDestinationSchema>;
 
 /**
