@@ -448,8 +448,11 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     const usageConsent = spec.id === USAGE_SOURCE_CONSENT_SET_ACTION_ID ? readRecord(input.actionArgs) : {};
     const usageConsentTitle = usageConsent.enabled === true || usageConsent.collection === 'starts' ? t('approvals.usageReview.allowTitle')
         : usageConsent.enabled === false || usageConsent.collection === 'stops_keeping_history' ? resolveActionTitle(USAGE_SOURCE_STOP_ACTION_ID, getActionSpec(USAGE_SOURCE_STOP_ACTION_ID)) : null;
+    const providerSwitch = spec.id === 'providers.connections.enabled.set' ? readRecord(input.actionArgs).enabled : undefined;
+    const providerSwitchTitle = typeof providerSwitch === 'boolean'
+        ? t(providerSwitch ? 'settingsProvidersCollection.turnOnTitle' : 'settingsProvidersCollection.turnOffTitle') : null;
     const serviceShare = presentLocalServiceShareApproval(input);
-    const titleSource = serviceShare?.title ?? botDraftTitle ?? pluginUpdateTitle ?? usageConsentTitle ?? readUsageRecapTitle(input) ?? readUsageCoachChangeTitle(input) ?? browserStep?.source ?? (roleIdentity || !english ? resolveActionTitle(spec.id, spec) : spec.title);
+    const titleSource = serviceShare?.title ?? botDraftTitle ?? pluginUpdateTitle ?? usageConsentTitle ?? providerSwitchTitle ?? readUsageRecapTitle(input) ?? readUsageCoachChangeTitle(input) ?? browserStep?.source ?? (roleIdentity || !english ? resolveActionTitle(spec.id, spec) : spec.title);
     const widgetPresentation = readWidgetApprovalPresentationV1(input.preview);
     const teamCredentialSources = readTeamCredentialApprovalSources(input.preview);
     const spawnCredentialSuffix = spec.id === SESSION_SPAWN_NEW_ACTION_ID_V1

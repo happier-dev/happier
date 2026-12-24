@@ -15885,6 +15885,8 @@ const es: ProviderCollectionCopy = {
         advancedSummary: 'Disponibilidad, uso compartido y endpoints',
         editConnection: 'Editar conexión',
         editDescription: 'Los cambios se aplican a las sesiones que empiecen después. Su clave y sus modelos siguen en su página.',
+        turnOnTitle: "Activar proveedor",
+        turnOffTitle: "Desactivar proveedor",
         connectedTitle: ({ provider }: { provider: string }) => `${provider} está conectado`,
         connectedHiddenCountDescription: ({ provider, count }: { provider: string; count: number }) => `${count} modelos listos. Están ocultos en el selector por defecto porque ${provider} ofrece muchos modelos que quizá ya tengas. Elige uno cuando quieras desde «Se ejecuta a través de» o muéstralos todos.`,
         connectedHiddenDescription: ({ provider }: { provider: string }) => `Sus modelos están ocultos en el selector por defecto porque ${provider} ofrece muchos modelos que quizá ya tengas. Elige uno cuando quieras desde «Se ejecuta a través de» o muéstralos todos.`,

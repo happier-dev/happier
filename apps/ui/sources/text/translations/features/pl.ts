@@ -16023,6 +16023,8 @@ const pl: ProviderCollectionCopy = {
         advancedSummary: 'Dostępność, udostępnianie i punkty końcowe',
         editConnection: 'Edytuj połączenie',
         editDescription: 'Zmiany dotyczą sesji rozpoczętych później. Klucz i modele zostają na jego stronie.',
+        turnOnTitle: "Włącz dostawcę",
+        turnOffTitle: "Wyłącz dostawcę",
         connectedTitle: ({ provider }: { provider: string }) => `${provider} jest połączony`,
         connectedHiddenCountDescription: ({ provider, count }: { provider: string; count: number }) => `Gotowe modele: ${count}. Domyślnie są ukryte w wyborze, bo ${provider} oferuje wiele modeli, które możesz już mieć. Wybierz dowolny w „Działa przez” albo pokaż wszystkie.`,
         connectedHiddenDescription: ({ provider }: { provider: string }) => `Jego modele są domyślnie ukryte w wyborze, bo ${provider} oferuje wiele modeli, które możesz już mieć. Wybierz dowolny w „Działa przez” albo pokaż wszystkie.`,

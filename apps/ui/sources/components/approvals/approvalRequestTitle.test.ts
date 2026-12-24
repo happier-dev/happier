@@ -55,6 +55,14 @@ describe('resolveApprovalRequestTitle', () => {
             content: { v: 1, parts: [{ t: 'text', text: 'Ordinary authored message' }] } } });
         expect(ordinary.title).toBe('Post a discussion message');
     });
+    it('says whether a Provider request turns it on or off', () => {
+        const spec = getActionSpec('providers.connections.enabled.set');
+        const titleFor = (enabled: boolean) => resolveApprovalRequestTitle({ actionId: spec.id, subject: 'OpenRouter', storedTitle: spec.title,
+            actionArgs: { action: 'setEnabled', connectionId: 'pc_a', scope: 'machine', machineId: 'machine-a', enabled } }).title;
+        expect(titleFor(true)).toBe(`${t('settingsProvidersCollection.turnOnTitle')} · OpenRouter`);
+        expect(titleFor(false)).toBe(`${t('settingsProvidersCollection.turnOffTitle')} · OpenRouter`);
+        expect(titleFor(true)).not.toBe(titleFor(false));
+    });
     it('recognizes a stored generated installation title with punctuation instead of repeating its Action', () => {
         const spec = getActionSpec('machines.managed.bootstrap.respond');
         const result = resolveApprovalRequestTitle({ actionId: spec.id, storedTitle: `${spec.title}.` });

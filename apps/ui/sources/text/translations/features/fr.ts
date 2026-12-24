@@ -16021,6 +16021,8 @@ const fr: ProviderCollectionCopy = {
         advancedSummary: 'Disponibilité, partage et points de terminaison',
         editConnection: 'Modifier la connexion',
         editDescription: 'Les modifications s’appliquent aux sessions démarrées ensuite. Sa clé et ses modèles restent sur sa page.',
+        turnOnTitle: "Activer le fournisseur",
+        turnOffTitle: "Désactiver le fournisseur",
         connectedTitle: ({ provider }: { provider: string }) => `${provider} est connecté`,
         connectedHiddenCountDescription: ({ provider, count }: { provider: string; count: number }) => `${count} modèles sont prêts. Ils sont masqués du sélecteur par défaut, car ${provider} propose beaucoup de modèles que tu as peut-être déjà. Choisis-en un à tout moment depuis « Passe par », ou affiche-les tous.`,
         connectedHiddenDescription: ({ provider }: { provider: string }) => `Ses modèles sont masqués du sélecteur par défaut, car ${provider} propose beaucoup de modèles que tu as peut-être déjà. Choisis-en un à tout moment depuis « Passe par », ou affiche-les tous.`,
