@@ -38,7 +38,6 @@
 
 import * as React from 'react';
 import { GITHUB_COMMENT_COUNT_FACT_ID_V1 } from '../triage/mapping/facts.js';
-import { GITHUB_RESPONSE_FAILURE_CODE } from '../observations/githubResponseFailure.js';
 import { formatUsageDurationCompact, HappierReviewRoundChanges } from '@happier-dev/plugin-ui/components';
 import { formatGithubNumber } from './githubIntlCache.js';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
@@ -105,6 +104,7 @@ import { GithubChecksRunDrilldown } from './detail/checksRunDrilldown.js';
 import { GithubReadFailure, GithubReadFailureDetails } from './detail/readFailure.js';
 import { PullRequestReviewPublicationWrite, SingleProposalPublicationWrite, singleProposalPublicationApplies } from './detail/reviewPublicationControls.js';
 import { useGithubWrite, type GithubObservedEntryHandlerV1, type GithubWriteControllerV1 } from './detail/useGithubWrite.js';
+import { describeGithubWriteFailure, githubOperationCapabilityReason, UnavailableOperationWrite } from './detail/writeFeedback.js';
 import { GithubEntryPropertyPicker } from './detail/entryPropertyPicker.js';
 import { GithubIssueNotifications } from './detail/notifications.js';
 import { TriageHappierReviewSummary } from '@happier-dev/triage-sources/ui';
@@ -395,33 +395,6 @@ function RefreshRow({
  * confirmed, would invite exactly the blind retry the write contract forbids.
  */
 
-/** The settled answer one write owes the reader who pressed it. */
-function describeGithubWriteFailure(
-  failure: TriageSourceFailureV1,
-  text: PluginTranslate,
-  locale: string,
-  fallback: string,
-  uncertain = false,
-): string {
-  if (failure.class === 'rateLimit') {
-    const time = failure.retryNotBeforeMs === undefined
-      ? null
-      : formatTimestamp(locale, failure.retryNotBeforeMs, 'absolute', failure.retryNotBeforeMs);
-    if (uncertain) {
-      return time === null
-        ? text('plugins.github.ui.mutations.rate.uncertain', 'GitHub is limiting requests. This change may not have gone through. Open this entry again to check.')
-        : text('plugins.github.ui.mutations.rate.uncertainUntil', 'GitHub is limiting requests until {time}. This change may not have gone through. Open this entry again to check.', { time });
-    }
-    return time === null
-      ? text('plugins.github.ui.mutations.rate.limited', 'GitHub is limiting requests.')
-      : text('plugins.github.ui.mutations.rate.limitedUntil', 'GitHub is limiting requests until {time}.', { time });
-  }
-  if (failure.code === GITHUB_RESPONSE_FAILURE_CODE.reviewOwnPullRequest && failure.detail !== undefined) {
-    return text(`plugins.triage.sourceFailure.${failure.code}`, failure.detail);
-  }
-  return failureDescription(failure, fallback, text);
-}
-
 function readGithubUncertainWriteAdvice(text: PluginTranslate): string {
   return text(
     'plugins.github.ui.mutations.uncertain.description',
@@ -443,46 +416,6 @@ function WriteOutcome({
     return <Banner tone={presentation.tone}
       title={presentation.titleKey === undefined ? presentation.title : text(presentation.titleKey, presentation.title)}
       description={[description, ...(outcome.kind === 'refused' ? outcome.unmetRequirements?.map((requirement) => requirement.label) ?? [] : [])].join(' · ')} />;
-  }
-  if (outcome.kind === 'publication') {
-    const fullyPublished = outcome.publishedCount === outcome.totalCount
-      && outcome.uncertainCount === 0
-      && outcome.failedCount === 0
-      && (outcome.verdict === 'published' || outcome.verdict === 'notRequested');
-    const verdict = outcome.verdict === 'notRequested'
-      ? text('plugins.github.ui.mutations.review.outcome.verdict.notRequested', 'No verdict requested')
-      : outcome.verdict === 'published'
-        ? text('plugins.github.ui.mutations.review.outcome.verdict.published', 'Verdict published')
-        : outcome.verdict === 'uncertain'
-          ? text('plugins.github.ui.mutations.review.outcome.verdict.uncertain', 'Verdict unconfirmed')
-          : text('plugins.github.ui.mutations.review.outcome.verdict.failed', 'Verdict not published');
-    const exact = outcome.totalCount === 0
-      ? verdict
-      : text(
-        'plugins.github.ui.mutations.review.outcome.exact',
-        '{published}/{total} review comments published; {uncertain} unconfirmed; {failed} not published. {verdict}.',
-        {
-          published: outcome.publishedCount,
-          total: outcome.totalCount,
-          uncertain: outcome.uncertainCount,
-          failed: outcome.failedCount,
-          verdict,
-        },
-      );
-    const hasUncertainty = outcome.uncertainCount > 0 || outcome.verdict === 'uncertain';
-    return (
-      <Banner
-        tone={fullyPublished ? 'secondary' : 'warning'}
-        title={fullyPublished
-          ? text('plugins.github.ui.mutations.review.outcome.published', 'Review published')
-          : hasUncertainty
-            ? text('plugins.github.ui.mutations.uncertain', 'Outcome unknown')
-            : text('plugins.github.ui.mutations.review.outcome.partial', 'Review partially published')}
-        description={outcome.failure === null
-          ? exact
-          : `${exact} ${describeGithubWriteFailure(outcome.failure, text, locale, '')}`.trim()}
-      />
-    );
   }
   if (outcome.kind === 'applied') {
     return outcome.effect === 'changed'
@@ -1082,11 +1015,9 @@ function IssueWrites({
       >
         <Stack gap="medium">
           {publication ? <SingleProposalPublicationWrite
-            WriteControl={ExactWrite}
             input={input}
             publicationProposals={publicationProposals}
             kind="issue-comment"
-            onObserved={onObserved}
             capabilities={capabilities}
           /> : null}
           {reopenOffered
@@ -1726,51 +1657,6 @@ function GithubNotifications({ input, overview, onObserved, capabilities }: Read
   );
 }
 
-function githubOperationCapabilityReason(
-  text: PluginTranslate,
-  capabilities: GithubReadStateV1<GithubRepositoryCapabilitiesV1>,
-  operation: keyof GithubRepositoryCapabilitiesV1['operations'],
-): string | null {
-  // A missing preflight is not a prohibition. The confirmed Action remains the
-  // authority and already returns GitHub's typed permission failure. Only a
-  // decisive provider fact disables an operation before dispatch.
-  if (capabilities.kind !== 'ready') return null;
-  const availability = capabilities.value.operations[operation];
-  if (availability === undefined || availability.kind === 'available') return null;
-  if (availability.code === 'repository_archived') {
-    return text('plugins.github.ui.capabilities.archived', 'This repository is archived.');
-  }
-  if (availability.code === 'repository_unsupported') {
-    return text('plugins.github.ui.capabilities.unsupported', 'This repository does not support this change.');
-  }
-  return null;
-}
-
-function UnavailableOperationWrite({
-  title,
-  titleKey,
-  reason,
-  variant = 'secondary',
-}: Readonly<{
-  title: string;
-  titleKey?: string;
-  reason: string;
-  variant?: 'primary' | 'secondary';
-}>): React.ReactElement {
-  return (
-    <Stack gap="small">
-      <Button
-        title={title}
-        titleKey={titleKey}
-        variant={variant}
-        disabled
-        onPress={() => {}}
-      />
-      <Text variant="micro" tone="neutral" value={reason} />
-    </Stack>
-  );
-}
-
 /**
  * The write controls as their own panel (r0.42): the Triage detail places them
  * in its header, beside its entry actions, rather than inside Overview. The
@@ -1939,9 +1825,7 @@ function WritesSection({
               ? (
                 <>
                   <PullRequestReviewPublicationWrite
-                    WriteControl={ExactWrite}
                     input={input}
-                    onObserved={onObserved}
                     publicationProposals={publicationProposals}
                     capabilities={capabilities}
                     open={publishing}
@@ -3822,12 +3706,10 @@ function ThreadFeedbackFinding({
         <GithubSuggestionApply input={input}
           suggestions={visibleReplies.flatMap((reply) => reply.suggestions ?? [])} />
         <SingleProposalPublicationWrite
-          WriteControl={ExactWrite}
           input={input}
           publicationProposals={publicationProposals}
           kind="thread-reply"
           threadId={finding.id}
-          onObserved={onObserved}
           capabilities={capabilities}
         />
       </Stack>

@@ -131,6 +131,7 @@ async function mountDetail(
               items: [{
                 id: 'review-comment-1',
                 body: 'Please keep this invariant explicit.',
+                state: 'proposed',
                 serverRevision: 3,
                 anchor: { kind: 'line', filePath: 'src/index.ts', line: 12, side: 'after' },
                 snapshot: {
@@ -143,6 +144,7 @@ async function mountDetail(
                 },
                 linkedRefs: [{ kind: 'pullRequest', url: FIXTURE.detailInput.observation.locator.webUrl }],
               }, ...extraProposals.map((extra) => ({
+                state: 'proposed',
                 serverRevision: 3,
                 anchor: { kind: 'line', filePath: 'src/index.ts', line: 14, side: 'after' },
                 snapshot: {
@@ -200,7 +202,7 @@ describe('the mounted Bitbucket Cloud pull-request writes', () => {
     } as unknown as JsonValue);
 
     await act(async () => detail.press(await detail.getByRole('button', { name: 'Publish review' })));
-    await expect(Promise.resolve(detail.controls.presentation('Submit review'))).resolves.toBeDefined();
+    await expect(Promise.resolve(detail.controls.presentation('Publish 1 comment'))).resolves.toBeDefined();
     await expect(Promise.resolve(detail.controls.presentation('Publish comment'))).resolves.toBeDefined();
     await act(async () => detail.controls.press('Publish comment'));
     expect(recordedWrites()).toHaveLength(1);
@@ -262,10 +264,10 @@ describe('the mounted Bitbucket Cloud pull-request writes', () => {
       .resolves.toMatchObject({ state: { checked: false } });
     await expect(detail.findByRole('checkbox', { name: 'Please keep this invariant explicit.' }))
       .resolves.toMatchObject({ state: { checked: true } });
-    const field = document.querySelector<HTMLInputElement>('input[aria-label="Review summary"]');
+    const field = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Review summary"]');
     expect(field).not.toBeNull();
     await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Looks right once the invariant is named.');
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'Looks right once the invariant is named.');
       field!.dispatchEvent(new Event('input', { bubbles: true }));
     });
     await expect(detail.getByText('Preview of the summary on Bitbucket')).resolves.toBeDefined();
@@ -273,11 +275,28 @@ describe('the mounted Bitbucket Cloud pull-request writes', () => {
     await act(async () => detail.press(await detail.getByRole('button', { name: 'Cancel' })));
     await act(async () => detail.press(await detail.getByRole('button', { name: 'Publish review' })));
     await expect(detail.getByText('Preview of the summary on Bitbucket')).resolves.toBeDefined();
-    await act(async () => detail.controls.press('Submit review'));
+    await act(async () => detail.controls.press('Publish 1 comment'));
     const submitted = recordedWrites().at(-1) as { input: { publicationPlan: { entries: { happierCommentId: string }[]; verdict: { body: string } } } };
     expect(submitted.input.publicationPlan.entries.map((entry) => entry.happierCommentId)).toEqual(['review-comment-1']);
     expect(submitted.input.publicationPlan.verdict.body).toContain('Looks right once the invariant is named.');
     expect(submitted.input.publicationPlan.verdict.body).toContain('Reviewed with Happier');
+  });
+
+  it('reads the pull request again and holds every publish control after an unreadable answer', async () => {
+    readResults = { [BITBUCKET_TRIAGE_DETAIL_ACTION_IDS.listComments]: commentsResult([{ id: '9001', resolution: 'unresolved' }]) };
+    nextResult = { kind: 'unexpected-publication-result' } as JsonValue;
+    const detail = await mountDetail({
+      ...FIXTURE.detailInput,
+      linkedSessions: [{ sessionId: 'session-review-1', displayTitle: 'Review this pull request' }],
+    } as unknown as JsonValue);
+    await act(async () => detail.press(await detail.getByRole('button', { name: 'Publish review' })));
+    await act(async () => detail.controls.press('Publish comment'));
+    expect(completedMutations).toBe(1);
+    expect(detail.controls.presentation('Publish comment')?.disabled).toBe(true);
+    await detail.press(await detail.getByRole('tab', { name: 'Activity' }));
+    await act(async () => detail.controls.press('Post reply'));
+    expect(completedMutations).toBe(2);
+    expect(detail.controls.presentation('Post reply')?.disabled).toBe(true);
   });
 
   it('localizes the review publication outcome counts instead of composing English chrome', async () => {
@@ -297,14 +316,15 @@ describe('the mounted Bitbucket Cloud pull-request writes', () => {
       ...FIXTURE.detailInput,
       linkedSessions: [{ sessionId: 'session-review-1', displayTitle: 'Review this pull request' }],
     } as unknown as JsonValue, {
-      'plugins.bitbucket.ui.mutations.review.outcomeCounts': '{published} publié · {uncertain} incertain · {failed} non publié',
+      'plugins.triage.publication.result.counts': '{published}/{total} publié · {uncertain} incertain · {failed} non publié · {verdict}',
+      'plugins.triage.publication.result.verdict.notRequested': 'aucun verdict',
     });
 
     await act(async () => detail.press(await detail.getByRole('button', { name: 'Publish review' })));
     await act(async () => detail.controls.press('Publish comment'));
 
-    await expect(detail.queryByText('1 publié · 0 incertain · 0 non publié')).resolves.toBeDefined();
-    await expect(detail.queryByText('1 published')).resolves.toBeUndefined();
+    await expect(detail.queryByText('1/1 publié · 0 incertain · 0 non publié · aucun verdict')).resolves.toBeDefined();
+    await expect(detail.queryByText('No verdict requested')).resolves.toBeUndefined();
   });
 
   it('hands an applied write to the target-owned re-observation seam', async () => {

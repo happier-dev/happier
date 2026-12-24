@@ -62,7 +62,7 @@ export type TriageSourceWriteSettlementV1 =
   | Readonly<{ kind: 'approval' }>;
 
 /** A declined confirmation, a cancelled preparation or a retired mount ran nothing. */
-function ranNothing(code: string): boolean {
+export function triageSourceWriteRanNothing(code: string): boolean {
   return (
     code === 'stale_surface' ||
     code === 'cancelled' ||
@@ -81,7 +81,7 @@ function projectTransportFailure({ code, message, requestId, effectAttempted }: 
 }): TriageSourceWriteSettlementV1 | null {
   const transportFailure = { code, ...(requestId === undefined ? {} : { requestId }) };
   if (isActionOutcomeUnknownErrorCodeV1(code) || effectAttempted === true) return { kind: 'uncertain', transportFailure };
-  if (ranNothing(code)) return null;
+  if (triageSourceWriteRanNothing(code)) return null;
   return { kind: 'failed', message, transportFailure };
 }
 

@@ -99,6 +99,7 @@ describe('the GitLab surface catalog', () => {
   it('localizes the mounted publication, mutation, file, and discussion chrome', () => {
     const localizedChromeKeys = Object.keys(ENGLISH).filter((key) => (
       key.startsWith('plugins.gitlab.ui.publication.')
+      || key.startsWith('plugins.triage.publication.')
       || key.startsWith('plugins.gitlab.ui.files.')
       || key.startsWith('plugins.gitlab.ui.discussion.')
       || key.startsWith('plugins.gitlab.ui.mutations.issue.')

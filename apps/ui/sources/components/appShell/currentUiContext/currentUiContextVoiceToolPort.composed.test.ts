@@ -2346,7 +2346,7 @@ describe('current UI context Voice tool port', () => {
                 }), isCurrent: lifetime.isCurrent });
                 if (!scope) throw new Error('Expected the Account review renderer scope');
                 sheet = await publication.mountGithubReviewPublication({ mountId, scope });
-                expect(await sheet.getByRole('textbox', { name: 'Summary' })).toHaveProperty('value', '');
+                expect(await sheet.getByRole('textbox', { name: 'Review summary' })).toHaveProperty('value', '');
             }
             const read = await executeCurrentUiContextAction({ actionId: 'ui.current_context.read', input: {}, context: { surface: 'agent' } });
             if (!read?.ok) throw new Error('Expected current mounted UI context');
@@ -2389,12 +2389,12 @@ describe('current UI context Voice tool port', () => {
             expect(answered).toEqual({ ok: true, result: { status } });
             expect(handler).toHaveBeenCalledTimes(1);
             if (sheet && operation?.kind === 'setPublicationSummary') {
-                expect(await sheet.getByRole('textbox', { name: 'Summary' })).toHaveProperty('value', operation.summary);
+                expect(await sheet.getByRole('textbox', { name: 'Review summary' })).toHaveProperty('value', operation.summary);
                 await act(async () => {
                     expect(await invoke({ ...request, input: { mountId, operation: { ...operation, summary: '' } } }))
                         .toEqual({ ok: true, result: { status: 'applied' } });
                 });
-                expect(await sheet.getByRole('textbox', { name: 'Summary' })).toHaveProperty('value', '');
+                expect(await sheet.getByRole('textbox', { name: 'Review summary' })).toHaveProperty('value', '');
                 await sheet.dispose();
                 sheet = undefined;
                 expect(await invoke(request)).toEqual({ ok: true, result: { status: 'unavailable' } });

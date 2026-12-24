@@ -137,6 +137,11 @@ describe('GitLab GitlabMergeRequestPublicationControls performance contracts', (
         adapter: createPluginUiRnwSemanticSurfaceAdapter(),
         handlers: {
           actionControl: actionHost.handler,
+          executeAction: async ({ action, input }) => {
+            if (action !== 'review.publication.preview') throw new Error('Expected the publication Preview Action');
+            return { status: 'current', roundOrdinal: 1, reviewedHead: HEAD, supportedVerdicts: ['comment', 'approve', 'requestChanges'],
+              commentIds: (input as { commentIds: string[] }).commentIds, findings: [] };
+          },
           readResource: async ({ resource }) => {
             if ('hostRead' in resource && resource.hostRead === 'review.get') reviewGetCalls.push(resource);
             return {
@@ -167,8 +172,8 @@ describe('GitLab GitlabMergeRequestPublicationControls performance contracts', (
     buildEntrySpy.mockClear();
     serializeSummarySpy.mockClear();
 
-    // Type 10 characters into Summary
-    const box = [...document.querySelectorAll('textarea')].find((area) => area.getAttribute('aria-label') === 'Summary');
+    // Type 10 characters into the summary
+    const box = [...document.querySelectorAll('textarea')].find((area) => area.getAttribute('aria-label') === 'Review summary');
     expect(box).toBeDefined();
     let text = '';
     for (const ch of 'Looks good') {

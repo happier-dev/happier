@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import type { ReviewCommentV1 } from '@happier-dev/plugin-sdk/reviews';
 import type { TriageDetailSurfaceInputV1 } from '@happier-dev/triage-protocol/v1';
 import { describe, expect, it } from 'vitest';
@@ -155,11 +154,5 @@ describe('GitLab mounted review publication input builders', () => {
           verdict: null,
         },
       });
-  });
-
-  it('uses a plain multiline Form.TextField rather than eagerly importing MarkdownEditor for the Publish summary', () => {
-    const source = readFileSync(new URL('./reviewPublicationControls.tsx', import.meta.url), 'utf8');
-    expect(source).not.toContain('MarkdownEditor');
-    expect(source).toMatch(/summary=\{<Form\.TextField[\s\S]*multiline/);
   });
 });

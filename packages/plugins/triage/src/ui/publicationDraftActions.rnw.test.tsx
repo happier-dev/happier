@@ -123,7 +123,7 @@ async function mountPublishSheet(forge: Forge, emptyFirstPage = false) {
   const publishedInputs: unknown[] = [];
   const actionControls = createPluginUiActionControlTestHost(async ({ input: prepared }) => {
     publishedInputs.push(prepared);
-    return { ok: true, result: { kind: 'rejected', reason: 'provider-rejected' } };
+    return { ok: true, result: { kind: 'rejected', reason: forge === 'azure-devops' ? 'head-advanced' : 'head_advanced' } };
   });
 
   function SheetPublication() {
@@ -143,7 +143,7 @@ async function mountPublishSheet(forge: Forge, emptyFirstPage = false) {
       ? <GitlabMergeRequestPublicationControls input={input} proposals={proposals} open={open} onOpenChange={setOpen} />
       : <PullRequestReviewPublicationWrite
           input={input} publicationProposals={proposals} open={open} onOpenChange={setOpen}
-          WriteControl={() => null} onObserved={() => {}} capabilities={{ kind: 'loading' }}
+          capabilities={{ kind: 'loading' }}
         />;
   }
   // What an agent's current-context command runs: the declared mounted Action, parsing its declared input.
@@ -288,12 +288,7 @@ async function mountPublishSheet(forge: Forge, emptyFirstPage = false) {
 }
 
 describe('the Publish sheet draft as agent Actions', () => {
-  it.each([
-    ['gitlab', 'Summary'],
-    ['github', 'Summary'],
-    ['bitbucket', 'Review summary'],
-    ['azure-devops', 'Review summary'],
-  ] as const)('edits the same mounted publication draft on %s', async (forge, summaryLabel) => {
+  it.each(['gitlab', 'github', 'bitbucket', 'azure-devops'] as const)('edits the same mounted publication draft on %s', async (forge) => {
     const sheet = await mountPublishSheet(forge);
     const finding = (proposalId: string) =>
       sheet
@@ -326,31 +321,25 @@ describe('the Publish sheet draft as agent Actions', () => {
       .resolves.toMatchObject({ state: { checked: true } });
 
     // Once a verdict carries a summary, the walkthrough fold has its command too, through the same Action.
-    await changeVerdictAndSummary(sheet, summaryLabel);
+    await changeVerdictAndSummary(sheet);
     const walkthrough = () => sheet.commands().find((row) => row.operation.kind === 'setPublicationWalkthroughIncluded');
     await vi.waitFor(() => expect(walkthrough()?.operation).toMatchObject({ included: false }));
-    // Bitbucket and Azure DevOps publish the plan from the sheet's own Action.
-    const submitsPlan = forge === 'bitbucket' || forge === 'azure-devops';
     const submit = async () => {
-      await act(async () => { await sheet.actionControls.press('Submit review'); });
+      await act(async () => { await sheet.actionControls.press('Publish 1 comment'); });
       const payload = sheet.publishedInputs.at(-1);
       expect(payload).toMatchObject({
         publicationPlan: { entries: [{ happierCommentId: 'c2' }], verdict: { kind: 'comment' } },
       });
       return (payload as { publicationPlan: { verdict: { body: string } } }).publicationPlan.verdict.body;
     };
-    if (submitsPlan) {
-      await act(async () => {
-        expect(await sheet.invoke({ kind: 'setPublicationSummary', summary: 'A verdict with evidence.' }))
-          .toEqual({ status: 'applied' });
-      });
-      expect(await submit()).toContain('Retry ownership');
-    }
+    await act(async () => {
+      expect(await sheet.invoke({ kind: 'setPublicationSummary', summary: 'A verdict with evidence.' }))
+        .toEqual({ status: 'applied' });
+    });
+    expect(await submit()).toContain('Retry ownership');
     await act(async () => { expect(await sheet.invoke(walkthrough()!.operation)).toEqual({ status: 'applied' }); });
-    if (submitsPlan) {
-      expect(await submit()).not.toContain('Retry ownership');
-      expect(sheet.publishedInputs).toHaveLength(2);
-    }
+    expect(await submit()).not.toContain('Retry ownership');
+    expect(sheet.publishedInputs).toHaveLength(2);
     await expect(sheet.page.getByRole('switch', { name: 'Include the walkthrough' }))
       .resolves.toMatchObject({ state: { checked: false } });
     expect(walkthrough()?.operation).toMatchObject({ included: true });
@@ -361,12 +350,8 @@ describe('the Publish sheet draft as agent Actions', () => {
       .resolves.toEqual({ status: 'unavailable' });
   });
 
-  it.each([
-    ['gitlab', 'Read more'],
-    ['github', 'Load more comments'],
-    ['bitbucket', 'Read more'],
-    ['azure-devops', 'Read more'],
-  ] as const)('continues past an empty matching proposals page on %s', async (forge, label) => {
+  it.each(['gitlab', 'github', 'bitbucket', 'azure-devops'] as const)('continues past an empty matching proposals page on %s', async (forge) => {
+    const label = 'Read more';
     const draft = await mountPublishSheet(forge, true);
     await vi.waitFor(() => expect(draft.proposalRequests).toHaveLength(1));
     await draft.page.getByRole('button', { name: label });
@@ -387,12 +372,13 @@ describe('the Publish sheet draft as agent Actions', () => {
   });
 
   it.each([
-    ['github', 'Summary', false],
-    ['bitbucket', 'Review summary', false],
-    ['azure-devops', 'Review summary', true],
-  ] as const)('edits the visible verdict and summary on %s', async (forge, summaryLabel, offersNoVerdict) => {
+    ['github', false],
+    ['gitlab', true],
+    ['bitbucket', false],
+    ['azure-devops', true],
+  ] as const)('edits the visible verdict and summary on %s', async (forge, offersNoVerdict) => {
     const sheet = await mountPublishSheet(forge);
-    await changeVerdictAndSummary(sheet, summaryLabel);
+    await changeVerdictAndSummary(sheet);
     await act(async () => {
       expect(await sheet.invoke({ kind: 'setPublicationVerdict', verdict: 'requestChanges' })).toEqual({ status: 'applied' });
       expect(await sheet.invoke({ kind: 'setPublicationVerdict', verdict: 'none' }))
@@ -403,7 +389,7 @@ describe('the Publish sheet draft as agent Actions', () => {
   });
 });
 
-async function changeVerdictAndSummary(sheet: Awaited<ReturnType<typeof mountPublishSheet>>, summaryLabel: string) {
+async function changeVerdictAndSummary(sheet: Awaited<ReturnType<typeof mountPublishSheet>>) {
   const operation = { kind: 'setPublicationVerdict', verdict: 'approve' } as const;
   expect(sheet.commands().map((row) => row.operation)).toContainEqual(operation);
   await act(async () => {
@@ -412,21 +398,19 @@ async function changeVerdictAndSummary(sheet: Awaited<ReturnType<typeof mountPub
   await expect(sheet.page.getByRole('radio', { name: 'Approve' }))
     .resolves.toMatchObject({ state: { checked: true } });
 
-  const summary = summaryLabel === 'Summary'
-    ? '**Retry ownership**\n\nThe scheduler now owns retries.'
-    : '**Retry ownership** belongs to the scheduler.';
+  const summary = '**Retry ownership**\n\nThe scheduler now owns retries.';
   await act(async () => {
     expect(await sheet.invoke({ kind: 'setPublicationSummary', summary: 'Draft to replace' })).toEqual({ status: 'applied' });
     expect(await sheet.invoke({ kind: 'setPublicationSummary', summary })).toEqual({ status: 'applied' });
   });
-  await expect(sheet.page.getByRole('textbox', { name: summaryLabel })).resolves.toMatchObject({ value: summary });
+  await expect(sheet.page.getByRole('textbox', { name: 'Review summary' })).resolves.toMatchObject({ value: summary });
   const clear = { kind: 'setPublicationSummary', summary: '' } as const;
   expect(sheet.commands().map((row) => row.operation)).toContainEqual(clear);
   await act(async () => {
     expect(await sheet.invoke(clear)).toEqual({ status: 'applied' });
     expect(await sheet.invoke({ kind: 'setPublicationVerdict', verdict: 'comment' })).toEqual({ status: 'applied' });
   });
-  await expect(sheet.page.getByRole('textbox', { name: summaryLabel })).resolves.toMatchObject({ value: '' });
+  await expect(sheet.page.getByRole('textbox', { name: 'Review summary' })).resolves.toMatchObject({ value: '' });
   await expect(sheet.page.getByRole('radio', { name: 'Comment' }))
     .resolves.toMatchObject({ state: { checked: true } });
 }

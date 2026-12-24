@@ -153,6 +153,7 @@ const LOCAL_REF = {
 const REVIEW_PROPOSAL = {
   id: 'azure-review-comment-1',
   body: 'Please keep this branch explicit.',
+  state: 'proposed',
   serverRevision: 3,
   anchor: { kind: 'line', filePath: '/src/retained.ts', line: 12, side: 'after' },
   snapshot: {
@@ -687,10 +688,10 @@ describe('the mounted Azure DevOps review publication', () => {
     await expect(detail.getByRole('checkbox', { name: 'Please keep this branch explicit.' }))
       .resolves.toMatchObject({ state: { checked: true } });
     await act(async () => detail.press(await detail.getByRole('radio', { name: 'Comment' })));
-    const field = document.querySelector<HTMLInputElement>('input[aria-label="Review summary"]');
+    const field = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Review summary"]');
     expect(field).not.toBeNull();
     await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Keep the branch named before merging.');
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'Keep the branch named before merging.');
       field!.dispatchEvent(new Event('input', { bubbles: true }));
     });
     await expect(detail.getByText('Preview of the summary on Azure DevOps')).resolves.toBeDefined();
@@ -698,7 +699,7 @@ describe('the mounted Azure DevOps review publication', () => {
     await act(async () => detail.press(await detail.getByRole('button', { name: 'Cancel' })));
     await act(async () => detail.press(await detail.getByRole('button', { name: 'Publish review' })));
     await expect(detail.getByText('Preview of the summary on Azure DevOps')).resolves.toBeDefined();
-    await act(async () => detail.controls.press('Submit review'));
+    await act(async () => detail.controls.press('Publish 1 comment'));
     const submitted = recordedWrites().at(-1) as { input: { publicationPlan: { entries: { happierCommentId: string }[]; verdict: { body: string } } } };
     expect(submitted.input.publicationPlan.entries.map((entry) => entry.happierCommentId)).toEqual(['azure-review-comment-1']);
     expect(submitted.input.publicationPlan.verdict.body).toContain('Keep the branch named before merging.');
@@ -733,34 +734,6 @@ describe('the mounted Azure DevOps review publication', () => {
     });
   });
 
-  it('renders exact partial counts and keeps an uncertain verdict separate', async () => {
-    nextResult = {
-      kind: 'settled',
-      publication: {
-        publicationPlanId: 'P'.repeat(43),
-        entries: [{
-          happierCommentId: 'azure-review-comment-1',
-          publicationCorrelationId: 'A'.repeat(43),
-          outcome: { kind: 'published', externalRef: 'thread:41' },
-        }],
-        verdict: {
-          publicationCorrelationId: 'V'.repeat(43),
-          outcome: { kind: 'uncertain' },
-        },
-      },
-    } as unknown as JsonValue;
-    const detail = await mountDetail(REVIEW_INPUT);
-    await act(async () => detail.press(await detail.getByRole('button', { name: 'Publish review' })));
-
-    await act(async () => detail.controls.press('Submit review'));
-
-    await expect(detail.queryByText(
-      '1/1 comments published; 0 unconfirmed; 0 failed; 0 not attempted. Verdict: uncertain.',
-    )).resolves.toBeDefined();
-    await expect(detail.queryByText('Publication outcome unknown')).resolves.toBeDefined();
-    expect(completedMutations).toBe(1);
-  });
-
   it('re-observes when a failed vote still left the confirmed review summary visible', async () => {
     nextResult = {
       kind: 'settled',
@@ -784,28 +757,33 @@ describe('the mounted Azure DevOps review publication', () => {
     const detail = await mountDetail(REVIEW_INPUT);
     await act(async () => detail.press(await detail.getByRole('button', { name: 'Publish review' })));
 
-    await act(async () => detail.controls.press('Submit review'));
+    await act(async () => detail.controls.press('Publish 1 comment'));
 
     await expect(detail.queryByText(
-      '1/1 comments published; 0 unconfirmed; 0 failed; 0 not attempted. Verdict: failed. The review summary was published.',
+      '1/1 review comments published; 0 unconfirmed; 0 not published. Verdict not published. The review summary was published.',
     )).resolves.toBeDefined();
     expect(completedMutations).toBe(1);
   });
 
   it('re-observes and prevents a repeat when a success result is unreadable', async () => {
+    readResults = { [AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS.readThreads]: THREADS_RESULT };
     nextResult = { kind: 'unexpected-publication-result' } as unknown as JsonValue;
     const detail = await mountDetail(REVIEW_INPUT);
     await act(async () => detail.press(await detail.getByRole('button', { name: 'Publish review' })));
 
     await act(async () => detail.controls.press('Publish as new thread'));
 
-    await expect(detail.queryByText(
-      'This build could not read what Azure DevOps answered.',
-    )).resolves.toBeDefined();
-    await expect(Promise.resolve(detail.controls.presentation('Publish as new thread'))).resolves.toMatchObject({
-      disabled: true,
-    });
+    await expect(detail.queryByText('The publication result is unreadable')).resolves.toBeDefined();
+    expect(detail.controls.presentation('Publish as new thread')?.disabled).toBe(true);
+    expect(detail.controls.presentation('Publish 1 comment')?.disabled).toBe(true);
     expect(completedMutations).toBe(1);
+
+    await detail.press(await detail.getByRole('tab', { name: 'Activity' }));
+    await detail.press(await detail.getByRole('button', { name: 'Reply to thread 7' }));
+    await detail.press(await detail.getByRole('radio', { name: 'Please keep this branch explicit.' }));
+    await act(async () => detail.controls.press('Publish reply'));
+    expect(detail.controls.presentation('Publish reply')?.disabled).toBe(true);
+    expect(completedMutations).toBe(2);
   });
 });
 

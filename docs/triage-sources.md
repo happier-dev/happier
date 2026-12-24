@@ -1984,6 +1984,15 @@ accompanies the verdict summary when available. The controls read another
 proposal page on request, including when the current page has no matching
 findings. Publishing is a separate action.
 
+The four forges share one Publish step from `@happier-dev/triage-sources/ui`:
+`useTriageReviewPublicationFormV1` owns the draft, the preview and why Publish
+is blocked, and `useTriageReviewPublicationActionV1` owns what an answer means,
+for reviews, single comments and replies. A forge supplies its Action input, its
+result schema and the wording only it has. When an answer leaves it open whether
+something was published, including one this build cannot read, the entry is read
+again and the control stays disabled until the entry is reopened. A refusal
+before sending does neither.
+
 When GitHub declines an approval or request for changes on the reviewer's own
 pull request, publication reports `github_review_own_pull_request`. The reviewer
 can choose a comment verdict or ask another account to review. The publication

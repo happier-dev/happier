@@ -439,7 +439,7 @@ async function openPublication(detail: PluginUiTestkit): Promise<void> {
 
 /** The Publish step's summary, typed the way the Markdown editor takes it. */
 async function writePublicationSummary(markdown: string): Promise<void> {
-  const box = [...document.querySelectorAll('textarea')].find((area) => area.getAttribute('aria-label') === 'Summary');
+  const box = [...document.querySelectorAll('textarea')].find((area) => area.getAttribute('aria-label') === 'Review summary');
   if (!box) throw new Error('Expected the Publish summary editor');
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box, markdown);
@@ -460,10 +460,9 @@ async function waitForPublicationProposalRead(
     }, { timeout: 5_000 });
   } catch (error) {
     const status = {
-      loading: await detail.queryByText('Reading review proposals…') !== undefined,
-      failed: await detail.queryByText('Review proposals are unavailable') !== undefined,
-      empty: await detail.queryByText('No proposed review comment is linked to this pull request yet.') !== undefined
-        || await detail.queryByText('No proposed review comment is linked to this entry yet.') !== undefined,
+      loading: await detail.queryByText('Reading proposed review comments…') !== undefined,
+      failed: await detail.queryByText('Proposed review comments are unavailable') !== undefined,
+      empty: await detail.queryByText('No proposed review comment is linked to this entry yet.') !== undefined,
       listCalls: recorded.filter(({ action }) => action === 'reviews.comments.list').length,
     };
     throw new Error(`proposal read did not expose its returned item: ${JSON.stringify(status)}`, {
@@ -1252,7 +1251,7 @@ describe('the mounted GitHub write controls', () => {
     );
     await waitForPublicationProposalRead(detail);
     // The same Markdown editor GitLab's sheet uses: a multi-line text area, not a one-line field.
-    const box = [...document.querySelectorAll('textarea')].find((area) => area.getAttribute('aria-label') === 'Summary');
+    const box = [...document.querySelectorAll('textarea')].find((area) => area.getAttribute('aria-label') === 'Review summary');
     expect(box).toBeDefined();
     const markdown = 'Two notes before merging.\n\n- Keep the retry state\n- Name the owner';
     await act(async () => {
@@ -1300,13 +1299,28 @@ describe('the mounted GitHub write controls', () => {
       await actionHost(detail).press('Publish 1 comment');
     });
     await expect(detail.getByText(
-      '1/2 review comments published; 1 unconfirmed; 0 not published. Verdict published.',
+      '1/2 review comments published; 1 unconfirmed; 0 not published. Verdict published. Reload this entry before deciding whether to try again.',
     )).resolves.toMatchObject({
-      content: '1/2 review comments published; 1 unconfirmed; 0 not published. Verdict published.',
+      content: '1/2 review comments published; 1 unconfirmed; 0 not published. Verdict published. Reload this entry before deciding whether to try again.',
     });
-    await expect(detail.getByText('Outcome unknown')).resolves.toMatchObject({
-      content: 'Outcome unknown',
-    });
+    await expect(detail.getByText('Publication outcome unknown')).resolves.toBeDefined();
+  });
+
+  it.each([
+    ['pull-request', 'Publish 1 comment'],
+    ['issue', 'Post selected issue comment'],
+  ] as const)('reads the %s again and holds its control after an unreadable answer', async (kind, title) => {
+    const detail = await mountDetail(
+      { presentation: 'active', nativeLabel: 'Open' },
+      kind,
+      [{ sessionId: 'session-review-1', displayTitle: 'Review this pull request' }],
+    );
+    nextResult = { kind: 'unexpected-publication-result' };
+    await waitForPublicationProposalRead(detail, kind === 'issue' ? 'radio' : 'checkbox');
+    if (kind === 'pull-request') await writePublicationSummary('Two notes before merging.');
+    await act(async () => { await actionHost(detail).press(title); });
+    expect(completedMutations).toBe(1);
+    expect(actionHost(detail).presentation(title)?.disabled).toBe(true);
   });
 
   it('discloses the typed Action refusal after publishing a review', async () => {
@@ -1363,7 +1377,7 @@ describe('the mounted GitHub write controls', () => {
     await expect(detail.getByText(
       '0/1 review comments published; 0 unconfirmed; 1 not published. Verdict not published. Ask another account to review.',
     )).resolves.toBeDefined();
-    await expect(detail.queryByText('Outcome unknown')).resolves.toBeUndefined();
+    await expect(detail.queryByText('Publication outcome unknown')).resolves.toBeUndefined();
   });
 
   it('opens an exact linked Session through the incumbent host Action and exposes local failure', async () => {
@@ -1652,7 +1666,7 @@ describe('the mounted GitHub write controls', () => {
     await vi.waitFor(() => expect(actionHost(detail).presentation('Post selected issue comment')).toBeUndefined());
     await expect(detail.queryByText('No proposed review comment is linked to this entry yet.')).resolves.toBeUndefined();
     await expect(detail.queryByText('Change this on GitHub')).resolves.toBeUndefined();
-    await expect(detail.queryByText('Reading review proposals…')).resolves.toBeUndefined();
+    await expect(detail.queryByText('Reading proposed review comments…')).resolves.toBeUndefined();
   });
 
   it('keeps the issue writes section for Reopen alone when nothing is linked to publish', async () => {

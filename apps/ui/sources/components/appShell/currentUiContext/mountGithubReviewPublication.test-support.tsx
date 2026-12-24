@@ -33,8 +33,7 @@ export async function mountGithubReviewPublication({ mountId, scope }: Readonly<
                 <Tabs value="reviews" onValueChange={() => {}} ariaLabel="Pull request">
                     <Tabs.Item value="reviews" title="Reviews">
                         <PullRequestReviewPublicationWrite input={input} open onOpenChange={() => {}}
-                            publicationProposals={proposals}
-                            WriteControl={() => null} onObserved={() => {}} capabilities={{ kind: 'loading' }} />
+                            publicationProposals={proposals} capabilities={{ kind: 'loading' }} />
                     </Tabs.Item>
                 </Tabs>
             </TriageEvidenceDisclosureProvider>

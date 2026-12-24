@@ -6,14 +6,13 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 import { createPluginUiActionControlTestHost, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
-import { Action, defineUiSurface, Tabs } from '@happier-dev/plugin-ui';
+import { defineUiSurface, Tabs } from '@happier-dev/plugin-ui';
 import type { ReviewCommentProposalReadV1 } from '@happier-dev/plugin-ui';
 import type { TriageDetailSurfaceInputV1 } from '@happier-dev/triage-protocol/v1';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { GITHUB_PLUGIN_ID } from '../../observations/githubProviderContracts.js';
 import { PullRequestReviewPublicationWrite } from './reviewPublicationControls.js';
-import { useGithubWrite } from './useGithubWrite.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -106,7 +105,6 @@ describe('GitHub PullRequestReviewPublicationWrite performance contracts', () =>
 
   it('keeps publication demand bounded and refuses the retained draft when the PR head moves', async () => {
     const buildEntrySpy = vi.spyOn(reviewsSdk, 'buildReviewCommentPublicationEntryV1');
-    const parsePlanSpy = vi.spyOn(reviewsSdk, 'parseReviewCommentPublicationPlanV1');
     const serializeSummarySpy = vi.spyOn(reviewsSdk, 'serializeReviewPublicationSummaryForForgeV1');
 
     const reviewGetCalls: unknown[] = [];
@@ -114,13 +112,8 @@ describe('GitHub PullRequestReviewPublicationWrite performance contracts', () =>
     const submittedInputs: unknown[] = [];
     const actionHost = createPluginUiActionControlTestHost(async ({ input }) => {
       submittedInputs.push(input);
-      return { ok: true, result: { kind: 'rejected', reason: 'provider-rejected' } };
+      return { ok: true, result: { kind: 'rejected', reason: 'provider_rejected' } };
     });
-
-    function TestWriteControl({ localId, payload, title, parseResult, onObserved }: any) {
-      const write = useGithubWrite(localId, parseResult, onObserved);
-      return <Action.Control action={write.action} controller={write.controllerFor(payload)} title={title} disabled={payload === null || write.pending} />;
-    }
 
     let setOpenRef!: (next: boolean) => void;
     let setHeadRef!: (head: string) => void;
@@ -140,8 +133,6 @@ describe('GitHub PullRequestReviewPublicationWrite performance contracts', () =>
                   input={head === HEAD ? INPUT : { ...INPUT, observation: { ...INPUT.observation,
                     snapshot: { ...INPUT.observation.snapshot, reviewRevision: { baseSha: BASE, headSha: head, nativeRevision: head } },
                   } }}
-                  WriteControl={TestWriteControl}
-                  onObserved={() => {}}
                   publicationProposals={PROPOSALS}
                   capabilities={{ kind: 'ready', value: { operations: { pullRequestSubmitReview: { supported: true, allowed: true } } } as any }}
                   open={open}
@@ -180,11 +171,10 @@ describe('GitHub PullRequestReviewPublicationWrite performance contracts', () =>
       });
     });
 
-    // (a) Closed: zero evidence demand, zero entry/plan/serialization work
+    // (a) Closed: zero evidence demand, zero entry/serialization work
     expect(reviewGetCalls).toHaveLength(0);
     expect(previewInputs).toHaveLength(0);
     expect(buildEntrySpy).toHaveBeenCalledTimes(0);
-    expect(parsePlanSpy).toHaveBeenCalledTimes(0);
     expect(serializeSummarySpy).toHaveBeenCalledTimes(0);
 
     // (b) Open sheet: evidence read happens once
@@ -196,11 +186,10 @@ describe('GitHub PullRequestReviewPublicationWrite performance contracts', () =>
     }]));
 
     buildEntrySpy.mockClear();
-    parsePlanSpy.mockClear();
     serializeSummarySpy.mockClear();
 
-    // Type 10 characters into Summary
-    const box = [...document.querySelectorAll('textarea')].find((area) => area.getAttribute('aria-label') === 'Summary');
+    // Type 10 characters into the summary
+    const box = [...document.querySelectorAll('textarea')].find((area) => area.getAttribute('aria-label') === 'Review summary');
     expect(box).toBeDefined();
     let text = '';
     for (const ch of 'Looks good') {
@@ -212,13 +201,11 @@ describe('GitHub PullRequestReviewPublicationWrite performance contracts', () =>
     }
 
     expect(buildEntrySpy).toHaveBeenCalledTimes(0);
-    expect(parsePlanSpy).toHaveBeenCalledTimes(0);
     expect(serializeSummarySpy).toHaveBeenCalledTimes(0);
     expect(previewInputs).toHaveLength(1);
 
     // (c) Submit: builds and validates exact wire payload once
     await act(async () => { await actionHost.press('Publish 20 comments'); });
-    expect(parsePlanSpy).toHaveBeenCalledTimes(1);
     expect(serializeSummarySpy).toHaveBeenCalledTimes(1);
     expect(submittedInputs).toHaveLength(1);
     expect(JSON.stringify(submittedInputs[0])).toContain('Looks good');
@@ -246,8 +233,6 @@ describe('GitHub PullRequestReviewPublicationWrite performance contracts', () =>
             <Tabs.Item value="reviews" title="Reviews">
               <PullRequestReviewPublicationWrite
                 input={INPUT}
-                WriteControl={() => null}
-                onObserved={() => {}}
                 publicationProposals={PROPOSALS}
                 capabilities={{ kind: 'ready', value: { operations: { pullRequestSubmitReview: { supported: true, allowed: true } } } as any }}
                 open

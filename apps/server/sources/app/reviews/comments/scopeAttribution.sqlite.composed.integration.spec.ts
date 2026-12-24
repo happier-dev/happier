@@ -439,7 +439,7 @@ it('reopens the Review and GitHub preview with B5 finding history and range qual
                                 function ForgePublication() {
                                     const [open, setOpen] = React.useState(false);
                                     return React.createElement(PullRequestReviewPublicationWrite, {
-                                        input, open, onOpenChange: setOpen, WriteControl: () => null, onObserved() {},
+                                        input, open, onOpenChange: setOpen,
                                         capabilities: { kind: 'loading' }, publicationProposals: { status: 'ready', proposals: [] },
                                     });
                                 }

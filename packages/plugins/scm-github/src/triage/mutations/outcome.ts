@@ -3,7 +3,7 @@ import type { TriageDetailSurfaceInputV1, TriageSourceFailureV1, TriageSourceOpe
 import { describeTriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 import type {
   GithubSkippedRequirementV1, GithubPullRequestMergeResultV1, GithubPullRequestNativeMergeResultV1,
-  GithubPullRequestReviewPublicationResultV1, GithubPullRequestStateResultV1, GithubPullRequestMarkReadyResultV1,
+  GithubPullRequestStateResultV1, GithubPullRequestMarkReadyResultV1,
   GithubPullRequestUpdateBranchResultV1, GithubPullRequestReviewersResultV1, GithubIssueDeltaResultV1,
   GithubPullRequestThreadResolutionResultV1, GithubCommentEditResultV1, GithubCommentCreateResultV1,
   GithubPullRequestMergeActionResultV1, GithubPullRequestNativeMergeActionResultV1, GithubPullRequestMarkReadyActionResultV1,
@@ -55,15 +55,6 @@ export type GithubLegacyMutationOutcomeV1 =
     /** Identity paired with `confirmedState`; prevents another entry's answer driving this UI. */
     confirmedEntryRef: ObservedEntryLocalRef | null;
   }>
-  | Readonly<{
-    kind: 'publication';
-    publishedCount: number;
-    uncertainCount: number;
-    failedCount: number;
-    totalCount: number;
-    verdict: 'published' | 'uncertain' | 'failed' | 'notRequested';
-    failure: TriageSourceFailureV1 | null;
-  }>
   | Readonly<{ kind: 'pending' }>
   | Readonly<{ kind: 'approval' }>
   | Readonly<{ kind: 'refused'; reason: GithubMutationRefusalReasonV1; unmetRequirements?: readonly GithubSkippedRequirementV1[] }>
@@ -83,7 +74,6 @@ export type GithubMutationResultV1 =
   | GithubPullRequestMarkReadyActionResultV1
   | GithubPullRequestMergeResultV1
   | GithubPullRequestNativeMergeResultV1
-  | GithubPullRequestReviewPublicationResultV1
   | GithubPullRequestStateResultV1
   | GithubPullRequestMarkReadyResultV1
   | GithubPullRequestUpdateBranchResultV1
@@ -162,28 +152,6 @@ export function projectGithubMutationOutcomeV1(parsed: GithubMutationResultV1 | 
 export function projectGithubMutationOutcomeV1(
   parsed: GithubMutationResultV1 | GithubSecurityAlertMutationResultV1,
 ): GithubLegacyMutationOutcomeV1 | GithubSecurityAlertMutationOutcomeV1 {
-  if (parsed.kind === 'settled') {
-    const entryOutcomes = parsed.publication.entries.map((entry) => entry.outcome);
-    const publicationVerdict = parsed.publication.verdict;
-    const verdict = 'kind' in publicationVerdict
-      ? 'notRequested' as const
-      : publicationVerdict.outcome.kind === 'published'
-        ? 'published' as const
-        : publicationVerdict.outcome.kind === 'uncertain'
-          ? 'uncertain' as const
-          : 'failed' as const;
-    return Object.freeze({
-      kind: 'publication' as const,
-      publishedCount: entryOutcomes.filter((effect) => effect.kind === 'published').length,
-      uncertainCount: entryOutcomes.filter((effect) => effect.kind === 'uncertain').length,
-      failedCount: entryOutcomes.filter((effect) => (
-        effect.kind === 'failed' || effect.kind === 'skippedPriorFailure'
-      )).length,
-      totalCount: entryOutcomes.length,
-      verdict,
-      failure: parsed.failure ?? null,
-    });
-  }
   if (parsed.kind === 'applied') {
     const confirmedObservation = 'observation' in parsed && parsed.observation?.kind === 'present'
       ? parsed.observation
@@ -231,11 +199,6 @@ export function githubMutationMayHaveChangedProviderStateV1(
       // `alreadySatisfied` sends no outward write, but its exact confirming read
       // can still be newer than the mounted observation and must reconcile it.
       return true;
-    case 'publication':
-      return outcome.publishedCount > 0
-        || outcome.uncertainCount > 0
-        || outcome.verdict === 'published'
-        || outcome.verdict === 'uncertain';
     case 'pending':
     case 'uncertain':
     case 'unreadable':

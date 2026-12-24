@@ -1,0 +1,279 @@
+import * as React from 'react';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
+import {
+  buildReviewPublicationSummaryV1,
+  serializeReviewPublicationSummaryForForgeV1,
+  type ReviewCommentPublicationVerdictV1,
+} from '@happier-dev/plugin-sdk/reviews';
+import type { PluginUiActionReference } from '@happier-dev/plugin-sdk/ui';
+import {
+  Action,
+  Banner,
+  Button,
+  Form,
+  ReviewPublicationEntry,
+  reviewPublicationFindingTitle,
+  reviewPublicationPublish,
+  ReviewPublicationSheet,
+  Stack,
+  Status,
+  useHappierReviewPublicationPreview,
+  usePluginTranslation,
+  useReviewPublicationSelection,
+  type ReviewCommentProposalReadV1,
+  type ReviewCommentProposalWithBodyV1,
+  type ReviewPublicationBlockedCause,
+} from '@happier-dev/plugin-ui';
+import type { TriageDetailSurfaceInputV1 } from '@happier-dev/triage-protocol/v1';
+
+import type { TriageReviewPublicationActionV1 } from './reviewPublicationResult.js';
+import { useTriageReviewPublicationDraftV1 } from './sourcePanelActions.js';
+
+const KEY = 'plugins.triage.publication';
+const VERDICTS = ['none', 'comment', 'approve', 'requestChanges'] as const;
+type VerdictChoice = (typeof VERDICTS)[number];
+
+/** What the person chose to publish, before a service puts its own target and limits around it. */
+export type TriageReviewPublicationContentV1 = Readonly<{
+  baseRevision: string;
+  headRevision: string;
+  proposals: readonly ReviewCommentProposalWithBodyV1[];
+  verdict: ReviewCommentPublicationVerdictV1 | null;
+}>;
+
+/** The service's exact Action input for this content, or `null` when the service cannot take it. */
+export type TriageReviewPublicationInputBuilderV1 = (
+  input: TriageDetailSurfaceInputV1,
+  content: TriageReviewPublicationContentV1,
+) => JsonValue | null;
+
+/** The proposed comments' read state and their continuation, wherever comments are published. */
+export function TriageReviewProposalReadState({ read, onLoadMore = read.loadMore }: Readonly<{
+  read: ReviewCommentProposalReadV1;
+  onLoadMore?: () => void;
+}>): React.ReactElement | null {
+  const text = usePluginTranslation();
+  if (read.status === 'ready' && read.proposals.length > 0 && read.loadMore === undefined) return null;
+  return (
+    <Stack gap="small">
+      {read.status === 'loading'
+        ? <Status tone="muted" label={text(`${KEY}.proposals.loading`, 'Reading proposed review comments…')} />
+        : read.status === 'failed'
+          ? <Banner tone="danger" title={text(`${KEY}.proposals.failed`, 'Proposed review comments are unavailable')} />
+          : read.proposals.length === 0
+            ? <Status tone="muted" label={text(`${KEY}.proposals.empty`, 'No proposed review comment is linked to this entry yet.')} />
+            : null}
+      {read.loadMore === undefined || onLoadMore === undefined ? null : (
+        <Button title={text('plugins.triage.detailStory.showMore', 'Read more')} variant="secondary"
+          busy={read.status === 'loading'} onPress={onLoadMore} />
+      )}
+    </Stack>
+  );
+}
+
+/**
+ * The Publish step's draft and the one plan it makes: summary, verdict, checked findings, walkthrough, why Publish
+ * cannot run, and the preview. A service supplies only its input builders (module functions) and whether it always posts a
+ * verdict. Checking the plan never runs per summary keystroke, and nothing is read or built while the step is closed.
+ */
+export function useTriageReviewPublicationFormV1({ input, proposals: read, open, verdictRequired, buildInput, buildSingleComment }: Readonly<{
+  input: TriageDetailSurfaceInputV1;
+  proposals: ReviewCommentProposalReadV1;
+  open: boolean;
+  verdictRequired: boolean;
+  buildInput: TriageReviewPublicationInputBuilderV1;
+  /** For the services that can also post one checked comment without a review; a module function too. */
+  buildSingleComment?: TriageReviewPublicationInputBuilderV1;
+}>) {
+  const text = usePluginTranslation();
+  const { proposals } = read;
+  const revision = input.observation.snapshot.reviewRevision;
+  const review = input.admittedReview;
+  const [selectedIds, setSelectedIds] = useReviewPublicationSelection(proposals);
+  const [requestedVerdict, setVerdict] = React.useState<VerdictChoice>(verdictRequired ? 'comment' : 'none');
+  const [summary, setSummary] = React.useState('');
+  const [includeWalkthrough, setIncludeWalkthrough] = React.useState(true);
+  const evidence = useHappierReviewPublicationPreview(
+    open ? review?.reviewId : undefined,
+    open ? review?.roundOrdinal : undefined,
+    revision?.headSha,
+    input.observation.locator.webUrl,
+    selectedIds,
+  );
+  const { quality, range, walkthrough, findings, supportedVerdicts } = evidence;
+  const verdictOptions = React.useMemo(() => {
+    const labels: Record<VerdictChoice, string> = {
+      none: text(`${KEY}.verdict.none`, 'No verdict'),
+      comment: text(`${KEY}.verdict.comment`, 'Comment'),
+      approve: text(`${KEY}.verdict.approve`, 'Approve'),
+      requestChanges: text(`${KEY}.verdict.requestChanges`, 'Request changes'),
+    };
+    return VERDICTS.filter((value) => value === 'none' ? !verdictRequired : supportedVerdicts.includes(value))
+      .map((value) => ({ value, label: labels[value] }));
+  }, [supportedVerdicts, text, verdictRequired]);
+  const verdict = requestedVerdict === 'none' || supportedVerdicts.includes(requestedVerdict)
+    ? requestedVerdict : verdictRequired ? 'comment' : 'none';
+
+  const selection = React.useMemo(() => ({
+    findings: proposals.map((proposal) => ({ id: proposal.id, title: reviewPublicationFindingTitle(proposal) })),
+    selectedIds,
+    setSelectedIds,
+  }), [proposals, selectedIds, setSelectedIds]);
+  const stopCount = verdict === 'none' ? 0 : walkthrough?.length ?? 0;
+  const draftWalkthrough = React.useMemo(
+    () => stopCount > 0 ? { included: includeWalkthrough, setIncluded: setIncludeWalkthrough } : null,
+    [includeWalkthrough, stopCount],
+  );
+  const draft = useTriageReviewPublicationDraftV1({
+    open,
+    continuation: {
+      title: text('plugins.triage.detailStory.showMore', 'Read more'),
+      pending: read.status === 'loading',
+      loadMore: read.loadMore,
+    },
+    selection,
+    walkthrough: draftWalkthrough,
+    verdictOptions,
+    setVerdict,
+    setSummary,
+  });
+
+  const selected = React.useMemo(() => {
+    const chosen = new Set(selectedIds);
+    return proposals.filter((proposal) => chosen.has(proposal.id));
+  }, [proposals, selectedIds]);
+  const selectedFindings = React.useMemo(
+    () => review ? findings ?? [] : selected.flatMap((proposal) =>
+      proposal.finding ? [{ ...proposal.finding, happierCommentId: proposal.id }] : []),
+    [findings, review, selected],
+  );
+  const body = summary.trim();
+  // A moved or unreadable Review blocks the verdict on it, never comments posted on their own.
+  const reviewBlocked = verdict === 'none' ? undefined : evidence.blockedReason;
+  const preview = React.useMemo(() => {
+    if (!open || reviewBlocked || read.status !== 'ready' || revision === undefined || verdict === 'none' || body === '') return null;
+    return buildReviewPublicationSummaryV1({
+      verdict: { kind: verdict, body },
+      headRevision: revision.headSha,
+      findings: selectedFindings,
+      reviewId: review?.reviewId,
+      quality,
+      range,
+      walkthrough: includeWalkthrough ? walkthrough : undefined,
+    });
+  }, [body, includeWalkthrough, open, quality, range, read.status, review?.reviewId, reviewBlocked, revision, selectedFindings, verdict, walkthrough]);
+
+  const contentWith = (chosenVerdict: ReviewCommentPublicationVerdictV1 | null): TriageReviewPublicationContentV1 | null =>
+    revision === undefined ? null
+      : { baseRevision: revision.baseSha, headRevision: revision.headSha, proposals: selected, verdict: chosenVerdict };
+  const nothingChosen = selected.length === 0 && verdict === 'none';
+  const planAccepted = React.useMemo(() => {
+    if (!open || nothingChosen) return false;
+    const content = contentWith(verdict === 'none' ? null : { kind: verdict, body: 'summary' });
+    return content !== null && buildInput(input, content) !== null;
+  }, [buildInput, input, nothingChosen, open, revision, selected, verdict]);
+  const singleComment = React.useMemo(() => {
+    const content = open && selected.length === 1 ? contentWith(null) : null;
+    return content === null ? null : buildSingleComment?.(input, content) ?? null;
+  }, [buildSingleComment, input, open, revision, selected]);
+  const publish = reviewPublicationPublish(text, { proposalCount: proposals.length, entryCount: selected.length });
+  const blocked: ReviewPublicationBlockedCause | null = reviewBlocked
+    ?? (read.status === 'loading' ? 'proposalsLoading'
+      : read.status === 'failed' ? 'proposalsFailed'
+        : revision === undefined ? 'revisionUnknown'
+          : verdict !== 'none' && body === '' ? 'summaryMissing'
+            : publish.blocked ? 'noFindingChecked'
+              : nothingChosen ? 'nothingToPublish'
+                : planAccepted ? null : 'planRejected');
+
+  return {
+    open,
+    read,
+    draft,
+    blocked,
+    publishTitle: publish.title,
+    selectedIds,
+    /** The checked proposals, in reading order. */
+    selected,
+    verdict,
+    verdictOptions,
+    summary,
+    setSummary,
+    walkthrough: stopCount > 0 ? { included: includeWalkthrough, onChange: draft.setWalkthroughIncluded, stopCount } : null,
+    preview,
+    /** The Action input for exactly what the sheet shows, or `null` while it cannot be published. */
+    prepareInput: (build: TriageReviewPublicationInputBuilderV1 = buildInput): JsonValue | null => {
+      if (blocked !== null) return null;
+      const content = contentWith(preview === null || verdict === 'none'
+        ? null : { kind: verdict, body: serializeReviewPublicationSummaryForForgeV1(preview) });
+      return content === null ? null : build(input, content);
+    },
+    /** The one checked comment on its own, when the service can post it that way. */
+    singleComment,
+  };
+}
+
+/**
+ * The entry's Publish step, the same for every service. Closed, it is one row among the entry's other changes; open,
+ * its sheet replaces them. Keep it mounted either way, so the draft survives.
+ */
+export function TriageReviewPublicationStep({
+  form, action, forgeName, submit, onOpenChange, testID, description, blocked: serviceBlocked = null, notices, extraActions, children,
+}: Readonly<{
+  form: ReturnType<typeof useTriageReviewPublicationFormV1>;
+  action: TriageReviewPublicationActionV1;
+  forgeName: string;
+  /** The service's Publish Action, or what stands in its place while the service cannot offer it. */
+  submit: Readonly<{ action: PluginUiActionReference; onSettled?: Parameters<TriageReviewPublicationActionV1['controllerFor']>[1] }>
+    | Readonly<{ unavailable: React.ReactElement }>;
+  onOpenChange: (open: boolean) => void;
+  testID: string;
+  description?: string;
+  /** A reason only this service has (GitLab's existing drafts). */
+  blocked?: ReviewPublicationBlockedCause | null;
+  notices?: React.ReactNode;
+  extraActions?: React.ReactNode;
+  /** What follows the result, such as the service's second step. */
+  children?: React.ReactNode;
+}>): React.ReactElement {
+  const text = usePluginTranslation();
+  const { proposals } = form.read;
+  if (!form.open) {
+    return <ReviewPublicationEntry forgeName={forgeName} proposalCount={proposals.length} selectedCount={form.selected.length}
+      onPress={() => onOpenChange(true)} testID={`${testID}-entry`} />;
+  }
+  const blocked = form.blocked ?? serviceBlocked;
+  return (
+    <Stack gap="medium">
+      <ReviewPublicationSheet
+        forgeName={forgeName}
+        testID={testID}
+        description={description}
+        blocked={blocked}
+        onCancel={() => onOpenChange(false)}
+        verdict={{ options: form.verdictOptions, value: form.verdict, onChange: form.draft.setVerdict }}
+        summary={<Form.TextField presentation="field" multiline minLines={2}
+          label={text(`${KEY}.summary`, 'Review summary')} value={form.summary} onChange={form.setSummary} />}
+        notices={<>
+          <TriageReviewProposalReadState read={form.read} onLoadMore={form.draft.loadMore} />
+          {notices}
+        </>}
+        proposals={proposals}
+        selectedIds={form.selectedIds}
+        onSelectedIdsChange={form.draft.setSelectedIds}
+        walkthrough={form.walkthrough}
+        preview={form.preview}
+        inlineCommentCount={form.selected.length}
+        // One publish action, named for what the plan posts (UI refinements 2026-11-26 09:26Z).
+        actions={<>
+          {'unavailable' in submit ? submit.unavailable : <Action.Control title={form.publishTitle} variant="primary"
+            disabled={blocked !== null || action.mustReload} action={submit.action}
+            controller={action.controllerFor(() => blocked === null ? form.prepareInput() : null, submit.onSettled)} />}
+          {extraActions}
+        </>}
+      />
+      {action.outcome}
+      {children}
+    </Stack>
+  );
+}

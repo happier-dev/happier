@@ -1,41 +1,23 @@
 import * as React from 'react';
-import type { PluginUiActionControlController } from '@happier-dev/plugin-sdk/ui';
+import type { ReviewCommentPublicationVerdictV1 } from '@happier-dev/plugin-sdk/reviews';
 import {
-  buildReviewPublicationSummaryV1,
-  serializeReviewPublicationSummaryForForgeV1,
-  type ReviewCommentPublicationVerdictV1,
-} from '@happier-dev/plugin-sdk/reviews';
-import {
-  Banner,
-  Button,
-  Form,
-  Row,
-  Stack,
-  Status,
-  Text,
   Action,
-  projectPluginActionControlExecutionV1,
-  useHappierReviewPublicationPreview,
-  useReviewCommentProposalsForEntry,
+  Form,
+  Stack,
+  Text,
   usePluginTranslation,
-  useReviewPublicationSelection,
-  ReviewPublicationEntry,
-  ReviewPublicationSheet,
-  type ReviewPublicationBlockedCause,
-  reviewPublicationFindingTitle,
-  type PluginActionExecution,
-  type ReviewCommentProposalWithBodyV1,
+  useReviewCommentProposalsForEntry,
   type PluginTranslate,
+  type ReviewCommentProposalWithBodyV1,
 } from '@happier-dev/plugin-ui';
+import { isTriageSourceConnectedAccountInstanceV1, type TriageDetailSurfaceInputV1 } from '@happier-dev/triage-protocol/v1';
 import {
-  describeTriageSourceFailureV1 as failureDescription,
-  isTriageSourceConnectedAccountInstanceV1,
-  type TriageDetailSurfaceInputV1,
-} from '@happier-dev/triage-protocol/v1';
-import {
-  completeTriagePostMutationIfNeeded,
-  useTriagePostMutationCompletion,
-  useTriageReviewPublicationDraftV1,
+  TriageReviewProposalReadState,
+  TriageReviewPublicationStep,
+  useTriageReviewPublicationActionV1,
+  useTriageReviewPublicationFormV1,
+  type TriageReviewPublicationAnswerV1,
+  type TriageReviewPublicationContentV1,
 } from '@happier-dev/triage-sources/ui';
 
 import { AZURE_DEVOPS_PLUGIN_ID } from '../../azureDevopsContracts.js';
@@ -46,7 +28,6 @@ import {
   AzureSubmitReviewInputV1Schema,
   AzureThreadCommentCreateInputV1Schema,
   AzureThreadReplyInputV1Schema,
-  type AzureReviewPublicationResultV1,
   type AzureSubmitReviewInputV1,
   type AzureThreadCommentCreateInputV1,
   type AzureThreadReplyInputV1,
@@ -161,274 +142,64 @@ export function buildAzureThreadReplyInputV1(
   return parsed.success ? parsed.data : null;
 }
 
-function publicationMayHaveChanged(execution: PluginActionExecution<unknown>): boolean {
-  if (execution.status !== 'success') return false;
-  const parsed = AzureReviewPublicationResultV1Schema.safeParse(execution.result);
-  // A success envelope with an unreadable provider result cannot prove that no remote effect
-  // happened. Re-observe the target just as we do for an explicit uncertain result.
-  if (!parsed.success) return true;
-  if (parsed.data.kind !== 'settled') return false;
-  const effects = parsed.data.publication.entries.map((entry) => entry.outcome);
-  const verdict = 'outcome' in parsed.data.publication.verdict
-    ? parsed.data.publication.verdict.outcome
-    : null;
-  return effects.some((effect) => effect.kind === 'published' || effect.kind === 'uncertain')
-    || verdict?.kind === 'published'
-    || verdict?.kind === 'uncertain'
-    // For Azure's compound verdict, a failed markerless vote can still follow a confirmed,
-    // user-visible summary thread. The canonical verdict result preserves that thread reference.
-    || (verdict !== null && 'externalRef' in verdict && verdict.externalRef !== undefined);
+/**
+ * Mirrors the public Reviews routing owner: file-scoped proposals stay provider-preflighted; anything without a file
+ * belongs in the real user-authored verdict summary.
+ */
+function needsVerdict(proposals: readonly ReviewCommentProposalWithBodyV1[]): boolean {
+  return proposals.some((proposal) => !('filePath' in proposal.anchor));
 }
 
-function publicationRequiresReload(execution: PluginActionExecution<unknown>): boolean {
-  if (execution.status === 'outcomeUnknown') return true;
-  if (execution.status !== 'success') return false;
-  const parsed = AzureReviewPublicationResultV1Schema.safeParse(execution.result);
-  if (!parsed.success) return true;
-  if (parsed.data.kind !== 'settled') return false;
-  return parsed.data.publication.entries.some((entry) => entry.outcome.kind === 'uncertain')
-    || ('outcome' in parsed.data.publication.verdict
-      && parsed.data.publication.verdict.outcome.kind === 'uncertain');
+const buildPublicationInput = (input: TriageDetailSurfaceInputV1, content: TriageReviewPublicationContentV1) =>
+  content.verdict === null && needsVerdict(content.proposals)
+    ? null : buildAzureSubmitReviewInputV1(input, content.proposals, content.verdict);
+
+const buildSingleThreadInput = (input: TriageDetailSurfaceInputV1, { proposals: [proposal] }: TriageReviewPublicationContentV1) =>
+  proposal === undefined ? null : buildAzureThreadCommentCreateInputV1(input, proposal);
+
+function readPublicationAnswer(value: unknown, text: PluginTranslate): TriageReviewPublicationAnswerV1 | null {
+  const parsed = AzureReviewPublicationResultV1Schema.safeParse(value);
+  if (!parsed.success) return null;
+  return parsed.data.kind === 'rejected' && parsed.data.reason === 'thread-not-found'
+    ? { ...parsed.data, title: text('plugins.azureDevops.ui.publication.threadMissing', 'Nothing was published because this thread no longer exists.') }
+    : parsed.data;
 }
 
-function PublicationOutcome({ execution }: Readonly<{
-  execution: PluginActionExecution<unknown>;
-}>): React.ReactElement | null {
-  const text = usePluginTranslation();
-  if (execution.status === 'idle' || execution.status === 'pending') return null;
-  if (execution.status === 'outcomeUnknown') {
-    return <Banner tone="warning" title={text('plugins.azureDevops.ui.publication.unknown', 'Publication outcome unknown')} description={text('plugins.azureDevops.ui.publication.unknown.description', 'Reload the pull request before deciding whether to try again.')} />;
-  }
-  if (execution.status === 'error') {
-    return <Banner tone="danger" title={text('plugins.azureDevops.ui.publication.failed', 'Review publication did not complete')} />;
-  }
-  const parsed = AzureReviewPublicationResultV1Schema.safeParse(execution.result);
-  if (!parsed.success) {
-    return <Banner tone="danger" title={text('plugins.azureDevops.ui.publication.unreadable', 'This build could not read what Azure DevOps answered.')} />;
-  }
-  return <PublicationResult result={parsed.data} text={text} />;
+function useProposals(input: TriageDetailSurfaceInputV1) {
+  return useReviewCommentProposalsForEntry({
+    reviewId: input.admittedReview?.reviewId,
+    linkedSessionIds: input.linkedSessions.map((session) => session.sessionId),
+    entry: { kind: 'pullRequest', url: input.observation.locator.webUrl },
+  });
 }
 
-function PublicationResult({ result, text }: Readonly<{
-  result: AzureReviewPublicationResultV1;
-  text: PluginTranslate;
-}>): React.ReactElement {
-  if (result.kind === 'rejected') {
-    const title = result.reason === 'base-advanced' || result.reason === 'head-advanced'
-      ? text('plugins.azureDevops.ui.publication.stale', 'Nothing was published because the pull request changed.')
-      : result.reason === 'unsupported-anchor'
-        ? text('plugins.azureDevops.ui.publication.unsupportedAnchor', 'Nothing was published because Azure DevOps cannot place one of these comments safely.')
-        : result.reason === 'thread-not-found'
-          ? text('plugins.azureDevops.ui.publication.threadMissing', 'Nothing was published because this thread no longer exists.')
-          : text('plugins.azureDevops.ui.publication.rejected', 'Nothing was published because the review no longer passed its preflight checks.');
-    return (
-      <Banner
-        tone="warning"
-        title={title}
-        {...(result.failure === undefined
-          ? {}
-          : { description: failureDescription(result.failure, '', text) })}
-      />
-    );
-  }
-  const outcomes = result.publication.entries.map((entry) => entry.outcome);
-  const published = outcomes.filter((outcome) => outcome.kind === 'published').length;
-  const uncertain = outcomes.filter((outcome) => outcome.kind === 'uncertain').length;
-  const failed = outcomes.filter((outcome) => outcome.kind === 'failed').length;
-  const skipped = outcomes.filter((outcome) => outcome.kind === 'skippedPriorFailure').length;
-  const verdict = 'outcome' in result.publication.verdict
-    ? result.publication.verdict.outcome.kind
-    : 'notRequested';
-  const verdictSummaryPublished = 'outcome' in result.publication.verdict
-    && 'externalRef' in result.publication.verdict.outcome
-    && result.publication.verdict.outcome.externalRef !== undefined
-    && result.publication.verdict.outcome.kind !== 'published';
-  const complete = published === outcomes.length
-    && uncertain === 0
-    && failed === 0
-    && (verdict === 'published' || verdict === 'notRequested');
-  const counts = text(
-    'plugins.azureDevops.ui.publication.result',
-    '{published}/{total} comments published; {uncertain} unconfirmed; {failed} failed; {skipped} not attempted. Verdict: {verdict}.',
-    { published, total: outcomes.length, uncertain, failed, skipped, verdict },
-  );
-  const detail = verdictSummaryPublished
-    ? `${counts} ${text('plugins.azureDevops.ui.publication.summaryPublished', 'The review summary was published.')}`
-    : counts;
-  return (
-    <Banner
-      tone={complete ? 'secondary' : 'warning'}
-      title={complete
-        ? text('plugins.azureDevops.ui.publication.complete', 'Review published')
-        : uncertain > 0 || verdict === 'uncertain'
-          ? text('plugins.azureDevops.ui.publication.unknown', 'Publication outcome unknown')
-          : text('plugins.azureDevops.ui.publication.partial', 'Review partially published')}
-      description={result.failure === undefined
-        ? detail
-        : `${detail} ${failureDescription(result.failure, '', text)}`.trim()}
-    />
-  );
-}
-
-const VERDICTS = Object.freeze(['none', 'comment', 'approve', 'requestChanges'] as const);
-type VerdictChoice = (typeof VERDICTS)[number];
-
+/** The pull request's Publish step, with Azure DevOps' own way to post one comment as a new thread. */
 export function AzureReviewPublicationControls({ input, open, onOpenChange }: Readonly<{
   input: TriageDetailSurfaceInputV1;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }>): React.ReactElement {
   const text = usePluginTranslation();
-  const proposals = useReviewCommentProposalsForEntry({
-    reviewId: input.admittedReview?.reviewId,
-    linkedSessionIds: input.linkedSessions.map((session) => session.sessionId),
-    entry: { kind: 'pullRequest', url: input.observation.locator.webUrl },
+  const form = useTriageReviewPublicationFormV1({
+    input, proposals: useProposals(input), open, verdictRequired: false,
+    buildInput: buildPublicationInput, buildSingleComment: buildSingleThreadInput,
   });
-  const completion = useTriagePostMutationCompletion();
-  const [submitExecution, setSubmitExecution] = React.useState<PluginActionExecution<unknown>>({ status: 'idle' });
-  const [createExecution, setCreateExecution] = React.useState<PluginActionExecution<unknown>>({ status: 'idle' });
-  // The shared publication owner decides the default selection and keeps the person's choices across pages.
-  const [selectedIds, setSelectedIds] = useReviewPublicationSelection(proposals.proposals);
-  const [requestedVerdict, setVerdict] = React.useState<VerdictChoice>('none');
-  const [summary, setSummary] = React.useState('');
-  const summaryBody = summary.trim();
-  const [includeWalkthrough, setIncludeWalkthrough] = React.useState(true);
-  const headRevision = input.observation.snapshot.reviewRevision?.headSha;
-  const { quality, range, walkthrough, findings, blockedReason, supportedVerdicts } = useHappierReviewPublicationPreview(
-    open ? input.admittedReview?.reviewId : undefined, input.admittedReview?.roundOrdinal, headRevision,
-    input.observation.locator.webUrl, selectedIds,
-  );
-  const verdict = requestedVerdict === 'none' || supportedVerdicts.includes(requestedVerdict) ? requestedVerdict : 'none';
-  const summaryMissing = verdict !== 'none' && summaryBody === '';
-  const verdictBlocked = verdict === 'none' ? undefined : blockedReason;
-  const verdictOptions = React.useMemo(() => VERDICTS.filter(value => value === 'none' || supportedVerdicts.includes(value)).map((value) => ({
-    value,
-    label: value === 'none' ? text('plugins.azureDevops.ui.publication.verdict.none', 'No verdict')
-      : value === 'requestChanges' ? text('plugins.azureDevops.ui.publication.verdict.requestChanges', 'Request changes')
-        : value === 'approve' ? text('plugins.azureDevops.ui.publication.verdict.approve', 'Approve')
-          : text('plugins.azureDevops.ui.publication.verdict.comment', 'Comment'),
-  })), [supportedVerdicts, text]);
-  const draftFindings = React.useMemo(
-    () => proposals.proposals.map((proposal) => ({ id: proposal.id, title: reviewPublicationFindingTitle(proposal) })),
-    [proposals.proposals],
-  );
-  const draftSelection = React.useMemo(
-    () => ({ findings: draftFindings, selectedIds, setSelectedIds }),
-    [draftFindings, selectedIds, setSelectedIds],
-  );
-  const walkthroughOffered = verdict !== 'none' && (walkthrough?.length ?? 0) > 0;
-  const draftWalkthrough = React.useMemo(
-    () => walkthroughOffered ? { included: includeWalkthrough, setIncluded: setIncludeWalkthrough } : null,
-    [includeWalkthrough, walkthroughOffered],
-  );
-  const draft = useTriageReviewPublicationDraftV1({
-    open,
-    continuation: { title: text('plugins.triage.detailStory.showMore', 'Read more'),
-      pending: proposals.status === 'loading', loadMore: proposals.loadMore }, selection: draftSelection, walkthrough: draftWalkthrough, verdictOptions, setVerdict, setSummary,
-  });
-  const selected = React.useMemo(() => {
-    if (selectedIds.length === 0) return [];
-    const idSet = new Set(selectedIds);
-    return proposals.proposals.filter((proposal) => idSet.has(proposal.id));
-  }, [proposals.proposals, selectedIds]);
-  const selectedFindings = React.useMemo(
-    () => input.admittedReview ? findings ?? [] : selected.flatMap(proposal =>
-      proposal.finding ? [{ ...proposal.finding, happierCommentId: proposal.id }] : []),
-    [findings, input.admittedReview, selected],
-  );
-  // Validate the invariant target/entries/revision once per selection/verdict change — never per Summary keystroke.
-  const baseSubmitValid = React.useMemo(
-    () => buildAzureSubmitReviewInputV1(input, selected, verdict === 'none' ? null : { kind: verdict, body: 'summary' }) !== null,
-    [input, selected, verdict],
-  );
-  // Mirrors the public Reviews routing owner: file-scoped proposals stay provider-preflighted;
-  // anything without a file belongs in the real user-authored verdict summary.
-  const selectedRequiresVerdict = React.useMemo(
-    () => selected.some((proposal) => !('filePath' in proposal.anchor)),
-    [selected],
-  );
-  const createPayload = React.useMemo(
-    () => (selected.length === 1 ? buildAzureThreadCommentCreateInputV1(input, selected[0]!) : null),
-    [input, selected],
-  );
-  const diffLessNeedsVerdict = selectedRequiresVerdict && verdict === 'none';
-  const blocked: ReviewPublicationBlockedCause | null = verdictBlocked ?? (headRevision === undefined ? 'revisionUnknown'
-    : summaryMissing ? 'summaryMissing'
-      : !baseSubmitValid || diffLessNeedsVerdict ? 'planRejected' : null);
-  const canSubmit = blocked === null && !publicationRequiresReload(submitExecution);
-  const summaryPreview = React.useMemo(() => open && canSubmit && verdict !== 'none' && headRevision !== undefined
-    ? buildReviewPublicationSummaryV1({
-      verdict: { kind: verdict, body: summaryBody }, headRevision, findings: selectedFindings,
-      reviewId: input.admittedReview?.reviewId, quality, range, walkthrough: includeWalkthrough ? walkthrough : undefined,
-    }) : null, [open, canSubmit, verdict, headRevision, summaryBody, selectedFindings, input.admittedReview?.reviewId,
-      quality, range, includeWalkthrough, walkthrough]);
-  const submitControl: PluginUiActionControlController = {
-    prepare() {
-      if (!canSubmit) return null;
-      const verdictValue = verdict === 'none' || summaryPreview === null
-        ? null : { kind: verdict, body: serializeReviewPublicationSummaryForForgeV1(summaryPreview) };
-      const submitPayload = buildAzureSubmitReviewInputV1(input, selected, verdictValue);
-      if (submitPayload === null) return null;
-      setSubmitExecution({ status: 'pending' });
-      return { input: submitPayload };
-    },
-    onSettled(execution) {
-      const settled = projectPluginActionControlExecutionV1(execution, text);
-      setSubmitExecution(settled);
-      void completeTriagePostMutationIfNeeded(completion, settled, publicationMayHaveChanged);
-    },
-  };
-  const createControl: PluginUiActionControlController = {
-    prepare() {
-      if (createPayload === null) return null;
-      setCreateExecution({ status: 'pending' });
-      return { input: createPayload };
-    },
-    onSettled(execution) {
-      const settled = projectPluginActionControlExecutionV1(execution, text);
-      setCreateExecution(settled);
-      void completeTriagePostMutationIfNeeded(completion, settled, publicationMayHaveChanged);
-    },
-  };
-  if (!open) return <ReviewPublicationEntry forgeName="Azure DevOps" proposalCount={proposals.proposals.length}
-    selectedCount={selected.length} onPress={() => onOpenChange(true)} />;
+  const action = useTriageReviewPublicationActionV1({ forgeName: 'Azure DevOps', readAnswer: readPublicationAnswer });
   return (
-    <ReviewPublicationSheet
+    <TriageReviewPublicationStep
+      form={form}
+      action={action}
       forgeName="Azure DevOps"
-      verdict={{ options: verdictOptions, value: verdict, onChange: draft.setVerdict }}
-      summary={<Form.TextField label={text('plugins.azureDevops.ui.publication.summary', 'Review summary')}
-        value={summary} onChange={setSummary} />}
-      proposals={proposals.proposals}
-      selectedIds={selectedIds}
-      onSelectedIdsChange={draft.setSelectedIds}
-      walkthrough={walkthroughOffered && walkthrough ? {
-        included: includeWalkthrough, onChange: draft.setWalkthroughIncluded, stopCount: walkthrough.length,
-      } : null}
-      preview={summaryPreview}
-      inlineCommentCount={selected.length}
-      blocked={blocked}
-      onCancel={() => onOpenChange(false)}
-      notices={<>
-        {proposals.status === 'loading' ? <Status tone="muted" label={text('plugins.azureDevops.ui.publication.loading', 'Reading proposed review comments…')} /> : null}
-        {proposals.status === 'failed' ? <Banner tone="danger" title={text('plugins.azureDevops.ui.publication.proposalsFailed', 'Proposed review comments are unavailable')} /> : null}
-        {proposals.loadMore === undefined || draft.loadMore === undefined ? null : (
-          <Button title={text('plugins.triage.detailStory.showMore', 'Read more')}
-            variant="secondary" busy={proposals.status === 'loading'} onPress={draft.loadMore} />
-        )}
-        {diffLessNeedsVerdict ? <Text variant="micro" tone="warning" valueKey="plugins.azureDevops.ui.publication.diffLessNeedsVerdict"
+      submit={{ action: { pluginId: AZURE_DEVOPS_PLUGIN_ID, localId: AZURE_DEVOPS_TRIAGE_MUTATION_ACTION_IDS.submitReview } }}
+      onOpenChange={onOpenChange}
+      testID="azure-devops-review-publication"
+      notices={form.verdict === 'none' && needsVerdict(form.selected)
+        ? <Text variant="micro" tone="warning" valueKey="plugins.azureDevops.ui.publication.diffLessNeedsVerdict"
           fallback="Submitting comments without a file as a review requires a verdict and summary." /> : null}
-      </>}
-      actions={<Stack gap="small">
-        <Row gap="small">
-          <Action.Control title={text('plugins.azureDevops.ui.publication.submit', 'Submit review')} variant="primary"
-            disabled={!canSubmit} action={{ pluginId: AZURE_DEVOPS_PLUGIN_ID, localId: AZURE_DEVOPS_TRIAGE_MUTATION_ACTION_IDS.submitReview }} controller={submitControl} />
-          <Action.Control title={text('plugins.azureDevops.ui.publication.createThread', 'Publish as new thread')} variant="secondary"
-            disabled={createPayload === null || publicationRequiresReload(createExecution)}
-            action={{ pluginId: AZURE_DEVOPS_PLUGIN_ID, localId: AZURE_DEVOPS_TRIAGE_MUTATION_ACTION_IDS.threadCommentCreate }} controller={createControl} />
-        </Row>
-        <PublicationOutcome execution={submitExecution} />
-        <PublicationOutcome execution={createExecution} />
-      </Stack>}
+      extraActions={<Action.Control title={text('plugins.azureDevops.ui.publication.createThread', 'Publish as new thread')}
+        variant="secondary" disabled={form.singleComment === null || action.mustReload}
+        action={{ pluginId: AZURE_DEVOPS_PLUGIN_ID, localId: AZURE_DEVOPS_TRIAGE_MUTATION_ACTION_IDS.threadCommentCreate }}
+        controller={action.controllerFor(() => form.singleComment)} />}
     />
   );
 }
@@ -438,15 +209,11 @@ export function AzureThreadReplyPublicationControl({ input, thread }: Readonly<{
   thread: AzureProjectedThreadRowV1;
 }>): React.ReactElement {
   const text = usePluginTranslation();
-  const proposals = useReviewCommentProposalsForEntry({
-    reviewId: input.admittedReview?.reviewId,
-    linkedSessionIds: input.linkedSessions.map((session) => session.sessionId),
-    entry: { kind: 'pullRequest', url: input.observation.locator.webUrl },
-  });
-  const completion = useTriagePostMutationCompletion();
-  const [replyExecution, setReplyExecution] = React.useState<PluginActionExecution<unknown>>({ status: 'idle' });
+  const read = useProposals(input);
+  const { proposals } = read;
+  const action = useTriageReviewPublicationActionV1({ forgeName: 'Azure DevOps', readAnswer: readPublicationAnswer });
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
-  const selected = proposals.proposals.find((proposal) => proposal.id === selectedId) ?? null;
+  const selected = proposals.find((proposal) => proposal.id === selectedId) ?? null;
   const parent = thread.comments.at(-1);
   const payload = selected === null || parent === undefined
     ? null
@@ -454,12 +221,11 @@ export function AzureThreadReplyPublicationControl({ input, thread }: Readonly<{
   return (
     <Stack gap="small">
       <Text variant="label" valueKey="plugins.azureDevops.ui.publication.reply.title" fallback="Publish a proposed reply" />
-      {proposals.status === 'loading' ? <Status tone="muted" label={text('plugins.azureDevops.ui.publication.loading', 'Reading proposed review comments…')} /> : null}
-      {proposals.status === 'failed' ? <Banner tone="danger" title={text('plugins.azureDevops.ui.publication.proposalsFailed', 'Proposed review comments are unavailable')} /> : null}
-      {proposals.proposals.length > 0 ? (
+      <TriageReviewProposalReadState read={read} />
+      {proposals.length > 0 ? (
         <Form.Select
           label={text('plugins.azureDevops.ui.publication.reply.proposal', 'Proposed reply')}
-          options={proposals.proposals.map((proposal) => ({ value: proposal.id, label: proposal.body }))}
+          options={proposals.map((proposal) => ({ value: proposal.id, label: proposal.body }))}
           {...(selectedId === null ? {} : { value: selectedId })}
           onChange={(value) => setSelectedId(typeof value === 'string' ? value : null)}
         />
@@ -467,22 +233,11 @@ export function AzureThreadReplyPublicationControl({ input, thread }: Readonly<{
       <Action.Control
         title={text('plugins.azureDevops.ui.publication.reply.publish', 'Publish reply')}
         variant="secondary"
-        disabled={payload === null || publicationRequiresReload(replyExecution)}
+        disabled={payload === null || action.mustReload}
         action={{ pluginId: AZURE_DEVOPS_PLUGIN_ID, localId: AZURE_DEVOPS_TRIAGE_MUTATION_ACTION_IDS.threadReply }}
-        controller={{
-          prepare() {
-            if (payload === null) return null;
-            setReplyExecution({ status: 'pending' });
-            return { input: payload };
-          },
-          onSettled(execution) {
-            const settled = projectPluginActionControlExecutionV1(execution, text);
-            setReplyExecution(settled);
-            void completeTriagePostMutationIfNeeded(completion, settled, publicationMayHaveChanged);
-          },
-        }}
+        controller={action.controllerFor(() => payload)}
       />
-      <PublicationOutcome execution={replyExecution} />
+      {action.outcome}
     </Stack>
   );
 }

@@ -837,25 +837,17 @@ describe('mounted GitLab Review publication controls', () => {
     }]);
   });
 
-  it('renders uncertain and skipped outcomes without calling them complete', async () => {
-    nextResult = {
-      kind: 'settled',
-      publication: {
-        publicationPlanId: 'P'.repeat(43),
-        entries: [{
-          happierCommentId: PROPOSAL.id,
-          publicationCorrelationId: 'C'.repeat(43),
-          outcome: { kind: 'uncertain' },
-        }],
-        verdict: { kind: 'notRequested' },
-      },
-      preexistingDraftCount: 0,
-    } as JsonValue;
-    const detail = await mountControl('merge-request');
-    await act(async () => detail.controls.press('Publish 1 comment'));
-    await expect(detail.getByText('Publication outcome unknown')).resolves.toBeDefined();
-    await expect(detail.getByText(
-      '0/1 comments published; 1 unconfirmed; 0 failed; 0 not attempted. Verdict: notRequested.',
-    )).resolves.toBeDefined();
+  it.each([
+    ['merge-request', 'Publish 1 comment'],
+    ['thread-reply', 'Publish reply'],
+    ['issue-comment', 'Publish comment'],
+  ] as const)('reads the entry again and holds the %s control after an unreadable answer', async (kind, title) => {
+    nextResult = { kind: 'unexpected-publication-result' } as JsonValue;
+    const detail = await mountControl(kind);
+    if (kind !== 'merge-request') await act(async () => detail.press(await detail.getByRole('radio', { name: PROPOSAL.body })));
+    await act(async () => detail.controls.press(title));
+    expect(completed).toBe(1);
+    expect(detail.controls.presentation(title)?.disabled).toBe(true);
+    await expect(detail.getByText('The publication result is unreadable')).resolves.toBeDefined();
   });
 });

@@ -517,7 +517,7 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
     pluginOwner: { module: 'components/ReviewPublicationSheet.tsx', symbol: 'ReviewPublicationSheet' },
     coreConsumers: [],
     devMountSymbols: [],
-    positiveConsumer: { kind: 'plugin-surface', pathFromRepoRoot: 'packages/plugins/scm-github/src/ui/detail/reviewPublicationControls.tsx' },
+    positiveConsumer: { kind: 'plugin-surface', pathFromRepoRoot: 'packages/triage-sources/src/ui/reviewPublicationForm.tsx' },
     declarative: { kind: 'not-applicable', reason: 'The forge publication controls own the selection and the plan the sheet draws.' },
   },
   {
@@ -533,7 +533,7 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
     pluginOwner: { module: 'components/ReviewPublicationSheet.tsx', symbol: 'ReviewPublicationEntry' },
     coreConsumers: [],
     devMountSymbols: [],
-    positiveConsumer: { kind: 'plugin-surface', pathFromRepoRoot: 'packages/plugins/scm-github/src/ui/detail/reviewPublicationControls.tsx' },
+    positiveConsumer: { kind: 'plugin-surface', pathFromRepoRoot: 'packages/triage-sources/src/ui/reviewPublicationForm.tsx' },
     declarative: { kind: 'not-applicable', reason: 'The forge publication controls open their mounted Publish step from this entry.' },
   },
   {
@@ -4102,8 +4102,9 @@ function sourceRendersPublicPluginUiComponent(source: string, publicName: string
 function isMaintainedPublicConsumerSource(consumer: PositiveConsumer): boolean {
   if (consumer.kind === 'plugin-surface') {
     // Public UI consumers may live beside their domain (for example Session cockpit rows).
+    // The triage source kit is the one body the forge plugins render through.
     // The catalog separately verifies the runtime public import and rendered component.
-    return /^packages\/plugins\/[^/]+\/src\/.+\.(?:ts|tsx)$/u.test(consumer.pathFromRepoRoot);
+    return /^packages\/(?:plugins\/[^/]+|triage-sources)\/src\/.+\.(?:ts|tsx)$/u.test(consumer.pathFromRepoRoot);
   }
   return /^packages\/plugin-ui\/fixtures\/external-authoring\/src\/.+\.(?:ts|tsx)$/u
     .test(consumer.pathFromRepoRoot);
