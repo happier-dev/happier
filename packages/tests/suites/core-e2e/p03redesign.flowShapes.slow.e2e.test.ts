@@ -256,12 +256,17 @@ function createSessionWriteReader(sessionKey: Uint8Array, material: AccountScope
         const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode: 'e2ee', envelope, material });
         return opened.ok ? opened.ownerMetadata : null;
     };
-    const changed = (prefix: string, before: unknown, after: unknown): string[] => {
+    const changed = (prefix: string, before: unknown, after: unknown, depth = 1): string[] => {
         if (!after || typeof after !== 'object') return [`${prefix}.<unreadable>`];
-        const previous = new Map(Object.entries(before && typeof before === 'object' ? before : {}));
-        const next = new Map(Object.entries(after));
+        const previous = new Map<string, unknown>(Object.entries(before && typeof before === 'object' ? before : {}));
+        const next = new Map<string, unknown>(Object.entries(after));
         return [...new Set([...previous.keys(), ...next.keys()])]
-            .filter(key => JSON.stringify(previous.get(key)) !== JSON.stringify(next.get(key))).map(key => `${prefix}.${key}`);
+            .filter(key => JSON.stringify(previous.get(key)) !== JSON.stringify(next.get(key))).flatMap(key => {
+                const value = next.get(key);
+                // One level deeper names the publisher: the write queue hides its call stack.
+                return depth > 0 && value && typeof value === 'object' && !Array.isArray(value)
+                    ? changed(`${prefix}.${key}`, previous.get(key), value, depth - 1) : [`${prefix}.${key}`];
+            });
     };
     let last = { version: -2, base: { shared: null as unknown, agentState: 'null' }, next: { shared: null as unknown, agentState: 'null' } };
     return (witnesses: readonly RequestWitness[], sessionId: string, callerOf: (pid: number) => Caller): SessionWrite[] => witnesses
@@ -283,7 +288,7 @@ function createSessionWriteReader(sessionKey: Uint8Array, material: AccountScope
             const fields = [
                 ...changed('shared', base.shared, next.shared),
                 ...(patch.expectedOwnerMetadata ? changed('owner', openOwner(patch.expectedOwnerMetadata), openOwner(patch.ownerMetadata)) : []),
-                ...(next.agentState === base.agentState ? [] : ['agentState']),
+                ...(next.agentState === base.agentState ? [] : changed('agentState', JSON.parse(base.agentState), JSON.parse(next.agentState))),
             ];
             if (witness.method === 'POST') return [];
             return [{ caller: callerOf(witness.pid), via: `${witness.method} ${patch.mode ?? ''}`.trim(),
