@@ -21,10 +21,30 @@ export function isPendingMessageInDelivery(message: Pick<PendingMessage, 'pendin
  * custody of a delivering row after it commits the user message (`pendingMessageTranscriptCommit`),
  * and the agent replies before that row retires. A row in delivery has reached the transcript, so
  * its committed twin owns the slot and the reply follows it. A queued, blocked or discarded durable
- * row keeps the slot: its committed twin is provisional.
+ * row keeps the slot: its committed twin is provisional. So does a row that waits for its computer
+ * (`waitingLocalId`): no reply follows it, and only the pending row can say that it waits.
  */
-function durablePendingRowOwnsTranscriptSlot(message: Pick<PendingMessage, 'source' | 'pendingDeliveryStatus'>): boolean {
-    return shouldPreservePendingProjectionAfterCommittedUserLocalId(message) && !isPendingMessageInDelivery(message);
+function durablePendingRowOwnsTranscriptSlot(
+    message: Pick<PendingMessage, 'localId' | 'source' | 'pendingDeliveryStatus'>,
+    waitingLocalId: string | null,
+): boolean {
+    return shouldPreservePendingProjectionAfterCommittedUserLocalId(message)
+        && (!isPendingMessageInDelivery(message)
+            || (message.pendingDeliveryStatus === 'server_delivering' && waitingLocalId !== null && message.localId === waitingLocalId));
+}
+
+/**
+ * While the Session's computer is unreachable, the transcript's last message can still be one the
+ * server is delivering and nobody has confirmed. Its localId, or `null` when the computer is
+ * reachable or anything already followed the message.
+ */
+export function readLocalIdWaitingForComputer(
+    computerUnreachable: boolean | undefined,
+    messageIdsOldestFirst: readonly string[],
+    messagesById: Readonly<Record<string, Message>>,
+): string | null {
+    const last = computerUnreachable ? messagesById[messageIdsOldestFirst.at(-1) ?? ''] : undefined;
+    return last?.kind === 'user-text' ? last.localId ?? null : null;
 }
 
 /**
@@ -35,8 +55,8 @@ function durablePendingRowOwnsTranscriptSlot(message: Pick<PendingMessage, 'sour
  * Exactly one of them may be visible at a time, in every frame:
  *
  *   - `pendingOwnedLocalIds` — a DURABLE (server) pending record still owns the slot, so the
- *     committed twin is suppressed. Only `source: 'server_pending'` rows that are not in delivery
- *     qualify ({@link durablePendingRowOwnsTranscriptSlot}); the server owns their removal, so the
+ *     committed twin is suppressed. Only `source: 'server_pending'` rows that are not in delivery,
+ *     or that wait for their computer, qualify ({@link durablePendingRowOwnsTranscriptSlot}); the server owns their removal, so the
  *     pending row must survive until it does.
  *   - otherwise the committed row owns the slot and every pending record for that localId is
  *     suppressed.
@@ -63,6 +83,8 @@ export type PendingTranscriptCrossover = Readonly<{
     pendingOwnedLocalIds: ReadonlySet<string>;
     /** localIds that already have a committed transcript row available to own the slot. */
     committedLocalIds: ReadonlySet<string>;
+    /** {@link readLocalIdWaitingForComputer}. */
+    waitingLocalId: string | null;
 }>;
 
 export function resolvePendingTranscriptCrossover(params: Readonly<{
@@ -74,10 +96,12 @@ export function resolvePendingTranscriptCrossover(params: Readonly<{
     committedLocalIds: ReadonlySet<string>;
     pendingMessages?: readonly PendingMessage[] | null;
     discardedMessages?: readonly DiscardedPendingMessage[] | null;
+    waitingLocalId?: string | null;
 }>): PendingTranscriptCrossover {
+    const waitingLocalId = params.waitingLocalId ?? null;
     const pendingOwnedLocalIds = new Set<string>();
     const claim = (message: Pick<PendingMessage, 'localId' | 'source' | 'pendingDeliveryStatus'>) => {
-        if (!durablePendingRowOwnsTranscriptSlot(message)) return;
+        if (!durablePendingRowOwnsTranscriptSlot(message, waitingLocalId)) return;
         if (message.localId) pendingOwnedLocalIds.add(message.localId);
     };
     if (Array.isArray(params.pendingMessages)) {
@@ -89,6 +113,7 @@ export function resolvePendingTranscriptCrossover(params: Readonly<{
     return {
         pendingOwnedLocalIds,
         committedLocalIds: params.committedLocalIds,
+        waitingLocalId,
     };
 }
 
@@ -107,7 +132,7 @@ export function isPendingTranscriptMessageHiddenByCrossover(
 ): boolean {
     const localId = message.localId;
     if (!localId || !crossover.committedLocalIds.has(localId)) return false;
-    return !durablePendingRowOwnsTranscriptSlot(message);
+    return !durablePendingRowOwnsTranscriptSlot(message, crossover.waitingLocalId);
 }
 
 /**

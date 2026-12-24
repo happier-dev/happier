@@ -69,6 +69,8 @@ export type PendingMessageQueuedStateOptions = Readonly<{
     hasBlockedEarlierRow?: boolean;
     hasProviderDeliveryInFlight?: boolean;
     runtimeReachable?: boolean;
+    /** The Session's computer is out of reach: a message nobody confirmed waits for it. */
+    computerUnreachable?: boolean;
     foregroundState?: PendingForegroundState;
     deliveryTiming?: 'after_foreground_ready' | 'after_runtime_idle';
     runtimeActivity?: 'idle' | 'active' | 'unknown';
@@ -544,6 +546,17 @@ export function getPendingMessageVisualState(
     }
 
     if (message.pendingDeliveryStatus === 'server_delivering') {
+        // Taken but not confirmed, and its computer is gone: it waits. Its effect stays possible, so
+        // the row still offers nothing that would change or repeat the message.
+        if (options?.computerUnreachable) {
+            return {
+                kind: 'queued',
+                showSpinner: false,
+                iconName: 'clock',
+                queuedReason: 'waiting_for_runtime',
+                deliveryMutationPolicy: getDeliveryMutationPolicy({ status: 'delivering' }),
+            };
+        }
         return {
             kind: 'delivering',
             showSpinner: true,
@@ -591,7 +604,7 @@ export function getPendingMessageVisualState(
 
 function derivePendingMessageQueuedReason(
     message: PendingMessage,
-    context: Required<Omit<PendingMessageQueuedStateOptions, 'session' | 'machineAccessRemoved'>>,
+    context: Required<Omit<PendingMessageQueuedStateOptions, 'session' | 'machineAccessRemoved' | 'computerUnreachable'>>,
 ): PendingMessageVisualState['queuedReason'] {
     if (message.pendingRequestedActionMalformed === true) return 'unsupported_action';
     const action = message.pendingRequestedAction?.kind ?? 'enqueue';

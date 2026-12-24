@@ -48,6 +48,8 @@ import { useExternalSessionOperationTranscriptDismissal } from '@/components/ses
 import { useExternalSessionOperationOwnerHydration } from '@/components/sessions/transcript/items/useExternalSessionOperationOwnerHydration';
 import { readSessionOwnerMetadataView, readSessionOwnerMetadataViewPreferences } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
+import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
+import { isPendingMessageInDelivery } from '@/sync/domains/pending/pendingTranscriptProjection';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { usePreferredServerIdForSession } from '@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSession';
 import { createSessionActionTarget } from '@/components/sessions/actions/sessionActionContext';
@@ -127,6 +129,11 @@ export function useChatListRootState(props: ChatListProps) {
         serverId: props.session.serverId,
         sessionId: props.session.id,
     });
+    // Read only while a message is in delivery: that one waits when the Session's computer goes away.
+    const computerUnreachable = useSessionMachineReachability(
+        pendingMessages.some(isPendingMessageInDelivery) ? props.session.id : '',
+        sessionServerId,
+    ).machineReachability === 'unreachable';
     const transcriptGroupingMode = useSetting('transcriptGroupingMode');
     const transcriptGroupToolCalls = useSetting('transcriptGroupToolCalls');
     const transcriptToolCalls = useSetting('transcriptToolCalls');
@@ -532,6 +539,7 @@ export function useChatListRootState(props: ChatListProps) {
         messagesById,
         pendingMessages,
         pendingUserActionRequests,
+        computerUnreachable,
         externalSessionOperationDismissal,
         externalSessionOperationPresentation,
         externalSessionOperationProgress:

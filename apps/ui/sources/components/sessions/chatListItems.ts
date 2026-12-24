@@ -146,6 +146,7 @@ export type ChatListItemsBuildCache = Readonly<{
     pendingMessagesRef: readonly PendingMessage[] | null | undefined;
     discardedMessagesRef: readonly DiscardedPendingMessage[] | null | undefined;
     pendingUserActionRequestsRef: readonly PendingPermissionRequest[] | null | undefined;
+    computerUnreachable: boolean;
     items: ChatListItem[];
 }>;
 
@@ -298,6 +299,7 @@ export function buildChatListItems(opts: {
     pendingMessages: readonly PendingMessage[];
     discardedMessages?: readonly DiscardedPendingMessage[] | null;
     pendingUserActionRequests?: readonly PendingPermissionRequest[] | null;
+    computerUnreachable?: boolean;
     includeCommittedMessages?: boolean;
     groupConsecutiveToolCalls?: boolean;
     workflowRunStarts?: TranscriptWorkflowRunStarts;
@@ -339,6 +341,7 @@ export function buildChatListItemsCached(opts: {
     pendingMessages: readonly PendingMessage[];
     discardedMessages?: readonly DiscardedPendingMessage[] | null;
     pendingUserActionRequests?: readonly PendingPermissionRequest[] | null;
+    computerUnreachable?: boolean;
     groupConsecutiveToolCalls?: boolean;
     forkBoundaryBeforeMessageIds?: ReadonlySet<string>;
     forkBoundarySignature?: string;
@@ -452,7 +455,8 @@ export function buildChatListItemsCached(opts: {
         areSameStringList(cache.visibleMessageIdsOldestFirst, visibleMessageIdsOldestFirst) &&
         areSameSourceList(cache.pendingMessagesRef, opts.pendingMessages) &&
         areSameSourceList(cache.discardedMessagesRef, opts.discardedMessages) &&
-        areSameSourceList(cache.pendingUserActionRequestsRef, opts.pendingUserActionRequests)
+        areSameSourceList(cache.pendingUserActionRequestsRef, opts.pendingUserActionRequests) &&
+        cache.computerUnreachable === (opts.computerUnreachable === true)
     ) {
         const unchangedCache =
             cache.messageIdsOldestFirst === nextIds &&
@@ -493,6 +497,7 @@ export function buildChatListItemsCached(opts: {
             pendingMessagesRef: opts.pendingMessages,
             discardedMessagesRef: opts.discardedMessages,
             pendingUserActionRequestsRef: opts.pendingUserActionRequests,
+            computerUnreachable: opts.computerUnreachable === true,
             items,
         },
         items,

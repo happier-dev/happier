@@ -42,4 +42,33 @@ describe('main transcript Pending ordering', () => {
         expect(delivering.filter((item) => item.kind === 'pending-queue')).toMatchObject([{ pendingMessages: [queued] }]);
         await hook.unmount();
     });
+
+    it.each(['linear', 'turns'] as const)('keeps an unconfirmed message in the Pending section only while its computer is away and nothing followed it (%s)', async (groupingMode) => {
+        const user: Message = { kind: 'user-text', id: 'user', localId: 'sent-local', createdAt: 1, seq: 1, text: 'Look at this' };
+        const reply: Message = { kind: 'agent-text', id: 'reply', localId: null, createdAt: 2, seq: 2, text: 'I see it' };
+        const delivering: PendingMessage = { id: 'sent', localId: 'sent-local', createdAt: 1, updatedAt: 1,
+            text: 'Look at this', rawRecord: {}, source: 'server_pending', pendingDeliveryStatus: 'server_delivering' };
+        const params: Parameters<typeof useTranscriptRootDerivedItems>[0] = {
+            sessionId: `pending-away-${groupingMode}`, groupingMode, messageIdsOldestFirst: ['user'], messagesById: { user },
+            pendingMessages: [delivering], discardedPendingMessages: [], pendingUserActionRequests: [], computerUnreachable: false,
+            fork: null, forkAwareMessageDescriptors: null, forkedTranscriptEnabled: false,
+            groupToolCalls: true, toolCallsGroupStrategy: 'consecutive_tools', sessionTurns: null, triggerRuns: [],
+            externalSessionOperationPresentation: null, externalSessionOperationProgress: null, externalSessionOperationDismissal: null,
+            pluginTranscriptActivities: [], dismissedPluginTranscriptActivityIds: new Set(), isPluginTranscriptActivityActionAvailable: () => true,
+        };
+        const sentRow = groupingMode === 'turns' ? 'turn' : 'message';
+        const hook = await renderHook((input: typeof params) => useTranscriptRootDerivedItems(input), { initialProps: params });
+        const kinds = () => hook.getCurrent().groupedItems.map((item) => item.kind);
+        expect(kinds()).toEqual([sentRow]);
+
+        await hook.rerender({ ...params, computerUnreachable: true });
+        expect(hook.getCurrent().groupedItems).toMatchObject([{ kind: 'pending-queue', pendingMessages: [delivering] }]);
+
+        await hook.rerender({ ...params, computerUnreachable: false });
+        expect(kinds()).toEqual([sentRow]);
+
+        await hook.rerender({ ...params, computerUnreachable: true, messageIdsOldestFirst: ['user', 'reply'], messagesById: { user, reply } });
+        expect(kinds()).not.toContain('pending-queue');
+        await hook.unmount();
+    });
 });

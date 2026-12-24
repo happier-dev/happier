@@ -211,9 +211,10 @@ vi.mock('@/sync/store/hooks', async (importOriginal) => {
     };
 });
 
-vi.mock('@/sync/domains/machines/reachability/useMachinePresenceSummary', () => {
+vi.mock('@/sync/domains/machines/reachability/useMachinePresenceSummary', async (importOriginal) => {
     const presence = Object.freeze({ reachability: 'unknown' as const });
     return {
+        ...await importOriginal<typeof import('@/sync/domains/machines/reachability/useMachinePresenceSummary')>(),
         useMachinePresenceSummary: () => presence,
     };
 });

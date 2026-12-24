@@ -21,6 +21,7 @@ import { isSessionMachineAccessRemoved } from '@/components/sessions/access/sess
 import { sync } from '@/sync/sync';
 import { canSteerUserMessageNow, supportsInFlightSteerUserMessage } from '@/sync/domains/session/control/submitMode';
 import { emitSessionResumeRequest } from '@/components/sessions/model/sessionResumeRequests';
+import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
 import { derivePendingMessagesRuntimePresentation, getPendingMaterializingKey, getPendingMessageSendPresentation, sendPendingMessageWithIntent } from './pendingMessageSendActions';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { resendNewSessionFirstTurn } from './resendNewSessionFirstTurn';
@@ -315,6 +316,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
             ? pendingQueueDeliveryTimingSetting
             : settingsDefaults.sessionPendingQueueDeliveryTiming;
     const pendingQueueRuntimeReachable = session ? isSessionRuntimeRunning(session) : false;
+    const computerUnreachable = useSessionMachineReachability(props.sessionId, props.serverId).machineReachability === 'unreachable';
     const { sendNowActionLabel } = getPendingMessageSendPresentation(session);
     const deliversByResume = sessionDeliversHeldInputByResume(session);
     const canDeliverByResume = canDeliverHeldInputByResume(session);
@@ -627,6 +629,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
             hasBlockedEarlierRow: presentation.hasBlockedEarlierRow,
             hasProviderDeliveryInFlight,
             runtimeReachable: pendingQueueRuntimeReachable,
+            computerUnreachable,
             foregroundState: pendingQueueForegroundState,
             deliveryTiming: pendingQueueDeliveryTiming,
             runtimeActivity: pendingQueueRuntimeActivity,
@@ -641,7 +644,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         });
         const isUncertainDelivery = hasEffectPossibleDelivery && visualState.kind === 'blocked';
         const isServerDeliveryInProgress = isPendingMessageProviderDeliveryInFlight(message)
-            && visualState.kind === 'delivering';
+            && (visualState.kind === 'delivering' || visualState.kind === 'queued');
         const usesDeliveryResolutionActions =
             !hasEffectPossibleDelivery
             && (visualState.kind === 'blocked' || visualState.kind === 'delivering');

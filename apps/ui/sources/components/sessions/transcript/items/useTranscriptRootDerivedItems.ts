@@ -55,6 +55,8 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
     messagesById: Record<string, Message>;
     pendingMessages: BuildChatListItemsOptions['pendingMessages'];
     pendingUserActionRequests: NonNullable<BuildChatListItemsOptions['pendingUserActionRequests']>;
+    /** The Session's computer is out of reach, so a message still in delivery waits for it. */
+    computerUnreachable?: boolean;
     externalSessionOperationPresentation:
         ExternalSessionOperationSharedPresentationV1 | null;
     externalSessionOperationProgress: ExternalSessionOperationProgressV1 | null;
@@ -88,6 +90,7 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
         messagesById,
         pendingMessages,
         pendingUserActionRequests,
+        computerUnreachable,
         externalSessionOperationPresentation,
         externalSessionOperationProgress,
         externalSessionOperationDismissal,
@@ -194,6 +197,7 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
                 pendingMessages,
                 discardedMessages: discardedPendingMessages,
                 pendingUserActionRequests,
+                computerUnreachable,
                 groupConsecutiveToolCalls: groupToolCalls,
                 forkBoundaryBeforeMessageIds: forkAwareMessageDescriptors?.forkBoundaryBeforeMessageIds,
                 forkBoundarySignature: forkAwareMessageDescriptors?.forkBoundarySignature,
@@ -211,6 +215,7 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
         messagesById,
         pendingMessages,
         pendingUserActionRequests,
+        computerUnreachable,
         workflowRunStarts,
     ]);
 
@@ -229,9 +234,10 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
             pendingMessages,
             discardedMessages: discardedPendingMessages,
             pendingUserActionRequests,
+            computerUnreachable,
         }),
         workflowOriginRunMembership,
-    ) as ForkDividerTranscriptItem[], [discardedPendingMessages, groupingMode, messageIdsOldestFirst, messagesById, pendingMessages, pendingUserActionRequests, turnsCache?.turns, workflowOriginRunMembership]);
+    ) as ForkDividerTranscriptItem[], [computerUnreachable, discardedPendingMessages, groupingMode, messageIdsOldestFirst, messagesById, pendingMessages, pendingUserActionRequests, turnsCache?.turns, workflowOriginRunMembership]);
 
     const groupedItems = React.useMemo<ChatTranscriptListItem[]>(() => {
         return measureTranscriptDerivation('ui.sessions.transcript.derived.groupedItems', () => ({
@@ -248,6 +254,7 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
                     pendingMessages,
                     discardedMessages: discardedPendingMessages,
                     pendingUserActionRequests,
+                    computerUnreachable,
                     workflowRunStarts,
                 });
                 const base = foldWorkflowOriginRuns(

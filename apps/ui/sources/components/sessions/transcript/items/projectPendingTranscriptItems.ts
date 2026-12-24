@@ -7,6 +7,7 @@ import {
     collectCommittedTranscriptLocalIds,
     isCommittedTranscriptMessageHiddenByCrossover,
     isPendingTranscriptMessageHiddenByCrossover,
+    readLocalIdWaitingForComputer,
     resolvePendingTranscriptCrossover,
 } from '@/sync/domains/pending/pendingTranscriptProjection';
 import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
@@ -55,6 +56,8 @@ export function projectPendingTranscriptItems<T extends ChatListItem | WorkflowT
     pendingMessages: readonly PendingMessage[];
     discardedMessages?: readonly DiscardedPendingMessage[] | null;
     pendingUserActionRequests?: readonly PendingPermissionRequest[] | null;
+    /** The Session's computer is out of reach, so a message still in delivery waits for it. */
+    computerUnreachable?: boolean;
 }>): Array<T | PendingQueueItem | Extract<ChatListItem, { kind: 'pending-user-action' }>> {
     const hasPendingOrDiscarded = params.pendingMessages.length > 0 || (params.discardedMessages?.length ?? 0) > 0;
     if (!hasPendingOrDiscarded) {
@@ -73,6 +76,7 @@ export function projectPendingTranscriptItems<T extends ChatListItem | WorkflowT
         committedLocalIds: collectCommittedTranscriptLocalIds(params.messageIdsOldestFirst, params.messagesById),
         pendingMessages: params.pendingMessages,
         discardedMessages: params.discardedMessages,
+        waitingLocalId: readLocalIdWaitingForComputer(params.computerUnreachable, params.messageIdsOldestFirst, params.messagesById),
     });
     const pending = params.pendingMessages.filter((message) => !isPendingToolAnswerDelivery(message)
         && !isPendingTranscriptMessageHiddenByCrossover(message, crossover));

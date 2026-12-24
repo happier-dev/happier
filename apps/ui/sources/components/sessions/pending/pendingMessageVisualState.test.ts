@@ -324,6 +324,18 @@ describe('getPendingMessageVisualState', () => {
         });
     });
 
+    it('reads a taken but unconfirmed message as queued while its computer is unreachable, still not to be changed', () => {
+        expect(getPendingMessageVisualState(pendingMessage({
+            pendingDeliveryStatus: 'server_delivering',
+        }), { runtimeReachable: true, computerUnreachable: true })).toEqual({
+            kind: 'queued',
+            showSpinner: false,
+            iconName: 'clock',
+            queuedReason: 'waiting_for_runtime',
+            deliveryMutationPolicy: 'effect_possible',
+        });
+    });
+
     it('keeps retained external handoffs visible without implying active provider delivery', () => {
         expect(getPendingMessageVisualState(pendingMessage({
             pendingDeliveryStatus: 'external_handoff',
