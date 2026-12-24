@@ -2,14 +2,17 @@ import { Buffer } from 'node:buffer';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { SurfaceContext } from '@happier-dev/plugin-sdk/ui';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPluginSurfaceContextFixture } from '@/dev/testkit/fixtures/pluginSurfaceContextFixture';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { completePresentationPluginUiDataClient } from '@/dev/testkit/pluginUiDataClient';
 
 // The browser window Slack's approval opens in.
@@ -57,6 +60,7 @@ beforeEach(async () => {
     resetScopedHomeActionExecutorsForTests();
     serverId = await home.addHome({ name: 'Channels', serverUrl: 'https://channels-slack.test', serverIdentityId: HOME_ID,
         accountId: 'owner', currentAccount: true });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, []);
 });
 
 afterEach(async () => {
@@ -75,7 +79,7 @@ function answerFeatures(homeChannelApps?: readonly string[], publicWebhooks?: tr
 }
 
 /** The page with no connection yet. The computer's own answers (setup, create) are the boundary; the rest is real. */
-async function mountPage(pluginId = SLACK) {
+async function mountPage(pluginId = SLACK, needsEndpoint = true) {
     const execute = createFrontDoorActionExecute();
     const selections: unknown[] = [];
     const creations: Record<string, unknown>[] = [];
@@ -112,7 +116,7 @@ async function mountPage(pluginId = SLACK) {
                 overlapSafety: 'safe', replayContinuity: 'none', outboundTextLimit: { maximum: 4_000, unit: 'unicodeCodePoints' } } as never;
             if (action === 'connection/create-v1') {
                 creations.push(input);
-                if (input.endpointContinuation) return { kind: 'created', connectionId: 'connection-1', revision: 1, authorityEpoch: 1 } as never;
+                if (input.endpointContinuation || !needsEndpoint) return { kind: 'created', connectionId: 'connection-1' } as never;
                 return buildConversationConnectionEndpointRequiredResult({
                     attempt: mintConversationConnectionWebhookEndpointAttemptIdentity({ connectionId: 'connection-1' }),
                     facts: { connectionId: 'connection-1', webhookContribution: { pluginId, localId: 'slack-events' },
@@ -216,6 +220,29 @@ describe('connecting Slack with the app this Home runs', () => {
         await screen.pressByTestIdAsync(OWN_ROW);
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Create connection'));
         expect(screen.findByTestId('channels-home-app-failed')).toBeNull();
+    });
+
+    it.each([['manage'], ['use']] as const)('says what a computer without Work intake needs, and turns it on for a person who may (%s)', async role => {
+        answerFeatures();
+        const roleChanges: unknown[] = [];
+        machineRpc.mockImplementation(async input => {
+            const { method, payload } = input as unknown as { method: string; payload: { policy: unknown } };
+            if (method === RPC_METHODS.MACHINES_ROLES_SET) roleChanges.push(payload.policy);
+            return { status: 'applied', policy: payload.policy, metadataVersion: 2 };
+        });
+        const base = createHydratedPlainMachineFixture({ id: MACHINE.machineId, accountId: 'owner', machine: { active: true, activeAt: Date.now() } });
+        await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [{ ...base, access: { ...base.access!, role },
+            metadata: { ...base.metadata!, rolesV1: { active: ['sessions'] } } }]);
+        const { screen, creations } = await mountPage(SLACK, false);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(OWN_ROW)).not.toBeNull());
+        await screen.pressByTestIdAsync(OWN_ROW);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Create connection'));
+        // Alerts also work there without Work intake, so this only tells who can turn it on.
+        expect(screen.findByTestId(role === 'use' ? 'channels-connect-intake-unavailable' : 'channels-connect-intake')).not.toBeNull();
+        expect(roleChanges).toEqual([]);
+        await screen.pressByTestIdAsync('channels-provider-setup-create');
+        await waitForHomeGovernance(() => expect(creations).toHaveLength(1));
+        await waitForHomeGovernance(() => expect(roleChanges).toEqual(role === 'use' ? [] : [{ active: ['sessions', 'intake'] }]));
     });
 
     it('offers only the own-app way on a Home without its own Slack app', async () => {

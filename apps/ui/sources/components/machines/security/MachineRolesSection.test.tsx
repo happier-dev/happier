@@ -63,6 +63,29 @@ describe('Machine roles section', () => {
     } finally { await editor.unmount(); await homes.reset(); boundary.rpc.mockReset(); alert.mockRestore(); }
   });
 
+  it('finishes a role change whose page went away before the Machine answered', async () => {
+    const serverId = await homes.addHome({ name: 'Roles', serverUrl: 'https://roles.test',
+      serverIdentityId: 'srv_roles', accountId: 'account-a', currentAccount: true });
+    await homes.setActionPolicy(serverId, 'machines.roles.set', 'ui', 'allowed');
+    const signals: (AbortSignal | undefined)[] = [];
+    let answer = (_value: unknown) => {};
+    boundary.rpc.mockImplementation(async (request: { signal?: AbortSignal }) => { signals.push(request.signal);
+      return await new Promise(resolve => { answer = resolve; }); });
+    const { useMachineRolesEditor } = await import('./useMachineRolesEditor');
+    const base = createHydratedPlainMachineFixture({ id: 'shop-prod', accountId: 'account-a' });
+    const machine = { ...base, metadata: { ...base.metadata!, rolesV1: { active: ['sessions'] } } };
+    const editor = await renderHook(() => useMachineRolesEditor({ scope: serverId, machine, machineName: 'shop-prod', online: true }));
+    try {
+      let change: Promise<boolean> | undefined;
+      await act(async () => { change = editor.getCurrent().setRole('intake', true); });
+      await vi.waitFor(() => expect(signals).toHaveLength(1));
+      await editor.unmount();
+      expect(signals[0]?.aborted ?? false).toBe(false);
+      answer({ status: 'applied', policy: { active: ['sessions', 'intake'] }, metadataVersion: 2 });
+      await expect(change).resolves.toBe(true);
+    } finally { await homes.reset(); boundary.rpc.mockReset(); }
+  });
+
   it('shows every built-in role on for a Machine with no saved roles (today)', async () => {
     const screen = await render({}, true);
     for (const roleId of ['sessions', 'broker', 'intake', 'deployments', 'workspaces', 'relay', 'memory', 'voice', 'devices']) {

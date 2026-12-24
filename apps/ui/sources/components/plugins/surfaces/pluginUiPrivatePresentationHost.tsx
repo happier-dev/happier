@@ -35,6 +35,7 @@ import { useScmFileViewed } from '@/components/sessions/files/comparison/useScmF
 import { useSetting } from '@/sync/store/settingsReadHooks';
 import { usePluginUiPeopleDirectory } from './usePluginUiPeopleDirectory';
 import { useWaitingMachine } from '@/components/settings/machines/managed/useWaitingMachine';
+import { useMachineRoleOff } from '@/components/machines/security/useMachineRoleOff';
 import { useHomeChannelApps } from '@/components/plugins/homeChannelApps/useHomeChannelApps';
 import { useResourceGrantGroupDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
 import { createDatabaseActivityController } from '@/hooks/databases/activityController';
@@ -809,6 +810,7 @@ export type PluginUiPrivatePresentationHost = Readonly<
         renderActionFailureRecovery?: PluginUiPresentationHost['renderActionFailureRecovery'];
         subscribeProjectRepositoryCatalog?: PluginUiPresentationHost['subscribeProjectRepositoryCatalog'];
         useWaitingMachine: NonNullable<PluginUiPresentationHost['useWaitingMachine']>;
+        useMachineRoleOff: NonNullable<PluginUiPresentationHost['useMachineRoleOff']>;
         useHomeChannelApps: NonNullable<PluginUiPresentationHost['useHomeChannelApps']>;
         useProjectFolderAudienceGroupNames: NonNullable<PluginUiPresentationHost['useProjectFolderAudienceGroupNames']>;
         renderActionPropertyList?: PluginUiPresentationHost['renderActionPropertyList'];
@@ -1006,6 +1008,11 @@ export function createPluginUiPrivatePresentationHost(
         },
         useWaitingMachine(machineId) {
             return useWaitingMachine(lifetime?.scope.serverId ?? null, machineId);
+        },
+        useMachineRoleOff(machine, roleId) {
+            const page = automations?.context?.externalActionTarget;
+            return useMachineRoleOff(lifetime?.scope.serverId ?? null,
+                machine !== 'page' ? machine : page?.kind === 'machine' ? page.machineId : null, roleId);
         },
         useHomeChannelApps() {
             const target = automations?.context?.externalActionTarget;

@@ -32,10 +32,12 @@ export type {
   PluginUiSessionPartPresentation,
   PluginUiHomeChannelAppPlace,
   PluginUiHomeChannelApps,
+  PluginUiMachineRoleOff,
+  PluginUiMachineTarget,
   PluginUiWaitingMachine,
   PluginUiWidgetAreaPresentation,
 } from '../presentationHost/context.js';
-export { useHomeChannelApps, useProjectFolderAudienceGroupNames, useWaitingMachine } from '../presentationHost/context.js';
+export { useHomeChannelApps, useMachineRoleOff, useProjectFolderAudienceGroupNames, useWaitingMachine } from '../presentationHost/context.js';
 /** The same claim owner backs author-side suppression and host-side Session arrangements. */
 export {
   createSessionPartClaims,

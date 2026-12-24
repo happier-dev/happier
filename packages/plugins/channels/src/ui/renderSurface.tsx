@@ -4,7 +4,7 @@ import { NotificationDestinationPicker } from './notificationDestinationPicker.j
 import { BindingSelectionActions } from './bindingSelectionActions.js';
 import { useWebhookPairingOffer, type WebhookPairing } from './webhookPairingOffer.js';
 import { releaseConnectionWebhook } from './releaseConnectionWebhook.js';
-import { ConnectionWaitingBanner, useConnectionWaiting, useUntakenWebhookMessages, type UntakenWebhookMessages } from './connectionWaiting.js';
+import { ConnectIntakeNotice, ConnectionWaitingBanner, useConnectionWaiting, usePageMachineIntakeOff, useUntakenWebhookMessages, type UntakenWebhookMessages } from './connectionWaiting.js';
 import { HomeChannelAppPlaceSheet, HomeChannelAppProgress } from './homeChannelApp.js';
 import { useExplicitFreshRereadAfterUnknownOutcome } from './useExplicitFreshRereadAfterUnknownOutcome.js';
 import {
@@ -10500,7 +10500,7 @@ function ConnectionRow(props: Readonly<{
   const mutationOutcomeUnknown = policyExecution.status === 'outcomeUnknown';
   const provider = useConversationProviderDisplayName(props.connection.providerPluginId)
     ?? props.t('plugins.channels.surface.providerFallback', 'Integration provider');
-  const waiting = useConnectionWaiting(props.connection, props.untakenMessages);
+  const waiting = useConnectionWaiting(props.connection, props.untakenMessages, props.t);
 
   const policyConflict = policyExecution.status === 'error' && policyExecution.code === 'channels_connection_update_conflict';
   const sourceChanged = connectionPolicyDraftSourceChanged(currentDraft, props.connection) || policyConflict;
@@ -11624,6 +11624,7 @@ function ConnectionTransferControls(props: Readonly<{
     }
   }, [ensureEndpointAction.execution.status, hostApi, prepareAction, props.signal, props.t, resolveProviderDisplayName, retireSelectedProviderSetup, transferAction, transferBlocked]);
 
+  const intakeOff = usePageMachineIntakeOff();
   const transfer = React.useCallback(async () => {
     // An ambiguous endpoint ensure stays admitted here: the next deliberate
     // press re-enters the existing reset-and-rejoin block below with the same
@@ -11696,6 +11697,7 @@ function ConnectionTransferControls(props: Readonly<{
         retireSelectedProviderSetup();
         setSelectedOperationKey(undefined);
         setTransferFailed(false);
+        void intakeOff?.turnOn?.();
         props.onRefresh();
         return;
       }
@@ -11778,9 +11780,11 @@ function ConnectionTransferControls(props: Readonly<{
     retireSelectedProviderSetup();
     setSelectedOperationKey(undefined);
     setTransferFailed(false);
+    void intakeOff?.turnOn?.();
     props.onRefresh();
   }, [
     ensureEndpointAction,
+    intakeOff,
     operations,
     props.connection.connectionId,
     props.connection.revision,
@@ -11875,6 +11879,7 @@ function ConnectionTransferControls(props: Readonly<{
                   }
                 }}
               />
+              {intakeOff === null ? null : <ConnectIntakeNotice intakeOff={intakeOff} t={props.t} />}
               <Button
                 testID="channels-connection-transfer-submit"
                 title={transferAction.execution.status === 'pending'
@@ -13606,6 +13611,7 @@ function ProviderSetupPicker(props: Readonly<{
     });
   }, []);
 
+  const intakeOff = usePageMachineIntakeOff();
   const createConnection = React.useCallback(async () => {
     if (preparedConnection === undefined
       || props.signal.aborted
@@ -13647,6 +13653,8 @@ function ProviderSetupPicker(props: Readonly<{
       setProviderSetupDraft(undefined);
       setFeedback(undefined);
       props.onConnectionCreated(outcome.connectionId, outcome.kind);
+      // Connecting here is the wish that this machine takes in messages; the notice above the press said so.
+      void intakeOff?.turnOn?.();
     };
 
     // A newly ensured endpoint is not necessarily provider-ready yet. Keep
@@ -13901,6 +13909,7 @@ function ProviderSetupPicker(props: Readonly<{
     endpointSetupRequired,
     endpointEnsurePending,
     ensureEndpointAction,
+    intakeOff,
     prepareAction.execution.status,
     prepareOutcomeUnknown,
     preparedConnection,
@@ -14258,6 +14267,7 @@ function ProviderSetupPicker(props: Readonly<{
               />
             )}
           </ItemGroup>
+          {intakeOff === null ? null : <ConnectIntakeNotice intakeOff={intakeOff} t={props.t} />}
           <BindingCreateStepActions
             disabled={createAction.execution.status === 'pending' || endpointEnsurePending}
             onCancel={cancelReview}

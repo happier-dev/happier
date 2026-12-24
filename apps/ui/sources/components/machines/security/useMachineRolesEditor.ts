@@ -15,7 +15,7 @@ type PendingRoles = Readonly<{ active: readonly string[]; settledAtVersion: numb
 
 export function useMachineRolesEditor(input: Readonly<{
     scope: ServerAccountScope | string;
-    machine: Machine;
+    machine: Machine | null;
     machineName: string;
     online: boolean | null;
 }>) {
@@ -35,14 +35,15 @@ export function useMachineRolesEditor(input: Readonly<{
     const busy = pending !== null && pending.settledAtVersion === null;
     const shownActive = new Set(pending?.active ?? (list.status === 'ready' ? list.roles.filter(role => role.selected).map(role => role.id) : []));
     const setRole = React.useCallback(async (roleId: string, on: boolean) => {
-        if (list.status !== 'ready') return false;
+        if (list.status !== 'ready' || !machine) return false;
         const current = list.policy.active.filter(id => id !== roleId);
         const next = on ? [...current, roleId] : current;
         setPending({ active: next, settledAtVersion: null });
         const result = await execute('machines.roles.set', {
             serverId, machineId: machine.id, expectedMetadataVersion: list.metadataVersion,
             expectedPolicy: list.policy, policy: { active: next },
-        });
+        // The press was the whole wish: it still counts when its page closes before the machine answers.
+        }, { retainEffectResult: true });
         const parsed = result.ok ? MachineRolesMutationResultV1Schema.safeParse(result.result) : null;
         if (parsed?.success && (parsed.data.status === 'applied' || parsed.data.status === 'satisfied' || parsed.data.status === 'unchanged')) {
             setPending({ active: parsed.data.policy.active, settledAtVersion: parsed.data.metadataVersion });
@@ -73,7 +74,7 @@ export function useMachineRolesEditor(input: Readonly<{
         Modal.alert(t('machineDetailPage.roles.saveFailed'), result.ok ? undefined
             : resolveActionExecutionErrorMessage(result, t('common.requestFailed')));
         return false;
-    }, [execute, list, machine.id, serverId]);
+    }, [execute, list, machine, serverId]);
 
     return { list, shownActive, canManage, readOnlyReason, busy, setRole };
 }

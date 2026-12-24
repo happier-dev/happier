@@ -1,14 +1,15 @@
 import { Buffer } from 'node:buffer';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { SurfaceContext } from '@happier-dev/plugin-sdk/ui';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createManagedControllerMachineFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { createPluginSurfaceContextFixture } from '@/dev/testkit/fixtures/pluginSurfaceContextFixture';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
@@ -16,6 +17,8 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHo
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { completePresentationPluginUiDataClient } from '@/dev/testkit/pluginUiDataClient';
 
+const machineRpc = vi.hoisted(() => vi.fn());
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({ machineRpcWithServerScope: machineRpc }));
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 const { createPluginSurfaceHostApi } = await import('@/components/plugins/surfaces/createPluginSurfaceHostApi');
@@ -38,6 +41,7 @@ let serverId: string;
 
 beforeEach(async () => {
     statusesRead = 0;
+    machineRpc.mockReset();
     await home.reset();
     resetScopedHomeActionExecutorsForTests();
     serverId = await home.addHome({ name: 'Channels', serverUrl: 'https://channels-wait.test', serverIdentityId: HOME_ID,
@@ -173,5 +177,35 @@ describe('a messaging connection whose machine is off', () => {
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Waiting for '));
         expect(screen.getTextContent()).toContain(t('runs.openMachine'));
         expect(home.requestsFor('/v1/plugins/webhooks/status')).toHaveLength(0);
+    });
+
+    it.each([['durablePush'], ['checkpointedPull']] as const)('says that a machine without Work intake answers nobody, also with nothing waiting, and turns it on (%s)', async transport => {
+        const machineId = `sessions-only-${transport}`;
+        home.answer(serverId, '/v1/machines/managed/actions/list', { body: { machines: [] } });
+        answerWebhookStatus(0);
+        machineRpc.mockImplementation(async ({ payload }) => ({ status: 'applied', policy: (payload as { policy: unknown }).policy, metadataVersion: 2 }));
+        const base = createHydratedPlainMachineFixture({ id: machineId, accountId: 'owner', machine: { active: true, activeAt: Date.now() } });
+        const publish = (active: string[], metadataVersion: number) => publishMachineInventoryForTest({ serverId, accountId: 'owner' },
+            [{ ...base, metadataVersion, metadata: { ...base.metadata!, rolesV1: { active } } }]);
+        await publish(['sessions'], 1);
+        const screen = await mountConnection(transport, machineId);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('doesn’t take in messages'));
+        await screen.pressByTestIdAsync('channels-connection-waiting-action-connection-1');
+        await waitForHomeGovernance(() => expect(machineRpc).toHaveBeenCalledWith(expect.objectContaining({ method: RPC_METHODS.MACHINES_ROLES_SET,
+            payload: expect.objectContaining({ policy: { active: ['sessions', 'intake'] } }) })));
+        await act(async () => { await publish(['sessions', 'intake'], 2); });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).not.toContain('doesn’t take in messages'));
+    });
+
+    it('says who can turn it on when somebody else manages that machine', async () => {
+        home.answer(serverId, '/v1/machines/managed/actions/list', { body: { machines: [] } });
+        const base = createHydratedPlainMachineFixture({ id: 'shared-machine', accountId: 'owner', machine: { active: true, activeAt: Date.now() } });
+        await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [{ ...base, access: { ...base.access!, role: 'use' },
+            metadata: { ...base.metadata!, rolesV1: { active: ['sessions'] } } }]);
+        const screen = await mountConnection('checkpointedPull', 'shared-machine');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('doesn’t take in messages'));
+        await screen.pressByTestIdAsync('channels-connection-connection-1');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('machineDetailPage.roles.notManager')));
+        expect(screen.getTextContent()).not.toContain('Take in messages');
     });
 });

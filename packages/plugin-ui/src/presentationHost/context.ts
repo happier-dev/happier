@@ -257,6 +257,19 @@ export type PluginUiWaitingMachine = Readonly<{
   action?: Readonly<{ label: string; onPress(): void }>;
 }>;
 
+/** A role a Machine doesn't run, which something on this page needs there. */
+export type PluginUiMachineRoleOff = Readonly<{
+  machineName: string;
+  /** Switches it on through the app's own roles owner; false when that didn't happen. Absent with `reason`. */
+  turnOn?(): Promise<boolean>;
+  busy: boolean;
+  /** Why this person can't switch it now: the machine is off, or somebody else manages it. */
+  reason?: string;
+}>;
+
+/** `'page'` is the Machine this page runs on. */
+export type PluginUiMachineTarget = string | 'page' | null;
+
 export type PluginUiHomeChannelAppPlace = Readonly<
   | { kind: 'directMessage' }
   | { kind: 'guildChannel'; guildId: string; channelId: string }>;
@@ -331,6 +344,8 @@ export type PluginUiPresentationHost = Readonly<{
   taskShareSheet?: HostTaskShareSheet;
   /** Same-realm hook: a Machine this content waits for, in the app's words; null once it answers or is unknown. */
   useWaitingMachine?(machineId: string | null): PluginUiWaitingMachine | null;
+  /** Same-realm hook: a role this content needs on a Machine that doesn't run it; null once it does or is unknown. */
+  useMachineRoleOff?(machine: PluginUiMachineTarget, roleId: string): PluginUiMachineRoleOff | null;
   /** Same-realm hook: the channel apps this Home runs, and adding one to the person's workspace. */
   useHomeChannelApps?(): PluginUiHomeChannelApps;
   /** Same-realm hook: the app retains source acquisition, Action lifetime and per-path observation. */
@@ -836,6 +851,11 @@ export function useProjectFolderAudienceGroupNames(
 /** The Machine this content waits for, while it is off. `null` asks nothing; a host without the reader says nothing. */
 export function useWaitingMachine(machineId: string | null): PluginUiWaitingMachine | null {
   return useOptionalPluginUiPresentationHost()?.useWaitingMachine?.(machineId) ?? null;
+}
+
+/** The role this content needs, while that Machine doesn't run it. `null` asks nothing. */
+export function useMachineRoleOff(machine: PluginUiMachineTarget, roleId: string): PluginUiMachineRoleOff | null {
+  return useOptionalPluginUiPresentationHost()?.useMachineRoleOff?.(machine, roleId) ?? null;
 }
 
 const NO_HOME_CHANNEL_APPS: PluginUiHomeChannelApps = Object.freeze({
