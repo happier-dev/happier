@@ -626,9 +626,6 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
                     HostedAnalyticsFunnelReadInputV1Schema,
                     async (tx, input, loaded) => {
                         if (input.steps) return undefined;
-                        if (authentication.authenticationAuthority === 'account_automation') {
-                            throw new HostedAnalyticsQueryRefusal('data_view_rearm_required', 409);
-                        }
                         const [content] = await readPlainDeploymentContentsInTx(tx, actorAccountId, [{
                             owner: loaded.admission.owner, reference: loaded.row, access: 'read',
                             expectedStoredKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, open: readDeploymentEnvironmentArtifactV1,

@@ -3,7 +3,6 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
-import { readHomeDomainActionErrorV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import * as artifactStoredContent from '@/app/artifacts/artifactStoredContent';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { db } from '@/storage/db';
@@ -224,18 +223,14 @@ describe('Hosted analytics SQL transaction and cross-replica lock cost contracts
             .toEqual({ trendTx: 1, funnelTx: 1 });
     });
 
-    it('requires a scheduled funnel to carry concrete steps instead of opening the Deployment artifact', async () => {
+    it('reads the saved funnel for an Automation or API token like for the person', async () => {
         const f = await createEnvironmentFixture();
         const service = createHostedAnalyticsService(process.env);
         const auth = { authenticationAuthority: 'account_automation' as const };
         const window = { serverId, environmentId: f.environmentId, since: 0, until: Date.now() + 10_000 };
 
-        const refused = await service.queryHostedAnalytics(f.ownerId, auth, 'funnel', window);
-        expect(refused).toMatchObject({
-            status: 409, body: { ok: false, code: 'data_view_rearm_required' },
-        });
-        expect(readHomeDomainActionErrorV1(refused.body)).toEqual({
-            code: 'data_view_rearm_required', details: refused.body,
+        expect(await service.queryHostedAnalytics(f.ownerId, auth, 'funnel', window)).toMatchObject({
+            status: 200, body: { ok: true, result: { definition: { steps: [{ event: 'pageview' }, { event: 'purchase' }] } } },
         });
         expect(await service.queryHostedAnalytics(f.ownerId, auth, 'funnel', {
             ...window, steps: [{ event: 'signed_start' }, { event: 'signed_finish' }],
