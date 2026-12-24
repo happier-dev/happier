@@ -1159,7 +1159,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   function openRefinementDraft(prompt: string, target: CanvasNodeRefV1, parentMessageRef?: DiscussionOpenedMessageV1['messageRef']) {
     return openAgent(prompt, {
       target, selection: [target.nodeId], ...(parentMessageRef ? { parentMessageRef } : {}),
-      guidance: 'Use the published “Propose a change” command. If unavailable, use proposals/create on the attached target and ask the person to reopen Refine. Propose edits without applying them directly and summarize the change without quoting the request.',
+      guidance: 'Use the published “Propose a change” command. If unavailable, read the design with work/read for its layer ids, use proposals/create on the attached target and ask the person to reopen Refine. Propose edits without applying them directly and summarize the change without quoting the request.',
     }, { pinWork: true });
   }
 

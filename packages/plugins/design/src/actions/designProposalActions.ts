@@ -74,7 +74,9 @@ export const designProposalActions = {
                 const { artifact, bytes } = await openDesignArtifactRef(context, input.target.ref, input.target.baseRevision);
                 applyCanvasEdit(input, artifact, bytes, { includeAssets: false });
                 return proposeCanvasEdit(input, context, { designName });
-            }, { invokingUi: true }),
+            }, { invokingUi: true,
+                description: 'Propose a change to a Design for a person to accept or decline. Read the Design work first for its revision, frame and layer ids. '
+                    + 'The words of a heading or button are their own text layer inside it: set_text needs that layer’s id, set_styles the id of the box around it.' }),
         confirmation: { title: { key: 'plugins.design.text.shareThisProposalQuestion', fallback: 'Share this proposal?' }, body: { key: 'plugins.design.text.reviewersCanChooseWhetherToApplyIt', fallback: 'Reviewers can choose whether to apply it.' }, confirmLabel: { key: 'plugins.design.text.propose', fallback: 'Propose' },
             // The title comes from the design itself; `designName` only words the transcript receipt.
             inputFields: [{ path: 'target.ref', title: { key: 'plugins.design.text.design', fallback: 'Design' } }, { path: 'rationale', title: { key: 'plugins.design.text.why', fallback: 'Why' } }] },
