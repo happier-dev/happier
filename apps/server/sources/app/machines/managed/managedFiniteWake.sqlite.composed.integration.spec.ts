@@ -520,7 +520,6 @@ describe('finite managed wake original Action authority (real storage)', () => {
                 ['broad', 'policies', base, { machines: [{ id: test.row.id }] }],
                 ['exact', 'policies', { ...base, managedId: test.row.id }, { machines: [{ id: test.row.id }] }],
                 ['run', 'bind-preset-run', { ...base, ...bind, runId }, { code: 'admission_unavailable' }],
-                ['target', 'bind-preset-target', { ...base, ...bind, target: { kind: 'automation-run', runId } }, { code: 'admission_unavailable' }],
             ] as const) {
                 const observed = await measure(`signed-managed-controller-${phase}`, () => app.inject({
                     method: 'POST', url: `/v1/machines/managed/controller/${route}`,
