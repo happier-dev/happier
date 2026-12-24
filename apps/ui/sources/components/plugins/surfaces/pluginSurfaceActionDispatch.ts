@@ -2254,7 +2254,7 @@ async function executeClientContributedAction(
                             if (acquired && 'ok' in acquired) throw pluginActionDispatchFailureError(acquired, input.actionRequestId);
                             if (!acquired || resolveProjectedContributedAction(acquired, nestedIdentity)?.execution.target !== 'daemon') {
                                 throw createPluginActionHandlerNotStartedError({ code: 'plugin_surface_action_projection_unavailable',
-                                    message: 'The selected Machine Action projection is unavailable' });
+                                    message: 'You can’t use this computer, or the plugin isn’t running on it.' });
                             }
                             nestedInput = acquired;
                         } else if (nestedIdentity) {
@@ -2309,7 +2309,7 @@ async function executeClientContributedAction(
                                     nestedInput, nestedIdentity, nestedInput.contributedAction, accountLifetime, accountDeclaration);
                                 if (!acquired) {
                                     throw createPluginActionHandlerNotStartedError({ code: 'plugin_surface_action_projection_unavailable',
-                                        message: 'The selected Machine Action projection is unavailable' });
+                                        message: 'No computer you can use runs this plugin right now.' });
                                 }
                                 if ('ok' in acquired) throw pluginActionDispatchFailureError(acquired, input.actionRequestId);
                                 nestedInput = acquired;
