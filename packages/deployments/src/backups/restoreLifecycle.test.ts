@@ -84,7 +84,7 @@ function boundary(options: Readonly<{ healthFails?: boolean; streamFails?: boole
         const sql = argv.at(-1) ?? '';
         if (sql.startsWith('SELECT current_user =')) return complete('t');
         // restoreAccess.test.ts asks PostgreSQL itself who may do what.
-        if (sql.startsWith('SELECT pg_catalog.json_build_object(')) return complete('{"version":160000,"rights":[],"roles":[]}');
+        if (sql.startsWith('SELECT pg_catalog.json_build_object(')) return complete('{"version":160000,"rights":[],"roles":[],"settings":[]}');
         if (sql.startsWith('SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_extension')) return complete('f');
         // What PostgreSQL answers here is proven on a real server in restoreCopies.integration.test.ts.
         const comment = /^COMMENT ON DATABASE "([^"]+)" IS '(.*)'$/u.exec(sql);

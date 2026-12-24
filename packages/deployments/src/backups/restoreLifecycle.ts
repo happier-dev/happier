@@ -275,13 +275,28 @@ const POSTGRES_DATABASE_ACCESS_SQL = `SELECT pg_catalog.json_build_object(
                 AND n.nspname <> 'information_schema' AND pg_catalog.left(n.nspname, 3) <> 'pg_'
                 AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.deptype = 'e'
                     AND d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass AND d.objid = c.oid)),
-        'actsAsOwner', pg_catalog.pg_has_role(role.oid, db.datdba, 'USAGE'))) FROM pg_catalog.pg_roles AS role))
+        'actsAsOwner', pg_catalog.pg_has_role(role.oid, db.datdba, 'USAGE'))) FROM pg_catalog.pg_roles AS role),
+    'settings', (SELECT COALESCE(pg_catalog.json_agg(pg_catalog.json_build_object('role', role.rolname, 'setting', setting)), '[]'::json)
+        FROM pg_catalog.pg_db_role_setting AS kept CROSS JOIN pg_catalog.unnest(kept.setconfig) AS setting
+            LEFT JOIN pg_catalog.pg_roles AS role ON role.oid = kept.setrole
+        WHERE kept.setdatabase = db.oid))
     FROM pg_catalog.pg_database AS db WHERE db.datname = pg_catalog.current_database()`;
 
 type PostgresDatabaseAccess = Readonly<{ version: number; rights: readonly PostgresqlAccessRightRow[];
-    roles: readonly Readonly<{ name: string; administrator: boolean; ownsTables: boolean; actsAsOwner: boolean }>[] }>;
+    roles: readonly Readonly<{ name: string; administrator: boolean; ownsTables: boolean; actsAsOwner: boolean }>[];
+    /** `name=value` rows of `ALTER DATABASE ... SET`, or of `ALTER ROLE ... IN DATABASE ... SET` with a role. */
+    settings: readonly Readonly<{ role: string | null; setting: string }>[] }>;
 function isPostgresDatabaseAccess(value: unknown): value is PostgresDatabaseAccess {
-    return isRecord(value) && typeof value.version === 'number' && Array.isArray(value.rights) && Array.isArray(value.roles);
+    return isRecord(value) && typeof value.version === 'number' && Array.isArray(value.rights) && Array.isArray(value.roles) && Array.isArray(value.settings);
+}
+
+type PostgresDatabaseSetting = PostgresDatabaseAccess['settings'][number];
+/** Takes the stored text as it is: written out as a value, a list such as `search_path` would become one single name. */
+function applyDatabaseSetting(database: string, { role, setting }: PostgresDatabaseSetting): string {
+    const [name, value] = [setting.slice(0, setting.indexOf('=')), setting.slice(setting.indexOf('=') + 1)];
+    return `BEGIN; SELECT pg_catalog.set_config(${literal(name)}, ${literal(value)}, true); ALTER ${
+        role === null ? 'DATABASE' : `ROLE ${identifier(role)} IN DATABASE`} ${identifier(database)} SET ${
+        name.split('.').map(identifier).join('.')} FROM CURRENT; COMMIT`;
 }
 
 /** Happier's own mark on the database a restore set aside. Without it a database is never Happier's to remove. */
@@ -846,7 +861,10 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
             const access = observed.stdoutTruncated ? undefined : readResticNativeJsonV1(observed.stdout);
             return isPostgresDatabaseAccess(access) ? { ...access, rights: readPostgresqlAccessRights(access.rights) } : refuse('outcome_unknown');
         };
-        /** The backup is restored without access rights: every login gets what it has in the replaced database. */
+        /**
+         * The backup is restored without access rights: every login gets what it has in the replaced database. The settings
+         * saved for that database, such as its `search_path`, are in no backup either.
+         */
         const carryAccessOver = async (database: string, owner: string): Promise<readonly string[]> => {
             const before = await readAccess(destination.database);
             const administrators = new Set(before.roles.filter(entry => entry.administrator).map(entry => entry.name));
@@ -858,16 +876,24 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
                 ?? (owners.length === 1 && !before.roles.some(entry => entry.administrator && entry.ownsTables) ? owners[0] : undefined);
             if (successor) completed(await execute(sql(destination,
                 `GRANT ${identifier(owner)} TO ${successor}${before.version >= 160000 ? ' WITH INHERIT TRUE' : ''}`)));
-            const { statements } = postgresqlAccessRightChanges(before.rights, (await readAccess(database)).rights);
-            // Each statement is one line and stands alone. PostgreSQL's code for a refused one follows its line number.
+            const settings = new Map(before.settings.map(entry => [applyDatabaseSetting(database, entry), entry]));
+            const statements = [...postgresqlAccessRightChanges(before.rights, (await readAccess(database)).rights).statements, ...settings.keys()];
+            // Each statement stands alone. PostgreSQL's code for a refused one follows its line number; a setting can span lines.
+            const lines = statements.flatMap(statement => statement.split('\n').map(() => statement));
             const granted = statements.length ? completed(await execute({ ...service(destination, ['psql', '-X', '-q', '-v', 'VERBOSITY=verbose',
                 `--dbname=${formatPostgresDatabaseConninfo(database)}`, '-f', '-']), stdin: statements.map(statement => `${statement};\n`).join('') })) : undefined;
-            const codes = new Map([...(granted?.stderr ?? '').matchAll(/^psql:<stdin>:(\d+): \S+:\s+([0-9A-Z]{5}): /gmu)]
-                .map(([, line, code]) => [statements[Number(line) - 1] ?? '', code!]));
+            // The first code on a line says why; the rest of that line only fails after it.
+            const codes = new Map([...(granted?.stderr ?? '').matchAll(/^psql:<stdin>:(\d+): \S+:\s+([0-9A-Z]{5}): /gmu)].reverse()
+                .map(([, line, code]) => [lines[Number(line) - 1] ?? '', code!]));
             const after = await readAccess(database);
+            const settingKey = ({ role, setting }: PostgresDatabaseSetting) => JSON.stringify([role, setting.split('=')[0]]);
+            const carried = new Set(after.settings.map(settingKey));
             const actsAsOwner = new Set(after.roles.filter(entry => entry.actsAsOwner).map(entry => entry.name));
             return [...owners.filter(name => !actsAsOwner.has(name)).map(name => `${name}: no longer owns its tables, so it cannot change their structure`),
-                ...postgresqlAccessNotReturned(before.rights, after.rights, codes)];
+                ...postgresqlAccessNotReturned(before.rights, after.rights, codes),
+                // Only the name: people keep keys in such settings, and this line goes into the receipt.
+                ...[...settings].filter(([, entry]) => !carried.has(settingKey(entry))).map(([statement, { role, setting }]) =>
+                    `${setting.split('=')[0]}, set for ${role === null ? 'this database' : `${role} in this database`}: ${codes.get(statement) ?? 'not permitted'}`)];
         };
         // PostgreSQL 16 lets a non-superuser create a database for an owner only
         // after it can SET ROLE to that owner. The grant runs one way: the native

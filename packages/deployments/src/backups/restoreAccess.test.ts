@@ -51,6 +51,9 @@ it.skipIf(!existsSync(join(binaries, 'initdb'))).each(['app', 'administrator', '
             analystReadsSecret: ['analyst', 'SELECT * FROM secrets'],
             analystMigrates: ['analyst', 'ALTER TABLE books ADD COLUMN extra int'],
             strangerConnects: ['stranger', 'SELECT 1'],
+            appFindsTablesByName: ['app', 'SHOW search_path'],
+            appTenant: ['app', "SELECT current_setting('app.tenant')"],
+            readerWaits: ['reader', 'SHOW statement_timeout'],
         } as const;
         const attemptAll = () => Object.fromEntries(Object.entries(attempts).map(([name, [user, statement]]) => {
             const attempt = query(user, statement);
@@ -62,7 +65,9 @@ it.skipIf(!existsSync(join(binaries, 'initdb'))).each(['app', 'administrator', '
                 CREATE ROLE app LOGIN NOINHERIT; CREATE ROLE worker LOGIN; CREATE ROLE reader LOGIN; CREATE ROLE analyst LOGIN; CREATE ROLE stranger LOGIN; CREATE ROLE gone LOGIN;`, 'postgres');
             setup('administrator', `CREATE DATABASE app OWNER ${owner === 'app' ? 'app' : 'administrator'}`, 'postgres');
             setup('administrator', `REVOKE CONNECT, TEMP ON DATABASE app FROM PUBLIC; GRANT CONNECT ON DATABASE app TO app, worker, reader, analyst;
-                GRANT TEMP ON DATABASE app TO reader; ALTER DATABASE app SET search_path TO public, shop;
+                GRANT TEMP ON DATABASE app TO reader; ALTER DATABASE app SET search_path TO "$user", public, shop;
+                ALTER DATABASE app SET app.tenant = 'it''s "ours", all'; ALTER ROLE gone IN DATABASE app SET app.note = 'two\nlines';
+                ALTER ROLE stranger IN DATABASE app SET default_transaction_read_only = on; ALTER ROLE reader IN DATABASE app SET statement_timeout = '45s';
                 GRANT CREATE ON DATABASE app TO app; REVOKE CREATE ON SCHEMA public FROM PUBLIC; GRANT CREATE ON SCHEMA public TO app, analyst;`);
             setup(tableOwner, `
                 CREATE TABLE books(id serial PRIMARY KEY, title text); INSERT INTO books(title) VALUES ('backed up');
@@ -93,7 +98,8 @@ it.skipIf(!existsSync(join(binaries, 'initdb'))).each(['app', 'administrator', '
             const before = attemptAll();
             const version = Number(query('administrator', 'SHOW server_version_num').stdout);
             expect(before).toMatchObject({ appMigrates: tableOwner === 'app' ? 'ok' : 'refused', analystReadsSecret: 'refused', analystMigrates: 'refused', workerWrites: 'ok', workerCallsFunction: 'ok hidden', workerMigrates: 'refused',
-                readerReadsOwnRowsOnly: 'ok reader', readerReadsRowsClosedLater: 'ok reader', readerReadsByOtherRule: 'ok 1', readerWrites: 'refused', readerCallsFunction: 'refused', strangerConnects: 'refused' });
+                readerReadsOwnRowsOnly: 'ok reader', readerReadsRowsClosedLater: 'ok reader', readerReadsByOtherRule: 'ok 1', readerWrites: 'refused', readerCallsFunction: 'refused', strangerConnects: 'refused',
+                appFindsTablesByName: 'ok "$user", public, shop', appTenant: 'ok it\'s "ours", all', readerWaits: 'ok 45s' });
 
             for (const attempt of ['first', 'second']) {
                 const source = { kind: 'upload', transferId: attempt, sizeBytes: archive.length,
@@ -146,7 +152,9 @@ it.skipIf(!existsSync(join(binaries, 'initdb'))).each(['app', 'administrator', '
                 expect(changed).toEqual(attempt === 'second' ? [] : [
                     expect.stringMatching(/^TABLE public\.late: .*row level security/u),
                     expect.stringMatching(/^TABLE public\.rules: .*row policies/u),
-                    'GRANT SELECT ON TABLE public.books TO gone: 42704']);
+                    'GRANT SELECT ON TABLE public.books TO gone: 42704',
+                    'app.note, set for gone in this database: 42704']);
+                expect(query('administrator', 'SELECT count(*) FROM pg_db_role_setting WHERE setdatabase = (SELECT oid FROM pg_database WHERE datname = current_database())').stdout.trim()).toBe('3');
                 expect(lost.includes('analyst:')).toBe(attempt === 'first' && owner !== 'administrator');
                 expect(lost.includes('app:')).toBe(attempt === 'first' && !migrates && tableOwner === 'app');
             }
