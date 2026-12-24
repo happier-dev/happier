@@ -841,7 +841,8 @@ describe('deployment UI Action callbacks', () => {
         } else {
             // No dialog follows the step: the step is the confirmation.
             expect(nativeReview.shown).toHaveLength(0);
-            expect(shownInStep).toEqual([{ summary: 'Create Staging from the reviewed definition' }]);
+            expect(shownInStep).toEqual([{ actionId: 'deployments.environments.create', actionArgs: preview.input,
+                summary: 'Create Staging from the reviewed definition' }]);
         }
         expect(Modal.confirm).not.toHaveBeenCalled();
         expect(homes.artifacts(serverId).list()).toHaveLength(0);

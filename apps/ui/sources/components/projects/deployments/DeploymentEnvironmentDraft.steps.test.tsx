@@ -2083,6 +2083,8 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       const previous = storage.getState();
       const frames: DeploymentDraftFrame[] = [];
       try {
+        // A plan that can't be read offers no Always-On, so Setup has no field of its own beside the Machine.
+        homes.answer(serverId, 'GET /v1/account/plan', { status: 500, body: { error: 'internal_error' } });
         homes.answer(serverId, 'GET /v1/projects/sources', {
           body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } },
         });
