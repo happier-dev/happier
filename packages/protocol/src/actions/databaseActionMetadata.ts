@@ -138,7 +138,14 @@ const databaseActionDeclarations = {
     [database.DATABASE_ACCESS_SET_ACTION_ID_V1]: {
         ...targetWrite, dangerLevel: 'writesLocal', changesAccount: true, title: { key: 'bundledPlugins.shared.setDatabaseAccess', fallback: 'Set database access' }, placementBindings: ['secondary'],
         permissionChanging: true,
-        confirmation: { title: { key: 'bundledPlugins.shared.changeAccessToThisDatabaseQuestion', fallback: 'Change access to this database?' }, mountedReview: 'exact_input' },
+        confirmation: { title: { key: 'bundledPlugins.shared.changeAccessToThisDatabaseQuestion', fallback: 'Change access to this database?' }, mountedReview: 'exact_input', inputFields: [
+            { path: 'agentAccess', title: { key: 'projects.deployments.settingsSections.databaseAccess.agents', fallback: 'Agents' }, valueLabels: {
+                none: { key: 'projects.deployments.settingsSections.databaseAccess.levels.none', fallback: 'None' },
+                read: { key: 'projects.deployments.settingsSections.databaseAccess.levels.read', fallback: 'Read' },
+                readWriteAsk: { key: 'projects.deployments.settingsSections.databaseAccess.levels.readWriteAsk', fallback: 'Read and write (asks first)' },
+                readWriteNoApproval: { key: 'projects.deployments.settingsSections.databaseAccess.levels.readWriteNoApproval', fallback: 'Read and write (no approval)' },
+            } },
+        ] },
     },
     [database.DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1]: {
         ...write, changesAccount: true, title: 'Attach read-only database login', approvalScope: 'environment',

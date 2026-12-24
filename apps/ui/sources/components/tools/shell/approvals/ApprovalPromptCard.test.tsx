@@ -1120,6 +1120,31 @@ describe('ApprovalPromptCard', () => {
         expect(text).not.toContain('fixture-private-value');
     });
 
+    it('says which database an Agent asks more access to, and the level in words', async () => {
+        const { databaseActionMetadata } = await import('@happier-dev/protocol/actions/databaseActionMetadata');
+        const { DATABASE_ACCESS_SET_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIdsDatabaseV1');
+        const { confirmation } = databaseActionMetadata[DATABASE_ACCESS_SET_ACTION_ID_V1];
+        const approval = TargetActionApprovalRequestV1Schema.parse(JSON.parse(JSON.stringify({
+            v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
+            createdBy: { surface: 'agent' }, requestedSurface: 'agent', qualifiedActionId: 'happier.database/actions/access/set',
+            secretInputPaths: [], inputFields: confirmation?.inputFields,
+            input: { agentAccess: 'readWriteNoApproval',
+                target: { kind: 'worktree', accountId: 'account', installationId: 'installation', projectKey: 'project',
+                    workspace: { serverId: homeId, workspaceId: 'workspace', machineId: 'machine', rootPath: '/repo' },
+                    source: { kind: 'env_file', path: '.env', variable: 'DATABASE_URL' } } },
+            sourceCustody: { kind: 'managed', immutableGenerationId: 'fixture-generation', installSource: 'npm' },
+            policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64), summary: 'Change access to this database?',
+        })));
+        const screen = await renderWithSessionTranscriptSource(<ApprovalPromptCard
+            artifact={{ id: 'target-approval', header: { title: approval.summary, kind: 'target_action_approval.v1',
+                approvalStatus: 'open', sessionId: 'session-1', serverId: homeId } }}
+            approval={approval} sessionId="session-1" canApprove chrome="inline"
+        />, createApprovalTestSource());
+        const text = screen.getTextContent();
+        for (const fact of ['DATABASE_URL', '.env', 'Read and write (no approval)']) expect(text).toContain(fact);
+        expect(text).not.toContain('readWriteNoApproval');
+    });
+
     it('says why a Workflow asks on a plugin Action request too', async () => {
         const approval = TargetActionApprovalRequestV1Schema.parse(JSON.parse(JSON.stringify({
             v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,

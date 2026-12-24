@@ -201,9 +201,9 @@ type ApprovalFieldsReadingProps = React.ComponentProps<typeof ActionApprovalFiel
     homeSettingsRegistry?: ReadonlyMap<string, HomeSettingEntryV1>;
 }>;
 
-/** What a database change does, beside where it goes: the table and the kind of change, or the SQL itself. */
+/** What a database change does, beside where it goes: the table and the kind of change, the SQL itself, or the level Agents get. */
 const DATABASE_CHANGE_LEAD_PATHS: ReadonlySet<string> = new Set([
-    'input.relation.name', 'input.changes.[].kind', 'input.statements.[].sql', 'input.statement.sql',
+    'input.relation.name', 'input.changes.[].kind', 'input.statements.[].sql', 'input.statement.sql', 'input.agentAccess',
 ]);
 
 function readDatabaseTargetName(target: DatabaseTargetV1): string | null {

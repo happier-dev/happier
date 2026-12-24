@@ -16,7 +16,10 @@ import { isActionPolicyActionId } from '@happier-dev/protocol/actions/actionPoli
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
-import { DATABASE_EDITS_APPLY_ACTION_ID_V1, DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import {
+    DATABASE_ACCESS_SET_ACTION_ID_V1, DATABASE_EDITS_APPLY_ACTION_ID_V1, DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1,
+    DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_TARGETS_FORGET_ACTION_ID_V1,
+} from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { DatabaseTargetV1Schema, type DatabaseTargetV1 } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
@@ -103,6 +106,7 @@ export function readTriggerUpdateApprovalAutomationId(input: WorkflowTriggerAppr
 
 const DATABASE_CHANGE_ACTION_IDS: ReadonlySet<string> = new Set([
     DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1, DATABASE_EDITS_APPLY_ACTION_ID_V1,
+    DATABASE_ACCESS_SET_ACTION_ID_V1, DATABASE_TARGETS_FORGET_ACTION_ID_V1,
 ]);
 
 /** The database a reviewed change goes to, from a retained target request or a reviewed invocation. Its values may already be redacted. */
