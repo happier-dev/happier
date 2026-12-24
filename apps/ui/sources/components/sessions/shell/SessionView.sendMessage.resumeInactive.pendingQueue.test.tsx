@@ -260,6 +260,7 @@ const offlineHomeSendRefusal = {
     details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' },
 };
 type HomeSendResult = SessionMessageSendResultV1 | ActionExecuteFailure;
+let homeShowsMachine = true;
 let homeSendResult: (localId: string) => HomeSendResult | Promise<HomeSendResult>;
 let resumeResponse: (call: RpcCall) => Promise<ResumeSessionResult>;
 let guestResumeHttp: Readonly<{ machine: ReturnType<typeof createPlainMachineRowFixture>;
@@ -299,6 +300,7 @@ function configureSocket(socket: Socket) {
             payload: payload.params, token: typeof socket.auth === 'object' ? socket.auth.token : undefined,
         };
         rpcCalls.push(call);
+        if (!homeShowsMachine) return { ok: false, error: 'Forbidden', errorCode: RPC_ERROR_CODES.FORBIDDEN };
         if (call.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
             return { ok: true, result: DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1, projection }) };
         }
@@ -356,7 +358,7 @@ const runtime = installSessionPaneRuntimeTestHarness({
         const guestResponse = await guestResumeHttp?.request(input, init);
         if (guestResponse) return guestResponse;
         if (url.pathname === '/v1/machines/read-batch' && method === 'POST') {
-            return createMachineReadBatchResponseFixture(init?.body, id => id === 'm-target'
+            return createMachineReadBatchResponseFixture(init?.body, id => id === 'm-target' && homeShowsMachine
                 ? guestResumeHttp?.machine ?? ownerMachineRow(id) : null);
         }
         if (method === 'GET' && url.pathname === '/v2/sessions/s1/pending') {
@@ -613,7 +615,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
     // Queued input waiting on the Session speaks on the composer's one status line, with its one action.
     function queueLine(screen: Awaited<ReturnType<typeof renderSessionView>>) {
         return findAgentInput(screen).props.connectionStatus as
-            | { text: string; detail?: string; action?: { label: string; onPress: () => unknown } }
+            | { text: string; detail?: string; wrapText?: boolean; action?: { label: string; onPress: () => unknown } }
             | undefined;
     }
     async function pressQueueLineAction(screen: Awaited<ReturnType<typeof renderSessionView>>, label: string) {
@@ -668,6 +670,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             }),
         ]);
         homeSends.length = 0;
+        homeShowsMachine = true;
         homeSendResult = localId => ({ status: 'accepted', localId });
         const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
         await prepareSessionDraftPersistenceStorage();
@@ -738,6 +741,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         const screen = await renderSessionView();
         try {
             expect(queueLine(screen)?.text).toBe('workflows.problem.conversationUnavailable');
+            expect(queueLine(screen)?.wrapText).toBe(true);
             await pressQueueLineAction(screen, 'sessionInfo.newSessionSameSetup');
             await vi.waitFor(() => expect(routerPushSpy).toHaveBeenCalledWith(expect.objectContaining({
                 pathname: '/new', params: expect.objectContaining({ draftId: expect.any(String) }),
@@ -2706,6 +2710,55 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         } finally {
             await screen.unmount();
         }
+    });
+
+    it('says that access was withdrawn when a send is refused during the last turn, and takes the draft along to a new Session', async () => {
+        setMachineOnline(true);
+        updateSession({ active: true, presence: 'online', agentStateVersion: 1 });
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            await act(async () => {
+                homeShowsMachine = false;
+                storage.getState().applyMachines([], true, { sourceServerId: runtime.serverId });
+                storage.getState().markMachineListSettled(runtime.serverId);
+            });
+            await changeText(screen, 'Written after access ended');
+            await send(screen);
+            await vi.waitFor(() => expect(modalMockState.current?.spies.alert).toHaveBeenCalled());
+            const alert = modalMockState.current?.spies.alert.mock.calls.at(-1);
+            expect(alert?.[1]).toContain('session.accessWithdrawnBody');
+            expect(alert?.[1]).toContain('session.accessWithdrawnContinue');
+            await waitForSubmittedDraft(screen);
+            expect(readComposerText(findAgentInput(screen))).toBe('Written after access ended');
+
+            // With a file the upload is refused before the message is sent.
+            const { resolveSessionAttachmentDraftScope, writeSessionAttachmentDrafts } = await import('@/components/sessions/attachments/sessionAttachmentDraftStore');
+            const file = { kind: 'memory' as const, name: 'notes.txt', mimeType: 'text/plain', bytes: new Uint8Array([1, 2]) };
+            await act(async () => { writeSessionAttachmentDrafts(resolveSessionAttachmentDraftScope({ ...scope(), sessionId: 's1' }),
+                [{ id: 'file-1', source: file, status: 'pending' }]); });
+            modalMockState.current?.spies.alert.mockClear();
+            await send(screen);
+            await vi.waitFor(() => expect(modalMockState.current?.spies.alert).toHaveBeenCalled());
+            expect(modalMockState.current?.spies.alert.mock.calls.at(-1)?.[1]).toContain('session.accessWithdrawnBody');
+            await waitForSubmittedDraft(screen);
+            await changeText(screen, 'Written after access ended, see [notes.txt](happier-ref:attachment:file-1)');
+
+            await act(async () => { updateSession({ active: false, lifecycleStateReason: 'machine_access_withdrawn' }); });
+            expect(screen.tree.findAllByType('AgentInput' as never)).toHaveLength(0);
+            await screen.pressByTestIdAsync('session-requester-continue-elsewhere');
+            await vi.waitFor(() => expect(routerPushSpy).toHaveBeenCalled());
+            const route = routerPushSpy.mock.calls.at(-1)?.[0] as { params: { draftId: string } };
+            const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+            expect(readNewSessionDraftFromRepository({ scope: scope(), draftId: route.params.draftId }))
+                .toMatchObject({ input: 'Written after access ended, see notes.txt', selectedMachineId: null });
+            const { loadAttachmentDraftsForKey } = await import('@/components/sessions/attachments/attachmentDraftMemoryStore');
+            const { newSessionAttachmentDraftKey, readNewSessionAttachmentDrafts } = await import('@/components/sessions/new/attachments/newSessionAttachmentDraftStore');
+            const { resolveNewSessionDraftAttachmentFlowId } = await import('@/components/sessions/new/attachments/newSessionDraftAttachmentFlowId');
+            const flowId = resolveNewSessionDraftAttachmentFlowId(route.params.draftId);
+            await loadAttachmentDraftsForKey(newSessionAttachmentDraftKey(flowId, scope()));
+            expect(readNewSessionAttachmentDrafts(flowId, scope()))
+                .toEqual([expect.objectContaining({ id: 'file-1', source: expect.objectContaining({ name: 'notes.txt', bytes: file.bytes }) })]);
+        } finally { await screen.unmount(); }
     });
 
     it('offers Continue for recovered historical content without submitting to the old Session', async () => {

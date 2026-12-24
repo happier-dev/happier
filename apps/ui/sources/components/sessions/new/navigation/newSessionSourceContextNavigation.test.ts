@@ -8,6 +8,9 @@ import { readNewSessionDraftFromRepository } from '@/components/sessions/compose
 import { resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { peekTempData } from '@/utils/sessions/tempDataStore';
 import { openNewSessionSourceContextNavigation } from './newSessionSourceContextNavigation';
+import { readSessionAttachmentDrafts, resolveSessionAttachmentDraftScope, writeSessionAttachmentDrafts } from '@/components/sessions/attachments/sessionAttachmentDraftStore';
+import { readNewSessionAttachmentDrafts } from '@/components/sessions/new/attachments/newSessionAttachmentDraftStore';
+import { resolveNewSessionDraftAttachmentFlowId } from '@/components/sessions/new/attachments/newSessionDraftAttachmentFlowId';
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries({ ...homes, request: createSessionReadBatchFetchBoundary(homes.request) });
 let scope = { serverId: '', accountId: 'account-a' };
@@ -49,6 +52,23 @@ describe('openNewSessionSourceContextNavigation', () => {
             serverId: scope.serverId, createDraftId: () => 'continue-draft', continuation: true, navigateToNewSession: navigate })).kind)
             .toBe('opened');
         expect(navigate.mock.calls[0]![0].params).toMatchObject({ draftId: 'continue-draft', continuation: '1' });
+    });
+    it('takes the draft\'s files along unsent, and only when the draft itself is taken along', async () => {
+        const session = createSessionFixture({ id: 'session-with-files', serverId: scope.serverId,
+            metadata: { path: '/repo', host: 'dev', machineId: 'machine-a', flavor: 'codex' } });
+        storage.getState().applySessions([session]);
+        const source = { kind: 'memory' as const, name: 'notes.txt', mimeType: 'text/plain', bytes: new Uint8Array([1, 2]) };
+        const oldDraft = resolveSessionAttachmentDraftScope({ ...scope, sessionId: session.id });
+        // The file was already uploaded for the old Session, whose computer the new one may not use.
+        writeSessionAttachmentDrafts(oldDraft, [{ id: 'file-1', source, status: 'uploaded', uploadedPath: '/repo/.happier/notes.txt' }]);
+        const filesAtNavigation: unknown[] = [];
+        const open = (draftId: string, withDraftFiles?: true) => openNewSessionSourceContextNavigation({ sourceSessionId: session.id,
+            forkPoint: { type: 'latest' }, serverId: scope.serverId, createDraftId: () => draftId, restoredDraftText: 'Read notes.txt', withDraftFiles,
+            navigateToNewSession: () => filesAtNavigation.push(readNewSessionAttachmentDrafts(resolveNewSessionDraftAttachmentFlowId(draftId), scope)) });
+        await open('draft-with-files', true);
+        await open('fork-draft');
+        expect(filesAtNavigation).toEqual([[{ id: 'file-1', source, status: 'pending' }], []]);
+        expect(readSessionAttachmentDrafts(oldDraft)).toEqual([expect.objectContaining({ id: 'file-1', source })]);
     });
     it('refuses a retired source Account without opening a draft', async () => {
         const navigate = vi.fn();

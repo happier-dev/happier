@@ -194,7 +194,7 @@ import { captureSessionDraftCurrentness, getOrCreateSessionMessagingDraftMutatio
 import { applyPermissionModeSelection } from "@/sync/domains/permissions/permissionModeApply";
 import { t, tLoose } from "@/text";
 import { translateUsageLimitRecoveryPresentationKey } from "@/components/sessions/usageLimitRecovery/translateUsageLimitRecoveryPresentationKey";
-import { useSessionMachineAccessRemoved } from "@/components/sessions/access/sessionMachineAccessRemoved";
+import { isSessionMachineMissing, useSessionMachineAccessRemoved } from "@/components/sessions/access/sessionMachineAccessRemoved";
 import { isMachineStartedByWaitingInput } from '@/sync/domains/session/input/pendingActivationWakeDecision';
 import { trackMessageSent } from "@/track";
 import { randomUUID } from "@/platform/randomUUID";
@@ -699,13 +699,14 @@ export function useSessionComposerController({
         accountId: sessionAccountScope?.accountId ?? null, sessionId }, session);
     const managedCreationStop = useActionOperationStopControl(sessionManagedCreation?.operation);
     const acceptedSessionAccountLifetime = sessionAccountLifetime ? readServerAccountScopeOwnerLifetime(sessionAccountLifetime) : null;
-    const presentSessionActionOutcome = React.useCallback((error: unknown, lifetime: typeof sessionAccountLifetime, stopRetry?: SessionStopRetryPresentation) => {
+    const presentSessionActionOutcome = React.useCallback((error: unknown, lifetime: typeof sessionAccountLifetime, stopRetry?: SessionStopRetryPresentation,
+        machine?: Readonly<{ sessionMachineMissing: boolean }>) => {
         if (!lifetime?.isCurrent() || !composerPresentationMountedRef.current) return;
         const pendingApproval = error instanceof HappyError
             && error.code === 'approval_request_created'
             && ActionApprovalRequestCreatedResultSchema.safeParse(error.details).success;
         if (pendingApproval) Modal.alert(t('approvals.title'), getErrorMessage(error) || t('errors.failedToSendMessage'));
-        else alertComposerError(error, stopRetry);
+        else alertComposerError(error, stopRetry, machine);
     }, []);
     const sessionAccountScopeKey = sessionAccountScope
         ? serverAccountScopeKeySuffix(sessionAccountScope)
@@ -4006,9 +4007,9 @@ export function useSessionComposerController({
         sessionId,
         updatePendingMessageComposerDocument,
     ]);
-    /** The words of an open pending-message edit, for a surface that outlives the editor (an ended Session's Continue). */
-    const readPendingMessageEditText = React.useCallback(
-        (): string | null => pendingMessageEditRef.current?.document.text ?? null, []);
+    /** The words in the message box: an open pending-message edit, else the draft. An ended Session's Continue takes them along. */
+    const readVisibleComposerText = React.useCallback(
+        () => pendingMessageEditRef.current?.document.text ?? composerTextStore.getPrompt(), [composerTextStore]);
     const cancelPendingMessageEdit = React.useCallback(() => {
         const edit = pendingMessageEditRef.current;
         if (!edit) return;
@@ -5640,9 +5641,6 @@ export function useSessionComposerController({
     const inactiveStatusText = inactiveUi.inactiveStatusTextKey ? t(inactiveUi.inactiveStatusTextKey) : null;
 
         const pendingComposerDocument = pendingMessageEdit?.document ?? null;
-        const readVisibleComposerText = React.useCallback(() => (
-            pendingMessageEditRef.current?.document.text ?? composerTextStore.getPrompt()
-        ), [composerTextStore]);
         const sessionAccessChip = useSessionAccessComposerChip({
             target: collaborationTarget,
             // Compact summary input only; the roster is loaded by the mounted editor.
@@ -6205,6 +6203,9 @@ export function useSessionComposerController({
             if (sessionDeliveryFailure && !pendingActivationPresentation?.managedWakeProjection) {
                 return {
                     text: sessionDeliveryFailure.message,
+                    // It says why nothing was sent and what to do next, so it is never cut.
+                    wrapText: true,
+                    wrapAction: true,
                     ...(sessionDeliveryFailure.detail ? { detail: sessionDeliveryFailure.detail } : {}),
                     action: !hasWriteAccess ? null
                         : sessionDeliveryFailure.recovery === 'new_session' || sessionDeliveryFailure.recovery === 'sign_in_again' || connectedServicesAuthRecoveryChip ? sessionDeliveryFailure.recovery : null,
@@ -7558,7 +7559,8 @@ export function useSessionComposerController({
                     const presentDeliveryRefusal = (result: SubmitSessionUserMessageResult) => {
                         if (!redirectTargets) {
                             if (showCloudConsent(result.errorCode ?? result.type, result.errorMessage)) return;
-                            alertComposerActionResultFailure(result);
+                            alertComposerActionResultFailure(result, {
+                                sessionMachineMissing: isSessionMachineMissing({ session, serverId: sessionRouteServerId }) });
                             return;
                         }
                         const errorCode = result.errorCode ?? result.type;
@@ -8913,7 +8915,8 @@ export function useSessionComposerController({
                                         restoreAfterFailedOutboundHandoff(attachmentDraftsForRestore);
                                     }
                                     if (redirectTargets) throw e;
-                                    presentSessionActionOutcome(e, outboundAccountLifetime);
+                                    presentSessionActionOutcome(e, outboundAccountLifetime, undefined, {
+                                        sessionMachineMissing: isSessionMachineMissing({ session, serverId: sessionRouteServerId }) });
                                     const code = readRpcErrorCode(e);
                                     if (code) submissionResult = { ok: false, errorCode: code, error: code };
                                     return { status: 'rejected' };
@@ -9428,7 +9431,7 @@ export function useSessionComposerController({
         bottomNotice,
         followBottomIntentSeq,
         handleEditPendingMessage,
-        readPendingMessageEditText,
+        readVisibleComposerText,
         isBoardPresentationUndoCurrent,
         actionExecutor,
         presentSessionActionOutcome,

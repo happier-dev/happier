@@ -64,6 +64,14 @@ export const instrumentStripStyles = StyleSheet.create((theme) => ({
     connectionGroupStacked: {
         flexBasis: '100%',
     },
+    /** A phone's strip, `wrapAction`: the sentence keeps a readable width, and an action without room beside it goes below. */
+    connectionGroupWrapping: {
+        flexWrap: 'wrap',
+    },
+    connectionTextWrapping: {
+        flexGrow: 1,
+        flexBasis: 200,
+    },
     connectionDot: {
         marginRight: 0,
     },

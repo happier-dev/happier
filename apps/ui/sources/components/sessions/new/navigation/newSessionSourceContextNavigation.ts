@@ -1,15 +1,39 @@
 import type { SessionForkPoint } from '@happier-dev/protocol/sessions/fork';
 
+import { projectInlineReferenceLabelsV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { openSessionAuthoringSeed } from '@/sync/ops/actions/openSessionAuthoringSeed';
+import type { AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
+import { loadAttachmentDraftsForKey, retainAttachmentDraftsForKey } from '@/components/sessions/attachments/attachmentDraftMemoryStore';
+import { readSessionAttachmentDrafts, resolveSessionAttachmentDraftScope, sessionAttachmentDraftKey,
+    type SessionAttachmentDraftScope } from '@/components/sessions/attachments/sessionAttachmentDraftStore';
+import { writeNewSessionAttachmentDrafts } from '@/components/sessions/new/attachments/newSessionAttachmentDraftStore';
+import { resolveNewSessionDraftAttachmentFlowId } from '@/components/sessions/new/attachments/newSessionDraftAttachmentFlowId';
 import { interceptNewSessionEntry } from './newSessionEntry';
 
 export type NewSessionSourceContextNavigation = Readonly<{
     pathname: '/new';
     params: Readonly<Record<string, string>>;
 }>;
+
+/** The files of a Session's draft without their uploads, which belong to that Session. */
+async function readDraftFilesForNewSession(source: SessionAttachmentDraftScope): Promise<readonly AttachmentDraft[]> {
+    const key = sessionAttachmentDraftKey(source);
+    const release = retainAttachmentDraftsForKey(key);
+    try {
+        // A failed read of the saved files is told by the draft store; files picked since are still here.
+        await loadAttachmentDraftsForKey(key).catch(() => undefined);
+        return readSessionAttachmentDrafts(source).map(draft => draft.errorCode === 'attachment_source_missing' ? draft : {
+            id: draft.id, source: draft.source, status: 'pending',
+            ...(draft.edit ? { edit: draft.edit } : {}),
+            ...(draft.browserAnnotation ? { browserAnnotation: draft.browserAnnotation } : {}),
+        });
+    } finally {
+        release();
+    }
+}
 
 /**
  * Opens the canonical durable New Session draft with a source Session
@@ -26,6 +50,8 @@ export async function openNewSessionSourceContextNavigation(params: Readonly<{
     accountLifetime?: ServerAccountScopeLifetime | null;
     /** Restored user text when the fork point is an editable user message. */
     restoredDraftText?: string | null;
+    /** The restored text is the Session's own unsent draft: its files are copied along with it. */
+    withDraftFiles?: true;
     /** Failed-start recovery opens the existing picker on the new editable draft. */
     openMachinePicker?: true;
     /**
@@ -44,13 +70,21 @@ export async function openNewSessionSourceContextNavigation(params: Readonly<{
         return { kind: 'stale', reason: 'host_retired' } as const;
     }
     const serverId = params.serverId;
+    const draftFiles = params.withDraftFiles
+        ? await readDraftFilesForNewSession(resolveSessionAttachmentDraftScope({ serverId,
+            accountId: lifetime.scope.accountId, sessionId: params.sourceSessionId }))
+        : [];
     return openSessionAuthoringSeed({
         sourceSession: { serverId, sessionId: params.sourceSessionId },
         replay: params.forkPoint,
-        seed: params.restoredDraftText?.trim() ? { prompt: params.restoredDraftText } : {},
+        // The seed carries words only, so a reference in them keeps its name.
+        seed: params.restoredDraftText?.trim() ? { prompt: projectInlineReferenceLabelsV1(params.restoredDraftText) } : {},
         accountLifetime: lifetime,
         scope: lifetime.scope, isCurrent: lifetime.isCurrent, createDraftId: params.createDraftId,
         navigateToNewSession: ({ draftId, dataId }) => {
+            if (draftFiles.length > 0) {
+                writeNewSessionAttachmentDrafts(resolveNewSessionDraftAttachmentFlowId(draftId), draftFiles, lifetime.scope);
+            }
             const href: NewSessionSourceContextNavigation = {
                 pathname: '/new', params: {
                     draftId, draftServerId: lifetime.scope.serverId, draftAccountId: lifetime.scope.accountId,

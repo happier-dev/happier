@@ -19,6 +19,7 @@ export type SessionViewConnectionStatus = Readonly<{
     detail?: string;
     /** The line carries a reason the person must read whole: it wraps instead of cutting off. */
     wrapText?: boolean;
+    wrapAction?: boolean;
     /** The Provider binding's recovery, including beside a current request, when the viewer can take it. */
     providerBindingAction?: SessionViewProviderBindingAction;
     /** The pending queue's one recovery, when its waiting state won the line. */
@@ -43,6 +44,8 @@ export type SessionViewPendingQueueAction = 'resume' | 'retry' | 'process_when_o
 export type SessionViewPendingQueueLine = Readonly<{
     text: string;
     detail?: string;
+    wrapText?: boolean;
+    wrapAction?: boolean;
     /** Null when the queue offers no recovery the viewer can take. */
     action: SessionViewPendingQueueAction | null;
     color: string;
@@ -190,6 +193,8 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
         return {
             text: queueLine.text,
             ...(queueLine.detail ? { detail: queueLine.detail } : {}),
+            ...(queueLine.wrapText ? { wrapText: true } : {}),
+            ...(queueLine.wrapAction ? { wrapAction: true } : {}),
             color: queueLine.color,
             dotColor: queueLine.color,
             isPulsing: false,

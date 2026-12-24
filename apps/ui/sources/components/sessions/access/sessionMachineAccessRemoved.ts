@@ -38,9 +38,17 @@ function readMachineTarget(session: NonNullable<EndedSession>, serverId: string 
  * withdrawn when the Session ended; the computer in the Home's settled list says that access is back.
  */
 export function isSessionMachineAccessRemoved(input: Readonly<{ session: EndedSession; serverId?: string | null }>): boolean {
-    if (!isWithdrawalRecorded(input.session)) return false;
-    const target = readMachineTarget(input.session, input.serverId);
-    if (!target.serverId || !target.machineId) return true;
+    return isWithdrawalRecorded(input.session) && readSessionMachineListing(input.session, input.serverId) !== 'listed';
+}
+
+/** The Home's settled list no longer names the computer of this person's own Session, whether it still runs or not. */
+export function isSessionMachineMissing({ session, serverId }: Readonly<{ session: EndedSession; serverId?: string | null }>): boolean {
+    return session != null && readSessionMachineListing(session, serverId) === 'missing';
+}
+
+function readSessionMachineListing(session: NonNullable<EndedSession>, serverId: string | null | undefined): 'listed' | 'missing' | 'unknown' {
+    const target = readMachineTarget(session, serverId);
+    if (!target.serverId || !target.machineId) return 'unknown';
     const state = getStorage().getState();
     const inventory = resolveServerScopedMachineInventory<Machine>({
         ...target,
@@ -51,7 +59,8 @@ export function isSessionMachineAccessRemoved(input: Readonly<{ session: EndedSe
         machineRecordsByServerId: state.machineRecordsByServerId,
         machineListStatusByServerId: state.machineListStatusByServerId,
     });
-    return inventory.status !== 'idle' || !inventory.machines?.length;
+    if (inventory.status !== 'idle') return 'unknown';
+    return inventory.machines?.length ? 'listed' : 'missing';
 }
 
 /** The same answer for a rendered Session. It follows that one computer, and only while a withdrawal is recorded. */

@@ -7,7 +7,7 @@ import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { getStorage } from '@/sync/domains/state/storageStore';
 
-import { isSessionMachineAccessRemoved, useSessionMachineAccessRemoved } from './sessionMachineAccessRemoved';
+import { isSessionMachineAccessRemoved, isSessionMachineMissing, useSessionMachineAccessRemoved } from './sessionMachineAccessRemoved';
 
 const serverId = 'server-a';
 const initial = getStorage().getState();
@@ -43,6 +43,18 @@ describe('isSessionMachineAccessRemoved', () => {
             expect(isSessionMachineAccessRemoved({ session })).toBe(removed);
             expect(isSessionMachineAccessRemoved({ session: buildSessionListRenderableFromSession(session), serverId })).toBe(removed);
         });
+    });
+
+    it('calls the computer missing only when a settled list lacks it', () => {
+        const running = { ...endedSession('home', 'machine_access_withdrawn'), active: true, lifecycleStateReason: undefined };
+        applyList(['machine-b']);
+        expect(isSessionMachineMissing({ session: running })).toBe(true);
+        // Somebody else's Session names no computer to this reader.
+        expect(isSessionMachineMissing({ session: { ...running, ownerMetadataView: null } })).toBe(false);
+        applyList(['machine-b'], 'loading');
+        expect(isSessionMachineMissing({ session: running })).toBe(false);
+        applyList(['machine-a']);
+        expect(isSessionMachineMissing({ session: running })).toBe(false);
     });
 
     it('is no withdrawal without a record, for a running Session or for a deleted computer', () => {

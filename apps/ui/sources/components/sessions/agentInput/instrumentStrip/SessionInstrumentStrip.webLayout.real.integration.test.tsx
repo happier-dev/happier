@@ -144,6 +144,35 @@ describe('the composer status line on a phone (owner 2026-11-10)', () => {
     expect(action.right).toBeLessThanOrEqual(layout.rect('frame').right + 0.5);
   });
 
+  it.each([[358, 390], [398, 430], [820, 1440]])('shows a refused message\'s whole sentence beside its action in %i px', async (width, viewport) => {
+    const refusal = 'Not sent: this session can’t be started on that computer any more. Copy your message and start a new session.';
+    const next = 'New session with same setup';
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <View testID="frame" style={{ width }}>
+          <SessionInstrumentStrip
+            connectionStatus={{ text: refusal, color: '#b60', dotColor: '#b60', wrapText: true, wrapAction: true, action: { label: next, onPress: () => {} } }}
+          />
+        </View>,
+      );
+    });
+    const layout = await measureWebLayout(host, {
+      viewport: { width: viewport, height: 844 },
+      texts: [refusal, next],
+      settle: (replay) => act(replay),
+    });
+    const sentence = layout.rect('agent-input-connection-status-text');
+    expect(sentence.clipped).not.toBe(true);
+    // A long action never squeezes the sentence into a narrow column.
+    expect(sentence.right - sentence.left).toBeGreaterThan(width * 0.6);
+    const action = layout.rect('agent-input-connection-recovery');
+    expect(action.clipped).not.toBe(true);
+    expect(action.right).toBeLessThanOrEqual(layout.rect('frame').right + 0.5);
+  });
+
   it('keeps a trailing instrument on the status line instead of wrapping it to a row of its own', async () => {
     host = document.createElement('div');
     document.body.appendChild(host);

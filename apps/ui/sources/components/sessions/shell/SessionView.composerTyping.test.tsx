@@ -1181,7 +1181,7 @@ describe('SessionView composer typing', () => {
     const edited = await typeCharacters(screen, 'queued original', ' with twenty letters');
     expect(composerText(findAgentInput(screen))).toBe(edited);
     // An ended Session's Continue reads the unsent edit here (W22-05: withdrawal unmounts the editor).
-    expect(readFrame().readPendingMessageEditText?.()).toBe(edited);
+    expect(readFrame().readVisibleComposerText?.()).toBe(edited);
     expect(storage.getState().sessionPending.s1!.messages[0]!.text).toBe('queued original');
     expect(shellRenders.mock.calls.length - rendersBefore, 'composer controller renders during queued edit').toBe(0);
     const frame = readFrame();

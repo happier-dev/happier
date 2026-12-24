@@ -164,6 +164,20 @@ describe('the composer failure presenter', () => {
         });
     });
 
+    it('names the withdrawal only when the refused Send\'s computer has left the person\'s list', () => {
+        const refused = { type: 'send_failed', errorCode: 'access_denied' };
+        alertComposerActionResultFailure(refused, { sessionMachineMissing: true });
+        expect(openedAlert()).toMatchObject({
+            message: expect.stringContaining(t('session.accessWithdrawnBody', { machine: t('machine.thisMachineInSentence') })),
+            disclosed: { code: 'access_denied' },
+        });
+        for (const [refusal, sessionMachineMissing] of [[refused, false],
+            [{ type: 'send_failed', errorCode: 'session_access_denied' }, true]] as const) {
+            alertComposerActionResultFailure(refusal, { sessionMachineMissing });
+            expect(openedAlert().message).not.toContain(t('session.accessWithdrawnBody', { machine: t('machine.thisMachineInSentence') }));
+        }
+    });
+
     it('keeps the generic message for an unrecognized Send refusal', () => {
         alertComposerActionResultFailure({ type: 'send_failed', errorCode: 'unrecognized_send_failure' });
         expect(openedAlert()).toMatchObject({ message: t('common.requestFailed'),

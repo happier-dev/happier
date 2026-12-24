@@ -65,6 +65,8 @@ export type SessionInstrumentStripConnectionStatus = Readonly<{
     isPulsing?: boolean;
     /** Keep the full explanation visible when it describes the consequence of the action. */
     wrapText?: boolean;
+    /** On a phone a long action goes below the sentence instead of squeezing it into a narrow column. */
+    wrapAction?: boolean;
     action?: SessionInstrumentStripLineAction;
     /** A second way forward after the action (Sign in beside a connected account's one-tap switch); quiet. */
     secondaryAction?: SessionInstrumentStripLineAction;
@@ -172,6 +174,8 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
         setAvailableWidth((previous) => (previous !== null && Math.abs(previous - width) < 1 ? previous : width));
     }, []);
     const isCompact = availableWidth !== null && availableWidth < COMPACT_WIDTH;
+    const wrapsAction = props.connectionStatus?.wrapAction === true
+        && availableWidth !== null && shouldCompactStatusRowActions(availableWidth);
     const isCollapsed = availableWidth !== null && availableWidth < COLLAPSE_WIDTH;
 
     // Status-badge popover state (moved verbatim from the composer status container).
@@ -377,7 +381,8 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
         <View ref={stripRowRef} style={[instrumentStripStyles.root, contentInsetStyle]} onLayout={onLayout}>
             {props.connectionStatus ? (
                 <Animated.View key={lineKey} testID="agent-input-connection-line"
-                    style={[instrumentStripStyles.connectionGroup, lineStacks ? instrumentStripStyles.connectionGroupStacked : null]}
+                    style={[instrumentStripStyles.connectionGroup, lineStacks ? instrumentStripStyles.connectionGroupStacked : null,
+                        wrapsAction ? instrumentStripStyles.connectionGroupWrapping : null]}
                     entering={lineChanged.current && !reducedMotion ? FadeIn.duration(motionTokens.guardMoment.lineCrossFadeMs) : undefined}>
                     <StatusDot
                         color={props.connectionStatus.dotColor}
@@ -391,6 +396,7 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                             style={[
                                 instrumentStripStyles.connectionText,
                                 props.connectionStatus.action?.truncates ? instrumentStripStyles.connectionTextKept : null,
+                                wrapsAction ? instrumentStripStyles.connectionTextWrapping : null,
                                 { color: props.connectionStatus.color },
                             ]}
                             // The status row stays one line (owner 2026-11-11): the sentence gives way with an ellipsis,
