@@ -7,6 +7,7 @@ import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract
 
 import * as persistence from '@/persistence';
 import { ApiClient } from '@/api/api';
+import { prepareRequesterCredentials } from '@/api/accountSignInForOtherComputer';
 import { ensureMachineRegistered } from '@/api/machine/ensureMachineRegistered';
 import { initialMachineMetadata } from '@/daemon/machine/metadata';
 import { accountSettingsParse } from '@happier-dev/protocol';
@@ -223,8 +224,13 @@ describe('forking a Session written before two recovery-key replacements, throug
       const admission = { actorAccountId: accountId, custodianAccountId: 'installed-owner', machineId, installationId: 'installation-1',
         role: 'use' as const, encryptionMode: 'e2ee' as const };
       const attribution = { serverId: configuration.activeServerId, accountId, machineId, installationId: admission.installationId };
-      // The requester's credential carries the scope admission binds to it; a scoped credential has no history to borrow.
-      const scoped = persistence.bindRequesterSessionCredentialScope({ ...f.credentials },
+      // What the requester's own device sends there, opened as that Machine opens it: a sign-in without any Account key.
+      const sent = await prepareRequesterCredentials(f.credentials,
+        { machineId, ownMachine: false, serverHttpBaseUrl: f.home.origin });
+      const received = persistence.decodeStoredCredentials(sent);
+      if (!received) throw new Error('The Machine opens the sign-in it was sent');
+      expect(received.encryption).toBeNull();
+      const scoped = persistence.bindRequesterSessionCredentialScope(received,
         { serverId: attribution.serverId, serverHttpBaseUrl: f.home.origin });
       const admitted = (boundSessionId: string) => ({ machineAdmission: admission, requesterSessionBootstrap: {
         credentials: scoped, serverHttpBaseUrl: f.home.origin, attribution,
@@ -234,7 +240,8 @@ describe('forking a Session written before two recovery-key replacements, throug
       f.home.state.bearers.clear();
 
       expect(await f.fork('retained', 2, admitted('retained'))).toMatchObject({ outcome: { ok: false }, historyReads: 0, child: null });
-      expect([...f.home.state.bearers]).toEqual([token]);
+      expect([...f.home.state.bearers]).toEqual([sent.token]);
+      expect(sent.token).not.toBe(token);
 
       // Another person with no admitted custody, or custody bound to another Session, sends no request as either Account.
       f.home.state.bearers.clear();

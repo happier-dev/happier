@@ -1,4 +1,5 @@
 import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
+import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
 import { randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -184,6 +185,11 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     return { success: true, token: `e30.${Buffer.from(JSON.stringify({ sub: accountId, sid: `sign-in-${new URL(origin).port}-${state.signIns}`,
       provenance })).toString('base64url')}.sig` };
   });
+  // The sign-in for work on another person's computer names that computer and carries no key.
+  app.post(ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1, async request => ({ token: `e30.${Buffer.from(JSON.stringify({
+    sub: accountId, provenance: { v: 1, kind: 'account', authority: 'present_user' },
+    extras: { sid: 'other-computer', otherComputer: { v: 1, machineId: (request.body as { machineId: string }).machineId } },
+  })).toString('base64url')}.sig` }));
   // This Home issues no refresh credentials, as Homes released before them answer.
   app.post(ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1, async (_request, reply) => reply.code(404).send({ error: 'not_found' }));
   app.post('/v1/account/sign-ins/logout', async request => {
