@@ -158,3 +158,12 @@ it('does not present a custom attention constraint as Any or a single-kind short
     expect(screen.findByTestId('automation-event-filter-clause-persisted-0-value')?.props.value).toBe('"decision"');
     expect(onChange).not.toHaveBeenCalled();
 });
+
+it('does not offer a waiting time for a stopped Session, whose event fires once at a fixed moment', async () => {
+    const screen = await renderScreen(<SessionLifecycleFilterFields when={{ kind: 'sessionIdle' }} onChange={() => {}} />);
+    await screen.pressByTestIdAsync('automation-event-filter-add-clause');
+    await screen.pressByTestIdAsync('automation-event-filter-clause-draft-0-field-picker');
+    const option = (field: string) => screen.findByTestId(`automation-event-filter-clause-draft-0-field-option-${field}`);
+    expect(option('/changedFiles')).not.toBeNull();
+    expect(option('/idleMinutes')).toBeNull();
+});

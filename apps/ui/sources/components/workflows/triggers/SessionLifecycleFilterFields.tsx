@@ -20,6 +20,8 @@ import {
 
 import { formatSessionAttentionKindLabel, SESSION_ATTENTION_KIND_FILTER_POINTER } from './formatTriggerSummary';
 
+const IDLE_MINUTES_FILTER_POINTER = '/idleMinutes';
+
 type ThresholdPreset = Readonly<{
     field: SessionNumericThresholdField;
     values: readonly number[];
@@ -79,7 +81,9 @@ export function SessionLifecycleFilterFields(props: Readonly<{
     const model = useAutomationEventFilterDraft({
         payloadSchema: AUTOMATION_SESSION_LIFECYCLE_FILTER_PAYLOAD_SCHEMA_V1,
         initialFilter: props.when.filter,
-        reservedField: props.when.kind === 'needsYou' ? SESSION_ATTENTION_KIND_FILTER_POINTER : undefined,
+        reservedField: props.when.kind === 'needsYou' ? SESSION_ATTENTION_KIND_FILTER_POINTER
+            // The Home sends this Event once, at its fixed moment: a longer waiting time would never match.
+            : props.when.kind === 'sessionIdle' ? IDLE_MINUTES_FILTER_POINTER : undefined,
         onEdit,
     });
     const reportedFilter = React.useRef({ value: props.when.filter, invalid: props.when.filterInvalid });

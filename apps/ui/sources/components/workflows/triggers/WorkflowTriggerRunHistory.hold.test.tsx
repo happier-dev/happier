@@ -640,7 +640,7 @@ it('presents quiet Run dispositions even when private event content is locked', 
   const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
   await waitForHomeGovernance(() => {
     expect(screen.getTextContent()).toContain('Unchanged since last run');
-    expect(screen.getTextContent()).toContain('Already answered');
+    expect(screen.getTextContent()).toContain('No longer waiting for an answer');
     expect(screen.getTextContent()).toContain('Abstained · left open for you');
     expect(screen.getTextContent()).not.toContain(t('workflows.triggers.activity.history.noMatch'));
   });

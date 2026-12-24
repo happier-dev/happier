@@ -2716,7 +2716,7 @@ const enAutomations = {
       sessionArchived: 'When the session is archived',
       contextNearLimit: 'Context is near limit',
       usageLimitOrAuthFailed: 'Usage limit or auth failed',
-      sessionIdle: 'Session is idle',
+      sessionIdle: 'Session stopped responding',
       costThresholdReached: 'Cost threshold reached',
       sessionPrUpdated: 'Session pull request updated',
       turnTestsFailed: 'Turn tests failed',

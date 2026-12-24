@@ -120,7 +120,7 @@ export function setSessionAttentionKindFilter(
     return { v: 1, all: [attention, ...remaining] };
 }
 
-export type SessionNumericThresholdField = '/contextUsagePercent' | '/costUsd' | '/idleMinutes';
+export type SessionNumericThresholdField = '/contextUsagePercent' | '/costUsd';
 
 export function readSessionNumericThresholdFilter(
     filter: AutomationEventFilterV1 | undefined,
