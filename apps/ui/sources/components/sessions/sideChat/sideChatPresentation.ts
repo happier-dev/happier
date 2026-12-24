@@ -155,8 +155,9 @@ export function createSideChatPresentation(
         save(device);
     }
 
-    function createFrame(): SideChatFrame {
-        return { placement: device.placement ?? 'floating', stagger: nextStagger++, zOrder: nextZOrder++ };
+    /** A chat a page opens about what it shows (a design, its proposal) starts beside that page, not over it. */
+    function createFrame(options?: Readonly<{ besidePage?: boolean }>): SideChatFrame {
+        return { placement: device.placement ?? (options?.besidePage ? 'docked' : 'floating'), stagger: nextStagger++, zOrder: nextZOrder++ };
     }
 
     function raiseFrame<Frame extends SideChatFrame>(frame: Frame, above = chats.at(-1)?.zOrder ?? 0): Frame {

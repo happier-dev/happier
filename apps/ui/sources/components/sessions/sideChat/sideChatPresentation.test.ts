@@ -79,6 +79,14 @@ describe('Side Chat presentation', () => {
         expect(presentation.read()).toEqual([]);
     });
 
+    it('stands a chat about the page beside it, unless the person chose a place', () => {
+        const presentation = createSideChatPresentation(home, true);
+        expect(presentation.createFrame().placement).toBe('floating');
+        expect(presentation.createFrame({ besidePage: true }).placement).toBe('docked');
+        presentation.choosePlacement('floating');
+        expect(presentation.createFrame({ besidePage: true }).placement).toBe('floating');
+    });
+
     it('restores device geometry and recents without reopening Session bodies', () => {
         const rect = { x: 100, y: 120, width: 410, height: 480 };
         const first = createSideChatPresentation(home, true);

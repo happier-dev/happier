@@ -403,7 +403,8 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
                     ? TextInput.State?.currentlyFocusedInput?.() ?? null : readDocumentFocusReturnTarget(document));
         }
         const params = placeSideChatDraft(scope, uiContext?.readCurrentSessionAddress?.() ?? null, seed.params);
-        setDraft({ owner: presentation, route: captureSideChatCurrentUiRoute(seed.recordRef), seed: { ...seed, params }, frame: presentation.createFrame() });
+        setDraft({ owner: presentation, route: captureSideChatCurrentUiRoute(seed.recordRef), seed: { ...seed, params },
+            frame: presentation.createFrame({ besidePage: seed.pluginSource !== undefined }) });
         closeSwitcher();
         return true;
     }, [closeSwitcher, lifetime, presentation, uiContext]);
