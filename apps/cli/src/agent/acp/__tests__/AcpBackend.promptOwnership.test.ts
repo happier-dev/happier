@@ -93,7 +93,7 @@ describe('AcpBackend raw prompt ownership', () => {
     });
   });
 
-  it('settles the turn wait only after cancellation releases raw prompt custody', async () => {
+  it('rejects new steers while cancellation is releasing raw prompt custody', async () => {
     let acknowledge!: () => void;
     const acknowledged = new Promise<void>(resolve => { acknowledge = resolve; });
     const { backend, prompt } = createPendingPromptBackend({ cancel: vi.fn(async () => acknowledged) });
@@ -105,10 +105,13 @@ describe('AcpBackend raw prompt ownership', () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(settled).toBe(false);
+    const steering = backend.sendSteerPrompt('session-1', 'late steer');
     acknowledge();
     await cancelling;
     await sending;
     expect(await waiting).toMatchObject({ name: 'AbortError' });
+    expect(prompt).toHaveBeenCalledOnce();
+    await expect(steering).resolves.toMatchObject({ kind: 'rejected_before_effect' });
     const successor = backend.sendPrompt('session-1', 'next allowed tool');
     await Promise.resolve();
     expect(prompt).toHaveBeenCalledTimes(2);
@@ -132,25 +135,19 @@ describe('AcpBackend raw prompt ownership', () => {
     await expect(backend.sendPrompt('session-1', 'detached stream')).rejects.toThrow('Session not started');
   });
 
-  it('does not publish a late duplicate cancel acknowledgement over a successor turn', async () => {
-    let acknowledgeFirstCancel!: () => void;
-    let acknowledgeSecondCancel!: () => void;
-    const firstCancel = new Promise<void>((resolve) => {
-      acknowledgeFirstCancel = resolve;
-    });
-    const secondCancel = new Promise<void>((resolve) => {
-      acknowledgeSecondCancel = resolve;
-    });
-    const cancel = vi.fn<() => Promise<void>>(async () => undefined)
-      .mockImplementationOnce(async () => await firstCancel)
-      .mockImplementationOnce(async () => await secondCancel);
+  it('joins overlapping cancellations before admitting a successor turn', async () => {
+    const { promise: acknowledgement, resolve: acknowledge } = Promise.withResolvers<void>();
+    const cancel = vi.fn(async () => acknowledgement);
     const { backend, prompt } = createPendingPromptBackend({ cancel });
     await acceptPendingPrompt(backend);
 
-    const firstCancellation = backend.cancel('session-1');
-    const secondCancellation = backend.cancel('session-1');
-    acknowledgeFirstCancel();
-    await firstCancellation;
+    const cancellations = [
+      backend.cancel('session-1'),
+      backend.cancel('session-1'),
+    ];
+    acknowledge();
+    await Promise.all(cancellations);
+    expect(cancel).toHaveBeenCalledOnce();
 
     const statuses: string[] = [];
     backend.onMessage((message) => {
@@ -159,10 +156,6 @@ describe('AcpBackend raw prompt ownership', () => {
     const successor = backend.sendPrompt('session-1', 'successor');
     await Promise.resolve();
     expect(prompt).toHaveBeenCalledTimes(2);
-    expect(statuses).toEqual(['running']);
-
-    acknowledgeSecondCancel();
-    await secondCancellation;
     expect(statuses).toEqual(['running']);
 
     await emitUpdate(backend, 'user_message_chunk', 'successor');

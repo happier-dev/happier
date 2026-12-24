@@ -7354,6 +7354,7 @@ export const zhHans: TranslationStructure = {
         capabilitiesSection: '能力',
         capabilitiesSectionDescription: '智能体支持的功能。“未知”将使用会话开始时智能体报告的内容。',
         supportsLoadSession: '支持恢复会话',
+        supportsInFlightSteer: '支持在回合进行中接收消息',
         supportsModes: '模式',
         supportsModels: '模型选择',
         supportsConfigOptions: '配置选项',

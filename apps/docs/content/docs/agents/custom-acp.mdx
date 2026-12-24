@@ -24,6 +24,14 @@ When the underlying ACP CLI supports it, Happier probes each configured backend 
 
 Custom ACP models can be favorited from the new-session Agent and model picker, and favorites are stored per configured backend rather than shared across all Custom ACP choices.
 
+## Messages during a turn
+
+In 0.3 development builds, enable **Supports messages during a turn** in the
+backend editor for agents that accept another ACP `session/prompt` during an
+active turn. The switch defaults to off. With **Steer into the current turn**
+selected in Message sending, Happier uses Pending to deliver the message. An
+unconfirmed delivery stays visible in Pending for you to review.
+
 ## Authentication
 
 Custom ACP has no single global Agent-level login state. Instead, each ACP backend definition stores its own auth and readiness hints (login command, status check support, machine-login keys, and docs URLs). Some ACP CLIs support non-interactive status checks while others are manual-only. See [Agent authentication](/agents/provider-authentication).

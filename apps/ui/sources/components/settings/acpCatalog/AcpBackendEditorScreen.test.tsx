@@ -402,12 +402,17 @@ describe('AcpBackendEditorScreen', () => {
             expect(shared.routerReplaceSpy).not.toHaveBeenCalled();
         }
     });
-    it.each([false, true])('persists a changed resume declaration through the catalog action (initially %s)', async (initialSupport) => {
+    it.each([
+        { capability: 'supportsLoadSession', initialSupport: false },
+        { capability: 'supportsLoadSession', initialSupport: true },
+        { capability: 'supportsInFlightSteer', initialSupport: false },
+        { capability: 'supportsInFlightSteer', initialSupport: true },
+    ] as const)('persists $capability through the catalog action (initially $initialSupport)', async ({ capability, initialSupport }) => {
         shared.settingsState.value = { v: 2, backends: [{ ...existingKiro,
-            capabilities: { ...existingKiro.capabilities, supportsLoadSession: initialSupport },
+            capabilities: { ...existingKiro.capabilities, [capability]: initialSupport },
         }] };
         const screen = await renderEditor('kiro');
-        const toggleId = `${EDITOR}.supportsLoadSession`;
+        const toggleId = `${EDITOR}.${capability}`;
         const toggle = screen.findByTestId(toggleId);
         expect(toggle).not.toBeNull();
         expect(toggle?.props.value).toBe(initialSupport);
@@ -417,7 +422,7 @@ describe('AcpBackendEditorScreen', () => {
         expect(shared.writes).toHaveLength(1);
         expect(shared.settingsState.value.backends[0]?.capabilities).toEqual({
             ...existingKiro.capabilities,
-            supportsLoadSession: !initialSupport,
+            [capability]: !initialSupport,
         });
         await screen.unmount();
         const reopened = await renderEditor('kiro');

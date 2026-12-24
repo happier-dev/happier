@@ -30,9 +30,11 @@ const resolveGooseAcpToolName: HostAcpToolNameResolver = ({ input }) => {
   return extension === 'developer' ? tool : formatMcpToolWireNameV1(extension, tool);
 };
 
-export function configuredAcpRuntimeConfiguration(backend: Pick<ResolvedConfiguredAcpBackend, 'runtime' | 'registryRuntime'>) {
+export function configuredAcpRuntimeConfiguration(backend: Pick<ResolvedConfiguredAcpBackend, 'runtime' | 'registryRuntime'>
+  & Partial<Pick<ResolvedConfiguredAcpBackend, 'capabilities'>>) {
   return {
     mcp: { policy: 'pass_through' as const },
+    ...(backend.capabilities?.supportsInFlightSteer === true ? { delivery: { steerByPrompt: true as const } } : {}),
     ...(backend.runtime?.stderrRules ? { stderrRules: backend.runtime.stderrRules } : {}),
     ...(backend.runtime?.permissionModeMapping ? { permissionModeMapping: backend.runtime.permissionModeMapping } : {}),
     ...(backend.registryRuntime === 'goose' ? { toolNameResolver: resolveGooseAcpToolName } : {}),

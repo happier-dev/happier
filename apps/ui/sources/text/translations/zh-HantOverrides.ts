@@ -6581,6 +6581,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             capabilitiesSection: '功能',
             capabilitiesSectionDescription: '代理支援的功能。「未知」會使用工作階段開始時代理回報的內容。',
             supportsLoadSession: '支援恢復工作階段',
+            supportsInFlightSteer: '支援在回合進行中接收訊息',
             supportsModes: '模式',
             supportsModels: '模型選擇',
             supportsConfigOptions: '設定選項',

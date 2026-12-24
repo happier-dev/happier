@@ -39,7 +39,7 @@ export interface CatalogAcpBackend {
     ): Promise<Response>;
     sendPrompt(sessionId: SessionId, prompt: string): Promise<AcpPromptSubmissionResult>;
     compactContext?(sessionId: SessionId, command: string): Promise<void>;
-    sendSteerPrompt?(sessionId: SessionId, prompt: string): Promise<void>;
+    sendSteerPrompt?(sessionId: SessionId, prompt: string): Promise<AcpPromptSubmissionResult>;
     cancel(sessionId: SessionId): Promise<void>;
     onMessage(handler: AgentMessageHandler): void;
     offMessage?(handler: AgentMessageHandler): void;

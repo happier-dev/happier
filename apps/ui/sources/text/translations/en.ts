@@ -7914,6 +7914,7 @@ const enSettingsAgents = {
     capabilitiesSectionDescription:
       'What the agent supports. Unknown uses what the agent reports when a session starts.',
     supportsLoadSession: 'Supports session resume',
+    supportsInFlightSteer: 'Supports messages during a turn',
     supportsModes: 'Modes',
     supportsModels: 'Model choice',
     supportsConfigOptions: 'Configuration options',

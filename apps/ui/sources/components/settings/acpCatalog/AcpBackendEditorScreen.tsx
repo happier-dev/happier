@@ -699,6 +699,20 @@ export const AcpBackendEditorScreen = React.memo(function AcpBackendEditorScreen
                         />
                     )}
                 />
+                <Item
+                    title={t('settingsAgents.customAcp.supportsInFlightSteer')}
+                    rightElement={(
+                        <Switch
+                            testID={`${TEST_ID}.supportsInFlightSteer`}
+                            accessibilityLabel={t('settingsAgents.customAcp.supportsInFlightSteer')}
+                            value={draft.capabilities.supportsInFlightSteer === true}
+                            onValueChange={(value) => update(null, (current) => ({
+                                ...current,
+                                capabilities: { ...current.capabilities, supportsInFlightSteer: value },
+                            }))}
+                        />
+                    )}
+                />
                 {CAPABILITY_ROWS.map((row) => (
                     <SegmentedChoiceItem<AcpCatalogSupportHintV1>
                         key={row.field}

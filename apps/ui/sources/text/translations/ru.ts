@@ -7346,6 +7346,7 @@ export const ru: TranslationStructure = {
         capabilitiesSection: 'Возможности',
         capabilitiesSectionDescription: 'Что поддерживает агент. «Неизвестно» использует то, что агент сообщит при запуске сессии.',
         supportsLoadSession: 'Поддержка возобновления сеансов',
+        supportsInFlightSteer: 'Поддержка сообщений во время хода',
         supportsModes: 'Режимы',
         supportsModels: 'Выбор модели',
         supportsConfigOptions: 'Параметры конфигурации',

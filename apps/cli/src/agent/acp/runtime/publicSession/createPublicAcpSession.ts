@@ -278,6 +278,7 @@ export type PublicAcpHostLaunchResolver = (
 type ProjectedBackendMessage = AgentMessage & Readonly<{
   sessionUpdateProjection?: ReturnType<typeof projectAcpSessionUpdate>;
 }>;
+type SteerPermissionInput = Readonly<Pick<AgentSessionSendRequest, 'causalPermissionAuthority' | 'verifiedPresentOwner'>>;
 type ActiveTurn = {
   turnId: string;
   /** Absent for a turn adopted from a crashed runner: its input was admitted there. */
@@ -285,8 +286,9 @@ type ActiveTurn = {
   delivery: 'newTurn' | 'followUp';
   /** Immutable authority from the exact input that opened this turn. */
   causalPermissionAuthority?: AgentSessionSendRequest['causalPermissionAuthority'];
-  /** Every input came from the present Session owner: requests follow the Session's permission mode as they change it. */
+  /** The input that opened the turn came from the present Session owner. */
   followsSessionPolicy?: true;
+  steerPermissionInputs?: Set<SteerPermissionInput>;
   cancelCause: 'user' | 'hostShutdown' | 'sessionDispose' | 'runtimeRecovery' | null;
   submissionSettled: boolean;
   /** Settles once a host prompt's submission is settled, after its pre-acknowledgement output is admitted. */
@@ -302,15 +304,32 @@ type ActiveTurn = {
   providerCheckpoint: JsonValue | null;
   providerCheckpointAmbiguous: boolean;
 };
-/** Provider work begun from a captured turn keeps that turn's admitted policy rather than the live Session mode. */
-function withoutSessionPolicyFollowing(turn: ActiveTurn): Omit<ActiveTurn, 'followsSessionPolicy'> {
-  const { followsSessionPolicy: _followsSessionPolicy, ...rest } = turn;
-  return rest;
+type ProviderTurnParent = Readonly<Omit<ActiveTurn, 'followsSessionPolicy' | 'steerPermissionInputs'>>;
+
+/** Provider work inherits the authority effective when its tool was observed. */
+function captureProviderTurnParent(turn: ActiveTurn): ProviderTurnParent {
+  const { followsSessionPolicy: _follows, steerPermissionInputs: _steers, ...rest } = turn;
+  return Object.freeze({ ...rest, causalPermissionAuthority: readTurnPermissionContext(turn).causalPermissionAuthority });
 }
-/** A steer without the owner proof ends the turn's claim to follow the owner's Session mode. */
-function installSteerAuthority(turn: ActiveTurn, request: AgentSessionSendRequest): void {
-  turn.causalPermissionAuthority = request.causalPermissionAuthority;
-  if (request.verifiedPresentOwner !== true) delete turn.followsSessionPolicy;
+
+function readTurnPermissionContext(turn: ActiveTurn) {
+  let { causalPermissionAuthority, followsSessionPolicy } = turn;
+  for (const input of turn.steerPermissionInputs ?? []) {
+    causalPermissionAuthority = input.causalPermissionAuthority;
+    if (input.verifiedPresentOwner !== true) followsSessionPolicy = undefined;
+  }
+  return { causalPermissionAuthority, followsSessionPolicy };
+}
+
+/** A steer can cause a permission request before its reply. Only definitive rejection removes its authority. */
+function trackSteerAuthority(turn: ActiveTurn, request: AgentSessionSendRequest): () => void {
+  const inputs = turn.steerPermissionInputs ??= new Set<SteerPermissionInput>();
+  const input = {
+    causalPermissionAuthority: request.causalPermissionAuthority,
+    verifiedPresentOwner: request.verifiedPresentOwner,
+  };
+  inputs.add(input);
+  return () => { inputs.delete(input); };
 }
 type WithoutEventBase<T> = T extends unknown
   ? Omit<T, 'sequence' | 'sessionId' | 'emittedAtMs'>
@@ -865,11 +884,12 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   let disposed = false;
   let runtimeEnded = false;
   let activeTurn: ActiveTurn | null = null;
-  type NativeSteerReceipt = Readonly<{
+  type SteerReceipt = Readonly<{
     publication: Promise<void>;
-    observed: ReturnType<typeof observeAcpSteerReceipt>;
+    finish: () => void;
+    observe?: (update: unknown) => void;
   }>;
-  const nativeSteerReceipts = new WeakMap<ActiveTurn, Set<NativeSteerReceipt>>();
+  const steerReceipts = new WeakMap<ActiveTurn, Set<SteerReceipt>>();
   let bufferedMessages: AgentSessionPreAdmissionBuffer<ProjectedBackendMessage> | null = null;
   let bufferedMessageFailure: Exclude<AgentSessionPreAdmissionBufferResult, { status: 'accepted' }> | null = null;
   const readBufferedMessageFailure = () => bufferedMessageFailure;
@@ -1343,7 +1363,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       }
       if (subagentSidechainId) {
         publish({ kind: 'tool-call', turnId, toolCallId: message.callId, toolName, input: input.data, sidechainId: subagentSidechainId }, message);
-        if (turn) providerTurns?.capture(message.callId, Object.freeze({ ...turn }));
+        if (turn) providerTurns?.capture(message.callId, captureProviderTurnParent(turn));
         return;
       }
       const isSubagentLaunch = !childContainer && isGenericSubAgentToolName(canonicalizeToolNameV2({ protocol: 'acp', toolName }));
@@ -1379,7 +1399,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           } : input.data,
       }, message);
       publishChildObservations(message, origin);
-      if (turn) providerTurns?.capture(message.callId, Object.freeze({ ...turn }));
+      if (turn) providerTurns?.capture(message.callId, captureProviderTurnParent(turn));
     }
   };
   const emitBackendMessage = async (message: ProjectedBackendMessage, turn: ActiveTurn): Promise<void> => {
@@ -1556,9 +1576,16 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       }
     }
 
-  function finishNativeSteerReceipts(turn: ActiveTurn): Promise<void[]> {
-    return Promise.all(Array.from(nativeSteerReceipts.get(turn) ?? [], ({ observed, publication }) => {
-      observed?.finish();
+  function trackSteerReceipt(turn: ActiveTurn, receipt: SteerReceipt): Promise<void> {
+    const receipts = steerReceipts.get(turn) ?? new Set<SteerReceipt>();
+    steerReceipts.set(turn, receipts);
+    receipts.add(receipt);
+    return receipt.publication.finally(() => receipts.delete(receipt));
+  }
+
+  function finishSteerReceipts(turn: ActiveTurn): Promise<void[]> {
+    return Promise.all(Array.from(steerReceipts.get(turn) ?? [], ({ finish, publication }) => {
+      finish();
       return publication;
     }));
   }
@@ -1566,7 +1593,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   /** Settle the captured turn only after its projected output and publications drain, preserving the barrier before successor admission. */
   function observeTurnCompletion(turn: ActiveTurn): void {
       void backend.waitForResponseComplete().then(async () => {
-        await finishNativeSteerReceipts(turn);
+        await finishSteerReceipts(turn);
         await drainPendingPublications();
         const outcome = backend.getLastTurnOutcome();
         const current = activeTurn;
@@ -1630,7 +1657,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         activeTurn = null;
         await backend.catchUpProviderTurns();
       }).catch(async (error) => {
-        await finishNativeSteerReceipts(turn);
+        await finishSteerReceipts(turn);
         await drainPendingPublications();
         const current = activeTurn;
         if (!current || current.turnId !== turn.turnId || disposed || runtimeEnded) return;
@@ -1666,15 +1693,15 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       });
   }
 
-  const providerTurns = options.providerTurnSource ? createPublicProviderTurns<ActiveTurn>({
+  const providerTurns = options.providerTurnSource ? createPublicProviderTurns<ProviderTurnParent>({
     isCurrent: () => !disposed && !runtimeEnded && !dependencies.signal.aborted && dependencies.isCurrent(),
     canBegin: () => activeTurn === null,
     flush: drainPendingPublications,
     publish,
-    readActiveAuthority: () => activeTurn?.causalPermissionAuthority,
+    readActiveAuthority: () => activeTurn ? readTurnPermissionContext(activeTurn).causalPermissionAuthority : undefined,
     begin: ({ cause, agentTurnId, inheritedAuthority }) => {
       // Provider work keeps the policy it was admitted under; only the user's own turn follows the Session mode.
-      const parent = cause ? withoutSessionPolicyFollowing(cause.parent) : undefined;
+      const parent = cause?.parent;
       const turn: ActiveTurn = {
         ...(inheritedAuthority ? { causalPermissionAuthority: inheritedAuthority } : {}),
         ...parent, delivery: cause?.parent.delivery ?? 'newTurn',
@@ -1711,8 +1738,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       return `acp:${JSON.stringify([activeTurn.turnId, toolCallId])}`;
     },
     resolveTurnId: () => activeTurn?.turnId ?? null,
-    resolveCausalPermissionAuthority: () => activeTurn?.causalPermissionAuthority ?? null,
-    resolveFollowsSessionPolicy: () => activeTurn?.followsSessionPolicy === true,
+    resolveCausalPermissionAuthority: () => (activeTurn && readTurnPermissionContext(activeTurn).causalPermissionAuthority) ?? null,
+    resolveFollowsSessionPolicy: () => activeTurn !== null && readTurnPermissionContext(activeTurn).followsSessionPolicy === true,
     preservesProviderApproval: () => {
       if (!permissionSessionModeIds) return false;
       const buildMode = resolveDelegatedBuildMode(currentConfiguration?.permissionIntent.value ?? null);
@@ -2340,8 +2367,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       });
     }
     if (message.type === 'event' && message.name === 'session_info_update' && !disposed && !runtimeEnded) {
-      for (const receipt of activeTurn ? nativeSteerReceipts.get(activeTurn) ?? [] : []) {
-        receipt.observed?.observe(message.payload);
+      for (const receipt of activeTurn ? steerReceipts.get(activeTurn) ?? [] : []) {
+        receipt.observe?.(message.payload);
       }
       const titleSession = dependencies.titleSession;
       const updateTitle = titleSession ? createAcpSessionInfoTitleUpdater(message.payload) : null;
@@ -2875,9 +2902,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           if (extensionParams === null) {
             return { status: 'unsupported' as const, diagnostic: diagnostic('acp_steer_input_unsupported'), retryable: false };
           }
-          const receipts = nativeSteerReceipts.get(turn) ?? new Set<NativeSteerReceipt>();
-          nativeSteerReceipts.set(turn, receipts);
           const observed = observeAcpSteerReceipt(providerSteer, extensionParams);
+          const rejectSteerAuthority = trackSteerAuthority(turn, sendRequest);
           // Give each vendor dialect its own evidence while retaining one public terminal barrier.
           const publication = Promise.resolve().then(async () => {
             try {
@@ -2885,6 +2911,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
                 ? AbortSignal.any([dependencies.signal, sendOptions.signal])
                 : dependencies.signal;
               const disposition = await deliverAcpSteer(backend, providerSteer, extensionParams, signal, observed);
+              if (disposition === 'rejected') rejectSteerAuthority();
               publishAgentSessionInputCustody(sendRequest, disposition === 'accepted'
                 ? { kind: 'accepted' }
                 : { kind: 'rejected', diagnostic: diagnostic('acp_steer_rejected'), retryable: true }, publish);
@@ -2896,36 +2923,43 @@ async function createPublicAcpConversationFromAwaitableAdapter(
               }, publish);
             }
           });
-          const receipt = { publication, observed };
-          receipts.add(receipt);
-          // Install the input's authority before the vendor can request permission during delivery.
-          installSteerAuthority(turn, sendRequest);
-          try {
-            await publication;
-          } finally {
-            receipts.delete(receipt);
-          }
+          await trackSteerReceipt(turn, { publication, finish: () => observed?.finish(), observe: observed?.observe });
           return { status: 'admitted' as const };
         }
-        // A steer is a new admitted input. Install its exact carrier before the
-        // transport call, because ACP may request permission while that call is
-        // still awaiting its prompt acknowledgement. Earlier requests already
-        // hold their own copied context at the permission owner.
-        installSteerAuthority(turn, sendRequest);
-        try {
-          await backend.sendSteerPrompt(steerProviderSessionId, promptContent);
-        } catch (error) {
+        const rejectSteerAuthority = trackSteerAuthority(turn, sendRequest);
+        const submission = backend.sendSteerPrompt(steerProviderSessionId, promptContent);
+        const turnClosed = Promise.withResolvers<AcpPromptSubmissionSettledResult>();
+        const publication = submission.then(async (result) => {
+          const outcome = result.kind === 'submitted_to_transport'
+            ? await Promise.race([result.settlement, turnClosed.promise])
+            : result;
+          if (outcome.kind === 'rejected_before_effect') {
+            rejectSteerAuthority();
+            publishAgentSessionInputCustody(sendRequest, {
+              kind: 'rejected', retryable: true,
+              diagnostic: diagnostic('acp_steer_rejected', outcome.error.message, outcome.error),
+            }, publish);
+          } else if (outcome.kind === 'effect_may_have_occurred') {
+            publishAgentSessionInputCustody(sendRequest, {
+              kind: 'unknown',
+              diagnostic: diagnostic('acp_steer_custody_unknown', outcome.error.message, outcome.error),
+            }, publish);
+          } else {
+            publishAgentSessionInputCustody(sendRequest, { kind: 'accepted' }, publish);
+          }
+        }, (error: unknown) => {
           publishAgentSessionInputCustody(sendRequest, {
             kind: 'unknown',
-            diagnostic: diagnostic(
-              'acp_steer_custody_unknown',
-              error instanceof Error ? error.message : undefined,
-              error,
-            ),
+            diagnostic: diagnostic('acp_steer_custody_unknown', error instanceof Error ? error.message : undefined, error),
           }, publish);
-          return { status: 'admitted' as const };
-        }
-        publishAgentSessionInputCustody(sendRequest, { kind: 'accepted' }, publish);
+        });
+        void trackSteerReceipt(turn, {
+          publication,
+          finish: () => turnClosed.resolve({
+            kind: 'effect_may_have_occurred', error: new Error('ACP turn ended without confirming steer delivery'),
+          }),
+        }).catch((error: unknown) => logger.warnLocalFile('[ACP] Failed to publish steer delivery outcome', error));
+        await submission.catch(() => undefined);
         return { status: 'admitted' as const };
       }
       if (activeTurn) {

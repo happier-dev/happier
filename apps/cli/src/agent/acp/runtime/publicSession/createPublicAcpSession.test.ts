@@ -116,6 +116,7 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { waitForCondition } from '@/testkit/async/waitFor';
 import { buildAcpModelSuffixOptionControls } from '../definition/modelSuffixOption';
 import { resolveAntigravityLaunch } from '../../../../../../../packages/plugins/antigravity/src/agent/runtime/factory';
+import { projectConfiguredAcpLaunchFacts } from '@/agent/acp/catalog/configured/admittedConfiguredAcpLaunch';
 import { configuredAcpRuntimeConfiguration } from '@/agent/acp/runtime/definition/configured';
 import { resolveConfiguredAcpBackendFromAccountSettings } from '@/agent/acp/catalog/configured/resolveBackend';
 import { createHostDeclarativeAcpAgentRuntimeFactory } from '@/plugins/runtime/runner/createHostDeclarativeAcpAgentRuntimeFactory';
@@ -485,6 +486,10 @@ function writePublicComposerAgent(dir: string): string {
                 ? { ...request.result, planReviewCancelled } : request.result));
             }
             ok(permissionPrompt, { stopReason: planReviewCancelled ? 'cancelled' : 'end_turn' });
+            if (scenario === 'permission-after-steer' && delayedPrompt !== null) {
+              ok(delayedPrompt, { stopReason: 'end_turn' });
+              delayedPrompt = null;
+            }
             permissionPrompt = null;
           } else if (request.method === 'initialize') {
             if (scenario === 'gemini-overlay-fail' || scenario === 'native-mcp-overlay-fail') {
@@ -1484,10 +1489,59 @@ function writePublicComposerAgent(dir: string): string {
               ok(request.id, { stopReason: 'end_turn', _meta: { acme: {
                 steering: scenario === 'declared-steer-dropped' ? 'dropped' : 'absorbed',
               } } });
+            } else if (scenario === 'late-invalid-steer' || scenario === 'refused-steer'
+              || scenario === 'empty-steer' || scenario === 'renewed-idle-after-steer' || scenario === 'unknown-stop-steer') {
+              if (delayedPrompt === null) {
+                delayedPrompt = request.id;
+                update(sessionId, 'primary active');
+                continue;
+              }
+              if (scenario === 'late-invalid-steer') {
+                ok(delayedPrompt, { stopReason: 'end_turn' });
+                setTimeout(() => send({ jsonrpc: '2.0', id: request.id, error: {
+                  code: -32602, message: 'invalid steer',
+                } }), 50);
+                continue;
+              }
+              if (scenario === 'renewed-idle-after-steer') {
+                ok(delayedPrompt, {});
+                update(sessionId, 'initial idle output');
+                setTimeout(() => {
+                  update(sessionId, 'fresh output');
+                  ok(request.id, {});
+                  setTimeout(() => update(sessionId, 'output during the renewed quiet period'), 40);
+                }, 180);
+                continue;
+              }
+              if (scenario === 'empty-steer') {
+                ok(delayedPrompt, {});
+                update(sessionId, 'primary output before idle');
+                setTimeout(() => ok(request.id, {}), 250);
+                continue;
+              }
+              ok(request.id, { stopReason: scenario === 'unknown-stop-steer' ? 'unknown_stop' : 'refusal' });
+              setTimeout(() => {
+                update(sessionId, 'primary still active');
+                ok(delayedPrompt, { stopReason: 'end_turn' });
+              }, 50);
+            } else if (scenario === 'invalid-steers-then-permission') {
+              if (delayedPrompt === null) {
+                delayedPrompt = request.id;
+                update(sessionId, 'primary active');
+                continue;
+              }
+              if (permissionPrompt === null) {
+                permissionPrompt = request.id;
+                continue;
+              }
+              for (const id of [permissionPrompt, request.id]) {
+                send({ jsonrpc: '2.0', id, error: { code: -32602, message: 'invalid steer' } });
+              }
+              permissionPrompt = null;
             } else if (scenario === 'permission-after-steer') {
               permissionAfterSteerPromptCount += 1;
               if (permissionAfterSteerPromptCount === 1) {
-                // Keep the first turn active; the steer will issue the request.
+                delayedPrompt = request.id;
                 continue;
               }
               permissionPrompt = request.id;
@@ -1514,10 +1568,15 @@ function writePublicComposerAgent(dir: string): string {
             } else if (scenario === 'structured-steer') {
               permissionAfterSteerPromptCount += 1;
               if (permissionAfterSteerPromptCount === 1) {
+                delayedPrompt = request.id;
                 continue;
               }
               update(sessionId, JSON.stringify(request.params.prompt));
               ok(request.id, { stopReason: 'end_turn' });
+              setTimeout(() => {
+                update(sessionId, 'primary output after the steer answered');
+                ok(delayedPrompt, { stopReason: 'cancelled' });
+              }, 50);
             } else if (scenario === 'runtime-observations') {
               updateRaw(sessionId, {
                 sessionUpdate: 'agent_thought_chunk',
@@ -6411,6 +6470,86 @@ describe('createPublicAcpSession', () => {
     });
   });
 
+  it.each([
+    { scenario: 'late-invalid-steer', disposition: 'input-rejected' },
+    { scenario: 'refused-steer', disposition: 'input-custody-unknown' },
+    { scenario: 'unknown-stop-steer', disposition: 'input-custody-unknown' },
+    { scenario: 'empty-steer', disposition: 'input-custody-unknown' },
+    { scenario: 'renewed-idle-after-steer', disposition: 'input-custody-unknown' },
+  ] as const)('settles only the $scenario input and completes the primary turn', async ({ scenario, disposition }) => {
+    await withTempDir('happier-public-acp-steer-outcome-', async (dir) => {
+      const fixture = createFixture(dir, scenario);
+      const transport = scenario === 'renewed-idle-after-steer'
+        ? { ...fixture.options.transport, timeouts: { ...fixture.options.transport.timeouts, idleMs: 120 } }
+        : fixture.options.transport;
+      const session = await createPublicAcpSession({ kind: 'create', sessionId: 'host-steer-outcome', cwd: dir },
+        { transport, definition: PROMPT_STEERING_FIXTURE_DEFINITION }, fixture.dependencies);
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = session.watch((event) => { events.push(event); });
+      try {
+        await session.send({ inputIds: ['primary'], input: { text: 'primary' }, delivery: { kind: 'newTurn', turnId: 'turn-primary' } });
+        await waitForCondition(() => events.some((event) => event.kind === 'message-delta' && event.text === 'primary active'),
+          { timeoutMs: 5_000, intervalMs: 10, label: 'primary output before steer' });
+        await session.send({ inputIds: ['steer'], input: { text: 'steer' }, delivery: { kind: 'steer', turnId: 'turn-primary' } });
+        await waitForCondition(() => events.some((event) => ['turn-complete', 'turn-failed', 'turn-cancelled'].includes(event.kind)),
+          { timeoutMs: 5_000, intervalMs: 10, label: 'primary terminal event after steer' });
+        expect(events).toContainEqual(expect.objectContaining({ kind: disposition, inputIds: ['steer'] }));
+        expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId: 'turn-primary' }));
+        expect(events).not.toContainEqual(expect.objectContaining({ kind: 'input-accepted', inputIds: ['steer'] }));
+        if (scenario === 'refused-steer' || scenario === 'unknown-stop-steer') {
+          expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: 'primary still active' }));
+        }
+        if (scenario === 'renewed-idle-after-steer') {
+          expect(events).toContainEqual(expect.objectContaining({
+            kind: 'message-delta', text: 'output during the renewed quiet period',
+          }));
+        }
+      } finally {
+        subscription.dispose();
+        await session.dispose();
+      }
+    });
+  });
+
+  it.each([undefined, false, true])('honors the saved Account ACP steering declaration %s', async (supportsInFlightSteer) => {
+    await withTempDir('happier-public-configured-acp-steer-', async (dir) => {
+      const fixture = createFixture(dir, 'structured-steer');
+      const backendId = 'configured-steer';
+      const authored = applyAcpBackendUpsertV1({ settings: undefined, nowMs: 1, backend: {
+        id: backendId, name: backendId, title: 'Configured ACP steer',
+        launch: { kind: 'command', command: 'fixture-agent', args: [] },
+        ...(supportsInFlightSteer === undefined ? {} : { capabilities: { supportsInFlightSteer } }),
+      } });
+      expect(authored).toMatchObject({ ok: true });
+      if (!authored.ok) throw new Error('Configured ACP declaration must be authorable');
+      const opened = openAcpCatalogContentV1({ mode: 'plain', material: null,
+        content: { t: 'plain', v: JSON.parse(JSON.stringify({ v: 1, definitions: [authored.backend] })) },
+      });
+      if (opened.status !== 'opened') throw new Error('Configured ACP declaration must survive storage');
+      const backend = resolveConfiguredAcpBackendFromAccountSettings({}, backendId, {
+        status: 'ready', revision: 1, record: opened.record,
+      });
+      if (!backend) throw new Error('Configured ACP definition must resolve');
+      const launchFacts = projectConfiguredAcpLaunchFacts(backendId, backend);
+      const session = await createPublicAcpSession({ kind: 'create', sessionId: 'host-configured-steer', cwd: dir },
+        { ...fixture.options, definition: configuredAcpRuntimeConfiguration(launchFacts) }, fixture.dependencies);
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = session.watch((event) => { events.push(event); });
+      try {
+        expect(session.inFlightSteerSupported).toBe(supportsInFlightSteer === true);
+        if (!supportsInFlightSteer) return;
+        await session.send({ inputIds: ['primary'], input: { text: 'primary' }, delivery: { kind: 'newTurn', turnId: 'turn-primary' } });
+        await session.send({ inputIds: ['steer'], input: { text: 'steer' }, delivery: { kind: 'steer', turnId: 'turn-primary' } });
+        await collectUntil(events, 'turn-complete');
+        expect(events).toContainEqual(expect.objectContaining({ kind: 'input-accepted', inputIds: ['steer'] }));
+        expect(events.filter((event) => event.kind === 'turn-start')).toHaveLength(1);
+      } finally {
+        subscription.dispose();
+        await session.dispose();
+      }
+    });
+  });
+
   it('preserves structured content when steering an active ACP turn', async () => {
     await withTempDir('happier-public-acp-structured-steer-', async (dir) => {
       const uploadDir = path.join(dir, '.happier', 'uploads', 'messages', 'steer');
@@ -6450,7 +6589,12 @@ describe('createPublicAcpSession', () => {
           },
           delivery: { kind: 'steer', turnId: 'turn-primary' },
         });
-        await collectUntil(events, 'turn-complete');
+        await waitForCondition(() => events.some((event) => ['turn-complete', 'turn-failed', 'turn-cancelled'].includes(event.kind)),
+          { timeoutMs: 5_000, intervalMs: 10, label: 'terminal event after structured steer' });
+        expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId: 'turn-primary' }));
+        expect(events).toContainEqual(expect.objectContaining({
+          kind: 'message-delta', text: 'primary output after the steer answered',
+        }));
         expect(events).toContainEqual(expect.objectContaining({
           kind: 'message-delta',
           turnId: 'turn-primary',
@@ -6568,6 +6712,36 @@ describe('createPublicAcpSession', () => {
           followsSessionPolicy: true,
         } }));
       } finally { await session.dispose(); }
+    });
+  });
+
+  it('restores the original permission authority after overlapping steers are rejected', async () => {
+    await withTempDir('happier-public-acp-rejected-steers-', async (dir) => {
+      const fixture = createFixture(dir, 'invalid-steers-then-permission');
+      const session = await createPublicAcpSession({ kind: 'create', sessionId: 'host-steer', cwd: dir },
+        { ...fixture.options, definition: PROMPT_STEERING_FIXTURE_DEFINITION }, fixture.dependencies);
+      const events: AgentSessionRuntimeEvent[] = [];
+      const subscription = session.watch(event => { events.push(event); });
+      const primaryAuthority = { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' } as const;
+      try {
+        await session.send({ inputIds: ['primary'], input: { text: 'primary' }, delivery: { kind: 'newTurn', turnId: 'turn-primary' },
+          verifiedPresentOwner: true, causalPermissionAuthority: primaryAuthority });
+        await waitForCondition(() => events.some(event => event.kind === 'message-delta' && event.text === 'primary active'),
+          { timeoutMs: 5_000, intervalMs: 10, label: 'primary output before steers' });
+        for (const inputId of ['first', 'second']) {
+          await session.send({ inputIds: [inputId], input: { text: inputId }, delivery: { kind: 'steer', turnId: 'turn-primary' },
+            causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'safe-yolo' } });
+        }
+        await waitForCondition(() => events.filter(event => event.kind === 'input-rejected').length === 2,
+          { timeoutMs: 5_000, intervalMs: 10, label: 'both steers rejected before effect' });
+        await session.requestExtension('acme/probe_permission', { sessionId: session.getProviderSessionId() });
+        expect(fixture.requestInteraction).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ permissionContext: {
+          turnId: 'turn-primary', causalPermissionAuthority: primaryAuthority, followsSessionPolicy: true,
+        } }));
+      } finally {
+        subscription.dispose();
+        await session.dispose();
+      }
     });
   });
 

@@ -54,6 +54,7 @@ export const AcpBackendCapabilitiesV1Schema = lazyZodSchema(() => z.object({
   supportsModes: z._default(AcpCatalogSupportHintV1Schema, 'unknown'),
   supportsModels: z._default(AcpCatalogSupportHintV1Schema, 'unknown'),
   supportsConfigOptions: z._default(AcpCatalogSupportHintV1Schema, 'unknown'),
+  supportsInFlightSteer: z.optional(z.boolean()),
   promptImageSupport: z._default(AcpCatalogSupportHintV1Schema, 'unknown'),
 }));
 

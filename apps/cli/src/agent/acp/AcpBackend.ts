@@ -213,6 +213,11 @@ const RETRY_CONFIG = {
   maxDelayMs: 5000,
 } as const;
 
+function isAcpPromptRequestRejectedBeforeEffect(error: unknown): boolean {
+  // JSON-RPC request validation establishes the agent never processed this request.
+  return error instanceof RequestError && (error.code === -32600 || error.code === -32601 || error.code === -32602);
+}
+
 class AcpStartupTimeoutError extends Error {
   readonly retryable = false;
 
@@ -714,7 +719,7 @@ export class AcpBackend implements CatalogAcpBackend {
    */
   private outstandingSteerPrompts: Readonly<{ generation: number; count: number }> | null = null;
   /** Turn generation whose primary prompt a steer superseded; that steer's response now ends the turn. */
-  private steerSupersededTurnGeneration: number | null = null;
+  private deferredPromptTurnOutcome: { outcome: AcpTurnOutcome; source: 'primary' | 'steer' } | null = null;
   private failedTurnContinuation: AcpFailedTurnContinuationDecider | null = null;
   /** The answered turn whose continuation is in flight, settled on its answer if the Agent refuses the continuation. */
   private continuedTurn: Readonly<{ generation: number; outcome: AcpTurnOutcome }> | null = null;
@@ -745,7 +750,7 @@ export class AcpBackend implements CatalogAcpBackend {
         isDisposed: () => this.disposed,
         foregroundActive: () => !this.providerTurns?.isActive() && this.waitingForResponse && !this.isCurrentTurnGenerationClosed(),
         agentVersion: () => this.negotiatedAgentVersion,
-        canBegin: () => !this.waitingForResponse && this.rawPromptRequest === null && this.providerCancellation === null,
+        canBegin: () => !this.waitingForResponse && this.rawPromptRequest === null && this.sessionCancellation === null,
         begin: () => {
           this.turnGeneration++;
           this.closedTurnGeneration = null;
@@ -1461,7 +1466,7 @@ export class AcpBackend implements CatalogAcpBackend {
       if (this.options.providerTurnSource) {
         const generation = this.turnGeneration;
         const assertCurrent = () => {
-          if (sessionId !== this.acpSessionId || this.disposed || this.providerCancellation
+          if (sessionId !== this.acpSessionId || this.disposed || this.sessionCancellation
             || generation !== this.turnGeneration || !this.waitingForResponse || this.isCurrentTurnGenerationClosed()) {
             throw new Error('ACP workspace request has no active provider turn');
           }
@@ -2200,15 +2205,7 @@ export class AcpBackend implements CatalogAcpBackend {
           this.idleTimeout = null;
         }
       },
-      setIdleTimeout: (callback, ms) => {
-        const turnGeneration = this.turnGeneration;
-        this.idleTimeout = setTimeout(() => {
-          if (turnGeneration !== this.turnGeneration) return;
-          callback();
-          this.idleTimeout = null;
-        }, ms);
-        this.idleTimeout.unref?.();
-      },
+      setIdleTimeout: (callback, ms) => this.scheduleResponseIdleTimeout(callback, ms),
     };
   }
 
@@ -2650,7 +2647,7 @@ export class AcpBackend implements CatalogAcpBackend {
   private adoptingHeldAgent = false;
   private sessionHolderAdoption: SessionHolderAdoption | null = null;
   private providerTurns: AcpProviderTurns | null = null;
-  private providerCancellation: Promise<void> | null = null;
+  private sessionCancellation: Promise<void> | null = null;
   private responseCompletionError: Error | null = null;
   private postPromptCompletionIdleTimeout: NodeJS.Timeout | null = null;
   private postIdleWithoutAssistantMessageTimeout: NodeJS.Timeout | null = null;
@@ -2748,6 +2745,7 @@ export class AcpBackend implements CatalogAcpBackend {
 
   private closeCurrentTurnGeneration(): void {
     this.closedTurnGeneration = this.turnGeneration;
+    this.deferredPromptTurnOutcome = null;
   }
 
   private isCurrentTurnGenerationClosed(): boolean {
@@ -2934,6 +2932,8 @@ export class AcpBackend implements CatalogAcpBackend {
     promptResponse: unknown,
     turnGeneration: number,
     readPromptUsage?: (promptResponse: unknown) => Promise<AgentMessage | null>,
+    source: 'primary' | 'steer' = 'primary',
+    projectedOutcome?: AcpTurnOutcome,
   ): Promise<boolean> {
     const telemetry = readPromptUsage ? await readPromptUsage(promptResponse) : null;
     if (this.disposed) return true;
@@ -2943,31 +2943,18 @@ export class AcpBackend implements CatalogAcpBackend {
     if (this.closedTurnGeneration === turnGeneration) return true;
 
     const stopReason = readPromptStopReason(promptResponse);
-    if (stopReason !== null && this.countOutstandingSteerPrompts(turnGeneration) > 0) {
-      // A newer steering prompt superseded this one; the turn (and its pending prompt response)
-      // continues until that steering prompt answers.
-      this.steerSupersededTurnGeneration = turnGeneration;
-      return true;
-    }
-    if (this.pendingPromptResponseTurnGeneration === turnGeneration) {
+    if (source === 'primary' && this.pendingPromptResponseTurnGeneration === turnGeneration) {
       this.pendingPromptResponseTurnGeneration = null;
     }
     if (this.prePromptResponseUpdateGuard === 'terminal') {
       this.dropPromptTurnUpdatesUntilPromptResponse = false;
     }
     if (stopReason === null) {
-      const shouldReplayDeferredIdle =
-        this.idleStatusDeferredUntilPromptResponse &&
-        this.waitingForResponse &&
-        this.toolCalls.activeCalls().length === 0;
-      this.idleStatusDeferredUntilPromptResponse = false;
-      if (shouldReplayDeferredIdle) {
-        this.emitIdleStatus();
-      }
+      this.settlePromptTurnOutcome(null, turnGeneration);
       return false;
     }
 
-    const outcome = mapStopReasonToAcpTurnOutcome(stopReason, this.options.projectPromptStopReason);
+    const outcome = projectedOutcome ?? mapStopReasonToAcpTurnOutcome(stopReason, this.options.projectPromptStopReason);
     if (outcome.kind === 'completed' && this.options.emitPromptResponseHistory) {
       this.emit({ type: 'event', name: 'prompt_response_history', payload: asRecord(promptResponse)?._meta });
     }
@@ -2987,12 +2974,34 @@ export class AcpBackend implements CatalogAcpBackend {
       );
       if (diagnostic) outcome.diagnostic = diagnostic;
     }
-    if (this.failedTurnContinuation && (outcome.kind === 'completed' || outcome.kind === 'refused') && !this.providerTurns?.isActive()) {
-      void this.continueAnsweredTurn(outcome, turnGeneration, this.failedTurnContinuation);
-      return true;
-    }
-    this.finalizeTurnOutcome(outcome);
+    this.settlePromptTurnOutcome({ outcome, source }, turnGeneration);
     return true;
+  }
+
+  private settlePromptTurnOutcome(answer: typeof this.deferredPromptTurnOutcome, turnGeneration: number): void {
+    if (!this.isTurnGenerationAwaitingAnswer(turnGeneration)) return;
+    if (answer && (answer.source === 'steer' || this.deferredPromptTurnOutcome?.source !== 'steer')) {
+      this.deferredPromptTurnOutcome = answer;
+    }
+    if (this.pendingPromptResponseTurnGeneration === turnGeneration || this.countOutstandingSteerPrompts(turnGeneration) > 0) {
+      return;
+    }
+    const finalOutcome = this.deferredPromptTurnOutcome?.outcome;
+    this.deferredPromptTurnOutcome = null;
+    if (!finalOutcome) {
+      const shouldReplayDeferredIdle = this.idleStatusDeferredUntilPromptResponse
+        && this.toolCalls.activeCalls().length === 0;
+      this.idleStatusDeferredUntilPromptResponse = false;
+      if (shouldReplayDeferredIdle) this.emitIdleStatus();
+      return;
+    }
+    if (this.failedTurnContinuation
+      && (finalOutcome.kind === 'completed' || finalOutcome.kind === 'refused')
+      && !this.providerTurns?.isActive()) {
+      void this.continueAnsweredTurn(finalOutcome, turnGeneration, this.failedTurnContinuation);
+      return;
+    }
+    this.finalizeTurnOutcome(finalOutcome);
   }
 
   /**
@@ -3035,10 +3044,10 @@ export class AcpBackend implements CatalogAcpBackend {
       return;
     }
     this.continuedTurn = { generation: turnGeneration, outcome };
-    try {
-      await this.sendSteerPrompt(this.acpSessionId, prompt);
-    } catch (error) {
-      this.settleRefusedContinuation(turnGeneration, error);
+    const submission = await this.sendSteerPrompt(this.acpSessionId, prompt, 'continuation');
+    const result = submission.kind === 'submitted_to_transport' ? await submission.settlement : submission;
+    if (result.kind === 'rejected_before_effect' || result.kind === 'effect_may_have_occurred') {
+      this.settleRefusedContinuation(turnGeneration, result.error);
     }
   }
 
@@ -3079,6 +3088,7 @@ export class AcpBackend implements CatalogAcpBackend {
   }
 
   private adjustOutstandingSteerPrompts(turnGeneration: number, delta: 1 | -1): void {
+    if (turnGeneration !== this.turnGeneration) return;
     const count = Math.max(0, this.countOutstandingSteerPrompts(turnGeneration) + delta);
     this.outstandingSteerPrompts = count > 0 ? { generation: turnGeneration, count } : null;
   }
@@ -3187,7 +3197,7 @@ export class AcpBackend implements CatalogAcpBackend {
     if (!this.connection || !this.acpSessionId) {
       throw new Error('Session not started');
     }
-    if (this.rawPromptRequest !== null || this.providerTurns?.isActive() || this.providerCancellation) {
+    if (this.rawPromptRequest !== null || this.providerTurns?.isActive() || this.sessionCancellation) {
       throw new Error('Previous ACP prompt request is still settling');
     }
 
@@ -3286,7 +3296,7 @@ export class AcpBackend implements CatalogAcpBackend {
         // Only JSON-RPC request validation proves the prompt was not processed.
         // Provider errors (including Gemini's HTTP-shaped 400/429 codes) end
         // session/prompt and must settle through the normal failed-turn path.
-        if (error.code !== -32600 && error.code !== -32601 && error.code !== -32602) {
+        if (!isAcpPromptRequestRejectedBeforeEffect(error)) {
           return { kind: 'accepted_by_prompt_response' };
         }
         return { kind: 'rejected_before_effect', error: normalizedError };
@@ -3530,84 +3540,80 @@ export class AcpBackend implements CatalogAcpBackend {
   async sendSteerPrompt(
     sessionId: SessionId,
     prompt: string | readonly ContentBlock[],
-  ): Promise<void> {
-    if (this.disposed) {
-      throw new Error('Backend has been disposed');
-    }
-    if (!this.connection || !this.acpSessionId) {
-      throw new Error('Session not started');
-    }
-
-    const normalizedSessionId = readNonBlankOpaqueIdentifier(sessionId) ?? '';
-    if (!normalizedSessionId) {
-      throw new Error('Session ID is required');
-    }
-    if (normalizedSessionId !== this.acpSessionId) {
-      throw new Error('Session ID does not match the active ACP session');
+    purpose: 'steer' | 'continuation' = 'steer',
+  ): Promise<AcpPromptSubmissionResult> {
+    const connection = this.connection;
+    const turnGeneration = this.turnGeneration;
+    const normalizedSessionId = readNonBlankOpaqueIdentifier(sessionId);
+    if (!connection || !normalizedSessionId || this.acpSessionId !== normalizedSessionId
+      || this.sessionCancellation || !this.isTurnGenerationAwaitingAnswer(turnGeneration)) {
+      return { kind: 'rejected_before_effect', error: new Error('ACP turn is no longer available for steering') };
     }
 
     const rawPromptRequest: PromptRequest = {
-      sessionId: this.acpSessionId,
-      prompt: typeof prompt === 'string'
-        ? [{ type: 'text', text: prompt }]
-        : [...prompt],
+      sessionId: normalizedSessionId,
+      prompt: typeof prompt === 'string' ? [{ type: 'text', text: prompt }] : [...prompt],
     };
-    const promptRequest = this.options.transformPromptRequest
-      ? await this.options.transformPromptRequest(rawPromptRequest, {
-          signal: this.connection.signal,
-        })
-      : rawPromptRequest;
+    let promptRequest: PromptRequest;
+    try {
+      promptRequest = this.options.transformPromptRequest
+        ? await this.options.transformPromptRequest(rawPromptRequest, { signal: connection.signal })
+        : rawPromptRequest;
+    } catch (error) {
+      return { kind: 'rejected_before_effect', error: error instanceof Error ? error : new Error(String(error)) };
+    }
+    if (connection !== this.connection || this.sessionCancellation || !this.isTurnGenerationAwaitingAnswer(turnGeneration)) {
+      return { kind: 'rejected_before_effect', error: new Error('ACP turn is no longer available for steering') };
+    }
 
-    // Intentionally do not toggle `waitingForResponse` or tool-call counters here.
-    // This method is used for in-flight steering while a primary prompt is already running.
-    const turnGeneration = this.turnGeneration;
     const transportWriteReceipt = this.createAcpPromptTransportWriteReceipt(promptRequest.sessionId);
     const transportWriteSentinel = Symbol('acp-steer-transport-write');
     this.adjustOutstandingSteerPrompts(turnGeneration, 1);
-    const promptPromise = this.connection.peer.prompt(promptRequest)
-      .finally(() => this.adjustOutstandingSteerPrompts(turnGeneration, -1));
-    let outcome: unknown;
-    try {
-      outcome = await Promise.race([
-        promptPromise,
-        transportWriteReceipt.written.then(
-          (): typeof transportWriteSentinel => transportWriteSentinel,
-        ),
-      ]);
-    } catch (error) {
-      transportWriteReceipt.cancel();
-      throw error;
-    }
-    // An open provider continuation owns its turn's completion; a steer answered while it is
-    // active must not close that generation behind the continuation source.
-    const handleSteerResponse = async (response: unknown) => {
-      if (this.providerTurns?.isActive()) return;
-      await this.handlePromptResponseForTurn(response, turnGeneration);
-    };
-    if (outcome !== transportWriteSentinel) {
-      transportWriteReceipt.cancel();
-      await handleSteerResponse(outcome);
-      return;
-    }
-    void promptPromise.then(
+    const { promise: settlement, resolve: resolveSettlement } = Promise.withResolvers<AcpPromptSubmissionSettledResult>();
+    void connection.peer.prompt(promptRequest).then(
       async (response) => {
-        await handleSteerResponse(response);
+        transportWriteReceipt.cancel();
+        this.adjustOutstandingSteerPrompts(turnGeneration, -1);
+        const stopReason = readPromptStopReason(response);
+        const outcome = stopReason === null ? undefined
+          : mapStopReasonToAcpTurnOutcome(stopReason, this.options.projectPromptStopReason);
+        const accepted = outcome !== undefined && (purpose === 'continuation' || outcome.kind === 'completed');
+        resolveSettlement(accepted ? { kind: 'accepted_by_prompt_response' } : {
+          kind: 'effect_may_have_occurred',
+          error: new Error(`ACP steer did not confirm delivery (${stopReason ?? 'missing stop reason'})`),
+        });
+        if (!this.providerTurns?.isActive()) {
+          if (accepted) await this.handlePromptResponseForTurn(response, turnGeneration, undefined, 'steer', outcome);
+          else this.settlePromptTurnOutcome(null, turnGeneration);
+        }
       },
       (error: unknown) => {
-        // A JSON-RPC error answering a steer that has not superseded the running prompt refuses only
-        // that steer: the running prompt keeps its turn, tool calls and permissions.
-        if (error instanceof RequestError && this.steerSupersededTurnGeneration !== turnGeneration) {
-          if (this.settleRefusedContinuation(turnGeneration, error)) return;
-          logger.debug('[AcpBackend] Provider rejected an in-flight steer; the running turn continues');
-          if (turnGeneration === this.turnGeneration) this.inFlightSteerHeldTurnGeneration = turnGeneration;
-          return;
+        transportWriteReceipt.cancel();
+        this.adjustOutstandingSteerPrompts(turnGeneration, -1);
+        const normalized = error instanceof Error ? error : new Error(String(error));
+        resolveSettlement({
+          kind: isAcpPromptRequestRejectedBeforeEffect(error) ? 'rejected_before_effect' : 'effect_may_have_occurred',
+          error: normalized,
+        });
+        if (error instanceof RequestError) {
+          if (!this.providerTurns?.isActive()) this.settlePromptTurnOutcome(null, turnGeneration);
+          if (this.isTurnGenerationAwaitingAnswer(turnGeneration)) this.inFlightSteerHeldTurnGeneration = turnGeneration;
+        } else if (this.isTurnGenerationAwaitingAnswer(turnGeneration)) {
+          this.failPendingResponseWait(normalized);
+          this.emit({ type: 'status', status: 'error', detail: normalized.message });
         }
-        if (this.disposed || !this.waitingForResponse) return;
-        const normalizedError = error instanceof Error ? error : new Error(String(error));
-        this.failPendingResponseWait(normalizedError);
-        this.emit({ type: 'status', status: 'error', detail: normalizedError.message });
       },
-    );
+    ).catch((error: unknown) => {
+      if (this.isTurnGenerationAwaitingAnswer(turnGeneration)) {
+        this.failPendingResponseWait(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+    const response = await Promise.race([
+      settlement,
+      transportWriteReceipt.written.then((): typeof transportWriteSentinel => transportWriteSentinel),
+    ]);
+    if (response === transportWriteSentinel) return { kind: 'submitted_to_transport', settlement };
+    return response;
   }
 
   async setSessionMode(sessionId: SessionId, modeId: string, selection?: Readonly<{ ignoreUnavailable: boolean }>): Promise<void> {
@@ -3976,8 +3982,7 @@ export class AcpBackend implements CatalogAcpBackend {
     }
 
     const idleTimeoutMs = resolvePostToolCallIdleTimeoutMs(this.transport);
-    this.idleTimeout = setTimeout(() => {
-      this.idleTimeout = null;
+    this.scheduleResponseIdleTimeout(() => {
       if (!this.waitingForResponse) return;
       if (this.toolCalls.activeCalls().length > 0) {
         logger.debug('[AcpBackend] Skipping post-tool idle emission because a tool call became active again');
@@ -3986,6 +3991,16 @@ export class AcpBackend implements CatalogAcpBackend {
       logger.debug('[AcpBackend] Post-tool quiet period elapsed, emitting idle status');
       this.emitIdleStatus();
     }, idleTimeoutMs);
+  }
+
+  private scheduleResponseIdleTimeout(callback: () => void, delayMs: number): void {
+    this.idleStatusDeferredUntilPromptResponse = false;
+    const turnGeneration = this.turnGeneration;
+    this.idleTimeout = setTimeout(() => {
+      if (turnGeneration !== this.turnGeneration) return;
+      this.idleTimeout = null;
+      callback();
+    }, delayMs);
     this.idleTimeout.unref?.();
   }
 
@@ -4051,8 +4066,20 @@ export class AcpBackend implements CatalogAcpBackend {
     this.emit({ type: 'status', status: 'stopped', detail: 'Cancelled by user' });
   }
 
-  /** Serialize whole-session cancellation for provider continuations; ordinary prompt cancellation retains its existing settlement path. */
+  /** Keep cancellation in charge of the session until it has released prompt ownership. */
   async cancel(sessionId: SessionId): Promise<void> {
+    if (this.sessionCancellation) return this.sessionCancellation;
+    const { promise: cancellation, resolve, reject } = Promise.withResolvers<void>();
+    this.sessionCancellation = cancellation;
+    void this.cancelCurrentSession(sessionId).then(resolve, reject);
+    try {
+      await cancellation;
+    } finally {
+      if (this.sessionCancellation === cancellation) this.sessionCancellation = null;
+    }
+  }
+
+  private async cancelCurrentSession(sessionId: SessionId): Promise<void> {
     if (this.acpSessionId === sessionId && this.workspaceTerminal) {
       await this.workspaceTerminal.stopWhile(() => this.cancelAcpSession(sessionId));
     } else {
@@ -4061,15 +4088,9 @@ export class AcpBackend implements CatalogAcpBackend {
   }
 
   private async cancelAcpSession(sessionId: SessionId): Promise<void> {
-    if (this.acpSessionId === sessionId) {
-      if (this.providerCancellation) { await this.providerCancellation; return; }
-      if (this.providerTurns?.isOpen()) {
-        const cancellation = Promise.resolve().then(() => this.cancelProviderSession(sessionId));
-        this.providerCancellation = cancellation;
-        try { await cancellation; }
-        finally { if (this.providerCancellation === cancellation) this.providerCancellation = null; }
-        return;
-      }
+    if (this.acpSessionId === sessionId && this.providerTurns?.isOpen()) {
+      await this.cancelProviderSession(sessionId);
+      return;
     }
 
     const cancelledTurnGeneration = this.turnGeneration;

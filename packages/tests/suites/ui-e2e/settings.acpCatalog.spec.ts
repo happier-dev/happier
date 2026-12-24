@@ -13,7 +13,8 @@ import { runLoggedCommand } from '../../src/testkit/process/spawnProcess';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { authenticateAndStartDaemon } from '../../src/testkit/uiE2e/authenticateAndStartDaemon';
-import { openNewSessionMachineSelection } from '../../src/testkit/uiE2e/createSessionFromNewSessionComposer';
+import { createSessionFromNewSessionComposer } from '../../src/testkit/uiE2e/createSessionFromNewSessionComposer';
+import { waitForDaemonMachineId } from '../../src/testkit/uiE2e/daemonMachineId';
 import { appendBrowserDiagnostics, collectBrowserDiagnostics } from '../../src/testkit/uiE2e/browserDiagnostics';
 import { gotoDomContentLoadedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
 
@@ -37,7 +38,11 @@ async function createConfiguredAcpBackend(params: Readonly<{
   await params.page.getByTestId('settings.acpCatalog.backendEditor.command').fill(process.execPath);
   await params.page.getByTestId('settings.acpCatalog.backendEditor.args.add').click();
   await params.page.getByTestId('settings.acpCatalog.backendEditor.args.item.0').fill(ACP_STUB_PROVIDER_PATH);
-  await params.page.getByTestId('settings.acpCatalog.backendEditor.supportsLoadSession').click();
+  await params.page.getByRole('switch', { name: 'Supports session resume', exact: true }).click();
+  const steerSupport = params.page.getByRole('switch', { name: 'Supports messages during a turn', exact: true });
+  await expect(steerSupport).toHaveAttribute('aria-checked', 'false');
+  await steerSupport.click();
+  await expect(steerSupport).toHaveAttribute('aria-checked', 'true');
   await expect(params.page.getByTestId('settings.acpCatalog.backendEditor.save')).toBeEnabled();
   await params.page.getByTestId('settings.acpCatalog.backendEditor.save').click();
 
@@ -46,26 +51,6 @@ async function createConfiguredAcpBackend(params: Readonly<{
   await expect(params.page.locator(
     `[data-testid="settings-agents-collection.definition.${params.backendId}"], [data-testid="settings-agents-collection.custom.${params.backendId}"]`,
   )).toHaveCount(1, { timeout: 60_000 });
-}
-
-async function selectMachineForNewSession(params: Readonly<{
-  page: Page;
-  uiBaseUrl: string;
-  backendTargetKey?: string;
-}>): Promise<void> {
-  const backendTargetKeyQuery = typeof params.backendTargetKey === 'string' && params.backendTargetKey.trim().length > 0
-    ? `?backendTargetKey=${encodeURIComponent(params.backendTargetKey.trim())}`
-    : '';
-
-  await gotoDomContentLoadedWithRetries(params.page, `${params.uiBaseUrl}/new${backendTargetKeyQuery}`);
-  await expect(params.page.getByTestId('new-session-composer-input')).toHaveCount(1, { timeout: 120_000 });
-  await openNewSessionMachineSelection({ page: params.page, uiBaseUrl: params.uiBaseUrl });
-  const anyMachine = params.page.locator('[data-testid^="new-session-machine:"], [data-testid^="new-session-machine-option:"]').first();
-  await expect(anyMachine).toHaveCount(1, { timeout: 120_000 });
-  await anyMachine.click();
-
-  await params.page.waitForURL((url: URL) => url.pathname.endsWith('/new'), { timeout: 60_000 });
-  await expect(params.page.getByTestId('new-session-composer-input')).toHaveCount(1, { timeout: 60_000 });
 }
 
 test.describe('ui e2e: ACP catalog settings', () => {
@@ -215,19 +200,16 @@ test.describe('ui e2e: ACP catalog settings', () => {
         backendId,
       });
 
-      await selectMachineForNewSession({
+      const machineId = await waitForDaemonMachineId({ cliHomeDir });
+      await createSessionFromNewSessionComposer({
         page,
         uiBaseUrl,
-        backendTargetKey,
+        machineId,
+        newSessionUrl: `${uiBaseUrl}/new?backendTargetKey=${encodeURIComponent(backendTargetKey)}`,
+        prompt: `ACP_STUB_USAGE_UPDATE=${sentinel}-first`,
       });
 
-      await expect(page.getByTestId('new-session-composer-input')).toHaveCount(1, { timeout: 60_000 });
-      await page.getByTestId('new-session-composer-input').fill(`ACP_STUB_USAGE_UPDATE=${sentinel}-first`);
-      await expect(page.getByTestId('new-session-composer-send')).toBeEnabled();
-      await page.getByTestId('new-session-composer-send').click();
-
       const transcript = page.getByTestId('transcript-chat-list');
-      await expect(page.locator('textarea[data-testid="session-composer-input"]:visible')).toHaveCount(1, { timeout: 180_000 });
       await expect(transcript.getByText(`ACP_STUB_USAGE_UPDATE_DONE ${sentinel}-first`, { exact: true })).toHaveCount(1, { timeout: 120_000 });
       const sessionPath = new URL(page.url()).pathname;
       expect(sessionPath).toMatch(/^\/session\/[^/]+$/);
@@ -236,10 +218,14 @@ test.describe('ui e2e: ACP catalog settings', () => {
         uiPid: ui?.proc?.child.pid, sessionPath, backendTargetKey,
       }) });
 
+      const sendPrompt = async (prompt: string) => {
+        await page.getByTestId('session-composer-input').fill(prompt);
+        const send = page.getByTestId('session-composer-send');
+        await expect(send).toBeEnabled();
+        await send.click();
+      };
       const sendReply = async (marker: string) => {
-        await page.getByTestId('session-composer-input').fill(`ACP_STUB_USAGE_UPDATE=${marker}`);
-        await expect(page.getByTestId('session-composer-send')).toBeEnabled();
-        await page.getByTestId('session-composer-send').click();
+        await sendPrompt(`ACP_STUB_USAGE_UPDATE=${marker}`);
         await expect(transcript.getByText(`ACP_STUB_USAGE_UPDATE_DONE ${marker}`, { exact: true })).toHaveCount(1, { timeout: 120_000 });
         expect(new URL(page.url()).pathname).toBe(sessionPath);
       };
@@ -251,6 +237,15 @@ test.describe('ui e2e: ACP catalog settings', () => {
       };
 
       await test.step('second reply remains in the original Session', () => sendReply(`${sentinel}-second`));
+      await test.step('a busy send reaches the configured Agent in the current turn', async () => {
+        const primary = `${sentinel}-primary`;
+        const steer = `${sentinel}-steer`;
+        await sendPrompt(`ACP_STUB_PRIMARY=${primary}`);
+        await expect(transcript.getByText(`ACP_STUB_RUNNING primary=${primary}`, { exact: true })).toBeVisible({ timeout: 60_000 });
+        await sendPrompt(`ACP_STUB_STEER=${steer}`);
+        await expect(transcript.getByText(`ACP_STUB_DONE primary=${primary} steer=${steer}`, { exact: true })).toBeVisible({ timeout: 60_000 });
+        expect(new URL(page.url()).pathname).toBe(sessionPath);
+      });
       await test.step('Stop and Resume retain the conversation', async () => {
         await stopSession();
         await page.getByTestId('dropdown-option-ui_session_resume').click();
