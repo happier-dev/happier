@@ -234,11 +234,23 @@ describe('mounted change-request header and Overview', () => {
       resourceCapability: { readable: true, dynamic: true },
       contributorTargetedContributions: { target: { pluginId: source.pluginId, occurrenceId: contributor.occurrenceId, sourceCustody: custody }, points: [] },
     } as const;
+    const LoadedSurface = React.lazy(async () => {
+      await new Promise(resolve => { setTimeout(resolve, 20); });
+      return { default: ({ children }: Readonly<{ children: React.ReactElement }>) => children };
+    });
     const publishing = createPluginUiActionControlTestHost(async () => ({ ok: true, result: { kind: 'settled',
       ...(source.pluginId === AZURE_DEVOPS_PLUGIN.manifest.id ? {} : { preexistingDraftCount: 0 }),
       publication: { publicationPlanId: 'P'.repeat(43), entries: [],
         verdict: { publicationCorrelationId: 'V'.repeat(43), outcome: { kind: 'published', externalRef: 'note-1' } } } } }));
     let shell: Awaited<ReturnType<typeof createPluginUiTestkit>> | undefined;
+    // A source's page is its own bundle, so it arrives a moment after the detail around it.
+    // Every text the header shows on its way to the settled facts, not only the last one.
+    let calledUnavailable = false;
+    const watching = new MutationObserver(() => {
+      const facts = document.querySelector('[data-testid="triage-detail-facts"]')?.textContent;
+      if (facts?.includes('Not available from this source')) calledUnavailable = true;
+    });
+    watching.observe(document.body, { childList: true, subtree: true, characterData: true });
     try {
       await act(async () => {
         shell = await createPluginUiTestkit({ identity: { instanceId: 'source-open', mountNonce: 'source-open' },
@@ -249,7 +261,9 @@ describe('mounted change-request header and Overview', () => {
           adapter: createPluginUiRnwSemanticSurfaceAdapter({
             ephemeralSharedScope: createTriageEphemeralSharedScopeFixture(), sessions: true, overlays: true,
             targetedSurfaces: { readCurrentMounts: () => [mount], readContributorManifest: () => contributorManifest,
-              renderAdmittedContent: ({ launchInput }) => provider.render({ ...context, launchInput, activity: { active: true } }) as React.ReactElement },
+              renderAdmittedContent: ({ launchInput }) => <React.Suspense fallback={null}>
+                <LoadedSurface>{provider.render({ ...context, launchInput, activity: { active: true } }) as React.ReactElement}</LoadedSurface>
+              </React.Suspense> },
           }),
           handlers: { openAutomationEvent, actionControl: publishing.handler, readResource: async ({ resource }) => {
             if (typeof resource === 'string' || !('hostRead' in resource)) throw new Error('Unexpected Resource read');
@@ -300,6 +314,8 @@ describe('mounted change-request header and Overview', () => {
         expect(cell('checks')).toContain(provider.checks);
         expect(cell('reviewers')).toContain(provider.reviewer);
       });
+      // GitLab knows all three facts, so none of them is ever called unavailable while it is still being read.
+      if (provider.reviewReads !== null) expect(calledUnavailable).toBe(false);
       if (shell === undefined) throw new Error('Detail did not mount');
       const view = shell;
       if (automation === 'review') {
@@ -372,6 +388,7 @@ describe('mounted change-request header and Overview', () => {
         expect(provider.reviewReads()).toBe(1);
       }
     } finally {
+      watching.disconnect();
       await act(async () => { await shell?.dispose(); });
       await kit.dispose();
     }

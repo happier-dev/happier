@@ -33,7 +33,7 @@ function cellTone(tone: TextTone): Pick<HappierFactStripFact, 'tone'> {
  * a linked fix PR is drawn once, by its own step in the story.
  */
 export function TriageDetailHeaderFacts(
-  props: Readonly<{ header: Pick<TriageDetailHeaderV1, 'pullRequestFacts' | 'attention' | 'sourceStatus' | 'sourceLabel'>; narrow?: boolean }>,
+  props: Readonly<{ header: Pick<TriageDetailHeaderV1, 'pullRequestFacts' | 'attention' | 'sourceStatus' | 'statusOffered' | 'sourceLabel'>; narrow?: boolean }>,
 ): React.ReactElement | null {
   const text = usePluginTranslation();
   const { palette } = resolveHappierWorkTheme(usePluginTheme());
@@ -44,7 +44,8 @@ export function TriageDetailHeaderFacts(
   const line = useChecksRollupLine(rollup?.rollup ?? null, false);
   if (facts === null) return null;
   const unavailable = { value: '—', tone: 'secondary' as const,
-    sub: text('plugins.triage.surface.detail.facts.unavailable', 'Not available from this source') };
+    sub: props.header.statusOffered === false ? null
+      : text('plugins.triage.surface.detail.facts.unavailable', 'Not available from this source') };
   const status = facts.merge.kind === 'unknown' && facts.merge.reading !== true
     ? unavailable
     : mergeFact(text, facts.merge, facts.branch?.base ?? null);

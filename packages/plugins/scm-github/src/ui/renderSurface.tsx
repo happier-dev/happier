@@ -587,6 +587,7 @@ function parseThreadResolutionResult(value: unknown): GithubMutationResultV1 | n
 }
 
 const GITHUB_STATUS_READING_V1 = Object.freeze({ kind: 'reading' as const });
+const GITHUB_STATUS_NONE_V1 = Object.freeze({ kind: 'detail' as const, merge: null, checks: null });
 
 /** Source scope/admission effects around the public portable-operation controller. */
 function useGithubPrimaryWrite(input: TriageDetailSurfaceInputV1,
@@ -4539,7 +4540,7 @@ function GithubDetailBody({
   // While the first overview read is out the header says "Reading…"; only a settled read without status is "not available" (N28).
   const statusReading = overview.failure === null && overview.value === null;
   const primaryStatus = kindId !== 'pull-request' ? null
-    : primaryController.nativeStatus ?? (statusReading ? GITHUB_STATUS_READING_V1 : null);
+    : primaryController.nativeStatus ?? (statusReading ? GITHUB_STATUS_READING_V1 : GITHUB_STATUS_NONE_V1);
   const publishPrimaryStatus = primaryHost?.offerStatus;
   React.useLayoutEffect(() => {
     if (publishPrimaryStatus === undefined || !publishesPrimaryWrite) return undefined;

@@ -1138,6 +1138,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   // A source need not offer live PR status. Only the detail's own pending read, or the source saying its status read is
   // still out, holds these cells open; "not available" only once that read settled without the fact (N28).
   const statusReading = sourceStatus?.kind === 'reading' || (sourceStatus === null && detail?.kind === 'reading');
+  // The source's page arrives after the detail around it; until it speaks, an unknown fact is only not known yet.
+  const statusOffered = sourceStatus !== null;
   const detailFailed = readFailure !== undefined || detail?.kind === 'unreachable'
     || detail?.kind === 'refused' || detail?.kind === 'unavailable';
   const header = React.useMemo(() => projectTriageDetailHeaderV1({
@@ -1149,10 +1151,11 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     linkedSessionsHasMore,
     pullRequestStatus,
     sourceStatus: detailSourceStatus,
+    statusOffered,
     pullRequestStatusReading: statusReading,
     pullRequestDetailFailed: detailFailed,
     text,
-  }), [detailFailed, detailSourceStatus, linkedSessions, linkedSessionsHasMore, props.connectionLabel, props.lanes, pullRequestStatus, row, sourceDescriptor, statusReading, text]);
+  }), [detailFailed, detailSourceStatus, linkedSessions, linkedSessionsHasMore, props.connectionLabel, props.lanes, pullRequestStatus, row, sourceDescriptor, statusOffered, statusReading, text]);
 
   const completePostMutation = props.completePostMutation;
   const refreshLinkedSessions = detail?.kind === 'ready' ? detail.refreshLinkedSessions : undefined;

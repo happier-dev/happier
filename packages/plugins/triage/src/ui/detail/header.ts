@@ -126,6 +126,8 @@ export type TriageDetailHeaderV1 = Readonly<{
    */
   pullRequestFacts: PullRequestStatusFactsV1 | null;
   sourceStatus?: TriageDetailSourceStatusV1;
+  /** `false` until the source has said what it reads: an unknown fact is then just blank, not "not available". */
+  statusOffered?: boolean;
   /** The source's own primary status fact, the list's Signal ("Regressed"). */
   sourceSignal: TriageListRowSignalV1 | null;
   /** The entry is a Review: its body is the shared Review summary, whose verdict sentence says what waits on the reader. */
@@ -187,6 +189,8 @@ export type TriageDetailHeaderInputV1 = Readonly<{
   /** That status has not arrived yet because the source is still reading it: the cells say "Reading…". */
   pullRequestStatusReading?: boolean;
   sourceStatus?: TriageDetailSourceStatusV1;
+  /** The source has said what it reads of this change request. */
+  statusOffered?: boolean;
   /** The terminal detail outcome owns the status line. */
   pullRequestDetailFailed?: boolean;
   /** The reader's words, for the author line ("You"); English fallbacks when absent. */
@@ -285,6 +289,7 @@ export function projectTriageDetailHeaderV1(
     pullRequestFacts: kind?.workflowSubject !== 'pullRequest' || input.pullRequestDetailFailed === true || row.presence.kind === 'absent' ? null
       : projectPullRequestStatusFactsV1(input.pullRequestStatus ?? null, readPullRequestLinkState(present?.snapshot.state.presentation),
         { reading: input.pullRequestStatusReading === true }),
+    ...(input.statusOffered === undefined ? {} : { statusOffered: input.statusOffered }),
     ...(input.sourceStatus === undefined ? {} : { sourceStatus: input.sourceStatus }),
     sourceSignal: readTriageSourceStatusSignalV1(present?.snapshot.facts),
     review: isReviewTriageEntryRefV1(row.entryRef),

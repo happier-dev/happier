@@ -2,7 +2,7 @@
 import * as React from 'react';
 import { act } from 'react';
 import { Button, defineUiSurface } from '@happier-dev/plugin-ui';
-import { TriageActivityAgentProvider } from '@happier-dev/triage-sources/ui';
+import { TriageActivityAgentProvider, TriageEvidenceDisclosureProvider, type TriageDetailStatusOfferV1 } from '@happier-dev/triage-sources/ui';
 import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import { createPluginUiActionControlTestHost, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -48,6 +48,7 @@ async function mountDetail(
   results: Readonly<Record<string, JsonValue>> = {},
   /** A scripted answer per invocation, for cases whose contract is a sequence of reads. */
   scripted?: (localId: string, signal: AbortSignal) => JsonValue | undefined | Promise<JsonValue>,
+  offerStatus?: (status: TriageDetailStatusOfferV1 | null) => void,
 ): Promise<MountedFixture> {
   const controls = createPluginUiActionControlTestHost(async () => {
     throw new Error('The tablist fixture does not perform writes.');
@@ -58,7 +59,9 @@ async function mountDetail(
     fixture = await createPluginUiTestkit({
       identity: { instanceId: 'fixture-instance-162', mountNonce: 'fixture-mount-162' },
       authorPlugin: { id: BITBUCKET_PLUGIN_ID, version: '0.0.0' },
-      surface: defineUiSurface(context => <PageFrame><SourcePanelActionsFixture scope={scope}>{renderSurface(context)}</SourcePanelActionsFixture></PageFrame>),
+      surface: defineUiSurface(context => <PageFrame><SourcePanelActionsFixture scope={scope}>{offerStatus === undefined ? renderSurface(context)
+        : <TriageEvidenceDisclosureProvider disclosure={{ available: false, async disclose() { return { kind: 'inert' }; },
+          primaryWrite: { offer() {}, offerStatus } }}>{renderSurface(context)}</TriageEvidenceDisclosureProvider>}</SourcePanelActionsFixture></PageFrame>),
       surfaceContext: createSurfaceContextFixture(),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
       launchInput,
@@ -114,6 +117,12 @@ describe('the mounted Bitbucket pull-request detail tablist', () => {
     await expect(detail.getByText('No recorded activity')).resolves.toBeDefined();
     expect(Object.fromEntries(reads)).toEqual({ activity: 2, comments: 2 });
   });
+  it('tells the page header that it reads no merge state, checks or review for it', async () => {
+    const statuses: Array<TriageDetailStatusOfferV1 | null> = [];
+    await mountDetail({ ...FIXTURE.detailInput, panel: 'overview' } as unknown as JsonValue, {}, undefined, status => { statuses.push(status); });
+    expect(statuses.at(-1)).toEqual({ kind: 'detail', merge: null, checks: null });
+  });
+
   it('settles a lost diff receipt without crashing and recovers on the page refresh', async () => {
     let reads = 0;
     const detail = await mountDetail({ ...FIXTURE.detailInput, panel: 'files' } as unknown as JsonValue, {}, (localId) => {

@@ -21,7 +21,7 @@ afterEach(async () => {
   for (const fixture of mounted.splice(0)) await fixture.dispose();
 });
 
-async function mount(input: Pick<TriageDetailHeaderV1, 'pullRequestFacts' | 'attention' | 'sourceStatus'> & { sourceLabel?: string }) {
+async function mount(input: Pick<TriageDetailHeaderV1, 'pullRequestFacts' | 'attention' | 'sourceStatus' | 'statusOffered'> & { sourceLabel?: string }) {
   const header = { sourceLabel: null, ...input };
   const fixture = await createPluginUiTestkit({
     identity: {
@@ -51,6 +51,16 @@ describe('the detail header cells', () => {
       expect(cell(name)?.getAttribute('aria-label')).toContain(label);
       expect(cell(name)?.textContent).toContain(label);
     }
+  });
+
+  it('calls a fact unavailable only once the source has said what it reads', async () => {
+    const cells = ['status', 'checks', 'reviewers'] as const;
+    await mount({ pullRequestFacts: UNKNOWN, attention: null, statusOffered: false });
+    for (const name of cells) expect(cell(name)?.textContent).not.toContain('Not available from this source');
+    for (const fixture of mounted.splice(0)) await fixture.dispose();
+    await mount({ pullRequestFacts: UNKNOWN, attention: null, statusOffered: true,
+      sourceStatus: { kind: 'detail', merge: null, checks: null } });
+    for (const name of cells) expect(cell(name)?.textContent).toContain('Not available from this source');
   });
 
   it('names the failing check under its count, and keeps whole reviewer names rather than cutting a verb', async () => {

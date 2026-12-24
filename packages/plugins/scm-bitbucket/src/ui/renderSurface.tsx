@@ -22,7 +22,7 @@
  */
 
 import * as React from 'react';
-import { useTriageDetailFilesCount } from '@happier-dev/triage-sources/ui';
+import { useTriageDetailFilesCount, useTriageEvidenceDisclosure } from '@happier-dev/triage-sources/ui';
 import { BITBUCKET_TRIAGE_DESCRIPTOR } from '../triage/source/descriptor.js';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { parseScmPatchPaths, splitUnifiedDiffByFile } from '@happier-dev/plugin-sdk/scm';
@@ -902,6 +902,9 @@ function ActivityStreamPanel({
 const PANELS_WITHOUT_REVIEW: readonly string[] = Object.freeze(
   BITBUCKET_TRIAGE_DESCRIPTOR.kinds[0]?.detailTabs?.map((tab) => tab.id).filter((id) => id !== 'review') ?? []);
 
+/** Bitbucket's detail reads no merge state, checks or review for the header, and says so once instead of leaving it open. */
+const BITBUCKET_STATUS_NONE = Object.freeze({ kind: 'detail' as const, merge: null, checks: null });
+
 function BitbucketDetailBody({
   input,
 }: Readonly<{ input: TriageDetailSurfaceInputV1 }>): React.ReactElement {
@@ -912,6 +915,13 @@ function BitbucketDetailBody({
   );
   // One render-time read, passed down as data, so no child owns a hidden clock.
   const nowMs = Date.now();
+  const offerStatus = useTriageEvidenceDisclosure().primaryWrite?.offerStatus;
+  const publishesStatus = input.panel !== undefined && input.panel !== 'actions';
+  React.useLayoutEffect(() => {
+    if (!publishesStatus || offerStatus === undefined) return undefined;
+    offerStatus(BITBUCKET_STATUS_NONE);
+    return () => { offerStatus(null); };
+  }, [offerStatus, publishesStatus]);
   const admittedReview = input.admittedReview;
   const visible = bitbucketVisibleDetailTabs({ admittedReview: admittedReview !== undefined });
   const panels: Readonly<Record<BitbucketDetailTabIdV1, React.ReactNode>> = {

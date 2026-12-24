@@ -821,6 +821,18 @@ describe('the mounted GitHub write controls', () => {
     await vi.waitFor(() => expect(statuses.at(-1)).toMatchObject({ kind: 'current' }));
   });
 
+  it('tells the header there is no status to wait for when the settled read carries none', async () => {
+    const statuses: Array<TriageDetailStatusOfferV1 | null> = [];
+    const { pullRequestStatus: _status, ...withoutStatus } = overviewFixture(TriageDetailSurfaceInputV1Schema.parse(
+      launchInput({ presentation: 'active', nativeLabel: 'Open' }, 'pull-request', [], 'overview'),
+    )) as Readonly<Record<string, JsonValue>>;
+    nextOverviewGate = Promise.resolve(withoutStatus);
+    await mountDetail({ presentation: 'active', nativeLabel: 'Open' }, 'pull-request', [], {
+      offer: () => undefined, offerStatus: (value) => { statuses.push(value); },
+    });
+    await vi.waitFor(() => expect(statuses.at(-1)).toEqual({ kind: 'detail', merge: null, checks: null }));
+  });
+
   it('offers an unavailable native failure without inventing a successful value or clock', async () => {
     const offered: { current: TriageDetailPrimaryWriteV1 | null } = { current: null };
     const failure = { class: 'permission', code: 'credentials-expired' } as const;
