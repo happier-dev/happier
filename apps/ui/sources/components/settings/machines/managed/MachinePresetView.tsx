@@ -393,6 +393,8 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
     // Why this preset can't create here is said once, by the line above the page; Create one then waits for it.
     const configurationUnavailable = configuration.unavailable;
     const cannotCreateHere = Boolean(catalog.error) || configurationUnavailable;
+    // Saved without an account, the preset has no credential that could be unavailable: it still needs one chosen.
+    const accountUnchosen = configuration.error === 'credential_unavailable' && !visibleCreation?.launch.credentials?.length;
     // That line is the page's one cause: Managed from and the receipt inherit it rather than restating it.
     const causeShown = !archived && cannotCreateHere;
     // Archive is below the fold; reveal its existing feedback inside the page scroller.
@@ -412,8 +414,10 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
                 action={{ label: t('common.retry'), onPress: catalog.refresh }} /> : null}
             {/* The provider not answering is the one cause; its options failing with it says nothing new. */}
             {!archived && !catalog.error && configurationUnavailable ? <SurfaceStateCard testID="machine-preset.configuration-unavailable"
-                kind="unavailable" size="line" title={configuration.error ? describeManagedPresetAvailabilityFailure(configuration.error) : t('managedMachines.options.unavailable')} diagnosticCode={configuration.error ?? undefined}
-                action={{ label: t('common.retry'), onPress: configuration.refresh }} /> : null}
+                kind="unavailable" size="line" title={accountUnchosen ? t('managedMachines.credential.choose')
+                    : configuration.error ? describeManagedPresetAvailabilityFailure(configuration.error) : t('managedMachines.options.unavailable')}
+                diagnosticCode={accountUnchosen ? undefined : configuration.error ?? undefined}
+                action={accountUnchosen ? undefined : { label: t('common.retry'), onPress: configuration.refresh }} /> : null}
             {detail.state.error ? <SurfaceStateCard testID="machine-preset.refresh-error" kind="unavailable" size="line" lineLayout="notice"
                 title={keyPending?.title ?? t('machinePresets.loadFailed')} reason={keyPending?.reason}
                 diagnosticCode={keyPending ? undefined : detail.state.error}

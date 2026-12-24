@@ -251,6 +251,8 @@ describe('useManagedMachineSelectionOffers', () => {
       expect(offer('team-preset')).toBeDefined();
       expect(offer('team-preset')!.disabled).not.toBe(true);
       expect(offer('own-preset')!.disabled).toBe(true);
+      // Nobody here can bring that computer online: the Preset isn't open to members yet, and its row says so.
+      expect(offer('own-preset')!.unavailableText).toBe(t('machinePresets.purposeTeamOff', { team: t('common.loading') }));
     } finally { await hook.unmount(); standardCleanup(); }
   });
 

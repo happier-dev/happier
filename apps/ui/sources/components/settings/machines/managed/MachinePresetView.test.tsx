@@ -1989,6 +1989,21 @@ describe('reachable preset detail', () => {
     expect((listFailed.tree.findByType(MachinePresetDetail).props.model as MachinePresetDetailModel).createOneDisabled).toBe(true);
     await listFailed.unmount();
   });
+  it('asks for an account when the preset was saved without one, instead of calling a credential unavailable', async () => {
+    const serverId = await seed();
+    const scopeId = await seedConfiguration(serverId);
+    await answerExternalActionAccountForHome(harness, serverId, {
+      actionId: 'machines.provisioners.check', machineId: preset.controller.machineId,
+      installationId: preset.controller.installationId, tokenEpoch: 0,
+      execute: () => ({ available: false, code: 'credential_unavailable' }),
+    });
+    const screen = await renderSettingsView(<MachinePresetView serverId={scopeId} presetId="preset" />);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('machine-preset.configuration-unavailable'),
+      screen.getTextContent()).not.toBeNull());
+    expect(screen.getTextContent()).toContain(t('managedMachines.credential.choose'));
+    expect(screen.getTextContent()).not.toContain(t('session.startFailure.cause.credential_unavailable'));
+    await screen.unmount();
+  });
   it('says why it cannot create once: Managed from and a local receipt inherit the line above quietly', async () => {
     const serverId = await seed();
     const scopeId = await seedConfiguration(serverId, false, { billing: { location: 'local', stoppedBilling: 'not-billed' } });

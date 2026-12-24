@@ -21,6 +21,7 @@ import { presentManagedOneOffMachineFlow } from '@/components/settings/machines/
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useDeviceType } from '@/utils/platform/responsive';
 export type { ManagedMachineConfigurationContinuation } from './managedMachineSelection';
@@ -154,22 +155,28 @@ export function useManagedMachineSelectionOffers(input: Readonly<{
     }, [store, serverId, controllerIds]);
     const readUnavailable = React.useCallback((nowMs: number) => {
         const controllers = new Map(readControllers().flatMap(controller => controller ? [[controller.id, controller] as const] : []));
-        const unavailable: Record<string, true> = {};
+        const unavailable: Record<string, 'controller' | 'members'> = {};
         const scope = binding?.isCurrent() ? binding.scope : null;
         for (const preset of presets ?? []) {
             // Pools choose their controller at configuration; Account-side creation has no assigned controller.
             if (!preset.controller) continue;
             const controller = controllers.get(preset.controller.machineId);
-            // A Team member can't see the owner's controller; the server's acquire admission decides its readiness.
+            // A Team member can't see the owner's controller; the server's acquire admission decides its readiness,
+            // once a Preset is open to members at all.
             if (!controller && preset.teamAcquireDelegated) continue;
+            if (!controller && preset.owner.kind === 'team') { unavailable[preset.id] = 'members'; continue; }
             const availability = resolveManagedWakeAvailability(preset.controller, controller
                 ? { ...controller, online: describeMachinePresenceLine(controller, nowMs, undefined, scope).online } : undefined);
-            if (availability.kind === 'unavailable') unavailable[preset.id] = true;
+            if (availability.kind === 'unavailable') unavailable[preset.id] = 'controller';
         }
         return unavailable;
     }, [binding, presets, readControllers]);
     const presenceTargets = React.useMemo(() => [{ serverId, machineIds: controllerIds }], [serverId, controllerIds]);
     const unavailable = useMachinePresenceSnapshot(readControllers, readUnavailable, presenceTargets, shallow);
+    const closedToMembers = Object.values(unavailable).includes('members');
+    const teamServerIds = React.useMemo(() => closedToMembers ? [serverId] : [], [closedToMembers, serverId]);
+    const teams = useTeamsDirectory({ serverIds: teamServerIds, enabled: closedToMembers });
+    const teamNames = React.useMemo(() => new Map(teams.rows.map(({ team }) => [team.id, team.name])), [teams.rows]);
     return React.useMemo(() => homeId && binding?.isCurrent() ? buildManagedMachineSelectionOffers({
         homeId, presets: presets ?? [],
         oneOffTitle: t('managedMachines.picker.oneOff'), oneOffSubtitle: t('managedMachines.picker.oneOffHelp'),
@@ -177,6 +184,8 @@ export function useManagedMachineSelectionOffers(input: Readonly<{
         // A shared preset whose key hasn't reached this Account keeps its place, unavailable, with the reason on its row.
         describeUnopened: preset => describeManagedPresetKeyPending(preset.reason),
         describeUnavailable: preset => !unavailable[preset.id] ? undefined
+            : unavailable[preset.id] === 'members' && preset.owner.kind === 'team'
+                ? t('machinePresets.purposeTeamOff', { team: teamNames.get(preset.owner.teamId) ?? t('common.loading') })
             : preset.controller && names[preset.controller.machineId]
                 ? t('managedMachines.controller.required', { controller: names[preset.controller.machineId]! })
                 : t('managedMachines.controller.requiredUnnamed'),
@@ -190,7 +199,7 @@ export function useManagedMachineSelectionOffers(input: Readonly<{
             provisionerKind: classifyManagedProvisionerKind(preset.launch.provider),
         }),
         onConfigure: configure,
-    }) : [], [homeId, binding, presets, serverId, names, unavailable, configure, phone]);
+    }) : [], [homeId, binding, presets, serverId, names, unavailable, teamNames, configure, phone]);
 }
 
 function CurrentManagedMachineSelectionOffers(props: OffersProps & Readonly<{ binding: ServerCredentialAccountScopeBinding }>) {
