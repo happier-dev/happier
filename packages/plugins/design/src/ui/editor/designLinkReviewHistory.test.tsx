@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { buildDesignCommentParts } from './designCollaboration.js';
 import {
     DesignPreviousLinkReviews,
     loadPreviousLinkReviewHistory,
@@ -69,6 +70,18 @@ describe('designLinkReviewHistory', () => {
         expect(threads[0]!.messages[1]!.author.relation).toBe('Owner');
         expect(threads[0]!.parent).toBeNull();
         expect(threads[1]!.messages[0]!.text).toBe('Unreadable guest comment');
+    });
+
+    it('names the sticker a guest left on a previous link', () => {
+        const [, sticker] = buildDesignCommentParts({ text: 'Look', expressions: [
+            { kind: 'pack_asset', packId: 'party', version: '1', assetId: 'cat', label: 'Party cat' },
+        ] });
+        const [thread] = projectHistoricalLinkReviewMessages('disc-old-1', [{
+            id: 'm1', createdAt: 1_700_000_000_000, replyTo: null,
+            producer: { v: 1, kind: 'public_share_guest', shareId: 'old-share-1' },
+            content: { parts: [sticker!], publicReview: { name: 'Jules Roche' } },
+        }]);
+        expect(thread!.messages[0]!.text).toContain('Party cat');
     });
 
     it('loads previous link reviews via public-review-discussions while skipping active discussion IDs', async () => {

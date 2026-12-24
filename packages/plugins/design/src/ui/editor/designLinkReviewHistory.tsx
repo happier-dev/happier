@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { DiscussionReadResultV1Schema, type DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
+import type { DiscussionMessagePartV1 } from '@happier-dev/plugin-sdk/protocol';
+import { projectDesignCommentParts } from '../../actions/designCommentActions.js';
 import { formatDesignTime } from '../designIntlCache.js';
 import type { DesignCommentThread } from './designCollaboration.js';
 
@@ -12,7 +14,7 @@ export type HistoricalReviewMessageInput = Readonly<{
     replyTo?: string | null;
     producer?: Readonly<{ v: 1; kind: 'public_share_guest'; shareId: string }> | Readonly<{ kind: string }> | null;
     content: Readonly<{
-        parts: readonly Readonly<{ t: string; text?: string }>[];
+        parts: readonly DiscussionMessagePartV1[];
         publicReview?: Readonly<{ name: string; pin?: Readonly<{ frameId: string; nodeId: string }> }>;
     }> | null;
 }>;
@@ -67,7 +69,7 @@ export function projectHistoricalLinkReviewMessages(
         messages: threadMessages.map(message => {
             const isGuest = message.producer?.kind === 'public_share_guest';
             const name = message.content?.publicReview?.name ?? (isGuest ? 'Guest' : 'Owner');
-            const text = message.content?.parts.flatMap(part => part.t === 'text' && part.text ? [part.text] : []).join('')
+            const text = projectDesignCommentParts(message.content?.parts ?? []).map(part => part.text).join('')
                 || (isGuest ? 'Unreadable guest comment' : 'Unreadable reply');
             return {
                 id: message.id,

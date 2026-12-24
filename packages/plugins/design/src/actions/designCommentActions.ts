@@ -6,13 +6,13 @@ import {
     prepareCanvasDiscussionMutationV1,
 } from '@happier-dev/plugin-sdk/actions';
 import { formatExpressionFallbackV1, projectNativeJsonValueForTransport, readDiscussionMessageExpressionV1,
-    readDiscussionMessagePartsV1 } from '@happier-dev/plugin-sdk/protocol';
+    readDiscussionMessagePartsV1, type DiscussionMessagePartV1 } from '@happier-dev/plugin-sdk/protocol';
 import { classifyAccountActorLabelV1 } from '@happier-dev/plugin-sdk/ui';
 import type { CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
 import type { ArtifactRevisionV1, CloudDesignPreviewDestinationV1 } from '@happier-dev/plugin-sdk/resources';
 import { DiscussionListResultV1Schema, type DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
 import { DesignLayerEditV1Schema, type DesignLayerEditV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
-import type { DesignCommentReaction, DesignCommentThread, DesignProposalReviewItem } from '../ui/editor/designCollaboration.js';
+import type { DesignCommentPart, DesignCommentReaction, DesignCommentThread, DesignProposalReviewItem } from '../ui/editor/designCollaboration.js';
 import { formatDesignTime } from '../ui/designIntlCache.js';
 import { designLayerName } from '../ui/editor/designWorkProjection.js';
 import { DESIGN_ACTION_IDS as ids, DESIGN_PLUGIN_ID } from './designActionIds.js';
@@ -35,17 +35,22 @@ function authorName(message: DiscussionOpenedMessageV1): string {
     return agent ? 'Agent' : message.producerV1?.kind === 'workflow' ? 'Workflow' : 'Someone';
 }
 
-export function projectDesignDiscussionMessage(row: DiscussionOpenedMessageV1) {
-    const content = row.content;
-    const text = content && ('parts' in content ? content : content.kind === 'canvas_node_comment' ? content.content : null);
-    const parts = text ? readDiscussionMessagePartsV1(text).flatMap(part => {
-        if (part.t === 'text') return [{ text: part.text }];
+/** What a comment shows, piece by piece: its words, and stickers or GIFs with the name that stands in for them. */
+export function projectDesignCommentParts(parts: readonly DiscussionMessagePartV1[]): DesignCommentPart[] {
+    return parts.flatMap((part): DesignCommentPart[] => {
+        if (part.t === 'text') return part.text ? [{ text: part.text }] : [];
         if (part.t === 'attachment') return [{ text: part.attachment.name }];
         if (part.t === 'mention') return [{ text: part.participant.kind === 'account' ? '@Collaborator' : '@Happier Agent' }];
         const expression = readDiscussionMessageExpressionV1(part);
         if (expression) return [{ text: formatExpressionFallbackV1(expression), expression }];
         return part.t === 'reference' ? [{ text: part.reference.label ?? part.reference.token }] : [];
-    }) : [];
+    });
+}
+
+export function projectDesignDiscussionMessage(row: DiscussionOpenedMessageV1) {
+    const content = row.content;
+    const text = content && ('parts' in content ? content : content.kind === 'canvas_node_comment' ? content.content : null);
+    const parts = text ? projectDesignCommentParts(readDiscussionMessagePartsV1(text)) : [];
     const proposal = content && 'kind' in content && content.kind === 'canvas_edit_proposal' ? content.proposal : undefined;
     const operations = proposal ? DesignLayerEditV1Schema.array().safeParse(proposal.operations).data : undefined;
     const disposition = row.docEditProposalDispositionV1?.state;
@@ -202,7 +207,7 @@ export type DesignLinkReviewComment = Readonly<{
     email?: string;
     reactions?: readonly DesignCommentReaction[];
     content: Readonly<{
-        parts: readonly Readonly<{ t: string; text?: string; attachment?: unknown; reference?: unknown }>[];
+        parts: readonly DiscussionMessagePartV1[];
         publicReview?: Readonly<{ name: string; pin?: Readonly<{ frameId: string; nodeId: string }> }>;
     }> | null;
 }>;
@@ -263,14 +268,7 @@ export function projectDesignLinkReview(
             messages: messages.map(message => {
                 const owner = message.author === 'owner';
                 const name = message.content?.publicReview?.name ?? (owner ? 'You' : 'Guest');
-                const parts = message.content?.parts.flatMap(part => {
-                    if (part.t === 'text' && part.text) return [{ text: part.text }];
-                    if ((part.t === 'expression' && part.attachment) || (part.t === 'reference' && part.reference)) {
-                        const expression = readDiscussionMessageExpressionV1(part as Parameters<typeof readDiscussionMessageExpressionV1>[0]);
-                        if (expression) return [{ text: formatExpressionFallbackV1(expression), expression }];
-                    }
-                    return [];
-                }) ?? [];
+                const parts = projectDesignCommentParts(message.content?.parts ?? []);
                 const text = parts.map(part => part.text).join('')
                     || (owner ? 'Unreadable reply' : 'Unreadable guest comment');
                 return {
