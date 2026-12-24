@@ -354,6 +354,16 @@ export function McpSignInSection(props: Props) {
     }
   }, [view.state]);
   const signOut = React.useCallback(async () => {
+    const confirmed = await Modal.confirm(
+      t('capabilities.mcpSignIn.signOutTitle', { name }),
+      t('capabilities.mcpSignIn.signOutBody', { name }),
+      {
+        confirmText: t('capabilities.mcpSignIn.signOut'),
+        cancelText: t('common.cancel'),
+        destructive: true,
+      },
+    );
+    if (!confirmed) return;
     try {
       if (!(await signIn.signOut()))
         Modal.alert(
@@ -363,7 +373,7 @@ export function McpSignInSection(props: Props) {
     } catch (error) {
       alertConnectedServiceSettingsFailure(error);
     }
-  }, [signIn]);
+  }, [name, signIn]);
   const chooseScopes = async () => {
     const value = await Modal.prompt(
       t('capabilities.mcpSignIn.chooseScopes'),

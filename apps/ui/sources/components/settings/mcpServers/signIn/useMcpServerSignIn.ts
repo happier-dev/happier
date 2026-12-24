@@ -302,7 +302,7 @@ export function useMcpServerSignIn(
         ...(grant.revisionSemantics === 'revisioned'
           ? { expectedCredentialRevision: grant.credentialRevision }
           : {}),
-      });
+      }, { confirmed: true });
       // A declined press or retired page is handled without presenting a failed sign-out.
       if (!result.ok && (isActionApprovalDeclinedErrorCode(result.errorCode)
         || result.errorCode === 'action_account_scope_changed')) return true;

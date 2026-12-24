@@ -67,7 +67,6 @@ beforeEach(async () => {
     profile: { ...state.profile, connectedAccountsV4: [] },
     settings: { ...state.settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: {}, approvalWaivedSurfaces: {
       'mcp.servers.signIn.start': ['ui'],
-      'connectedServices.accounts.revoke': ['ui'],
     } }) } });
   harness.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {
     actionsSettingsV1: getStorage().getState().settings.actionsSettingsV1,
@@ -94,6 +93,7 @@ describe('MCP signing display lifecycle', () => {
     });
     getStorage().setState(state => ({ profile: { ...state.profile, connectedAccountsV4: [grant] } }));
     vi.mocked(Modal.alert).mockClear();
+    vi.mocked(Modal.confirm).mockClear().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     let revoked = false;
     boundary.rpc.mockImplementation(async request => {
       const operation = request.payload.command.operation;
@@ -117,6 +117,10 @@ describe('MCP signing display lifecycle', () => {
     const tree = await renderScreen(<SigningLifecycle />);
     await waitForHomeGovernance(() => expect(tree.findByTestId('mcp.server.signin:connected:action'), JSON.stringify({ text: tree.getTextContent(), operations: boundary.rpc.mock.calls.map(([request]) => request.payload.command.operation) })).not.toBeNull());
     await tree.pressByTestIdAsync('mcp.server.signin:connected:action');
+    expect(vi.mocked(Modal.confirm).mock.calls.map(([title, text]) => [title, text])).toEqual([
+      [expect.stringContaining('mcpSignIn.signOutTitle'), expect.stringContaining('mcpSignIn.signOutBody')]]);
+    expect(revoked).toBe(false);
+    await tree.pressByTestIdAsync('mcp.server.signin:connected:action');
     await waitForHomeGovernance(() => expect(revoked, JSON.stringify({ alerts: vi.mocked(Modal.alert).mock.calls,
       modals: vi.mocked(Modal.show).mock.calls.map(([config]) => config.chrome),
       operations: boundary.rpc.mock.calls.map(([request]) => request.payload.command.operation) })).toBe(true));
@@ -134,6 +138,8 @@ describe('MCP signing display lifecycle', () => {
       expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[1]).toContain(status === 'outcomeUnknown'
         ? 'connected_account_revoke_outcome_unknown' : 'issuer_revoke_refused');
     }
+    // The one question about this server was the only one.
+    expect(Modal.confirm).toHaveBeenCalledTimes(2);
   });
 
   it('starts sign-in with selected scopes and automatic client registration', async () => {
