@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import {
-  Button, ErrorState, FlowSheet, Item, ItemGroup, Select, Stack, Text, TextField,
+  Button, Action, FlowSheet, Item, ItemGroup, Select, Stack, Text, TextField,
   useExecutePluginAction, usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import {
@@ -10,8 +10,7 @@ import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import { normalizeKeyword, type SeoKeywordList } from './keywordModel.js';
 import { DataForSeoAccountPicker } from './DataForSeoAccountPicker.js';
 import { useDataForSeoResearch } from './useDataForSeoResearch.js';
-
-type ActionFailure = { code?: string; message: string };
+import type { SeoFailure } from './useSeoRead.js';
 
 function decodeKeywords(value: unknown) {
   const parsed = dataForSeoKeywordResults.safeParse(value);
@@ -36,7 +35,7 @@ export function KeywordGapSheet({ domain, lists, onClose, onSaved }: Readonly<{
   const [location, setLocation] = useState('');
   const [language, setLanguage] = useState('');
   const [listId, setListId] = useState<string | null>(null);
-  const [controlFailure, setControlFailure] = useState<ActionFailure | null>(null);
+  const [controlFailure, setControlFailure] = useState<SeoFailure | null>(null);
   const [added, setAdded] = useState<Readonly<Record<string, readonly string[]>>>({});
   const appendIds = useRef(new Map<string, string>());
   const selected = lists.find(list => list.id === listId) ?? lists[0];
@@ -97,7 +96,7 @@ export function KeywordGapSheet({ domain, lists, onClose, onSaved }: Readonly<{
         <Text value={translate(body.key, body.fallback)} tone="secondary" />
         <Button title={text('plugins.seo.ui.runKeywordGap', 'Run keyword gap')} onPress={run} busy={researchPending}
           disabled={busy || !accountId || !comparisonDomain || !Number.isSafeInteger(locationCode) || locationCode < 1 || !languageCode} />
-        {failure ? <ErrorState title={failure.message} details={failure.code} /> : null}
+        {failure ? <Action.Failure layout="centered" execution={failure} /> : null}
         {keywords?.length ? (
           <ItemGroup title={text('plugins.seo.ui.keywordOpportunities', 'Keyword opportunities')}>
             {lists.length > 1 ? <Select label={text('plugins.seo.ui.addToKeywordList', 'Add to keyword list')} presentation="field"

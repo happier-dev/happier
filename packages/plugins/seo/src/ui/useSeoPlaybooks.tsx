@@ -1,8 +1,8 @@
 import { useDeferredValue, useState } from 'react';
-import { ErrorState, Text, useExecutePluginAction, usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { Action, ErrorState, Text, useExecutePluginAction, usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { REGISTRY_ITEMS_LIST_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import type { SeoPlaybook, SeoPlaybooksProps } from './Growth.js';
-import { errorCode, errorMessage, useSeoRead } from './useSeoRead.js';
+import { seoFailure, seoSentence, useSeoRead, type SeoFailure } from './useSeoRead.js';
 
 const skillKey = (sourceId: string, itemId: string) => JSON.stringify([sourceId, itemId]);
 
@@ -14,7 +14,7 @@ export function useSeoPlaybooks(enabled: boolean): Omit<SeoPlaybooksProps, 'site
   const query = useDeferredValue(search.trim());
   const [installing, setInstalling] = useState<string | null>(null);
   const [addingUrl, setAddingUrl] = useState(false);
-  const [failure, setFailure] = useState<{ code?: string; message: string } | null>(null);
+  const [failure, setFailure] = useState<SeoFailure | null>(null);
   const install = useExecutePluginAction('skills.install');
 
   const [sourcesRead, retrySources] = useSeoRead(enabled
@@ -52,11 +52,14 @@ export function useSeoPlaybooks(enabled: boolean): Omit<SeoPlaybooksProps, 'site
     if (catalogRead.kind === 'failed' || sourceFailure) retryCatalog();
     if (libraryRead.kind === 'failed') retryLibrary();
   };
-  const feedback = readFailure?.kind === 'failed' || sourceFailure
-    ? <ErrorState title={text('plugins.seo.ui.somePlaybooksCouldNotBe', 'Some playbooks could not be read')} description={readFailure?.message}
-        details={readFailure?.code ?? sourceFailure?.status.state} retryLabel={text('plugins.seo.ui.retry', 'Retry')} onRetry={retry} />
+  const feedback = readFailure?.kind === 'failed'
+    ? <Action.Failure layout="centered" title={text('plugins.seo.ui.somePlaybooksCouldNotBe', 'Some playbooks could not be read')}
+        execution={readFailure.failure} onRetry={retry} />
+    : sourceFailure
+    ? <ErrorState title={text('plugins.seo.ui.somePlaybooksCouldNotBe', 'Some playbooks could not be read')}
+        details={sourceFailure.status.state} retryLabel={text('plugins.seo.ui.retry', 'Retry')} onRetry={retry} />
     : failure
-      ? <ErrorState title={failure.message} details={failure.code} />
+      ? <Action.Failure layout="centered" execution={failure} />
       : visible.some(page => page.nextCursor !== null)
         ? <Text tone="secondary" value={text('plugins.seo.ui.narrowYourSearchToSee', 'Narrow your search to see more playbooks.')} />
         : undefined;
@@ -71,16 +74,16 @@ export function useSeoPlaybooks(enabled: boolean): Omit<SeoPlaybooksProps, 'site
       if (!version) throw new Error('The registry did not provide a version for this playbook.');
       const result = await install.execute({ source: { kind: 'registry', sourceId, itemId, version } });
       if (result.status === 'error' || result.status === 'outcomeUnknown') {
-        setFailure({ code: result.code, message: result.message });
+        setFailure(result);
       }
       if (result.status === 'success') {
         if ('skillIds' in result.result && result.result.skillIds.length) retryLibrary();
         if ('incomplete' in result.result && result.result.incomplete?.length) {
-          setFailure({ message: text('plugins.seo.ui.thePlaybookWasAddedBut', 'The playbook was added, but its setup is incomplete.') });
+          setFailure(seoSentence('seo_playbook_setup_incomplete', text('plugins.seo.ui.thePlaybookWasAddedBut', 'The playbook was added, but its setup is incomplete.')));
         }
       }
     } catch (error) {
-      setFailure({ code: errorCode(error), message: errorMessage(error, text) });
+      setFailure(seoFailure(error, text));
     } finally {
       setInstalling(null);
     }
@@ -96,7 +99,7 @@ export function useSeoPlaybooks(enabled: boolean): Omit<SeoPlaybooksProps, 'site
         prompt: 'Ask me for the playbook URL. Preview the skills at that URL with skills.install in dry-run mode, then help me install the skill I choose.',
       });
     } catch (error) {
-      setFailure({ code: errorCode(error), message: errorMessage(error, text) });
+      setFailure(seoFailure(error, text));
     } finally {
       setAddingUrl(false);
     }

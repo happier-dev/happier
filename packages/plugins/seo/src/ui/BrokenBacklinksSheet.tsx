@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Button, ErrorState, FlowSheet, Item, ItemGroup, Stack, Text,
+import { Button, Action, ErrorState, FlowSheet, Item, ItemGroup, Stack, Text,
   useExecutePluginAction, usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import {
@@ -8,6 +8,7 @@ import {
 import type { Site } from '../sites.js';
 import { DataForSeoAccountPicker } from './DataForSeoAccountPicker.js';
 import { useDataForSeoResearch } from './useDataForSeoResearch.js';
+import type { SeoFailure } from './useSeoRead.js';
 
 function decodeBacklinks(value: unknown) {
   const parsed = dataForSeoBrokenBacklinksResult.safeParse(value);
@@ -22,7 +23,7 @@ export function BrokenBacklinksSheet({ site, onClose }: Readonly<{
   const translate = usePluginTranslation();
   const research = useExecutePluginAction(dataForSeoBrokenBacklinksRef);
   const [accountId, setAccountId] = useState<string | null>(null);
-  const [accountFailure, setAccountFailure] = useState<{ code?: string; message: string } | null>(null);
+  const [accountFailure, setAccountFailure] = useState<SeoFailure | null>(null);
   const { result, run: runResearch } = useDataForSeoResearch(
     [accountId, site.id, site.baseUrl],
     decodeBacklinks,
@@ -51,7 +52,7 @@ export function BrokenBacklinksSheet({ site, onClose }: Readonly<{
           onFailure={setAccountFailure} />
         <Text value={translate(body.key, body.fallback)} tone="secondary" />
         <Button title={text('plugins.seo.ui.findBrokenBacklinks', 'Find broken backlinks')} disabled={!accountId || pending} busy={pending} onPress={run} />
-        {failure ? <ErrorState title={failure.message} details={failure.code} /> : null}
+        {failure ? <Action.Failure layout="centered" execution={failure} /> : null}
         {review?.redirectEvidenceError ? <ErrorState title={text('plugins.seo.ui.crawlEvidenceForRedirectSuggestions', 'Crawl evidence for redirect suggestions could not be read')}
           details={review.redirectEvidenceError} /> : null}
         {review?.redirects.length ? (

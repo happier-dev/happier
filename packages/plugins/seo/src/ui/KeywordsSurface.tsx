@@ -5,6 +5,7 @@
 import * as React from 'react';
 import {
   Button,
+  Action,
   ErrorState,
   FlowSheet,
   LoadingState,
@@ -32,7 +33,8 @@ import {
   type SeoKeywordList,
 } from './keywordModel.js';
 import { useSeoSites } from './siteReads.js';
-import { errorCode, errorMessage, useSeoRead } from './useSeoRead.js';
+import { SeoReadFailure } from './SeoReadFailure.js';
+import { useSeoRead } from './useSeoRead.js';
 import type { SeoAgentIntent } from './model.js';
 import { SOURCE_NAMES } from './sources.js';
 import { useSeoWords } from './useSeoWords.js';
@@ -101,22 +103,14 @@ export function SeoKeywordLibrarySurface(
     : discovery.kind === 'loading' ? { kind: 'checking' } : { kind: 'missing' };
 
   const siteError = siteInventory.value === undefined ? siteInventory.error : undefined;
-  const failure = read.kind === 'failed' ? read : siteError
-    ? { code: errorCode(siteError), message: errorMessage(siteError, text) }
-    : null;
-  if (failure) {
-    return (
-      <ErrorState
-        title={text('plugins.seo.ui.keywordListsCouldNotBe', 'Keyword lists could not be read')}
-        description={failure.message}
-        details={failure.code}
-        retryLabel={text('plugins.seo.ui.retry', 'Retry')}
-        onRetry={() => {
-          if (read.kind === 'failed') retry();
-          if (siteError) void refreshSites();
-        }}
-      />
-    );
+  if (read.kind === 'failed' || siteError) {
+    const title = text('plugins.seo.ui.keywordListsCouldNotBe', 'Keyword lists could not be read');
+    const onRetry = () => {
+      if (read.kind === 'failed') retry();
+      if (siteError) void refreshSites();
+    };
+    return read.kind === 'failed' ? <Action.Failure layout="centered" title={title} execution={read.failure} onRetry={onRetry} />
+      : <SeoReadFailure title={title} error={siteError} onRetry={onRetry} />;
   }
   if (read.kind !== 'ready' || siteInventory.value === undefined)
     return <LoadingState title={text('plugins.seo.ui.readingKeywordLists', 'Reading keyword lists')} rows={4} />;
@@ -222,7 +216,7 @@ function NewKeywordList({ onSave, onCancel }: Readonly<{ onSave: (list: SeoKeywo
   const { execute, execution } = useExecutePluginAction(action(SEO_ACTION_IDS.keywordsSave));
   const terms = [...new Set(keywords.split(/\r?\n/u).map(keyword => keyword.trim()).filter(Boolean))];
   const pending = execution.status === 'pending';
-  const failure = execution.status === 'error' || execution.status === 'outcomeUnknown' ? execution.message : undefined;
+  const failure = execution.status === 'error' || execution.status === 'outcomeUnknown' ? execution : undefined;
   const canSave = Boolean(name.trim() && terms.length > 0);
 
   async function submit() {
@@ -237,7 +231,7 @@ function NewKeywordList({ onSave, onCancel }: Readonly<{ onSave: (list: SeoKeywo
   return (
     <FlowSheet open title={text('plugins.seo.ui.newKeywordList', 'New keyword list')} onOpenChange={open => { if (!open && !pending) onCancel(); }}
       footer={
-        <ModalCardFooterActions cancel={{ onPress: onCancel, disabled: pending }} note={failure} noteTone="danger">
+        <ModalCardFooterActions cancel={{ onPress: onCancel, disabled: pending }} {...(failure ? { failure } : {})}>
           <Button title={text('plugins.seo.ui.saveList', 'Save list')} onPress={submit} busy={pending} disabled={!canSave} />
         </ModalCardFooterActions>
       }>
@@ -309,10 +303,8 @@ export function SeoSiteKeywordsSurface(
   if (read.kind === 'loading') return <LoadingState title={text('plugins.seo.ui.readingKeywords', 'Reading keywords')} rows={4} />;
   if (read.kind === 'failed') {
     return (
-      <ErrorState
+      <Action.Failure layout="centered" execution={read.failure}
         title={text('plugins.seo.ui.keywordsCouldNotBeRead', 'Keywords could not be read')}
-        description={read.message}
-        details={read.code}
         retryLabel={text('plugins.seo.ui.retry', 'Retry')}
         onRetry={retry}
       />

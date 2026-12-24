@@ -1,12 +1,12 @@
 import { Button, Row, Text, usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { dataForSeoAccountRef } from '@happier-dev/seo-protocol/v1';
-import { errorCode, errorMessage } from './useSeoRead.js';
+import { seoFailure, type SeoFailure } from './useSeoRead.js';
 
 export function DataForSeoAccountPicker({ accountId, disabled, onSelect, onFailure }: Readonly<{
   accountId: string | null;
   disabled: boolean;
   onSelect: (accountId: string) => void;
-  onFailure: (failure: { code?: string; message: string } | null) => void;
+  onFailure: (failure: SeoFailure | null) => void;
 }>) {
   const text = usePluginTranslation();
   const host = usePluginHostApi();
@@ -21,7 +21,7 @@ export function DataForSeoAccountPicker({ accountId, disabled, onSelect, onFailu
         onSelect(selection.account.accountId);
       }
     } catch (error) {
-      onFailure({ code: errorCode(error), message: errorMessage(error, text) });
+      onFailure(seoFailure(error, text));
     }
   }
 

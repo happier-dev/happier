@@ -7,18 +7,23 @@ import { useOptionalPluginUiPresentationHost } from '../presentationHost/context
 import { PluginUiSurfaceNoticeContext } from '../presentationHost/surfaceNotice.js';
 import { ErrorState, type ErrorStateProps } from './State.js';
 
+type FailureStateProps = Pick<ErrorStateProps, 'kind' | 'onRetry' | 'retryLabel' | 'layout' | 'testID'> & Readonly<{
+  /** What this screen could not do ("The report could not be read"); the reason then stands under it. */
+  title?: string;
+}>;
+
 type Failure = Extract<PluginActionExecution, { status: 'error' | 'outcomeUnknown' }>;
 
 /** Show the reason and disclose the safe technical details of a settled Action failure. */
-export function ActionFailure({ execution, kind, onRetry, retryLabel, readTimeoutMessage }: Readonly<{
+export function ActionFailure({ execution, readTimeoutMessage, ...state }: Readonly<{
   execution: PluginActionExecution;
   /** The load-failure copy for this surface when the Action owner marks a timeout as a retryable read. */
   readTimeoutMessage?: string;
-}> & Pick<ErrorStateProps, 'kind' | 'onRetry' | 'retryLabel'>) {
+}> & FailureStateProps) {
   const failure = execution.status === 'error' || execution.status === 'outcomeUnknown' ? execution : null;
   const envelope = useMemo(() => failure ? actionFailureEnvelope(failure, readTimeoutMessage) : null, [failure, readTimeoutMessage]);
   if (!envelope) return null;
-  return <ActionFailureState failure={envelope} kind={kind} onRetry={onRetry} retryLabel={retryLabel} />;
+  return <ActionFailureState failure={envelope} {...state} />;
 }
 
 function actionFailureEnvelope(failure: Failure, readTimeoutMessage: string | undefined): PluginUiActionFailureV1 {
@@ -42,9 +47,9 @@ function actionFailureEnvelope(failure: Failure, readTimeoutMessage: string | un
  * The host's words for an owner's typed failure envelope (an Action's, or one a host Resource carries beside its
  * value), with its safe technical details behind the disclosure. Pass a referentially stable envelope.
  */
-export function ActionFailureState({ failure, kind, onRetry, retryLabel, layout = 'line', testID }: Readonly<{
+export function ActionFailureState({ failure, title, kind, onRetry, retryLabel, layout = 'line', testID }: Readonly<{
   failure: PluginUiActionFailureV1;
-}> & Pick<ErrorStateProps, 'kind' | 'onRetry' | 'retryLabel' | 'layout' | 'testID'>) {
+}> & FailureStateProps) {
   const host = usePluginHostApi();
   const surfaceNotice = useContext(PluginUiSurfaceNoticeContext);
   const presentationHost = useOptionalPluginUiPresentationHost();
@@ -74,10 +79,12 @@ export function ActionFailureState({ failure, kind, onRetry, retryLabel, layout 
   const details = presentation?.technicalDetails.map(({ key, label, value }) =>
     inline && (key === 'code' || key === 'causePhase') ? value : `${label}: ${value}`,
   ).join(inline ? ' · ' : '\n');
+  const reason = presentation?.reason ?? failure.message ?? failure.error ?? failure.errorCode;
+  const nextStep = presentation?.nextStep ?? undefined;
   // `denied` draws a refusal by policy (editing turned off) without the failed colour; the caller reads the typed code.
   return <ErrorState layout={layout} kind={kind} testID={testID}
-    title={presentation?.reason ?? failure.message ?? failure.error ?? failure.errorCode}
-    description={presentation?.nextStep ?? undefined}
+    title={title ?? reason}
+    description={title === undefined ? nextStep : [reason, nextStep].filter(Boolean).join(' ')}
     details={details || failure.errorCode}
     onRetry={onRetry} retryLabel={retryLabel} />;
 }

@@ -13,6 +13,7 @@ import {
   useExecutePluginAction,
   usePluginHostApi,
   LoadingState,
+  Action,
   ErrorState,
   Button,
   Row,
@@ -71,7 +72,8 @@ import { mergeCrawlDiff, useSeoHistory } from './historyReads.js';
 import { useSeoSites } from './siteReads.js';
 import { SeoSiteForm, siteSettings } from './SiteForm.js';
 import { useSeoPlaybooks } from './useSeoPlaybooks.js';
-import { errorCode, errorMessage, useSeoPagedRead, useSeoRead } from './useSeoRead.js';
+import { SeoReadFailure } from './SeoReadFailure.js';
+import { errorCode, seoFailure, useSeoPagedRead, useSeoRead, type SeoFailure } from './useSeoRead.js';
 import { SeoLinkGraph, SeoAiBots, SeoUrlInspection, SeoSearchSources } from './Crawl.js';
 import { findingSummary, indexNowReceipts, inspectionView, type SeoIndexNowReceiptRow } from './crawlModel.js';
 import { SeoSiteMoveSurface } from './SiteMove.js';
@@ -84,6 +86,7 @@ import { sourceSetup } from './sources.js';
 const action = (localId: string) => ({ pluginId: SEO_PLUGIN_ID, localId });
 export { SEO_HISTORY_RESOURCE } from './historyReads.js';
 const OFFLINE_CODE = 'seo_history_machine_unavailable';
+const SITE_GONE = { code: 'seo_site_not_found' } as const;
 
 type CrawlPages = { items: SeoCrawledPage[]; nextCursor: string | null };
 type ReceiptCursor = { key: string; host: string };
@@ -91,9 +94,9 @@ type ReceiptPage = { items: SeoIndexNowReceiptRow[]; nextCursor: ReceiptCursor |
 
 function MoreSeoRows({ title, paging }: Readonly<{
   title: string;
-  paging: { hasMore: boolean; busy: boolean; failure?: { message: string; code: string }; loadMore: () => void };
+  paging: { hasMore: boolean; busy: boolean; failure?: SeoFailure; loadMore: () => void };
 }>) {
-  if (paging.failure) return <ErrorState title={paging.failure.message} details={paging.failure.code} onRetry={paging.loadMore} />;
+  if (paging.failure) return <Action.Failure layout="centered" execution={paging.failure} onRetry={paging.loadMore} />;
   return paging.hasMore ? <Button title={title} size="small" variant="plain" busy={paging.busy} onPress={paging.loadMore} /> : null;
 }
 
@@ -122,8 +125,7 @@ function DeploySearchImpact({ crawlId, read }: Readonly<{
   const { text } = words;
   const [comparison, retry] = useSeoRead(signal => read(crawlId, signal), [read, crawlId], true);
   if (comparison.kind === 'loading') return <LoadingState title={text('plugins.seo.ui.readingSearchImpact', 'Reading Search impact')} />;
-  if (comparison.kind === 'failed') return <ErrorState title={text('plugins.seo.ui.searchImpactCouldNotBe', 'Search impact could not be read')}
-    description={comparison.message} details={comparison.code} onRetry={retry} />;
+  if (comparison.kind === 'failed') return <Action.Failure layout="centered" execution={comparison.failure} title={text('plugins.seo.ui.searchImpactCouldNotBe', 'Search impact could not be read')} onRetry={retry} />;
   const value = comparison.value;
   if (value?.status !== 'comparable') {
     return <Text value={text('plugins.seo.ui.finalSearchConsoleDataIs', 'Final Search Console data is still needed for both comparison periods.')} />;
@@ -343,7 +345,7 @@ export function SeoSiteSurface(
   const sync = useExecutePluginAction(action(SEO_ACTION_IDS.gscSync));
   const saveAccount = useExecutePluginAction(action(SEO_ACTION_IDS.siteSave));
   const syncBing = useExecutePluginAction(action(SEO_ACTION_IDS.searchSync));
-  const [pickerFailure, setPickerFailure] = React.useState<{ code: string; message: string } | null>(null);
+  const [pickerFailure, setPickerFailure] = React.useState<SeoFailure | null>(null);
   const remove = useExecutePluginAction(action(SEO_ACTION_IDS.siteRemove));
   const enrichAudit = useExecutePluginAction(action(SEO_ACTION_IDS.audit));
   const keyword = useExecutePluginAction(action(SEO_ACTION_IDS.keywordMetric));
@@ -404,7 +406,7 @@ export function SeoSiteSurface(
     }} /> : null;
 
   if (!site) return inventory.error || inventory.value
-    ? <ErrorState title={text('plugins.seo.ui.thisSiteCouldNotBe', 'This site could not be read')} details={inventory.error ? errorCode(inventory.error) : 'seo_site_not_found'} />
+    ? <SeoReadFailure title={text('plugins.seo.ui.thisSiteCouldNotBe', 'This site could not be read')} error={inventory.error ?? SITE_GONE} />
     : <LoadingState title={text('plugins.seo.ui.readingTheSite', 'Reading the site')} />;
   const machineName = machineRead.kind === 'ready' && machineRead.value.status === 'ready'
     ? machineRead.value.displayName : text('plugins.seo.ui.itsHomeMachine', 'its home Machine');
@@ -430,7 +432,7 @@ export function SeoSiteSurface(
         markers: deployMarkers(chartReport, days, { now }, words),
         finalThrough: chartReport.latestFinalDate ? formatDay(chartReport.latestFinalDate, words.locale) : null,
         health: audit ? siteHealth(audit, issues) : null,
-        ...(auditRead.kind === 'failed' ? { healthRead: { kind: 'failed' as const, details: auditRead.code, onRetry: retryAudit } }
+        ...(auditRead.kind === 'failed' ? { healthRead: { kind: 'failed' as const, failure: auditRead.failure, onRetry: retryAudit } }
           : auditRead.kind === 'loading' ? { healthRead: { kind: 'loading' as const } } : {}),
         crawlsAfterDeploy: Boolean(site.environmentId && site.crawlAfterDeploy),
         ...(offline ? { offlineCrawlMachine: machineName } : {}),
@@ -445,14 +447,14 @@ export function SeoSiteSurface(
       ? {
           kind: 'failed',
           title: text('plugins.seo.ui.searchHistoryCouldNotBe', 'Search history could not be read'),
-          details: reportRead.code,
+          failure: reportRead.failure,
           onRetry: retryReport,
         }
       : auditRead.kind === 'failed'
         ? {
             kind: 'failed',
             title: text('plugins.seo.ui.theLatestCrawlCouldNot', 'The latest crawl could not be read'),
-            details: auditRead.code,
+            failure: auditRead.failure,
             onRetry: retryAudit,
           }
         : { kind: 'loading' };
@@ -497,7 +499,7 @@ export function SeoSiteSurface(
       setSavedSite(updated);
       await readSource(source, updated);
     } catch (error) {
-      setPickerFailure({ code: errorCode(error), message: errorMessage(error, text) });
+      setPickerFailure(seoFailure(error, text));
     }
   };
   if (showSources) {
@@ -520,12 +522,10 @@ export function SeoSiteSurface(
     return (
       <Stack gap="medium">
         <Button title={text('plugins.seo.ui.backToTheSite', 'Back to the site')} variant="plain" size="small" onPress={() => setShowSources(false)} />
-        {receiptsRead.kind === 'failed' && site.indexNowKey ? <ErrorState title={text('plugins.seo.ui.indexnowReceiptsCouldNotBe', 'IndexNow receipts could not be read')}
-          description={receiptsRead.message} details={receiptsRead.code} onRetry={retryReceipts} /> : null}
-        {checkLatestDeploy && latestReceipts.kind === 'failed' ? <ErrorState title={text('plugins.seo.ui.theLatestDeploysIndexnowReceipt', 'The latest deploy’s IndexNow receipt could not be read')}
-          description={latestReceipts.message} details={latestReceipts.code} onRetry={retryLatestReceipts} /> : null}
-        {sourceError && 'code' in sourceError ? <ErrorState title={sourceError.message} details={sourceError.code} /> : null}
-        {indexNowError ? <ErrorState title={indexNowError.message} details={indexNowError.code} /> : null}
+        {receiptsRead.kind === 'failed' && site.indexNowKey ? <Action.Failure layout="centered" execution={receiptsRead.failure} title={text('plugins.seo.ui.indexnowReceiptsCouldNotBe', 'IndexNow receipts could not be read')} onRetry={retryReceipts} /> : null}
+        {checkLatestDeploy && latestReceipts.kind === 'failed' ? <Action.Failure layout="centered" execution={latestReceipts.failure} title={text('plugins.seo.ui.theLatestDeploysIndexnowReceipt', 'The latest deploy’s IndexNow receipt could not be read')} onRetry={retryLatestReceipts} /> : null}
+        {sourceError?.status === 'error' || sourceError?.status === 'outcomeUnknown' ? <Action.Failure layout="centered" execution={sourceError} /> : null}
+        {indexNowError ? <Action.Failure layout="centered" execution={indexNowError} /> : null}
         {indexNowNote ? <ErrorState kind="unavailable" layout="line" title={indexNowNote} /> : null}
         <SeoSearchSources
           sources={{
@@ -571,7 +571,7 @@ export function SeoSiteSurface(
       unavailable={!connectedAccount
         ? { line: sourceSetup(text).gsc.line, action: { title: sourceSetup(text).gsc.action, onPress: () => void connectSource('gsc') } }
         : inspectionRead.kind === 'failed'
-          ? { line: inspectionRead.message, action: { title: text('plugins.seo.ui.retry', 'Retry'), onPress: retryInspection } }
+          ? { failure: inspectionRead.failure, onRetry: retryInspection }
           : null}
       onClose={() => setInspectUrl(null)}
       onFixCanonical={() => openAgent({
@@ -584,8 +584,8 @@ export function SeoSiteSurface(
 
   return (
     <Stack gap="medium">
-    {actionError && 'code' in actionError
-      ? <ErrorState title={actionError.message} details={actionError.code} /> : null}
+    {actionError?.status === 'error' || actionError?.status === 'outcomeUnknown'
+      ? <Action.Failure layout="centered" execution={actionError} /> : null}
     <SeoSitePage
       header={header}
       tab={tab}
@@ -616,8 +616,7 @@ export function SeoSiteSurface(
       learning={tab === 'learning' ? <SeoSiteLearning site={site} machineName={machineName} connectedAccount={connectedAccount} /> : null}
       overview={
         <Stack gap="medium">
-        {hasSelection && filteredReport.kind === 'failed' ? <ErrorState title={text('plugins.seo.ui.searchFilterCouldNotBe', 'Search filter could not be applied')}
-          description={filteredReport.message} details={filteredReport.code} onRetry={retryFilteredReport} /> : null}
+        {hasSelection && filteredReport.kind === 'failed' ? <Action.Failure layout="centered" execution={filteredReport.failure} title={text('plugins.seo.ui.searchFilterCouldNotBe', 'Search filter could not be applied')} onRetry={retryFilteredReport} /> : null}
         <SeoOverview
           period={period}
           onPeriodChange={setPeriod}
@@ -671,8 +670,7 @@ export function SeoSiteSurface(
         {auditMode === 'audit' && audit?.sourceErrors?.map(({ source, code }, index) => (
           <ErrorState key={`${source}:${index}`} title={text('plugins.seo.ui.auditChecksUnavailableFrom', 'Audit checks unavailable from {source}', { source })} details={code} />
         ))}
-        {auditMode === 'diff' && diffRead.kind === 'failed' ? <ErrorState title={text('plugins.seo.ui.crawlComparisonCouldNotBe', 'Crawl comparison could not be read')}
-          details={diffRead.code} description={diffRead.message} onRetry={retryDiff} /> : null}
+        {auditMode === 'diff' && diffRead.kind === 'failed' ? <Action.Failure layout="centered" execution={diffRead.failure} title={text('plugins.seo.ui.crawlComparisonCouldNotBe', 'Crawl comparison could not be read')} onRetry={retryDiff} /> : null}
         <SeoAudit
           mode={auditMode}
           onModeChange={setAuditMode}
@@ -761,14 +759,13 @@ export function SeoSiteSurface(
             filters={filters}
             onFiltersChange={setFilters}
             view={report ? growthView(report, { filters, baseUrl: site.baseUrl, keywordMetrics }, words) : null}
-            reportFeedback={reportRead.kind === 'failed' ? <ErrorState title={text('plugins.seo.ui.searchHistoryCouldNotBe', 'Search history could not be read')}
-              details={reportRead.code} onRetry={retryReport} /> : report ? null
+            reportFeedback={reportRead.kind === 'failed' ? <Action.Failure layout="centered" execution={reportRead.failure} title={text('plugins.seo.ui.searchHistoryCouldNotBe', 'Search history could not be read')} onRetry={retryReport} /> : report ? null
               : <LoadingState title={text('plugins.seo.ui.readingSearchConsole', 'Reading Search Console')} rows={6} />}
             keywordSource={keywordMetrics ? text('plugins.seo.ui.dataforseoUsEnglish', 'DataForSEO (US, English)') : null}
             onReadKeyword={readKeyword}
             keywordBusy={keyword.execution.status === 'pending'}
             keywordFeedback={keyword.execution.status === 'error' || keyword.execution.status === 'outcomeUnknown'
-              ? <ErrorState title={keyword.execution.message} details={keyword.execution.code} />
+              ? <Action.Failure layout="centered" execution={keyword.execution} />
               : keywordMissing ? <ErrorState title={text('plugins.seo.ui.noKeywordMetricsReturned', 'No keyword metrics returned')} description={text('plugins.seo.ui.checkTheDataforseoAccountBinding', 'Check the DataForSEO account binding or try another query.')} /> : null}
             queries={report && growthTab === 'queries' ? report.queries.map(row => queryRow(row, keywordMetrics?.[row.key], words)) : []}
             searchPages={report && growthTab === 'pages' ? report.pages.map(row => searchPageRow(row, site.baseUrl, words)) : []}
@@ -776,8 +773,7 @@ export function SeoSiteSurface(
               ? crawlPagesRead.value.items.map(page => crawledPageRow(page, site.baseUrl)) : null}
             crawlPagesFeedback={latestCrawlId && growthTab === 'crawled' && crawlPagesRead.kind === 'loading'
               ? <LoadingState title={text('plugins.seo.ui.readingCrawledPages', 'Reading crawled pages')} rows={4} />
-              : crawlPagesRead.kind === 'failed' ? <ErrorState title={crawlPagesRead.message}
-                  details={crawlPagesRead.code} onRetry={retryCrawlPages} /> : growthTab === 'crawled'
+              : crawlPagesRead.kind === 'failed' ? <Action.Failure layout="centered" execution={crawlPagesRead.failure} onRetry={retryCrawlPages} /> : growthTab === 'crawled'
                 ? <MoreSeoRows title={text('plugins.seo.ui.loadMoreCrawledPages', 'Load more crawled pages')} paging={crawlPaging} /> : null}
             onOptimize={(row) =>
               openAgent({
@@ -831,13 +827,8 @@ function SeoGrowthLanding({ removedSiteId }: Readonly<{ removedSiteId?: string }
   }
   if (!sites.value) {
     return (
-      <ErrorState
-        title={text('plugins.seo.ui.sitesCouldNotBeRead', 'Sites could not be read')}
-        description={errorMessage(sites.error, text)}
-        details={errorCode(sites.error)}
-        retryLabel={text('plugins.seo.ui.retry', 'Retry')}
-        onRetry={() => void refresh()}
-      />
+      <SeoReadFailure error={sites.error} title={text('plugins.seo.ui.sitesCouldNotBeRead', 'Sites could not be read')}
+        onRetry={() => void refresh()} />
     );
   }
   const addSheet = adding ? <SeoSiteForm onCancel={() => setAdding(false)} onSave={(site) =>

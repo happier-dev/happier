@@ -8,7 +8,7 @@ import * as React from 'react';
 import {
   Badge,
   Button,
-  ErrorState,
+  Action,
   Item,
   ItemGroup,
   PageHeader,
@@ -29,6 +29,7 @@ import {
   type SeoSiteKeywordRow,
 } from './keywordModel.js';
 import { DataForSeoAccountPicker } from './DataForSeoAccountPicker.js';
+import type { SeoFailure } from './useSeoRead.js';
 
 /** Paid research is the person's own DataForSEO account; its cost is said before anything runs. */
 export type SeoPaidResearch =
@@ -52,7 +53,7 @@ export type SeoAiAddProps = Readonly<{
 export function SeoKeywordAiAdd(props: SeoAiAddProps) {
   const text = usePluginTranslation();
   const { research } = props;
-  const [failure, setFailure] = React.useState<{ code?: string; message: string } | null>(null);
+  const [failure, setFailure] = React.useState<SeoFailure | null>(null);
   return (
     <ItemGroup
       title={text('plugins.seo.ui.searchAddKeywordsWithAi', 'Search & add keywords with AI')}
@@ -91,7 +92,7 @@ export function SeoKeywordAiAdd(props: SeoAiAddProps) {
           testID="seo-keywords-ai-search"
         />
       </Row>
-      {failure ? <ErrorState title={failure.message} details={failure.code} /> : null}
+      {failure ? <Action.Failure layout="centered" execution={failure} /> : null}
       {props.added ? (
         <Row gap="medium" align="center" testID="seo-keywords-ai-result">
           <Stack grow gap="none">

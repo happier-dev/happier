@@ -433,6 +433,11 @@ details and remediation. Existing causes without a native code remain valid.
 Unavailable client Actions use the same refusal projection as failed Actions.
 The shared presentation preserves an authored sentence and correlates it with
 the request ID. A code-only unavailable Action uses the existing localized copy.
+A bundled plugin keeps one text per error code a person can meet in its language
+files, as `plugins.<plugin id without "happier.">.failure.<code>`. The App's Action
+failure presenter (`resolveActionExecutionFailureMessage.ts`) reads it for the plugin
+whose surface or Action failed. An English reader keeps the author's sentence when
+there is one; everyone else gets the text, with that sentence among the details.
 An unexpected handler exception returns a generic message with the typed failure
 cause. The daemon writes the exception message and first available stack frame to
 its local file log after invocation-scoped secret redaction.

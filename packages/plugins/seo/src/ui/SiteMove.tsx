@@ -1,10 +1,10 @@
 import * as React from 'react';
-import { Button, DetailsPane, DetailsPaneFooter, ErrorState, LoadingState, Stack, Text,
+import { Button, DetailsPane, DetailsPaneFooter, Action, LoadingState, Stack, Text,
   usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
 import type { GrowthPlacementDestination, GrowthPlacementRecord } from '@happier-dev/plugin-sdk/protocol';
 import type { Site } from '../sites.js';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
-import { useSeoRead } from './useSeoRead.js';
+import { errorCode, seoFailure, useSeoRead, type SeoFailure } from './useSeoRead.js';
 
 const action = (localId: string) => ({ pluginId: SEO_PLUGIN_ID, localId });
 
@@ -23,7 +23,7 @@ export function SeoSiteMoveSurface(props: Readonly<{ site: Site; machineName: st
   );
   const [moved, setMoved] = React.useState<GrowthPlacementDestination | null>(null);
   const [busy, setBusy] = React.useState(false);
-  const [failure, setFailure] = React.useState<string | null>(null);
+  const [failure, setFailure] = React.useState<SeoFailure | null>(null);
   const placement = placementRead.kind === 'ready' ? placementRead.value.placement : null;
   const current = moved ?? currentDestination(placement, site.homeMachineId);
   const destination: GrowthPlacementDestination = current.kind === 'cloud'
@@ -39,12 +39,7 @@ export function SeoSiteMoveSurface(props: Readonly<{ site: Site; machineName: st
         { siteId: site.id, destination }) as { placement: GrowthPlacementDestination };
       setMoved(result.placement);
     } catch (error) {
-      if (typeof error === 'object' && error !== null && 'code' in error
-        && error.code === 'terms_acceptance_declined') return;
-      setFailure(typeof error === 'object' && error !== null && 'code' in error
-        && error.code === 'scheduled_posts_pending'
-        ? text('plugins.seo.ui.cancelTheScheduledSocialPosts', 'Cancel the scheduled Social posts for this site in Social, then try moving it again.')
-        : error instanceof Error ? error.message : text('plugins.seo.ui.theSiteCouldNotBe', 'The site could not be moved.'));
+      if (errorCode(error) !== 'terms_acceptance_declined') setFailure(seoFailure(error, text));
     } finally {
       setBusy(false);
     }
@@ -57,11 +52,10 @@ export function SeoSiteMoveSurface(props: Readonly<{ site: Site; machineName: st
           <Text variant="label" emphasis="semiBold" value={text('plugins.seo.ui.nowOn', 'Now on {currentName}', { currentName })} />
           <Text variant="meta" tone="secondary"
             value={text('plugins.seo.ui.movingTransfersRetainedCrawlAnd', 'Moving transfers retained crawl and Search Console history to {destinationName} and updates daily sync. {machineName} must be online during the transfer.', { destinationName, machineName: props.machineName })} />
-          {failure ? <ErrorState title={text('plugins.seo.ui.theSiteCouldNotBeMoved', 'The site could not be moved')} description={failure} onRetry={move} /> : null}
+          {failure ? <Action.Failure layout="centered" title={text('plugins.seo.ui.theSiteCouldNotBeMoved', 'The site could not be moved')} execution={failure} onRetry={move} /> : null}
         </Stack>
       ) : placementRead.kind === 'failed' ? (
-        <ErrorState title={text('plugins.seo.ui.sitePlacementCouldNotBe', 'Site placement could not be read')} description={placementRead.message}
-          details={placementRead.code} onRetry={retry} />
+        <Action.Failure layout="centered" execution={placementRead.failure} title={text('plugins.seo.ui.sitePlacementCouldNotBe', 'Site placement could not be read')} onRetry={retry} />
       ) : <LoadingState title={text('plugins.seo.ui.readingSitePlacement', 'Reading site placement')} rows={2} />}
       {placementRead.kind === 'ready' ? (
         <DetailsPaneFooter>

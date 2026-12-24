@@ -933,6 +933,31 @@ describe('the site surface', () => {
     expect(mounted.text()).toContain(cause.message);
   });
 
+  it('says a failed read and a failed Action in the words of the App, with the original sentence as detail', async () => {
+    const boundary = handlers(false, []);
+    const presentActionFailure = async ({ failure }: { failure: unknown }) => {
+      const { errorCode, message } = failure as { errorCode: string; message?: string };
+      return { reason: `Übersetzt: ${errorCode}`, nextStep: null, technicalDetails: [
+        ...(message ? [{ key: 'message', label: 'Grund', value: message }] : []), { key: 'code', label: 'Code', value: errorCode }] };
+    };
+    const executeAction = async (call: { action: unknown }) => {
+      const { localId } = call.action as { localId?: string };
+      if (localId === SEO_ACTION_IDS.crawlRun) throw new PluginError({ code: 'placement_conflict' });
+      if (localId === SEO_ACTION_IDS.gscReport) throw new PluginError({ code: 'gsc_access_denied', message: 'Google refused owner.example.' });
+      return boundary.executeAction(call);
+    };
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction, presentActionFailure }, { siteId: SITES[0]!.id });
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Growth' })));
+    await settle(mounted, 'Übersetzt: gsc_access_denied');
+    expect(mounted.text()).toContain('Search history could not be read');
+    expect(mounted.text()).toContain('Übersetzt: gsc_access_denied');
+    await mounted.pressByName('Details');
+    expect(mounted.text()).toContain('Grund: Google refused owner.example.');
+    await mounted.pressByName('Crawl now');
+    await settle(mounted, 'Übersetzt: placement_conflict');
+    expect(mounted.text()).toContain('Übersetzt: placement_conflict');
+  });
+
   it('refreshes the SEO reads only for the published crawl facts they use', async () => {
     const boundary = handlers(false, []);
     let content = history;

@@ -3,9 +3,11 @@
  * referrals side by side, then Social referrals by post with Open post. Every number keeps its source; one that a
  * missing plugin or unconnected source cannot supply says so in place and is never drawn as 0.
  */
+import type { SeoFailure } from './useSeoRead.js';
 import { useSeoWords } from './useSeoWords.js';
 import { inSentence } from './words.js';
 import {
+  Action,
   Button,
   Item,
   ItemGroup,
@@ -51,7 +53,7 @@ export type SeoReferralsProps = Readonly<{
   analyticsMissing: boolean;
   goalEvent?: string | null;
   onChooseGoal?: () => void;
-  openPostError?: string;
+  openPostError?: SeoFailure;
   onOpenPost: (targetKey: string) => void;
   onAddAnalytics: () => void;
 }>;
@@ -165,7 +167,7 @@ export function SeoReferrals(props: SeoReferralsProps) {
               onPress={props.onChooseGoal} />
           </Row>
         ) : null}
-        {props.openPostError ? <Text tone="danger" variant="meta" value={props.openPostError} /> : null}
+        {props.openPostError ? <Action.Failure execution={props.openPostError} /> : null}
         {props.posts === null ? (
           <Text variant="meta" tone="secondary" value={text('plugins.seo.ui.visitsByPostAppearOnce', 'Visits by post appear once Social shares its publication links with Analytics.')} />
         ) : props.posts?.length === 0 ? (

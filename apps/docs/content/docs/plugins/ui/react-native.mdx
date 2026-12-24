@@ -42,7 +42,7 @@ your domain owner when it needs more detail than the hook's execution state.
 
 ```tsx
 import {
-  ActionFailure, List, Stack, useExecutePluginAction,
+  Action, List, Stack, useExecutePluginAction,
   useListMultiSelectionController, usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 
@@ -83,7 +83,7 @@ export function EntryList({ items, scopeKey, retainedKeys, onOpen }: {
         status={busy ? t('entries.archiving', 'Archiving…') : null}
         onAction={(_id, keys) => { void archive.execute({ keys: [...keys] }); }}
       />
-      <ActionFailure execution={archive.execution} />
+      <Action.Failure execution={archive.execution} />
     </Stack>}
   />;
 }
@@ -133,7 +133,8 @@ The bar passes selected keys to `onAction`; it does not resolve targets,
 authorize work, confirm effects, or execute mutations. Route effects through
 your existing Action owner, as `useExecutePluginAction` does above. Forward
 its pending state to `busy`, its meaningful localized progress to `status`,
-and typed failures to `ActionFailure`. An optional `emphasis` marks one
+and typed failures to `Action.Failure` (its optional `title` names what your
+screen could not do; the reason then stands under it). An optional `emphasis` marks one
 primary action; omitted emphasis keeps the existing tone-based presentation.
 Keep selection until the outcome owner decides to clear it; a refusal or
 uncertain outcome must not silently discard the person's chosen rows.

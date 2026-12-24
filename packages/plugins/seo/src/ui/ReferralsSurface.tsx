@@ -16,7 +16,7 @@ import {
   unknown,
   type SeoMeasure,
 } from './sources.js';
-import { errorCode, errorMessage, useSeoRead } from './useSeoRead.js';
+import { errorCode, seoFailure, useSeoRead, type SeoFailure } from './useSeoRead.js';
 
 const DAY = 86_400_000;
 const WINDOW_DAYS = 28;
@@ -57,12 +57,12 @@ export function SeoSiteReferrals(
   const environmentId = site.environmentId ?? null;
   const goalEvent = site.conversionGoalEvent ?? null;
   const [socialAvailable, setSocialAvailable] = React.useState(true);
-  const [openPostError, setOpenPostError] = React.useState<string>();
+  const [openPostError, setOpenPostError] = React.useState<SeoFailure>();
   const openPost = (publicationKey: string) => {
     setOpenPostError(undefined);
     void host.openSurface(socialPostsView, { publicationKey }).catch((error: unknown) => {
       if (errorCode(error) === 'unavailable') setSocialAvailable(false);
-      else setOpenPostError(errorMessage(error, text));
+      else setOpenPostError(seoFailure(error, text));
     });
   };
 

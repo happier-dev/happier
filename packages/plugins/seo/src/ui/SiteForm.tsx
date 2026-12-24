@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Button, ErrorState, Field, FlowSheet, LoadingState, ModalCardFooterActions, Row, Select, Stack, TextField, Toggle,
+import { Button, Action, Field, FlowSheet, LoadingState, ModalCardFooterActions, Row, Select, Stack, TextField, Toggle,
   useExecutePluginAction, usePluginHostApi, usePluginResource, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { SavedSecretChoiceList, type SavedSecretChoiceSelection } from '@happier-dev/plugin-ui/components';
 import { SharedSavedSecretReferenceSelectionV1Schema } from '@happier-dev/plugin-sdk';
@@ -8,7 +8,8 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { formatSharedSavedSecretRefV1, GROWTH_INDEXNOW_KEY_PATTERN, parseSavedSecretRefV1 } from '@happier-dev/plugin-sdk/protocol';
 import { gscServiceRef, SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import type { Site } from '../sites.js';
-import { errorCode, errorMessage, useSeoRead } from './useSeoRead.js';
+import { SeoReadFailure } from './SeoReadFailure.js';
+import { seoFailure, seoSentence, useSeoRead, type SeoFailure } from './useSeoRead.js';
 
 const environmentDecoder = new TextDecoder();
 type EnvironmentRead = Readonly<{ items: ReadonlyArray<Readonly<{
@@ -58,7 +59,7 @@ export function SeoSiteForm({ site, connectGscAccount, onSave, onCancel }: Reado
   const [conversionGoal, setConversionGoal] = useState(site?.conversionGoalEvent ?? '');
   const [environmentId, setEnvironmentId] = useState(site?.environmentId ?? null);
   const [crawlAfterDeploy, setCrawlAfterDeploy] = useState(site?.crawlAfterDeploy ?? false);
-  const [failure, setFailure] = useState<{ code: string; message: string } | null>(null);
+  const [failure, setFailure] = useState<SeoFailure | null>(null);
   const [machines, retryMachines] = useSeoRead(site ? null : async signal => {
     const { options } = await host.executeAction('action.options.resolve', { optionsSourceId: 'host-input:machine' }, { signal });
     return options.map(({ value, label }) => {
@@ -115,7 +116,7 @@ export function SeoSiteForm({ site, connectGscAccount, onSave, onCancel }: Reado
     try {
       await host.executeAction('workspace.tabs.open', { href: '/settings/machines/add' });
     } catch (error) {
-      setFailure({ code: errorCode(error), message: errorMessage(error, text) });
+      setFailure(seoFailure(error, text));
     }
   }
 
@@ -125,18 +126,18 @@ export function SeoSiteForm({ site, connectGscAccount, onSave, onCancel }: Reado
       const selected = await host.openConnectedAccounts({ service: gscServiceRef, ...(gscAccount ? { accountId: gscAccount } : {}) });
       if (selected?.kind === 'connected' || selected?.kind === 'selected') setGscAccount(selected.account.accountId);
     } catch (error) {
-      setFailure({ code: errorCode(error), message: errorMessage(error, text) });
+      setFailure(seoFailure(error, text));
     }
   }
 
   function chooseCloudSecret(selection: SavedSecretChoiceSelection) {
     if (!SharedSavedSecretReferenceSelectionV1Schema.safeParse(selection).success) {
-      setFailure({ code: 'cloud_credential_missing', message: text('plugins.seo.ui.chooseASharedSavedSecret', 'Choose a shared Saved Secret for Cloud sync.') });
+      setFailure(seoSentence('seo_shared_secret_required', text('plugins.seo.ui.chooseASharedSavedSecret', 'Choose a shared Saved Secret for Cloud sync.')));
       return;
     }
     const ref = parseSavedSecretRefV1(selection.ref);
     if (ref.kind !== 'shared_resource') {
-      setFailure({ code: 'cloud_credential_missing', message: text('plugins.seo.ui.chooseASharedSavedSecret', 'Choose a shared Saved Secret for Cloud sync.') });
+      setFailure(seoSentence('seo_shared_secret_required', text('plugins.seo.ui.chooseASharedSavedSecret', 'Choose a shared Saved Secret for Cloud sync.')));
       return;
     }
     setFailure(null);
@@ -146,8 +147,7 @@ export function SeoSiteForm({ site, connectGscAccount, onSave, onCancel }: Reado
   const execution = save.execution;
   const pending = execution.status === 'pending';
   const refusal = failure ?? (execution.status === 'error' || execution.status === 'outcomeUnknown'
-    ? { code: execution.code, message: execution.code === 'seo_deploy_watcher_unavailable'
-      ? text('plugins.seo.ui.thisMachineCannotWatchThe', 'This Machine cannot watch the selected Environment for deploys.') : execution.message } : null);
+    ? execution : null);
   const wantsDeployCrawl = Boolean(environmentId && crawlAfterDeploy);
   const missing = !name.trim() ? text('plugins.seo.ui.nameTheSiteToAdd', 'Name the site to add it.')
     : !url.trim() ? text('plugins.seo.ui.enterTheSitesAddressTo', 'Enter the site’s address to add it.')
@@ -169,8 +169,8 @@ export function SeoSiteForm({ site, connectGscAccount, onSave, onCancel }: Reado
       footer={
         <ModalCardFooterActions
           cancel={{ onPress: onCancel, disabled: pending }}
-          note={refusal?.message ?? missing}
-          noteTone={refusal ? 'danger' : 'secondary'}
+          note={missing}
+          {...(refusal ? { failure: refusal } : {})}
           noteTestID="seo-site-form-note"
         >
           <Button title={site ? text('plugins.seo.ui.saveChanges', 'Save changes') : text('plugins.seo.ui.addSite', 'Add site')} variant="primary" onPress={submit}
@@ -183,7 +183,7 @@ export function SeoSiteForm({ site, connectGscAccount, onSave, onCancel }: Reado
           autoCapitalize="none" autoCorrect={false} required />
         <TextField label={text('plugins.seo.ui.siteName', 'Site name')} value={name} onChange={setName} placeholder={text('plugins.seo.ui.example', 'Example')} required />
         {!site && (machines.kind === 'loading' ? <LoadingState title={text('plugins.seo.ui.readingMachines', 'Reading Machines')} rows={1} />
-          : machines.kind === 'failed' ? <ErrorState title={machines.message} details={machines.code} onRetry={retryMachines} />
+          : machines.kind === 'failed' ? <Action.Failure layout="centered" execution={machines.failure} onRetry={retryMachines} />
           : choices.length === 0 ? <Field label={text('plugins.seo.ui.historyMachine', 'History Machine')} description={text('plugins.seo.ui.addAMachineThenRefresh', 'Add a Machine, then refresh this list to select it.')}>
             <Row gap="small" align="center" wrap>
               <Button title={text('plugins.seo.ui.addAMachine', 'Add a machine')} variant="secondary" size="small" onPress={openMachineSetup} />
@@ -192,7 +192,7 @@ export function SeoSiteForm({ site, connectGscAccount, onSave, onCancel }: Reado
           </Field>
           : <Select label={text('plugins.seo.ui.historyMachine', 'History Machine')} presentation="field" options={choices.map(item => ({ value: item.machineId, label: item.label }))}
               value={machineId} onChange={value => setMachineId(String(value))} />)}
-        {home && (environments.error ? <ErrorState title={text('plugins.seo.ui.environmentsCouldNotBeRead', 'Environments could not be read')} details={environments.error.code} onRetry={() => void retryEnvironments()} />
+        {home && (environments.error ? <SeoReadFailure error={environments.error} title={text('plugins.seo.ui.environmentsCouldNotBeRead', 'Environments could not be read')} onRetry={() => void retryEnvironments()} />
           : !environments.value ? <LoadingState title={text('plugins.seo.ui.readingDeploymentEnvironments', 'Reading deployment Environments')} rows={1} />
           : environmentId || environmentOptions.length ? <Select label={text('plugins.seo.ui.deploymentEnvironment', 'Deployment Environment')} presentation="field"
             options={[{ value: '', label: text('plugins.seo.ui.none', 'None') },

@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { usePluginTranslation } from '@happier-dev/plugin-ui';
-import { SOURCE_NAMES } from './sources.js';
+import { projectPluginActionRejectionV1, usePluginTranslation, type PluginActionExecution } from '@happier-dev/plugin-ui';
 import type { SeoWords } from './words.js';
+
+/** What a screen hands to `ActionFailure`: the App says the code in the person's language. */
+export type SeoFailure = Extract<PluginActionExecution, { status: 'error' | 'outcomeUnknown' }>;
 
 type Read<T> =
   | Readonly<{ kind: 'loading' }>
   | Readonly<{ kind: 'ready'; value: T }>
-  | Readonly<{ kind: 'failed'; code: string; message: string }>;
+  | Readonly<{ kind: 'failed'; code: string; failure: SeoFailure }>;
 
 export const errorCode = (error: unknown) =>
   typeof error === 'object' &&
@@ -15,14 +17,15 @@ export const errorCode = (error: unknown) =>
   typeof error.code === 'string'
     ? error.code
     : 'seo_read_failed';
-export function errorMessage(error: unknown, text: SeoWords['text']): string {
-  const code = errorCode(error);
-  const message = error instanceof Error ? error.message : undefined;
-  if ((!message || message === code) && code === 'gsc_invalid_response') {
-    return text('plugins.seo.ui.returnedAnUnreadableResponse', '{source} returned an unreadable response.', { source: SOURCE_NAMES.gsc });
-  }
-  return message ?? text('plugins.seo.ui.theReadFailed', 'The read failed.');
+export function seoFailure(error: unknown, text: SeoWords['text']): SeoFailure {
+  const settled = projectPluginActionRejectionV1(error, text);
+  return settled.status === 'error' || settled.status === 'outcomeUnknown' ? settled
+    : seoSentence(errorCode(error), text('plugins.seo.ui.theReadFailed', 'The read failed.'));
 }
+
+/** A refusal this page words itself. */
+export const seoSentence = (code: string, message: string): SeoFailure =>
+  ({ status: 'error', code, message, authoredMessage: message, retryable: false });
 
 /** One read per dependency change, abandoned when the inputs change or the page leaves. */
 export function useSeoRead<T>(
@@ -43,11 +46,7 @@ export function useSeoRead<T>(
       },
       (error) => {
         if (!controller.signal.aborted)
-          setState({
-            kind: 'failed',
-            code: errorCode(error),
-            message: errorMessage(error, text),
-          });
+          setState({ kind: 'failed', code: errorCode(error), failure: seoFailure(error, text) });
       },
     );
     return () => controller.abort();
@@ -65,7 +64,7 @@ export function useSeoPagedRead<T extends { nextCursor: C | null }, C>(
   const text = usePluginTranslation();
   const [first, retry] = useSeoRead(read && (signal => read(null, signal)), deps, true);
   const [continuation, setContinuation] = useState<{
-    first: T; page: T; busy?: boolean; failure?: { code: string; message: string };
+    first: T; page: T; busy?: boolean; failure?: SeoFailure;
   }>();
   const inFlight = useRef<AbortController | null>(null);
   const firstPage = first.kind === 'ready' ? first.value : undefined;
@@ -87,7 +86,7 @@ export function useSeoPagedRead<T extends { nextCursor: C | null }, C>(
       if (!controller.signal.aborted) setContinuation({ first: firstPage, page: merge(page, next) });
     } catch (error) {
       if (!controller.signal.aborted) setContinuation({
-        first: firstPage, page, failure: { code: errorCode(error), message: errorMessage(error, text) },
+        first: firstPage, page, failure: seoFailure(error, text),
       });
     } finally {
       if (inFlight.current === controller) inFlight.current = null;

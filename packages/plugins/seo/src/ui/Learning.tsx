@@ -6,7 +6,7 @@ import { ENGLISH_WORDS, type SeoWords } from './words.js';
 import { useState, type ReactNode } from 'react';
 import {
   Button,
-  ErrorState,
+  Action,
   Item,
   ItemGroup,
   Stack,
@@ -314,13 +314,13 @@ export function SeoSiteLearning({ site, machineName, connectedAccount }: Readonl
             </Stack> : <Button title={text('plugins.seo.ui.scheduleDeployReviews', 'Schedule deploy reviews')} variant="secondary" onPress={() => setChoosingCadence(true)} /> : null}
           {conversionGoal && (savedSchedule || choosingCadence) ? <Text variant="meta" tone="secondary"
             value={text('plugins.seo.ui.toCountConversionsYourHome', "To count conversions, your Home can read this Site's Analytics environment and goal event. If you change the goal, turn deploy reviews off and on.")} /> : null}
-          {schedulesRead.kind === 'failed' ? <ErrorState title={schedulesRead.message} details={schedulesRead.code} onRetry={retrySchedules} /> : null}
+          {schedulesRead.kind === 'failed' ? <Action.Failure layout="centered" execution={schedulesRead.failure} onRetry={retrySchedules} /> : null}
           {schedules && !savedSchedule && placementRead.kind === 'failed'
-            ? <ErrorState title={placementRead.message} details={placementRead.code} onRetry={retryPlacement} /> : null}
-          {scheduleFailure ? <ErrorState title={scheduleFailure.message} details={scheduleFailure.code} /> : null}
-          {hostedRead.kind === 'failed' ? <ErrorState title={hostedRead.message} details={hostedRead.code} onRetry={retryHostedRead} /> : null}
+            ? <Action.Failure layout="centered" execution={placementRead.failure} onRetry={retryPlacement} /> : null}
+          {scheduleFailure ? <Action.Failure layout="centered" execution={scheduleFailure} /> : null}
+          {hostedRead.kind === 'failed' ? <Action.Failure layout="centered" execution={hostedRead.failure} onRetry={retryHostedRead} /> : null}
           {review.execution.status === 'error' || review.execution.status === 'outcomeUnknown'
-            ? <ErrorState title={review.execution.message} details={review.execution.code} />
+            ? <Action.Failure layout="centered" execution={review.execution} />
             : null}
         </Stack>
       }

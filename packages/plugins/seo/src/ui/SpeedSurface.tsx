@@ -3,6 +3,7 @@ import { useSeoWords } from './useSeoWords.js';
 import type { PluginTranslate } from '@happier-dev/plugin-ui';
 import * as React from 'react';
 import {
+  Action,
   ErrorState,
   Stack,
   useExecutePluginAction,
@@ -258,15 +259,13 @@ export function SeoSiteSpeed(
   return (
     <Stack gap="medium">
       {cwvRead.kind === 'failed' ? (
-        <ErrorState
+        <Action.Failure layout="centered" execution={cwvRead.failure}
           title={text('plugins.seo.ui.speedHistoryCouldNotBe', 'Speed history could not be read')}
-          description={cwvRead.message}
-          details={cwvRead.code}
           onRetry={retryCwv}
         />
       ) : null}
       {actionError?.status === 'error' || actionError?.status === 'outcomeUnknown' ? (
-        <ErrorState title={actionError.message} details={actionError.code} />
+        <Action.Failure layout="centered" execution={actionError} />
       ) : null}
       {labNote ? <SpeedNote note={labNote} /> : null}
       {fieldNote ? <SpeedNote note={fieldNote} /> : null}

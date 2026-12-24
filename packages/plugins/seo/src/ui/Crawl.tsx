@@ -7,6 +7,7 @@ import { formatSeoNumber } from './seoIntlCache.js';
  */
 import * as React from 'react';
 import {
+  Action,
   Badge,
   Button,
   DetailsPane,
@@ -33,6 +34,7 @@ import {
   type SeoLlmsDocument,
 } from './crawlModel.js';
 import { sourceSetup } from './sources.js';
+import type { SeoFailure } from './useSeoRead.js';
 
 export function SeoLinkGraph(
   props: Readonly<{
@@ -170,7 +172,7 @@ export function SeoUrlInspection(
     unavailable: Readonly<{
       line: string;
       action?: Readonly<{ title: string; onPress: () => void }>;
-    }> | null;
+    }> | Readonly<{ failure: SeoFailure; onRetry: () => void }> | null;
     onClose: () => void;
     onFixCanonical: () => void;
   }>,
@@ -185,7 +187,9 @@ export function SeoUrlInspection(
       onClose={props.onClose}
     >
       <Stack gap="large" testID="seo-url-inspection">
-        {props.unavailable ? (
+        {props.unavailable && 'failure' in props.unavailable ? (
+          <Action.Failure execution={props.unavailable.failure} onRetry={props.unavailable.onRetry} />
+        ) : props.unavailable ? (
           <Stack gap="small" align="flex-start">
             <Text variant="label" value={props.unavailable.line} />
             {props.unavailable.action ? (

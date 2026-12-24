@@ -1,13 +1,13 @@
 import { useSeoWords } from './useSeoWords.js';
 import * as React from 'react';
 import type { PluginUiHostApi, RenderSurface } from '@happier-dev/plugin-sdk/ui';
-import { defineUiSurface, ErrorState, LoadingState, usePluginHostApi } from '@happier-dev/plugin-ui';
+import { defineUiSurface, LoadingState, usePluginHostApi } from '@happier-dev/plugin-ui';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID, socialPostsView } from '../seoActionIds.js';
 import { SeoGrowthColumn } from './GrowthColumn.js';
 import { siteRows } from './model.js';
 import { SeoSiteForm } from './SiteForm.js';
 import { useSeoSites } from './siteReads.js';
-import { errorCode, errorMessage } from './useSeoRead.js';
+import { SeoReadFailure } from './SeoReadFailure.js';
 
 const keywordsList = { pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.keywordsList };
 const growthView = { pluginId: SEO_PLUGIN_ID, localId: 'growth' };
@@ -83,13 +83,8 @@ function GrowthColumnSurface({ selectedId, keywordListId }: Readonly<{ selectedI
   if (!rows) {
     if (!sites.error) return <LoadingState title={text('plugins.seo.ui.readingSites', 'Reading sites')} rows={3} />;
     return (
-      <ErrorState
-        title={text('plugins.seo.ui.sitesCouldNotBeRead', 'Sites could not be read')}
-        description={errorMessage(sites.error, text)}
-        details={errorCode(sites.error)}
-        retryLabel={text('plugins.seo.ui.retry', 'Retry')}
-        onRetry={() => void refreshSites()}
-      />
+      <SeoReadFailure error={sites.error} title={text('plugins.seo.ui.sitesCouldNotBeRead', 'Sites could not be read')}
+        onRetry={() => void refreshSites()} />
     );
   }
   const socialTitles = { queue: text('plugins.seo.ui.queue', 'Queue'), published: text('plugins.seo.ui.published', 'Published'), replies: text('plugins.seo.ui.replies', 'Replies'), campaigns: text('plugins.seo.ui.campaigns', 'Campaigns') };

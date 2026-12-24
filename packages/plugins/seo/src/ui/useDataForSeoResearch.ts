@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { isPluginActionConfirmationDeclined, type PluginActionExecution } from '@happier-dev/plugin-ui';
+import { seoSentence, type SeoFailure } from './useSeoRead.js';
 
 type ResearchResult<Result> = { queryKey: string } & (
   | { status: 'success'; data: Result }
-  | { status: 'failed'; failure: { code?: string; message: string } }
+  | { status: 'failed'; failure: SeoFailure }
 );
 
 export function useDataForSeoResearch<Result>(
@@ -21,7 +22,7 @@ export function useDataForSeoResearch<Result>(
     if (outcome.status === 'success') {
       const data = decode(outcome.result);
       setSettled(data === null
-        ? { queryKey, status: 'failed', failure: { message: unreadableMessage } }
+        ? { queryKey, status: 'failed', failure: seoSentence('seo_research_unreadable', unreadableMessage) }
         : { queryKey, status: 'success', data });
     } else if (outcome.status === 'outcomeUnknown' ||
       (outcome.status === 'error' && !isPluginActionConfirmationDeclined(outcome))) {

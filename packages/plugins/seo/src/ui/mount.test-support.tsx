@@ -11,6 +11,7 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
+import en from '../i18n/en.json' with { type: 'json' };
 import { SEO_ACTION_IDS } from '../seoActionIds.js';
 import { SEO_SITES_RESOURCE } from './siteReads.js';
 
@@ -53,6 +54,13 @@ export async function mountSeoSurface(
       surfaceContext: createSurfaceContextFixture({ colorScheme: 'light' }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
       handlers: {
+        // The App says a plugin's own code from the plugin's language file.
+        presentActionFailure: async ({ failure }) => {
+          const { errorCode, message, error } = failure as Readonly<{ errorCode: string; message?: string; error?: string }>;
+          const words: Readonly<Record<string, string>> = en;
+          return { reason: message ?? words[`plugins.seo.failure.${errorCode}`] ?? error ?? errorCode, nextStep: null,
+            technicalDetails: [{ key: 'code', label: 'Code', value: errorCode }] };
+        },
         ...handlers,
         async readResource(request) {
           const { resource } = request;

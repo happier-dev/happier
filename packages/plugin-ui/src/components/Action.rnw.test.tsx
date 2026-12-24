@@ -700,6 +700,22 @@ describe('plugin-ui Action family dispatches through the canonical host API', ()
     } finally { mount.unmount(); }
   });
 
+  it('puts the reason under the title of the screen that names what failed', async () => {
+    const context = createSurfaceContext();
+    const host = createHostApiStub(context, {
+      version: () => ({ apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, wireVersion: 1, methods: ['presentActionFailure'] }),
+      presentActionFailure: async () => ({ reason: 'Der Zugriff wurde verweigert.', nextStep: null, technicalDetails: [] }),
+    });
+    const execution = { status: 'error', code: 'report_denied', message: 'Access was denied.', retryable: false } as const;
+    const mount = mountSurface(<Action.Failure execution={execution} title="Der Bericht konnte nicht gelesen werden" layout="centered" />, host, context);
+    try {
+      await act(async () => {});
+      expect(mount.container.textContent).toContain('Der Bericht konnte nicht gelesen werden');
+      expect(mount.container.textContent).toContain('Der Zugriff wurde verweigert.');
+      expect(mount.container.textContent).not.toContain('Access was denied.');
+    } finally { mount.unmount(); }
+  });
+
   it.each([
     { retryable: true, reason: 'Could not load the defaults.' },
     { retryable: false, reason: 'No answer came back in time, so it may still finish.' },

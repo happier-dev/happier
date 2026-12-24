@@ -1,5 +1,6 @@
 import { useSeoWords } from './useSeoWords.js';
 import type { PluginTranslate } from '@happier-dev/plugin-ui';
+import type { SeoFailure } from './useSeoRead.js';
 import { formatSeoNumber } from './seoIntlCache.js';
 /**
  * The site's Overview: what search did over the period (four measures and their chart, deploys marked on it), how
@@ -11,7 +12,7 @@ import {
   Button,
   CompositionStrip,
   EmptyState,
-  ErrorState,
+  Action,
   HappierPressable,
   Icon,
   IconButton,
@@ -49,7 +50,7 @@ export type SeoOverviewHistory =
   | Readonly<{
       kind: 'failed';
       title: string;
-      details?: string;
+      failure: SeoFailure;
       onRetry: () => unknown;
     }>
   | Readonly<{
@@ -63,7 +64,7 @@ export type SeoOverviewHistory =
       health: SeoHealth | null;
       healthLine: string;
       /** Set while the finished crawl behind `health` is being read, or when that read failed. */
-      healthRead?: Readonly<{ kind: 'loading' }> | Readonly<{ kind: 'failed'; details: string; onRetry: () => unknown }>;
+      healthRead?: Readonly<{ kind: 'loading' }> | Readonly<{ kind: 'failed'; failure: SeoFailure; onRetry: () => unknown }>;
       /** The site crawls again after each deploy of its Environment. */
       crawlsAfterDeploy?: boolean;
       crawls: readonly SeoCrawlRow[];
@@ -592,11 +593,7 @@ function SearchCard(props: SeoOverviewProps) {
             ) : null}
           </>
         ) : history.kind === 'failed' ? (
-          <ErrorState
-            title={history.title}
-            {...(history.details ? { details: history.details } : {})}
-            onRetry={history.onRetry}
-          />
+          <Action.Failure layout="centered" title={history.title} execution={history.failure} onRetry={history.onRetry} />
         ) : (
           <LoadingState title={text('plugins.seo.ui.readingSearchHistory', 'Reading search history')} rows={6} />
         )}
@@ -707,7 +704,7 @@ function HealthSection(
       ) : healthRead?.kind === 'loading' ? (
         <LoadingState title={text('plugins.seo.ui.readingTheLatestCrawl', 'Reading the latest crawl')} rows={2} />
       ) : healthRead?.kind === 'failed' ? (
-        <ErrorState title={text('plugins.seo.ui.theLatestCrawlCouldNot', 'The latest crawl could not be read')} details={healthRead.details} onRetry={healthRead.onRetry} />
+        <Action.Failure layout="centered" title={text('plugins.seo.ui.theLatestCrawlCouldNot', 'The latest crawl could not be read')} execution={healthRead.failure} onRetry={healthRead.onRetry} />
       ) : (
         <Item
           title={text('plugins.seo.ui.noFinishedCrawlYet', 'No finished crawl yet')}

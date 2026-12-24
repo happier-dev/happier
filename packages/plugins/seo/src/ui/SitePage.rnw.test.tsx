@@ -198,7 +198,7 @@ describe('the site page', () => {
           history: {
             kind: 'failed',
             title: 'Search history could not be read',
-            details: 'gsc_invalid_filter',
+            failure: { status: 'error', code: 'gsc_invalid_filter', message: 'Something went wrong', retryable: false },
             onRetry,
           },
         }),
