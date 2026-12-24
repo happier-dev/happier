@@ -128,6 +128,22 @@ export async function persistSessionProjectFilesOrigin(input: Readonly<{
   return { origin: retained.correspondence.recipe.projectFilesOrigin!, snapshot: retained.snapshot };
 }
 
+/** A target the start named itself: reopening goes on in the checkout this launch cloned there. */
+export async function persistSessionPlacementCheckout(input: Readonly<{
+  credentials: StoredCredentials; sessionId: string; checkoutPath: string;
+}>) {
+  return await persistSessionRecipe({ credentials: input.credentials, sessionId: input.sessionId,
+    update: correspondence => correspondence.recipe.managedTargetPlacement ? { ...correspondence, recipe: { ...correspondence.recipe,
+      managedTargetPlacement: { managedId: correspondence.recipe.managedTargetPlacement.managedId, workspaceRoot: input.checkoutPath,
+        projectFiles: { kind: 'none' } } } } : correspondence });
+}
+
+/** The Session was handed off and runs outside its target now; reopening it doesn't go back there. */
+export async function persistSessionPlacementEnded(input: Readonly<{ credentials: StoredCredentials; sessionId: string }>): Promise<void> {
+  await persistSessionRecipe({ ...input,
+    update: correspondence => ({ ...correspondence, recipe: { ...correspondence.recipe, managedPlacementEnded: true } }) });
+}
+
 export async function persistSessionManagedGitCheckout(input: Readonly<{
   credentials: StoredCredentials; sessionId: string; checkout: SessionManagedGitCheckoutV1;
 }>) {

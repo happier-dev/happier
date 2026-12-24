@@ -126,9 +126,9 @@ export function resolveSessionMachineWorkspacePath(params: Readonly<{
 /** A placed Session can outlive the workspace holder that serves it. */
 export function requiresManagedSessionWorkspace(metadata: unknown): boolean {
   const recipe = readSessionCreationCorrespondence(metadata)?.recipe;
-  return recipe !== undefined && (recipe.inPlaceWorkspace !== undefined
+  return recipe !== undefined && (recipe.inPlaceWorkspace !== undefined || !recipe.managedPlacementEnded && (recipe.managedTargetPlacement !== undefined
     || recipe.projectFilesOrigin?.targetWorkspace.kind === 'managed'
-    || recipe.managedCreationOrigin !== undefined && recipe.managedCreation !== undefined);
+    || recipe.managedCreationOrigin !== undefined && recipe.managedCreation !== undefined));
 }
 
 /** Exact owner metadata and locality read shared by installed and admitted Account custody. */

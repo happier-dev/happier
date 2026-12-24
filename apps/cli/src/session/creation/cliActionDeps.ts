@@ -597,6 +597,9 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       const { projectFiles: effectiveProjectFiles, projectFilesSource } = readSessionPlacementProjectFilesV1(
         sessionPlacement, birthContext?.projectFiles,
       );
+      if (managedTargetPlacement && cloudSelection && effectiveProjectFiles?.kind === 'none') {
+        managedTargetPlacement = { ...managedTargetPlacement, projectFiles: effectiveProjectFiles };
+      }
       const inPlaceSelection = sessionPlacement?.kind === 'in_place' ? sessionPlacement : undefined;
       const inPlaceWorkspace = inPlaceSelection?.workspace;
       const sessionCreationTag = birthContext?.sessionCreationTag ?? requestedSessionCreationTag;
@@ -1374,6 +1377,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             ...inPlaceWorkspace,
             ...(inPlaceSelection?.agent ? { agent: inPlaceSelection.agent } : {}),
           } } : {}),
+          // A target the start named itself has no other record; reopening reads this one.
+          ...(managedTargetPlacement && !inPlaceWorkspace ? { managedTargetPlacement } : {}),
           ...(effectiveProjectFiles && isResolvedSessionProjectFilesV1(effectiveProjectFiles) ? { projectFiles: effectiveProjectFiles } : {}),
           ...(projectFilesSource ? { projectFilesSource } : {}),
           ...(discussionParticipant ? { discussionParticipant } : {}),
@@ -1482,10 +1487,12 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           : undefined;
         if (openedSource && !openedSource.ok) throw createActionExecuteFailureError(openedSource);
         const nativeSandbox = acquired ? acquired.nativeSandbox : resolveNativeSandbox();
+        // The sandbox replaces a target the start named, so only the sandbox is kept as the Session's place.
+        const { managedTargetPlacement: _named, ...recipeWithoutNamedTarget } = correspondence.recipe;
         return {
           ...(projectFiles ? { directory: projectFiles.directory,
             directoryKind: projectFiles.directory === preparedTarget.directory ? preparedTarget.directoryKind : 'path' as const } : {}),
-          sessionCreationCorrespondence: { ...correspondence, recipe: { ...correspondence.recipe,
+          sessionCreationCorrespondence: { ...correspondence, recipe: { ...(acquired ? recipeWithoutNamedTarget : correspondence.recipe),
             ...(projectFiles?.projectFilesOrigin ? { projectFilesOrigin: projectFiles.projectFilesOrigin } : {}),
             ...(projectFiles?.managedGitCheckout ? { managedGitCheckout: projectFiles.managedGitCheckout } : {}),
             ...(acquired ? { managedCreation: acquired.managedCreation,
@@ -1642,9 +1649,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           prepareSessionIsolation,
           organizationPlacement: normalizedPlacement,
           ...(placementOrigin && placementOriginSupported ? { placementOrigin } : {}),
-          ...(managedTargetPlacement ? { managedTargetPlacement: cloudSelection && effectiveProjectFiles?.kind === 'none'
-            ? { ...managedTargetPlacement, projectFiles: effectiveProjectFiles }
-            : managedTargetPlacement } : {}),
+          ...(managedTargetPlacement ? { managedTargetPlacement } : {}),
           ...(authoringOrigin !== undefined ? { authoringOrigin } : {}),
           ...(resolvedModelSelection ? { modelSelection: resolvedModelSelection } : {}),
           ...(profileId ? { profileId } : {}),

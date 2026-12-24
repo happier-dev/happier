@@ -1,6 +1,5 @@
 import { VoiceConversationBirthV1Schema } from '../../voice/voiceConversationBirthV1.js';
 import { readAgentSessionCloudLaunchV1 } from '../../runtime/agentSessionConfigurationV1.js';
-import { ResolvedSessionProjectFilesV1Schema } from '../../machines/machineIsolationV1.js';
 import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { projectNativeJsonValueForTransport } from '../../json/strictJsonValue.js';
@@ -38,8 +37,7 @@ import { PluginUiNewSessionSeedOriginV1Schema } from '../../plugins/ui/newSessio
 import { SideChatCurrentUiRouteV1Schema } from '../../plugins/ui/currentUiContextRoute.js';
 import { MachineSetupPlanInputV1Schema } from '../../machines/managed/actionsV1.js';
 import { AgentInstallJobConsentSchema } from '../../daemon/agentInstallJobs.js';
-import { SessionSpawnPlacementV1Schema, SessionProjectFilesSourceV1Schema } from './sessionPlacementSelectionV1.js';
-import { WorkspaceAddressV1Schema } from '../../workspaces/workspaceRefV1.js';
+import { SessionManagedTargetPlacementV1Schema, SessionSpawnPlacementV1Schema } from './sessionPlacementSelectionV1.js';
 import type { SessionExecutionTargetV1 } from './sessionExecutionTargetV1.js';
 import { QualifiedConnectedAccountPurposeV1Schema } from '../../connect/connectedAccountPurposeIdentity.js';
 import { ConnectedServicesLaunchAuthIntentV1Schema } from '../../connect/connectedServicesLaunchAuthIntentV1.js';
@@ -72,20 +70,7 @@ export const SessionSpawnNewInitialInputV1Schema: z.ZodMiniObject<{
 }).check(z.superRefine(requireSessionInputContent)));
 export type SessionSpawnNewInitialInputV1 = z.infer<typeof SessionSpawnNewInitialInputV1Schema>;
 
-/**
- * Run this Session's Agent inside one of the person's managed targets (a container or
- * sandbox row they hold). The spawn directory maps onto `workspaceRoot` inside the target.
- * An Agent-originated placement asks the person first unless they waived it in Action settings.
- */
-export const SessionManagedTargetPlacementV1Schema = lazyZodSchema(() => z.strictObject({
-  managedId: z.string().check(z.trim(), z.minLength(1)),
-  workspaceRoot: z.string().check(z.trim(), z.minLength(1)),
-  projectFiles: z.optional(ResolvedSessionProjectFilesV1Schema),
-  projectFilesSource: z.optional(SessionProjectFilesSourceV1Schema),
-  /** Source locator opened by the parent Action's reviewed Project admission. */
-  projectFilesSourceWorkspace: z.optional(WorkspaceAddressV1Schema),
-}));
-export type SessionManagedTargetPlacementV1 = z.infer<typeof SessionManagedTargetPlacementV1Schema>;
+export { SessionManagedTargetPlacementV1Schema, type SessionManagedTargetPlacementV1 } from './sessionPlacementSelectionV1.js';
 
 /** Ordinary spawn installs software; removal, app execution and updates have separate reviews. */
 export const SessionSpawnMachineSetupInputV1Schema = lazyZodSchema(() => {

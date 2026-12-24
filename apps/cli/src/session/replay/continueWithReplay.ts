@@ -15,7 +15,11 @@ import { isAuthenticationError } from '@/api/client/httpStatusError';
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
-import { readSessionStateFieldFromMetadata } from '@happier-dev/agents';
+import { readSessionStateFieldFromMetadata, resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents';
+import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { readRetainedSessionPlacement } from '@/session/creation/retainedSessionPlacement';
+import { prepareForkSessionBirth } from '@/session/actions/lifecycle/fork/prepareForkSessionBirth';
 import {
     createStableSpawnNonce,
     normalizeSpawnNonce,
@@ -56,7 +60,6 @@ export async function continueSessionWithReplay(
     deps: ContinueSessionWithReplayDeps,
 ): Promise<SpawnSessionResult> {
   const {
-        directory,
         backendTarget,
         approvedNewDirectoryCreation,
         permissionMode,
@@ -90,24 +93,29 @@ export async function continueSessionWithReplay(
     }
 
     let approvalProfileId = params.approvalProfileId;
-    if (approvalProfileId === undefined) {
-        try {
-            const [sourceSession, currentness] = await Promise.all([
-                fetchSessionByIdCompat({ reason: 'session-replay', token: credentials.token, sessionId: replay.previousSessionId }),
-                readAccountEncryptionCurrentnessForRead({ credentials, token: credentials.token }),
-            ]);
-            const metadata = sourceSession && tryDecryptSessionOwnerMetadataView({
-                credentials, rawSession: sourceSession, accountEncryptionMode: currentness.mode,
-            });
-            if (!metadata) return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
-                errorMessage: 'Unable to read source session metadata' };
-            approvalProfileId = readSessionStateFieldFromMetadata(metadata, 'intent.approvalProfileId') ?? null;
-        } catch (error) {
-            if (isAuthenticationError(error)) throw error;
-            return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED,
-                errorMessage: error instanceof Error ? error.message : 'Failed to load source session' };
-        }
+    let sourceMetadata: ReturnType<typeof tryDecryptSessionOwnerMetadataView>;
+    try {
+        const [sourceSession, currentness] = await Promise.all([
+            fetchSessionByIdCompat({ reason: 'session-replay', token: credentials.token, sessionId: replay.previousSessionId }),
+            readAccountEncryptionCurrentnessForRead({ credentials, token: credentials.token }),
+        ]);
+        sourceMetadata = sourceSession && tryDecryptSessionOwnerMetadataView({
+            credentials, rawSession: sourceSession, accountEncryptionMode: currentness.mode,
+        });
+    } catch (error) {
+        if (isAuthenticationError(error)) throw error;
+        return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED,
+            errorMessage: error instanceof Error ? error.message : 'Failed to load source session' };
     }
+    if (!sourceMetadata) return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
+        errorMessage: 'Unable to read source session metadata' };
+    if (approvalProfileId === undefined) {
+        approvalProfileId = readSessionStateFieldFromMetadata(sourceMetadata, 'intent.approvalProfileId') ?? null;
+    }
+    // A source in a managed target continues there, as its fork would, whatever folder the request names.
+    const sourceRecipe = readSessionCreationCorrespondence(sourceMetadata)?.recipe;
+    const isPlaced = sourceRecipe !== undefined && readRetainedSessionPlacement(sourceRecipe, params.directory) !== undefined;
+    const directory = isPlaced && typeof sourceMetadata.path === 'string' ? sourceMetadata.path : params.directory;
 
     const replayStrategy =
         (replay.strategy ?? 'recent_messages') === 'summary_plus_recent' ? 'summary_plus_recent' : 'recent_messages';
@@ -157,6 +165,13 @@ export async function continueSessionWithReplay(
         modelSelection: modelSelection ?? null,
     });
 
+    const birth = isPlaced ? prepareForkSessionBirth({
+        parentSessionId: replay.previousSessionId, parentMetadata: sourceMetadata, directory, spawnNonce: replaySpawnNonce,
+        forkBackendResolution: { agentTarget: (resolvedBackend.backendTargetV2.sourceKind === 'configured'
+            ? buildConfiguredAcpAgentSelectionV1(resolvedBackend.backendTargetV2.backendId).agentTarget
+            : resolveAgentExecutionTargetFromSessionMetadata(sourceMetadata, resolvedBackend.agentHintAgentId)) ?? undefined },
+    }) : null;
+
     logger.debug('[SESSION REPLAY] Continuing session with replay', {
         directory,
         backendTargetV2: resolvedBackend.backendTargetV2,
@@ -179,6 +194,7 @@ export async function continueSessionWithReplay(
         const created = await createSpawnedSession({
             credentials,
             directory,
+            ...birth,
             backendTarget: resolvedBackend.backendTargetV2,
             spawnNonce: replaySpawnNonce,
             approvalProfileId,
@@ -189,9 +205,10 @@ export async function continueSessionWithReplay(
                 : {}),
             ...(modelSelection ? { modelSelection } : {}),
             replaySeededCreation: {
-                tag: replaySpawnNonce,
+                tag: birth?.sessionCreationTag ?? replaySpawnNonce,
                 flavor: resolvedBackend.replayFlavor,
-                metadata: recipe.metadata,
+                metadata: birth?.directoryKind === 'managed' ? { ...recipe.metadata, path: birth.directory,
+                    sessionDirectoryV1: { v: 1, kind: 'managed' } } : recipe.metadata,
                 sourceRecipe: {
                     sourceSessionId: replay.previousSessionId,
                     cutoffSeqInclusive: recipe.cutoffSeqInclusive,
@@ -200,6 +217,7 @@ export async function continueSessionWithReplay(
             directTransport: {
                 spawn: async (request) => await deps.spawnSession({
                     ...request,
+                    ...birth,
                     backendTarget: resolvedBackend.backendTargetV2,
                 } satisfies SpawnSessionOptions),
                 resolveSpawnSessionByNonce: async () => ({ status: 'unsupported' as const }),

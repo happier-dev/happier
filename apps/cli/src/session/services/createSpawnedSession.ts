@@ -1,5 +1,5 @@
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
-import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { placementFromManagedCreation } from '@/session/creation/retainedSessionPlacement';
 import { normalizeSpawnSessionErrorDetail, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { readConnectedServiceMaterializationIdentityV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/connectedServiceMaterializationIdentityV1';
 import { normalizeSpawnSessionNonceResolution } from '@happier-dev/protocol/sessions/spawnSessionNonce';
@@ -1304,13 +1304,8 @@ async function createSpawnedSessionInTransportScope(
               ...(restoreNativeSandbox ? { nativeSandboxOrigin: retained.data.recipe.nativeSandboxOrigin,
                 configuration: withSessionNativeSandbox(recipe.configuration, nativeSandbox) ?? null } : {}),
             } },
-            ...(restorePlacement && managedCreation && params.directory !== undefined ? { managedTargetPlacement: {
-              managedId: managedCreation.managedId, workspaceRoot: params.directory,
-              ...(projectFilesSource ? { projectFilesSource } : {}),
-              ...(projectFilesOrigin && !isManagedWorkspaceRefV2(projectFilesOrigin.sourceWorkspace)
-                && (projectFilesSource || projectFilesOrigin.contentPolicyDigest)
-                ? { projectFilesSourceWorkspace: projectFilesOrigin.sourceWorkspace } : {}),
-              ...(projectFiles ? { projectFiles } : {}) } } : {}),
+            ...(restorePlacement && managedCreation && params.directory !== undefined ? { managedTargetPlacement: placementFromManagedCreation(
+              { managedCreation, projectFilesSource, projectFilesOrigin, projectFiles }, params.directory) } : {}),
             ...(restoreNativeSandbox && nativeSandbox !== undefined ? { nativeSandbox } : {}),
           });
         }

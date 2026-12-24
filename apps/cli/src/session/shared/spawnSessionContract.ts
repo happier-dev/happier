@@ -233,7 +233,7 @@ export interface SpawnSessionOptions extends SessionCreateOriginFieldsV1 {
    */
   /** `workspaceRoot` is the Session workspace root inside the target; the spawn directory maps onto it. */
   managedTargetPlacement?: Readonly<import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2').SessionManagedTargetPlacementV1>;
-  /** Additional deny-only native-state verification for a no-copy handoff launch. */
+  /** Set by this Machine for the handoff it prepared. `existing` also verifies the native state of a no-copy launch. */
   handoffStateTransfer?: 'transfer' | 'existing';
   /** Secret-free source consumed once by the child native Agent session opener. */
   nativeForkSource?: NativeForkSource;

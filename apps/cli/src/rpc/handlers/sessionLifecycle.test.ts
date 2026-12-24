@@ -211,9 +211,9 @@ describe('session lifecycle RPC handlers', () => {
             const status = { handoffId: 'exact-handoff', jobId: 'prepare_exact-handoff', status: 'ready_for_cutover' as const,
                 phase: 'staging_target' as const, recoveryActions: [] };
             await prepareJobStore.write({ jobId: status.jobId, handoffId: status.handoffId, createdAtMs: 1, updatedAtMs: 1, status,
-                ...(stateTransfer === 'existing' ? { prepareTargetRequest: { handoffId: status.handoffId, sessionId,
+                prepareTargetRequest: { handoffId: status.handoffId, sessionId,
                     sourceMachineId: 'source', targetMachineId: 'target', targetPath: '/target', stateTransfer,
-                    sourceSessionStorageMode: 'persisted' as const, negotiatedTransportStrategy: 'direct_peer' as const, endpointCandidates: [] } } : {}),
+                    sourceSessionStorageMode: 'persisted' as const, negotiatedTransportStrategy: 'direct_peer' as const, endpointCandidates: [] },
                 prepareTargetResult: { handoffId: status.handoffId, status, remoteSessionId: 'native-original',
                     directSource: { kind: 'claudeConfig', configDir: null, projectId: null }, resume: { directory: '/target',
                         agent: 'claude', resume: 'native-original', transcriptStorage: 'persisted', approvedNewDirectoryCreation: true } } });
@@ -235,7 +235,8 @@ describe('session lifecycle RPC handlers', () => {
                     awaitAgentSessionOpen: async () => ({ status: 'opened' }),
                     stopSession: async () => true,
                     spawnSession: async options => {
-                    if (stateTransfer === 'existing' && options.resume === 'native-original') expect(options.handoffStateTransfer).toBe('existing');
+                    // Only this prepared handoff may take the Session out of its sandbox; a caller can't claim one.
+                    expect(options.handoffStateTransfer).toBe(options.resume === 'native-original' && options.directory === '/target' ? stateTransfer : undefined);
                     const before = Reflect.get(options, 'beforeSessionRunnerLaunch');
                     if (typeof before === 'function' && !await before()) return { type: 'error',
                         errorCode: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE, errorMessage: 'Resume custody unavailable' };
@@ -272,6 +273,15 @@ describe('session lifecycle RPC handlers', () => {
             expect(launches).toEqual(['native-original']);
             if (protectedResume) expect(await prepareJobStore.findByHandoffId(status.handoffId)).toMatchObject({ schemaVersion: 2,
                 recordKind: 'prepared_target', sessionId, resume: { status: 'attempted', attemptId: input.spawnNonce } });
+            await handlers.get(RPC_METHODS.SPAWN_HAPPY_SESSION)?.({ ...input, resume: 'claimed-handoff', handoffStateTransfer: 'transfer',
+                spawnNonce: 'claimed-nonce', executionAuthorization: { provenance: 'user_request', requestId: 'no-such-handoff' } },
+                { signal: context.signal });
+            expect(launches).toEqual(['native-original', 'claimed-handoff']);
+            if (stateTransfer !== 'transfer') return;
+            // Naming the prepared handoff isn't enough: another folder is an ordinary resume, still in its sandbox.
+            await handlers.get(RPC_METHODS.SPAWN_HAPPY_SESSION)?.({ ...input, directory: '/elsewhere', spawnNonce: 'elsewhere-nonce' },
+                { signal: context.signal });
+            expect(launches).toEqual(['native-original', 'claimed-handoff', 'native-original']);
         });
     });
     it('rejects a handoff child that names another Session before raw resume effects', async () => {

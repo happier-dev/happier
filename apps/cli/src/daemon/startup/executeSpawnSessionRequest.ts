@@ -31,7 +31,7 @@ import { resolveControllerWorkspaceToolPolicy } from '@/daemon/agentRuntime/sess
 import { isCloudRuntimeDescriptor } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import { readAgentPrimaryRuntime } from '@/plugins/projection/registry/agentContributionDefinition';
 import { persistSessionProjectFilesOrigin, retainImplicitManagedProjectFilesOrigin,
-    retainManagedGitCheckoutWorkspace, persistSessionManagedGitCheckout } from '@/daemon/sessions/sessionProjectFilesOrigin';
+    retainManagedGitCheckoutWorkspace, persistSessionManagedGitCheckout, persistSessionPlacementCheckout, persistSessionPlacementEnded } from '@/daemon/sessions/sessionProjectFilesOrigin';
 import { retainPresetRoleOnResume } from '@/daemon/sessions/retainPresetRoleOnResume';
 import { readScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import type { SessionProjectFilesOriginV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -2057,7 +2057,7 @@ export async function executeSpawnSessionRequest(
                         workspace: { hostRoot: directory,
                             targetRoot: effectiveOptionsForSpawn.managedTargetPlacement.workspaceRoot },
                         ...(projectFiles === null ? {} : { projectFiles: { selection: projectFiles,
-                            ...(retainedOrigin ? { retainedCopy: true as const } : {}),
+                            ...(retainedOrigin ? { retainedCopyRoot: retainedOrigin.targetWorkspace.rootPath } : {}),
                             ...(retainedGitCheckout?.targetWorkspace.kind === 'managed'
                                 && retainedGitCheckout.targetWorkspace.managedId === managedPlacement.managedId
                                 ? { retainedGitCheckoutPath: retainedGitCheckout.checkoutPath } : {}),
@@ -2140,6 +2140,13 @@ export async function executeSpawnSessionRequest(
                                 ...launchSessionAttachPayload.snapshot, ...retained.snapshot,
                             } };
                         }
+                    }
+                    if (sessionTargetGitCheckoutPath && committedRecipe?.managedTargetPlacement && launchExistingSessionId && launchSessionAttachPayload) {
+                        const retained = await persistSessionPlacementCheckout({ credentials: params.credentials,
+                            sessionId: launchExistingSessionId, checkoutPath: sessionTargetGitCheckoutPath });
+                        launchSessionAttachPayload = { ...launchSessionAttachPayload, snapshot: {
+                            ...launchSessionAttachPayload.snapshot, ...retained.snapshot,
+                        } };
                     }
                     // Without a copied folder there is no origin to bring changes back to.
                     if (!sessionTargetOrigin && committedLaunchSession && launch.workspace.targetRoot !== managedPlacement.workspaceRoot
@@ -2496,6 +2503,11 @@ export async function executeSpawnSessionRequest(
                     workspace: sessionTargetWorkspace, baseline: sessionTargetBaseline ?? undefined });
             }
             recordPreparationPhase('runner_webhook');
+            // Only a start that worked ends the old place: a refused handoff reopens the Session in its sandbox.
+            if (prepared.leavesPlacement && spawnResult.type === 'success' && launchExistingSessionId) {
+                await persistSessionPlacementEnded({ credentials: params.credentials, sessionId: launchExistingSessionId })
+                    .catch(error => logger.warn('[DAEMON RUN] Handed-off Session still names its old sandbox', { sessionId: launchExistingSessionId, error }));
+            }
             if (spawnResult.type === 'success' && spawnResult.sessionId && !launchExistingSessionId && managedAllocation && managedDirectoryOwner) {
                 try {
                     await managedDirectoryOwner.bind({ allocationId: managedAllocation.allocationId, sessionId: spawnResult.sessionId });

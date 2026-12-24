@@ -3365,11 +3365,14 @@ describe('executeSpawnSessionRequest', () => {
   });
 
   it.each([
-    'enrolled', 'enrolled without the selected account', 'managed', 'managed existing clone',
+    'enrolled', 'enrolled without the selected account', 'managed', 'managed existing clone', 'managed handed off',
+    'managed existing clone reopened by a guest',
     'managed local seed', 'managed without Project files', 'managed explicit Copy once', 'managed explicit Sync',
     'missing managed owner', 'foreign managed requester',
   ] as const)('binds the Git account from the retained Session recipe for %s', async placement => {
-    const existingClone = placement === 'managed existing clone';
+    const handedOff = placement === 'managed handed off';
+    const byGuest = placement === 'managed existing clone reopened by a guest';
+    const existingClone = placement === 'managed existing clone' || byGuest || handedOff;
     const firstCheckoutPath = '/guest/.happier/workspaces/first-start';
     const withoutProjectFiles = placement === 'managed without Project files';
     const localSeed = placement === 'managed local seed' || withoutProjectFiles;
@@ -3451,7 +3454,7 @@ describe('executeSpawnSessionRequest', () => {
       }],
     };
     hoisted.requireCatalogEntry.mockReturnValue({});
-    hoisted.resolveSpawnBackendIdentity.mockResolvedValueOnce({
+    const identity = {
       ok: true,
       normalizedExistingSessionId: 'enrolled-session-1',
       effectiveResume: '',
@@ -3464,7 +3467,7 @@ describe('executeSpawnSessionRequest', () => {
         v: 2,
         encryptionMode: 'plain',
         snapshot: {
-          metadata: {},
+          metadata: { v: 1 },
           metadataVersion: 1,
           agentState: null,
           agentStateVersion: 1,
@@ -3493,7 +3496,9 @@ describe('executeSpawnSessionRequest', () => {
                     gitAccount,
                   },
                   // The first start made its checkout under a one-time launch key and recorded where.
-                  ...(existingClone ? { managedGitCheckout: { checkoutPath: firstCheckoutPath,
+                  // Policy put the Session in this sandbox; the reopening request below doesn't name it.
+                  ...(existingClone ? { managedCreationOrigin: 'machine_policy', managedCreation: { homeId: 'fixture-home', managedId: 'guest',
+                    controller: { machineId: 'fixture-machine', installationId: 'fixture-installation' } }, managedGitCheckout: { checkoutPath: firstCheckoutPath,
                     repository: { kind: 'github', deployment: 'https://github.com', repository: 'owner/enrolled-project' },
                     targetWorkspace: { v: 2, kind: 'managed', serverId: 'fixture-home', workspaceId: 'first-checkout', managedId: 'guest',
                       controller: { machineId: 'fixture-machine', installationId: 'fixture-installation' }, rootPath: firstCheckoutPath },
@@ -3505,7 +3510,18 @@ describe('executeSpawnSessionRequest', () => {
         },
       },
       catalogAgentId: 'codex',
-    });
+    };
+    // A reopened Session's complete private record arrives beside the attach snapshot.
+    const { snapshot } = identity.sessionAttachPayload;
+    const { buildSessionCreationCorrespondence } = await import('@/session/shared/sessionCreationCorrespondence');
+    const ownerMetadata = existingClone ? { v: 1, system: { sessionCreationCorrespondenceV1: buildSessionCreationCorrespondence({
+      identity: { callerCreationNamespace: 'user', creationKey: 'existing-clone' },
+      recipe: { execution: { machineId: 'fixture-machine', directory: { kind: 'path', path: '/repo' } }, organization: { folderId: null, tagIds: [] },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        ...snapshot.ownerMetadata.system.sessionCreationCorrespondenceV1.recipe } as Parameters<typeof buildSessionCreationCorrespondence>[0]['recipe'],
+    }) } } : undefined;
+    hoisted.resolveSpawnBackendIdentity.mockResolvedValueOnce(ownerMetadata ? { ...identity, ownerMetadata,
+      sessionAttachPayload: { ...identity.sessionAttachPayload, snapshot: { ...snapshot, ownerMetadata } } } : identity);
     hoisted.ensureSessionDirectory.mockResolvedValueOnce({
       ok: true,
       directoryCreated: false,
@@ -3602,15 +3618,16 @@ describe('executeSpawnSessionRequest', () => {
         ...createParams().options,
         existingSessionId: 'enrolled-session-1',
         resume: undefined,
+        ...(handedOff ? { attachMetadataIdentityPolicy: 'replace_with_runtime_identity' as const, handoffStateTransfer: 'transfer' as const } : {}),
         ...(localSeed ? { directory: tmpdir() } : {}),
-        ...(managed ? { managedTargetPlacement: { managedId: 'guest', workspaceRoot: '/guest/project',
+        ...(managed && !existingClone ? { managedTargetPlacement: { managedId: 'guest', workspaceRoot: '/guest/project',
           ...((localSeed && !withoutProjectFiles) || explicitSource ? { projectFiles: placement === 'managed explicit Sync'
             ? { kind: 'sync' as const, mode: 'keep_synced' as const } : { kind: 'copy_once' as const } } : {}),
           ...(explicitSource ? { projectFilesSourceWorkspace: {
             serverId: 'fixture-home', machineId: 'source-machine', workspaceId: 'source-workspace', rootPath: '/source/project',
           } } : {}),
         } } : {}),
-        ...(placement === 'foreign managed requester' ? { requesterWorkAttributionV1: {
+        ...(placement === 'foreign managed requester' || byGuest ? { requesterWorkAttributionV1: {
           serverId: 'fixture-home', machineId: 'fixture-machine', installationId: 'fixture-installation',
           accountId: 'other-account',
         } } : {}),
@@ -3635,10 +3652,22 @@ describe('executeSpawnSessionRequest', () => {
       const scmActivations = registry.activateContributionsOnDemand.mock.calls.flatMap(([demands]) =>
         demands.filter(({ family }) => family === 'scmHostingProviders' || family === 'scmBackends').map(({ family }) => family));
       expect(scmActivations).toEqual(placement === 'managed' ? ['scmHostingProviders', 'scmBackends'] : localSeed ? ['scmBackends'] : []);
+      if (byGuest) {
+        // The owner's Git account is not the guest's, so nothing starts, least of all on the owner's Machine.
+        expect(result).toMatchObject({ type: 'error', errorDetail: { kind: 'launch_error',
+          code: 'project_files_connected_account_selection_unavailable' } });
+        expect(routeSpawnModeAndWaitForWebhook).not.toHaveBeenCalled();
+        return;
+      }
       if (existingClone || localSeed) {
         expect(result).toEqual({ type: 'success', sessionId: 'enrolled-session-1' });
         expect(routeSpawnModeAndWaitForWebhook).toHaveBeenCalledOnce();
-        if (existingClone) {
+        if (handedOff) {
+          // It runs in its new place, and only then is the old one ended in its record.
+          expect(nativeExec).not.toHaveBeenCalled();
+          expect(committedSessionNetwork.fetchSessionByIdCompat.mock.invocationCallOrder.at(-1)).toBeGreaterThan(
+            vi.mocked(routeSpawnModeAndWaitForWebhook).mock.invocationCallOrder[0]!);
+        } else if (existingClone) {
           expect(JSON.stringify(vi.mocked(routeSpawnModeAndWaitForWebhook).mock.calls[0])).toContain(`\\"targetRoot\\":\\"${firstCheckoutPath}\\"`);
         }
         return;

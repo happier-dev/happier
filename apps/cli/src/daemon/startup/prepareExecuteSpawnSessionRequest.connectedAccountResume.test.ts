@@ -129,6 +129,51 @@ describe('connected-account session creation → inactive resume admission', () 
     });
   });
 
+  it.each([
+    ['chosen by the Machine policy', {}, { managedId: 'guest', workspaceRoot: '/controller/project', projectFiles: { kind: 'copy_once' } }],
+    ['named at its start', {}, { managedId: 'guest', workspaceRoot: '/guest/project' }],
+    ['handed off since', { managedPlacementEnded: true as const }, undefined],
+    ['being handed off', { directory: '/controller/other', attachMetadataIdentityPolicy: 'replace_with_runtime_identity' as const,
+      handoffStateTransfer: 'transfer' as const }, undefined],
+    ['opened in a chosen folder', { directory: '/controller/other', attachMetadataIdentityPolicy: 'replace_with_runtime_identity' as const },
+      { managedId: 'guest', workspaceRoot: '/controller/project', projectFiles: { kind: 'copy_once' } }],
+  ] as const)('reopens a Session in the sandbox it ran in (%s)', async (origin, moved, expected) => {
+    const placed = origin === 'named at its start'
+      ? { managedTargetPlacement: { managedId: 'guest', workspaceRoot: '/guest/project' } }
+      : { managedCreation: { homeId: 'home', managedId: 'guest', controller: { machineId: 'machine-connected', installationId: 'install' } },
+        managedCreationOrigin: 'machine_policy' as const, projectFiles: { kind: 'copy_once' as const } };
+    const correspondence = buildSessionCreationCorrespondence({
+      identity: { callerCreationNamespace: 'user', creationKey: 'sandboxed' },
+      recipe: { execution: { machineId: 'machine-connected', directory: { kind: 'path', path: '/controller/project' } },
+        organization: { folderId: null, tagIds: [] }, ...placed,
+        ...('managedPlacementEnded' in moved ? moved : {}),
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+    });
+    const { metadata } = createSessionMetadata({
+      flavor: 'codex', machineId: 'machine-connected', directory: '/controller/project', startedBy: 'daemon',
+      runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: {} },
+      launchControlMetadata: captureSessionLaunchControlMetadata({ processEnvironment: {} }),
+    });
+    const currentMetadata = { ...metadata, sessionCreationCorrespondenceV1: correspondence };
+    const owner = createSessionOwnerMetadataV1({ metadata: currentMetadata });
+    if (!owner.ok) throw new Error('Invalid resume fixture metadata');
+    network.fetchSessionByIdCompat.mockResolvedValue({ id: 'sandboxed-resume', active: false, seq: 1, encryptionMode: 'plain',
+      metadataVersion: 1, agentStateVersion: 0, agentState: null, dataEncryptionKey: null, metadataLayoutVersion: 1,
+      metadata: JSON.stringify(projectSessionSharedMetadataV1({ metadata: currentMetadata })),
+      ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata),
+    });
+    const prepared = await prepareExecuteSpawnSessionRequest({
+      request: { credentials: { token: 'synthetic-owner', encryption: null }, options: {
+        directory: '/controller/project', existingSessionId: 'sandboxed-resume',
+        ...('directory' in moved ? moved : {}),
+      } }, validateEnvVarRecordStrict,
+    });
+    if ('type' in prepared) throw new Error(`Reopening refused: ${JSON.stringify(prepared)}`);
+    expect(prepared.managedTargetPlacement).toEqual(expected);
+    expect(prepared.directory).toBe(origin === 'being handed off' ? '/controller/other' : '/controller/project');
+    expect(prepared.leavesPlacement).toBe(origin === 'being handed off' ? true : undefined);
+  });
+
   it.each(['flat', 'owner'] as const)('restores the accepted Team binding and current person permission on sparse %s resume and stale recovery', async layout => {
     const agentTargetKey = 'agent:happier.agent.codex/codex';
     const acceptedTeamCredentialBinding = { v: 1 as const, slot: { kind: 'provider_model' as const },

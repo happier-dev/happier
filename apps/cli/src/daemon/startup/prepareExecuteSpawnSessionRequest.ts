@@ -48,6 +48,7 @@ import {
 } from '@/session/services/spawnConnectedServicesDefaults';
 import { mergeSessionTeamCredentialBindingIntents, readTeamCredentialProviderModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { readRetainedSessionPlacement } from '@/session/creation/retainedSessionPlacement';
 
 /**
  * A requested Agent that is not installed in the current catalog is an invalid
@@ -79,6 +80,8 @@ export type PreparedExecuteSpawnSessionRequest = Readonly<{
     admittedPreset?: NonNullable<SpawnSessionOptions['sessionCreationCorrespondence']>['recipe']['admittedPresetSecretBindingsV1'];
     retainedPresetLaunch?: RetainedPresetLaunch;
     retainedInPlaceWorkspace?: NonNullable<SpawnSessionOptions['sessionCreationCorrespondence']>['recipe']['inPlaceWorkspace'];
+    /** Handed off out of its managed target: record that once it runs in its new place. */
+    leavesPlacement?: true;
     readExistingSessionMetadata?: () => Readonly<Record<string, unknown>> | null;
     catalogAgentId: CatalogAgentId | null;
     sessionModeDescriptor?: import('@happier-dev/agents').AgentSessionModeDescriptor | null;
@@ -223,10 +226,15 @@ export async function prepareExecuteSpawnSessionRequest(
         ownerMetadata,
         existingSessionWorkspacePath,
     } = backendIdentityResolution;
-    const { directory, directoryKind, sessionCreationTag } = resolvePreparedSessionDirectory({
-        options, normalizedExistingSessionId, ownerMetadata, existingSessionWorkspacePath,
-    });
     const retainedRecipe = ownerMetadata?.system?.sessionCreationCorrespondenceV1?.recipe;
+    // Only a handoff this Machine prepared takes a Session out of its sandbox. Whoever may open the Session may not
+    // choose to run it on this Machine, so another folder in the request is ignored and it goes on where it worked.
+    const staysPlaced = retainedRecipe !== undefined && !retainedRecipe.inPlaceWorkspace && options.handoffStateTransfer === undefined
+        && readRetainedSessionPlacement(retainedRecipe, options.directory, options.managedTargetPlacement) !== undefined;
+    const { directory, directoryKind, sessionCreationTag } = resolvePreparedSessionDirectory({
+        options: staysPlaced ? { ...options, attachMetadataIdentityPolicy: undefined } : options,
+        normalizedExistingSessionId, ownerMetadata, existingSessionWorkspacePath,
+    });
     const admittedPreset = normalizedExistingSessionId ? retainedRecipe?.admittedPresetSecretBindingsV1 : hostPreset;
     const retainedWorkspace = retainedRecipe?.inPlaceWorkspace;
     let persistedProviderResumeState: ReturnType<typeof readPersistedProviderResumeState>;
@@ -234,6 +242,8 @@ export async function prepareExecuteSpawnSessionRequest(
     const persistedMetadata = ownerMetadata && attachSnapshot
         ? projectSessionOwnerCompatibilityViewV1({ sharedMetadata: attachSnapshot.metadata, ownerMetadata })
         : attachSnapshot?.metadata ?? null;
+    const retainedPlacement = retainedRecipe ? readRetainedSessionPlacement(retainedRecipe, directory, options.managedTargetPlacement) : undefined;
+    const leavesPlacement = retainedPlacement !== undefined && !retainedWorkspace && !staysPlaced && !options.managedTargetPlacement;
     try {
         persistedProviderResumeState = readPersistedProviderResumeState(persistedMetadata);
     } catch (error) {
@@ -430,9 +440,8 @@ export async function prepareExecuteSpawnSessionRequest(
             resources?.status === 'ready' ? resources.policy.guard : undefined),
         directory,
         directoryKind: retainedWorkspace ? 'managed' : directoryKind,
-        ...(retainedWorkspace ? { retainedInPlaceWorkspace: retainedWorkspace, managedTargetPlacement: {
-            managedId: retainedWorkspace.managedId, workspaceRoot: retainedWorkspace.rootPath,
-        } } : {}),
+        ...(retainedWorkspace ? { retainedInPlaceWorkspace: retainedWorkspace } : {}),
+        ...(leavesPlacement ? { leavesPlacement: true as const } : retainedPlacement ? { managedTargetPlacement: retainedPlacement } : {}),
         ...(sessionCreationTag ? { sessionCreationTag } : {}),
         sessionId,
         existingSessionId,

@@ -8944,7 +8944,16 @@ channels and exits when the holder closes that connection.
     reattach met no relay attaches again. The restored relay is released at that runner's
     exit (a crash: the respawn places the Session anew). A reattached runner whose relay
     could not be restored and that leaves without a spare has its Agent ended in the
-    target (`endStranded`). Its end runs the
+    target (`endStranded`). A Session opened again later reads its
+    placement from its private creation record (`readRetainedSessionPlacement`):
+    the accepted in-place Workspace, the target its start named
+    (`recipe.managedTargetPlacement`), or the sandbox that Machine policy or a
+    preset chose (`managedCreation` with its origin). The request need not name
+    it, and `happier resume` in a terminal asks the Session's Machine to run it.
+    A fork goes on in its parent's target and files there. If the target or the folder
+    can't be reached, the start is refused; it never falls back to the Machine. Only a
+    handoff leaves the target, and that is recorded there (`managedPlacementEnded`) once
+    the Session runs in its new place. Its end runs the
     placement's Session-end steps (`onSessionEnd`), then the authority and relay end.
     Each call of the authority is its own provider operation (the Agents' held
     channels stay open next to finite calls).

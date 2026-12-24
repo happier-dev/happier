@@ -399,9 +399,27 @@ describe('Session placement on a managed target at spawn', () => {
         const launch = await deliverSessionTargetLaunch({ target, sessionKey: 'older', runnerEnvironment: {},
             materializedRoot: null, requestAuthMaterializedRoot: null, agentCommand: null, agent: null,
             workspace: { hostRoot: homedir(), targetRoot: homedir() }, onSessionEnd: () => undefined,
-            projectFiles: { activeServerDir: root, retainedCopy: true, resolveScmRegistry: async () => createScmBackendRegistry([]) } });
+            projectFiles: { activeServerDir: root, retainedCopyRoot: copied, resolveScmRegistry: async () => createScmBackendRegistry([]) } });
         expect(launch.workspace?.targetRoot).toBe(copied);
         expect(await readFile(join(copied, 'work.txt'), 'utf8')).toBe('older work');
+    });
+
+    it.each(['copy_once', 'sync'] as const)('goes on in the existing copy of a selected source without opening that source again (%s)', async kind => {
+        const root = await mkdtemp(join(tmpdir(), 'stp-source-')); directories.push(root);
+        const copied = join(root, 'accepted-copy'); await mkdir(copied); await writeFile(join(copied, 'work.txt'), 'unsaved');
+        const target = { ...(await fakeCustody().open({} as ManagedSessionTargetRequest)), home: root,
+            exec: async (command: string, signal: AbortSignal) => ({ status: 0, ...await promisify(execFileCallback)('sh', ['-c', command], { signal }) }),
+            openChannel: () => { throw new Error('No files may leave'); } };
+        // A reopened Session has no reviewed start, so its source can't be opened.
+        const refused = async () => { throw Object.assign(new Error('credential_scope_denied'), { code: 'credential_scope_denied' }); };
+        const launch = await deliverSessionTargetLaunch({ target, sessionKey: 'reopened', runnerEnvironment: {},
+            materializedRoot: null, requestAuthMaterializedRoot: null, agentCommand: null, agent: null,
+            workspace: { hostRoot: root, targetRoot: root }, onSessionEnd: () => undefined,
+            projectFiles: { activeServerDir: root, selection: kind === 'sync' ? { kind, mode: 'keep_synced' } : { kind }, retainedCopyRoot: copied,
+                projectFilesSourceWorkspace: { serverId: 'home', machineId: 'source', workspaceId: 'source', rootPath: '/source/project' },
+                prepareSource: refused, prepareSync: refused, resolveScmRegistry: async () => createScmBackendRegistry([]) } });
+        expect(launch.workspace).toEqual({ hostRoot: '/source/project', targetRoot: copied });
+        expect(await readFile(join(copied, 'work.txt'), 'utf8')).toBe('unsaved');
     });
 
     it('delivers the chosen project before launching and maps the Session to its materialized guest root', async () => {

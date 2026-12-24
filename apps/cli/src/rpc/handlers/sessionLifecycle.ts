@@ -733,7 +733,9 @@ export function registerPrivateSpawnSessionRpcHandlers(params: Readonly<{
         }
         let launchAccepted = false;
         let resumeContext = context;
-        let admittedSpawnData = parsed.data;
+        // Only the handoff this Machine prepared may say so: it takes a Session out of its sandbox.
+        const { handoffStateTransfer: _callerValue, ...callerSpawnData } = parsed.data;
+        let admittedSpawnData: typeof parsed.data = callerSpawnData;
         if (binding?.handoffContinuation) {
             const store = params.handoffTargetResume?.prepareJobStore;
             const job = await store?.findByHandoffId(binding.handoffContinuation.handoffId);
@@ -751,7 +753,7 @@ export function registerPrivateSpawnSessionRpcHandlers(params: Readonly<{
                 return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
                     errorMessage: 'Session handoff does not match the prepared native target' };
             }
-            if (job.prepareTargetRequest?.stateTransfer === 'existing') admittedSpawnData = { ...parsed.data, handoffStateTransfer: 'existing' };
+            admittedSpawnData = { ...callerSpawnData, handoffStateTransfer: job.prepareTargetRequest?.stateTransfer ?? 'transfer' };
             resumeContext = { ...context!, beforeSessionRunnerLaunch: async () => {
                 if (context?.signal.aborted) return false;
                 try {
@@ -786,7 +788,11 @@ export function registerPrivateSpawnSessionRpcHandlers(params: Readonly<{
                     return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
                         errorMessage: 'Session handoff does not match the prepared native target' };
                 }
-                admittedSpawnData = { ...parsed.data, handoffStateTransfer: 'existing' };
+                admittedSpawnData = { ...callerSpawnData, handoffStateTransfer: 'existing' };
+            } else if (request && request.sessionId === parsed.data.sessionId && request.targetMachineId === targetMachineId
+                && job?.status.status === 'ready_for_cutover'
+                && matchesPreparedHandoffNativeTarget(parsed.data, job.prepareTargetResult)) {
+                admittedSpawnData = { ...callerSpawnData, handoffStateTransfer: 'transfer' };
             }
         }
         const admission = context?.machineAdmission;

@@ -1,3 +1,4 @@
+import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import { mkdtemp, readdir, realpath, rm } from 'node:fs/promises';
@@ -223,9 +224,17 @@ describe('happier resume --background (integration)', () => {
     { where: 'on a Machine shared with this person', machineOwner: 'account-machine-owner', path: '/v1/actions/session.open/execution-authorization',
       read: (request: unknown) => (request as { envelope: unknown }).envelope },
     { where: 'on their own Machine', machineOwner: undefined, path: '/v1/actions/session.open', read: (request: unknown) => request },
-  ])('asks Home to reopen the Session as this person $where', async ({ machineOwner, path, read }) => {
+    // Its Agent belongs in that sandbox, so this terminal must not run it, asked for or not.
+    { where: 'in its sandbox without --background', machineOwner: undefined, path: '/v1/actions/session.open', read: (request: unknown) => request,
+      sandbox: { managedId: 'guest', workspaceRoot: '/workspace' } },
+  ])('asks Home to reopen the Session as this person $where', async ({ machineOwner, path, read, sandbox }) => {
     const sessionId = 'sess_background_resume';
     const home = await startSessionCommandHome(mockIo, { sessionId, mode: 'plain', ...(machineOwner ? { machineOwner } : {}),
+      ...(sandbox ? { metadata: { claudeSessionId: 'vendor-session', sessionCreationCorrespondenceV1: buildSessionCreationCorrespondence({
+        identity: { callerCreationNamespace: 'user', creationKey: 'sandboxed' },
+        recipe: { execution: { machineId: SESSION_MACHINE_ID, directory: { kind: 'path', path: '/tmp' } }, organization: { folderId: null, tagIds: [] },
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, managedTargetPlacement: sandbox },
+      }) } } : {}),
       answer: () => ({ ok: false, errorCode: 'FORBIDDEN', error: 'Forbidden' }) });
     try {
       const { handleResumeCommand } = await import('./resume');
@@ -233,7 +242,7 @@ describe('happier resume --background (integration)', () => {
         provenance: { v: 1, kind: 'account', authority: 'present_user' } };
       const launchForeground = vi.fn(async () => async () => {});
       // This Home refuses, as after a share has ended: its own reason reaches the person and nothing starts here.
-      await expect(handleResumeCommand(['--background', sessionId], {
+      await expect(handleResumeCommand([...(sandbox ? [] : ['--background']), sessionId], {
         readCredentialsFn: async () => ({ credentialProvenance: 'stored_session', encryption: null,
           token: `e30.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.sig` }),
         resolveAgentHandlerFn: launchForeground,

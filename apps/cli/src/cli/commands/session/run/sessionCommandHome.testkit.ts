@@ -36,6 +36,8 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
   /** Another person's Account that owns the Session's Machine; the signed-in person is its guest. */
   machineOwner?: string;
   actions?: Readonly<Record<string, unknown>>;
+  /** Private facts of the stored Session beside its folder, Agent and Machine. */
+  metadata?: Readonly<Record<string, unknown>>;
   answer: (call: SessionRpcCall) => unknown;
 }>) {
   const mode = options.mode ?? 'e2ee';
@@ -43,7 +45,7 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
   const contentKey = new Uint8Array(32).fill(3);
   const machineKey = new Uint8Array(32).fill(8);
   const settings = { schemaVersion: 2, actionsSettingsV1: { v: 1, actions: options.actions ?? {} } };
-  const metadata = { path: '/tmp', flavor: 'claude', machineId: SESSION_MACHINE_ID };
+  const metadata = { path: '/tmp', flavor: 'claude', machineId: SESSION_MACHINE_ID, ...options.metadata };
   const dataEncryptionKey = encrypted ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({
     purpose: 'session', suite: 'legacy', dataKey: contentKey, recipientPublicKey: deriveBoxPublicKeyFromSeed(machineKey),
     randomBytes: (length) => new Uint8Array(length).fill(5),

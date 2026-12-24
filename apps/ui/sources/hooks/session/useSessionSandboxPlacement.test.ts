@@ -26,6 +26,11 @@ describe('Session sandbox placement', () => {
     expect(readSessionSandboxPlacement({ metadata: { sessionCreationCorrespondenceV1: { ...correspondence, recipe } } })).toBeNull();
   });
 
+  it('stops naming the sandbox once the Session was handed off out of it', () => {
+    expect(readSessionSandboxPlacement({ metadata: { sessionCreationCorrespondenceV1: { ...correspondence,
+      recipe: { ...correspondence.recipe, managedPlacementEnded: true } } } })).toBeNull();
+  });
+
   it('does not borrow a shared metadata reference when its owner view is unavailable', () => {
     const metadata = { sessionCreationCorrespondenceV1: correspondence };
     expect(readSessionSandboxPlacement({ metadataLayoutVersion: 1, metadata, ownerMetadataView: null })).toBeNull();

@@ -4365,7 +4365,7 @@ export function createDaemonControlApp({
             mergeSpawnSessionOptions(
               spawnNonce ? { ...requestBody, spawnNonce } : requestBody,
               normalizedExistingSessionId ? { existingSessionId: normalizedExistingSessionId } : {},
-              normalizedExistingSessionId ? { omit: ['sessionId'] } : {},
+              { omit: normalizedExistingSessionId ? ['sessionId', 'handoffStateTransfer'] : ['handoffStateTransfer'] },
             ) as SpawnSessionOptions,
           );
         } catch (error) {

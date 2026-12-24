@@ -451,7 +451,51 @@ describe('createReplayForkSession', () => {
     }));
   });
 
-  it('refuses a legacy native fork for an in-place guest without invoking its provider hook', async () => {
+  it.each([
+    ['the files its parent works in', {
+      projectFiles: { kind: 'copy_once' as const },
+      projectFilesOrigin: { sourceWorkspace: { serverId: 'home', machineId: 'controller', workspaceId: 'source', rootPath: '/controller/project' },
+        targetWorkspace: { v: 2 as const, kind: 'managed' as const, serverId: 'home', managedId: 'guest', workspaceId: 'copy',
+          controller: { machineId: 'controller', installationId: 'install' }, rootPath: '/guest/copy' }, contentPolicyDigest: 'b'.repeat(64) },
+    }, { managedId: 'guest', workspaceRoot: '/guest/copy', projectFiles: { kind: 'none' } }],
+    ['the copy its parent folder finds again', { projectFiles: { kind: 'copy_once' as const } },
+      { managedId: 'guest', workspaceRoot: '/controller/project', projectFiles: { kind: 'copy_once' } }],
+    ['the folder its parent started in', {}, { managedId: 'guest', workspaceRoot: '/controller/project' }],
+    ['this Machine after the parent was handed off', { managedPlacementEnded: true as const }, undefined],
+  ])('forks a Session of a managed target into %s', async (_where, recorded, placement) => {
+    const spawnSession = vi.fn<ForkSpawnSession>().mockResolvedValue({ type: 'success', sessionId: 'child-session' });
+    const credentials = { token: 'token', encryption: { type: 'legacy' as const, secret: new Uint8Array([1]) } };
+    const parentMetadata = {
+      flavor: 'grok', path: '/controller/project', machineId: 'controller',
+      sessionCreationCorrespondenceV1: buildSessionCreationCorrespondence({
+        identity: { sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'test', creationKey: 'placed-parent' }) },
+        recipe: {
+          execution: { machineId: 'controller', directory: { kind: 'path', path: '/controller/project' } },
+          organization: { folderId: null, tagIds: [] },
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.grok', localId: 'grok' } },
+          managedCreationOrigin: 'machine_policy',
+          managedCreation: { homeId: 'home', managedId: 'guest', controller: { machineId: 'controller', installationId: 'install' } },
+          ...recorded,
+        },
+      }),
+    };
+    const forkBackendResolution = await resolveSessionForkBackendTarget({ credentials, parentMetadata });
+    if (!forkBackendResolution.ok) throw new Error(forkBackendResolution.errorMessage);
+    const result = await withReplayHome('controller', () => createReplayForkSession({
+      credentials, parentSessionId: 'parent-session', parentMetadata, directory: '/controller/project',
+      effectiveCutoffSeqInclusive: 3, spawnNonce: 'fork-placed', forkPointType: 'latest', replaySummaryRunner: null,
+      replayMaxSeedChars: undefined, maxTextChars: undefined, forkBackendResolution,
+      inheritedForkOverrides: { metadata: {}, spawn: {} }, forkSurface: null, spawnSession,
+    }));
+    expect(result).toEqual({ ok: true, childSessionId: 'child-session' });
+    const request = spawnSession.mock.calls[0]?.[0];
+    expect(request?.managedTargetPlacement).toEqual(placement);
+    expect(request?.directory).toBe('/controller/project');
+    // The child keeps the place in its own record, so reopening the child returns there too.
+    expect(request?.sessionCreationCorrespondence?.recipe.managedTargetPlacement).toEqual(placement);
+  });
+
+  it.each(['in place', 'by Machine policy'] as const)('refuses a legacy native fork of a guest placed %s without invoking its provider hook', async placed => {
     const inPlaceWorkspace = {
       v: 2, kind: 'managed', serverId: 'home', managedId: 'guest', workspaceId: 'workspace',
       controller: { machineId: 'controller', installationId: 'install' }, rootPath: '/guest/shared',
@@ -467,7 +511,8 @@ describe('createReplayForkSession', () => {
             execution: { machineId: 'controller', directory: { kind: 'managed' } },
             organization: { folderId: null, tagIds: [] },
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.gemini', localId: 'gemini' } },
-            inPlaceWorkspace,
+            ...(placed === 'in place' ? { inPlaceWorkspace } : { managedCreationOrigin: 'machine_policy' as const,
+              managedCreation: { homeId: 'home', managedId: 'guest', controller: inPlaceWorkspace.controller } }),
           },
         }),
       }),

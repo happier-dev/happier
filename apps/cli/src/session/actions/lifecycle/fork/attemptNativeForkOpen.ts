@@ -156,6 +156,11 @@ export async function attemptNativeForkOpen(params: Readonly<{
     const birth = prepareForkSessionBirth(params, { directory: params.directory, profile: launchProfile,
         permissionMode: params.inheritedForkOverrides.spawn.permissionMode });
     const workspace = birth?.sessionCreationCorrespondence?.recipe.inPlaceWorkspace;
+    if (birth?.managedTargetPlacement && !workspace) {
+        // The parent's own Agent folder in its target ends with it, so its child can only replay.
+        return { ok: false, errorCode: 'agent_session_fork_unavailable', effectAttempted: false,
+            errorMessage: 'A Session in a sandbox forks with Replay' };
+    }
     const nativeForkSource: NativeForkSource = Object.freeze({
         sessionId: params.parentSessionId,
         providerSessionId,

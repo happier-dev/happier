@@ -506,6 +506,7 @@ const authority = createManagedProviderOperationAuthority({ purposeBindingOwner:
         }
         const input = SessionSpawnNewInputV2Schema.parse({ creationKey: 'isolation-spawn',
             executionTarget: { serverId: configuration.activeServerId, machineId: 'controller' }, directory: { kind: 'path', path: '/tmp' },
+            ...(nativeSandbox === 'supported' ? { managedTargetPlacement: { managedId: 'named-by-the-start', workspaceRoot: '/workspace' } } : {}),
             ...(nativeSandbox === 'deferred-clone' ? { sessionPlacement: { kind: 'machine',
                 target: { serverId: configuration.activeServerId, machineId: 'controller' },
                 projectFilesSource: { target: { serverId: configuration.activeServerId, machineId: 'controller' }, directory: '/chosen/source' } } } : {}),
@@ -672,6 +673,9 @@ const authority = createManagedProviderOperationAuthority({ purposeBindingOwner:
         expect(machine.enrolledMachineId).toBeUndefined();
         expect(launched).toHaveLength(1);
         expect(launched[0]).toMatchObject({ nativeSandbox: 'on' });
+        // Machine policy decides the place, so its record never sends a reopened Session to the one the start named.
+        expect(launched[0]).toHaveProperty('sessionCreationCorrespondence.recipe.managedCreation');
+        expect(launched[0]).not.toHaveProperty('sessionCreationCorrespondence.recipe.managedTargetPlacement');
         if (nativeSandbox === 'deferred-clone') expect(launched[0]).toMatchObject({
             managedTargetPlacement: { projectFiles: { kind: 'git_clone', branch: 'feature/original', source: { repository: { nameWithOwner: 'owner/original' } } } },
             sessionCreationCorrespondence: { recipe: { projectFiles: { kind: 'git_clone', branch: 'feature/original', source: { repository: { nameWithOwner: 'owner/original' } } } } },

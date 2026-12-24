@@ -2207,7 +2207,7 @@ describe('createCliActionDeps hook dispatch', () => {
     expect(createSpawnedSession).toHaveBeenCalledWith(expect.objectContaining({ placementOrigin }));
   });
 
-  it('forwards an admitted managed-target placement to the daemon spawn', async () => {
+  it('forwards an admitted managed-target placement to the daemon spawn and keeps it in the Session record', async () => {
     const managedTargetPlacement = { managedId: 'managed-1', workspaceRoot: '/workspace' };
     createSpawnedSession.mockResolvedValue({
       disposition: 'created',
@@ -2253,7 +2253,8 @@ describe('createCliActionDeps hook dispatch', () => {
       actionCaller: { kind: 'host' },
     });
 
-    expect(createSpawnedSession).toHaveBeenCalledWith(expect.objectContaining({ managedTargetPlacement }));
+    expect(createSpawnedSession).toHaveBeenCalledWith(expect.objectContaining({ managedTargetPlacement,
+      sessionCreationCorrespondence: expect.objectContaining({ recipe: expect.objectContaining({ managedTargetPlacement }) }) }));
   });
 
   it('omits cosmetic pool origin before dispatch when the remote target lacks support', async () => {

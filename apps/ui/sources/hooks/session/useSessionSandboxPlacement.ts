@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { SessionCreationCorrespondenceV1ReadSchema,
-  type SessionManagedCreationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+  type SessionCreationCorrespondenceV1, type SessionManagedCreationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { useSessionSelector } from '@/sync/store/hooks';
 
@@ -12,11 +12,16 @@ export type SessionManagedPlace =
   | Readonly<{ kind: 'sandbox'; managedId: string; controllerMachineId: string | null }>
   | Readonly<{ kind: 'workspace'; managedId: string; controllerMachineId: string; agent: 'workspace' | 'controller' }>;
 
+/** A Session handed off out of its sandbox no longer works there. */
+function readPolicySandbox(recipe: SessionCreationCorrespondenceV1['recipe']): SessionManagedCreationV1 | undefined {
+  return recipe.managedCreationOrigin === 'machine_policy' && !recipe.managedPlacementEnded ? recipe.managedCreation : undefined;
+}
+
 function placeFromOwnerCorrespondence(correspondence: unknown): SessionManagedPlace | null {
   const parsed = SessionCreationCorrespondenceV1ReadSchema.safeParse(correspondence);
   if (!parsed.success) return null;
   const { recipe } = parsed.data;
-  const sandbox = recipe.managedCreationOrigin === 'machine_policy' ? recipe.managedCreation : undefined;
+  const sandbox = readPolicySandbox(recipe);
   if (sandbox) return { kind: 'sandbox', managedId: sandbox.managedId, controllerMachineId: sandbox.controller?.machineId ?? null };
   const inPlace = recipe.inPlaceWorkspace;
   return inPlace ? { kind: 'workspace', managedId: inPlace.managedId, controllerMachineId: inPlace.controller.machineId,
@@ -25,8 +30,7 @@ function placeFromOwnerCorrespondence(correspondence: unknown): SessionManagedPl
 
 function placementFromOwnerCorrespondence(correspondence: unknown): SessionManagedCreationV1 | null {
   const parsed = SessionCreationCorrespondenceV1ReadSchema.safeParse(correspondence);
-  return parsed.success && parsed.data.recipe.managedCreationOrigin === 'machine_policy'
-    ? parsed.data.recipe.managedCreation ?? null : null;
+  return parsed.success ? readPolicySandbox(parsed.data.recipe) ?? null : null;
 }
 
 /** The retained relationship is display data, never authorization to enter the Sandbox. */

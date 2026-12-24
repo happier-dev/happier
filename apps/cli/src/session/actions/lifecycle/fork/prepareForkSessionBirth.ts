@@ -7,9 +7,10 @@ import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadat
 import type { SessionCreationTagV1 } from '@happier-dev/protocol';
 import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
+import { readForkedSessionPlacement } from '@/session/creation/retainedSessionPlacement';
 import type { ForkBackendResolution } from './forkLifecycleTypes';
 
-/** Give managed allocations and native children with a launch profile their own birth provenance. */
+/** Give managed allocations, children of a Session in a managed target and native children with a launch profile their own birth provenance. */
 export function prepareForkSessionBirth(input: Readonly<{
   parentSessionId: string;
   parentMetadata: Record<string, unknown>;
@@ -27,8 +28,10 @@ export function prepareForkSessionBirth(input: Readonly<{
   const parentRecipe = correspondence?.recipe;
   const inPlaceWorkspace = parentRecipe?.inPlaceWorkspace;
   const managed = inPlaceWorkspace !== undefined || readSessionDirectoryKind(input.parentMetadata) === 'managed';
-  const { agentTarget } = input.forkBackendResolution;
-  if (!managed && (!parentRecipe || !nativeLaunch?.profile || !agentTarget)) return null;
+  // The child's Agent belongs in the parent's managed target too, never on the Machine itself.
+  const placement = parentRecipe ? readForkedSessionPlacement(parentRecipe, input.directory) : undefined;
+  const agentTarget = input.forkBackendResolution.agentTarget ?? (placement ? parentRecipe?.agentTarget : undefined);
+  if (!managed && !placement && (!parentRecipe || !nativeLaunch?.profile || !agentTarget)) return null;
 
   const sessionCreationTag = deriveSessionCreationTagV1({ callerCreationNamespace: `session.fork:${input.parentSessionId}`, creationKey: input.spawnNonce });
   const directory = nativeLaunch?.directory ?? input.directory;
@@ -48,12 +51,13 @@ export function prepareForkSessionBirth(input: Readonly<{
       ...(parentRecipe.codingPromptBehaviorOverrides !== undefined
         ? { codingPromptBehaviorOverrides: parentRecipe.codingPromptBehaviorOverrides } : {}),
       ...(admittedPreset ? { admittedPresetSecretBindingsV1: admittedPreset } : {}),
-      ...(inPlaceWorkspace ? { inPlaceWorkspace } : {}),
+      ...(inPlaceWorkspace ? { inPlaceWorkspace } : placement ? { managedTargetPlacement: placement } : {}),
     },
   }) : undefined;
   const birth = {
     sessionCreationTag,
     ...(sessionCreationCorrespondence ? { sessionCreationCorrespondence } : {}),
+    ...(placement ? { managedTargetPlacement: placement } : {}),
     ...(nativeLaunch?.profile ? {
       spawnActionContext: { surface: 'rpc' as const, ...(admittedPreset ? { admittedPresetSecretBindingsV1: admittedPreset } : {}) },
     } : {}),
@@ -62,9 +66,7 @@ export function prepareForkSessionBirth(input: Readonly<{
 
   const prepared = createManagedSessionDirectories().prepareForCreation({ sessionCreationTag });
   const base = { ...birth, directory: prepared.directory, directoryKind: 'managed' as const };
-  if (inPlaceWorkspace) {
-    return { ...base, managedTargetPlacement: { managedId: inPlaceWorkspace.managedId, workspaceRoot: inPlaceWorkspace.rootPath } };
-  }
+  if (placement) return base;
   const sourceSessionCreationTag = correspondence?.sessionCreationTag;
   return {
     ...base,

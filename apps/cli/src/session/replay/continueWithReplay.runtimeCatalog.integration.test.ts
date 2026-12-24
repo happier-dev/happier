@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SpawnSessionOptions } from '@/rpc/handlers/registerSessionHandlers';
 import { SPAWN_SESSION_ERROR_CODES } from '@/rpc/handlers/registerSessionHandlers';
 import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { createCurrentSessionProjectionRecordFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 
 const mocks = vi.hoisted(() => ({
@@ -33,6 +34,7 @@ vi.mock('@/session/transport/http/sessionsHttp', async (importOriginal) => ({
   getOrCreateSessionByTag: (...args: unknown[]) => mocks.getOrCreateSessionByTag(...args),
   fetchSessionOrganizationPlacement: (...args: unknown[]) => mocks.fetchSessionOrganizationPlacement(...args),
   fetchSessionByIdCompat: (...args: unknown[]) => mocks.fetchSessionByIdCompat(...args),
+  lookupSessionsByTags: async () => ({ state: 'available', sessions: [] }),
 }));
 
 vi.mock('@/auth/validateStoredAuthTokenAgainstActiveServer', () => ({
@@ -150,6 +152,27 @@ describe('continueSessionWithReplay canonical creation delegation', () => {
     // The launched runner attaches to the row the canonical creator committed;
     // it never creates a second one.
     expect(spawnSession.mock.calls[0]?.[0].existingSessionId).toBe('replay-child');
+  });
+
+  it('continues a Session of a sandbox inside that sandbox, not in the folder the request names', async () => {
+    const recipePlacement = { managedId: 'guest', workspaceRoot: '/workspace' };
+    const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: { token: 'token', encryption: null },
+      accountEncryptionMode: 'plain', storedContentMode: 'plain', agentState: null, metadata: { path: '/tmp/project', host: 'fixture-host', flavor: 'codex',
+        sessionCreationCorrespondenceV1: buildSessionCreationCorrespondence({ identity: { callerCreationNamespace: 'user', creationKey: 'sandboxed-source' },
+          recipe: { execution: { machineId: 'machine-1', directory: { kind: 'path', path: '/tmp/project' } }, organization: { folderId: null, tagIds: [] },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, managedTargetPlacement: recipePlacement } }) } });
+    mocks.fetchSessionByIdCompat.mockResolvedValue(createCurrentSessionProjectionRecordFixture({
+      ...createSessionNotificationContextFixture('parent-session'), encryptionMode: 'plain',
+      metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
+      ownerMetadata: fields.ownerMetadata, agentState: fields.agentState }));
+    const spawnSession = vi.fn(async (_options: SpawnSessionOptions) => ({ type: 'success', sessionId: 'replay-child' } as const));
+    // Naming the approval profile must not skip reading where the source ran.
+    expect(await continueSessionWithReplay({ directory: '/tmp/elsewhere', approvalProfileId: null,
+      backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
+      replay: { previousSessionId: 'parent-session', strategy: 'recent_messages' } }, { spawnSession }))
+      .toEqual({ type: 'success', sessionId: 'replay-child' });
+    expect(spawnSession.mock.calls[0]?.[0]).toMatchObject({ directory: '/tmp/project', managedTargetPlacement: recipePlacement,
+      sessionCreationCorrespondence: { recipe: { managedTargetPlacement: recipePlacement } } });
   });
 
   it('preserves media continuity for a source that referenced Session media', async () => {

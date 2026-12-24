@@ -30,7 +30,7 @@ import { SessionDiscussionParticipantV1Schema } from './sessionDiscussionPartici
 import { SessionAuthoringSelectionFieldsV1 } from '../authoring/selectionFieldsV1.js';
 import { ManagedWorkspaceAddressV2Schema, WorkspaceAddressV2Schema } from '../../workspaces/workspaceRefV1.js';
 import { ResolvedSessionProjectFilesV1Schema } from '../../machines/machineIsolationV1.js';
-import { SessionInPlaceWorkspaceSelectionV1Schema } from './sessionPlacementSelectionV1.js';
+import { SessionInPlaceWorkspaceSelectionV1Schema, SessionManagedTargetPlacementV1Schema } from './sessionPlacementSelectionV1.js';
 import { SessionProjectFilesSourceV1Schema } from './sessionProjectFilesSourceV1.js';
 import { WorkspaceManifestSchema } from '../../workspaces/manifestSchema.js';
 import { WorkspaceContentPolicyV1Schema } from '../control/handoff/workspaceSyncSchemas.js';
@@ -142,6 +142,10 @@ const createSessionCreationImmutableRecipeSchema = () => z.strictObject({
   inPlaceWorkspace: z.optional(z.extend(ManagedWorkspaceAddressV2Schema, {
     agent: SessionInPlaceWorkspaceSelectionV1Schema.shape.agent,
   })),
+  /** The target a start named itself, kept so that reopening returns there. A cloned checkout replaces its folder. */
+  managedTargetPlacement: z.optional(SessionManagedTargetPlacementV1Schema),
+  /** Handed off out of the target it was created in; that target no longer takes it back. */
+  managedPlacementEnded: z.optional(z.literal(true)),
   projectFiles: z.optional(ResolvedSessionProjectFilesV1Schema),
   projectFilesSource: z.optional(SessionProjectFilesSourceV1Schema),
   projectFilesOrigin: z.optional(SessionProjectFilesOriginV1Schema),
@@ -247,7 +251,13 @@ export function sessionCreationCorrespondenceMatchesV1(
   const parsedRight = SessionCreationCorrespondenceV1ReadSchema.safeParse(right);
   return parsedLeft.success
     && parsedRight.success
+    && namesSameTarget(parsedLeft.data.recipe.managedTargetPlacement, parsedRight.data.recipe.managedTargetPlacement)
     && JSON.stringify(semanticCorrespondence(parsedLeft.data)) === JSON.stringify(semanticCorrespondence(parsedRight.data));
+}
+
+/** The folder follows the checkout made there; a record from before the target was kept says nothing. */
+function namesSameTarget(left?: Readonly<{ managedId: string }>, right?: Readonly<{ managedId: string }>): boolean {
+  return !left || !right || left.managedId === right.managedId;
 }
 
 function semanticCorrespondence(value: SessionCreationCorrespondenceV1) {
@@ -256,6 +266,8 @@ function semanticCorrespondence(value: SessionCreationCorrespondenceV1) {
   const {
     projectFilesOrigin: _materializedOrigin,
     managedGitCheckout: _materializedCheckout,
+    managedTargetPlacement: _materializedPlacement,
+    managedPlacementEnded: _handedOff,
     // Re-added below in one position, so presence alone cannot change the comparison.
     codingPromptBehaviorOverrides: _promptOverrides,
     inPlaceWorkspace,

@@ -1,11 +1,11 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { ManagedMachinePresetIdentityV1Schema } from '../../machines/managed/managedMachinePresetIdentityV1.js';
-import { MachineIsolationConfiguredSandboxV1Schema, MachineIsolationSandboxWorkChoiceV1Schema, SessionProjectFilesV1Schema } from '../../machines/machineIsolationV1.js';
+import { MachineIsolationConfiguredSandboxV1Schema, MachineIsolationSandboxWorkChoiceV1Schema, ResolvedSessionProjectFilesV1Schema, SessionProjectFilesV1Schema } from '../../machines/machineIsolationV1.js';
 export { SessionProjectFilesV1Schema, type SessionProjectFilesV1 } from '../../machines/machineIsolationV1.js';
 import { SessionExecutionTargetV1Schema } from './sessionExecutionTargetV1.js';
 import { SessionProjectFilesSourceV1Schema } from './sessionProjectFilesSourceV1.js';
-import { ManagedWorkspaceAddressV2Schema } from '../../workspaces/workspaceRefV1.js';
+import { ManagedWorkspaceAddressV2Schema, WorkspaceAddressV1Schema } from '../../workspaces/workspaceRefV1.js';
 import type { SessionProjectFilesV1 } from '../../machines/machineIsolationV1.js';
 export { SessionProjectFilesSourceV1Schema, type SessionProjectFilesSourceV1 } from './sessionProjectFilesSourceV1.js';
 
@@ -33,6 +33,21 @@ export const SessionInPlaceWorkspaceSelectionV1Schema = lazyZodSchema(() => z.st
   workspace: ManagedWorkspaceAddressV2Schema,
   agent: z.optional(z.enum(['workspace', 'controller'])),
 }));
+
+/**
+ * Run this Session's Agent inside one of the person's managed targets (a container or
+ * sandbox row they hold). The spawn directory maps onto `workspaceRoot` inside the target.
+ * An Agent-originated placement asks the person first unless they waived it in Action settings.
+ */
+export const SessionManagedTargetPlacementV1Schema = lazyZodSchema(() => z.strictObject({
+  managedId: z.string().check(z.trim(), z.minLength(1)),
+  workspaceRoot: z.string().check(z.trim(), z.minLength(1)),
+  projectFiles: z.optional(ResolvedSessionProjectFilesV1Schema),
+  projectFilesSource: z.optional(SessionProjectFilesSourceV1Schema),
+  /** Source locator opened by the parent Action's reviewed Project admission. */
+  projectFilesSourceWorkspace: z.optional(WorkspaceAddressV1Schema),
+}));
+export type SessionManagedTargetPlacementV1 = z.infer<typeof SessionManagedTargetPlacementV1Schema>;
 
 /** The saved selection retains the owning Machine's qualified configured entry. */
 export const SessionConfiguredSandboxSelectionV1Schema = lazyZodSchema(() => z.extend(

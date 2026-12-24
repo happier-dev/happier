@@ -2,7 +2,8 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SessionMetadataTuplePatchV1Schema, V2SessionByIdResponseSchema } from '@happier-dev/protocol';
-import { buildSessionCreationCorrespondence, type SessionProjectFilesOriginV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { buildSessionCreationCorrespondence, sessionCreationCorrespondenceMatchesV1, type SessionProjectFilesOriginV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import type { SessionManagedTargetPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { SessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -16,9 +17,10 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { createPlainProjectAccountRefRow, createProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
+import { readRetainedSessionPlacement } from '@/session/creation/retainedSessionPlacement';
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { persistSessionProjectFilesOrigin, retainImplicitManagedProjectFilesOrigin, withSessionProjectFilesOrigin,
-  retainManagedGitCheckoutWorkspace, persistSessionManagedGitCheckout } from './sessionProjectFilesOrigin';
+  retainManagedGitCheckoutWorkspace, persistSessionManagedGitCheckout, persistSessionPlacementCheckout, persistSessionPlacementEnded } from './sessionProjectFilesOrigin';
 
 // Home HTTP is the boundary. The owner-envelope codec, metadata tuple mutation,
 // stored recipe and copied-base codec are real.
@@ -41,13 +43,14 @@ const origin = (sourceRoot = 'C:\\Users\\person\\project'): SessionProjectFilesO
   ...{ contentPolicyDigest: originalPolicyDigest },
 });
 
-function createHome(encrypted?: Readonly<{ credentials: StoredCredentials; dataKey: Uint8Array; dataEncryptionKey: string }>) {
+function createHome(encrypted?: Readonly<{ credentials: StoredCredentials; dataKey: Uint8Array; dataEncryptionKey: string }>, placement?: SessionManagedTargetPlacementV1) {
+  const born = correspondence();
   const ownerCredentials = encrypted?.credentials ?? credentials;
   const mode = encrypted ? 'e2ee' : 'plain';
   const currentness = createAccountEncryptionCurrentnessRequestFixture(ownerCredentials);
   const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }), credentials: ownerCredentials, accountEncryptionMode: mode,
     ...(encrypted ? { storedContentMode: 'e2ee' as const, encryptionKey: encrypted.dataKey, encryptionVariant: 'dataKey' as const } : { storedContentMode: 'plain' as const }),
-    metadata: createTestMetadata({ sessionCreationCorrespondenceV1: correspondence() }), agentState: null });
+    metadata: createTestMetadata({ sessionCreationCorrespondenceV1: placement ? { ...born, recipe: { ...born.recipe, managedTargetPlacement: placement } } : born }), agentState: null });
   let raw = createSessionRecordFixture({ id: 'same-session', encryptionMode: mode, metadataLayoutVersion: 1,
     ...(encrypted ? { dataEncryptionKey: encrypted.dataEncryptionKey } : {}),
     metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata,
@@ -137,6 +140,21 @@ describe('native copied Project files retained by the existing Session recipe ow
         recipe: { managedGitCheckout: checkout } } } });
       expect(raw().ownerMetadata).toBeDefined();
     } finally { withdrawActiveProjectAccountRowsSnapshot(); }
+  });
+  it('lets a Session placed by its own start reopen in the checkout it cloned instead of cloning again', async () => {
+    createHome(undefined, { managedId: 'sandbox', workspaceRoot: '/workspace', projectFiles: { kind: 'git_clone', branch: 'main', source: {
+      provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+      repository: { nameWithOwner: 'owner/project', cloneUrl: 'https://github.com/owner/project.git' }, protocol: 'https' } } });
+    const retained = await persistSessionPlacementCheckout({ credentials, sessionId: 'same-session', checkoutPath: '/guest/workspaces/session-1' });
+    expect(readRetainedSessionPlacement(retained.correspondence.recipe, '/source/project')).toEqual({
+      managedId: 'sandbox', workspaceRoot: '/guest/workspaces/session-1', projectFiles: { kind: 'none' } });
+    await persistSessionPlacementEnded({ credentials, sessionId: 'same-session' });
+    const { correspondence: handedOff } = await persistSessionPlacementCheckout({ credentials, sessionId: 'same-session', checkoutPath: '/guest/workspaces/session-1' });
+    expect(readRetainedSessionPlacement(handedOff.recipe, '/source/project')).toBeUndefined();
+    // Creating it again under the same key still finds this Session, but never one that names another target.
+    const named = (managedId: string) => ({ ...correspondence(), recipe: { ...correspondence().recipe, managedTargetPlacement: { managedId, workspaceRoot: '/workspace' } } });
+    expect(sessionCreationCorrespondenceMatchesV1(handedOff, named('sandbox'))).toBe(true);
+    expect(sessionCreationCorrespondenceMatchesV1(handedOff, named('other-sandbox'))).toBe(false);
   });
   it('retains the actual endpoints of an implicit managed Copy once in the owner recipe', async () => {
     const serverId = 'srv_implicit_copy';

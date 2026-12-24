@@ -402,8 +402,8 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
     workspace: Readonly<{ hostRoot: string; targetRoot: string }>;
     /** The admitted Project files choice; absent selection means Copy once. */
     projectFiles?: Readonly<{ selection?: SessionProjectFilesV1; activeServerDir: string;
-        /** This Session already works in a copy made at its creation. */
-        retainedCopy?: true;
+        /** The copy this Session was given at its creation. It holds the person's work, so a reopened Session goes on there. */
+        retainedCopyRoot?: string;
         /** The Git checkout this Session recorded in this target. It holds the person's work, so a reopened Session goes on there. */
         retainedGitCheckoutPath?: string;
         resolveScmRegistry?(signal: AbortSignal): Promise<ScmBackendRegistry>;
@@ -585,7 +585,7 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
  */
 async function startsInHomeFolderOnly(files: NonNullable<Parameters<typeof deliverSessionTargetLaunch>[0]['projectFiles']>,
     hostRoot: string): Promise<boolean> {
-    if (files.retainedCopy || files.projectFilesSource || files.projectFilesSourceWorkspace || files.selection?.kind === 'git_clone') return false;
+    if (files.retainedCopyRoot || files.projectFilesSource || files.projectFilesSourceWorkspace || files.selection?.kind === 'git_clone') return false;
     return await realpath(hostRoot) === await realpath(homedir());
 }
 
@@ -625,6 +625,14 @@ async function prepareSessionTargetWorkspace(
             if (materialized.baseline) input.projectFiles.onWorkspaceSeed?.(materialized.baseline);
         } else if (input.projectFiles.projectFilesSourceWorkspace) {
             const sourceWorkspace = input.projectFiles.projectFilesSourceWorkspace;
+            const { retainedCopyRoot } = input.projectFiles;
+            // Only a new Session may read its selected source again. A sync relationship outlives the Session by itself.
+            if (retainedCopyRoot && await (await import('@/workspaces/sync/materializeManagedWorkspaceSyncSeed'))
+                .inspectManagedWorkspaceSyncSeedTarget({ target: input.target, targetPath: retainedCopyRoot, signal }) === 'reused') {
+                workspace = { hostRoot: sourceWorkspace.rootPath, targetRoot: retainedCopyRoot };
+                assertSessionTargetWorkspaceUnambiguous(workspace);
+                return workspace;
+            }
             const targetRootPath = targetPathForRoot(JSON.stringify([sourceWorkspace.serverId, sourceWorkspace.machineId, sourceWorkspace.rootPath]));
             workspace = { hostRoot: sourceWorkspace.rootPath, targetRoot: targetRootPath };
             // The SOURCE owner carries admitted original-Machine bytes; the

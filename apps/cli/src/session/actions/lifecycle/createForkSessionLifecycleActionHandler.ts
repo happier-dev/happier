@@ -19,6 +19,7 @@ import { FIRST_PROMPT_FORK_STRATEGY } from '@happier-dev/protocol/sessions/metad
 import { ACCOUNT_SETTING_ARTIFACTS } from '@happier-dev/protocol/account/settings/accountSettings';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { readRetainedSessionPlacement } from '@/session/creation/retainedSessionPlacement';
 import { evaluateNativeForkEligibility } from '@happier-dev/agents/session/controls/nativeForkEligibility';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
@@ -212,7 +213,9 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
                     errorMessage: 'The selected message is not the first prompt of this session', effectAttempted: false };
             }
             const forkAgentId = forkBackendResolution.catalogAgentId;
-            const inPlaceFork = readSessionCreationCorrespondence(parentMetadata)?.recipe.inPlaceWorkspace !== undefined;
+            // A Session in a managed target forks there; the host's own fork routes would start it on this Machine.
+            const parentRecipe = readSessionCreationCorrespondence(parentMetadata)?.recipe;
+            const inPlaceFork = parentRecipe !== undefined && readRetainedSessionPlacement(parentRecipe, directory) !== undefined;
             const nativeFork = firstPrompt ? null : evaluateNativeForkEligibility({
                 agentId: forkAgentId,
                 metadata: parentMetadata,

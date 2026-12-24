@@ -9,6 +9,8 @@ import { createSessionAttachFile } from '@/daemon/sessionAttachFile';
 import { requireCatalogEntry } from '@/agent/catalog/registry';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
 import { configuration } from '@/configuration';
+import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { readRetainedSessionPlacement } from '@/session/creation/retainedSessionPlacement';
 import { fetchSessionById, fetchSessionsPage, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { resolveSessionIdOrPrefix } from '@/session/query/resolveSessionId';
 import {
@@ -317,6 +319,10 @@ export async function handleResumeCommand(
     }
 
     if (retiredKey) throw new Error(RETIRED_SESSION_KEY_REASON);
+
+    // The Agent of a Session in a managed target runs there, never in this terminal.
+    const recipe = readSessionCreationCorrespondence(sessionMetadata)?.recipe;
+    if (recipe && readRetainedSessionPlacement(recipe, rowModel.path ?? '')) return { kind: 'background' as const, rawSession };
 
     const directory = rowModel.path;
     if (!directory) {

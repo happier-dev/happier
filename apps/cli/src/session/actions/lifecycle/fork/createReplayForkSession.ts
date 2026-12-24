@@ -52,8 +52,9 @@ export async function createReplayForkSession(params: Readonly<{
     /** The fork's history lease; it reads the parent chain only, never the child. */
     history?: Parameters<typeof resolveReplaySeedDraft>[0]['history'];
 }>): Promise<ForkLifecycleResult> {
-    const managedForkDirectory = prepareForkSessionBirth(params);
-    const inPlaceForkDirectory = managedForkDirectory?.sessionCreationCorrespondence?.recipe.inPlaceWorkspace ? managedForkDirectory : null;
+    const forkBirth = prepareForkSessionBirth(params);
+    const managedForkDirectory = forkBirth?.directoryKind === 'managed' ? forkBirth : null;
+    const inPlaceForkDirectory = forkBirth?.managedTargetPlacement ? forkBirth : null;
     const replayForkContinuation = !inPlaceForkDirectory && params.forkSurface?.resolveReplayChildLaunch
         ? await params.forkSurface.resolveReplayChildLaunch({
             parentSessionId: params.parentSessionId,
@@ -146,12 +147,12 @@ export async function createReplayForkSession(params: Readonly<{
         // fork's own retry identity and its inherited launch configuration.
         const created = await createSpawnedSession({
             credentials: params.credentials,
-            directory: managedForkDirectory?.directory ?? replayChildDirectory,
-            ...(managedForkDirectory ? {
-                directoryKind: 'managed',
-                sessionCreationTag: managedForkDirectory.sessionCreationTag,
-                sessionCreationCorrespondence: managedForkDirectory.sessionCreationCorrespondence,
-                managedTargetPlacement: managedForkDirectory.managedTargetPlacement,
+            directory: forkBirth?.directory ?? replayChildDirectory,
+            ...(forkBirth ? {
+                directoryKind: forkBirth.directoryKind,
+                sessionCreationTag: forkBirth.sessionCreationTag,
+                sessionCreationCorrespondence: forkBirth.sessionCreationCorrespondence,
+                managedTargetPlacement: forkBirth.managedTargetPlacement,
             } : {}),
             backendTarget: params.forkBackendResolution.backendTargetV2,
             ...(parentMachineId ? { machineId: parentMachineId } : {}),
@@ -167,7 +168,7 @@ export async function createReplayForkSession(params: Readonly<{
                 ? { primaryTeamId: params.inheritedForkOverrides.spawn.primaryTeamId } : {}),
             ...(params.history ? { history: params.history } : {}),
             replaySeededCreation: {
-                tag: managedForkDirectory?.sessionCreationTag ?? params.spawnNonce,
+                tag: forkBirth?.sessionCreationTag ?? params.spawnNonce,
                 flavor: params.forkBackendResolution.replayFlavor,
                 metadata: managedForkDirectory ? { ...recipe.metadata, path: managedForkDirectory.directory,
                   sessionDirectoryV1: { v: 1, kind: 'managed' },
@@ -187,7 +188,7 @@ export async function createReplayForkSession(params: Readonly<{
                         ? { environmentVariables: { ...replayForkContinuation.environmentVariables } }
                         : {}),
                     ...inheritedForkOverrides.spawn,
-                    ...managedForkDirectory,
+                    ...forkBirth,
                     // A rejoined child keeps the identity persisted by its
                     // first creation; the canonical creator supplies it on
                     // the request after authenticating that row.
