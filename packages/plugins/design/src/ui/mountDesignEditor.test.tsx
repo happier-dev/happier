@@ -1584,6 +1584,58 @@ describe('hosted Design editor mounted observation', () => {
         expect(host.querySelector('.dce-pin')).not.toBeNull();
     });
 
+    it('takes an accepted proposal back with Undo', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        document.body.append(host);
+        const lifetime = new AbortController();
+        const work = createPricingWork();
+        const frame = work.frames['pricing-page']!;
+        const nodeId = layerIdByName(work, frame.frameId, 'Start a Team');
+        const revision = { headerVersion: 1, bodyVersion: frame.frameRevision };
+        const saved = { headerVersion: 1, bodyVersion: revision.bodyVersion + 1 };
+        const ref = { serverId: 'home', artifactId: 'work' };
+        const discussionId = 'proposal-thread';
+        const messageRef = { kind: 'discussion', discussion: { serverId: 'home', discussionId }, messageId: 'proposal' };
+        const operations = DesignLayerEditBatchV1Schema.parse([{ op: 'set_styles', nodeId, styles: { color: '#8b0000' } }]);
+        const accepted = editDesignWorkLayers(work, frame.frameId, operations, saved.bodyVersion);
+        const proposal = { id: 'proposal', seq: 1, discussionId, createdAt: 1, localId: null, authorAccountId: 'designer', accountActor: null,
+            producerV1: null, mentionedAccountIds: [], messageRef, docEditProposalDispositionV1: { state: 'open' },
+            content: { kind: 'canvas_edit_proposal', proposal: { v: 1, operations, target: { v: 1, ref, baseRevision: revision,
+                frameId: frame.frameId, frameRevision: frame.frameRevision, nodeId } } } };
+        const executeAction = vi.fn(async (id: string, _input: unknown): Promise<unknown> => {
+            if (id === 'discussion.list') return { ...emptyDiscussions, discussions: [{
+                firstMessage: proposal, id: discussionId, ownerAccountId: 'designer', encryptionMode: 'plain', title: 'Proposal',
+                anchor: { kind: 'canvas', canvas: { ref, revision } }, access: 'owner', keyReadiness: true, dataEncryptionKey: null,
+                creationLocalId: null, messageSeq: 1, lastReadSeq: null, unreadCount: 0, unreadMentionCount: 0,
+                recentAuthorAccountIds: [], archivedAt: null, capabilities: { postMessages: true, rename: true, archive: true,
+                    restore: true, askAgent: true, sendToSession: true, manageAccess: true, leave: false },
+                latestMessage: { id: 'proposal', seq: 1, localId: null, authorAccountId: 'designer', accountActor: null, producerV1: null, createdAt: 1 },
+            }] };
+            if (id === 'discussion.read') return { v: 1, serverId: 'home', discussionId, messages: [proposal],
+                hasMoreOlder: false, messageSeq: 1, incomplete: false };
+            if (id === DESIGN_ACTION_IDS.proposalsDecide) return { proposalRef: messageRef,
+                docEditProposalDispositionV1: { state: 'accepted', decidedBy: { accountId: 'designer', atMs: 1 }, acceptedRevision: saved } };
+            return new Promise(() => {});
+        });
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); host.remove(); vi.unstubAllGlobals(); });
+        await act(async () => { detach = mountDesignEditor({ element: host, executeAction, signal: lifetime.signal,
+            serverId: 'home', chrome: 'studio', opened: { artifactId: 'work', revision, title: 'Pricing', work }, canEdit: true,
+            initialProposalRef: messageRef as never,
+            reopen: async () => ({ artifactId: 'work', revision: saved, title: 'Pricing', work: accepted.work }),
+            onStatus() {},
+        }); });
+        const button = (name: string) => [...host.querySelectorAll('button')]
+            .find(item => (item.getAttribute('aria-label') ?? item.textContent)?.trim() === name);
+        expect(button('Undo')?.disabled).toBe(true);
+        await act(async () => button('Accept')!.click());
+        expect(button('Undo')?.disabled).toBe(false);
+        await act(async () => button('Undo')!.click());
+        expect(executeAction).toHaveBeenLastCalledWith(DESIGN_ACTION_IDS.edit,
+            expect.objectContaining({ frameId: frame.frameId, operations: accepted.inverse }), expect.anything());
+    });
+
     it('lets a person with view access reply on a Work comment as themselves (signed-in link joiners)', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');

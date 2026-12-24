@@ -1277,8 +1277,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return { accepted, handoff };
   }
 
-  function decideProposal(proposalRef: unknown, decision: 'accept' | 'decline') {
+  function decideProposal(proposal: DesignProposalReviewItem, decision: 'accept' | 'decline') {
     const { revision } = artifactBasis();
+    const proposalRef = proposal.ref;
     const action = CanvasEditDecisionInputV1Schema.parse(decision === 'accept' ? { decision, proposalRef, expectedRevision: revision } : { decision, proposalRef });
     async function applyDecision(refuse?: RefuseSave) {
       const result = await input.executeAction(DESIGN_ACTION_IDS.proposalsDecide, action, options);
@@ -1291,9 +1292,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       projectDiscussion(discussion);
       return docEditProposalDispositionV1;
     }
-    if (decision === 'accept') enqueue(async (_snapshot, refuse) => {
+    if (decision === 'accept') enqueue(async (snapshot, refuse) => {
       const disposition = await applyDecision(refuse);
-      if (disposition?.state === 'accepted') await adoptMutation({ revision: disposition.acceptedRevision }, 'proposal');
+      if (disposition?.state !== 'accepted') return;
+      const { frameId, operations } = proposal;
+      const frameRevision = disposition.acceptedRevision.bodyVersion;
+      await adoptMutation({ revision: disposition.acceptedRevision }, 'proposal', { frameId, frameRevision });
+      if (committed?.frames[frameId]?.frameRevision !== frameRevision) return;
+      const { inverse } = editLinkedDesignLayers(snapshot, repoTokenModes, frameId, operations, frameRevision);
+      layerHistory.record({ frameId, inverse });
     });
     else void applyDecision().then(disposition => { if (disposition) render(); }).catch(async error => {
       const message = await refusalText(error, say('plugins.design.ui.theProposalCouldNotBe', 'The proposal could not be decided.'));
@@ -2493,8 +2500,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
                 await adoptMutation(result, 'token', undefined, refuse);
               }),
             } : {}),
-            ...(artifact ? { onDecideProposal: (proposal: Parameters<NonNullable<Parameters<typeof DesignCanvasEditor>[0]['onDecideProposal']>>[0], decision: 'accept' | 'decline') =>
-              decideProposal(proposal.ref, decision),
+            ...(artifact ? { onDecideProposal: decideProposal,
               ...((input.refinement || input.initialProposalRef) && input.hostApi ? { onAskForAnotherChange: askForAnotherChange } : {}),
             } : {}),
           } : {})}
