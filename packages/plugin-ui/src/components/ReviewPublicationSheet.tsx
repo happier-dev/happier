@@ -143,9 +143,8 @@ export function ReviewPublicationEntry(props: Readonly<{
       <Item
         testID={props.testID}
         title={title}
-        subtitle={subtitle}
+        {...(subtitle === undefined ? {} : { subtitle, accessibilityHint: subtitle })}
         accessibilityLabel={title}
-        accessibilityHint={subtitle}
         showChevron
         onPress={props.onPress}
       />

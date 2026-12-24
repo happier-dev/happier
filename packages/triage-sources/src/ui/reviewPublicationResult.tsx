@@ -150,10 +150,10 @@ function settledSentences(
 export function ReviewPublicationOutcome({ reading, requestedVerdict, forgeName, describeFailure }: Readonly<{
   reading: ReviewPublicationReading;
   /** The verdict this press sent, which the service's answer does not repeat. */
-  requestedVerdict?: VerdictKind;
+  requestedVerdict: VerdictKind | undefined;
   forgeName: string;
   /** The service's own wording for its failures; the shared source wording otherwise. */
-  describeFailure?: (failure: TriageSourceFailureV1) => string;
+  describeFailure?: ((failure: TriageSourceFailureV1) => string) | undefined;
 }>): React.ReactElement | null {
   const text = usePluginTranslation();
   const failureText = describeFailure ?? ((failure: TriageSourceFailureV1) => describeTriageSourceFailureV1(failure, '', text));
@@ -197,7 +197,7 @@ export function ReviewPublicationOutcome({ reading, requestedVerdict, forgeName,
 export type TriageReviewPublicationReportV1 = Readonly<{
   forgeName: string;
   answer: Extract<TriageReviewPublicationAnswerV1, { kind: 'settled' }>;
-  requestedVerdict?: VerdictKind;
+  requestedVerdict: VerdictKind | undefined;
 }>;
 
 /** What a press put on the service, so its place stops offering it. `complete` when nothing it asked for is left. */

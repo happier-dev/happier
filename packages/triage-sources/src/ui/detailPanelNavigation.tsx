@@ -61,9 +61,9 @@ export type TriageDetailPanelNavigationV1 = Readonly<{
   publication?: Readonly<{
     open: boolean;
     /** The step was opened from the Overview's Review card, so ending it returns there. */
-    fromOverview?: boolean;
+    fromOverview?: boolean | undefined;
     /** What the last publication from that card put on the service, until the step opens again. */
-    published?: TriageReviewPublicationReportV1;
+    published?: TriageReviewPublicationReportV1 | undefined;
     onOpenChange(open: boolean, change?: Readonly<{ fromOverview?: boolean; published?: TriageReviewPublicationReportV1 }>): void;
   }>;
 }>;

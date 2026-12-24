@@ -1077,7 +1077,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   ))[0] : undefined;
   const primaryWriteKey = selected === null ? null : deriveTriageDetailMountInstanceKey(row.entryRef, selected.sourceInstanceId);
   const [sourceChanges, setSourceChanges] = React.useState<Readonly<{
-    key: string | null; open: boolean; publishing: boolean; fromOverview?: boolean; published?: PublicationReport;
+    key: string | null; open: boolean; publishing: boolean; fromOverview?: boolean | undefined; published?: PublicationReport;
   }>>({ key: primaryWriteKey, open: false, publishing: false });
   if (sourceChanges.key !== primaryWriteKey) setSourceChanges({ key: primaryWriteKey, open: false, publishing: false });
   const sourceChangesOpen = sourceChanges.key === primaryWriteKey && sourceChanges.open;
