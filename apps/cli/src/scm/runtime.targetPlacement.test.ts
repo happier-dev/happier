@@ -392,7 +392,8 @@ describe.skipIf(process.platform !== 'linux' || !holderExecutable || !helperExec
         const forge = await startGitSmartHttpFixture({ authorization: 'Basic fixture', branch: 'project-files' });
         try {
             const original = makeCloneTargetDescription('unused');
-            const description = { ...original, repository: { ...original.repository, cloneUrl: forge.url,
+            const description = { ...original, auth: { state: 'authenticated' as const, profileKind: 'connected_account' as const },
+                repository: { ...original.repository, cloneUrl: forge.url,
                 provider: { ...original.repository.provider, urlSafety: { allowedSchemes: ['http:', 'https:'] } } },
                 targets: [{ protocol: 'https' as const, url: forge.url, isDefault: true }] };
             const registration = createGitScmBackendRuntimeRegistration();

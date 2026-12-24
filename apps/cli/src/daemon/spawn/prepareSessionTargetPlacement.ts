@@ -24,6 +24,7 @@ import { assertSessionTargetWorkspaceUnambiguous, createTargetHolderSocketPath, 
 import { logger } from '@/ui/logger';
 import { measureSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 import type { TrackedSession } from '@/daemon/types';
+import { runWithAdmittedScmRequesterCredentials, type ScmRequesterConnectedAccounts } from '@/scm/accountScope';
 import type { ScmBackendRegistry } from '@/scm/registry';
 import type { ActionOperationProgressUpdate } from '@/daemon/actionOperations/actionOperationTypes';
 import type { SessionProjectFilesSourceV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
@@ -407,6 +408,8 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
         /** The Git checkout this Session recorded in this target. It holds the person's work, so a reopened Session goes on there. */
         retainedGitCheckoutPath?: string;
         resolveScmRegistry?(signal: AbortSignal): Promise<ScmBackendRegistry>;
+        /** Set for a start of somebody else than the installed Account: only their own accounts sign in to the repository. */
+        requesterScmAccounts?: ScmRequesterConnectedAccounts | null;
         acquireGitHubAppCloneToken?: (selection: NonNullable<Extract<SessionProjectFilesV1, { kind: 'git_clone' }>['gitHubApp']>, signal: AbortSignal) => Promise<string>;
         onProgress?(progress: ActionOperationProgressUpdate): void;
         projectFilesSource?: SessionProjectFilesSourceV1;
@@ -610,7 +613,8 @@ async function prepareSessionTargetWorkspace(
             .inspectManagedWorkspaceSyncSeedTarget({ target: input.target, targetPath: retainedGitPath, signal }) === 'reused') {
             workspace = { hostRoot: input.workspace.hostRoot, targetRoot: retainedGitPath };
         } else if (input.projectFiles.selection?.kind === 'git_clone') {
-            const { source } = input.projectFiles.selection;
+            const selection = input.projectFiles.selection;
+            const { source } = selection;
             const identity = normalizeScmHostingRepositoryIdentity({ kind: source.provider.kind,
                 deployment: source.provider.baseUrl, repository: source.repository.nameWithOwner });
             // A target without a requester-owned repository scope gets a fresh Session clone.
@@ -619,11 +623,13 @@ async function prepareSessionTargetWorkspace(
             const targetPath = retainedGitPath ?? targetPathForRoot(JSON.stringify({ repository: identity, branch: input.projectFiles.selection.branch,
                 sessionKey: input.sessionKey }));
             const { materializeManagedProjectClone } = await import('@/scm/rpc/repositoryProvisioningDispatch');
-            const materialized = await materializeManagedProjectClone({ target: input.target,
-                selection: input.projectFiles.selection, destinationParentPath: posix.dirname(targetPath),
-                destinationDirectoryName: posix.basename(targetPath),
-                acquireGitHubAppCloneToken: input.projectFiles.acquireGitHubAppCloneToken,
-                registry: await input.projectFiles.resolveScmRegistry?.(signal), signal });
+            const { requesterScmAccounts, acquireGitHubAppCloneToken, resolveScmRegistry } = input.projectFiles;
+            const registry = await resolveScmRegistry?.(signal);
+            const clone = () => materializeManagedProjectClone({ target: input.target,
+                selection, destinationParentPath: posix.dirname(targetPath), destinationDirectoryName: posix.basename(targetPath),
+                acquireGitHubAppCloneToken, registry, signal });
+            const materialized = requesterScmAccounts === undefined ? await clone()
+                : await runWithAdmittedScmRequesterCredentials(requesterScmAccounts, clone);
             workspace = { hostRoot: input.workspace.hostRoot, targetRoot: materialized.targetRoot };
             input.projectFiles.onManagedGitCheckout?.(materialized.targetRoot);
             if (materialized.baseline) input.projectFiles.onWorkspaceSeed?.(materialized.baseline);

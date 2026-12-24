@@ -45,7 +45,8 @@ export async function materializeManagedProjectClone(input: Readonly<{
         ...input.selection.source,
         protocol: 'https',
         initialCheckout: { branch: input.selection.branch },
-        authentication: 'connected_account',
+        // Only a chosen account is demanded. Otherwise the person's default signs in, and a public repository needs none.
+        ...(input.selection.gitAccount || input.selection.gitHubApp ? { authentication: 'connected_account' } : {}),
         destinationParentPath: repositoryCacheRoot ?? input.destinationParentPath,
         destinationDirectoryName: repositoryCacheRoot ? managedRepositoryDirectoryName(input.selection.source)
             : input.destinationDirectoryName,

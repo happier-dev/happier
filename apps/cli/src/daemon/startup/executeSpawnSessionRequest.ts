@@ -2122,6 +2122,9 @@ export async function executeSpawnSessionRequest(
                                 }
                             },
                             onManagedGitCheckout: checkoutPath => { sessionTargetGitCheckoutPath = checkoutPath; },
+                            // The named account, else the requester's own default; the installed Account's only for its own starts.
+                            ...(requesterRuntime || requesterAccountId !== credentialAccountId
+                                ? { requesterScmAccounts: cloneAccountSelection?.owner ?? requesterRuntime?.connectedAccountsOwner ?? null } : {}),
                             resolveScmRegistry: async signal => {
                                 signal.throwIfAborted();
                                 const registry = await resolveDefaultScmBackendRegistry({

@@ -66,6 +66,9 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { AgentRuntimeRunnerBootstrapV1Schema } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
 import { resolveAccountConfiguredAcpLaunchForAgent } from '@/agent/runtime/registry/engineRegistry/accountConfiguredAcp';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { PLUGIN_MANIFEST as GITHUB, GITHUB_SCM_HOSTING_PROVIDER_ID } from '@happier-dev/plugins-scm-github';
+import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
+import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { executeSpawnSessionRequest, type ExecuteSpawnSessionRequestParams } from './executeSpawnSessionRequest';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -219,7 +222,7 @@ import { QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountListRe
 import { createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator } from '../connectedServices/runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator';
 import { buildInactiveSessionResumeSpawnOptions } from '../sessions/runtimeSnapshot/buildInactiveSessionResumeSpawnOptions';
 
-import { PassThrough } from 'node:stream';
+import { Duplex, PassThrough } from 'node:stream';
 import { userInfo } from 'node:os';
 import { inspect } from 'node:util';
 import { getAgentCliRuntimeSpec } from '@happier-dev/agents';
@@ -564,6 +567,24 @@ function createNativePurposeBindingFixture() {
     materializeAccount: async () => { throw new Error('Native launch must not materialize connected credentials'); },
     projectTargetAccounts: async () => { throw new Error('Native launch must not list connected Accounts'); },
     assertTargetAccountMaterializable: async () => { throw new Error('Native launch must not disclose connected credentials'); },
+  });
+}
+
+/** One person's connected Git account, bound as their default while `connected`; the store and credential producer are stand-ins. */
+let installedGitAccount = false;
+function gitAccountOwner(accountId: string, connected: () => boolean) {
+  const service = { pluginId: GITHUB.id, localId: 'github-account' };
+  const account = { service, accountId };
+  return createConnectedAccountPurposeBindingOwner({
+    store: { read: async () => ({ v: 1 as const, bindings: connected() ? [{ purpose: { consumer: { pluginId: GITHUB.id, localId: 'github' },
+      purpose: 'authentication' }, target: { kind: 'account' as const, account } }] : [] }),
+      update: async () => { throw new Error('A start must not change defaults'); }, subscribe: () => ({ dispose() {} }) },
+    selectTarget: async () => { throw new Error('This start selects no other account'); },
+    resolveTarget: async target => connected() && target.kind === 'account' && target.account.accountId === accountId ? { displayName: accountId, account } : null,
+    assertTargetAccountMaterializable: async () => undefined,
+    materializeAccount: async () => ({ kind: 'httpHeaders', headers: { authorization: `Bearer ${accountId}-git` } }),
+    projectTargetAccounts: async () => ({ status: 'complete', accounts: connected() ? [{ account, displayName: accountId, state: 'connected',
+      connectedAccountOrigins: ['https://github.com'], connectedAccountBases: ['https://github.com'] }] : [] }),
   });
 }
 
@@ -6042,4 +6063,134 @@ describe('Custom ACP fresh daemon launch composition', () => {
     expect({ reachedRunner, result }, JSON.stringify(result)).toMatchObject({ reachedRunner: false,
       result: { type: 'error', errorCode: 'agent_cli_missing', agentId: 'custom-acp' } });
   });
+});
+
+describe('a clone onto a managed target', () => {
+  let withGitHub: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
+  beforeAll(async () => {
+    withGitHub = await createAdmittedPluginRuntimeFixture({ happyHomeDir: configuration.happyHomeDir, controller: pluginReloadController,
+      runtimeOptions: { pluginIds: ['happier.agent.opencode', 'happier.scm.backend.git', GITHUB.id],
+        connectedAccounts: gitAccountOwner('installed', () => installedGitAccount) } });
+    await withGitHub.registry.activateContributionsOnDemand([
+      { pluginId: 'happier.agent.opencode', family: 'agents', localId: 'opencode' },
+      { pluginId: 'happier.scm.backend.git', family: 'scmBackends', localId: 'git' },
+    ]);
+  });
+  afterAll(async () => { await withGitHub?.dispose(); });
+
+  const sessionHolder = resolveSessionHolderExecutablePath();
+  it.skipIf(process.platform !== 'linux' || !sessionHolder).each([
+    { starter: 'the installed Account', guest: false, guestAccount: false, signsIn: ['Bearer installed-git'] },
+    { starter: 'another person with a Git account', guest: true, guestAccount: true, signsIn: ['Bearer guest-git'] },
+    { starter: 'another person without one', guest: true, guestAccount: false, signsIn: [null] },
+  ])('clones onto a managed target with the default Git account of $starter', async ({ guest, guestAccount, signsIn }) => {
+    const accountId = guest ? 'df38-guest' : 'df38-owner';
+    const attribution = { serverId: 'df38-home', accountId, machineId: 'df38-machine', installationId: 'requester-installation' };
+    const sessionId = 'cmanagedgitaccount00000001';
+    installedGitAccount = true;
+    onTestFinished(() => { installedGitAccount = false; });
+    let row: V2SessionByIdResponse['session'] | undefined;
+    const previousPost = vi.mocked(axios.post).getMockImplementation()!;
+    vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/sessions') { row = createFixturePlainSession(body, sessionId); return fixturePlainSessionBirthResponse(row, config); }
+      if (path === `/v1/access-keys/${sessionId}/${attribution.machineId}`) return homeResponse({ accessKey: 'placed-machine-control' });
+      if (path === `/v1/sessions/${sessionId}/turns/mutations`) {
+        const mutation = SessionTurnMutationV1Schema.parse(body);
+        return homeResponse({ ok: true, receipt: { v: mutation.v, sessionId, mutationId: mutation.mutationId,
+          action: mutation.action, ...('turnId' in mutation ? { turnId: mutation.turnId } : {}),
+          observedAt: mutation.observedAt, appliedAt: mutation.observedAt, decision: 'applied' } });
+      }
+      if (path === `/v2/sessions/${sessionId}/archive` && row) { row = { ...row, archivedAt: 123 }; return homeResponse({ success: true, archivedAt: 123 }); }
+      return previousPost(url, body, config);
+    });
+    const previousRead = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (url, config) => {
+      const path = new URL(String(url)).pathname;
+      if (path === `/v2/sessions/${sessionId}` && row) return homeResponse({ session: row });
+      if (path === '/v1/account/profile') return homeResponse({ id: accountId });
+      if (path === '/v2/account/settings') return homeResponse({ content: { t: 'plain', v: {} }, version: 0 });
+      return previousRead(url, config);
+    });
+    // The hosting service: a private repository nobody here may read. It only records who asked.
+    const asked = new Set<string | null>();
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.hostname === 'api.github.com' || url.hostname === 'github.com') {
+        asked.add(new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)).get('authorization'));
+        return Response.json({ message: 'Not Found' }, { status: 404 });
+      }
+      if (url.pathname === '/v1/account/profile') return Response.json({ id: accountId });
+      if (url.pathname === '/v1/features') return Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: {
+        encryption: { storagePolicy: 'plaintext_only', allowAccountOptOut: false, defaultAccountMode: 'plain' } } }));
+      throw new Error(`Unexpected fixture fetch ${url.pathname}`);
+    });
+    let requester: RequesterSessionRuntimeContext | null = null;
+    try {
+      const credentials = { ...storage.credentials, token: `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature` };
+      if (!guest) storage.persistedToken = credentials.token;
+      const started = params('alpha', async () => { throw new Error('A refused clone must not reach the runner'); });
+      // Any native program answers the version question and fits this target; it never gets to run there.
+      const launch = { ...started, credentials, processEnv: { ...started.processEnv, HAPPIER_OPENCODE_PATH: process.execPath }, options: { ...started.options,
+        agentTarget: AgentExecutionTargetV1Schema.parse({ kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } }) } };
+      let requesterOptions = {};
+      if (guest) {
+        const prepared = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials, attribution,
+          homeServerIdentityId: 'srv_df38_owner', boundary: { serverId: 'df38-home', serverHttpBaseUrl: configuration.serverUrl, happyHomeDir: storage.home },
+          verifyMachineAdmissionCurrent: async () => true });
+        if (!prepared) throw new Error('Requester bootstrap preparation failed');
+        prepared.admitted.bindRuntimeMachineAdmissionCurrentness(async () => true);
+        requester = await createRequesterSessionRuntimeContext({ providerAccountUsageStore: createProviderAccountUsageStore(), bootstrap: prepared.admitted,
+          activeServerDir: configuration.activeServerDir, connectedServicesMaterializationBaseDir: join(storage.home, 'connected-services'),
+          resolveQualifiedConnectedAccountV4Support: () => 'indeterminate', coordinatorInput: {
+            machineId: 'df38-machine', machineIdProvider: () => 'df38-machine', runtimeId: 'managed-git-account-test', happyHomeDir: storage.home,
+            logger: { debug() {}, info() {}, warn() {} }, processEnv: { NODE_ENV: 'test',
+              HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: '0', HAPPIER_CONNECTED_SERVICES_QUOTAS_ENABLED: '0' },
+            trackedSessionsByKey: new Map(), connectedServiceRuntimeRegistry: new ConnectedServiceRuntimeRegistry(),
+          } });
+        if (!requester) throw new Error('Requester runtime preparation failed');
+        // The guest's own accounts come from their own sign-in at Home.
+        requesterOptions = { requesterSessionBootstrap: prepared.admitted, requesterWorkAttributionV1: attribution };
+        launch.requesterSessionRuntimeContext = { ...requester, connectedAccountsOwner: gitAccountOwner('guest', () => guestAccount) };
+      }
+      const projectFiles = { kind: 'git_clone' as const, branch: 'main', source: {
+        provider: { id: GITHUB_SCM_HOSTING_PROVIDER_ID, kind: 'github' as const, displayName: 'GitHub', baseUrl: 'https://github.com' },
+        repository: { nameWithOwner: 'octocat/selected', cloneUrl: 'https://github.com/octocat/selected.git' }, protocol: 'https' as const } };
+      const managedId = 'git-account-target';
+      const sessionCreationTag = deriveSessionCreationTagV1({ callerCreationNamespace: 'local-sandbox', creationKey: `git-account-${accountId}-${guestAccount}` });
+      const correspondence = SessionCreationCorrespondenceV1Schema.parse({ v: 1, sessionCreationTag, recipe: {
+        execution: { machineId: 'df38-machine', directory: { kind: 'path', path: storage.home } },
+        organization: { folderId: null, tagIds: [] }, agentTarget: launch.options.agentTarget,
+        modelSelection: null, profileId: null, requestedPermissionMode: null, agentModeId: null,
+        configuration: null, connectedServices: null, capabilitySelection: null, transcriptStorage: 'persisted', terminal: null,
+        agentSessionStartupInstructionsMarkerV1: null, checkout: null, projectFiles,
+        managedCreation: { homeId: 'srv_df38_owner', managedId, controller: { machineId: 'df38-machine', installationId: 'requester-installation' } },
+      } });
+      const target = join(storage.home, 'target');
+      await mkdir(target);
+      const native = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+      launch.prepareAgentIsolationMember = async () => undefined;
+      launch.openManagedSessionTarget = async ({ lifetime }) => ({ id: managedId, lifetime, home: target,
+        holderPath: sessionHolder!, helperPath: resolveProcessCustodySupportExecutable('linux') ?? '/unavailable', socketDirectory: join(target, 'run'),
+        platform: { os: 'linux', arch: 'x64', home: target },
+        exec: async command => {
+          const ran = native.spawnSync('sh', ['-c', command], { encoding: 'utf8' });
+          return { status: ran.status ?? 1, stdout: ran.stdout, stderr: ran.stderr };
+        },
+        putFile: async () => undefined, ensureWorkspaceRuntime: async () => ({ binaryPath: '/unavailable' }),
+        openChannel: (argv, signal) => {
+          const child = native.spawn(argv[0]!, argv.slice(1), { signal, stdio: ['pipe', 'pipe', 'ignore'] });
+          const channel = Duplex.from({ readable: child.stdout, writable: child.stdin });
+          child.once('error', error => channel.destroy(error));
+          return channel;
+        } });
+      const result = await executeSpawnSessionRequest({ ...launch, options: { ...launch.options, ...requesterOptions,
+        spawnNonce: 'managed-git-account', sessionCreationTag, sessionCreationCorrespondence: correspondence,
+        managedTargetPlacement: { managedId, workspaceRoot: '/workspace', projectFiles } } });
+      expect(result).toMatchObject({ type: 'error' });
+      expect([...asked], JSON.stringify(result)).toEqual(signsIn);
+    } finally {
+      if (requester) await releaseUnretainedRequesterSessionRuntimeContext(requester, []);
+    }
+  }, 120_000);
 });

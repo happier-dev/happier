@@ -91,6 +91,11 @@ have, an account that can't be opened, an account the host refuses, a private
 repository and every push end in "authentication required". Happier never retries
 without a sign-in. Fetch and pull follow the same rule.
 
+A Session placed on a managed target clones its repository with the account the
+start names, or else with the requester's own default account. The installed
+Account's default serves only starts of that same Account. Without an account,
+a public repository still works.
+
 GitHub Review Prepare uses the Connected Account selected for the pull request
 when fetching the approved source from the matching repository over HTTPS.
 The host opens that account for the fetch and keeps the credential in the
