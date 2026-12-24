@@ -152,6 +152,14 @@ export function readPluginUiProjectionEntryOrPackageExecutionOrigin(
     return origin;
 }
 
+/** The Machine a declaration was read from: its bound placement, or its producer on that Machine's own projection. */
+export function readPluginUiContributionMachineId(entry: unknown): string | null {
+    const bound = readPluginUiContributionOrigin(entry);
+    if (bound) return bound.machineId;
+    const producer = readPluginUiProjectionEntryExecutionOrigin(entry);
+    return producer ? getPluginMachineExecutionOriginRef(producer).machineId : null;
+}
+
 /** A standalone raw stamp is validated anew; published owned stamps read O(1). */
 export function readPluginUiContributionOrigin(entry: unknown): PluginUiContributionOriginV1 | null {
     const origin = asRecord(asRecord(entry)?.[PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY]);

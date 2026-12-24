@@ -4642,6 +4642,43 @@ describe('Account Action placement through the executable dispatcher', () => {
         } finally { controller.abort(); release(); accountBrowserRelay.enabled = false; }
     });
 
+    it('runs an Account Action that only the page\'s own computer describes', async () => {
+        const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { publishMachineActivityForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const lifetime = clientAccountLifetime();
+        const identity = { pluginId: 'acme.placement', localId: 'read' };
+        // A computer's own projection names its origin and carries no stamp of the App.
+        const action = { ...createClientTargetAction({ identity, accountPlacement: true }),
+            executionOrigin: clientActionExecutionOrigin(identity.pluginId) };
+        const received: unknown[] = [];
+        const boundary = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://server-client-action',
+            serverIdentityId: 'srv_client_action', accountId: lifetime.scope.accountId, machineId: CLIENT_ACTION_HOST_ORIGIN.machineId,
+            actionId: 'action.invoke', tokenEpoch: 0, execute: request => { received.push(request); return { rows: ['task'] }; } });
+        network.setHttpResponder(async (url, init) => await boundary.handle(new URL(String(url)), init)
+            ?? createEmptyAccountBootstrapHttpResponse(new URL(String(url)).pathname, init));
+        const previous = getStorage().getState();
+        const machine = createMachineFixture({ id: boundary.machine.id, active: true, activeAt: Date.now(), access: boundary.machine.access });
+        publishMachineActivityForTest([machine]);
+        getStorage().setState({ machines: { [machine.id]: machine }, machineListByServerId: { [lifetime.scope.serverId]: [machine] },
+            machineListStatusByServerId: { [lifetime.scope.serverId]: 'idle' } });
+        accountBrowserRelay.enabled = true;
+        const binding = { machineId: machine.id, serverId: lifetime.scope.serverId, accountLifetime: lifetime };
+        try {
+            expect(await dispatchPluginSurfaceAction({
+                action: identity, input: { subject: 'receipt' }, clientAction: {},
+                resolveContributedAction: resolveExactClientAction(action),
+                contributedAction: binding, settleContributedAction: async () => ({ ok: true, binding }),
+                hostAction: { execute: async () => { throw new Error('No local Action effect'); }, context: { serverId: lifetime.scope.serverId } },
+            })).toEqual({ ok: true, result: { rows: ['task'] } });
+            expect(received).toHaveLength(1);
+        } finally {
+            accountBrowserRelay.enabled = false; lifetime.retire();
+            getStorage().setState({ machines: previous.machines, machineListByServerId: previous.machineListByServerId,
+                machineListStatusByServerId: previous.machineListStatusByServerId });
+        }
+    });
+
     it.each(['missing', 'unavailable', 'offline', 'none', 'cold', 'explicit', 'explicit-offline', 'guest-read', 'guest-explicit-read', 'guest-write', 'account-projection', 'account-projection-explicit',
         'account-projection-chosen', 'account-projection-chosen-unavailable'] as const)('places Account Actions using receiver runtime availability (%s)', async state => {
         const { executeContributedActionAtRuntimeHost } = await import('./accountActionPlacement');

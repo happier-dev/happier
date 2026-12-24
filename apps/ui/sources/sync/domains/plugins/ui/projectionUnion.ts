@@ -61,6 +61,7 @@ import {
     readPluginUiProjectionEntryOrPackageExecutionOrigin,
     publishPluginUiContributionSupplies,
     readPluginUiAccountExecutableOrigin,
+    readPluginUiContributionMachineId,
     readPluginUiContributionOrigin,
     readPluginUiContributionSupplies,
     readPluginUiProjectionEntryExecutionOrigin,
@@ -72,6 +73,7 @@ import {
 export {
     PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY,
     preparePluginUiProjectionOrigins,
+    readPluginUiContributionMachineId,
     readPluginUiContributionOrigin,
     readPluginUiContributionSupplies,
     readPluginUiProjectionEntryExecutionOrigin,
@@ -134,7 +136,7 @@ export function resolvePluginUiExecutionDeclaration<T extends UnknownRecord & Re
         }
         // Machine-hosted Account declarations retain their selected Machine
         // occurrence and origin through the same comparison below.
-        if (!readPluginUiContributionOrigin(current)) return null;
+        if (!readPluginUiContributionMachineId(current)) return null;
     }
     // An occurrence-less union row has not captured an executable yet. Once
     // bound, replacement is a retirement, including source changes in place.

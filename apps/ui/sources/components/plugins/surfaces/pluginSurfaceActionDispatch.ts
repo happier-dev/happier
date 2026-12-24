@@ -114,7 +114,7 @@ import {
 import { resolvePluginUiClientExecutablePlatform } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import { readPluginUiAccountExecutableOrigin } from '@/components/plugins/reactNative/executableModuleHost';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
-import { readPluginUiContributionOrigin, readPluginUiContributionSupplies, resolvePluginUiExecutionDeclaration } from '@/sync/domains/plugins/ui/projectionUnion';
+import { readPluginUiContributionMachineId, readPluginUiContributionOrigin, readPluginUiContributionSupplies, resolvePluginUiExecutionDeclaration } from '@/sync/domains/plugins/ui/projectionUnion';
 import { acquirePluginSurfaceContributedAction, acquirePluginSurfaceMachineAction, isPresentedPluginSurfaceActionControl, resolveProjectedContributedAction } from './pluginSurfaceActionAcquisition';
 import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
 import {
@@ -3264,10 +3264,10 @@ async function executeContributedAction(
     }
     // Machine-hosted Account effects enter their existing whole-Action owner.
     // A selected file stays with the runtime that opened it until the admitted Machine child consumes it.
-    const machineOrigin = readPluginUiContributionOrigin(projectedAction);
+    const sourceMachineId = readPluginUiContributionMachineId(projectedAction);
     const accountOrigin = readPluginUiAccountExecutableOrigin(projectedAction);
     if (projectedAction.execution.target === 'account' && !projectedAction.execution.invokingUi && !input.actionFile
-        && !input.readObservation && (!accountOrigin && machineOrigin
+        && !input.readObservation && (!accountOrigin && sourceMachineId
             || accountOrigin && !input.resourceCaller && !resolveClientContributedActionSelection(input, identity, projectedAction)
             && !await resolvesAccountActionLocally({ accountScope: accountOrigin, action: identity,
                 execution: projectedAction.execution, input: settlement.input, context: input.hostAction?.context ?? {} }))) {
@@ -3276,7 +3276,7 @@ async function executeContributedAction(
         }
         if (settlement.relay) return failure('unsupported_method', 'plugin_surface_targeted_selection_relay_unsupported');
         const lifetime = input.actionAccountLifetime ?? input.contributedAction?.accountLifetime;
-        const serverId = lifetime?.scope.serverId ?? input.hostAction?.context?.serverId ?? machineOrigin?.serverId;
+        const serverId = lifetime?.scope.serverId ?? input.hostAction?.context?.serverId ?? readPluginUiContributionOrigin(projectedAction)?.serverId;
         const accountId = lifetime?.scope.accountId ?? input.hostAction?.context?.expectedAccountId;
         if (!serverId || !accountId) return clientActionFailure('plugin_surface_account_action_unavailable');
         const readOnly = pluginActionDeclarationIsReadOnlyForInput(
@@ -3285,7 +3285,7 @@ async function executeContributedAction(
             return clientActionFailure('plugin_action_read_only_required');
         }
         return runMachineAccountAction(input, projectedAction, { serverId, accountId }, settlement.input, readOnly,
-            machineOrigin?.machineId, accountOrigin ? true : undefined);
+            sourceMachineId ?? undefined, accountOrigin ? true : undefined);
     }
     // Missing confidential operands enter the existing request producer before
     // either placement's executable schema can reject the value-free input. That
