@@ -3074,6 +3074,8 @@ describe('Studio tools on a brand-new Work', () => {
             expect(studio.calls.filter(([id]) => id === DESIGN_ACTION_IDS.panelStart)).toEqual([]);
             expect(openNewSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
                 placement: expect.objectContaining({ serverId: 'home', machineId: project.machineId, directory: project.directory }),
+                // New Session can't be sent empty, so it opens with the brief.
+                prompt: expect.stringContaining('A bolder hero'),
                 postCreateAction: { action: { pluginId: 'happier.design', localId: DESIGN_ACTION_IDS.panelStart },
                     sessionIdPath: 'sessionId', input: expect.objectContaining({
                         runId: expect.any(String), brief: 'A bolder hero', target,

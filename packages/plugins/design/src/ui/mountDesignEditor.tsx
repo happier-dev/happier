@@ -2744,6 +2744,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (!project || !input.hostApi?.openNewSession) throw new Error('Choose where this panel runs.');
       await input.hostApi.openNewSession({
         placement: { kind: 'exactTarget', serverId: input.serverId, machineId: project.machineId, directory: project.directory },
+        prompt: `The Design panel draws designs for this brief on the Board. Wait until I choose one.\n\n${request.brief}`,
         postCreateAction: {
           action: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.panelStart },
           input: panelInput, sessionIdPath: 'sessionId',
