@@ -7,6 +7,7 @@ import { writeSessionExitReport } from '@/session/diagnostics/sessionExitReport'
 import { invalidateProcessLaunchDiscovery } from '@/processes/launchNotification';
 
 import type { TrackedSession } from '../types';
+import { isExecutionRunResultWaitingForSession } from '../executionRunRegistry';
 import type { OwnerRemainderPort } from '../processes/endOwnerRemainder';
 import {
   promoteSessionMarkerPid,
@@ -359,8 +360,18 @@ export function createOnChildExited(params: Readonly<{
         (typeof exit.signal === 'string' && exit.signal.length > 0 && !['SIGTERM', 'SIGINT'].includes(exit.signal));
       const personRequestedKill = tracked.stopRequestedReason === 'user_process_kill'
         && typeof tracked.stopRequestedAtMs === 'number';
+      // Only the Session's next runner can hand over a finished Run's result, so its runner is still needed after a
+      // normal end from outside. In a Session's own terminal a normal end is the person quitting.
+      const terminalMode = (tracked.happySessionMetadataFromLocalWebhook?.terminal ?? tracked.hostedTerminal)?.mode ?? 'plain';
+      const runResultWaits = !isUnexpectedBase && shouldReportSessionEnd && typeof override !== 'boolean'
+        && tracked.startedBy === 'daemon' && typeof tracked.stopRequestedAtMs !== 'number' && terminalMode === 'plain'
+        && await isExecutionRunResultWaitingForSession(normalizeSessionId(tracked.happySessionId)).catch(error => {
+          logger.warn('[DAEMON RUN] Could not read whether a finished Run waits for its Session', { pid, error });
+          return false;
+        });
+      if (!isCurrentPidOwner()) return;
       const isUnexpected = !personRequestedKill && (typeof override === 'boolean' ? override
-        : typeof tracked.stopRequestedAtMs !== 'number' && isUnexpectedBase);
+        : typeof tracked.stopRequestedAtMs !== 'number' && (isUnexpectedBase || runResultWaits));
 
       if (liveReplacement) {
         logger.debug('[DAEMON RUN] Skipping session-end for exited PID because another live PID owns the same session', {
@@ -587,7 +598,7 @@ export function createOnChildExited(params: Readonly<{
         try {
           // The respawn owner now holds the spared Agent: respawn adopts it, every give-up ends it.
           if (onUnexpectedExit) spare.transaction?.handOff();
-          await onUnexpectedExit?.(tracked, exit);
+          await onUnexpectedExit?.(tracked, runResultWaits ? { ...exit, reason: 'process-missing', code: null, signal: null } : exit);
         } catch (error) {
           logger.debug('[DAEMON RUN] Failed to run onUnexpectedExit handler', error);
           throw error;

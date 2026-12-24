@@ -1,5 +1,12 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
+import { configuration } from '@/configuration';
+import { retainExecutionRunWorkerUpdate } from '@/daemon/executionRunRegistry';
+import { createSessionRunnerRespawnManager } from '@/daemon/processSupervision/sessionRunnerRespawn';
+import type { TrackedSession } from '@/daemon/types';
 import { createOnChildExited } from './onChildExited';
 import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
@@ -742,6 +749,45 @@ describe('createOnChildExited', () => {
     await onChildExited(pid, { reason: 'process-exited', code: null, signal: 'SIGTERM' });
 
     expect(onUnexpectedExit).toHaveBeenCalledTimes(1);
+  });
+
+  // A background Run finished while the Home was silent; its Session's host then ended normally, so nobody hands the result over.
+  it.each([
+    { why: 'a finished result waits for the Session', starts: 1 },
+    { why: 'nothing waits', result: null, starts: 0 },
+    { why: 'the result belongs to another Session', result: { sessionId: 'another-session' }, starts: 0 },
+    { why: 'the result asks nobody to go on', result: { wakeParent: false }, starts: 0 },
+    { why: 'the person stopped the Session', tracked: { stopRequestedAtMs: 1 }, starts: 0 },
+    { why: 'the person can quit the Session in its own terminal', tracked: { hostedTerminal: { mode: 'tmux' as const } }, starts: 0 },
+  ])('starts a Session again after a normal end only for a result it still has to get ($why)', async ({ result = {}, tracked: known = {}, starts }) => {
+    const directory = await mkdtemp(join(tmpdir(), 'finished-run-after-normal-end-'));
+    onTestFinished(() => rm(directory, { recursive: true, force: true }));
+    vi.spyOn(configuration, 'happyHomeDir', 'get').mockReturnValue(directory);
+    vi.spyOn(configuration, 'deviceLocalSecretKeyFile', 'get').mockReturnValue(join(directory, 'device.key'));
+    onTestFinished(() => { vi.restoreAllMocks(); });
+    if (result) await retainExecutionRunWorkerUpdate({ sessionId: 'session-1', localId: 'finished', wakeParent: true, ...result, update: {
+      v: 1, workerKind: 'execution_run', workerId: 'run-1', ownerState: 'succeeded', wake: 'finished',
+      headline: 'Delegated task finished', result: 'The answer', canInspect: false } });
+    const pid = 141;
+    const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(pid), pid, startedBy: 'daemon', happySessionId: 'session-1',
+      spawnOptions: { directory: '/repo' }, ...known };
+    const spawnSession = vi.fn(async () => ({ type: 'success' as const, pid: 142 }));
+    const manager = createSessionRunnerRespawnManager({ enabled: true, maxRestarts: null, baseDelayMs: 0, maxDelayMs: 0, jitterMs: 0,
+      random: () => 0, isSessionAlreadyRunning: () => false, spawnSession, logDebug: () => {}, logWarn: () => {} });
+    const onChildExited = createOnChildExited({
+      trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]), spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+      getApiMachineForSessions: () => ({ enqueueDaemonTerminalExactTurnEnd: async () => undefined,
+        captureMachineSessionTerminal: async (sessionId: string) => ({ v: 1 as const, status: 'already_inactive' as const, sessionId }),
+        finalizeMachineSessionTerminal: async () => { throw new Error('An inactive Session has no second end'); } }),
+      onUnexpectedExit: (session, exit) => { manager.handleUnexpectedExit(session, exit); },
+      removeSessionMarkerFn: async () => undefined,
+    });
+
+    await onChildExited(pid, { reason: 'process-exited', code: 0, signal: null });
+    await new Promise(resolve => { setTimeout(resolve, 50); });
+
+    expect(spawnSession).toHaveBeenCalledTimes(starts);
+    if (starts) expect(spawnSession).toHaveBeenCalledWith(expect.objectContaining({ existingSessionId: 'session-1' }), expect.anything());
   });
 
   it('promotes the Session marker in place instead of removing a wrapper marker when runner pid is known', async () => {

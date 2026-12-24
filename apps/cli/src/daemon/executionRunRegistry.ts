@@ -35,7 +35,7 @@ import {
 } from '@/agent/runtime/bridges/executionRun/retainedState';
 import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 import { isExecutionRunInRequesterAccountScope } from '@/agent/runtime/bridges/executionRun/requesterScope';
-import { composeExecutionRunWorkerUpdate, deriveExecutionRunWorkerUpdateLocalId } from '@/agent/runtime/bridges/executionRun/executionRunWorkerUpdate';
+import { composeExecutionRunWorkerUpdate, deriveExecutionRunWorkerUpdateLocalId, shouldWakeParentForExecutionRunUpdate } from '@/agent/runtime/bridges/executionRun/executionRunWorkerUpdate';
 import type { LiveWorkItemV1, LiveWorkProducerV1 } from './lifecycle/managedActivity';
 import { resolveExecutionRunLifecycle } from '@/agent/runtime/bridges/executionRun/resolveExecutionRunLifecycle';
 import { projectExecutionRunPublicState } from '@/agent/runtime/bridges/executionRun/publicState';
@@ -950,6 +950,12 @@ export async function readPendingExecutionRunWorkerUpdates(
   options?: Readonly<{ entries?: readonly string[]; dirStat?: BigIntStats | null }>,
 ): Promise<readonly RetainedExecutionRunWorkerUpdate[]> {
   return await readPendingExecutionRunWorkerUpdatesInternal(onUnavailable, admittedUpdates, options);
+}
+
+/** A finished Run's result this Session is to go on with, which no runner of it has handed over yet. */
+export async function isExecutionRunResultWaitingForSession(sessionId: string): Promise<boolean> {
+  return (await readPendingExecutionRunWorkerUpdates()).some(update => update.sessionId === sessionId
+    && shouldWakeParentForExecutionRunUpdate(update));
 }
 
 /** Provider-acceptance ACK removes only the exact terminal observation it accepted. */
