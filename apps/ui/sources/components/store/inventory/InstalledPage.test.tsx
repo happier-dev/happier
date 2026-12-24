@@ -401,7 +401,8 @@ it.each(['all', 'search', 'machine-search', 'project-search'] as const)('keeps e
     };
     await account.restore({ serverIdentityId: `srv_installed_check_pages_${mode}`, machines: [], httpAnswers: {
         'POST /v3/automations/query': { select: input => {
-            const query = input as { cursor?: keyof typeof pages; managedTargetUnindexed?: boolean; legacySessionLifecycleSelections?: boolean };
+            const query = input as { cursor?: keyof typeof pages; managedTargetUnindexed?: boolean; legacySessionLifecycleSelections?: boolean; savedHealthWatchers?: unknown };
+            if (query.savedHealthWatchers) return { body: { savedHealthWatchers: [], nextCursor: null } };
             return { body: query.managedTargetUnindexed || query.legacySessionLifecycleSelections
                 ? { automations: [], legacySessionLifecycleSelections: [], nextCursor: null }
                 : pages[query.cursor ?? 'first'] };
@@ -414,20 +415,22 @@ it.each(['all', 'search', 'machine-search', 'project-search'] as const)('keeps e
     </AppShellColumnContext.Provider>);
     let section = 'configuredCheck';
     const row = (definition: typeof first) => `store.installed.section.${section}.row.${serverAccountScopedResourceKey(scope,
-        'configured-check', definition.id, definition.triggers[0]!.id)}`;
+        // A definition the App has read lists its one Check, which a Home monitor names by its trigger.
+        'configured-check', definition.id, definition.triggers[0]!.id, definition.triggers[0]!.id)}`;
     const queries = () => account.home.requests.filter(request => {
-        if (request.path !== '/v3/automations/query') return false;
-        const query = request.input as { managedTargetUnindexed?: boolean; legacySessionLifecycleSelections?: boolean };
-        return !query.managedTargetUnindexed && !query.legacySessionLifecycleSelections;
+        if (request.path.split('?')[0] !== '/v3/automations/query') return false;
+        const query = request.input as { managedTargetUnindexed?: boolean; legacySessionLifecycleSelections?: boolean; savedHealthWatchers?: unknown };
+        return !query.managedTargetUnindexed && !query.legacySessionLifecycleSelections && !query.savedHealthWatchers
+            && !('retainedPreviewEnrollments' in query);
     });
-    await vi.waitFor(() => expect(page.findHostByTestId(row(first))).not.toBeNull());
+    await waitForHomeGovernance(() => expect(page.findHostByTestId(row(first))).not.toBeNull());
     expect(queries()).toHaveLength(1);
     if (mode === 'all') {
         expect(page.getTextContent()).not.toContain(t('storeInstalled.present', { count: 5 }));
         expect(page.getTextContent()).toMatch(/loaded|so far/i);
     }
     await page.pressByTestIdAsync('store.installed.section.configuredCheck.all');
-    await vi.waitFor(() => expect(page.findHostByTestId(row(second))).not.toBeNull());
+    await waitForHomeGovernance(() => expect(page.findHostByTestId(row(second))).not.toBeNull());
     expect(queries()).toHaveLength(2);
     if (mode === 'machine-search' || mode === 'project-search') {
         await page.pressByTestIdAsync(`store.installed.group.${mode === 'machine-search' ? 'machine' : 'project'}`);
@@ -456,7 +459,7 @@ it.each(['all', 'search', 'machine-search', 'project-search'] as const)('keeps e
         expect(parent).not.toBeNull();
     }
     await page.pressByTestIdAsync('store.installed.section.configuredCheck.more');
-    await vi.waitFor(() => expect(page.findHostByTestId(row(last))).not.toBeNull());
+    await waitForHomeGovernance(() => expect(page.findHostByTestId(row(last))).not.toBeNull());
     expect(queries().map(request => (request.input as { cursor?: string }).cursor)).toEqual([undefined, 'second', 'last']);
     expect(page.findByTestId('store.installed.section.configuredCheck.more')).toBeNull();
     if (mode === 'all') {

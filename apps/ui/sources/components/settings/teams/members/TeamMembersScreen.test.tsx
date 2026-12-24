@@ -60,7 +60,7 @@ installSettingsViewCommonModuleMocks({
     storage: 'real',
     text: async () => {
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-        return createTextModuleMock({ getPreferredLanguage: () => languageMock.current });
+        return { ...createTextModuleMock({ getPreferredLanguage: () => languageMock.current }), usePreferredLanguage: () => languageMock.current };
     },
     router: async () => {
         const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
@@ -148,6 +148,9 @@ describe('TeamMembersScreen', () => {
             teamMembershipFixture({ id: 'last-owner', accountId: 'last-owner', capabilities }),
             teamMembershipFixture({ id: 'self', accountId: 'account-ada' }),
         ], nextCursor: null } });
+        // Removal reads each person first: someone who would lock Team items is asked about by name.
+        harness.answer(serverId, '/v1/teams/members/get', { select: input => ({ body: teamMembershipFixture({
+            id: (input as { membershipId: string }).membershipId, accountId: (input as { membershipId: string }).membershipId, capabilities }) }) });
         harness.answer(serverId, '/v1/teams/members/remove', { select: input => (input as { membershipId: string }).membershipId === 'first'
             ? { body: { status: 'removed', membershipId: 'first' } }
             : { status: 409, body: { error: 'team_owner_transfer_required' } } });
@@ -210,6 +213,7 @@ describe('TeamMembersScreen', () => {
         harness.answer(serverId, MEMBERS_LIST_PATH, { body: { items: [teamMembershipFixture({
             capabilities: { ...teamMembershipFixture().capabilities, remove: true },
         })], nextCursor: null } });
+        harness.answer(serverId, '/v1/teams/members/get', { body: teamMembershipFixture() });
         harness.answer(serverId, '/v1/teams/members/remove', { status: 403, body: { error: 'team_forbidden' } });
         const screen = await renderMembers(serverId);
         await waitForTestId(screen, 'team-members-row:membership-1');

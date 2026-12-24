@@ -7,6 +7,7 @@ import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/te
 import type { HealthCheckSourceConfigV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import {
   createProviderSettingsAccountHarness,
   createProviderSettingsHarness,
@@ -38,6 +39,8 @@ const healthCheckSummary = (id: string) => createAutomationDefinitionSummary({ i
     sourceContractVersion: 1, observation: { kind: 'checkpointedPull', watcher: null }, sourceStatus: null, sourceCatalogStatus: null }] } as never);
 
 const checkRowId = (id: string) => `services.checks.row.${id}.${healthCheckSummary(id).triggers[0]!.id}`;
+/** A definition the App has read names its checks, and each check has its own row. */
+const readCheckRowId = (id: string) => `${checkRowId(id)}.readiness`;
 
 /** The saved Check's private definition as the Home answers it (managedOperationalInventory.test's fixture shape). */
 async function healthCheckDetail(id: string, endpoint = 'https://shop.example/ready',
@@ -146,7 +149,7 @@ it('lists saved Checks without a "haven\'t loaded" line while only their results
   const screen = await renderScreen(<InboxArtifactSourceBoundary>
     <AppPaneProvider><MonitoringScreen /></AppPaneProvider>
   </InboxArtifactSourceBoundary>);
-  await vi.waitFor(() => expect(screen.findHostByTestId(checkRowId('2')), screen.getTextContent()).not.toBeNull());
+  await vi.waitFor(() => expect(screen.findHostByTestId(readCheckRowId('2')), screen.getTextContent()).not.toBeNull());
   expect(screen.findHostByTestId('monitoring.checks.coverage.partial')).toBeNull();
 });
 
@@ -155,6 +158,7 @@ it('shows saved Checks from the next Automation page without requiring Show more
   const nextPage = createDeferred<void>();
   await account.restore({ serverIdentityId: 'srv_monitoring_checks_paged', machines: [], httpAnswers: {
     'POST /v3/automations/query': { select: input => {
+      if (typeof input === 'object' && input !== null && 'savedHealthWatchers' in input) return { body: { savedHealthWatchers: [], nextCursor: null } };
       const next = typeof input === 'object' && input !== null && 'cursor' in input && input.cursor === 'cursor-2';
       return next
         ? { body: { automations: [second], nextCursor: null }, respondAfter: nextPage.promise }
@@ -166,13 +170,13 @@ it('shows saved Checks from the next Automation page without requiring Show more
     <AppPaneProvider><MonitoringScreen /></AppPaneProvider>
   </InboxArtifactSourceBoundary>);
   try {
-    // The first page lists, then the Automation read continues by itself: no Show more to press.
-    await vi.waitFor(() => expect(screen.findHostByTestId(checkRowId('1'))).not.toBeNull());
+    // The known Check stays listed while the Automation read continues by itself: no Show more to press.
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId(checkRowId('1')), screen.getTextContent()).not.toBeNull());
   } finally {
     nextPage.resolve();
   }
-  await vi.waitFor(() => expect(screen.findHostByTestId(checkRowId('2'))).not.toBeNull());
-  expect(screen.findHostByTestId(checkRowId('1'))).not.toBeNull();
+  await waitForHomeGovernance(() => expect(screen.findHostByTestId(readCheckRowId('2'))).not.toBeNull());
+  expect(screen.findHostByTestId(readCheckRowId('1'))).not.toBeNull();
   expect(screen.findHostByTestId('monitoring.checks.paging.more')).toBeNull();
 });
 
@@ -182,7 +186,8 @@ it('keeps a known Check pending until its current definition and content are ava
   const definitionPath = '/v3/automations/query';
   const isWatcherSelection = (input: unknown) => typeof input === 'object' && input !== null && 'savedHealthWatchers' in input;
   const isFilteredSelection = (input: unknown) => typeof input === 'object' && input !== null
-    && ('legacySessionLifecycleSelections' in input || 'managedTargetUnindexed' in input || isWatcherSelection(input));
+    && ('legacySessionLifecycleSelections' in input || 'managedTargetUnindexed' in input
+      || 'retainedPreviewEnrollments' in input || isWatcherSelection(input));
   await account.restore({ serverIdentityId: 'srv_monitoring_checks_overlap', machines: [], httpAnswers: {
     [`POST ${definitionPath}`]: { select: input => isWatcherSelection(input)
       ? { body: { savedHealthWatchers: [], nextCursor: null } }
@@ -190,7 +195,7 @@ it('keeps a known Check pending until its current definition and content are ava
   } });
   const before = account.home.requests.length;
   const definitionReads = () => account.home.requests.slice(before)
-    .filter(request => request.path === definitionPath && !isFilteredSelection(request.input));
+    .filter(request => request.path.split('?')[0] === definitionPath && !isFilteredSelection(request.input));
   await act(async () => {
     storage.setState({ automations: { '1': healthCheckSummary('1') }, isDataReady: true, automationDefinitionNextCursor: null });
   });
@@ -198,7 +203,7 @@ it('keeps a known Check pending until its current definition and content are ava
     <AppPaneProvider><MonitoringScreen /></AppPaneProvider>
   </InboxArtifactSourceBoundary>);
   try {
-    await vi.waitFor(() => expect(definitionReads()).toHaveLength(1));
+    await waitForHomeGovernance(() => expect(definitionReads()).toHaveLength(1));
     // Last-known-good continuity (5232e9a0a5d): the stored summary keeps its row while the definition
     // page is pending, but not the definition's content.
     expect(screen.findHostByTestId(checkRowId('1'))).not.toBeNull();

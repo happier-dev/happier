@@ -42,9 +42,15 @@ vi.mock('@/text', async () => {
     return createTextModuleMock({ translate: (key) => key });
 });
 
-vi.mock('@/sync/domains/state/storage', async () => {
-    const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
-    return createStorageModuleStub({
+vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
+    const { createPartialStorageModuleMock } = await import('@/dev/testkit/mocks/storage');
+    const machineDisplays = {};
+    return createPartialStorageModuleMock(importOriginal, {
+        // No Machine is named here; a selection keeps its identity like the real store's.
+        useMachineDisplayById: (select: (displays: Record<string, never>) => unknown) => {
+            const selected = select(machineDisplays);
+            return React.useMemo(() => selected, [JSON.stringify(selected)]);
+        },
         useWorkspaceRefs: () => {
             return React.useSyncExternalStore(
                 (listener) => {
@@ -122,6 +128,8 @@ vi.mock('./detail/ProjectDetailsMainPanel', () => ({
 }));
 
 const { ProjectDetailScreen } = await import('./ProjectDetailScreen');
+const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+const { ProjectPagePaneScopeHost } = await import('./detail/PluginProjectPageBody');
 
 describe('ProjectDetailScreen', () => {
     it('forwards the fresh Project AppPane owner through the incumbent shell callback', async () => {
@@ -147,10 +155,12 @@ describe('ProjectDetailScreen', () => {
         }>;
 
         const screen = await renderScreen(
-            <ProjectDetailScreenWithFreshEntry
-                workspaceRefId="wr_1"
-                onPluginSurfaceOpenChange={onPluginSurfaceOpenChange}
-            />,
+            <AppPaneProvider>
+                <ProjectDetailScreenWithFreshEntry
+                    workspaceRefId="wr_1"
+                    onPluginSurfaceOpenChange={onPluginSurfaceOpenChange}
+                />
+            </AppPaneProvider>,
         );
         await act(async () => {});
 
@@ -170,9 +180,9 @@ describe('ProjectDetailScreen', () => {
             lastOpenedAtMs: null,
         }];
 
-        const screen = await renderScreen(<ProjectDetailScreen workspaceRefId="wr_1" />);
+        const screen = await renderScreen(<AppPaneProvider><ProjectDetailScreen workspaceRefId="wr_1" /></AppPaneProvider>);
 
-        expect(screen.tree.findByType('AppPaneScopeHost' as never).props.surfaceScope).toEqual({
+        expect(screen.tree.findByType(ProjectPagePaneScopeHost).props.surfaceScope).toEqual({
             targetKind: 'project',
             projectId: 'wr_1',
             machineId: 'm1',
@@ -188,7 +198,7 @@ describe('ProjectDetailScreen', () => {
         workspaceRefsV1 = [];
 
         await renderScreen(
-            <ProjectDetailScreen workspaceRefId="wr_1" />,
+            <AppPaneProvider><ProjectDetailScreen workspaceRefId="wr_1" /></AppPaneProvider>,
         );
 
         workspaceRefsV1 = [{

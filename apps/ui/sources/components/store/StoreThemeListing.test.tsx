@@ -277,7 +277,8 @@ it('ends a Library Try and completes uninstall without an alert when the detail 
     const signal = await deleting.promise;
     await screen.update(<ThemeTryBarHost />);
     await act(async () => { release.resolve(); await uninstalling; });
-    expect.soft(screen.findAllByType(ThemeTryBar)[0]?.props.visible).toBe(false);
+    // The host draws no bar at all until something is tried again.
+    expect.soft(screen.findAllByType(ThemeTryBar).some(bar => bar.props.visible)).toBe(false);
     expect.soft(artifacts.list()).toHaveLength(0);
     expect.soft(alert).not.toHaveBeenCalled();
     expect.soft(signal?.aborted).toBe(false);
@@ -382,6 +383,8 @@ it('opens one theme acquisition through the shared listing body and retries Keep
     await act(async () => { getThemeTryOnOwner().begin({ document: faces[0]!.document, mode: faces[0]!.mode,
         origin: { kind: 'store', listing: { sourceId, itemId: 'palette' } } }); });
     await vi.waitFor(() => expect(screen.findAllByType(ThemeTryBar)[0]?.props).toMatchObject({ visible: false, disabled: false }));
+    // The bar finishes leaving first; only the previews below may count.
+    await vi.waitFor(() => expect(screen.findHostByTestId('theme.tryBar')).toBeNull());
     barCommits = 0;
     for (let index = 1; index <= 10; index++) {
         const face = faces[index % faces.length]!;
