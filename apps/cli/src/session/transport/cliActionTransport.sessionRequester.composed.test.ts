@@ -84,4 +84,18 @@ describe('shared Session action transport for a Session Agent requester', () => 
     expect(result).toMatchObject({ ok: false, errorCode: 'requester_session_custody_unavailable' });
     expect(sessionReads()).toEqual([]);
   });
+
+  it.each([
+    { name: 'the Team sign-in Home requires', status: 403, body: { error: 'team_authentication_required' }, errorCode: 'team_authentication_required' },
+    { name: 'a sign-in Home does not accept', status: 401, body: { error: 'invalid_token' }, errorCode: 'not_authenticated' },
+    { name: 'any other refusal of the sign-in', status: 403, body: { error: 'forbidden' }, errorCode: 'not_authenticated' },
+  ])('names $name when Home refuses the Session read', async ({ status, body, errorCode }) => {
+    const answer = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (url, config) => String(url).includes(`/v2/sessions/${sessionId}`)
+      ? { status, data: body } : await answer(url, config));
+
+    const result = await createDeps().sessionOpen({ sessionId, serverId: 'home' }, { surface: 'mcp', authority: 'account_automation' });
+
+    expect(result).toMatchObject({ ok: false, errorCode });
+  });
 });

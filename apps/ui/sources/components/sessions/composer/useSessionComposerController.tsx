@@ -82,6 +82,7 @@ import { readSessionQuotaResetOffer, type SessionQuotaResetOffer } from '@/sync/
 import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
 import { SessionConnectedServiceAuthSwitchRoutingSchema } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import { resolveResumeFailurePresentation } from "@/sync/domains/session/resume/resolveResumeFailurePresentation";
+import { presentTeamSignInRequired } from '@/components/teams/entry/teamSignInRequirement';
 import { presentSessionCredentialReconnectFailure } from "@/sync/ops/actions/sessionSpawnFailurePresentation";
 import { buildPluginDetailRoute, storeMachineRouteParams } from "@/components/settings/plugins/model/pluginsSurfaceRoutes";
 import { resolvePortableServerIdentityForRoutingId } from "@/sync/domains/server/resolvePortableServerIdentityForRoutingId";
@@ -4875,6 +4876,10 @@ export function useSessionComposerController({
         // Continue is offered under the person's replay-resume preference, as a stopped Session's Resume offers it.
         const canContinue = presentation.recovery === 'continue_from_transcript'
             && resolveHappierReplayConfig(storage.getState().settings).enabled;
+        // Home names the Team, or the Session is shared through only one; otherwise the sentence stands without a step.
+        const sharingTeamIds = new Set(session.access?.sources?.flatMap(source => 'teamId' in source ? [source.teamId] : []));
+        const signInTeamId = presentation.recovery !== 'team_sign_in' ? null
+            : presentation.signInTeamId ?? (sharingTeamIds.size === 1 ? [...sharingTeamIds][0]! : null);
         if (!silent) alertActionFailure({ ...diagnostic, reason: presentation.message, code: presentation.errorCode ?? null,
             ...(presentation.recovery === 'continue_from_transcript' ? { title: t('session.resumeFailed') } : {}),
             context: { phase: 'session.open', targetHome, reasonCode: presentation.reasonCode ?? null },
@@ -4882,11 +4887,14 @@ export function useSessionComposerController({
                 recovery: { label: t('connectedServices.title'), onPress: () => router.push('/(app)/settings/connected-services') },
             } : canContinue ? {
                 recovery: { label: t('common.continue'), onPress: continueWithHistory },
+            } : signInTeamId && sessionRouteServerId ? {
+                recovery: presentTeamSignInRequired({ code: 'team_authentication_required', teamId: signInTeamId,
+                    serverId: sessionRouteServerId, accepted: [], navigate: href => router.push(href) }).action,
             } : {}),
         });
         return true;
     }, [continueWithHistory, currentAgentLabel, ownerMetadata?.machineId, presentMachineAgentRefusal, reachableMachineTarget?.machineId,
-        router, sessionAccountScopeKey, sessionRouteServerId]);
+        router, session.access?.sources, sessionAccountScopeKey, sessionRouteServerId]);
 
     // A send that could not resume a stopped Session keeps the row queued behind
     // "Stopped by you"; the banner cannot say why, so the true reason is presented here.

@@ -51,6 +51,8 @@ type LifecycleHookSessionContext = Readonly<{
     cwd?: string;
     workspaceId?: string;
   }>;
+/** Home refused this sign-in, in general or because a Team requires another one. */
+const isSignInRefusal = (code: string) => code === 'not_authenticated' || code === 'team_authentication_required';
 type MessageActionDeps = Required<Pick<ActionExecutorDeps, 'sessionSendMessage'>> & Pick<ActionExecutorDeps, 'sessionMessageReply'>;
 
 
@@ -347,7 +349,7 @@ export function createCliMessageActionDeps(
             return { status: 'rejected' as const, code: rejection.data };
           }
           if (execution.errorCode === 'cancelled') return { status: 'rejected' as const, code: 'session_input_cancelled' as const };
-          if (execution.errorCode === 'credential_scope_denied' || execution.errorCode === 'not_authenticated') {
+          if (execution.errorCode === 'credential_scope_denied' || isSignInRefusal(execution.errorCode)) {
             return { status: 'rejected' as const, code: 'session_input_unauthorized' as const };
           }
           return rejectUnavailableSessionInputV1('session.message.requester_dispatch', execution);
@@ -374,7 +376,7 @@ export function createCliMessageActionDeps(
           externalActionRequest && messageContext ? { context: messageContext, actionId: preparationActionId } : undefined,
           context?.expectedSessionAddress);
         if (transport.ok) return transport;
-        if (transport.code === 'not_authenticated') return { status: 'rejected' as const, code: 'session_input_unauthorized' as const };
+        if (isSignInRefusal(transport.code)) return { status: 'rejected' as const, code: 'session_input_unauthorized' as const };
         return rejectUnavailableSessionInputV1('session.message.attachment_target_lookup', { code: transport.code });
       };
       const composerAttachmentRegistry = params.resolveComposerAttachmentSendPreparation?.() ?? null;

@@ -9,7 +9,7 @@ import type { SessionBridgeLifecycleHookEventIdV1, ActionExecutorContext } from 
 import { RoleActionRefusalV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { isAuthenticationError } from '@/api/client/httpStatusError';
+import { isAuthenticationError, readHomeRefusalCode } from '@/api/client/httpStatusError';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import type { getPreferredHostName } from '@/daemon/machine/metadata';
 import { createCliBoundSessionMetadataReader } from '../actions/resolveCliActionCallerSession';
@@ -189,7 +189,8 @@ export function createCliSessionActionTransport(
       signal?.throwIfAborted();
       // Home's typed refusal of the signed read reaches the caller unchanged.
       if (!isAuthenticationError(error) || error instanceof SignedHomeAuthorizationHttpError) throw error;
-      return { ok: false, code: 'not_authenticated' };
+      // The person can meet a Team's sign-in rule, so that refusal keeps its name.
+      return { ok: false, code: readHomeRefusalCode(error) === 'team_authentication_required' ? 'team_authentication_required' : 'not_authenticated' };
     }
     if (!resolved.ok) {
       return {

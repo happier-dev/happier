@@ -68,6 +68,7 @@ import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing
 import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionRequestEnvelopeV1Schema, projectExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
@@ -2645,6 +2646,53 @@ describe('SessionView (direct sessions)', () => {
       expect.objectContaining({ sessionId: 's1', serverId: 'server-route-1', intent: 'resume' }),
       expect.objectContaining({ authority: 'present_user' }),
     ));
+    await act(async () => { await screen.unmount(); });
+  });
+
+  const teamSource = (teamId: string) => ({ kind: 'team' as const, teamId, requiredByTeamPolicy: false });
+  const teamRefusal = { status: 403, body: { error: 'team_authentication_required' } };
+  it.each([
+    // Home refuses the person's own read of the Session, before the computer or the cloud is asked.
+    { name: 'a computer Session', cloud: false, sources: [teamSource('team-a')], read: teamRefusal, signInTeam: 'team-a' },
+    { name: 'a cloud Session', cloud: true, sources: [teamSource('team-a')], read: teamRefusal, signInTeam: 'team-a' },
+    // Home's refusal of the cloud Resume names the Team itself.
+    { name: 'a cloud Resume whose refusal names the Team', cloud: true, sources: [teamSource('team-a'), teamSource('team-b')], read: null, signInTeam: 'team-b' },
+    { name: 'a Session shared through two Teams', cloud: false, sources: [teamSource('team-a'), teamSource('team-b')], read: teamRefusal, signInTeam: null },
+  ])('says that Resume needs the Team sign-in and offers it for $name', async ({ cloud, sources, read, signInTeam }) => {
+    const { router } = await import('expo-router');
+    const { t } = await import('@/text');
+    const access = { ...createSessionAccessFixture('edit'), sources };
+    storageState.sessions.s1 = createSessionFixture({
+      ...storageState.sessions.s1, active: false, accessLevel: 'edit', access, encryptionMode: 'plain',
+      ...(cloud ? { runtimePlacement: { kind: 'home' as const }, metadata: {
+        path: '', host: '', flavor: 'devin',
+        runtimeDescriptorV1: { v: 1, agentId: 'devin', agent: { source: 'cloud', providerSessionId: 'devin-session-1' } },
+      } } : { metadata: { machineId: 'machine-1', host: 'happy-host', path: '/tmp', flavor: 'codex', codexSessionId: 'native-session-1' } }),
+    });
+    const screen = await renderSessionViewAndSettle();
+    act(() => { storage.setState(state => ({ sessions: { ...state.sessions, s1: { ...state.sessions.s1!, access } } })); });
+    if (read) for (const path of ['/v2/sessions/s1', '/v2/sessions/s1?accessProjectionVersion=1']) homes.answer('server-route-1', path, read);
+    homes.answer('server-route-1', '/v1/actions/session.open', { select: input => ({ body: projectExternalActionResponseEnvelopeV1({
+      v: 1, actionId: 'session.open', requestId: ExternalActionRequestEnvelopeV1Schema.parse(input).requestId,
+      execution: { ok: false, errorCode: 'team_authentication_required', error: 'team_authentication_required', details: { signInTeamId: 'team-b' } },
+    }) }) });
+    vi.mocked(router.push).mockClear();
+
+    const { emitSessionResumeRequest } = await import('@/components/sessions/model/sessionResumeRequests');
+    await act(async () => { await emitSessionResumeRequest('s1', 'server-route-1'); });
+    await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalled());
+
+    const [, message, buttons] = modalAlertSpy.mock.calls[0]!;
+    expect(message).toBe(t('session.access.authenticationRequired'));
+    const signIn = buttons.find((button: import('@/modal/types').AlertButton) => button.text === t('teams.errors.signInRequiredAction'));
+    if (signInTeam === null) expect(signIn).toBeUndefined();
+    else {
+      await act(async () => { signIn.onPress(); });
+      expect(vi.mocked(router.push).mock.calls.map(([href]) => String(href))).toEqual([
+        expect.stringMatching(new RegExp(`^/teams/${signInTeam}/sign-in\\?.*serverId=server-route-1`)),
+      ]);
+    }
+    expect(resumeSessionSpy).not.toHaveBeenCalled();
     await act(async () => { await screen.unmount(); });
   });
 

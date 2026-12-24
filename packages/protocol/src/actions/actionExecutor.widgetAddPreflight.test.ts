@@ -36,8 +36,8 @@ describe('widgets.item.add admission before approval', () => {
   // An agent's Session caller signs its reads with the root authorization of this very add, which Home
   // does not admit for a Session read: the read answers "not authenticated" without saying anything
   // about the pick. Only the approved execution, where the person's own Account reads, can decide.
-  it('leaves a pick to the approved execution when this caller\'s authority cannot read it', async () => {
-    const cannotRead = createExecutor(async () => ({ status: 'unavailable', reasonCode: 'not_authenticated' }));
+  it.each(['not_authenticated', 'team_authentication_required'])('leaves a pick to the approved execution when this caller\'s authority cannot read it (%s)', async reasonCode => {
+    const cannotRead = createExecutor(async () => ({ status: 'unavailable', reasonCode }));
     expect(await add({ serverId: 'home', sessionId: 'B' }, cannotRead)).toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
   });
 

@@ -23,7 +23,7 @@ vi.mock('@/daemon/controlServer', () => ({ startDaemonControlServer: async (inpu
 } }));
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); boundary.control = null; });
 
-it.each(['local', 'signed', 'forbidden', 'target-forbidden', 'network'] as const)('settles receipt input immediately after chooser start without a Session Agent input handler (%s)', async scenario => {
+it.each(['local', 'signed', 'forbidden', 'target-forbidden', 'target-team-sign-in', 'network'] as const)('settles receipt input immediately after chooser start without a Session Agent input handler (%s)', async scenario => {
   const signed = scenario !== 'local';
   const home = `srv_${'a'.repeat(32)}`;
   const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester', tokenEpoch: 0,
@@ -61,6 +61,7 @@ it.each(['local', 'signed', 'forbidden', 'target-forbidden', 'network'] as const
         scenario === 'network' ? undefined : { status: 403, statusText: 'Forbidden', headers: {},
           config: { headers: new axios.AxiosHeaders() }, data: { error: 'access_denied' } });
     }
+    if (scenario === 'target-team-sign-in' && path === `/v2/sessions/${sessionId}`) return { status: 403, data: { error: 'team_authentication_required' } };
     if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: V2SessionByIdResponseSchema.parse({ session: createSessionRecordFixture({
       id: sessionId, active: true, encryptionMode: 'plain', dataEncryptionKey: null, share: null,
       metadataLayoutVersion: 1, metadata: JSON.stringify({ v: 1 }),
@@ -119,7 +120,7 @@ it.each(['local', 'signed', 'forbidden', 'target-forbidden', 'network'] as const
       actionRequestId: envelope.requestId, originalActionEnvelope: envelope } : {}),
     actionCaller: { kind: 'plugin', pluginId: 'acme.project-launch', contributionLocalId: 'sessions/investigate' } })
     .finally(() => { vi.mocked(axios.get).mockImplementation(originalGet); });
-  if (scenario === 'forbidden' || scenario === 'target-forbidden' || scenario === 'network') {
+  if (scenario === 'forbidden' || scenario === 'target-forbidden' || scenario === 'target-team-sign-in' || scenario === 'network') {
     expect(result).toMatchObject({ ok: true, result: scenario === 'network'
       ? { status: 'outcomeUnknown', code: 'session_input_rejoin_unavailable' }
       : { status: 'rejected', code: 'session_input_unauthorized' } });

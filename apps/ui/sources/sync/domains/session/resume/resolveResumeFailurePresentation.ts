@@ -10,6 +10,8 @@ import { t } from '@/text';
 
 export type ResumeFailurePresentation = Readonly<
     | { kind: 'alert'; message: string; errorCode?: string; reasonCode?: string; recovery?: 'connected_accounts' | 'machine_runtime_reload' | 'continue_from_transcript' }
+    /** A Team requires another sign-in; the Team is named when the refusal names it. */
+    | { kind: 'alert'; message: string; errorCode: 'team_authentication_required'; reasonCode?: undefined; recovery: 'team_sign_in'; signInTeamId: string | null }
     | { kind: 'directory_missing'; errorCode: typeof SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING }
     | { kind: 'agent_setup'; errorCode: typeof SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT; failureCause?: SessionSpawnLaunchErrorV1['failureCause'] }
     | { kind: 'plugin_disabled'; message: string; errorCode: 'plugin_disabled'; pluginId: string | null }
@@ -23,6 +25,11 @@ export function resolveResumeFailurePresentation(result: Readonly<{
     failureCause?: ActionExecuteFailure['failureCause'];
 }>, fallbackMessage: string, agentTarget?: PersistedBackendTargetRefV2 | null): ResumeFailurePresentation {
     const errorCode = typeof result.errorCode === 'string' ? result.errorCode.trim() : '';
+    if (errorCode === 'team_authentication_required') {
+        const signInTeamId: unknown = result.details && typeof result.details === 'object' ? Reflect.get(result.details, 'signInTeamId') : undefined;
+        return { kind: 'alert', message: t('session.access.authenticationRequired'), errorCode, recovery: 'team_sign_in',
+            signInTeamId: typeof signInTeamId === 'string' && signInTeamId ? signInTeamId : null };
+    }
     const detail = normalizeSpawnSessionErrorDetail(result.errorDetail ?? (result.details && typeof result.details === 'object'
         ? Reflect.get(result.details, 'errorDetail') : undefined));
     const cause = readSpawnSessionRefusalCode(detail);
