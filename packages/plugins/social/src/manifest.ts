@@ -206,7 +206,7 @@ export const actions = {
         confirmation: { title: { key: 'plugins.social.text.deleteThisDraftQuestion', fallback: 'Delete this draft?' } },
     },
     [ids.proposalsRead]: {
-        ...safe, hostAccess: [storage], title: { key: 'plugins.social.text.readWhatNextPostsCanBuildOn', fallback: 'Read what next week’s social posts can build on' },
+        ...safe, readsAccountContent: true, hostAccess: [storage], title: { key: 'plugins.social.text.readWhatNextPostsCanBuildOn', fallback: 'Read what next week’s social posts can build on' },
         inputSchema: learningInput, run: readProposalContext,
     },
     [ids.proposalsSave]: {
