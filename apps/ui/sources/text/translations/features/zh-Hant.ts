@@ -24119,7 +24119,7 @@ const zhHant: WorkflowTriggersCopy = {
         usageLimitOrAuthFailed: '當工作階段因供應商用量上限或驗證錯誤而停止時。',
         sessionIdle: '當電腦在一輪進行中停止回應時，觸發一次。',
         costThresholdReached: '當工作階段累計費用超過你設定的美元門檻時。',
-        sessionPrUpdated: '當與此工作階段連結的拉取請求被開啟、更新或合併時。',
+        sessionPrUpdated: '當代理開啟、更新或合併拉取請求時。',
         turnTestsFailed: '當工作階段的回合中測試失敗時。',
         planProposed: '當代理提出計畫供審查時。',
     },

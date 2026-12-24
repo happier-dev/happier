@@ -8,6 +8,8 @@ import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/aut
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readPluginEventAutomationFilterDraft } from '@/components/automations/editor/pluginEventAutomationFilterBuilder';
 
+import { t } from '@/text';
+import { formatTriggerSummary } from './formatTriggerSummary';
 import {
     buildTriggerDefinition,
     buildInitialTriggerDefinition,
@@ -601,6 +603,19 @@ describe('session trigger form', () => {
         });
     });
 
+    it('starts a level trigger with a level and names it in the row', () => {
+        expect(createDefaultWhen('contextNearLimit')).toEqual({ kind: 'contextNearLimit',
+            filter: { v: 1, all: [{ field: '/contextUsagePercent', op: 'gte', value: 80 }] } });
+        expect(createDefaultWhen('costThresholdReached')).toEqual({ kind: 'costThresholdReached',
+            filter: { v: 1, all: [{ field: '/costUsd', op: 'gte', value: 5 }] } });
+        const summary = (events: 'contextNearLimit' | 'costThresholdReached') => {
+            const when = createDefaultWhen(events);
+            return formatTriggerSummary({ kind: 'sessionLifecycle', events: [events], ...('filter' in when ? { filter: when.filter } : {}) });
+        };
+        expect(summary('contextNearLimit')).toBe(`${t('workflows.triggers.kind.contextNearLimit')} · 80%`);
+        expect(summary('costThresholdReached')).toBe(`${t('workflows.triggers.kind.costThresholdReached')} · $5`);
+    });
+
     it('offers emitted U2 events and keeps all seven saved event definitions editable', () => {
         const u2Kinds = [
             'contextNearLimit',
@@ -613,7 +628,7 @@ describe('session trigger form', () => {
         ] as const;
 
         expect(SESSION_TRIGGER_WHEN_KINDS.filter((kind) => u2Kinds.some((u2Kind) => u2Kind === kind)))
-            .toEqual(['usageLimitOrAuthFailed', 'sessionIdle']);
+            .toEqual(['contextNearLimit', 'usageLimitOrAuthFailed', 'sessionIdle', 'sessionPrUpdated']);
 
         for (const kind of u2Kinds) {
             const built = buildTriggerDefinition({

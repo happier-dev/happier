@@ -4,6 +4,7 @@ import { serializeAutomationStoredDefinitionExecutionRecipeV1 } from "@happier-d
 import {
     AUTOMATION_SESSION_LIFECYCLE_SIGNAL_EVENTS_V1,
     type AutomationSessionLifecycleEvent,
+    type AutomationSessionLifecycleFacts,
 } from "@happier-dev/protocol/automations/automationSessionLifecycle";
 import {
     projectAutomationSessionLifecycleStructuralTrigger,
@@ -300,6 +301,61 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         expect(aboveCost).toHaveLength(1);
         expect(aboveCost[0]?.triggerId).toBe(costTrigger.id);
         expect(aboveCost[0]?.result.kind).toBe("admitted");
+    });
+
+    async function finishTurn(
+        current: Awaited<ReturnType<typeof createSourceSession>>,
+        turnId: string,
+        automationLifecycleFacts: AutomationSessionLifecycleFacts,
+    ) {
+        if (turnId !== current.turnId) {
+            await applySessionTurnMutation({
+                actorUserId: current.accountId, authentication,
+                mutation: { v: 1, sessionId: current.sessionId, mutationId: `begin-${turnId}`, action: "begin", turnId,
+                    observedAt: Date.now(), initiator: "user", workDepth: 2 },
+            });
+        }
+        await applySessionTurnMutation({
+            actorUserId: current.accountId, authentication,
+            mutation: { v: 1, sessionId: current.sessionId, mutationId: `complete-${turnId}`, action: "complete", turnId,
+                observedAt: Date.now(), automationLifecycleFacts },
+        });
+        return turnId;
+    }
+
+    async function readFiredTurnIds(triggerId: string) {
+        const runs = await db.automationRun.findMany({ where: { triggerId }, select: automationRunCauseSelect, orderBy: { createdAt: "asc" } });
+        return runs.map(run => {
+            const cause = decodeAutomationRunCause(run);
+            return cause?.kind === "trigger" && cause.triggerKind === "sessionLifecycle" && "sourceTurnId" in cause.evidence
+                ? cause.evidence.sourceTurnId : null;
+        });
+    }
+
+    it("starts once each time a finished turn takes the context past the chosen share", async () => {
+        const current = await createSourceSession();
+        const trigger = await createLifecycleTrigger({
+            ...current, events: ["contextNearLimit"],
+            filter: { v: 1, all: [{ field: "/contextUsagePercent", op: "gte", value: 80 }] },
+        });
+        for (const [index, contextUsagePercent] of [70, 81, 90, 30, 95].entries()) {
+            await finishTurn(current, index === 0 ? current.turnId : `turn-${index}`, { contextUsagePercent });
+        }
+        expect(await readFiredTurnIds(trigger.id)).toEqual(["turn-1", "turn-4"]);
+    });
+
+    it("starts for what a finished turn did to a pull request", async () => {
+        const current = await createSourceSession();
+        const any = await createLifecycleTrigger({ ...current, events: ["sessionPrUpdated"] });
+        const merged = await createLifecycleTrigger({
+            ...current, events: ["sessionPrUpdated"],
+            filter: { v: 1, all: [{ field: "/prAction", op: "eq", value: "merged" }] },
+        });
+        await finishTurn(current, current.turnId, { prAction: "opened" });
+        await finishTurn(current, "turn-quiet", { contextUsagePercent: 20 });
+        await finishTurn(current, "turn-merged", { prAction: "merged" });
+        expect(await readFiredTurnIds(any.id)).toEqual([current.turnId, "turn-merged"]);
+        expect(await readFiredTurnIds(merged.id)).toEqual(["turn-merged"]);
     });
 
     it("admits sessionIdle only for the current publisher fence and deduplicates replay", async () => {

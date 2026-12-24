@@ -24297,7 +24297,7 @@ const fr: WorkflowTriggersCopy = {
         usageLimitOrAuthFailed: 'Quand une session s’arrête à cause d’une limite d’utilisation du fournisseur ou d’une erreur d’authentification.',
         sessionIdle: 'Une fois, quand l’ordinateur cesse de répondre au milieu d’un tour.',
         costThresholdReached: 'Quand le coût cumulé de la session dépasse le seuil en USD que vous avez configuré.',
-        sessionPrUpdated: 'Quand une pull request liée à cette session est ouverte, mise à jour ou fusionnée.',
+        sessionPrUpdated: 'Quand l’agent ouvre, met à jour ou fusionne une pull request.',
         turnTestsFailed: 'Quand des tests échouent pendant un tour de session.',
         planProposed: 'Quand l’agent propose un plan à examiner.',
         schedule: 'Poursuit cette session selon un horaire.',

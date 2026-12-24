@@ -174,6 +174,27 @@ export function readSessionAttentionKindFilter(
     return kinds.length === values.length && kinds.length > 0 ? { kind: 'kinds', kinds } : { kind: 'custom' };
 }
 
+/** The one number each level trigger waits for. */
+export const SESSION_LEVEL_FIELDS = { contextNearLimit: '/contextUsagePercent', costThresholdReached: '/costUsd' } as const;
+export type SessionNumericThresholdField = (typeof SESSION_LEVEL_FIELDS)[keyof typeof SESSION_LEVEL_FIELDS];
+
+export function readSessionNumericThresholdFilter(
+    filter: AutomationEventFilterV1 | undefined,
+    field: SessionNumericThresholdField,
+): number | null {
+    const clause = filter?.all.find(
+        (candidate) => candidate.field === field && candidate.op === 'gte',
+    );
+    if (clause && clause.op === 'gte' && typeof clause.value === 'number' && Number.isFinite(clause.value)) {
+        return clause.value;
+    }
+    return null;
+}
+
+export function formatSessionLevel(field: SessionNumericThresholdField, value: number): string {
+    return field === '/costUsd' ? `$${value}` : `${value}%`;
+}
+
 const MINUTE_MS = 60_000;
 
 const UTC_WEEKDAY_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({ weekday: 'long', timeZone: 'UTC' });
@@ -471,8 +492,12 @@ export function formatTriggerSummary(trigger: TriggerSummarySource, context?: Tr
                 ? attention.kinds.map(kind => formatSessionAttentionKindLabel(kind)).join(` ${t('common.or')} `)
                 : attention?.kind === 'custom' ? t('settingsPlugins.eventAutomationComposer.addFilterClause') : null;
             if (!context?.sessionLifecycle || !policy) {
-                const base = t(`workflows.triggers.kind.${readSessionLifecycleKind(trigger.events)}`);
-                return attentionLabel ? `${base} · ${attentionLabel}` : base;
+                const kind = readSessionLifecycleKind(trigger.events);
+                const base = t(`workflows.triggers.kind.${kind}`);
+                const levelField = kind === 'contextNearLimit' || kind === 'costThresholdReached' ? SESSION_LEVEL_FIELDS[kind] : null;
+                const level = levelField ? readSessionNumericThresholdFilter(trigger.filter, levelField) : null;
+                const detail = levelField && level !== null ? formatSessionLevel(levelField, level) : attentionLabel;
+                return detail ? `${base} · ${detail}` : base;
             }
             const events = trigger.events.map(event => t(`automations.pluralEditor.lifecycleEvent.${event}`));
             const label = t(`automations.pluralEditor.lifecyclePolicy.${policy.kind}`);

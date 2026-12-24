@@ -24096,7 +24096,7 @@ const zhHans: WorkflowTriggersCopy = {
         usageLimitOrAuthFailed: '当会话因提供商用量上限或认证错误而停止时。',
         sessionIdle: '当电脑在一轮进行中停止响应时，触发一次。',
         costThresholdReached: '当会话累计费用超过你设置的美元阈值时。',
-        sessionPrUpdated: '当与此会话关联的拉取请求被打开、更新或合并时。',
+        sessionPrUpdated: '当智能体打开、更新或合并拉取请求时。',
         turnTestsFailed: '当会话某一轮中的测试失败时。',
         planProposed: '当智能体提出计划等待审阅时。',
         schedule: '按计划继续此会话。',

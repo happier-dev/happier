@@ -20,13 +20,15 @@ import type { AutomationRunLifecycleTrigger } from '@happier-dev/protocol/automa
 import type { AutomationActionTrigger } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import type { AutomationEventFilterV1 } from '@happier-dev/protocol/automations/automationEventFilterV1';
 
-import { readSessionAttentionKindFilter, readSessionLifecycleKind, SESSION_ATTENTION_KIND_FILTER_POINTER } from './formatTriggerSummary';
+import { readSessionAttentionKindFilter, readSessionLifecycleKind, SESSION_ATTENTION_KIND_FILTER_POINTER, SESSION_LEVEL_FIELDS,
+    type SessionNumericThresholdField } from './formatTriggerSummary';
 import { buildSimpleScheduleCron, parseSimpleSchedule, resolveOnceSchedule, type OnceScheduleDraft, type SimpleSchedule, type TriggerIntervalUnit } from './triggerSchedule';
 import { toHappierLocalDateTimeDraft } from '@happier-dev/plugin-ui/presentation';
 import { withWorkflowAuthoringEngineFields } from '@/sync/domains/workflows/workflowAuthoringEngineSelection';
 import { projectWorkflowRunInputFields, buildWorkflowRunStartInputs, type WorkflowRunInputFieldState } from '@/sync/domains/workflows/workflowAuthoring';
 
 export { readSessionAttentionKindFilter };
+export { readSessionNumericThresholdFilter, type SessionNumericThresholdField } from './formatTriggerSummary';
 
 /**
  * What a session or Account trigger's popover edits (FIN 04 §5.4–§5.5; 07 S16, S16b): **When** and
@@ -118,21 +120,6 @@ export function setSessionAttentionKindFilter(
         ? { field: SESSION_ATTENTION_KIND_FILTER_POINTER, op: 'eq', value: firstKind }
         : { field: SESSION_ATTENTION_KIND_FILTER_POINTER, op: 'in', values: [...kinds] };
     return { v: 1, all: [attention, ...remaining] };
-}
-
-export type SessionNumericThresholdField = '/contextUsagePercent' | '/costUsd';
-
-export function readSessionNumericThresholdFilter(
-    filter: AutomationEventFilterV1 | undefined,
-    field: SessionNumericThresholdField,
-): number | null {
-    const clause = filter?.all.find(
-        (candidate) => candidate.field === field && candidate.op === 'gte',
-    );
-    if (clause && clause.op === 'gte' && typeof clause.value === 'number' && Number.isFinite(clause.value)) {
-        return clause.value;
-    }
-    return null;
 }
 
 export function setSessionNumericThresholdFilter(
@@ -256,6 +243,9 @@ export function createDefaultWhen(
         return { kind, pullRequest: link ? { repository: link.repository, number: link.number } : null };
     }
     if (kind === 'pluginEvent') return { kind, value: null };
+    // A level trigger without a level would start at the first reading.
+    if (kind === 'contextNearLimit') return { kind, filter: setSessionNumericThresholdFilter(undefined, SESSION_LEVEL_FIELDS[kind], 80) };
+    if (kind === 'costThresholdReached') return { kind, filter: setSessionNumericThresholdFilter(undefined, SESSION_LEVEL_FIELDS[kind], 5) };
     return { kind };
 }
 

@@ -150,6 +150,62 @@ describe('createSessionTurnLifecycle', () => {
         } finally { lifecycle.dispose(); }
     });
 
+    it('reports how full the context is and what the Agent did to a pull request when the turn ends', async () => {
+        const mutations: SessionTurnMutationV1[] = [];
+        const sessionId = 'turn-facts-session';
+        const lifecycle = createSessionTurnLifecycle({ session: {
+            sessionId,
+            enqueueSessionTurnMutation: mutation => { mutations.push(SessionTurnMutationV1Schema.parse(mutation)); },
+        } });
+        const observe = (event: Readonly<Record<string, unknown>>) => {
+            lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({ sessionId, emittedAtMs: 1, ...event }));
+        };
+        const context = (usedTokens: number) => observe({
+            kind: 'usage-observed', observationId: `usage-${usedTokens}`, source: 'provider', scope: 'session_cumulative',
+            context: { v: 1, modelId: null, usedTokens, windowTokens: 200_000, totalProcessedTokens: null, baselineTokens: null,
+                isAutoCompactEnabled: null, categories: null, observedAtMs: 1, source: 'provider_live' },
+        });
+        let call = 0;
+        const run = (turnId: string, command: string, isError = false) => {
+            const toolCallId = `call-${++call}`;
+            observe({ kind: 'tool-call', turnId, toolCallId, toolName: 'Bash', input: { command } });
+            observe({ kind: 'tool-result', turnId, toolCallId, output: 'done', ...(isError ? { isError } : {}) });
+        };
+        const turn = (turnId: string, work: () => void) => {
+            observe({ kind: 'turn-start', turnId });
+            work();
+            observe({ kind: 'turn-complete', turnId });
+        };
+
+        turn('opened', () => {
+            context(100_000);
+            context(170_000);
+            run('opened', 'git push && GH_PAGER= gh pr create --title "gh pr merge && more" --body "$(cat <<\'EOF\'\ngh pr merge 4\nEOF\n)"');
+        });
+        turn('refused', () => run('refused', 'gh pr merge 12 --squash', true));
+        turn('merged', () => {
+            run('merged', 'gh pr edit 12 --add-label ready');
+            run('merged', 'cd repo; gh -R team/repo pr merge 12');
+            run('merged', 'gh pr view 12');
+        });
+        turn('tool', () => {
+            observe({ kind: 'tool-call', turnId: 'tool', toolCallId: 'mcp', toolName: 'mcp__github__update_pull_request', input: { pullNumber: 1 } });
+            observe({ kind: 'tool-result', turnId: 'tool', toolCallId: 'mcp', output: {} });
+        });
+        await lifecycle.drainAcceptedLifecycle();
+        lifecycle.dispose();
+
+        expect(mutations.filter(mutation => mutation.action === 'begin').every(mutation =>
+            !('automationLifecycleFacts' in mutation))).toBe(true);
+        expect(mutations.flatMap(mutation => mutation.action === 'complete'
+            ? [[mutation.turnId, mutation.automationLifecycleFacts]] : [])).toEqual([
+            ['opened', { contextUsagePercent: 85, prAction: 'opened' }],
+            ['refused', { contextUsagePercent: 85 }],
+            ['merged', { contextUsagePercent: 85, prAction: 'merged' }],
+            ['tool', { contextUsagePercent: 85, prAction: 'updated' }],
+        ]);
+    });
+
     it('leaves a quiet native turn active without scheduling silence diagnostics', async () => {
         vi.useFakeTimers();
         const mutations: SessionTurnMutationV1[] = [];

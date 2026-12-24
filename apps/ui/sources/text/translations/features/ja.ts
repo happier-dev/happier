@@ -24156,7 +24156,7 @@ const ja: WorkflowTriggersCopy = {
         usageLimitOrAuthFailed: 'プロバイダーの使用上限または認証エラーでセッションが停止したとき。',
         sessionIdle: 'ターンの途中でコンピューターから応答がなくなったときに一度だけ。',
         costThresholdReached: 'セッションの累計コストが設定した USD のしきい値を超えたとき。',
-        sessionPrUpdated: 'このセッションにリンクされたプルリクエストが作成、更新、またはマージされたとき。',
+        sessionPrUpdated: 'エージェントがプルリクエストを作成、更新、またはマージしたとき。',
         turnTestsFailed: 'セッションのターン中にテストが失敗したとき。',
         planProposed: 'エージェントがレビュー用のプランを提案したとき。',
         schedule: 'スケジュールに従ってこのセッションを続けます。',

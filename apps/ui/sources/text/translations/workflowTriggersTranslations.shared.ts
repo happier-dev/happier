@@ -504,7 +504,7 @@ export const en = {
         usageLimitOrAuthFailed: 'When a session stops due to a provider usage limit or authentication error.',
         sessionIdle: 'Once, when the computer stops responding in the middle of a turn.',
         costThresholdReached: 'When cumulative session cost crosses your configured USD threshold.',
-        sessionPrUpdated: 'When a pull request linked to this session is opened, updated, or merged.',
+        sessionPrUpdated: 'When the Agent opens, updates, or merges a pull request.',
         turnTestsFailed: 'When tests fail during a session turn.',
         planProposed: 'When the agent proposes a plan for review.',
         schedule: 'Continues this session on a schedule.',

@@ -24237,7 +24237,7 @@ const ca: WorkflowTriggersCopy = {
         usageLimitOrAuthFailed: 'Quan una sessió s’atura per un límit d’ús del proveïdor o per un error d’autenticació.',
         sessionIdle: 'Una vegada, quan l’ordinador deixa de respondre enmig d’un torn.',
         costThresholdReached: 'Quan el cost acumulat de la sessió supera el llindar en USD que has configurat.',
-        sessionPrUpdated: 'Quan s’obre, s’actualitza o es fusiona una pull request vinculada a aquesta sessió.',
+        sessionPrUpdated: 'Quan l’agent obre, actualitza o fusiona una pull request.',
         turnTestsFailed: 'Quan fallen les proves durant un torn de la sessió.',
         planProposed: 'Quan l’agent proposa un pla per revisar.',
         schedule: 'Continua aquesta sessió segons un horari.',

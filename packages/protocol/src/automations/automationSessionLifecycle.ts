@@ -64,9 +64,7 @@ export type AutomationSessionLifecycleSignalEvent =
  * while new trigger registrations fail closed until their producer is wired.
  */
 export const AUTOMATION_SESSION_LIFECYCLE_UNPRODUCED_EVENTS_V1 = [
-  'contextNearLimit',
   'costThresholdReached',
-  'sessionPrUpdated',
   'turnTestsFailed',
   'planProposed',
 ] as const satisfies readonly AutomationSessionLifecycleEvent[];

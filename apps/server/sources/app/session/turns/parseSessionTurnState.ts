@@ -67,6 +67,11 @@ export function parseStoredSessionTurnTranscriptAnchors(value: string | null | u
     return parsed.success ? parsed.data : undefined;
 }
 
+export function parseStoredAutomationLifecycleFacts(value: string | null | undefined): AutomationSessionLifecycleFacts | undefined {
+    const parsed = AutomationSessionLifecycleFactsSchema.safeParse(parseJsonObject(value));
+    return parsed.success ? parsed.data : undefined;
+}
+
 /** Immutable host facts are not inferred from mutable Session activity. */
 export function parseStoredSessionTurnFacts(row: Readonly<{
     initiator: string;
@@ -102,7 +107,7 @@ export function parseStoredSessionTurn(row: SessionTurnStoredRow): SessionTurnV1
     const anchorFields: SessionTurnTranscriptAnchorsV1 = storedAnchors ?? {};
     const { admittedAuthorityInput: _authorityInput, ...transcriptAnchors } = anchorFields;
     const lastRuntimeIssue = parseStoredSessionRuntimeIssue(row.lastRuntimeIssueJson);
-    const automationLifecycleFacts = AutomationSessionLifecycleFactsSchema.safeParse(parseJsonObject(row.automationLifecycleFactsJson));
+    const automationLifecycleFacts = parseStoredAutomationLifecycleFacts(row.automationLifecycleFactsJson);
 
     return {
         turnId: row.turnId,
@@ -113,7 +118,7 @@ export function parseStoredSessionTurn(row: SessionTurnStoredRow): SessionTurnV1
         ...(row.agentId ? { agentId: row.agentId } : {}),
         ...(row.agentTurnId ? { agentTurnId: row.agentTurnId } : {}),
         status: status.data,
-        ...(automationLifecycleFacts.success ? { automationLifecycleFacts: automationLifecycleFacts.data } : {}),
+        ...(automationLifecycleFacts ? { automationLifecycleFacts } : {}),
         startedAt,
         updatedAt,
         ...(terminalAt !== null ? { terminalAt } : {}),

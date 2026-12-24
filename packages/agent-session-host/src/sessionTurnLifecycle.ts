@@ -7,6 +7,7 @@ import { isForegroundTurnRuntimeTranscriptEvent } from './runtimeTranscriptScope
 import type { AgentSessionRuntimeEvent, SessionRuntimeIssueV1, SessionTurnFactsV1 } from '@happier-dev/protocol';
 import { SessionTurnPublicationRejectedError, type RuntimeSessionTurnMutationV1 } from './sessionTurnPublication.js';
 import type { RuntimeRollbackBoundaryObservation } from './runtimeTurnOperations.js';
+import { readToolCallPullRequestAction, strongerPullRequestAction, type PullRequestAction } from './turnToolFacts.js';
 
 export type SessionTurnLifecycleMutationPort = Readonly<{
     sessionId: string;
@@ -112,10 +113,20 @@ function buildMutationBase(params: Readonly<{
 }
 
 export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): SessionTurnLifecycle {
-    const readAutomationLifecycleFacts = () => {
+    /** Kept across turns: an Agent need not report its context again in a short turn. */
+    let contextUsagePercent: number | undefined;
+    let pullRequestAction: PullRequestAction | null = null;
+    /** Started tool calls that only count once they succeed. */
+    const pendingPullRequestActions = new Map<string, PullRequestAction>();
+    const readAutomationLifecycleFacts = (turnEnded: boolean) => {
         const metadata = params.session.getMetadataSnapshot?.();
-        return metadata ? { launchProfileId: typeof metadata.profileId === 'string'
-            ? projectAutomationSessionLifecycleLaunchProfileId(metadata.profileId) : null } : undefined;
+        const facts = {
+            ...(metadata ? { launchProfileId: typeof metadata.profileId === 'string'
+                ? projectAutomationSessionLifecycleLaunchProfileId(metadata.profileId) : null } : {}),
+            ...(turnEnded && contextUsagePercent !== undefined ? { contextUsagePercent } : {}),
+            ...(turnEnded && pullRequestAction ? { prAction: pullRequestAction } : {}),
+        };
+        return Object.keys(facts).length > 0 ? facts : undefined;
     };
     let activeTurnId: string | null = null;
     /** Begun when its input was handed over; the Agent hasn't announced it yet. */
@@ -174,7 +185,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
         transcriptPreview?: string,
     ): void {
         if (mutation.action === 'begin' || mutation.action === 'complete' || mutation.action === 'fail' || mutation.action === 'cancel') {
-            const facts = readAutomationLifecycleFacts();
+            const facts = readAutomationLifecycleFacts(mutation.action !== 'begin');
             if (facts) mutation = { ...mutation, automationLifecycleFacts: facts };
         }
         const enqueue = params.session.enqueueSessionTurnMutation;
@@ -389,6 +400,8 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                     // A provider-started or continued turn can include earlier, unobserved tool activity.
                     toolsRan = event.startedBy === 'host' && !event.continuationId ? false : undefined;
                     providerAnswered = false;
+                    pullRequestAction = null;
+                    pendingPullRequestActions.clear();
                 }
                 activeTurnId = event.turnId;
                 const facts = params.readTurnFacts?.();
@@ -445,6 +458,18 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                 || (event.kind === 'mcp-tool-usage' && event.turnId === activeTurnId
                     && event.servers.some(server => server.toolCallCount > 0))
             )) toolsRan = true;
+
+            if (activeTurnId !== null && event.kind === 'tool-call' && (event.turnId === undefined || event.turnId === activeTurnId)) {
+                const action = readToolCallPullRequestAction(event.toolName, event.input);
+                if (action) pendingPullRequestActions.set(event.toolCallId, action);
+            }
+            if (event.kind === 'tool-result' && event.isError !== true) {
+                pullRequestAction = strongerPullRequestAction(pullRequestAction, pendingPullRequestActions.get(event.toolCallId) ?? null);
+            }
+
+            if (event.kind === 'usage-observed' && event.context?.windowTokens) {
+                contextUsagePercent = Math.min(100, event.context.usedTokens / event.context.windowTokens * 100);
+            }
 
             // Text is no proof: a local command's output is a message too. A running total can be a replay.
             if (event.kind === 'usage-observed' && activeTurnId !== null && event.turnId === activeTurnId

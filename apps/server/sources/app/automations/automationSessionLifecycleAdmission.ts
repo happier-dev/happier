@@ -11,7 +11,7 @@ import { matchesAutomationSessionLifecycleFilter } from '@happier-dev/protocol/a
 import { type SessionTurnFactsV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
-import { parseStoredSessionTurnFacts } from "@/app/session/turns/parseSessionTurnState";
+import { parseStoredAutomationLifecycleFacts, parseStoredSessionTurnFacts } from "@/app/session/turns/parseSessionTurnState";
 import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { log } from '@/utils/logging/log';
@@ -111,6 +111,41 @@ function isTerminalLifecycleEvent(event: SessionLifecycleOccurrence["event"]): b
     return event === "parentTurnCompleted" || event === "parentTurnFailed" || event === "parentTurnCancelled";
 }
 
+type TurnSignalOccurrence = Extract<SessionLifecycleOccurrence, { signalId?: string }> & Readonly<{ sourceTurnId: string }>;
+
+/** What a finished turn says beyond having finished, each its own Event of that same turn. */
+function readFinishedTurnSignals(occurrence: SessionLifecycleOccurrence, providerLimited: boolean): readonly TurnSignalOccurrence[] {
+    if (occurrence.event !== "parentTurnCompleted" && occurrence.event !== "parentTurnFailed"
+        && occurrence.event !== "parentTurnCancelled") return [];
+    const { facts } = occurrence;
+    const events: TurnSignalOccurrence["event"][] = [
+        ...(providerLimited && occurrence.event === "parentTurnFailed" ? ["usageLimitOrAuthFailed" as const] : []),
+        ...(facts?.prAction ? ["sessionPrUpdated" as const] : []),
+        ...(typeof facts?.contextUsagePercent === "number" ? ["contextNearLimit" as const] : []),
+    ];
+    return events.map(event => ({ ...occurrence, event, signalId: occurrence.sourceTurnId }));
+}
+
+/** A level stays reached for many turns. Only the turn that reaches it starts a Run. */
+async function keepNewlyMatchingRowsInTx(
+    tx: Tx,
+    signal: TurnSignalOccurrence,
+    rows: readonly SessionLifecycleCandidateRow[],
+    launchProfileDigest: string | null | undefined,
+): Promise<readonly SessionLifecycleCandidateRow[]> {
+    if (rows.length === 0) return rows;
+    const previousTurn = await tx.sessionTurn.findFirst({
+        where: { sessionId: signal.sourceSessionId, turnId: { not: signal.sourceTurnId }, terminalAt: { not: null } },
+        orderBy: [{ startedAt: "desc" }, { id: "desc" }],
+        select: { automationLifecycleFactsJson: true },
+    });
+    const previousFacts = parseStoredAutomationLifecycleFacts(previousTurn?.automationLifecycleFactsJson);
+    if (typeof previousFacts?.contextUsagePercent !== "number") return rows;
+    const facts = { ...previousFacts, ...(launchProfileDigest ? { launchProfileId: launchProfileDigest } : {}) };
+    return rows.filter(row => !matchesAutomationSessionLifecycleFilter(
+        decodeAutomationSessionLifecycleConfiguration(row).definition.filter, facts));
+}
+
 /**
  * A consumed occurrence that produced no Run still changes the trigger status
  * every Automation reader projects, and admission's own publication cannot
@@ -150,9 +185,7 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
     const occurrence = AutomationSessionLifecycleOccurrenceEvidenceV1Schema.parse(
         projectSessionLifecycleOccurrenceWithProfile(params.occurrence, params.sourceSession.launchProfileDigest),
     );
-    const providerLimitOccurrence = params.providerLimited && occurrence.event === "parentTurnFailed"
-        ? { ...occurrence, event: "usageLimitOrAuthFailed", signalId: occurrence.sourceTurnId } as const
-        : null;
+    const turnSignals = readFinishedTurnSignals(occurrence, params.providerLimited === true);
     return timeWebLatencyPhase(`automation.sessionLifecycle.admit.${occurrence.event}`, async () => {
         let admitPrimary = true;
         let resolvedOriginRunId: string | null | undefined;
@@ -161,8 +194,8 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
             // These immutable facts come from the Turn written by this transaction.
             const initiator = params.sourceTurnFacts?.initiator;
             admitPrimary = initiator === "user" || initiator === "agent_session";
-            if (!admitPrimary && providerLimitOccurrence === null) return [];
-            // Provider-limit-only workflow failures retain their source Run's same immutable causal origin;
+            if (!admitPrimary && turnSignals.length === 0) return [];
+            // A Workflow's turn only offers its signals. They retain their source Run's same immutable causal origin;
             // user and agent_session turns are never workflow-originated.
             resolvedOriginRunId = initiator === "workflow"
                 ? params.sourceTurnFacts?.workflowInvocation?.runId ?? null
@@ -195,19 +228,20 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
                 : null;
         }
         const rowsByAccount = new Map<string, SessionLifecycleCandidateRow[]>();
-        const providerLimitRowsByAccount = new Map<string, SessionLifecycleCandidateRow[]>();
         for (const row of rows) {
             const accountId = row.automation.accountId;
             const accountRows = rowsByAccount.get(accountId);
             if (accountRows) accountRows.push(row);
             else rowsByAccount.set(accountId, [row]);
-            if (providerLimitOccurrence !== null && selectsLifecycleEvent(row, providerLimitOccurrence.event)) {
-                const providerLimitRows = providerLimitRowsByAccount.get(accountId);
-                if (providerLimitRows) providerLimitRows.push(row);
-                else providerLimitRowsByAccount.set(accountId, [row]);
-            }
         }
-        const causeChain = admitPrimary || providerLimitRowsByAccount.size > 0
+        const signals: Array<Readonly<{ occurrence: TurnSignalOccurrence; rows: readonly SessionLifecycleCandidateRow[] }>> = [];
+        for (const signal of turnSignals) {
+            const selecting = rows.filter(row => selectsLifecycleEvent(row, signal.event));
+            const signalRows = signal.event === "contextNearLimit"
+                ? await keepNewlyMatchingRowsInTx(params.tx, signal, selecting, params.sourceSession.launchProfileDigest) : selecting;
+            if (signalRows.length > 0) signals.push({ occurrence: signal, rows: signalRows });
+        }
+        const causeChain = admitPrimary || signals.length > 0
             ? await readAutomationRunCauseChainTx(
                 params.tx,
                 resolvedOriginRunId === undefined
@@ -217,21 +251,24 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
             : null;
         const admitForAccount = async (tx: Tx, accountId: string, accountRows: readonly SessionLifecycleCandidateRow[]) => {
             if (causeChain === null) return [];
-            const providerLimitRows = providerLimitRowsByAccount.get(accountId) ?? [];
-            // An account's specific failure must be considered before its
+            // What a turn specifically did must be considered before its
             // general terminal event can expire a current-turn trigger.
-            const providerLimitAdmissions = providerLimitOccurrence !== null && providerLimitRows.length > 0
-                ? await admitSessionLifecycleCandidatesTx({
-                    ...params, tx, accountId, occurrence: providerLimitOccurrence, rows: providerLimitRows,
+            const signalAdmissions: SessionLifecycleAdmissionResult[] = [];
+            for (const signal of signals) {
+                const signalRows = signal.rows.filter(row => row.automation.accountId === accountId);
+                if (signalRows.length === 0) continue;
+                signalAdmissions.push(...await admitSessionLifecycleCandidatesTx({
+                    ...params, tx, accountId, occurrence: signal.occurrence, rows: signalRows,
                     sourceProjectId: params.sourceSession.projectKey,
                     causeChain,
-                }) : [];
-            if (!admitPrimary) return providerLimitAdmissions;
+                }));
+            }
+            if (!admitPrimary) return signalAdmissions;
             const primaryAdmissions = await admitSessionLifecycleCandidatesTx({
                 ...params, tx, accountId, occurrence, causeChain, rows: accountRows,
                 sourceProjectId: params.sourceSession.projectKey,
             });
-            return [...providerLimitAdmissions, ...primaryAdmissions];
+            return [...signalAdmissions, ...primaryAdmissions];
         };
 
         const ownRows = rowsByAccount.get(params.accountId) ?? [];

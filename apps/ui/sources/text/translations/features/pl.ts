@@ -24250,7 +24250,7 @@ const pl: WorkflowTriggersCopy = {
         usageLimitOrAuthFailed: 'Gdy sesja zatrzymuje się z powodu limitu użycia dostawcy lub błędu uwierzytelniania.',
         sessionIdle: 'Raz, gdy komputer przestaje odpowiadać w trakcie tury.',
         costThresholdReached: 'Gdy łączny koszt sesji przekroczy ustawiony próg w USD.',
-        sessionPrUpdated: 'Gdy pull request powiązany z tą sesją zostanie otwarty, zaktualizowany lub scalony.',
+        sessionPrUpdated: 'Gdy agent otworzy, zaktualizuje lub scali pull request.',
         turnTestsFailed: 'Gdy testy zawiodą w trakcie tury sesji.',
         planProposed: 'Gdy agent zaproponuje plan do przeglądu.',
         pullRequestUnavailable: 'Wyzwalaczy pull requestów nie można jeszcze tu dodać.',

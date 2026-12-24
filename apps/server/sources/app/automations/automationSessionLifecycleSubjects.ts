@@ -208,9 +208,13 @@ export async function readSessionLifecyclePoolCandidatesInTx(
     session: AutomationSessionLifecycleSourceFacts,
     demand: SessionLifecyclePoolDemand,
 ): Promise<readonly SessionLifecycleCandidateRow[]> {
-    // A provider-limit occurrence is confirmed by the committed failure mutation.
-    const events: readonly AutomationSessionLifecycleEvent[] = demand.event === 'parentTurnFailed'
-        ? [demand.event, 'usageLimitOrAuthFailed'] : [demand.event];
+    // The committed terminal mutation confirms which of these the turn really did.
+    const events: readonly AutomationSessionLifecycleEvent[] = [
+        demand.event,
+        ...(demand.event === 'parentTurnFailed' ? ['usageLimitOrAuthFailed' as const] : []),
+        ...(demand.event === 'parentTurnCompleted' || demand.event === 'parentTurnFailed' || demand.event === 'parentTurnCancelled'
+            ? ['sessionPrUpdated' as const, 'contextNearLimit' as const] : []),
+    ];
     const [{ rows }] = await readAutomationSessionLifecycleCandidatesInTx(tx, [session], events);
     if (demand.event !== 'userActionRequired') return rows;
     const facts = demand.requests.map(request => projectSessionLifecycleOccurrenceWithProfile(

@@ -79,8 +79,8 @@ it('renders numeric threshold quick-select chips for contextNearLimit and costTh
         v: 1,
         all: [{ field: '/contextUsagePercent', op: 'gte', value: 80 }],
     });
-    await ctxScreen.pressByTestIdAsync('session-lifecycle-threshold-any');
-    expect(ctxWhen.filter).toBeUndefined();
+    // Without a level the trigger would start at the first reading, so none is not a choice.
+    expect(ctxScreen.findByTestId('session-lifecycle-threshold-any')).toBeNull();
 
     let costWhen: SessionLifecycleWhen = { kind: 'costThresholdReached' };
     function CostHabit() {

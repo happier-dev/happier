@@ -18,26 +18,23 @@ import {
     type SessionNumericThresholdField,
 } from './sessionTriggerForm';
 
-import { formatSessionAttentionKindLabel, SESSION_ATTENTION_KIND_FILTER_POINTER } from './formatTriggerSummary';
+import { formatSessionAttentionKindLabel, formatSessionLevel, SESSION_LEVEL_FIELDS, SESSION_ATTENTION_KIND_FILTER_POINTER } from './formatTriggerSummary';
 
 const IDLE_MINUTES_FILTER_POINTER = '/idleMinutes';
 
 type ThresholdPreset = Readonly<{
     field: SessionNumericThresholdField;
     values: readonly number[];
-    format: (value: number) => string;
 }>;
 
 const THRESHOLD_PRESETS_BY_KIND: Readonly<Partial<Record<SessionLifecycleWhen['kind'], ThresholdPreset>>> = {
     contextNearLimit: {
-        field: '/contextUsagePercent',
+        field: SESSION_LEVEL_FIELDS.contextNearLimit,
         values: [60, 75, 80, 90],
-        format: (value) => `>= ${value}%`,
     },
     costThresholdReached: {
-        field: '/costUsd',
+        field: SESSION_LEVEL_FIELDS.costThresholdReached,
         values: [1, 5, 10, 25],
-        format: (value) => `>= $${value}`,
     },
 };
 
@@ -128,7 +125,7 @@ export function SessionLifecycleFilterFields(props: Readonly<{
         props.onChange({ ...when, ...(nextFilter === undefined ? {} : { filter: nextFilter }) });
     }, [model.setFilterClauses, props.onChange, props.when]);
 
-    const handleSelectThreshold = React.useCallback((threshold: number | null) => {
+    const handleSelectThreshold = React.useCallback((threshold: number) => {
         if (thresholdPreset === null) return;
         const nextFilter = setSessionNumericThresholdFilter(props.when.filter, thresholdPreset.field, threshold);
         const { filter: _filter, filterInvalid: _invalid, ...when } = props.when;
@@ -172,26 +169,6 @@ export function SessionLifecycleFilterFields(props: Readonly<{
             ) : null}
             {thresholdPreset !== null ? (
                 <View style={styles.attentionRow}>
-                    <HappierPressable
-                        key="any"
-                        testID="session-lifecycle-threshold-any"
-                        accessibilityRole="button"
-                        selected={selectedThreshold === null}
-                        onPress={() => handleSelectThreshold(null)}
-                        style={({ pressed }) => [
-                            styles.attentionChip,
-                            selectedThreshold === null ? styles.attentionChipSelected : null,
-                            pressed ? styles.attentionChipPressed : null,
-                        ]}
-                    >
-                        <Text
-                            variant="label"
-                            emphasis={selectedThreshold === null ? 'medium' : 'regular'}
-                            style={selectedThreshold === null ? styles.attentionChipLabelSelected : styles.attentionChipLabel}
-                        >
-                            Any
-                        </Text>
-                    </HappierPressable>
                     {thresholdPreset.values.map((value) => {
                         const isSelected = selectedThreshold === value;
                         return (
@@ -212,7 +189,7 @@ export function SessionLifecycleFilterFields(props: Readonly<{
                                     emphasis={isSelected ? 'medium' : 'regular'}
                                     style={isSelected ? styles.attentionChipLabelSelected : styles.attentionChipLabel}
                                 >
-                                    {thresholdPreset.format(value)}
+                                    {formatSessionLevel(thresholdPreset.field, value)}
                                 </Text>
                             </HappierPressable>
                         );
