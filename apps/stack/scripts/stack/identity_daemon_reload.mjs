@@ -8,6 +8,9 @@ import { readStackRuntimeDaemonDesiredState } from '../utils/stack/runtime_daemo
 
 /** A daemon only the previous reload started, that ran no work since: nobody uses it. */
 const UNUSED_SINCE_RELOAD = 'unused_since_reload';
+/** A shared checkout reloads every few minutes, so one unused stretch between two reloads says
+ * nothing. A test computer without work for this long belongs to somebody who has left. */
+const UNUSED_STOP_MS = 6 * 60 * 60 * 1000;
 
 function typedReason(value) {
   const candidate = String(value ?? '').trim();
@@ -60,6 +63,8 @@ export async function readRunningStackIdentityDaemons({
   for (const item of outcomes) {
     if (item.kind === 'running') {
       running.push(item.identity);
+    } else if (item.reason === UNUSED_SINCE_RELOAD) {
+      skipped.push({ identity: item.identity, reason: item.reason });
     } else {
       skip(item.identity, item.reason);
     }
@@ -98,7 +103,17 @@ export async function restartStackIdentityDaemons({
       rootDir, stackName, argv: ['stop', `--identity=${identity}`], json: true, emitResult: false, env,
     });
   },
+  now = Date.now,
 } = {}) {
+  const recordPath = stackBaseDir ? join(stackBaseDir, 'source-runtime/reload.json') : null;
+  const known = (recordPath && await readJsonIfExists(recordPath).catch(() => null))?.identityRestore?.unusedSince ?? {};
+  const unusedSince = {};
+  for (const item of skipped.filter(({ reason }) => reason === UNUSED_SINCE_RELOAD)) {
+    unusedSince[item.identity] = known[item.identity] ?? now();
+    if (now() - unusedSince[item.identity] >= UNUSED_STOP_MS) continue;
+    skipped.splice(skipped.indexOf(item), 1);
+    identities = [...identities, item.identity];
+  }
   const started = [];
   const failures = [];
   const refusal = (identity, value) => ({
@@ -134,7 +149,7 @@ export async function restartStackIdentityDaemons({
       started.push(item.identity);
       outcome = 'restored';
     } else if (item.kind === 'stopped') {
-      outcome = 'stopped: nobody used it since the last reload (start it again when needed)';
+      outcome = 'stopped: nobody used it for six hours (start it again when needed)';
     } else if (item.kind === 'skipped') {
       skipped.push({ identity: item.identity, reason: item.reason });
       outcome = `skipped (reason=${item.reason})`;
@@ -148,11 +163,10 @@ export async function restartStackIdentityDaemons({
   }
   const result = { started, failures };
   // Diagnostics extend the existing reload record, never its readiness decision.
-  if (stackBaseDir && (identities.length || skipped.length)) {
-    const path = join(stackBaseDir, 'source-runtime/reload.json');
+  if (recordPath && (identities.length || skipped.length)) {
     try {
-      const previous = await readJsonIfExists(path);
-      await writeJsonAtomic(path, { ...previous, identityRestore: { ...result, skipped } });
+      const previous = await readJsonIfExists(recordPath);
+      await writeJsonAtomic(recordPath, { ...previous, identityRestore: { ...result, skipped, unusedSince } });
     } catch (error) {
       console.warn(`[stack] ${stackName}: identity restore status publication failed (code=${typedReason(error?.code)})`);
     }
