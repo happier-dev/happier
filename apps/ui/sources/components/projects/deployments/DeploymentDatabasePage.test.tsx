@@ -3437,6 +3437,7 @@ it('subscribes to deployment target declarations once for a managed database pag
 it.each([
   { engine: 'postgres', title: 'PostgreSQL 17', backup: 'setup' },
   { engine: 'postgres', title: 'PostgreSQL 17', backup: 'configured' },
+  { engine: 'postgres', title: 'PostgreSQL 17', backup: 'elsewhere' },
   { engine: 'postgres', title: 'PostgreSQL 17', backup: 'writer-mismatch' },
   { engine: 'postgres', title: 'PostgreSQL 17', backup: 'writer-missing' },
   { engine: 'postgres', title: 'PostgreSQL 17', backup: 'target-mismatch' },
@@ -3470,7 +3471,7 @@ it.each([
     ...baseDetail,
     content: {
       ...baseDetail.content,
-      backup: {
+      ...(backup === 'setup' ? {} : { backup: {
         configRevision: 1,
         destinationRef: { pluginId: 'happier.backup.destinations', localId: 's3' },
         occurrenceId: 'occ-1',
@@ -3480,7 +3481,7 @@ it.each([
           ...(configured ? { managedTargetLinkId: targetLink.id } : {}) }],
         ownership: { environmentId: baseDetail.environment.id, prefix: `env/${baseDetail.environment.id}` },
         retention: { kind: 'keep' as const, daily: 7 },
-      },
+      } }),
     },
   };
   await account.createArtifactDocument({ artifactId: detail.environment.contentArtifactId,
@@ -3523,6 +3524,8 @@ it.each([
     await waitForHomeGovernance(async () => { await act(async () => {}); expect(screen.findAllByType(PageHeader).some(header => header.props.title === title)).toBe(true); });
     expect(Boolean(screen.findByTestId(`${page}.backups.setUp`))).toBe(backup === 'setup');
     expect(Boolean(screen.findByTestId(`${page}.backups.providerManaged`))).toBe(backup === 'provider');
+    // Settings can't add this database to backups that already copy something else, so nothing leads there.
+    expect(Boolean(screen.findByTestId(`${page}.backups.elsewhere`))).toBe(backup === 'elsewhere');
     if (configured) {
       await screen.pressByTestIdAsync(`${page}.run`);
       await waitForHomeGovernance(async () => {

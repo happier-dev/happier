@@ -21884,6 +21884,7 @@ settingsSession: {
       databaseShare: "共享",
       databaseBackupsUnprotected: "如果这台机器丢失，这个数据库也会一起丢失。备份可以让它恢复。",
       databaseBackupsProviderManaged: "Happier 不会备份此数据库。请查看你的数据库提供商提供哪些选项。",
+      databaseBackupsElsewhere: "此环境的备份是为其他数据设置的，无法包含此数据库。",
       databaseDestinationDetail: "备份存放位置和保留数量",
       databaseHistoryTitle: "最近的备份",
       databaseHistoryBackup: "备份",

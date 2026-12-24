@@ -701,7 +701,10 @@ export function DeploymentDatabasePage(
               description={database.kind === 'selfHosted' ? t('projects.deployments.databaseBackupsUnprotected') : undefined}
             >
               {/* Last backup is said once, in the facts row under the header (lab dDb). */}
-              {detail.environment.capabilities.manage ? (
+              {/* An Environment has one set of backups. Once it copies other data, Settings can't add this database. */}
+              {configuredBackup ? (
+                <Item testID={`${id}.backups.elsewhere`} title={t('projects.deployments.databaseBackupsElsewhere')} mode="info" />
+              ) : detail.environment.capabilities.manage ? (
                 <Item
                   testID={`${id}.backups.setUp`}
                   title={t('projects.deployments.settingsSections.setupTitle')}

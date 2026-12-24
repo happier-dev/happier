@@ -56,6 +56,7 @@ import { t } from '@/text';
 import { useDeploymentEnvironmentRowParts } from './DeploymentEnvironmentCollection';
 import { deploymentEnvironmentRoute } from './deploymentNavigation';
 import { backupSourceTitle, databaseEngineTitle, managedDatabaseTitle } from './databasePresentation';
+import { useDeploymentTargetLinkChoices } from './useDeploymentTargetLinkChoices';
 import type { DeploymentRestoreOpen, DeploymentRetainedBackup } from './deploymentRestore';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { DeploymentTabState } from './DeploymentTabState';
@@ -851,10 +852,20 @@ function BackupRows(props: SectionProps) {
   const editing = manager ? props.editing ?? null : null;
   const configured = backup && !('notNeeded' in backup) ? backup : null;
   const managedLinkId = configured ? readDeploymentBackupManagedTargetLinkIdV1(configured.sources) : undefined;
-  const managedLink = props.detail.targetLinks.find(row => row.targetLink.id === managedLinkId && isManagedPostgresqlDataLinkV1(row));
   const databases = props.onOpenDatabase && !managedLinkId
     ? props.detail.content?.template?.data?.filter(data => props.deployedServices?.includes(data.service) !== false) ?? [] : [];
   const presented = props.demand.mounted && props.demand.visible && props.demand.focused;
+  // The page's read leaves a linked database's own content closed; its name is in there, so this section opens it.
+  const dataLinks = React.useMemo(() => props.detail.targetLinks.filter(row => row.targetLink.role === 'data'), [props.detail.targetLinks]);
+  const { choices: openedLinks } = useDeploymentTargetLinkChoices({ lifetime: lifetime ?? null,
+    environmentId: props.detail.environment.id, targets: dataLinks, presented });
+  const detail = React.useMemo(() => {
+    const opened = new Map(openedLinks.rows.map(row => [row.targetLink.id, row.content]));
+    return opened.size === 0 ? props.detail : { ...props.detail, targetLinks: props.detail.targetLinks.map(row =>
+      row.content ? row : { ...row, content: opened.get(row.targetLink.id) ?? null }) };
+  }, [openedLinks.rows, props.detail]);
+  // A backup only ever copies a linked PostgreSQL database, so the way to its page does not wait for its content.
+  const managedLink = detail.targetLinks.find(row => row.targetLink.id === managedLinkId && isManagedPostgresqlDataLinkV1(row, 'postgres'));
   const operationsHere = !managedLinkId && databases.length === 0;
   const factsInput = operationsHere && configured ? deploymentBackupTargetOperands(props.detail, configured) : null;
   const backupFacts = useDeploymentBackupFacts(actions, factsInput, presented);
@@ -884,7 +895,7 @@ function BackupRows(props: SectionProps) {
       return configuredResult;
     } : null, [actions, configured, editing, retentionChange.press, props.detail.environment]);
   const setup = editing && actions && lifetime ? <DeploymentBackupSetup
-    detail={props.detail} serverId={editing.serverId} testID={props.testID} review={editing.review}
+    detail={detail} serverId={editing.serverId} testID={props.testID} review={editing.review}
     onChanged={editing.onChanged} machineName={props.machineName} onAddDatabase={props.onAddDatabase}
     lifetime={lifetime} actions={{ configureBackup: actions.configureBackup,
       addBackupSchedule: actions.addBackupSchedule,
@@ -931,7 +942,7 @@ function BackupRows(props: SectionProps) {
       <Item
         testID={`${props.testID}.sources`}
         title={t('projects.deployments.backupSources')}
-        subtitle={[backup.sources.map((source) => backupSourceTitle(source, props.detail.targetLinks)).join(', '),
+        subtitle={[backup.sources.map((source) => backupSourceTitle(source, detail.targetLinks)).join(', '),
         // The nightly backup does this too, so it is said where backups are read, not only while setting them up.
         ...(pausedServices ? [t('projects.deployments.backupPausesService', { services: pausedServices })] : [])].join(' · ')}
         mode="info"

@@ -25,6 +25,7 @@ import { ListPresentationProvider } from '@/components/ui/lists/listPresentation
 import { createPluginUiPrivatePresentationHost } from '@/components/plugins/surfaces/pluginUiPrivatePresentationHost';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { settingsParse } from '@/sync/domains/settings/settings';
+import { t } from '@/text';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -146,6 +147,50 @@ it('omits Database access when Database Workbench is disabled and mounts it when
     expect(screen.findByTestId(section)).toBeNull();
     await screen.update(renderSettings(true));
     expect(screen.findByTestId(section)).not.toBeNull();
+  } finally { controller.retire(); context.dispose(); }
+});
+
+it('names a linked database in Settings backups and leads to its page, where its backups run', async () => {
+  const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+  const { createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
+  const { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
+  const { createDeploymentReadTransport } = await import('./deploymentReadTransport');
+  home = await createSecretSettingsTestHarness({ mode: 'plain', settings: authoringSettings, token: authoringToken,
+    serverIdentityId: `srv_${'b'.repeat(32)}`,
+    handleRequest: async path => path.startsWith('/v1/deployments/environments/')
+      ? Response.json({ ok: true, environment, targetLinks: [targetLink] }) : null });
+  const context = await captureLazyActionAccountContext(home.scope.serverId);
+  const environment = createDeploymentEnvironmentHeaderV1({ serverId: context.serverIdentityId!,
+    owner: { kind: 'account', accountId: context.accountId }, runtimeTargetLinkId: undefined });
+  const targetLink = createDeploymentTargetLinkHeaderV1({ id: 'data-link', environmentId: environment.id, role: 'data',
+    source: { kind: 'plugin', contribution: { pluginId: 'com.example.database', localId: 'database' } },
+    targetKind: 'example', machines: [], members: [], activeDeploymentId: undefined });
+  const { content } = createDeploymentEnvironmentDetailV1({ environment });
+  await context.createArtifactDocument({ artifactId: environment.contentArtifactId,
+    header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: content.name }, body: JSON.stringify({ ...content, backup: {
+      configRevision: 1, destinationRef: { pluginId: 'happier.backup.destinations', localId: 's3' }, occurrenceId: 'occ-1',
+      config: { bucket: 'test-backups' }, credentialBindings: [], retention: { kind: 'keep', daily: 7 },
+      ownership: { environmentId: environment.id, prefix: `env/${environment.id}` },
+      sources: [{ kind: 'dump', sourceId: 'dump:data-link', service: targetLink.id, managedTargetLinkId: targetLink.id, consistency: 'logical' }] } }) });
+  await context.createArtifactDocument({ artifactId: targetLink.contentArtifactId,
+    header: { kind: 'deployment-target-link.v1', title: 'Linked' }, body: JSON.stringify({ data: { engine: 'postgres', version: '17' } }) });
+  const transport = createDeploymentReadTransport(context.accountLifetime);
+  const controller = createDeploymentReadControllerV1({ scope: { ...home.scope, projectSourceId: environment.projectSourceId }, transport });
+  // The page's own read opens the runtime link's body only; the linked database arrives as its header.
+  const read = await transport.readEnvironment({ ...home.scope, projectSourceId: environment.projectSourceId }, environment.id,
+    { signal: new AbortController().signal });
+  if (!read.ok) throw new Error(read.failure.code);
+  const onOpenDatabase = vi.fn();
+  const section = 'project-deployments.environment.settings.backups';
+  try {
+    const screen = await renderScreen(<ListPresentationProvider value="page"><DeploymentEnvironmentSettingsPanel
+      detail={{ ...read.value, runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(read.value), memberVersions: {}, secretRevisions: [], builtInUrls: [] }}
+      controller={controller} definitionDocument={{ document: '', changed: false, change() {} }} lifetime={context.accountLifetime}
+      demand={{ mounted: true, visible: true, focused: true }} machineName={id => id} environmentTitle={() => null}
+      onOpenDatabase={onOpenDatabase} databaseWorkbenchAvailable focusSection="backups" /></ListPresentationProvider>);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('projects.deployments.backupSourceDump', { service: 'PostgreSQL 17' })));
+    await screen.pressByTestIdAsync(`${section}.database.${targetLink.id}`);
+    expect(onOpenDatabase).toHaveBeenCalledExactlyOnceWith(targetLink.id);
   } finally { controller.retire(); context.dispose(); }
 });
 

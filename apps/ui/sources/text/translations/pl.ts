@@ -22082,6 +22082,7 @@ settingsSession: {
       databaseShare: "Udostępnij",
       databaseBackupsUnprotected: "Jeśli ta maszyna przepadnie, ta baza danych przepadnie razem z nią. Kopia zapasowa pozwala ją odzyskać.",
       databaseBackupsProviderManaged: "Happier nie tworzy kopii zapasowych tej bazy danych. Sprawdź, jakie opcje oferuje Twój dostawca.",
+      databaseBackupsElsewhere: "Kopie zapasowe tego środowiska są skonfigurowane dla innych danych i nie mogą objąć tej bazy danych.",
       databaseDestinationDetail: "Gdzie trafiają kopie i ile jest przechowywanych",
       databaseHistoryTitle: "Ostatnie kopie",
       databaseHistoryBackup: "Kopia",

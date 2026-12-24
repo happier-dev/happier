@@ -22385,6 +22385,7 @@ settingsSession: {
       databaseShare: "Teilen",
       databaseBackupsUnprotected: "Geht dieser Rechner verloren, ist auch diese Datenbank weg. Ein Backup bringt sie zurück.",
       databaseBackupsProviderManaged: "Happier erstellt keine Sicherungen für diese Datenbank. Prüfe, welche Optionen dein Anbieter bietet.",
+      databaseBackupsElsewhere: "Die Backups dieser Umgebung sind für andere Daten eingerichtet und können diese Datenbank nicht einschließen.",
       databaseDestinationDetail: "Wohin Backups gehen und wie viele bleiben",
       databaseHistoryTitle: "Letzte Backups",
       databaseHistoryBackup: "Backup",
