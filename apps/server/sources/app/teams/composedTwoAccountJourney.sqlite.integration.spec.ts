@@ -4,13 +4,18 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import tweetnacl from "tweetnacl";
 import { currentAccountStoredContentCompatibilityHeaders } from "@/app/api/testkit/accountStoredContentCompatibility";
 import {
+    decodeBase64,
     encodeBase64,
     normalizeVerifiedEmail,
     sealSessionOwnerMetadataEnvelopeV1,
 } from "@happier-dev/protocol";
 import { sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
+import { openSessionDataKeyBundle, sealSessionDataKeyBundleV0 } from "@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto";
+import { sealSessionDataKeyEnvelopeItemV1 } from "@happier-dev/protocol/sessions/encryption/prepareSessionDataKeyEnvelopeItemV1";
+import { sealResourceRecipientKeyEnvelopesV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 
 import type { AuthEmailMessage } from "@/app/auth/email/authEmailDelivery";
+import { auth } from "@/app/auth/auth";
 import { upsertVerifiedMailboxEvidenceInTx } from "@/app/auth/verifiedMailboxEvidence";
 import { homeGovernanceRoutes } from "@/app/api/routes/home/homeGovernanceRoutes";
 import { sessionRoutes } from "@/app/api/routes/session/sessionRoutes";
@@ -23,7 +28,7 @@ import {
     initializeSessionSystemRecordsProtocolV1Activation,
     resetSessionSystemRecordsProtocolV1ActivationForTests,
 } from "@/app/session/systemRecords/sessionSystemRecordProtocolContract";
-import { createEnrolledE2eeFixtureAccount, sealSessionGrantEnvelopeFixture } from "@/testkit/accountEncryption";
+import { createEnrolledE2eeFixtureAccount } from "@/testkit/accountEncryption";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 import { sealEnrolledRecipientKey } from "../deployments/deploymentAccountRecipient.testkit";
@@ -56,11 +61,12 @@ import { registerTeamRoutes } from "./registerTeamRoutes";
  * plus HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY=optional so an E2EE Session
  * can be created on a Home whose policy does not force one mode.
  *
- * Two boundaries are substituted and nothing else: the mail transport, a real
- * external system; and authentication, which `createAuthenticatedTestApp`
- * replaces with the `x-test-user-id` header so each request carries a known
- * Account. Every decision beneath them — admission, capability resolution,
- * transactions, projections — runs for real against the database.
+ * One boundary is substituted: the mail transport, a real external system.
+ * Both Accounts, their enrolled keys, their sign-in tokens and B's proven
+ * mailbox are set up directly; the token itself is checked by the real
+ * authentication. What A writes is sealed the way a client seals it, with the
+ * recipient key the Home returned, and B reads it only with the key B's own
+ * envelope gives, never with a key this file holds for A.
  */
 describe("Composed two-Account Teams journey (SQLite integration)", () => {
     let harness: LightSqliteHarness;
@@ -75,6 +81,21 @@ describe("Composed two-Account Teams journey (SQLite integration)", () => {
     let aContentRoot: Uint8Array;
     let openAsB: Awaited<ReturnType<typeof createEnrolledE2eeFixtureAccount>>["openDataKey"];
     const sessionDataKey = tweetnacl.randomBytes(32);
+    let homeId: string;
+    /** Set only from what the Home returned to B and B's own key opened. */
+    let sessionKeyOfB: Uint8Array | null = null;
+    const discussionDataKey = tweetnacl.randomBytes(32);
+    let discussionKeyOfB: Uint8Array | null = null;
+    const tokens = new Map<string, string>();
+    const seal = async (value: unknown, key: Uint8Array) =>
+        ({ t: "encrypted" as const, c: encodeBase64(await sealSessionDataKeyBundleV0(value, key)) });
+    const open = async (ciphertext: string, key: Uint8Array | null) => {
+        if (!key) throw new Error("B has not opened its key yet");
+        const opened = await openSessionDataKeyBundle(decodeBase64(ciphertext), key);
+        if (opened.status !== "authenticated") throw new Error(`content did not open: ${opened.status}`);
+        return opened.value;
+    };
+    const say = (text: string) => ({ role: "user", content: { type: "text", text } });
     const e2eeTag = (seed: string) => ({ kind: "e2eeTag" as const, tag: seed.repeat(43).slice(0, 43) });
 
     const state: {
@@ -100,7 +121,7 @@ describe("Composed two-Account Teams journey (SQLite integration)", () => {
     };
 
     const headers = (accountId: string) => ({
-        "x-test-user-id": accountId,
+        authorization: `Bearer ${tokens.get(accountId)}`,
         ...currentAccountStoredContentCompatibilityHeaders,
     });
     const post = (url: string, accountId: string, payload: unknown) =>
@@ -130,7 +151,7 @@ describe("Composed two-Account Teams journey (SQLite integration)", () => {
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-composed-two-account-journey-",
-            initAuth: false,
+            initAuth: true,
             env: {
                 HAPPIER_FEATURE_TEAMS__ENABLED: "1",
                 HAPPIER_FEATURE_SESSIONS_FILTERED_LISTING__ENABLED: "1",
@@ -148,6 +169,10 @@ describe("Composed two-Account Teams journey (SQLite integration)", () => {
         const b = await e2eeAccount("member");
         aContentRoot = a.cliEncryption.contentRoot;
         openAsB = b.openDataKey;
+        homeId = a.homeId;
+        for (const { id } of [a, b]) {
+            tokens.set(id, await auth.createToken(id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" }));
+        }
         state.aId = a.id;
         state.bId = b.id;
         // B's mailbox is proven the way every live admission path proves it.
@@ -155,7 +180,7 @@ describe("Composed two-Account Teams journey (SQLite integration)", () => {
         if (!email) throw new Error("fixture email must normalize");
         await inTx((tx) => upsertVerifiedMailboxEvidenceInTx(tx, { accountId: b.id, email }));
 
-        app = createAuthenticatedTestApp();
+        app = createAuthenticatedTestApp({ authentication: "real" });
         sessionRoutes(app);
         registerDiscussionRoutes(app);
         homeGovernanceRoutes(app);
@@ -276,12 +301,12 @@ describe("Composed two-Account Teams journey (SQLite integration)", () => {
         ].sort());
     });
 
-    it("step 5 — A creates an E2EE Session and shares it with the Team", async () => {
+    it("step 5 — A creates an E2EE Session and lets the Team view it", async () => {
         const { accountScopedWriteV2At } = await db.account.findUniqueOrThrow({ where: { id: state.aId } });
         const created = await post("/v1/sessions", state.aId, {
             tag: "journey-session",
             metadataLayoutVersion: 1,
-            sharedMetadata: { ciphertext: "opaque-shared-metadata" },
+            sharedMetadata: { ciphertext: (await seal({ v: 1, summary: { text: "Refund timing", updatedAt: 0 } }, sessionDataKey)).c },
             // An enrolled Account writes its own metadata under its content root.
             ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
                 writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: accountScopedWriteV2At?.getTime() ?? null }),
@@ -300,13 +325,13 @@ describe("Composed two-Account Teams journey (SQLite integration)", () => {
         const shared = await post("/v2/sessions/access-grants/set", state.aId, {
             sessionId: state.sessionId,
             subject: { kind: "team", teamId: state.teamId },
-            accessLevel: "edit",
+            accessLevel: "view",
             canApprovePermissions: false,
         });
         expect(shared.statusCode, shared.body).toBe(200);
         expect(shared.json()).toMatchObject({
             changed: true,
-            grant: { subject: { kind: "team", teamId: state.teamId }, accessLevel: "edit" },
+            grant: { subject: { kind: "team", teamId: state.teamId }, accessLevel: "view" },
         });
     });
 
@@ -340,13 +365,15 @@ describe("Composed two-Account Teams journey (SQLite integration)", () => {
         expect(openedBefore.statusCode, openedBefore.body).toBe(200);
         expect(openedBefore.json().session).toMatchObject({ id: state.sessionId, dataEncryptionKey: null });
 
-        // A prepares B's envelope through the one envelope owner.
-        const { v: _version, ...bEnvelope } = await sealSessionGrantEnvelopeFixture(state.bId, sessionDataKey);
+        // A seals for exactly the recipient the Home just named, as a client does.
+        const item = pending.json().items.find((row: { recipientAccountId: string }) => row.recipientAccountId === state.bId);
+        const sealed = await sealSessionDataKeyEnvelopeItemV1({ item, homeId, sessionDataKey, randomBytes: tweetnacl.randomBytes });
+        if (sealed.kind !== "prepared") throw new Error(`B's key could not be sealed: ${sealed.kind}`);
         const patched = await app.inject({
             method: "PATCH",
             url: `/v2/sessions/${state.sessionId}/data-key/envelopes`,
             headers: headers(state.aId),
-            payload: { entries: [{ recipientAccountId: state.bId, ...bEnvelope }] },
+            payload: { entries: [sealed.entry] },
         });
         expect(patched.statusCode, patched.body).toBe(200);
         expect(patched.json()).toEqual({ appliedCount: 1 });
@@ -367,7 +394,27 @@ describe("Composed two-Account Teams journey (SQLite integration)", () => {
         expect(opened.statusCode, opened.body).toBe(200);
         const dataEncryptionKey = opened.json().session.dataEncryptionKey as string | null;
         expect(dataEncryptionKey).not.toBeNull();
-        expect(await openAsB(new Uint8Array(Buffer.from(dataEncryptionKey!, "base64")), "session")).toEqual(sessionDataKey);
+        sessionKeyOfB = await openAsB(decodeBase64(dataEncryptionKey!), "session");
+        expect(await open(opened.json().session.metadata, sessionKeyOfB)).toMatchObject({ summary: { text: "Refund timing" } });
+    });
+
+    it("step 6b — B may only read until A lets the Team steer; then A reads what B wrote", async () => {
+        const writeAsB = async () => await post(`/v2/sessions/${state.sessionId}/messages`, state.bId, {
+            content: await seal(say("Which refunds run at night?"), sessionKeyOfB!), localId: "message-by-b",
+        });
+        const refused = await writeAsB();
+        expect(refused.statusCode, refused.body).toBe(403);
+
+        const raised = await post("/v2/sessions/access-grants/set", state.aId, {
+            sessionId: state.sessionId, subject: { kind: "team", teamId: state.teamId }, accessLevel: "edit", canApprovePermissions: false,
+        });
+        expect(raised.statusCode, raised.body).toBe(200);
+        const written = await writeAsB();
+        expect(written.statusCode, written.body).toBe(200);
+        const transcript = await get(`/v1/sessions/${state.sessionId}/messages`, state.aId);
+        expect(transcript.statusCode, transcript.body).toBe(200);
+        expect(await Promise.all(transcript.json().messages.map((row: { content: { c: string } }) => open(row.content.c, sessionDataKey))))
+            .toEqual([say("Which refunds run at night?")]);
     });
 
     it("step 7 — A assigns B responsible and B explicitly follows at Important", async () => {
@@ -406,7 +453,7 @@ describe("Composed two-Account Teams journey (SQLite integration)", () => {
 
     it("step 8 — new Session activity puts the Session in B's attention as unread", async () => {
         const posted = await post(`/v2/sessions/${state.sessionId}/messages`, state.aId, {
-            content: { t: "encrypted", c: "opaque-transcript-message" },
+            content: await seal(say("Refunds run at 02:00"), sessionDataKey),
             localId: randomUUID(),
         });
         expect(posted.statusCode, posted.body).toBe(200);
@@ -422,25 +469,27 @@ describe("Composed two-Account Teams journey (SQLite integration)", () => {
             needsAttention: true,
             reasons: expect.arrayContaining(["unread"]),
         });
+
+        const transcript = await get(`/v1/sessions/${state.sessionId}/messages`, state.bId);
+        expect(transcript.statusCode, transcript.body).toBe(200);
+        const [newest] = [...transcript.json().messages].sort((left: { seq: number }, right: { seq: number }) => right.seq - left.seq);
+        expect(await open(newest.content.c, sessionKeyOfB)).toEqual(say("Refunds run at 02:00"));
     });
 
-    it("step 9 — A mentions B in a discussion on the Session", async () => {
-        const discussionDataKey = tweetnacl.randomBytes(32);
+    it("step 9 — A mentions B in a discussion on the Session and delivers B's key", async () => {
         const ownerKey = await sealEnrolledRecipientKey(state.aId, discussionDataKey, "discussion");
-        const recipientKey = await sealEnrolledRecipientKey(state.bId, discussionDataKey, "discussion");
         const created = await post(DISCUSSION_HTTP_PATHS_V1.collection, state.aId, {
             anchor: { kind: "session", sessionId: state.sessionId },
             participants: [{ kind: "account", accountId: state.bId }],
             dataEncryptionKey: ownerKey.encryptedDataKey,
             expectedOwnerContentPublicKeyFingerprint: ownerKey.recipientContentPublicKeyFingerprint,
-            recipientKeyEnvelopes: [recipientKey],
             creationLocalId: "journey-discussion",
             creationEqualityEvidenceV1: e2eeTag("A"),
-            titleContent: { t: "encrypted", c: "opaque-title" },
+            titleContent: await seal({ v: 1, title: "Refund window" }, discussionDataKey),
             firstMessage: {
                 localId: "journey-mention",
                 requestEqualityEvidenceV1: e2eeTag("B"),
-                content: { t: "encrypted", c: "opaque-mention" },
+                content: await seal({ kind: "text", text: "Brooke, please check the cron job" }, discussionDataKey),
                 mentionedAccountIds: [state.bId],
             },
         });
@@ -451,6 +500,19 @@ describe("Composed two-Account Teams journey (SQLite integration)", () => {
         });
         state.discussionId = created.json().discussion.id;
         state.discussionMessageSeq = created.json().discussion.messageSeq;
+
+        const keyPath = (path: string) => path.replace(":discussionId", created.json().discussion.id);
+        const census = await get(keyPath(DISCUSSION_HTTP_PATHS_V1.recipientCensus), state.aId);
+        expect(census.statusCode, census.body).toBe(200);
+        const committed = await put(keyPath(DISCUSSION_HTTP_PATHS_V1.recipientEnvelopes), state.aId, {
+            expectedDataEncryptionKey: census.json().dataEncryptionKey,
+            recipientKeyEnvelopes: await sealResourceRecipientKeyEnvelopesV1({
+                purpose: "discussion", dataKey: discussionDataKey, homeId, randomBytes: tweetnacl.randomBytes,
+                recipients: census.json().recipients, admits: accountId => accountId === state.bId, actor: { accountId: state.aId },
+            }),
+        });
+        expect(committed.statusCode, committed.body).toBe(200);
+        expect(committed.json()).toMatchObject({ appliedRecipientAccountIds: [state.bId] });
     });
 
     it("step 10 — B's read state and awareness reflect the mention, then clear when B reads", async () => {
@@ -470,6 +532,12 @@ describe("Composed two-Account Teams journey (SQLite integration)", () => {
             relevance: { reasons: expect.arrayContaining(["mentioned_in_discussion"]) },
         });
 
+        discussionKeyOfB = await openAsB(decodeBase64(unread.json().discussion.dataEncryptionKey), "discussion");
+        const messagesUrl = DISCUSSION_HTTP_PATHS_V1.messages.replace(":discussionId", state.discussionId);
+        const asked = await get(messagesUrl, state.bId);
+        expect(asked.statusCode, asked.body).toBe(200);
+        expect(await open(asked.json().messages[0].content.c, discussionKeyOfB)).toEqual({ kind: "text", text: "Brooke, please check the cron job" });
+
         // B reads the discussion and the Session; both cursors are B's own.
         const readDiscussion = await app.inject({
             method: "PUT", url: `${discussionUrl}/read`, headers: headers(state.bId),
@@ -487,12 +555,24 @@ describe("Composed two-Account Teams journey (SQLite integration)", () => {
         const quiet = await get(`/v2/sessions/${state.sessionId}?accessProjectionVersion=1`, state.bId);
         expect(quiet.json().session.viewer.attention).toMatchObject({ needsAttention: false, reasons: [] });
         expect(quiet.json().session.viewer.relevance.reasons).toContain("mentioned_in_discussion");
+
+        // B answers; A has it unread and can read it.
+        const replied = await post(messagesUrl, state.bId, {
+            localId: "journey-reply", requestEqualityEvidenceV1: e2eeTag("C"), mentionedAccountIds: [],
+            content: await seal({ kind: "text", text: "It still says 02:00" }, discussionKeyOfB!),
+        });
+        expect(replied.statusCode, replied.body).toBe(200);
+        const forA = await get(discussionUrl, state.aId);
+        expect(forA.json().discussion).toMatchObject({ unreadCount: 1, unreadMentionCount: 0 });
+        const answered = await get(messagesUrl, state.aId);
+        expect(await Promise.all(answered.json().messages.map((row: { content: { c: string } }) => open(row.content.c, discussionDataKey))))
+            .toContainEqual({ kind: "text", text: "It still says 02:00" });
     });
 
     it("step 11 — A's authenticated Board Action creates an item and its view atomically; E2EE content stays opaque and B is woken content-free", async () => {
         const boardUrl = `/v2/sessions/${state.sessionId}/board`;
-        const itemContent = { t: "encrypted", c: "sealed-journey-item" };
-        const layoutContent = { t: "encrypted", c: "sealed-journey-layout" };
+        const itemContent = await seal({ note: "Check the cron job" }, sessionDataKey);
+        const layoutContent = await seal({ order: [BOARD_ITEM_ID] }, sessionDataKey);
         const created = await put(boardUrl, state.aId, {
             operation: "upsert_item", itemId: BOARD_ITEM_ID, itemContent, expectedItemRevision: null,
             placement: { layoutContent, expectedLayoutRevision: null },
@@ -505,12 +585,12 @@ describe("Composed two-Account Teams journey (SQLite integration)", () => {
         // Item and placement commit together on the Session owner's tuple;
         // both encrypted payloads remain opaque to the server.
         const stored = await db.sessionSystemRecord.findMany({
-            where: { sessionId: state.sessionId }, select: { id: true, accountId: true, kind: true, localId: true, content: true },
+            where: { sessionId: state.sessionId }, select: { id: true, accountId: true, kind: true, localId: true, contentBytes: true },
         });
         expect(stored).toHaveLength(2);
         expect(new Set(stored.map(row => row.accountId))).toEqual(new Set([state.aId]));
-        expect(stored.find(row => row.localId === BOARD_ITEM_ID)?.content).toEqual(itemContent);
-        expect(stored.find(row => row.localId === "layout")?.content).toEqual(layoutContent);
+        expect(encodeBase64(stored.find(row => row.localId === BOARD_ITEM_ID)!.contentBytes!)).toBe(itemContent.c);
+        expect(encodeBase64(stored.find(row => row.localId === "layout")!.contentBytes!)).toBe(layoutContent.c);
 
         // Each physical record retains an independent, content-free wake for both viewers.
         const woken = await db.accountChange.findMany({
@@ -528,10 +608,8 @@ describe("Composed two-Account Teams journey (SQLite integration)", () => {
     it("step 12 — B refreshes through the System Record reads and both viewers converge on one shared Board", async () => {
         const item = await readSystemRecord(state.bId, boardItemQuery);
         expect(item.statusCode, item.body).toBe(200);
-        expect(item.json().record).toMatchObject({
-            revision: state.boardItemRevision,
-            content: { t: "encrypted", c: "sealed-journey-item" },
-        });
+        expect(item.json().record).toMatchObject({ revision: state.boardItemRevision });
+        expect(await open(item.json().record.content.c, sessionKeyOfB)).toEqual({ note: "Check the cron job" });
         const layout = await readSystemRecord(state.bId, boardLayoutQuery);
         expect(layout.statusCode, layout.body).toBe(200);
         expect(layout.json().record.revision).toBe(state.boardLayoutRevision);
@@ -540,22 +618,33 @@ describe("Composed two-Account Teams journey (SQLite integration)", () => {
         // B just read, and A converges on exactly that one shared order —
         // there is no second per-viewer Board tuple.
         const reordered = await put(`/v2/sessions/${state.sessionId}/board`, state.bId, {
-            operation: "update_layout", layoutContent: { t: "encrypted", c: "sealed-journey-layout-2" },
+            operation: "update_layout", layoutContent: await seal({ order: ["by-b"] }, sessionKeyOfB!),
             expectedLayoutRevision: state.boardLayoutRevision,
         });
         expect(reordered.statusCode, reordered.body).toBe(200);
         state.boardLayoutRevision = reordered.json().layoutRevision;
         const stale = await put(`/v2/sessions/${state.sessionId}/board`, state.aId, {
-            operation: "update_layout", layoutContent: { t: "encrypted", c: "sealed-journey-layout-3" },
+            operation: "update_layout", layoutContent: await seal({ order: ["by-a"] }, sessionDataKey),
             expectedLayoutRevision: layout.json().record.revision,
         });
         expect(stale.statusCode, stale.body).toBe(409);
         const converged = await readSystemRecord(state.aId, boardLayoutQuery);
         expect(converged.statusCode, converged.body).toBe(200);
-        expect(converged.json().record).toMatchObject({
-            revision: state.boardLayoutRevision,
-            content: { t: "encrypted", c: "sealed-journey-layout-2" },
+        expect(converged.json().record).toMatchObject({ revision: state.boardLayoutRevision });
+        expect(await open(converged.json().record.content.c, sessionDataKey)).toEqual({ order: ["by-b"] });
+    });
+
+    it("step 12b — B edits A's note; A's older edit is refused and A reads B's text", async () => {
+        const edit = async (accountId: string, key: Uint8Array, note: string) => await put(`/v2/sessions/${state.sessionId}/board`, accountId, {
+            operation: "upsert_item", itemId: BOARD_ITEM_ID, itemContent: await seal({ note }, key), expectedItemRevision: state.boardItemRevision,
         });
+        const edited = await edit(state.bId, sessionKeyOfB!, "Cron job checked: 02:00");
+        expect(edited.statusCode, edited.body).toBe(200);
+        const stale = await edit(state.aId, sessionDataKey, "Check it twice");
+        expect(stale.statusCode, stale.body).toBe(409);
+        const current = await readSystemRecord(state.aId, boardItemQuery);
+        expect(current.statusCode, current.body).toBe(200);
+        expect(await open(current.json().record.content.c, sessionDataKey)).toEqual({ note: "Cron job checked: 02:00" });
     });
 
     it("step 13 — A withdraws the Team grant; B loses access and the envelope leaves the projection", async () => {
@@ -585,19 +674,16 @@ describe("Composed two-Account Teams journey (SQLite integration)", () => {
         const retiredItem = await readSystemRecord(state.bId, boardItemQuery);
         expect(retiredItem.statusCode, retiredItem.body).toBe(404);
         expect(retiredItem.json()).toMatchObject({ code: "plugin_session_not_found" });
-        expect(retiredItem.body).not.toContain("sealed-journey-item");
         const retiredWrite = await put(`/v2/sessions/${state.sessionId}/board`, state.bId, {
-            operation: "update_layout", layoutContent: { t: "encrypted", c: "sealed-after-revocation" },
+            operation: "update_layout", layoutContent: await seal({ order: ["after-withdrawal"] }, sessionKeyOfB!),
             expectedLayoutRevision: state.boardLayoutRevision,
         });
         expect(retiredWrite.statusCode, retiredWrite.body).toBe(403);
         expect(retiredWrite.json()).toEqual({ error: "session_board_forbidden" });
         const ownerBoard = await readSystemRecord(state.aId, boardLayoutQuery);
         expect(ownerBoard.statusCode, ownerBoard.body).toBe(200);
-        expect(ownerBoard.json().record).toMatchObject({
-            revision: state.boardLayoutRevision,
-            content: { t: "encrypted", c: "sealed-journey-layout-2" },
-        });
+        expect(ownerBoard.json().record).toMatchObject({ revision: state.boardLayoutRevision });
+        expect(await open(ownerBoard.json().record.content.c, sessionDataKey)).toEqual({ order: ["by-b"] });
 
         // A: the responsibility is released with the access and the envelope
         // collection projects only the audience that remains. The stored tuple
