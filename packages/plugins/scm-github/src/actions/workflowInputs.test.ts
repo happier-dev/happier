@@ -7,7 +7,7 @@ import type { GithubHttpInvocationContextV1 } from '../observations/githubHttpIn
 import { createGithubApiClient } from '../observations/githubApiClient.js';
 import { executeGithubCiAction } from './operations.js';
 import { readGithubWorkflowDefinitionV1 } from './workflowInputs.js';
-import { readGithubTrigger } from './dispatch.js';
+import { dispatchGithubWorkflow, readGithubTrigger } from './dispatch.js';
 import { ForgeCiActionResultSchemasV1 } from '@happier-dev/triage-protocol/ci/v1';
 
 const repository = { kind: 'github', deployment: 'https://github.com', repository: 'octo-org/example-app' } as const;
@@ -79,6 +79,24 @@ describe('immutable workflow acquisition', () => {
       { id: 'build', needs: [], runsOn: ['ubuntu-latest'] }, { id: 'test', needs: ['build'], runsOn: ['self-hosted', 'linux'] },
     ] } });
     expect(transport.requests).toHaveLength(3);
+  });
+  it.each([
+    ['the file is not on it', 200, 404],
+    ['there is no such branch or tag', 404, 404],
+    ['there is no such commit', 422, 404],
+  ] as const)('says the workflow is not at the chosen ref when %s, for reading and starting alike', async (_case, commitStatus, contentsStatus) => {
+    const transport = createStubGithubTransport({ respond: request => {
+      if (request.url.endsWith('/actions/workflows/12')) return { status: 200, body: { id: 12, name: 'CI', state: 'active', path: '.github/workflows/ci.yml' } };
+      if (request.url.includes('/commits/')) return { status: commitStatus, body: commitStatus === 200 ? { sha: first } : { message: 'No commit found' } };
+      if (request.url.includes('/contents/')) return { status: contentsStatus, body: { message: 'Not Found' } };
+      return undefined;
+    } });
+    const client = await createTestGithubApiClient(transport);
+    await expect(readGithubTrigger(client, { repository, workflowId: '12', ref: 'topic' }))
+      .rejects.toMatchObject({ failure: { class: 'unknown', code: 'ci_workflow_not_at_ref' } });
+    expect(await dispatchGithubWorkflow(client, { repository, workflowId: '12', ref: 'topic', inputs: {} }))
+      .toMatchObject({ kind: 'rejected', failure: { code: 'ci_workflow_not_at_ref' } });
+    expect(transport.requests.some(request => request.url.endsWith('/dispatches'))).toBe(false);
   });
   it('does zero work before demand and acquires each repo/path/SHA once, including simultaneous consumers', async () => {
     let current = first;

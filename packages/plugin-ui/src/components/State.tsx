@@ -803,7 +803,7 @@ export function FreshnessLine(props: FreshnessLineProps): ReactElement {
       <View accessible accessibilityLabel={parts.text}>
         <HappierFreshnessClauses
           asOf={parts.asOf === null ? null : <HappierText variant="meta" tone="secondary" numberOfLines={1} tabularNumbers style={metrics.text}>{parts.asOf}</HappierText>}
-          reason={parts.reason ? <HappierText variant="meta" tone="secondary" numberOfLines={2} tabularNumbers style={metrics.text}>{parts.reason}</HappierText> : null}
+          reason={parts.reason ? <HappierText variant="meta" tone="secondary" tabularNumbers style={metrics.text}>{parts.reason}</HappierText> : null}
           separator={(hidden) => (
             <HappierText variant="meta" tone="secondary" accessible={false} tabularNumbers style={[metrics.text, hidden ? { opacity: 0 } : null]}>{' · '}</HappierText>
           )}

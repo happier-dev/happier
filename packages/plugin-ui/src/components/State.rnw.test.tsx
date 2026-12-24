@@ -788,6 +788,16 @@ describe('FreshnessLine: stale content told in one line', () => {
     mount.unmount();
   });
 
+  it('lets a long reason wrap instead of cutting off its end', () => {
+    const reason = 'The sign-in for GitHub has no access to this workflow here. Add access to it on GitHub, or use another sign-in. Happier used the GitHub CLI sign-in on this Machine: octo.';
+    const mount = mountSurface(<FreshnessLine testID="fresh" reason={reason} action={{ label: 'Choose account', onPress: () => {} }} />);
+    const words = [...mount.container.querySelectorAll<HTMLElement>('[data-testid="fresh"] *')]
+      .find((node) => node.children.length === 0 && node.textContent === reason);
+    expect(words).toBeDefined();
+    expect(getComputedStyle(words!).getPropertyValue('-webkit-line-clamp')).toBe('');
+    mount.unmount();
+  });
+
   it('takes the cause\'s own glyph, so an offline line reads like the host\'s', () => {
     const host = { renderIcon: (input: Readonly<{ name: string }>) => <span data-testid={`glyph-${input.name}`} /> };
     const plain = mountInHost(<FreshnessLine testID="fresh" reason="Can't reach Studio" />, host);

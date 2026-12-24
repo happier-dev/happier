@@ -3,7 +3,8 @@ import { decodeBase64, readPaddedBase64DecodedLength } from '@happier-dev/plugin
 import { parseGithubWorkflowDefinitionV1, type GithubWorkflowDefinitionV1 } from './workflowDefinition.js';
 import type { GithubApiClientV1 } from '../observations/githubApiClient.js';
 import { githubRecord } from './mapping.js';
-import { githubCiRepositoryUrl, requestGithubCiJson } from './reads.js';
+import { GITHUB_RESPONSE_FAILURE_CODE } from '../observations/githubResponseFailure.js';
+import { GithubCiReadError, githubCiRepositoryUrl, requestGithubCiJson } from './reads.js';
 import { GithubWorkflowShaV1Schema } from './identity.js';
 
 // One immutable-byte owner, keyed by the existing admitted client authority.
@@ -17,12 +18,20 @@ export async function resolveGithubWorkflowRefV1(client: GithubApiClientV1, repo
   if (!admitted.success) throw new RangeError('Invalid workflow commit identity');
   return admitted.data;
 }
+/** GitHub knows the workflow, but the chosen branch, tag or commit does not exist or does not hold its file. */
+function atSelectedRef(error: unknown): never {
+  if (error instanceof GithubCiReadError && (error.failure.code === GITHUB_RESPONSE_FAILURE_CODE.notFound
+    || error.failure.code === GITHUB_RESPONSE_FAILURE_CODE.unprocessable)) {
+    throw new GithubCiReadError({ ...error.failure, class: 'unknown', code: 'ci_workflow_not_at_ref' });
+  }
+  throw error;
+}
 export async function readGithubWorkflowDefinitionV1(client: GithubApiClientV1, input: Readonly<{
   repository: ScmHostingRepositoryIdentityV1; workflowPath: string; ref: string; commitSha?: string;
 }>): Promise<Readonly<{ revision: string; definition: GithubWorkflowDefinitionV1 }>> {
   const path = input.workflowPath.split('/');
   if (path.length !== 3 || path[0] !== '.github' || path[1] !== 'workflows' || !/^[^/\\]+\.ya?ml$/u.test(path[2] ?? '') || path.some(part => part === '.' || part === '..')) throw new RangeError('Invalid workflow path');
-  const revision = input.commitSha ?? await resolveGithubWorkflowRefV1(client, input.repository, input.ref);
+  const revision = input.commitSha ?? await resolveGithubWorkflowRefV1(client, input.repository, input.ref).catch(atSelectedRef);
   if (!GithubWorkflowShaV1Schema.safeParse(revision).success) throw new RangeError('Invalid workflow commit identity');
   const lifetime = client.immutableDefinitionLifetime ?? client;
   let retained = definitions.get(lifetime);
@@ -35,7 +44,7 @@ export async function readGithubWorkflowDefinitionV1(client: GithubApiClientV1, 
       // promise here: its cancellation must not reject another caller's demand.
       const url = new URL(githubCiRepositoryUrl(input.repository, 'contents', ...path));
       url.searchParams.set('ref', revision);
-      const result = await requestGithubCiJson(client, url.toString());
+      const result = await requestGithubCiJson(client, url.toString()).catch(atSelectedRef);
       if (result.kind !== 'value') throw new RangeError('The immutable workflow has no body');
       const body = githubRecord(result.value);
       if (body.type !== 'file' || body.encoding !== 'base64' || typeof body.content !== 'string') throw new RangeError('Unsupported workflow Contents response');

@@ -244,6 +244,12 @@ describe('rate-limit read recovery', () => {
     expect(await fixture.queryByText('GitHub didn’t answer. Nothing on GitHub was changed.')).toBeUndefined();
   });
 
+  it('says a workflow is not on the chosen branch instead of a GitHub error', async () => {
+    const fixture = await mount(<ForgeCiStateNotice presentation="banner" about={{ forgeName: 'GitHub', subject: 'this workflow' }}
+      state={{ kind: 'failure', failure: { class: 'unknown', code: 'ci_workflow_not_at_ref' }, stale: false, recovery: 'none' }} />);
+    await fixture.getByText('This workflow isn’t on the branch or tag you chose. Choose one that has it.');
+  });
+
   it('names the login a refusal was answered for', async () => {
     const fixture = await mount(<ForgeCiStateNotice presentation="banner" about={{ forgeName: 'GitHub', subject: 'runs' }}
       state={{ kind: 'failure', failure: { class: 'permission', code: 'refused', signIn: { kind: 'machine', login: 'octo' } }, stale: false, recovery: 'none' }} />);

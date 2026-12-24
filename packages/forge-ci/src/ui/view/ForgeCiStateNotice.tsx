@@ -122,6 +122,11 @@ function failureCopy(
     title: t('forgeCi.state.executionUnavailable.title', '{forge} Actions unavailable', { forge: about.forgeName }),
     body: t('forgeCi.state.executionUnavailable.body', 'This project’s Machine can’t run {forge} Actions right now. Nothing on {forge} was changed.', { forge: about.forgeName }),
   };
+  if (failure.code === 'ci_workflow_not_at_ref') return {
+    kind: 'error' as const,
+    title: t('forgeCi.state.workflowNotAtRef.title', 'Workflow not found there'),
+    body: t('forgeCi.state.workflowNotAtRef.body', 'This workflow isn’t on the branch or tag you chose. Choose one that has it.'),
+  };
   switch (failure.class) {
     case 'rateLimit':
       return { kind: 'warning' as const, ...rateLimitCopy(t, failure, about) };
