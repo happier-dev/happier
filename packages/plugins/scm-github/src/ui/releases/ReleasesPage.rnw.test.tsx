@@ -678,6 +678,14 @@ describe('the Releases Project page', () => {
     expect(calls).not.toContain(GITHUB_RELEASE_ACTION_IDS_V1.downloadAsset);
   });
 
+  it('names each release option once', async () => {
+    const page = await mountReleases({ rows: [RC4], calls: [], subPath: 'compose' });
+    await page.getByText('New release');
+    const texts = [...document.querySelectorAll('*')].filter(node => node.children.length === 0).map(node => node.textContent);
+    expect(texts.filter(text => text === 'Set as latest')).toHaveLength(1);
+    await page.getByRole('switch', { name: 'Set as latest' });
+  });
+
   it('keeps unsaved notes across external Back and return to compose', async () => {
     const page = await mountReleases({ rows: [RC4], calls: [], subPath: 'compose' });
     await page.getByText('New release');

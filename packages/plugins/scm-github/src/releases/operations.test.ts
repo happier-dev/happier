@@ -147,6 +147,14 @@ describe('registered release Actions through real GitHub admission', () => {
     } finally { await h.plugin.dispose(); }
   });
 
+  it('says the sign-in may not write when a readable repository answers a new draft with 404', async () => {
+    const h = await harness(() => ({ status: 404 }));
+    try {
+      expect(await h.invoke('draft-create', { tagName: 'v7', targetCommitish: 'main', name: 'My title', body: 'Edited', prerelease: false }))
+        .toMatchObject({ kind: 'rejected', failure: { class: 'permission' } });
+    } finally { await h.plugin.dispose(); }
+  });
+
   it('generates an unsaved proposal and creates only an explicit draft', async () => {
     const h = await harness(request => request.url.endsWith('/generate-notes')
       ? { status: 200, body: { name: 'Generated', body: 'Proposal' } }

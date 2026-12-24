@@ -5,7 +5,7 @@ import {
 import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 import { sameScmHostingRepositoryIdentity } from '@happier-dev/plugin-sdk/scm';
 import { decodeGithubJsonResponse } from '../observations/githubApiClient.js';
-import { classifyGithubResponseFailure, classifyGithubTransportFailure } from '../observations/githubResponseFailure.js';
+import { classifyGithubResponseFailure, classifyGithubTransportFailure, GITHUB_RESPONSE_FAILURE_CODE } from '../observations/githubResponseFailure.js';
 import { hasCompleteReleaseAssetsV1, mapGithubReleaseV1, releaseRecord, sameReleaseReviewAssetsV1, sameReleaseReviewFieldsV1 } from './mapping.js';
 import { readReleaseResource, releaseFailure, type AdmittedReleaseInvocation } from './nativeReads.js';
 
@@ -94,7 +94,12 @@ export async function mutateReleaseDraft<K extends Mutation>(admitted: AdmittedR
             headers: { 'Content-Type': 'application/json' }, body: new TextEncoder().encode(JSON.stringify(body)) });
     } catch (error) { return unknown(classifyGithubTransportFailure(error)); }
     if (response.status >= 500) return unknown(classifyGithubResponseFailure(response, Date.now()));
-    if (response.status !== 200 && response.status !== 201) return { kind: 'rejected', failure: classifyGithubResponseFailure(response, Date.now()) };
+    if (response.status !== 200 && response.status !== 201) {
+        const failure = classifyGithubResponseFailure(response, Date.now());
+        // Admission just read this repository with the same sign-in, so a 404 on a new draft hides a missing write permission.
+        return { kind: 'rejected', failure: releaseId === undefined && response.status === 404
+            ? { ...failure, class: 'permission', code: GITHUB_RESPONSE_FAILURE_CODE.forbidden } : failure };
+    }
     let receipt: ForgeReleaseV1 | null;
     try { receipt = mapGithubReleaseV1(decodeGithubJsonResponse(response), admitted.target); }
     catch { receipt = null; }

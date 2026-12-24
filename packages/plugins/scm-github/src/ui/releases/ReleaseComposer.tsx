@@ -8,6 +8,7 @@ import {
   Field,
   Icon,
   IconButton,
+  Item,
   Markdown,
   MarkdownEditor,
   Row,
@@ -56,33 +57,16 @@ type Field =
 const EDITOR_HEIGHT = 300;
 
 /**
- * One switch with its name and consequence. Wide: the switch leads and the name and consequence share its line.
- * Phone: the name and consequence stack on the left and the switch sits on the right edge, like a settings row.
+ * One switch with its name and consequence. Wide: the switch leads, names itself, and the consequence shares its line.
+ * Phone: a settings row, which names the switch on its right edge.
  */
 function OptionRow(
-  props: Readonly<{
-    phone: boolean;
-    label: string;
-    hint: string;
-    muted?: boolean;
-    toggle: React.ReactElement;
-  }>,
+  props: Readonly<{ phone: boolean; label: string; hint: string; toggle: React.ReactElement }>,
 ): React.ReactElement {
-  const tone = props.muted ? 'muted' : 'neutral';
-  if (props.phone)
-    return (
-      <Row gap="medium" align="center" justify="space-between">
-        <Stack grow gap="none" style={{ minWidth: 0 }}>
-          <Text variant="label" tone={tone} value={props.label} />
-          <Text variant="meta" tone="muted" value={props.hint} />
-        </Stack>
-        {props.toggle}
-      </Row>
-    );
+  if (props.phone) return <Item title={props.label} subtitle={props.hint} accessory={props.toggle} />;
   return (
     <Row gap="small" align="center" wrap>
       {props.toggle}
-      <Text variant="label" tone={tone} value={props.label} />
       <Text variant="meta" tone="muted" value={props.hint} />
     </Row>
   );
@@ -760,7 +744,6 @@ function ComposerSheet(
       />
       <OptionRow
         phone={props.phone}
-        muted={fields.prerelease}
         label={t('plugins.github.releases.compose.latest', 'Set as latest')}
         hint={
           fields.prerelease
