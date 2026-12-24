@@ -1,5 +1,6 @@
 import { renderWithSessionTranscriptSource as renderBoundScreen, createTestSessionTranscriptSource } from '@/dev/testkit';
 import React from 'react';
+import { StyleSheet } from 'react-native';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
@@ -114,6 +115,29 @@ describe('UserActionPromptCard (preview)', () => {
         expect(screen.getTextContent()).toContain('Question');
         // The header subtitle of the mocked model repeats the question the body renders in full.
         expect(screen.getTextContent()).not.toContain('Continue?');
+    });
+
+    it('lets a long Session name shorten so that what the question waits for stays whole', async () => {
+        const { UserActionPromptCard } = await import('./UserActionPromptCard');
+        const name = 'Bake a cake for Saturday and write the shopping list for everyone who comes';
+
+        const screen = await renderWithSessionTranscriptSource(
+            <UserActionPromptCard
+                request={{ id: 'ua1', tool: 'ask_user', kind: 'user_action', arguments: { question: 'Continue?' } } as PendingPermissionRequest}
+                location={null}
+                sessionId="session-1"
+                metadata={null}
+                canApprovePermissions={true}
+                waits={{ askerName: name }}
+            />,
+        );
+
+        const asker = screen.findByTestId('user-action-prompt-card.waits.asker');
+        const phrase = screen.findByTestId('user-action-prompt-card.waits.phrase');
+        expect(asker?.props.children).toBe(name);
+        expect(StyleSheet.flatten(asker?.props.style)).toMatchObject({ flexShrink: 1 });
+        expect(phrase?.props.children).toBe('tools.askUserQuestion.trayAsks');
+        expect(StyleSheet.flatten(phrase?.props.style)).toMatchObject({ flexShrink: 0 });
     });
 
     it('updates an inactive card to active on the same instance without a hook-order error', async () => {

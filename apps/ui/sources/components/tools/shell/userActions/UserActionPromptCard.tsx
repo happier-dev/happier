@@ -35,7 +35,7 @@ type UserActionPromptCardProps = PromptResponseOrigin & Readonly<{
     chrome?: 'card' | 'inline';
     questionPresentation?: QuestionPresentation;
     /** The composer tray's line under the title: who asks and that an answer is awaited (lab R6 A1). */
-    waitsLine?: string;
+    waits?: Readonly<{ askerName: string | null }>;
 }>;
 
 const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptCard(props: UserActionPromptCardProps) {
@@ -80,10 +80,20 @@ const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptC
                         {headerText.title}
                     </Text>
                     {/* A question's body states its title and prompt in full: the subline only says who waits on it. */}
-                    {props.waitsLine ? (
-                        <Text testID="user-action-prompt-card.waits" style={styles.subtitle} numberOfLines={1}>
-                            {props.waitsLine}
-                        </Text>
+                    {props.waits ? (
+                        // Short of room the name shortens; that an answer is awaited stays whole.
+                        <View testID="user-action-prompt-card.waits" style={styles.waits}>
+                            {props.waits.askerName ? (
+                                <Text testID="user-action-prompt-card.waits.asker" style={[styles.subtitle, styles.waitsAsker]} numberOfLines={1}>
+                                    {props.waits.askerName}
+                                </Text>
+                            ) : null}
+                            <Text testID="user-action-prompt-card.waits.phrase" style={[styles.subtitle, styles.waitsPhrase]} numberOfLines={1}>
+                                {props.waits.askerName
+                                    ? t('tools.askUserQuestion.trayAsks', { name: '' }).trimStart()
+                                    : t('tools.askUserQuestion.trayWaits')}
+                            </Text>
+                        </View>
                     ) : null}
                 </View>
                 {headerActions ? <View style={styles.headerActions}>{headerActions}</View> : null}
@@ -183,6 +193,18 @@ const styles = StyleSheet.create((theme) => ({
     subtitle: {
         ...Typography.variant('meta'),
         color: theme.colors.text.secondary,
+    },
+    waits: {
+        flexDirection: 'row',
+        gap: theme.space.s4,
+    },
+    waitsAsker: {
+        flexShrink: 1,
+        minWidth: 0,
+    },
+    waitsPhrase: {
+        flexShrink: 0,
+        maxWidth: '100%',
     },
     viewButton: {
         padding: theme.space.s6,

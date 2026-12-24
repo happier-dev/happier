@@ -315,7 +315,7 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
     const askerAddresses = React.useMemo(() => [{ sessionId: props.sessionId, serverId: props.serverId ?? null }],
         [props.serverId, props.sessionId]);
     const askerName = useSessionDisplayTitles(askerAddresses)[0] ?? null;
-    const questionWaitsLine = askerName ? t('tools.askUserQuestion.trayAsks', { name: askerName }) : t('tools.askUserQuestion.trayWaits');
+    const questionWaits = React.useMemo(() => ({ askerName }), [askerName]);
 
     const onTrayContentSizeChange = (width: number, height: number) => {
         props.onContentSizeChange(width, height);
@@ -337,7 +337,7 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
         <UserActionPromptCard
             chrome="inline"
             questionPresentation="tray"
-            waitsLine={questionWaitsLine}
+            waits={questionWaits}
             request={request}
             location={props.permissionLocationsById.get(request.id) ?? null}
             sessionId={props.sessionId}
