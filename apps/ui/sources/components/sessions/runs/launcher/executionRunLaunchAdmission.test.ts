@@ -634,7 +634,7 @@ describe('real execution Run launch admission', () => {
         const { input, session: hostSession } = await launchFixture();
         const identity = BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.opencode;
         const owner = createSessionOwnerMetadataV1({ metadata: buildScopedSessionBirthMetadata('machine-shared', {
-            agentTarget: { kind: 'agent', identity }, directory: { kind: 'path', path: '/work/shared' },
+            directory: { kind: 'path', path: '/work/shared' },
         }) });
         if (!owner.ok) throw new Error('guest birth facts were refused');
         const sharedMetadata = StoredSessionSharedMetadataV1Schema.parse({ v: 1, agentPresentation: { agentId: 'opencode' } });

@@ -56,7 +56,6 @@ import { UNSUPPORTED_AGENT_SESSION_CAPABILITIES } from '@happier-dev/agents';
 import { buildScopedSessionBirthMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { StoredSessionSharedMetadataV1Schema, createSessionOwnerMetadataV1, projectAdmittedSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { MetadataSchema } from '@happier-dev/session-core/state';
-import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
@@ -945,10 +944,9 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
     });
 
     it.each(['own', "somebody else's"] as const)('opens the "Hand off a task" form for a Session on %s Machine', async (machine) => {
-        const agentTarget = { kind: 'agent' as const, identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.opencode };
         // A runner on somebody else's Machine can't add its Agent to the private facts the person's App wrote at birth.
         const owner = createSessionOwnerMetadataV1({ metadata: {
-            ...buildScopedSessionBirthMetadata(MACHINE_ID, { agentTarget, directory: { kind: 'path', path: '/workspace' } }),
+            ...buildScopedSessionBirthMetadata(MACHINE_ID, { directory: { kind: 'path', path: '/workspace' } }),
             ...(machine === 'own' ? { runtimeDescriptorV1: { v: 1, agentId: 'opencode', agent: {} } } : {}),
         } });
         if (!owner.ok) throw new Error('birth facts were refused');
@@ -958,7 +956,7 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
             metadata: MetadataSchema.parse(sharedMetadata),
             ownerMetadataView: MetadataSchema.parse(projectAdmittedSessionOwnerCompatibilityViewV1({ sharedMetadata, ownerMetadata: owner.ownerMetadata })) });
         storage.setState({ sessions: { [session.id]: session } });
-        await ensureSessionDraftRepositoryHydrated();
+        await ensureSessionDraftRepositoryHydrated(lifetime.scope);
         const pane: { current: ReturnType<typeof useAppPaneScope> | null } = { current: null };
         function PaneProbe() {
             pane.current = useAppPaneScope(createSessionPaneScopeId(session.id, lifetime.scope.serverId, null));
