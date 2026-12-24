@@ -1,5 +1,5 @@
 import { ProviderAgentTargetKeySchema } from '@happier-dev/protocol/providers/ids';
-import type { CustomProviderTemplateV1, ProviderCatalogDeclarationV1, ProviderCatalogTransitionStateV1, ProviderCatalogRuntimeStateRecordV1, ProviderMergedCatalogRowV1, ProviderModelLoadRuntimeStateRecordV1, ProviderRuntimeStateFileV1 } from '@happier-dev/protocol';
+import type { ProviderCatalogTransitionStateV1, ProviderCatalogRuntimeStateRecordV1, ProviderMergedCatalogRowV1, ProviderModelLoadRuntimeStateRecordV1, ProviderRuntimeStateFileV1 } from '@happier-dev/protocol';
 import { serializeProviderCatalogRuntimeStateKeyV1 } from '@happier-dev/protocol/providers/runtimeState/v1';
 import { mergeProviderCatalogV1, providerCatalogPermitsUnlistedModelIdV1 } from '@happier-dev/protocol/providers/catalog/merge';
 import { readOwnRecordValue } from '@happier-dev/protocol/providers/ownRecordValue';
@@ -7,6 +7,7 @@ import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connectedAcco
 import { resolveModelDisplayName } from '@happier-dev/protocol/models/descriptor';
 import { projectProviderModelReasoningForAgent } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 
+import { resolveProviderSourceCatalog } from '../registry/sourceFacts';
 import type {
   AssembleProviderConnectionCatalogInput,
   ProviderCatalogObservationPresentation,
@@ -20,19 +21,11 @@ const EMPTY_PROBE_STATE: ProviderCatalogTransitionStateV1 = {
   staleProbeModels: [],
 };
 
-function catalogDeclaration(
-  connection: AssembleProviderConnectionCatalogInput['connection'],
-): ProviderCatalogDeclarationV1 | CustomProviderTemplateV1['catalog'] {
-  return connection.source.kind === 'contribution'
-    ? connection.source.definition.catalog
-    : connection.source.template.catalog;
-}
-
-function staticModels(catalog: ReturnType<typeof catalogDeclaration>) {
+function staticModels(catalog: ReturnType<typeof resolveProviderSourceCatalog>) {
   return 'staticModels' in catalog ? catalog.staticModels : [];
 }
 
-function membershipPolicy(catalog: ReturnType<typeof catalogDeclaration>) {
+function membershipPolicy(catalog: ReturnType<typeof resolveProviderSourceCatalog>) {
   return 'membershipPolicy' in catalog ? catalog.membershipPolicy : undefined;
 }
 
@@ -237,7 +230,7 @@ export function readProviderConnectionCatalogPresentation(
   input: Pick<AssembleProviderConnectionCatalogInput,
     'modelNameCatalog' | 'connection' | 'providerSettings' | 'runtimeState' | 'catalogRuntimeKey'>,
 ): ReturnType<typeof projectProviderCatalogPresentation> {
-  const catalog = catalogDeclaration(input.connection);
+  const catalog = resolveProviderSourceCatalog(input.connection);
   const catalogRecord = exactCatalogRecord(input);
   const manualModels = readOwnRecordValue(
     input.providerSettings.manualModelsByConnectionId,
@@ -276,7 +269,7 @@ export function projectProviderCatalogCurrentSelectionRecoveryRows(
       hasCatalogModel(modelId: string): boolean;
     }>,
 ): readonly ProjectedProviderCatalogPresentationRow[] {
-  const catalog = catalogDeclaration(input.connection);
+  const catalog = resolveProviderSourceCatalog(input.connection);
   const agentTargetKey = ProviderAgentTargetKeySchema.parse(input.agentTargetKey);
   const currentSelection = input.currentSelectionForRecovery;
   // The Session's current selection can be real without appearing in the merged
@@ -333,7 +326,7 @@ export function projectProviderCatalogCurrentSelectionRecoveryRows(
 export function assembleProviderConnectionCatalog(
   input: AssembleProviderConnectionCatalogInput,
 ): ProviderConnectionCatalog {
-  const catalog = catalogDeclaration(input.connection);
+  const catalog = resolveProviderSourceCatalog(input.connection);
   const agentTargetKey = ProviderAgentTargetKeySchema.parse(input.agentTargetKey);
   const projected = readProviderConnectionCatalogPresentation(input);
   const bind = (row: ProjectedProviderCatalogPresentationRow) => bindRow({
