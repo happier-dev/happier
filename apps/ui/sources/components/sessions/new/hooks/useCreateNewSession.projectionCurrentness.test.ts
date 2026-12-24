@@ -2381,7 +2381,6 @@ describe('useCreateNewSession (projection currentness admission)', () => {
 
     it('starts the Session on the computer it installed again from a Preset after a reload, as the first Send would have', async () => {
         const { Modal } = await import('@/modal');
-        vi.mocked(Modal.confirm).mockResolvedValue(true);
         const { projectManagedMachinePresetForRecipientV1, replaceManagedMachinePresetLaunchNameV1 } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetContentV1');
         const { createManagedMachineSelectionDraft } = await import('@/sync/domains/state/newSessionManagedMachineDraft');
         const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
@@ -2437,9 +2436,8 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 initialInput: expect.objectContaining({ text: 'Written after the reload' }),
                 agentInstallConsent: { vendorRecipe: true },
             })]);
-            // The Agent's own installer is the one question of the first Send too. The start is the reviewed one going
-            // on, so the computer is told the person confirmed it and asks for no second review.
-            expect(Modal.confirm).toHaveBeenCalledOnce();
+            // The start is the reviewed one going on, so the computer is told the person confirmed it and nothing is asked.
+            expect(Modal.confirm).not.toHaveBeenCalled();
             expect(spawnConfirmations).toEqual([expect.objectContaining({ actionId: 'session.spawn_new', inputDigest: expect.any(String) })]);
         } finally {
             spawnResult.resolve({ type: 'error', code: 'target_unavailable', retryable: false });

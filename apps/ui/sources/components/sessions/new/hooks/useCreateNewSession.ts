@@ -904,25 +904,26 @@ export function useCreateNewSession(params: Readonly<{
         let keepsEditedDraft = false;
         let managedAgentUpdate: SessionAgentUpdateNoticeV1 | undefined;
         let agentInstallConsent: SessionSpawnNewInputV2['agentInstallConsent'];
-        const collectAgentInstallConsent = async (machine: Readonly<{
-            name: string;
-        }> & ({ kind: 'newMachine' } | { kind: 'existingMachine'; inventory?: MachineAgentsSnapshot })): Promise<boolean> => {
-            if (poolSuppliesAgent) return true;
-            if (agentInstallConsent?.vendorRecipe) return true;
+        const readVendorRecipeAgent = () => {
+            if (poolSuppliesAgent) return null;
             const target = current.backendTarget ?? current.spawnBackendTarget ?? { kind: 'backend', backendId: current.agentType };
             const agent = resolveAgentCatalogProjection(resolveBackendTargetKeyV2(target), {
                 enabledAgentIds: [], ...current.daemonMergedProjectionInputs,
             });
-            if (agent.cli?.install.manual.kind !== 'vendor_recipe') return true;
-            if (machine.kind === 'existingMachine') {
-                const definitionId = typeof target !== 'string' && 'definitionId' in target ? target.definitionId : undefined;
-                const knownAgent = machine.inventory?.status === 'ready' ? machine.inventory.agents.find(row =>
-                    areSameAgentRoutingIdentity(row.agentId, agent.agentId) && row.definitionId === definitionId) : undefined;
-                // Unknown inventory cannot authorize an install prompt. The Start Action owns
-                // native readiness and can start the installed CLI or present its typed refusal.
-                if (knownAgent?.state !== 'notInstalled' || knownAgent.stale || !knownAgent.install.requiresVendorConsent
-                    || resolveMachineAgentAcquireIntentV1(knownAgent) !== 'install') return true;
-            }
+            if (agent.cli?.install.manual.kind !== 'vendor_recipe') return null;
+            return { agent, definitionId: typeof target !== 'string' && 'definitionId' in target ? target.definitionId : undefined };
+        };
+        const collectAgentInstallConsent = async (machine: Readonly<{ name: string; inventory?: MachineAgentsSnapshot }>): Promise<boolean> => {
+            if (agentInstallConsent?.vendorRecipe) return true;
+            const installed = readVendorRecipeAgent();
+            if (!installed) return true;
+            const { agent, definitionId } = installed;
+            const knownAgent = machine.inventory?.status === 'ready' ? machine.inventory.agents.find(row =>
+                areSameAgentRoutingIdentity(row.agentId, agent.agentId) && row.definitionId === definitionId) : undefined;
+            // Unknown inventory cannot authorize an install prompt. The Start Action owns
+            // native readiness and can start the installed CLI or present its typed refusal.
+            if (knownAgent?.state !== 'notInstalled' || knownAgent.stale || !knownAgent.install.requiresVendorConsent
+                || resolveMachineAgentAcquireIntentV1(knownAgent) !== 'install') return true;
             if (!await confirmAgentInstallChange({ name: agent.title, nowMachines: [], firstUseMachines: [machine.name], vendorRecipe: true })) return false;
             agentInstallConsent = { vendorRecipe: true };
             return true;
@@ -1211,20 +1212,9 @@ export function useCreateNewSession(params: Readonly<{
                     return;
                 }
                 const asksAgain = !createsMachineOnly && !acquisition.managedId && lastSent?.requestId === acquisition.requestId;
-                // A Start asked for again keeps the answer its first press gave.
-                if (lastSent?.requestId === acquisition.requestId && (asksAgain || lastSent.signature === signature)) {
-                    agentInstallConsent = lastSent.agentStart.agentInstallConsent;
-                }
+                // The person makes this computer for this Agent, so making it is the yes to installing it there.
+                if (!createsMachineOnly && readVendorRecipeAgent()) agentInstallConsent = { vendorRecipe: true };
                 const preparesStart = !cancels && !createsMachineOnly && !acquisition.managedId && !asksAgain;
-                // Installed again without the first request, the computer still has no Agent, so this press asks for it.
-                const asksInstallConsent = preparesStart || installsAgain && !createsMachineOnly;
-                const consentsToInstall = () => collectAgentInstallConsent({ kind: 'newMachine',
-                    name: readManagedMachineSelectionName(managedDraft) ?? t('managedMachines.picker.newMachine') });
-                if (asksInstallConsent && (!await consentsToInstall() || !isCurrent())) {
-                    progress({ kind: 'idle' });
-                    reportAfterCreatedSettlement({ status: 'rejected' });
-                    return;
-                }
                 const preparedOrganizationPlacement = preparesStart ? await prepareNewSessionSpaceMembership({
                     spaceMembership: submitted.spaceMembership,
                     organizationPlacement: submitted.authoringDraft?.organizationPlacement ?? { folderId: null, tagIds: [] },
@@ -1351,12 +1341,6 @@ export function useCreateNewSession(params: Readonly<{
                 }
                 if (createsMachineOnly) {
                     await onManagedMachineEnrolled(result.machine.enrolledMachineId, cancellation.signal, { waitForAgent: false });
-                    return;
-                }
-                // Nobody knows the first request's answer, so the computer may have no Agent; a Session it has needs none.
-                if (startsOnly && !managedChildSessionId && (!await consentsToInstall() || !isCurrent())) {
-                    progress({ kind: 'idle' });
-                    reportAfterCreatedSettlement({ status: 'rejected' });
                     return;
                 }
                 // Its Session exists already, so nothing has to be read from the computer first.
@@ -1979,7 +1963,6 @@ export function useCreateNewSession(params: Readonly<{
             const knownAgents = inventoryLifetime && areServerAccountScopesEqual(inventoryLifetime.scope, executionAccountScope)
                 ? readMachineAgentsForScope(inventoryLifetime, selectedMachineId) : undefined;
             if (!await collectAgentInstallConsent({
-                kind: 'existingMachine',
                 name: current.selectedMachine ? getMachineSentenceName(current.selectedMachine) : selectedMachineId,
                 inventory: knownAgents,
             })

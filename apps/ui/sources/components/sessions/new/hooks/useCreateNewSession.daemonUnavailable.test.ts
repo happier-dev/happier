@@ -1295,7 +1295,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     }
   });
 
-  it('asks for vendor consent before managed acquire, retains the draft when declined, repeats exactly that Start on Retry and sends a changed one as new', async () => {
+  it('installs the chosen Agent on a new computer without a question, repeats exactly that Start on Retry and sends a changed one as new', async () => {
     const context = await setupCurrentAccountSessionActionHarness();
     const { useCreateNewSession, storageState, sessionSpawnNewActionBoundarySpy, scope } = context;
     const { Modal } = await import('@/modal');
@@ -1304,7 +1304,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     const { createManagedMachineSelectionDraft } = await import('@/sync/domains/state/newSessionManagedMachineDraft');
     const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
     const { ManagedAcquireInputV1Schema, managedMachineActionEndpointPathV1 } = await import('@happier-dev/protocol/machines/managed/actionsV1');
-    const { getSessionDraftSnapshot, writeNewSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+    const { writeNewSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
     const profile = getServerProfileById(scope.serverId);
     if (!profile?.serverIdentityId) throw new Error('Expected the restored Home identity');
     const acquireRequests: import('@happier-dev/protocol/machines/managed/actionsV1').ManagedAcquireInputV1[] = [];
@@ -1338,13 +1338,12 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       receipt: { launch, controller, optionStatus: 'current', prerequisites: [], billing: { location: 'local', stoppedBilling: 'not-billed' },
         retentionCapabilities: { supportedIntents: ['start', 'stop', 'delete'] }, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
     });
-    const draftId = 'declined-managed-vendor-consent';
+    const draftId = 'managed-vendor-consent';
     const text = 'Read this project on the new Machine';
     writeNewSessionDraft({ scope, draftId, patch: { text }, materializationIntent: 'userEdit' });
     const promptStore = createNewSessionPromptStore(text);
     const target = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
     const confirm = vi.mocked(Modal.confirm);
-    confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     const onEnrolled = vi.fn();
     let launchIntentSignature = 'claude-on-guest';
     const hook = await renderHook(() => useCreateNewSession(createRetryParams(storageState.settings, {
@@ -1357,20 +1356,11 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     })));
     try {
       await act(async () => { await hook.getCurrent().handleCreateSession(); });
-      expect(managedActionRequests).toEqual([]);
-      expect(acquireRequests).toEqual([]);
-      expect(sessionSpawnNewActionBoundarySpy).not.toHaveBeenCalled();
-      expect(confirm).toHaveBeenCalledTimes(1);
-      expect(onEnrolled).not.toHaveBeenCalled();
-      expect(promptStore.getPrompt()).toBe(text);
-      expect(readDraftComposerText(getSessionDraftSnapshot(scope, { kind: 'newSession', draftId }))).toBe(text);
-      promptStore.setPrompt('Read the project and explain it');
-      await act(async () => { await hook.getCurrent().handleCreateSession(); });
       expect(acquireRequests, JSON.stringify({ progress: hook.getCurrent().managedMachineCreationProgress, managedActionRequests })).toHaveLength(1);
       expect(acquireRequests[0]).toMatchObject({ agentStart: { agentInstallConsent: { vendorRecipe: true } } });
+      expect(sessionSpawnNewActionBoundarySpy).not.toHaveBeenCalled();
       expect(onEnrolled).not.toHaveBeenCalled();
-      expect(confirm).toHaveBeenCalledTimes(2);
-      // No computer exists yet. Retry sends the same Start with the answer already given, and its card starts afresh.
+      // No computer exists yet. Retry sends the same Start, and its card starts afresh.
       expect(hook.getCurrent().managedMachineCreationProgress).toMatchObject({ kind: 'failed', code: 'policy_denied_field' });
       const pressedAt = Date.now();
       await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(pressedAt + 1));
@@ -1378,19 +1368,11 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       expect(hook.getCurrent().managedMachineCreationProgress).toEqual({ kind: 'acquiring' });
       await act(async () => { await vi.waitFor(() => expect(acquireRequests).toHaveLength(2)); });
       await vi.waitFor(() => expect(hook.getCurrent().managedMachineCreationProgress).toMatchObject({ kind: 'failed', code: 'policy_denied_field' }));
-      expect(confirm).toHaveBeenCalledTimes(2);
       expect(acquireRequests[1]).toEqual(acquireRequests[0]);
       expect(requestIds[1]).toBe(requestIds[0]);
-      // Another choice since then is another Start: it asks again, and declining leaves no attempt on the card.
+      // Another choice since then is another Start. Home holds no computer of the refused one, so it goes out under its own request.
       launchIntentSignature = 'changed-since';
       await hook.rerender();
-      confirm.mockResolvedValueOnce(false);
-      await act(async () => { await hook.getCurrent().handleCreateSession(); });
-      expect(confirm).toHaveBeenCalledTimes(3);
-      expect(acquireRequests).toHaveLength(2);
-      expect(hook.getCurrent().managedMachineCreationProgress).toEqual({ kind: 'idle' });
-      // Home holds no computer of the refused Start, so the changed one goes out under its own request.
-      confirm.mockResolvedValueOnce(true);
       promptStore.setPrompt('Only list the tests');
       await act(async () => { await hook.getCurrent().handleCreateSession(); });
       expect(acquireRequests).toHaveLength(3);
@@ -1428,15 +1410,14 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       const signIn = { serverId: profile.id };
       const credentials = await TokenStorage.getCredentialsForServerUrl(profile.serverUrl, signIn);
       if (!credentials) throw new Error('Expected the signed-in Account');
-      expect(confirm).toHaveBeenCalledTimes(4);
       await act(async () => {
         await TokenStorage.removeCredentialsForServerUrl(profile.serverUrl, signIn);
         await TokenStorage.setCredentialsForServerUrl(profile.serverUrl, signIn, credentials);
       });
-      confirm.mockResolvedValueOnce(false);
       await act(async () => { await hook.getCurrent().handleCreateSession(); });
-      expect(confirm).toHaveBeenCalledTimes(5);
-      expect(acquireRequests).toHaveLength(5);
+      expect(acquireRequests).toHaveLength(6);
+      expect(acquireRequests[5]).toMatchObject({ agentStart: { initialInput: { text: 'Edited while uncertain' } } });
+      expect(confirm).not.toHaveBeenCalled();
     } finally { await hook.unmount(); }
   });
 
