@@ -13,6 +13,12 @@ describe('buildRemoteSshBootstrapMachineSystemTaskSpec', () => {
         expect(parseRemoteBootstrapMachineParams(spec.params).enrollmentIdentity).toEqual(enrollmentIdentity);
     });
 
+    it('takes a port written after the host as the SSH port', () => {
+        expect(buildRemoteSshBootstrapMachineSystemTaskSpec({ relayUrl: 'https://home.example.test', channel: 'stable',
+            sshAuth: 'agent', sshUsername: 'root', sshHost: 'server.example.test:2222', sshPort: '' }).params)
+            .toMatchObject({ ssh: { target: 'root@server.example.test', port: 2222 } });
+    });
+
     it('respects serviceMode=none', () => {
         const spec = buildRemoteSshBootstrapMachineSystemTaskSpec({
             relayUrl: 'http://localhost:53288',

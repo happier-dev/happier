@@ -1,6 +1,6 @@
 import type { SystemTaskSpec } from '@happier-dev/protocol/system/tasks/spec';
 import type { ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { buildSshTarget, parseSshTarget } from '@happier-dev/protocol/ssh/sshTarget';
+import { buildSshTarget, parseSshTarget, splitSshHostPort } from '@happier-dev/protocol/ssh/sshTarget';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 
@@ -37,8 +37,8 @@ export function buildRemoteSshBootstrapMachineSystemTaskSpec(params: Readonly<{
 }>): SystemTaskSpec {
     const parsedTarget = parseSshTarget(params.sshTarget ?? '');
     const username = String(params.sshUsername ?? parsedTarget.username ?? '').trim();
-    const host = String(params.sshHost ?? parsedTarget.host ?? '').trim();
-    const portText = String(params.sshPort ?? '').trim();
+    const { host, port: writtenPort } = splitSshHostPort(params.sshHost ?? parsedTarget.host);
+    const portText = String(params.sshPort ?? '').trim() || writtenPort;
     const target = buildSshTarget({
         username,
         host,

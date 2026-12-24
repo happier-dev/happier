@@ -3,6 +3,7 @@ import type { ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/m
 import { resolveRemoteHomeApplicationCarrier } from '@happier-dev/cli-common/homeEnrollment';
 import { readMachineProvisionerHostAvailability } from '@happier-dev/cli-common/machines/managed/provisioners';
 import type { GuestCliIdentityV1 } from '@happier-dev/protocol/features';
+import { splitSshHostPort } from '@happier-dev/protocol/ssh/sshTarget';
 import { MANAGED_GUEST_CLI_REMOTE_PAYLOAD_CAPABILITIES, prepareManagedGuestCliPayloadInstallAndRunCommand } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import type { SshCredentialsDraft } from '@/components/ssh/SshCredentialsFields';
 import { config } from '@/config';
@@ -120,9 +121,11 @@ export function buildMachineAddCommand(input: MachineAddCommandInput, target = r
         if (input.skipProviders) args.push('--skip-providers');
     } else {
         const draft = input.sshDraft;
-        args.push('--ssh-host', draft.host.trim());
+        const address = splitSshHostPort(draft.host);
+        const port = draft.port.trim() || address.port;
+        args.push('--ssh-host', address.host);
         if (draft.username.trim()) args.push('--ssh-user', draft.username.trim());
-        if (draft.port.trim()) args.push('--ssh-port', draft.port.trim());
+        if (port) args.push('--ssh-port', port);
         args.push('--ssh-auth', draft.authMode);
         if (draft.authMode === 'keyfile') args.push('--identity-file', draft.identityFilePath.trim());
         const identity = input.enrollmentIdentity;

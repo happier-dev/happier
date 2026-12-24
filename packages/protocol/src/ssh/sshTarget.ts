@@ -26,6 +26,13 @@ export function parseSshTarget(value: string): ParsedSshTarget {
   };
 }
 
+/** `server:2222` or `[2001:db8::7]:2222`, as people write an address, split into what SSH takes apart. */
+export function splitSshHostPort(value: string): Readonly<{ host: string; port: string }> {
+  const host = value.trim();
+  const written = /^(?:\[([^\]]+)\]|([^:\[\]]+)):(\d{1,5})$/u.exec(host);
+  return written ? { host: written[1] ?? written[2]!, port: written[3]! } : { host, port: '' };
+}
+
 export function buildSshTarget(params: Readonly<{
   username: string;
   host: string;

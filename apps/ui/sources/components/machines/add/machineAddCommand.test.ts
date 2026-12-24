@@ -208,6 +208,13 @@ INSTALLER
         expect(command).not.toContain('--service-mode');
     });
 
+    it.each([['server.example.test:2222', 'server.example.test'], ['[2001:db8::7]:2222', '2001:db8::7']])(
+        'takes a port written after the host as the SSH port (%s)', (host, address) => {
+            expect(buildMachineAddCommand({ ...home, kind: 'sshMachine', os: 'linux',
+                sshDraft: { ...createDefaultSshCredentialsDraft(), host, username: 'root' } }))
+                .toContain(`--ssh-host ${address} --ssh-user root --ssh-port 2222`);
+        });
+
     it.each(MACHINE_ADD_COMMAND_OS)('preserves the reviewed Ask administrator in the command (%s)', os => {
         const command = buildMachineAddCommand({ ...home, kind: 'sshMachine', os,
             sshDraft: { ...createDefaultSshCredentialsDraft(), host: 'server', username: 'root' },
