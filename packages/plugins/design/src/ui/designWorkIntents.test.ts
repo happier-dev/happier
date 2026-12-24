@@ -2,10 +2,12 @@ import { readDesignHandoff } from './designMessages.js';
 import { describe, expect, it } from 'vitest';
 
 import { importDesignHtml } from '../artifacts/designMarkup.js';
+import { createPricingWork } from '../testkit/pricingWork.js';
 import {
   designAddedViewport,
   designCaptureAltText,
   designEditedViewport,
+  designFormatRows,
   designMarkupHandoff,
   designSocialLaunch,
   designToggledViewports,
