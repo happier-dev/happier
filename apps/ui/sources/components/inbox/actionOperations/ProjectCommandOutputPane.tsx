@@ -14,6 +14,7 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useServerScopedMachine, useWorkspaceRefs } from '@/sync/store/hooks';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { t } from '@/text';
+import { reserveClipboardTextFromUi } from '@/utils/ui/clipboard';
 import { readActionOperationOutputAttachment, readProjectCommandOutputWorkspace } from './actionOperationDetailPresentation';
 import { useProjectCommandOutputDocked } from './projectCommandOutputHost';
 import { describeActionOperationStatusLabel, resolveActionOperationStatus } from './actionOperationPresentation';
@@ -48,12 +49,13 @@ export const ProjectCommandOutputPane = React.memo(
       terminalId?: string;
     }>,
   ) {
-    const execute = React.useMemo(() => createFrontDoorActionExecute(), []);
     const [copying, setCopying] = React.useState(false);
     const copy = async () => {
       if (copying) return;
       setCopying(true);
+      const reserved = reserveClipboardTextFromUi();
       try {
+        const execute = createFrontDoorActionExecute(undefined, reserved ? { writeReservedClipboardText: reserved.write } : undefined);
         // The Action re-reads custody and resolves the actual retained terminal; never copy a
         // consumer-owned output buffer or supply a terminal id that can retarget the request.
         const result = await execute('projects.execution.output.copy', {
@@ -69,6 +71,7 @@ export const ProjectCommandOutputPane = React.memo(
       } catch {
         Modal.alert(t('common.error'), t('errors.tryAgain'));
       } finally {
+        await reserved?.refuse();
         setCopying(false);
       }
     };

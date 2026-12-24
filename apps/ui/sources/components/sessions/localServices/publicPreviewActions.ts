@@ -12,6 +12,7 @@ import {
     isPublicPreviewRevokeResponseForRequest,
 } from '@/sync/domains/local/services/publicPreview/api';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
+import { writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { resolveLocalServiceBrowserTarget, type LocalServiceBrowserTargetResult } from '@/sync/domains/local/services/preview/resolveLaunchTarget';
 import { executeLocalServiceActionWithAdmission, type LocalServiceActionAdmission, type LocalServiceActionInvocationOptions } from './localServiceActionAdmission';
@@ -185,19 +186,19 @@ export function createLocalServicePublicPreviewActions(
                 return false;
             }
             const request: DaemonLocalServicePublicPreviewCopyUrlRequestV1 = exposureRequest(exposure);
-            const result = await runtimeActionExecute({
-                actionId: 'localServices.publicPreview.copyUrl',
-                input: request,
-                context: context(input),
-            });
-            const parsed = DaemonLocalServicePublicPreviewCopyUrlResponseV1Schema.safeParse(result);
-            if (!parsed.success) {
-                return result;
-            }
-            if (!isPublicPreviewCopyUrlResponseForRequest(parsed.data, request)) {
-                return false;
-            }
-            return await copyToClipboard(parsed.data.publicUrl);
+            let refusal: unknown = false;
+            const copied = await writeResolvedClipboardTextFromUi(async () => {
+                const result = await runtimeActionExecute({
+                    actionId: 'localServices.publicPreview.copyUrl',
+                    input: request,
+                    context: context(input),
+                });
+                const parsed = DaemonLocalServicePublicPreviewCopyUrlResponseV1Schema.safeParse(result);
+                if (!parsed.success) refusal = result;
+                else if (isPublicPreviewCopyUrlResponseForRequest(parsed.data, request)) return parsed.data.publicUrl;
+                return undefined;
+            }, copyToClipboard);
+            return copied || refusal;
         },
         async revoke(exposure, options) {
             if (!runtimeActionExecute) {

@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { FrontDoorRuntimeActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { installPressBoundClipboardBoundary } from '@/dev/testkit/harness/browserClipboardBoundary';
+import { setClipboardStringSafe } from '@/utils/ui/clipboard';
 // Load the real clipboard/Action graph during collection, outside a timed assertion.
 import './publicPreviewActions';
 
@@ -9,6 +11,8 @@ import type {
     LocalServicePublicExposureV1,
     LocalServicePublicPreviewSnapshotV1,
 } from '@happier-dev/protocol/local/services/public/v1';
+
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 
 const target = {
     id: 'preview:preview_1',
@@ -164,6 +168,16 @@ describe('local service public preview actions', () => {
         }
         expect(requests[0]!.input).toMatchObject({ ttlMs: 900_000, confirmation: { acknowledged: true } });
         expect(copyToClipboard).toHaveBeenCalledWith(serviceExposure.publicUrl);
+    });
+
+    it('copies the link although the computer answers after the press is over', async () => {
+        const clipboard = installPressBoundClipboardBoundary();
+        const runtimeActionExecute = vi.fn(async () => ({ protocolVersion: 1, machineId: 'machine_1', sessionId: exposure.sessionId,
+            previewId: 'preview_1', exposureId: 'public_preview_1', publicUrl: exposure.publicUrl }));
+        const { createLocalServicePublicPreviewActions } = await import('./publicPreviewActions');
+        const actions = createLocalServicePublicPreviewActions({ runtimeActionExecute, copyToClipboard: setClipboardStringSafe });
+        await expect(clipboard.press(() => actions.copyUrl(exposure))).resolves.toBe(true);
+        expect(clipboard.copied).toEqual([exposure.publicUrl]);
     });
 
     it('refuses a Copy receipt bound to another managed occurrence', async () => {

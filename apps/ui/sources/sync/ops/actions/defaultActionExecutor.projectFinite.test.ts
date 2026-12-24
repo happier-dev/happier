@@ -8,6 +8,7 @@ import { ProjectCommandActionOutputV1Schema } from '@happier-dev/protocol/action
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { computeActionInputApprovalDigestV1, computeActionReviewDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { installPressBoundClipboardBoundary } from '@/dev/testkit/harness/browserClipboardBoundary';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { readProjectManifestDocument } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestDocument';
@@ -52,7 +53,6 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('@expo/vector-icons', () => ({ Ionicons: 'Ionicons' }));
-const clipboard = vi.hoisted(() => ({ write: vi.fn(async (_text: string) => {}) }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn(async () => { throw new Error('A browser copy uses the browser clipboard'); }) }));
 // The virtual list measures a live DOM. Keep every row and its real contents without that geometry.
 vi.mock('@legendapp/list/react-native', async () => (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
@@ -197,7 +197,6 @@ function answerExplicitScriptWorkerPlacement(): void {
     });
 }
 beforeEach(async () => {
-    clipboard.write.mockClear();
     installDisconnectedServerSocketBoundary(configureRelay);
     await homes.reset(); await loadSyncSingletonForTests(); calls.length = 0; rpcResponses.clear(); consumeAcknowledgement = undefined;
     rejectOpenJson = false; workerStatusReply = undefined; workerStatusReads.length = 0;
@@ -901,7 +900,8 @@ describe('Project finite delivery through the default UI Action host', () => {
 
     it('copies retained output from the toolbar through the registered Action and actual execution target', async () => {
         // System clipboard only; Copy retains the real UI, Action policy, scope check and byte decoder.
-        vi.stubGlobal('navigator', { ...globalThis.navigator, clipboard: { writeText: clipboard.write } });
+        // The computer answers after the press is over.
+        const clipboard = installPressBoundClipboardBoundary();
         const disposeExecutor = await installRealActionExecutorModuleLoader();
         const { ProjectCommandOutputPane } = await import('@/components/inbox/actionOperations/ProjectCommandOutputPane');
         const operation = ActionOperationGetV1ResponseSchema.parse({ kind: 'found', operation: {
@@ -924,8 +924,8 @@ describe('Project finite delivery through the default UI Action host', () => {
             observation: 'available', isUnavailableProjection: false }, title: 'Check' })));
         try {
             expect(screen.findByTestId('project-command-output.copy')).not.toBeNull();
-            await screen.pressByTestIdAsync('project-command-output.copy');
-            await vi.waitFor(() => expect(clipboard.write).toHaveBeenCalledWith('checked ✓\n'));
+            await clipboard.press(() => screen.pressByTestIdAsync('project-command-output.copy'));
+            await vi.waitFor(() => expect(clipboard.copied).toEqual(['checked ✓\n']));
             expect(calls.find(call => call.request.method === `source:${ACTION_OPERATION_RPC_METHODS_V2.get}`)?.request.params)
                 .toMatchObject({ operationId: 'copy-output' });
             expect(calls.find(call => call.request.method === `selected-worker:${RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES}`)?.request.params)

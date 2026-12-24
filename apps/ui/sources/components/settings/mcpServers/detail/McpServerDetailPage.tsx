@@ -14,6 +14,7 @@ import { useRegistrySourceDescriptor } from '@/registries/useRegistrySourceRevis
 import { Modal } from '@/modal';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
+import { writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { ValueRefEditorModal, getValueRefEditorModalTitle } from '@/components/ui/forms/valueRefs/ValueRefEditorModal';
 import { createMcpServerRecovery } from './mcpServerRecovery';
@@ -88,8 +89,7 @@ export const McpServerDetailPage = React.memo(function McpServerDetailPage(
   const { onDuplicate } = props;
   const writeClipboard = useClipboardWrite(props.scope);
   const copyInstallLink = useEventCallback(async () => {
-    const installLink = await readInstallLink();
-    const copied = installLink ? await writeClipboard(installLink) : false;
+    const copied = await writeResolvedClipboardTextFromUi(readInstallLink, writeClipboard);
     publishPresentationNotice({
       key: INSTALL_LINK_NOTICE_KEY,
       severity: copied ? 'info' : 'error',

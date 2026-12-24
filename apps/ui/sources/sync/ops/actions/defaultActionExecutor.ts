@@ -803,7 +803,7 @@ function deferActionPort<T>(create: () => T): () => T {
   admittedVoiceBinding?: VoiceActionExecutorBinding;
   /** Mounted draft destination; Action policy and draft settlement remain canonical. */
   sessionAuthoringPresentation?: import('@/components/sessions/new/newSessionSeedNavigation').SessionAuthoringPresentation;
-  /** One mounted browser gesture. Only the admitted Clipboard Action supplies its text. */
+  /** One mounted browser gesture. Only an admitted Action that copies supplies its text. */
   writeReservedClipboardText?: (text: string) => Promise<boolean>;
   /** A mounted draft invokes its children through the ordinary captured Account executor. */
   useCapturedWorkflowDraftChildren?: true;
@@ -3570,7 +3570,7 @@ function deferActionPort<T>(create: () => T): () => T {
               } else if (frame.t === 'bytes') text += decoder.decode(decodeTerminalStreamBytesFrame(frame));
             }
             text += decoder.flush();
-            if (!await setClipboardStringSafe(text)) return { ok: false, errorCode: 'clipboard_unavailable', error: 'clipboard_unavailable' };
+            if (!await (opts?.writeReservedClipboardText ?? setClipboardStringSafe)(text)) return { ok: false, errorCode: 'clipboard_unavailable', error: 'clipboard_unavailable' };
             return undefined;
           },
         });

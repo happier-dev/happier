@@ -1,5 +1,37 @@
 import { onTestFinished, vi } from 'vitest';
 
+/**
+ * WebKit's rule for a copy whose text arrives late, measured in WebKit 27.2: about five seconds after the press
+ * `writeText` and the legacy copy are refused, while a `write` that started in the press still takes its text.
+ * Here the press ends when its handler first waits.
+ */
+export function installPressBoundClipboardBoundary() {
+    let pressed = false;
+    const copied: string[] = [];
+    const refuse = () => { throw new DOMException('The press is over', 'NotAllowedError'); };
+    const boundary = installBrowserClipboardBoundary(async text => { if (!pressed) refuse(); copied.push(text); });
+    const itemDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'ClipboardItem');
+    class ClipboardItemPort {
+        constructor(readonly content: Readonly<Record<string, Blob | Promise<Blob>>>) {}
+    }
+    Object.defineProperty(globalThis, 'ClipboardItem', { configurable: true, value: ClipboardItemPort });
+    Object.assign(navigator.clipboard, { write: async (items: readonly ClipboardItemPort[]) => {
+        if (!pressed) refuse();
+        copied.push(await (await items[0]!.content['text/plain']!).text());
+    } });
+    onTestFinished(() => {
+        if (itemDescriptor) Object.defineProperty(globalThis, 'ClipboardItem', itemDescriptor);
+        else Reflect.deleteProperty(globalThis, 'ClipboardItem');
+    });
+    return {
+        ...boundary, copied,
+        press: <T>(handler: () => T): T => {
+            pressed = true;
+            try { return handler(); } finally { pressed = false; }
+        },
+    };
+}
+
 /** Browser clipboard ports only; keep the mounted clipboard and Action owners real. */
 export function installBrowserClipboardBoundary(
     writeText: ((value: string) => Promise<void>) | undefined,

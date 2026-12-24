@@ -9,6 +9,7 @@ import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDo
 import { openSavedSecretDisclosureInContext, recordSavedSecretDisclosureInContext, isSavedSecretDisclosureStorageCurrentInContext } from '@/sync/ops/settings/savedSecretResourceOperations';
 import { getDeviceAnalyticsId } from '@/track/settingsAnalytics/deviceAnalyticsIdentity';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
+import { reserveClipboardTextFromUi } from '@/utils/ui/clipboard';
 import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 
 type CopyOutcome = 'succeeded' | 'refused' | 'outcome_unknown';
@@ -164,6 +165,8 @@ export function useSharedSavedSecretReveal(input: Readonly<{
         const facts = { ref: held.ref, expectedRevision: held.revision,
             historyEntryId: held.historyEntryId, deviceId: held.deviceId };
         let copyAccount: LazyActionAccountContext | undefined;
+        // The platform write starts in this explicit person gesture; its value follows once the request is recorded.
+        const reserved = reserveClipboardTextFromUi();
         try {
             // Clipboard permission UI can hide the value and end its display lifetime.
             // The admitted Copy's value-free receipt belongs to the Account instead.
@@ -176,8 +179,8 @@ export function useSharedSavedSecretReveal(input: Readonly<{
                 hide(); return 'refused';
             }
             held.account.assertCurrent();
-            // The platform write exists only in this explicit person gesture.
-            const copied = await writeClipboard(displayed.value, { signal: held.controller.signal });
+            const copied = await (reserved ? reserved.write(displayed.value)
+                : writeClipboard(displayed.value, { signal: held.controller.signal }));
             const outcome = copied ? 'succeeded' as const : 'refused' as const;
             const recorded = await recordSavedSecretDisclosureInContext(copyAccount, { ...facts, outcome }, 'copy');
             const settled = recorded.ok ? outcome : 'outcome_unknown' as const;
@@ -188,7 +191,7 @@ export function useSharedSavedSecretReveal(input: Readonly<{
             }
             return settled;
         } catch { hide(); return 'outcome_unknown'; }
-        finally { copyAccount?.dispose(); }
+        finally { await reserved?.refuse(); copyAccount?.dispose(); }
     }, [hide, isCurrentCustody, writeClipboard]);
     const held = custody.current;
     const visibleState = state.status === 'revealed' && (!held || !isCurrentCustody(held)) ? hiddenState : state;

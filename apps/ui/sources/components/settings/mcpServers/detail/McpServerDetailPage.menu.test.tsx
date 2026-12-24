@@ -2,7 +2,7 @@ import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { McpServerCatalogEntryV1Schema } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { encodeMcpServerInstallLinkV1 } from '@happier-dev/protocol/mcp/servers/import/parseMcpServerImportV1';
-import { installBrowserClipboardBoundary, renderScreen, standardCleanup } from '@/dev/testkit';
+import { installBrowserClipboardBoundary, installPressBoundClipboardBoundary, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { resolveSavedSecretReference } from '@/sync/store/settings/savedSecretCatalogSnapshot';
@@ -143,6 +143,15 @@ describe('saved MCP server header menu', () => {
     // Repeat call for bindingB hits bindingB's cache without re-reading.
     expect(await readLink()).toBe(linkB);
     expect(executeB).toHaveBeenCalledTimes(1);
+  });
+
+  it('copies the link although its read outlasts the press', async () => {
+    const clipboard = installPressBoundClipboardBoundary();
+    const current = await page();
+    await waitForHomeGovernance(() => expect(current.actions()).toHaveLength(2));
+    await clipboard.press(() => current.actions()[1]!.onSelect());
+    expect(clipboard.copied).toEqual([LINK]);
+    expect(readPresentationNotice()).toMatchObject({ severity: 'info' });
   });
 
   it('says so when the clipboard refuses the link', async () => {

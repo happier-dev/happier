@@ -6419,9 +6419,10 @@ describe('WorkflowEditorHostScreen composition', () => {
             await waitForHomeGovernance(() => expect(readBodyProps()?.saveStatus?.kind).toBe('saved'));
             const original = readBodyProps()!.draftStore.get();
             const { setStringAsync } = await import('expo-clipboard');
-            const { installBrowserClipboardBoundary } = await import('@/dev/testkit/harness/browserClipboardBoundary');
-            const writes: string[] = [];
-            installBrowserClipboardBoundary(async value => { writes.push(value); });
+            const { installPressBoundClipboardBoundary } = await import('@/dev/testkit/harness/browserClipboardBoundary');
+            // The export answers after the press is over.
+            const clipboard = installPressBoundClipboardBoundary();
+            const writes = clipboard.copied;
             const { parseWorkflowDocumentJsonIngressV1, parseWorkflowDocumentYamlIngressV1 } = await import('@happier-dev/protocol/workflows/workflowDocumentV1');
             const details = { title: 'Portable review', description: 'Read this before continuing.\nKeep this second line.' };
             await setStringAsync(JSON.stringify({ kind: 'happier.workflow', version: 1, ...details,
@@ -6449,7 +6450,7 @@ describe('WorkflowEditorHostScreen composition', () => {
                     const writeCount = writes.length;
                     const copy = readBodyProps()?.menuActions?.find(action => action.id === actionId);
                     expect(copy).toBeDefined();
-                    await act(async () => copy?.onSelect());
+                    await act(async () => clipboard.press(() => copy?.onSelect()));
                     await waitForHomeGovernance(() => expect(writes).toHaveLength(writeCount + 1));
                     expect(await parse(writes[writeCount]!)).toMatchObject({ ok: true, document: details });
                 }

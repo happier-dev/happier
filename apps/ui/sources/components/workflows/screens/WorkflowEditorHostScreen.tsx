@@ -43,7 +43,7 @@ import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { useNavigationFocusReturn, type NavigationFocusReturnCapture } from '@/utils/navigation/useNavigationFocusReturn';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
-import { getClipboardStringSafe } from '@/utils/ui/clipboard';
+import { getClipboardStringSafe, writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 
@@ -2020,10 +2020,12 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const sourceIsCurrent = captureSourceGeneration();
         void (async () => {
             try {
-                const exported = await exportWorkflowDocumentViaAction({
-                    draft, description: snapshotRef.current?.description, ...(format === 'yaml' ? { format } : {}),
-                });
-                if (sourceIsCurrent()) await writeClipboard(format === 'yaml' ? exported.yaml ?? exported.json : exported.json);
+                await writeResolvedClipboardTextFromUi(async () => {
+                    const exported = await exportWorkflowDocumentViaAction({
+                        draft, description: snapshotRef.current?.description, ...(format === 'yaml' ? { format } : {}),
+                    });
+                    return !sourceIsCurrent() ? undefined : format === 'yaml' ? exported.yaml ?? exported.json : exported.json;
+                }, writeClipboard);
             } catch (error) {
                 if (sourceIsCurrent()) await Modal.alert(t('common.error'), formatWorkflowProblemMessage(error));
             }

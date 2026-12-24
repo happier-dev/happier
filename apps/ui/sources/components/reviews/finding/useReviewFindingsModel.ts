@@ -2,7 +2,6 @@ import * as React from 'react';
 import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
-import { Platform } from 'react-native';
 import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 
 import { ReviewFollowUpFailureCodeSchema } from '@happier-dev/protocol/execution/runs/index';
@@ -29,7 +28,7 @@ import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { openSessionAuthoringAction } from '@/sync/ops/actions/sessionAuthoringActions';
-import { beginClipboardWriteFromUi } from '@/utils/ui/clipboard';
+import { reserveClipboardTextFromUi } from '@/utils/ui/clipboard';
 import { buildReviewFindingTaskDraft, projectReviewFindingRoots } from './reviewFindingRoots';
 import { reviewRosterOf, reviewRoundReviewerName } from '../reviewRoundReviewers';
 export { projectReviewFindingRoots } from './reviewFindingRoots';
@@ -424,7 +423,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             || hasPendingDecisions || acceptedCount === 0) return false;
         // WebKit takes the pending Blob in this gesture. The admitted Clipboard
         // Action delivers the text after the Review Action has prepared it.
-        const webWrite = destination === 'clipboard' && Platform.OS === 'web' ? beginClipboardWriteFromUi('text/plain') : null;
+        const webWrite = destination === 'clipboard' ? reserveClipboardTextFromUi() : null;
         setError(null);
         setIsApplying(true);
         try {
@@ -437,7 +436,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
                 return opened.kind === 'opened';
             }
             await followUpExecution.executeValue('clipboard.write', { text: result.prompt }, webWrite ? {
-                executorOptions: { writeReservedClipboardText: text => webWrite.write(new Blob([text], { type: 'text/plain' })) },
+                executorOptions: { writeReservedClipboardText: webWrite.write },
             } : undefined);
             return true;
         } catch (error) {

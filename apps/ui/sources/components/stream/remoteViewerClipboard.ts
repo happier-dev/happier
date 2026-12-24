@@ -1,4 +1,3 @@
-import { Platform } from 'react-native';
 import type { RemoteViewerClipboardShortcut } from '@happier-dev/plugin-ui/presentation';
 
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -7,7 +6,7 @@ import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionE
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { Modal } from '@/modal';
 import { t } from '@/text';
-import { beginClipboardWriteFromUi, getClipboardStringSafe } from '@/utils/ui/clipboard';
+import { getClipboardStringSafe, reserveClipboardTextFromUi } from '@/utils/ui/clipboard';
 
 type RemoteClipboard = Readonly<{
     read(action: 'copy' | 'cut'): Promise<string>;
@@ -18,7 +17,7 @@ type ClipboardWriter = (text: string) => Promise<boolean>;
 /** Browser and Computer share the local OS boundary, including WebKit's gesture-bound write. */
 export async function transferRemoteViewerClipboard(action: 'copy' | 'cut' | 'paste', remote: RemoteClipboard,
     writeClipboard: ClipboardWriter): Promise<void> {
-    const webWrite = action !== 'paste' && Platform.OS === 'web' ? beginClipboardWriteFromUi('text/plain') : null;
+    const webWrite = action !== 'paste' ? reserveClipboardTextFromUi() : null;
     try {
         if (action === 'paste') {
             const text = await getClipboardStringSafe();
@@ -26,7 +25,7 @@ export async function transferRemoteViewerClipboard(action: 'copy' | 'cut' | 'pa
             await remote.write(text);
         } else {
             const text = await remote.read(action);
-            const copied = webWrite ? await webWrite.write(new Blob([text], { type: 'text/plain' })) : await writeClipboard(text);
+            const copied = await (webWrite?.write ?? writeClipboard)(text);
             if (!copied) throw new Error('clipboard_unavailable');
         }
     } catch (error) {

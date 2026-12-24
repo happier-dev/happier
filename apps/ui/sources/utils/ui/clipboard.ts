@@ -120,18 +120,30 @@ export function beginClipboardWriteFromUi(mimeType: 'image/png' | 'text/plain'):
     };
 }
 
+/**
+ * A text that arrives after the press: WebKit refuses `writeText` once the press is about five seconds old, but
+ * takes the promise of a write that started in it. Null where the platform has no such write; copy normally then.
+ */
+export function reserveClipboardTextFromUi(): Readonly<{
+    write: (text: string) => Promise<boolean>;
+    refuse: () => Promise<void>;
+}> | null {
+    if (Platform.OS !== 'web' || typeof ClipboardItem === 'undefined'
+        || typeof globalThis.navigator?.clipboard?.write !== 'function') return null;
+    const pending = beginClipboardWriteFromUi('text/plain');
+    return { write: text => pending.write(new Blob([text], { type: 'text/plain' })), refuse: pending.refuse };
+}
+
 /** Begin the web write during the gesture while the source Action resolves the text. */
 export async function writeResolvedClipboardTextFromUi(
     resolveText: () => Promise<string | undefined>,
     writeText: (text: string) => Promise<boolean>,
 ): Promise<boolean> {
-    const pending = Platform.OS === 'web' && typeof ClipboardItem !== 'undefined'
-        && typeof globalThis.navigator?.clipboard?.write === 'function'
-        ? beginClipboardWriteFromUi('text/plain') : null;
+    const pending = reserveClipboardTextFromUi();
     try {
         const text = await resolveText();
         if (!text) return false;
-        return pending ? await pending.write(new Blob([text], { type: 'text/plain' })) : await writeText(text);
+        return await (pending?.write ?? writeText)(text);
     } finally {
         await pending?.refuse();
     }

@@ -2,7 +2,7 @@ import * as React from 'react';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { installBrowserClipboardBoundary } from '@/dev/testkit';
+import { installBrowserClipboardBoundary, installPressBoundClipboardBoundary } from '@/dev/testkit';
 import type { SavedSecretCatalogEntryV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { parseSavedSecretCatalogReferenceV1, type SavedSecretResourceMaterialV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -514,6 +514,24 @@ describe('Shared Saved Secret person disclosure controller', () => {
                 expect.objectContaining({ historyEntryId: 'disclosure-entry', outcome: 'succeeded' }),
             ]);
         } finally { reactNativeWebAppState.emit('active'); }
+    });
+
+    it('copies the value although its record outlasts the press, and nothing when the record is refused', async () => {
+        const { scope, entries } = await mount(false);
+        const { useSharedSavedSecretReveal } = await import('@/components/secrets/useSharedSavedSecretReveal');
+        const activityPath = '/v1/account/saved-secrets/resources/activity';
+        const copyPath = `${activityPath}/copy`;
+        harness.answer(scope.serverId, activityPath, { body: { historyEntryId: 'disclosure-entry' } });
+        harness.answer(scope.serverId, copyPath, { body: { historyEntryId: 'disclosure-entry' } });
+        const hook = await renderHook(() => useSharedSavedSecretReveal({ scope, entry: entries[0]!,
+            confirmDisclosure: async () => true }));
+        await act(async () => { await hook.getCurrent().reveal(); });
+        const clipboard = installPressBoundClipboardBoundary();
+        await act(async () => { expect(await clipboard.press(() => hook.getCurrent().copy())).toBe('succeeded'); });
+        expect(clipboard.copied).toEqual(['test-secret']);
+        harness.answer(scope.serverId, copyPath, { status: 403, body: { error: 'access_denied' } });
+        await act(async () => { expect(await clipboard.press(() => hook.getCurrent().copy())).toBe('refused'); });
+        expect(clipboard.copied).toEqual(['test-secret']);
     });
 
     it('keeps display transient and copies only by a fresh person gesture on the same history entry', async () => {
