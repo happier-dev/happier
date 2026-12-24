@@ -35,6 +35,44 @@ function fixture(policy: McpServerToolPolicyV1, options?: { managedDispatch?: tr
     current = status ? { status, reason: 'unreachable' } : catalog(next); },
     async answer(id: string, fields: Record<string, unknown> = {}) { await rpcHandlers.handlers.get('permission')?.({ id, approved: true, ...fields }); } };
 }
+/** Home's stored chat answers are the boundary; the grant and its use stay real. Each handler is a new process over them. */
+function chatAnswers(f: ReturnType<typeof fixture>) {
+  let stored: PermissionMediationStoredRecord | null = null;
+  const store = {
+    read: async () => stored ? { status: 'found', stored } : { status: 'absent' },
+    createExpectedAbsent: async ({ identity, kind, record }) => {
+      const created = { identity, kind, record, revision: 'ssr1.AAAACHNldHRsZW1lbnQtMwAAAAE' } as PermissionMediationStoredRecord;
+      stored = created;
+      return { status: 'created', stored: created };
+    },
+    list: async () => ({ status: 'ready', records: stored ? [stored] : [], nextCursor: null, hasNext: false }),
+    pruneInactive: async () => ({ status: 'unavailable' }),
+    compareAndSet: async ({ identity, kind, record }) => {
+      const updated = { identity, kind, record, revision: 'ssr1.AAAACHNldHRsZW1lbnQtMwAAAAI' } as PermissionMediationStoredRecord;
+      stored = updated;
+      return { status: 'updated', stored: updated };
+    },
+  } satisfies PermissionMediationRecordStore;
+  const start = () => {
+    const handler = new ProviderEnforcedPermissionHandler(f.session, { logPrefix: '[MCP policy]', getWorkspaceWrites: () => 'allow',
+      getMcpToolContext: f.getMcpToolContext, isMediatorPluginCurrent: () => true, isMediatorContributionCurrent: () => true });
+    Reflect.set(handler, 'mediationRecordStore', store);
+    return handler;
+  };
+  const allowForSession = async (handler: ProviderEnforcedPermissionHandler, requestId: string) => {
+    const answer = await handler.respondToMediatedPendingPermission({
+    sessionId: f.session.sessionId, turnId: 'turn', requestId, sourceRef: 'binding:ops', sourceRevisionOrEpoch: '42', idempotencyKey: 'answer',
+    actor: { namespace: 'discord', principalId: 'person' }, decision: 'allow', scope: 'session',
+    mediator: { pluginId: 'happier.channels', contributionLocalId: 'discord' } });
+    if (answer.status !== 'applied' || answer.effect.kind !== 'sessionGrant') throw new Error(JSON.stringify(answer));
+    return { effect: answer.effect };
+  };
+  return { start, allowForSession };
+}
+const fromChat = (sourceRef = 'binding:ops') => ({ turnId: 'turn', causalPermissionAuthority: {
+  kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const, sourceAuthority: { kind: 'mediatedExternal' as const,
+    mediatorPluginId: 'happier.channels', sourceRef, sourceRevisionOrEpoch: '42',
+    admittedPermissionCeiling: 'default' as const, remoteApprovalMaxScope: 'session' as const } } });
 describe('live MCP policy at the session permission owner', () => {
   it('Off beats full access and an existing session grant', async () => {
     const f = fixture({ default: 'ask', overrides: {} });
@@ -169,6 +207,80 @@ describe('live MCP policy at the session permission owner', () => {
       await expect(ask('default')).resolves.toMatchObject({ decision: 'approved_for_session' });
     } finally { await f.handler.abortPendingRequestsAndFlush('test cleanup'); }
   });
+  it.each([undefined, { kind: 'plugin' as const, pluginId: 'happier.agent.claude', runtimeId: 'claude' }])(
+    "lets the owner's Session answer count for people of the connected chat (%o)", async owner => {
+    const f = fixture({ default: 'ask', overrides: {} });
+    const ask = (id: string, command: string, from: 'owner' | 'chat', ceiling: 'default' | 'read-only' = 'default') => {
+      const result = f.handler.handleToolCall(id, 'Bash', { command }, { turnId: 'turn', ...(owner ? { owner } : {}),
+        ...(from === 'chat' ? { causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: ceiling,
+          sourceAuthority: { kind: 'mediatedExternal' as const, mediatorPluginId: 'happier.channels', sourceRef: 'binding:ops',
+            sourceRevisionOrEpoch: '42', admittedPermissionCeiling: ceiling, remoteApprovalMaxScope: 'session' as const } } } : {}) });
+      void result.catch(() => {});
+      return result;
+    };
+    const waits = (id: string) => f.session.__getAgentState().requests?.[id] !== undefined;
+    try {
+      const chosen = ask('owner', 'touch a.txt', 'owner');
+      const waiting = ask('chat-waiting', 'touch a.txt', 'chat');
+      expect(waits('chat-waiting')).toBe(true);
+      await f.answer('owner', { turnId: 'turn', decision: 'approved_for_session' });
+      await chosen;
+      await expect(waiting).resolves.toMatchObject({ decision: 'approved' });
+      await expect(ask('chat-next', 'touch a.txt', 'chat')).resolves.toMatchObject({ decision: 'approved_for_session' });
+      // Only what the owner allowed, and never beyond what the chat itself may do.
+      void ask('chat-other', 'touch b.txt', 'chat');
+      expect(waits('chat-other')).toBe(true);
+      void ask('chat-read-only', 'touch a.txt', 'chat', 'read-only');
+      expect(waits('chat-read-only')).toBe(true);
+      // The owner's answer to a chat request, given in the App, is a Session answer too.
+      await f.answer('chat-other', { turnId: 'turn', decision: 'approved_for_session' });
+      await expect(ask('owner-after', 'touch b.txt', 'owner')).resolves.toMatchObject({ decision: 'approved_for_session' });
+      await expect(ask('chat-after', 'touch b.txt', 'chat')).resolves.toMatchObject({ decision: 'approved_for_session' });
+    } finally { await f.handler.abortPendingRequestsAndFlush('test cleanup'); }
+  });
+  it.each([
+    ['by name', false, false], ["through the Agent's own offer", true, false],
+    ['by name after a restart', false, true], ["through the Agent's own offer after a restart", true, true],
+  ] as const)("keeps a chat person's Session answer to that chat until it is revoked, %s", async (_name, offered, restart) => {
+    const f = fixture({ default: 'ask', overrides: {} });
+    const chat = chatAnswers(f);
+    let handler = chat.start();
+    const tool = offered ? ['mcp__own__create', {}] as const : ['Bash', { command: 'touch notes.txt' }] as const;
+    const ask = (id: string, context: AcpPermissionCallContext = {}) => {
+      const result = handler.handleToolCall(id, tool[0], tool[1], { ...context,
+        owner: { kind: 'plugin', pluginId: 'happier.agent.claude', runtimeId: 'claude' },
+        ...(offered ? { nativeChoices: createMcpPermissionChoices(id, null) } : {}) });
+      void result.catch(() => {});
+      return result;
+    };
+    const waits = (id: string) => f.session.__getAgentState().requests?.[id] !== undefined;
+    const answered = ask('chat', fromChat());
+    const { effect } = await chat.allowForSession(handler, 'chat');
+    await answered;
+    if (restart) handler = chat.start();
+    try {
+      await handler.listMediatedPermissionGrants({ viewer: { kind: 'host' }, limit: 1 });
+      // The offer of a server outside the catalog is asked again each time; its stored answer covers the named tool.
+      if (!offered) await expect(ask('chat-repeat', fromChat())).resolves.toMatchObject({ decision: 'approved' });
+      void ask('owner'); expect(waits('owner')).toBe(true);
+      void ask('other-chat', fromChat('binding:other')); expect(waits('other-chat')).toBe(true);
+      await expect(handler.revokeMediatedPermissionGrant({ turnId: 'turn', requestId: 'chat', grantId: effect.grantId, caller: { kind: 'mediatorPlugin', pluginId: 'happier.channels' } }))
+        .resolves.toMatchObject({ status: 'revoked' });
+      void ask('chat-again', fromChat()); expect(waits('chat-again')).toBe(true);
+    } finally { await handler.abortPendingRequestsAndFlush('test cleanup'); }
+  });
+  it.each([false, true])("lets the owner's Session answer count for every connected chat (after a restart: %s)", async restart => {
+    const f = fixture({ default: 'ask', overrides: {} });
+    let handler = f.handler;
+    const ask = (id: string, context: AcpPermissionCallContext = {}) => handler.handleToolCall(id, 'Bash', { command: 'touch notes.txt' }, context);
+    const answered = ask('owner');
+    await f.answer('owner', { decision: 'approved_for_session' });
+    await answered;
+    if (restart) handler = chatAnswers(f).start();
+    for (const chat of ['binding:ops', 'binding:other']) {
+      await expect(ask(chat, fromChat(chat))).resolves.toMatchObject({ decision: 'approved_for_session' });
+    }
+  });
   it("lets a chat person's Session answer wait while the Session is in Read only", async () => {
     const f = fixture({ default: 'ask', overrides: {} });
     const handler = new ProviderEnforcedPermissionHandler(f.session, { logPrefix: '[MCP policy]', getWorkspaceWrites: () => 'allow',
@@ -201,6 +313,9 @@ describe('live MCP policy at the session permission owner', () => {
       })).resolves.toMatchObject({ status: 'applied', effect: { kind: 'sessionGrant' } });
       await first;
       await expect(ask('default')).resolves.toMatchObject({ decision: 'approved' });
+      // It stays the chat's: the owner's own turn still asks.
+      void handler.handleToolCall('owner', 'Bash', { command: 'touch notes.txt' }).catch(() => {});
+      expect(f.session.__getAgentState().requests?.owner).toBeDefined();
       handler.setPermissionMode('read-only');
       void ask('read-only');
       expect(f.session.__getAgentState().requests?.['read-only']).toBeDefined();

@@ -1558,6 +1558,8 @@ export abstract class BasePermissionHandler {
                 const entry = value as Record<string, unknown>;
                 if (entry.status !== 'approved') continue;
                 if (entry.source === HAPPIER_ACTION_REQUEST_SOURCE) continue;
+                // Answered from a chat: its remote grant holds it, for that chat and until it is revoked.
+                if (entry.remoteMediationSettlementId) continue;
 
                 const toolName = typeof entry.tool === 'string' ? entry.tool : '';
                 if (!toolName) continue;
@@ -1698,12 +1700,14 @@ export abstract class BasePermissionHandler {
         updatedPermissions: unknown;
         requestSource: Readonly<{ toolName: string; input: unknown }>;
         owner?: PermissionRequestOwner;
+        /** Answered from a chat: only its remote grant holds it, for that chat and until it is revoked. */
+        answeredFromChat: boolean;
         debugMessage: string;
     }>): void {
         const { response, result, responseAllowedTools, updatedPermissions, requestSource } = params;
         const allowedIdentifiers = this.getAllowedToolIdentifiersForOwner(params.owner);
 
-        if (response.approved) {
+        if (response.approved && !params.answeredFromChat) {
             recordApprovedPermissionAnswer(allowedIdentifiers, { ...requestSource, decision: result.decision,
                 allowedTools: responseAllowedTools, updatedPermissions });
         }
@@ -4121,6 +4125,7 @@ export abstract class BasePermissionHandler {
             updatedPermissions,
             requestSource,
             ...(context.owner ? { owner: context.owner } : {}),
+            answeredFromChat: remoteMediationSettlementId !== undefined,
             debugMessage:
                 context.correlation === 'agent_state'
                     ? 'Permission response received without pending request; finalized agentState best-effort'
@@ -4143,11 +4148,6 @@ export abstract class BasePermissionHandler {
         for (const [permissionId, pending] of this.pendingRequests.entries()) {
             if (permissionId === excludePermissionId) continue;
             if (resolveAgentRequestKind(pending.toolName) !== 'permission') continue;
-            // A causal external source is its own permission authority. A
-            // present-user session allowlist update for one prompt must not
-            // silently settle a different mediated prompt outside that
-            // source-owned request flow.
-            if (pending.owner?.sourceAuthority) continue;
             const resolveCurrentPermissionDecision = (): PermissionResult | null => {
                 const answer = this.resolveSessionAnswerForPendingRequest(pending);
                 if (!answer) return null;
@@ -4287,7 +4287,9 @@ export abstract class BasePermissionHandler {
 
     protected getAllowedToolIdentifiersForOwner(owner: unknown): Set<string> {
         const normalizedOwner = normalizePermissionRequestOwner(owner);
-        if (!normalizedOwner) {
+        // A chat's request with no owner of its own carries its mediator's name. A person's answer to it in the App is
+        // this Session's answer; what people in the chat answer is kept as remote grants, never here.
+        if (!normalizedOwner || normalizedOwner.sourceAuthority?.mediatorPluginId === normalizedOwner.pluginId) {
             return this.allowedToolIdentifiers;
         }
         const key = permissionRequestOwnerAllowlistKey(normalizedOwner);

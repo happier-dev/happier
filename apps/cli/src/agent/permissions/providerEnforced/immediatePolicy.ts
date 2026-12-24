@@ -139,7 +139,7 @@ export function resolveSessionAnswer(input: Readonly<{
   recorded: ReadonlySet<string>;
 }>): PermissionResult | null {
   const { toolName, toolInput, context, facts, recorded } = input;
-  if (!facts.effective.ok || facts.effective.sourceAuthority || context?.requireExplicitApproval
+  if (!facts.effective.ok || context?.requireExplicitApproval
     || !sessionGrantCountsNow(facts, toolName, toolInput)) return null;
   // The Agent only hears a single yes, so the Session answer is repeated here. MCP tools follow the rule below.
   if (!toolName.startsWith('mcp__') && isNativeSessionAnswerRecorded(context?.nativeChoices, recorded)) {

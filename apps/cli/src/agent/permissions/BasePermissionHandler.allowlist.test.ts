@@ -4572,7 +4572,7 @@ describe('BasePermissionHandler allowlist', () => {
     }
   });
 
-  it('does not propagate a legacy session allowlist decision into another causally mediated request', async () => {
+  it('lets the present person\'s Session answer settle the same request of a connected chat', async () => {
     const session = new FakeSession();
     const handler = new TestPermissionHandler(session as any);
     const causalPermissionContext = {
@@ -4602,12 +4602,9 @@ describe('BasePermissionHandler allowlist', () => {
     });
 
     await expect(first).resolves.toEqual({ decision: 'approved_for_session' });
-    expect(await settledState(second)).toBe('pending');
-    expect(session.agentState.requests['mediated-present-user-2']).toBeDefined();
-    expect(session.agentState.completedRequests['mediated-present-user-2']).toBeUndefined();
-
+    await expect(second).resolves.toEqual({ decision: 'approved' });
+    expect(session.agentState.requests['mediated-present-user-2']).toBeUndefined();
     await handler.reset();
-    await expect(second).rejects.toThrow('Session reset');
   });
 
   it('registers canonical permission response handlers while preserving the legacy alias', () => {
