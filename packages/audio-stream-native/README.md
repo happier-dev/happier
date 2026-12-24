@@ -30,7 +30,9 @@ releasing changes to these native owners.
 On iOS, `createVoiceFileRecording()` and `createVoiceEncodedAudioPlayback()` keep recorded
 turns and encoded TTS bytes inside this same native owner. They require an already-acquired
 shared audio-session lease and never configure or deactivate `AVAudioSession` themselves.
-Android and web continue to use their existing Expo/browser recording and playback paths.
+On Android, `createVoiceEncodedAudioPlayback()` plays a short sound inside a call: as call audio,
+without requesting audio focus. Other Android and web recording and playback keep using their
+existing Expo/browser paths.
 
 The native `start`/`stop` methods are implementation details behind the shared capture
 service. Native `start` fails closed unless the coordinator has configured the audio

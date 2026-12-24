@@ -11,9 +11,11 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.AudioAttributes
+import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
+import android.net.Uri
 import android.os.Build
 import android.util.Base64
 import java.util.UUID
@@ -237,6 +239,20 @@ class HappierAudioStreamNativeModule : Module() {
   private val playbackCondition = playbackLock.newCondition()
   private var activePlayback: ActivePlayback? = null
   private val playbackFocus = AudioPlaybackFocusController()
+  private val encodedPlayback = EncodedAudioPlayback(
+    isSessionConfigured = { audioSessionOwnership.isConfigured },
+    isOutputPaused = playbackFocus::isOutputPaused,
+    emit = { playbackId, status, reason ->
+      try {
+        sendEvent(
+          "encodedAudioPlayback",
+          listOfNotNull("playbackId" to playbackId, "status" to status, reason?.let { "reason" to it }).toMap(),
+        )
+      } catch (_: Throwable) {
+        // A bridge teardown has no remaining output observer.
+      }
+    },
+  )
 
   private fun emitAudioSessionEvent(kind: String, values: Map<String, Any> = emptyMap(), generation: Int = audioSessionGeneration) {
     sendEvent("voiceAudioSessionEvent", values + mapOf("generation" to generation, "kind" to kind))
@@ -572,6 +588,8 @@ class HappierAudioStreamNativeModule : Module() {
     audioManager = null
     audioSessionGeneration = generation
     audioSessionOwnership.clear()
+    // After the session is cleared, so a start on another thread is refused or retired here.
+    encodedPlayback.stop()
     playbackFocus.clear()
     captureAecRequest = AudioCaptureAecRequest.OFF
     if (wasConfigured) emitAudioSessionEvent("restoration_completed")
@@ -606,8 +624,9 @@ class HappierAudioStreamNativeModule : Module() {
     when (action) {
       AudioPlaybackFocusAction.PAUSE -> pauseActivePlaybackForTransientFocusLoss()
       AudioPlaybackFocusAction.RESUME -> resumeActivePlaybackAfterTransientFocusLoss()
-      AudioPlaybackFocusAction.NONE -> Unit
+      AudioPlaybackFocusAction.NONE -> return
     }
+    encodedPlayback.applyOutput()
   }
 
   private fun pauseActivePlaybackForTransientFocusLoss() {
@@ -639,6 +658,37 @@ class HappierAudioStreamNativeModule : Module() {
       }
     }
     playbackFailure?.let { terminatePlayback(it, "player_error") }
+  }
+
+  /** A local file as call audio: it follows the route of the call and requests no audio focus. */
+  private fun openEncodedAudioPlayer(
+    path: String,
+    onEnded: (status: String, reason: String?) -> Unit,
+  ): EncodedAudioPlayer {
+    val player = MediaPlayer()
+    try {
+      player.setAudioAttributes(
+        AudioAttributes.Builder()
+          .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+          .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+          .build()
+      )
+      player.setOnCompletionListener { onEnded("finished", null) }
+      player.setOnErrorListener { _, _, _ ->
+        onEnded("failed", "encoded_audio_player_error")
+        true
+      }
+      player.setDataSource(path)
+      player.prepare()
+    } catch (error: Throwable) {
+      player.release()
+      throw error
+    }
+    return object : EncodedAudioPlayer {
+      override fun start() = player.start()
+      override fun pause() { if (player.isPlaying) player.pause() }
+      override fun release() = player.release()
+    }
   }
 
   private fun playbackIdentityMatches(
@@ -981,6 +1031,7 @@ class HappierAudioStreamNativeModule : Module() {
       "playbackDrained",
       "playbackLevel",
       "playbackTerminal",
+      "encodedAudioPlayback",
       "voiceAudioSessionEvent",
     )
 
@@ -1199,6 +1250,24 @@ class HappierAudioStreamNativeModule : Module() {
       val streamId = params["streamId"] as? String ?: ""
       val generation = (params["generation"] as? Number)?.toInt() ?: 0
       stopActivePlayback(streamId, generation)
+    }
+
+    AsyncFunction("startEncodedAudioPlayback") { params: Map<String, Any> ->
+      val playbackId = params["playbackId"] as? String ?: ""
+      val uri = Uri.parse(params["uri"] as? String ?: "")
+      val path = uri.path
+      if (playbackId.isBlank() || uri.scheme != "file" || path.isNullOrEmpty()) {
+        throw IllegalArgumentException("invalid_encoded_audio_uri")
+      }
+      encodedPlayback.start(playbackId) { onEnded -> openEncodedAudioPlayer(path, onEnded) }
+    }
+
+    AsyncFunction("setEncodedAudioPlaybackPaused") { params: Map<String, Any> ->
+      encodedPlayback.setPaused(params["playbackId"] as? String ?: "", params["paused"] as? Boolean ?: false)
+    }
+
+    AsyncFunction("stopEncodedAudioPlayback") { params: Map<String, Any> ->
+      encodedPlayback.stop(params["playbackId"] as? String ?: "")
     }
   }
 

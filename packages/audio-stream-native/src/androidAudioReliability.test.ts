@@ -72,6 +72,10 @@ describe('Android Voice audio reliability contract', () => {
     expect(serviceSource).toContain('if (pendingStart?.first == requestId) pendingStart = null');
   });
 
+  it('declares the encoded sound event, without which Expo drops every report of it', () => {
+    expect(moduleSource).toMatch(/Events\([^)]*"encodedAudioPlayback"/);
+  });
+
   it('makes the persistent Voice notification reopen Happier', () => {
     expect(serviceSource).toContain('packageManager.getLaunchIntentForPackage(packageName)');
     expect(serviceSource).toContain('PendingIntent.getActivity');
