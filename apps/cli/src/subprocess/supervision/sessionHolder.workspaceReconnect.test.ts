@@ -2,13 +2,13 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Duplex, Transform } from 'node:stream';
+import { Duplex, PassThrough, Transform } from 'node:stream';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
 
-import { openSessionHolderWorkspaceClient, spawnSessionHolderChild, type SessionHolderChild, type SessionHolderTarget } from './sessionHolder';
+import { openSessionHolderWorkspaceChannel, openSessionHolderWorkspaceClient, spawnSessionHolderChild, type SessionHolderChild, type SessionHolderTarget } from './sessionHolder';
 
 const holderExecutable = process.env.HAPPIER_SESSION_HOLDER_TEST_EXECUTABLE ?? resolveSessionHolderExecutablePath();
 
@@ -22,6 +22,17 @@ function run(client: SessionHolderChild, argv: readonly string[]): Promise<strin
         command.once('close', () => resolve(output));
     });
 }
+
+describe('a workspace on a server that cannot be reached', () => {
+    it('says so instead of naming the helper it could not start', async () => {
+        const channel = new PassThrough();
+        const client = openSessionHolderWorkspaceChannel(channel);
+        const command = run(client, ['/home/dev/.happier/holder/0.3.0/happier-process-custody']);
+        channel.destroy(Object.assign(new Error('fetch failed'), { rpcErrorCode: 'provider_unavailable' }));
+        await expect(command).rejects.toMatchObject({ rpcErrorCode: 'provider_unavailable',
+            message: 'The server this folder is on can’t be reached' });
+    });
+});
 
 /** The Session's Git and file commands run beside its Agent, over a connection of their own (`<socket>.ops`). */
 describe.skipIf(process.platform === 'win32' || !holderExecutable)('workspace commands in a target after their connection was lost', () => {

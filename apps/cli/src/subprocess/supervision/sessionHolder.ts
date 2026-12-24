@@ -879,7 +879,8 @@ export class SessionHolderChild extends HolderProcess {
                     const rpcErrorCode = readRpcErrorCode(reply);
                     refuseStart(this.target && code === 'holder_disconnected'
                         ? workspaceHolderUnavailable()
-                        : Object.assign(new Error(`Session holder could not start ${label}`), { code, syscall: 'spawn',
+                        : Object.assign(new Error(rpcErrorCode ? 'The server this folder is on can’t be reached'
+                            : `Session holder could not start ${label}`), { code, syscall: 'spawn',
                             ...(rpcErrorCode ? { rpcErrorCode } : {}) }));
                     return;
                 }
