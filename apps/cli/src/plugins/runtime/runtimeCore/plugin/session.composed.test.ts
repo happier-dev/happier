@@ -452,6 +452,8 @@ describe('plugin session runtime adapters', () => {
         error: { message: 'Usage limit reached', codexErrorInfo: 'usageLimitExceeded' } } });
       await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-failed', turnId: 'first-host' })));
       expect(runtime.readSessionCompactionCapability?.()).toMatchObject({ manual: true });
+      // The prompt loop shows this error to the person: a sentence that names the way on, not a code.
+      await expect(runtime.compactContext!('/compact Keep the names')).rejects.toThrow(/ \/compact /);
       await runtime.compactContext!('/compact');
       expect(requests.filter(request => request.method === 'thread/compact/start')).toEqual([
         { method: 'thread/compact/start', params: { threadId: 'main' } },

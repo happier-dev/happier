@@ -4102,7 +4102,8 @@ export function createCodexAppServerRuntime(
     async compact(request) {
       if (request.instructions !== undefined) return {
         status: 'unsupported', retryable: false,
-        diagnostic: { code: 'codex_compaction_instructions_unsupported', severity: 'warning' },
+        diagnostic: { code: 'codex_compaction_instructions_unsupported', severity: 'warning',
+          message: 'Codex can’t compact with instructions. Send /compact without them.' },
       };
       if (disposed) return {
         status: 'unavailable', retryable: false,
@@ -4111,12 +4112,14 @@ export function createCodexAppServerRuntime(
       const appServerClient = await ensureClient();
       if (pendingTurn) return {
         status: 'unavailable', retryable: false,
-        diagnostic: { code: 'codex_app_server_turn_in_flight', severity: 'warning' },
+        diagnostic: { code: 'codex_app_server_turn_in_flight', severity: 'warning',
+          message: 'Codex is still working. Compact when it has finished.' },
       };
       const currentThreadId = threadId;
       if (!currentThreadId) return {
         status: 'unavailable', retryable: false,
-        diagnostic: { code: 'codex_compaction_thread_unavailable', severity: 'warning' },
+        diagnostic: { code: 'codex_compaction_thread_unavailable', severity: 'warning',
+          message: 'There is no conversation to compact yet.' },
       };
       // Reserve the existing native operation before request notifications can arrive.
       invalidatePromptCacheEvidence();
@@ -4135,7 +4138,8 @@ export function createCodexAppServerRuntime(
         settlePendingTurnAgentTurnIdObservation(operation);
         operation.resolve();
         return { status: 'rejected', retryable: false,
-          diagnostic: { code: 'codex_compaction_request_rejected', severity: 'error' } };
+          diagnostic: { code: 'codex_compaction_request_rejected', severity: 'error',
+            message: 'Codex couldn’t compact the conversation.' } };
       }
     },
     async cancel(expectedTurnId?: string) {

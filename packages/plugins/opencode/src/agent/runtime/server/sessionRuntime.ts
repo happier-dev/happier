@@ -660,7 +660,8 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
       if (request.instructions?.trim()) {
         return {
           status: 'unsupported',
-          diagnostic: diagnostic('opencode_compaction_instructions_unsupported'),
+          diagnostic: diagnostic('opencode_compaction_instructions_unsupported',
+            'OpenCode can’t compact with instructions. Send /compact without them.'),
           retryable: false,
         };
       }

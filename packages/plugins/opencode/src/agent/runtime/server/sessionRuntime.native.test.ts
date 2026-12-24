@@ -682,6 +682,7 @@ describe('createOpenCodeSessionRuntime', () => {
       retryable: false,
       diagnostic: {
         code: 'opencode_compaction_instructions_unsupported',
+        message: expect.stringContaining(' /compact '),
       },
     });
 
