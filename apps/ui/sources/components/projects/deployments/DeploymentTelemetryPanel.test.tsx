@@ -2076,7 +2076,7 @@ describe('Environment Telemetry capability views', () => {
     } finally { await screen.unmount(); }
   });
 
-  it('shows partial history once on the Cost card when the model has no price', async () => {
+  it('says once on the Cost card that tokens have no price, instead of calling the history partial', async () => {
     const standard = capabilityAnswers({ metrics: null, appLlmCost: now, exceptions: null });
     const { invoke } = collector(read => {
       const result = standard(read);
@@ -2099,7 +2099,8 @@ describe('Environment Telemetry capability views', () => {
       const card = screen.findByTestId(`${prefix}.frame`)!;
       const text = card.findAll(node => typeof node.type === 'string').flatMap(node => [node.props.children].flat())
         .filter((child): child is string => typeof child === 'string').join(' ').toLocaleLowerCase();
-      expect(text.split(t('usage.board.page.factIncomplete').toLocaleLowerCase())).toHaveLength(2);
+      expect(text.split(t('usage.board.page.coverageReason_unpriced_tokens').toLocaleLowerCase())).toHaveLength(2);
+      expect(text).not.toContain(t('usage.board.page.factIncomplete').toLocaleLowerCase());
     } finally { await screen.unmount(); }
   });
 
@@ -2635,6 +2636,8 @@ describe('Environment Telemetry capability views', () => {
     });
     expect(await analytics.ingest(partition, [event('first-view', 'first-visitor')])).toEqual({ accepted: 1 });
     const releaseStart = now - 120_000;
+    // The earlier window ends when the rollout starts, before the release settles.
+    const rolloutStart = releaseStart - 1_000;
     homes.answer(serverId, `POST ${HOSTED_ANALYTICS_QUERY_PATH_V1}`, { select: async rawInput => {
       const request = HostedAnalyticsQueryInputV1Schema.parse(rawInput);
       hostedCalls.push(request);
@@ -2647,7 +2650,7 @@ describe('Environment Telemetry capability views', () => {
         { at: now - 60_000, events: 9, uniqueActors: 3 },
       ] };
       const breakdown = (key: string) => ({ rows: [{ key, events: 12, uniqueActors: 5 }], hasMore: false });
-      const before = request.operation === 'overview' && request.input.until === releaseStart;
+      const before = request.operation === 'overview' && request.input.until === rolloutStart;
       const compared = request.operation === 'overview' && (before || request.input.since === releaseStart);
       const initial = {
         device: breakdown('desktop'), service: breakdown('website'), path: breakdown('/pricing'),
@@ -2670,7 +2673,7 @@ describe('Environment Telemetry capability views', () => {
         funnel: request.operation === 'funnel' ? {
           definition: null,
           steps: steps.map(({ event }, index) => {
-            const actors = index === 0 ? 8 : request.input.until === releaseStart ? 2 : request.input.since === releaseStart ? 6 : 4;
+            const actors = index === 0 ? 8 : request.input.until === rolloutStart ? 2 : request.input.since === releaseStart ? 6 : 4;
             return { index, event, actors, conversionFromStart: actors / 8,
               dropoffFromPrevious: 1 - actors / 8, medianSecondsFromPrevious: null };
           }),
@@ -2899,7 +2902,7 @@ describe('Environment Telemetry capability views', () => {
       expect(comparisonCalls.map(call => call.operation).sort()).toEqual(['funnel', 'funnel', 'overview', 'overview']);
       const windows = comparisonCalls.flatMap(call => call.operation === 'overview' ? [call.input] : []);
       expect(windows).toHaveLength(2);
-      const before = windows.find(window => window.until === releaseStart)!;
+      const before = windows.find(window => window.until === rolloutStart)!;
       const after = windows.find(window => window.since === releaseStart)!;
       expect(before.until - before.since).toBe(after.until - after.since);
       const measuredChart = screen.findAll(node => node.props.testID === `${testId}.trend.chart` && Array.isArray(node.props.series))[0];
