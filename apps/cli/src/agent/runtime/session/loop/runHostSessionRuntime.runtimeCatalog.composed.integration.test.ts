@@ -11092,6 +11092,37 @@ describe('runHostSessionRuntime', () => {
     });
   });
 
+  it('starts on the launched model and leaves another Provider picked meanwhile to the first message', async () => {
+    const harness = createHarness('pick-while-starting');
+    const backendTarget = { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } as const;
+    const agentTargetKey = buildBackendTargetKeyV2(backendTarget);
+    const picked = { agentTargetKey, providerConnectionId: 'pc_picked', modelId: 'picked-model' };
+    const handoff = lateExternalProviderBindingHandoff({ ...picked, connectionId: picked.providerConnectionId });
+    harness.config.policyAgentId = 'codex';
+    harness.opts.backendTarget = backendTarget;
+    harness.opts.modelSelection = { v: 1, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: null, modelId: 'launched-model' } };
+    const metadata = createTestMetadata({ ...harness.session.getMetadataSnapshot(), path: '/tmp/workspace', flavor: 'codex', permissionMode: 'default',
+      modelSelectionIntentV1: { v: 1, updatedAt: 2, selection: picked } });
+    harness.session.getMetadataSnapshot = () => metadata;
+    // The daemon's answer for a Provider that needs the Agent reopened.
+    const authorizeProviderTarget: SessionModelTransitionProviderTargetAuthorizer = async input => ({
+      selection: input.selection, policy: 'restart_session', model: handoff.sessionBindingMetadata.model,
+      sessionBindingMetadata: handoff.sessionBindingMetadata,
+      runtimeBindingBasis: handoff.sessionBindingMetadata.runtimeBindingBasis,
+    });
+    harness.deps.daemonModelTransitionAuthorizer = authorizeProviderTarget;
+    harness.queue.pushIsolate({ text: 'First message', localId: 'pick-while-starting' }, { permissionMode: 'default' });
+    let armed: unknown;
+    harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
+      armed = params.readArmedModelSelection?.();
+    };
+
+    await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+
+    expect(armed).toEqual(picked);
+    expect(harness.runtime.updateSessionRuntimeConfig).not.toHaveBeenCalledWith(expect.objectContaining({ modelId: expect.anything() }));
+  });
+
   it.each(['brokered', 'direct'] as const)('keeps opened %s Team custody until restart, including an identical native model id', async deliveryMode => {
     const harness = createHarness();
     const selection = { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'same-model' } as const;

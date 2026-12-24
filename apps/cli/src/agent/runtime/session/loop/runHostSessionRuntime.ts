@@ -4134,7 +4134,9 @@ async function runHostedSessionRuntime(
               source: 'metadata',
               reuseInitialAdmission: true,
             });
-            if (!result.ok) {
+            // Another model picked while this process was starting may need the Agent
+            // reopened. It stays armed and the first message applies it.
+            if (!result.ok && !(result.status === 'restart_required' && result.reason === undefined)) {
               const { originalCode } = readSessionPreparationFailureDiagnostic({ code: result.reason });
               throw Object.assign(new Error(`Startup model intent reconciliation failed: ${result.status}`), {
                 code: originalCode === 'unknown' ? 'agent_startup_model_reconciliation_failed' : originalCode,
