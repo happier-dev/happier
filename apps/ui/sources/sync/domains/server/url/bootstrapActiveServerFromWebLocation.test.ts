@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 
+import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storageScope';
+
 import * as switches from '../activeServerSwitch';
 import * as profiles from '../serverProfiles';
 import { setActiveServer } from '../serverRuntime';
@@ -111,6 +113,62 @@ describe('bootstrapActiveServerFromWebLocation', () => {
             serverId: active.serverId,
             serverUrl: active.serverUrl,
             isSelectionExplicit: true,
+        });
+    });
+
+    describe('first visit through a link', () => {
+        const serving = 'https://serving.example.test';
+        const openLink = async (serverUrl: string, beforeBoot = () => {}) => {
+            sessionStorage.clear();
+            process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+            process.env.EXPO_PUBLIC_HAPPY_SERVER_URL = 'https://build.example.test/home';
+            stubWebLocation(`${serving}/restore/manual?server=${encodeURIComponent(serverUrl)}`);
+            Object.defineProperty(window.location, 'origin', { value: serving });
+            beforeBoot();
+            await bootstrapActiveServerFromWebLocation({ scope: 'tab' });
+            return resolveWebServerUrlOverrideAction({});
+        };
+
+        it('keeps the Home that serves this App selected after its link is consumed, when the build names another Home', async () => {
+            const action = await openLink(serving);
+            if (action.kind === 'none') throw new Error('The supplied Home was not acted on');
+            await commitWebServerUrlOverride({
+                action,
+                switchServer: async () => { throw new Error('The serving Home is already selected'); },
+                refreshAuth: async () => {},
+            });
+
+            expect(window.location.href).toBe(`${serving}/restore/manual`);
+            expect(profiles.getActiveServerUrl()).toBe(serving);
+        });
+
+        it('neither saves nor selects an unknown Home whose link is declined', async () => {
+            const stranger = 'https://stranger.example.test';
+            expect(await openLink(stranger)).toEqual({ kind: 'switch_server', serverUrl: stranger });
+            expect(profiles.getActiveServerSnapshot().serverUrl).toBe('');
+
+            consumeWebServerUrlOverrideFromLocation({ serverUrl: stranger });
+            expect(profiles.getActiveServerUrl()).toBe('https://build.example.test/home');
+            expect(profiles.listServerProfiles().map((profile) => profile.serverUrl)).toEqual(['https://build.example.test/home']);
+        });
+
+        it('selects nothing for this tab when another tab saved a list without that Home first', async () => {
+            await openLink(serving, () => {
+                const { request } = navigator.locks;
+                vi.stubGlobal('navigator', { locks: {
+                    request: <T>(name: string, callback: () => T | PromiseLike<T>) => request(name, () => {
+                        const now = 1;
+                        localStorage.setItem(`${scopedStorageId('server-profiles', readStorageScopeFromEnv())}:server-state-v1`, JSON.stringify({
+                            activeServerId: 'other', activeServerIdIsExplicit: true,
+                            servers: { other: { id: 'other', name: 'Other', serverUrl: 'https://other.example.test', createdAt: now, updatedAt: now, lastUsedAt: now } },
+                        }));
+                        return callback();
+                    }),
+                } });
+            });
+
+            expect(profiles.getTabActiveServerId()).toBeNull();
+            expect(profiles.listServerProfiles().map((profile) => profile.serverUrl)).toEqual(['https://other.example.test']);
         });
     });
 

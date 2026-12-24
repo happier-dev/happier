@@ -2948,6 +2948,16 @@ export function setActiveServerId(
             emitActiveServerChanged(previousSnapshot, { force: true });
             return Promise.resolve();
         }
+        if (readWebServerUrlOverrideFromLocation() && !getPersistedStateStorage().getString(STATE_KEY)) {
+            // On a first visit this Home is only derived from the link in the address bar. Save it before the link
+            // is consumed, or the selection falls back to the Home the build names. Another tab may have saved its
+            // own list meanwhile, so the selection looks this Home up again under the lock.
+            return withHomeMutationAuthority(undefined, () => {
+                const current = readPersistedState();
+                if (findProfileByServerIdentifier(current.servers, id)) persistCanonicalStateAfterNoop(current);
+                return setActiveServerId(id, opts);
+            });
+        }
         const previousSnapshot = getActiveServerSnapshot();
         writeTabActiveServerId(profile.id);
         if (admittedWebServerEntry?.profileId !== profile.id) admittedWebServerEntry = null;
