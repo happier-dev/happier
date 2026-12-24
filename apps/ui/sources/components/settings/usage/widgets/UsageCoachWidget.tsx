@@ -850,18 +850,10 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
         {finding.detectorId === 'approval_friction' && !action ? <UsageCoachNextStep testID={`${props.testID}.nextStep`} /> : null}
         <UsagePlanDisclosure title={t('usage.board.coach.why')} testID={`${props.testID}.why`}>
         <View testID={`${props.testID}.evidence`} style={styles.why}>
-          {/* What it means and what to do, then the figures and their sources. How it was measured waits in the fold. */}
+          {/* What it means and what to do, then where that comes from. The figures and how they were measured wait in the fold. */}
           {finding.basis.limitations.map((limitation, index) => <Text key={index} style={[styles.evidence, text('subtitle')]}>{limitation}</Text>)}
           {finding.basis.advice.map((advice, index) => <Text key={index} style={[styles.evidence, text('subtitle')]}>{advice}</Text>)}
           {estimate?.assumptions.map((assumption, index) => <Text key={index} style={[styles.quiet, text('subtitle')]}>{assumption}</Text>)}
-          <View testID={`${props.testID}.evidence.measurements`}>
-            {finding.measurements.map((measurement, index) => {
-              const visual = <Text style={[styles.evidence, text('subtitle')]}>{formatMeasurement(measurement)}</Text>;
-              return measurementHidesPrecision(measurement) ? <ChartDatum key={index} testID={`${props.testID}.measurement.${index}.detail`}
-                datum={{ label: coachMetricLabel(measurement), value: formatMeasurement(measurement, 'exact') }}>{visual}</ChartDatum>
-                : <React.Fragment key={index}>{visual}</React.Fragment>;
-            })}
-          </View>
           {finding.basis.citations.length ? <Text style={[styles.whyHeading, text('subtitle')]}>{t('usage.board.coach.citationsTitle')}</Text> : null}
           {finding.basis.citations.map(citation => <HappierPressable key={citation.url} accessibilityRole="link"
             accessibilityLabel={`${citation.url}, ${t(`usage.board.coach.citation_${citation.sourceKind}`)}, ${citation.asOf}`} onPress={() => { void openExternalUrl(citation.url); }}>
@@ -871,7 +863,16 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
             </Text>
           </HappierPressable>)}
           <UsagePlanDisclosure testID={`${props.testID}.evidence.diagnostics`} title={t('usage.board.coach.methodTitle')}>
-            <UsageCoachFindingMethod finding={finding} line={method} textStyle={text('subtitle')} testID={`${props.testID}.evidence`} />
+            <UsageCoachFindingMethod finding={finding} line={method} textStyle={text('subtitle')} testID={`${props.testID}.evidence`}>
+              <View testID={`${props.testID}.evidence.measurements`}>
+                {finding.measurements.map((measurement, index) => {
+                  const visual = <Text style={[styles.evidence, text('subtitle')]}>{formatMeasurement(measurement)}</Text>;
+                  return measurementHidesPrecision(measurement) ? <ChartDatum key={index} testID={`${props.testID}.measurement.${index}.detail`}
+                    datum={{ label: coachMetricLabel(measurement), value: formatMeasurement(measurement, 'exact') }}>{visual}</ChartDatum>
+                    : <React.Fragment key={index}>{visual}</React.Fragment>;
+                })}
+              </View>
+            </UsageCoachFindingMethod>
           </UsagePlanDisclosure>
         </View>
         </UsagePlanDisclosure>
@@ -1012,8 +1013,9 @@ function UsageCoachChecks(
   );
 }
 
-/** How one finding was measured: its kind and method, then the records it rests on (hundreds of them lead with a few). */
-function UsageCoachFindingMethod({ finding, line, textStyle, testID }: { finding: UsageCoachFinding; line: string; textStyle: TextStyle; testID: string }) {
+/** How one finding was measured: its kind and method, its figures (the children), then the records it rests on (hundreds of them lead with a few). */
+function UsageCoachFindingMethod({ finding, line, textStyle, testID, children }: React.PropsWithChildren<{ finding: UsageCoachFinding; line: string;
+  textStyle: TextStyle; testID: string }>) {
   const [expanded, setExpanded] = React.useState(false);
   const records = leadingUsageRows(finding.evidence, expanded);
   return (
@@ -1021,6 +1023,7 @@ function UsageCoachFindingMethod({ finding, line, textStyle, testID }: { finding
       <Text style={[styles.evidence, textStyle]}>{`${t(`usage.board.coach.basis_${finding.basis.kind}`)} · ${line}`}</Text>
       <Text selectable style={[styles.quiet, textStyle]}>{finding.basis.method}</Text>
       <Text style={[styles.whyHeading, textStyle]}>{t('usage.board.coach.observationsTitle')}</Text>
+      {children}
       {records.rows.map(reference => <Text selectable key={`${reference.kind}:${reference.id}`} testID={`${testID}.${reference.id}`} style={[styles.evidence, textStyle]}>
         {`${t(`usage.board.coach.evidence_${reference.kind}`)} · ${formatWithCachedDateTimeFormatter(reference.observedAtMs, getPreferredLanguage(), {
           year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
@@ -1036,10 +1039,9 @@ const styles = StyleSheet.create((theme) => ({
   body: { gap: theme.space.s12, minWidth: 0 },
   band: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.space.s24, rowGap: theme.space.s12, paddingBottom: theme.space.s4 },
   bandFact: { minWidth: 112, flexGrow: 1, flexBasis: 0 },
-  // The Why panel: method, observations and sources on one quiet rule under the finding.
+  // The Why panel: the meaning, sources and method on one quiet rule under the finding.
   why: {
     gap: theme.space.s4,
-    marginTop: theme.space.s6,
     paddingLeft: theme.space.s12,
     borderLeftWidth: 2,
     borderLeftColor: theme.colors.border.default,

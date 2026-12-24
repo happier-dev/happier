@@ -1722,6 +1722,7 @@ describe('Work and Coach widget bodies', () => {
     expect(screen.findByTestId('coach.finding.context_bloat.meta')?.props.children)
       .not.toContain(t('usage.board.coach.metric_cached_history_cost'));
     await screen.pressByTestIdAsync('coach.finding.context_bloat.why-header');
+    await screen.pressByTestIdAsync('coach.finding.context_bloat.evidence.diagnostics-header');
     const measured = screen.findByTestId('coach.finding.context_bloat.evidence.measurements')!;
     const texts = measured.findAll(node => typeof node.props.children === 'string').map(node => node.props.children);
     expect(texts).toContain(`300 ${t('usage.board.coach.metric_composed_tokens')}`);
@@ -3144,6 +3145,7 @@ describe('Work and Coach widget bodies', () => {
       measurement.metric === 'compactions' ? { ...measurement, value: 1 } : measurement) }, ...coach.findings.slice(1)] };
     const screen = await renderScreen(<UsageCoachWidget {...props} slice={{ ...slice, coach: one }} id="usage_coach" testID="coach" />);
     await screen.pressByTestIdAsync('coach.finding.compaction_storms.why-header');
+    await screen.pressByTestIdAsync('coach.finding.compaction_storms.evidence.diagnostics-header');
     const text = screen.findByTestId('coach.finding.compaction_storms.evidence.measurements')!
       .findAll(node => typeof node.props.children === 'string').map(node => node.props.children).join(' ');
     expect(text).toContain('1 compaction');
@@ -3247,13 +3249,13 @@ describe('Work and Coach widget bodies', () => {
       .findAll(node => typeof node.type === 'string' && typeof node.props.children === 'string').map(node => String(node.props.children));
     expect(whyText[0]).toBe(coach.findings[0]!.basis.limitations[0]);
     expect(screen.findByTestId('coach.finding.compaction_storms.evidence.c1')).toBeFalsy();
+    expect(screen.getTextContent()).not.toContain(coach.findings[0]!.basis.method);
+    await screen.pressByTestIdAsync('coach.finding.compaction_storms.evidence.diagnostics-header');
     const measurements = screen.findByTestId('coach.finding.compaction_storms.evidence.measurements')!;
     const measurementsText = measurements.findAll(node => typeof node.props.children === 'string')
       .map(node => node.props.children).join(' ');
     const observedCompactions = coach.findings[0]!.measurements.find(measurement => measurement.metric === 'compactions')!;
     expect(measurementsText).toContain(`${observedCompactions.value} ${t('usage.board.coach.metric_compactions', { count: observedCompactions.value })}`);
-    expect(screen.getTextContent()).not.toContain(coach.findings[0]!.basis.method);
-    await screen.pressByTestIdAsync('coach.finding.compaction_storms.evidence.diagnostics-header');
     expect(screen.getTextContent()).toContain(coach.findings[0]!.basis.method);
     expect(screen.findByTestId('coach.finding.compaction_storms.evidence.c1')).toBeTruthy();
     expect(screen.findByTestId('coach.checks-header')).toBeTruthy();

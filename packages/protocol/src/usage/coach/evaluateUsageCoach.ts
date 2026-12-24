@@ -221,7 +221,8 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput, fallbackCat
                     `Haiku 5.5 prompts above ${facts.pricing.haiku55LongPromptTokens} tokens (including cache) have a ${facts.pricing.haiku55LongPromptMultiplier}× price step.`,
                     `For OpenAI reasoning models, the experimental guidance is to reserve at least ${facts.reasoning.experimentalHeadroomTokens} tokens for reasoning and output, then tune to observed workloads; it is not a universal trigger.`] };
             case 'outside_usage': return { method: 'witnessed_execution_accounting_v1', kind: 'observation',
-                citations: [facts.costs.citation], limitations: ['Informational, not waste or savings. Vendor local dashboards exclude other devices and web usage.'], advice: [] };
+                citations: [facts.costs.citation], limitations: ['These tokens came from agents you ran without Happier. That isn’t waste, and there is nothing to fix.',
+                    'A provider’s own dashboard on this computer leaves out your other devices and what you use on the web.'], advice: [] };
             case 'effort_audit': return { method: 'recorded_request_effort_audit_v1', kind: 'observation',
                 citations: [facts.costs.citation, facts.reasoning.citation, facts.requestCache.citation],
                 limitations: ['Recorded effort is required. Thinking/output share has no research-backed waste cutoff.'],
