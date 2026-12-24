@@ -210,7 +210,7 @@ describe('activatePendingInactiveSession', () => {
       if (kind === 'paired') {
         // A written profile alone cannot open a SELF Session in the outgoing daemon.
         await expect(activatePendingInactiveSession({ ...input, expectedTarget: target }))
-          .resolves.toEqual({ status: 'not-needed', reason: 'snapshot-stale' });
+          .resolves.toEqual({ status: 'not-needed', reason: 'account-key-pending' });
         expect(spawnSessionForInternalResume).not.toHaveBeenCalled();
       }
       // The fresh daemon with the delivered credential processes the same waiting message.

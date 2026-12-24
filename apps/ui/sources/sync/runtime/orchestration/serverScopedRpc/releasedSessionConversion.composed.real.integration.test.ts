@@ -82,6 +82,14 @@ describe('opening a Session a 0.2 computer wrote (App and Home, real SQLite)', (
                 activeCredentials: credentials, activeEncryption: encryption, sessionDataKeys: new Map(), activeRequest: request,
                 applySessions: () => {}, includeTurnsProjection: false, awaitDisplayProjectionMaintenance: true, log: { log: () => {} } });
 
+            // A message still waiting from 0.2 has no sender proof: only the stored layout shows its computer that it may start.
+            await db.session.update({ where: { id: session.id }, data: { pendingCount: 1 } });
+            const waiting = await open();
+            expect(waiting.displayProjectionMaintenance).toEqual({ status: 'deferred' });
+            expect(waiting.ok && waiting.session).toMatchObject({ metadata: { claudeSessionId: 'claude-1' } });
+            expect(writes).toEqual([]);
+            await db.session.update({ where: { id: session.id }, data: { pendingCount: 0 } });
+
             const first = await open();
             expect(first.displayProjectionMaintenance).toEqual({ status: 'satisfied' });
             expect(writes).toEqual([200]);

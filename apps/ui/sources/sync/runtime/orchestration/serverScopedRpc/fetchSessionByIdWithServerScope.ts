@@ -456,6 +456,10 @@ async function maintainAuthorizedFullRead(params: Readonly<{
     const snapshot = params.result.ok ? params.result.metadataTupleMutationSnapshot : null;
     if (!snapshot || (!params.requestedTuple && (snapshot.mode === 'shared_editor'
         || readCredentialAuthorityKind(params.credentials.token) !== 'account'))) return params.result;
+    // A waiting 0.2 message has no sender proof. Its computer admits it by the old layout, so that stays until the message is taken.
+    if (!params.requestedTuple && snapshot.mode === 'legacy_owner' && params.result.ok && (params.result.session.pendingCount ?? 0) > 0) {
+        return { ...params.result, displayProjectionMaintenance: { status: 'deferred' } };
+    }
     try {
         if (!params.requestedTuple) {
             await yieldToEventLoop();

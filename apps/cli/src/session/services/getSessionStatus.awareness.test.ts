@@ -141,7 +141,7 @@ describe('getSessionStatus awareness acquisition', () => {
           ...(encryption?.type === 'dataKey' ? { dataKeyPublicKey: encryption.publicKey } : {}) }).contentPublicKeyFingerprint),
       recipientEnvelopeReadiness: { status: 'available' },
     }) : createAccountEncryptionCurrentnessFixture();
-    const raw = createSessionRecordFixture({ id: sessionId, encryptionMode: mode, metadataLayoutVersion: 0,
+    let raw = createSessionRecordFixture({ id: sessionId, encryptionMode: mode, metadataLayoutVersion: 0, pendingCount: 1,
       metadata: vector.metadata, agentState: vector.agentState,
       metadataVersion: 7, agentStateVersion: 4, dataEncryptionKey: vector.dataEncryptionKey,
     });
@@ -162,6 +162,11 @@ describe('getSessionStatus awareness acquisition', () => {
       patches.push(patch);
       return { status: 200, data: { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 8 }, agentState: { version: 5 } } };
     });
+    // A message still waiting from 0.2 has no sender proof: only the stored layout shows its computer that it may start.
+    await expect(getSessionStatus({ credentials: ownerCredentials, idOrPrefix: sessionId, live: false })).resolves.toMatchObject({ ok: true, session: { id: sessionId } });
+    expect(patches).toEqual([]);
+    raw = createSessionRecordFixture({ ...raw, pendingCount: 0 });
+    vi.mocked(axios.get).mockClear();
     await expect(getSessionStatus({ credentials: ownerCredentials, idOrPrefix: sessionId, live: false })).resolves.toMatchObject({ ok: true, session: { id: sessionId } });
     expect(patches).toHaveLength(1);
     const patch = patches[0];

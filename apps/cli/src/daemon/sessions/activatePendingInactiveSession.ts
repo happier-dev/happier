@@ -45,6 +45,7 @@ type PendingInactiveSessionActivationResult =
         | 'authorization-stale'
         | 'target-mismatch'
         | 'snapshot-stale'
+        | 'account-key-pending'
         | 'spawn-retryable'
         | 'spawn-ambiguous';
     }>
@@ -233,6 +234,7 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
   const accountEncryptionMode = observedMode ?? (await fetchAccountEncryptionCurrentness(accountModeRead)).mode;
   if (!await isCurrent()) return { status: 'not-needed', reason: 'authorization-stale' };
 
+  const awaitsAccountKey = params.credentials.encryption?.type === 'dataKey' && !params.credentials.encryption.contentRoot;
   const readAuthorizedActivationSnapshot = async (mode: 'plain' | 'e2ee') => {
     // Linearize against Pending mutation transactions without introducing a
     // second claim owner: read the exact row first, then the Session authorization
@@ -272,8 +274,8 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
       return { ok: false as const, reason: 'pending-resolved' as const };
     }
 
-    if (ownSelfTarget && params.credentials.encryption?.type === 'dataKey' && !params.credentials.encryption.contentRoot) {
-      return { ok: false as const, reason: 'snapshot-stale' as const };
+    if (ownSelfTarget && awaitsAccountKey) {
+      return { ok: false as const, reason: 'account-key-pending' as const };
     }
     const openedSession = ownEncrypted
       ? await openSessionForRead({ credentials: params.credentials, rawSession: finalRawSession, accountEncryptionMode: mode })
@@ -311,9 +313,12 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
   if (!finalSnapshot.ok) return { status: 'not-needed', reason: finalSnapshot.reason };
   const { finalRawSession, finalAuthorization, pendingCandidate, metadata, ownEncrypted, openedSession } = finalSnapshot;
   // A start moves the Session to the new metadata layout, which ends the proof that admitted it. The running Session takes its message itself.
-  const rejectUnproved = async (): Promise<PendingInactiveSessionActivationResult> => await params.isSessionStartedHere?.(params.sessionId)
-    ? { status: 'not-needed', reason: 'already-running' }
-    : await rejectTerminal('identity-unavailable', undefined, undefined, 'encryption_material_unavailable');
+  const rejectUnproved = async (): Promise<PendingInactiveSessionActivationResult> => {
+    if (await params.isSessionStartedHere?.(params.sessionId)) return { status: 'not-needed', reason: 'already-running' };
+    // The Account key is still on its way to this computer. It starts anew with that key and looks again.
+    if (awaitsAccountKey) return { status: 'not-needed', reason: 'account-key-pending' };
+    return await rejectTerminal('identity-unavailable', undefined, undefined, 'encryption_material_unavailable');
+  };
   if (!metadata) return ownEncrypted ? await rejectUnproved() : await rejectTerminal('identity-unavailable');
   // Pending delivery must not spawn a runtime for a conversation begun outside
   // Happier — External Sessions takeover owns that activation. An unresolved

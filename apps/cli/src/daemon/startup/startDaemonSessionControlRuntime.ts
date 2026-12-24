@@ -613,7 +613,7 @@ import type {
   SpawnSessionResult,
 } from '@/session/shared/spawnSessionContract';
 import { SPAWN_SESSION_ERROR_CODES, projectSpawnValidationFailure, projectDaemonSpawnUnavailable, projectRequesterSessionCustodyLaunchError, projectSessionRunnerLaunchAdmissionFailure } from '@/session/shared/spawnSessionContract';
-import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
+import { isOldLayoutKeptForWaitingMessage, updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { resolveSessionMachineWorkspacePath } from '@/session/machineControlLocality';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
@@ -1063,6 +1063,7 @@ async function publishTerminalControlServiceabilityWithCredentials(
     sessionId: input.sessionId,
   });
   if (!rawSession) return false;
+  if (isOldLayoutKeptForWaitingMessage(rawSession)) return false;
   const attachmentBeforeUpdate = await readTerminalHostAttachmentInfo({
     happyHomeDir: input.happyHomeDir,
     sessionId: input.sessionId,

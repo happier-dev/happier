@@ -199,6 +199,14 @@ function readDisplayProjectionField(rawSession: LayoutAwareRawSession) {
   return parsed.success ? { displayProjectionV1: parsed.data } : {};
 }
 
+/**
+ * A waiting 0.2 message has no sender proof. Its computer admits it by the old layout, so nothing automatic changes that until
+ * the message is taken.
+ */
+export function isOldLayoutKeptForWaitingMessage(rawSession: Readonly<{ metadataLayoutVersion?: unknown; pendingCount?: number }>): boolean {
+  return readSessionMetadataLayoutVersion(rawSession.metadataLayoutVersion) === 0 && (rawSession.pendingCount ?? 0) > 0;
+}
+
 async function resolveStoredSessionCryptoContext(params: Readonly<{
   admittedSessionDataKey?: AdmittedSessionDataKey;
   credentials: StoredCredentials;
@@ -699,10 +707,11 @@ export async function ensureSessionDisplayProjectionAfterOwnerRead(params: Reado
   credentials: StoredCredentials;
   sessionId: string;
   accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse;
-  rawSession: LayoutAwareRawSession & Readonly<{ effectiveAccess?: unknown; share?: unknown }>;
+  rawSession: LayoutAwareRawSession & Readonly<{ effectiveAccess?: unknown; share?: unknown; pendingCount?: number }>;
   signal?: AbortSignal;
 }>): Promise<void> {
   if (readSessionAccessProjectionRoleV1(params.rawSession) !== 'owner') return;
+  if (isOldLayoutKeptForWaitingMessage(params.rawSession)) return;
   try {
     params.signal?.throwIfAborted();
     // Opening an old envelope is not proof that these credentials match the

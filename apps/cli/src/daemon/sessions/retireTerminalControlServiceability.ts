@@ -1,6 +1,6 @@
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { StoredCredentials } from '@/persistence';
-import { assertSessionMetadataMutationCurrentness, updateSessionMetadataWithRetry, verifySessionMetadataMutationCurrentness,
+import { assertSessionMetadataMutationCurrentness, isOldLayoutKeptForWaitingMessage, updateSessionMetadataWithRetry, verifySessionMetadataMutationCurrentness,
     type SessionMetadataMutationCurrentness } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
@@ -120,6 +120,8 @@ export async function retireExactTerminalControlServiceability(params: Readonly<
         await verifySessionMetadataMutationCurrentness(params.currentness);
         return 'retired';
     }
+    // Only a person's Stop writes here: the departed runner's own projection isn't worth the waiting message.
+    if (params.stoppedAt === undefined && isOldLayoutKeptForWaitingMessage(rawSession)) return 'retired';
     let retiredAttachmentId = params.attachmentId;
     let projectionAlreadyAbsent = false;
     const withStoppedLifecycle = (metadata: Record<string, unknown>) => params.stoppedAt === undefined
