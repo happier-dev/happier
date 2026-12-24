@@ -44,6 +44,11 @@ it('retains the captured PR head per round, including a person-only reround', as
 describe('preparedReviewTitleV1', () => {
   it.each<[string, ScmComparisonSource, string]>([
     [
+      'a pull request by its repository path, without the server a GitLab key names',
+      { kind: 'pullRequest', locator: { providerId: 'gitlab', repository: 'https://gitlab.example.test:8443/group/sub/project', number: 7 } },
+      'group/sub/project #7',
+    ],
+    [
       'a commit by its short id',
       { kind: 'commit', commit: oid('3') },
       '3333333 · reviews',

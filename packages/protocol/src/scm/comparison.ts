@@ -89,9 +89,9 @@ export const ScmComparisonSourceProtocolSchema = defineProtocolUnion([
 export type ScmComparisonSource = ProtocolSchemaOutput<typeof ScmComparisonSourceProtocolSchema> & Readonly<{ [key: string]: ProtocolJsonValue }>;
 export const ScmComparisonSourceSchema: z.ZodMiniType<ScmComparisonSource, ProtocolSchemaInput<typeof ScmComparisonSourceProtocolSchema>> = asProtocolZod(ScmComparisonSourceProtocolSchema);
 
-/** Display address for an admitted pull request comparison. */
+/** Display address for an admitted pull request comparison; a repository key that names its server shows only the path. */
 export function formatScmPullRequestAddress(locator: Pick<Extract<ScmComparisonSource, { kind: 'pullRequest' }>['locator'], 'repository' | 'number'>): string {
-  return `${locator.repository} #${locator.number}`;
+  return `${locator.repository.replace(/^https?:\/\/[^/]+\//, '')} #${locator.number}`;
 }
 
 /** Commit proposals materialize both retained index layers against the captured HEAD. */
