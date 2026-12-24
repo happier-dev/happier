@@ -11304,6 +11304,80 @@ describe('createOpenCodeServerRuntime', () => {
     }
   });
 
+  it('settles a V1 task promoted to the background on its original child sidechain', async () => {
+    const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
+    const childId = 'ses_promoted_child';
+    const task = { id: 'promoted-part', type: 'tool', sessionID: 'ses_1', messageID: 'parent-task-message', callID: 'promoted-task', tool: 'task' };
+    const emitTask = (status: 'running' | 'completed', metadata: Record<string, unknown>) => client.__emitAndWait({
+      directory: '/tmp', payload: { type: 'message.part.updated', properties: { part: {
+        ...task, state: { status, input: { description: 'Promoted task' }, metadata },
+      } } },
+    });
+    try {
+      await emitTask('running', { sessionId: childId });
+      await emitTask('running', { sessionId: childId, background: true });
+      await emitTask('completed', { sessionId: childId, background: true });
+      expect(sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
+        expect.objectContaining({ callId: task.callID, output: { status: 'async_launched', sidechainId: task.callID } }),
+      ]));
+      const run = sentAgentMessagesOfType(session, 'tool-call')
+        .find(value => (value as { name?: string }).name === 'SubAgent') as { callId?: string; input?: unknown } | undefined;
+      expect(run?.input).toMatchObject({ sidechainId: task.callID });
+      await emitAssistantMessageUpdated(client, { sessionId: childId, messageId: 'promoted-child-message', completed: 1, finish: 'stop' });
+      await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
+        expect.objectContaining({ callId: run?.callId, output: { status: 'completed', sidechainId: task.callID } }),
+      ]));
+    } finally {
+      await runtime.reset();
+      await promptPromise.catch(() => undefined);
+    }
+  });
+
+  it('routes a reused V2 child after a missed follow-up start without reopening the finished launch', async () => {
+    const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
+    const child = { sessionID: 'ses_reused_child' };
+    const metadata = { ...child, status: 'running' };
+    const initial = { sessionID: 'ses_1', assistantMessageID: 'first-task-message', id: 'first-task' };
+    const followup = { ...initial, assistantMessageID: 'next-task-message', id: 'next-task' };
+    const emit = (type: string, data: Record<string, unknown>) => client.__emitAndWait({
+      directory: '/tmp', payload: normalizeOpenCodeV2Event(type, data),
+    });
+    const acknowledge = (call: typeof initial) => emit('session.tool.success', { ...call, metadata, executed: true });
+    const askPermission = (id: string) => client.__emitAndWait({ directory: '/tmp', payload: {
+      type: 'permission.asked', properties: { ...child, id, permission: 'bash', patterns: ['echo child'] },
+    } });
+    try {
+      await emit('session.tool.input.started', { ...initial, name: 'subagent' });
+      await emit('session.tool.progress', { ...initial, metadata });
+      await emit('session.execution.started', child);
+      await emit('session.execution.succeeded', child);
+      await acknowledge(initial);
+      await askPermission('already-finished');
+
+      await emit('session.tool.input.started', { ...followup, name: 'subagent' });
+      await emit('session.tool.called', { ...followup, input: { sessionID: child.sessionID, prompt: 'Follow up' }, executed: true });
+      await emit('session.tool.progress', { ...followup, metadata });
+      await acknowledge(followup);
+      expect(sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
+        expect.objectContaining({ callId: followup.id, output: { status: 'async_launched', sidechainId: child.sessionID } }),
+      ]));
+      await askPermission('reused-child-request');
+      await expect.poll(() => client.permissionReply.mock.calls).toEqual([
+        [{ requestId: 'reused-child-request', reply: 'once' }],
+      ]);
+      const messageId = 'followup-text';
+      await emitAssistantMessageUpdated(client, { sessionId: child.sessionID, messageId, completed: null });
+      await emit('session.text.delta', { ...child, assistantMessageID: messageId, ordinal: 0, delta: 'Follow-up output' });
+      await emit('session.execution.succeeded', child);
+      expect(getCommittedTranscriptRows(session, { type: 'message', sidechainId: child.sessionID }))
+        .toEqual(expect.arrayContaining([expect.objectContaining({ body: expect.objectContaining({ message: 'Follow-up output' }) })]));
+      expect(sentAgentMessagesOfType(session, 'tool-call').filter(value => (value as { name?: string }).name === 'SubAgent')).toHaveLength(1);
+    } finally {
+      await runtime.reset();
+      await promptPromise.catch(() => undefined);
+    }
+  });
+
   it('acknowledges a V2 background subagent without input.background when child terminates before tool acknowledgement', async () => {
     const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
     const emitNative = async (type: string, data: Record<string, unknown>) => {

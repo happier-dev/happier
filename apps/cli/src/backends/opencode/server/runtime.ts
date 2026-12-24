@@ -2206,7 +2206,7 @@ export function createOpenCodeServerRuntime(params: {
     readonly remoteSessionId: string;
     readonly sidechainId: string;
     readonly parentSidechainId: string | null;
-    readonly background: boolean;
+    background: boolean;
     readonly usesExecutionEvents: boolean;
     readonly description?: string;
     readonly calls: Map<string, NativeChildCall>;
@@ -3266,7 +3266,8 @@ export function createOpenCodeServerRuntime(params: {
       // Progress identifies a live child. Only tool success acknowledges submission to it.
       if (isNativeTask) {
         if (childRemoteSessionId && childRemoteSessionId !== sessionId && (!isTerminalStatus || status === 'completed')) {
-          child ??= nativeChildByRemoteSessionId.get(childRemoteSessionId);
+          const retainedChild = child ?? nativeChildByRemoteSessionId.get(childRemoteSessionId);
+          child = retainedChild;
           if (!child) {
             const description = normalizeString(asRecord(part.state.input)?.description).trim();
             child = {
@@ -3275,10 +3276,14 @@ export function createOpenCodeServerRuntime(params: {
               ...(description ? { description } : {}), calls: new Map(), callRevision: 0,
             };
             nativeChildByRemoteSessionId.set(childRemoteSessionId, child);
-            activeNativeChildren.add(child);
           }
+          // OpenCode V1 can promote a live foreground task. Keep its original sidechain.
+          if (isBackground) child.background = true;
           childCall ??= child.calls.get(callKey);
           if (!childCall) {
+            // A new background call can reuse a finished child. An acknowledgement for an
+            // already registered call cannot reactivate it, and ownership never proves a run started.
+            if (!retainedChild || isBackground) activeNativeChildren.add(child);
             childCall = { messageId: messageID, toolName: toolLower, parentSidechainId: sidechainId };
             child.calls.set(callKey, childCall);
             child.callRevision += 1;
