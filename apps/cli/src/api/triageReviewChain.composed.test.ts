@@ -1,5 +1,4 @@
 import fastify from 'fastify';
-import nacl from 'tweetnacl';
 import { randomUUID } from 'node:crypto';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -29,7 +28,7 @@ import {
   indexAgentRoutingIdsByContributionIdentity,
   readAgentRoutingIdForContributionIdentity,
 } from '@happier-dev/agents';
-import { ReviewArtifactHeaderV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { ReviewArtifactBodyV1Schema, ReviewArtifactHeaderV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { ReviewCommentPrincipalHeaderV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { ReviewCommentMutationBatchRequestV1Schema } from '@happier-dev/protocol/reviews/comments/transport';
 import {
@@ -41,10 +40,9 @@ import { ReviewEngineInventorySchema } from '@happier-dev/protocol/reviews/revie
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import {
-  normalizeActionsSettingsV1,
-  setActionApprovalOverride,
-} from '@happier-dev/protocol/actions/actionSettings';
-import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
+  buildActionExecuteResultFromRecordedApprovalExecution,
+  createHostReviewedChildPortV1,
+} from '@happier-dev/protocol/actions/actionExecutor';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createSessionRpcAuthorization } from '@/api/session/client/sessionRpcAuthorization';
 import { createSessionRunReportPolicyReader } from '@/api/sessionFollowCreationPreferences';
@@ -73,14 +71,25 @@ import {
 import { dispatchOriginalAccountAction, resolveExternalActionRootInvocationAuthority } from '@/api/externalActionExecutionAuthorization';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { StoredTargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfiles';
 import * as persistence from '@/persistence';
 import { decodeJwtPayload } from '@/cloud/decodeJwtPayload';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { readAgentIsolationSnapshot } from '@/daemon/agentIsolation/agentIsolationPolicy';
-import { createDaemonExternalActionContributedInvoker } from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
+import { createDaemonApprovalExecutionAuthorizationPreparer } from '@/daemon/externalActions/approvalExecutionAuthorization';
+import {
+  createDaemonExternalActionContributedApprovalReplay,
+  createDaemonExternalActionContributedInvoker,
+} from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
+import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { readRequesterAccountActionContext, type RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import {
   withConfiguredDaemonTestHome,
   writeDaemonSettingsFixture,
@@ -110,6 +119,7 @@ import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettin
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { registerScmHandlers } from '@/rpc/handlers/scm';
 import { registerCapabilitiesHandlers } from '@/rpc/handlers/capabilities';
+import { readCurrentMountedAccountPluginExecutionSelection } from '@/plugins/runtime/accountPluginActivationSource';
 import { registerDaemonContributionRegistryProjectionHandler } from '@/rpc/handlers/daemonContributionRegistryProjection';
 import {
   createBareGitRemoteFixture,
@@ -120,6 +130,7 @@ import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import {
   registerAccountHomeHttp,
   registerMachineActionHomeHttp,
+  registerMachineApprovalDecisionHomeHttp,
 } from '@/session/actions/widgetApproval.testkit';
 import { createSessionSpawnComposedBoundary } from '@/session/creation/sessionSpawnComposed.testkit';
 import { createProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
@@ -139,15 +150,31 @@ import {
   prepareTriagePullRequestReviewContinuationV1,
   settleTriagePullRequestReviewContinuationV1,
 } from '../../../../packages/plugins/triage/src/sessions/pullRequestReviewContinuation';
-import { TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1 } from '../../../../packages/plugins/triage/src/actions/entrySessionProtocol';
+import {
+  TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1,
+  TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1,
+} from '../../../../packages/plugins/triage/src/actions/entrySessionProtocol';
+import {
+  TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1,
+  TriageReobserveEntryResultV1Schema,
+} from '../../../../packages/plugins/triage/src/actions/reobserveEntryProtocol';
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const filesystem = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...filesystem,
+    // The test runner can be inside the jobs slice without access to a systemd user bus.
+    readFile: (...args: Parameters<typeof filesystem.readFile>) => args[0] === '/proc/self/cgroup'
+      ? Promise.resolve('0::/user.slice\n')
+      : filesystem.readFile(...args),
+  };
+});
 
 const accountId = 'triage-chain-owner';
 const installedAccountId = 'triage-chain-machine-custodian';
 const serverId = 'srv_triage_chain';
 const machineId = 'triage-chain-machine';
-const installationId = 'triage-chain-installation';
 const origin = 'https://triage-review-chain.test';
-const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
 const tokenForAccount = (
   requesterAccountId: string,
   kind: 'account' | 'terminal' = 'account',
@@ -239,6 +266,13 @@ it(
         });
         expect(configuration.activeServerId).toBe(serverId);
         expect(configuration.apiServerUrl).toBe(origin);
+        // Approved replay reads this Machine's saved installation identity.
+        const installation = await readOrCreateInstallationIdentity();
+        const { installationId } = installation;
+        const keys = {
+          publicKey: decodeBase64(installation.publicKey, 'base64url'),
+          secretKey: decodeBase64(installation.privateKey, 'base64url'),
+        };
         // The local client uses the requester's login to administer the source.
         // The receiving Machine executor and its publication use its custodian.
         await persistence.writeStoredCredentialsForServerId(serverId, requesterTerminalCredentials);
@@ -341,26 +375,8 @@ it(
           if (path !== '/v1/account/profile') return;
           return requester ? reply.send({ id: requester }) : reply.code(403).send();
         });
-        let settings = normalizeActionsSettingsV1(undefined);
-        for (const actionId of [
-          'session.spawn_new',
-          'review.start',
-          'action.invoke',
-          'scm.reviewWorkspace.materializePrepared',
-        ] as const) {
-          for (const surface of ['cli', 'plugin'] as const) {
-            settings = setActionApprovalOverride({
-              settings,
-              actionId,
-              surface,
-              approvalRequired: false,
-            });
-          }
-        }
-        const accountSettings = accountSettingsParse({
-          actionsSettingsV1: settings,
-        });
-        setActiveAccountSettingsSnapshot({
+        let accountSettings = accountSettingsParse({});
+        const publishAccountSettings = () => setActiveAccountSettingsSnapshot({
           source: 'network',
           settings: accountSettings,
           rawSettings: accountSettings,
@@ -369,13 +385,14 @@ it(
           settingsSecretsReadKeys: [],
           scopeKey: resolveAccountSettingsScopeKeyForToken(token),
         });
+        publishAccountSettings();
         const actionsSettingsProvider = createActionSettingsProvider({
-          accountSettings,
+          getAccountSettings: () => accountSettings,
         });
         const homeFeatures = registerAccountHomeHttp(app, {
           accountId,
           serverId,
-          settings: accountSettings,
+          get settings() { return accountSettings; },
         });
         const features = FeaturesResponseSchema.parse({
           ...homeFeatures,
@@ -545,13 +562,15 @@ it(
           accountId,
           credentials,
           onSpawn: async (request) => {
-            expect(request.requesterWorkAttributionV1).toMatchObject({
-              accountId,
-              machineId,
-              installationId,
-              serverId,
-            });
+            // An approved start by the installed Account itself carries no separate
+            // requester; a named one can only be this same person.
+            const ownAttribution = { accountId, machineId, installationId, serverId };
+            expect(installedAccount.accountId).toBe(accountId);
+            expect(request.requesterWorkAttributionV1 ?? ownAttribution).toMatchObject(ownAttribution);
             const sessionId = request.existingSessionId!;
+            // A Session's host keeps the sign-in it was started with.
+            const hostAccount = installedAccount;
+            expect(spawn.sessionAccountIds.get(sessionId)).toBe(accountId);
             if (!prepareSessionRequesterAccountContext)
               throw new Error('Missing Home Session requester custody owner');
             const bornRow = spawn.sessions.get(sessionId);
@@ -602,16 +621,16 @@ it(
               machineId,
               serverId,
               serverUrl: origin,
-              runtimeAccountId: installedAccountId,
+              runtimeAccountId: hostAccount.accountId,
               parentProvider: readAgentRoutingIdForContributionIdentity(
                 indexAgentRoutingIdsByContributionIdentity(
                   source!.runtime.registry.contributes.agentDefinitionsById.values(),
                 ),
                 CHAIN_SESSION_AGENT_IDENTITY,
               )!,
-              readPromptCredentials: async () => installedCredentials,
+              readPromptCredentials: async () => hostAccount.credentials,
               actionApprovalDeps: createExecutionRunRpcApprovalDeps({
-                readCredentials: async () => installedCredentials,
+                readCredentials: async () => hostAccount.credentials,
               }),
               resolveRunReportPolicy: createSessionRunReportPolicyReader({
                 serverId,
@@ -624,7 +643,7 @@ it(
               resolveAccountSettingsSnapshot: createExecutionRunAccountSettingsSnapshotResolver({
                 machineId,
                 serverHttpBaseUrl: origin,
-                readCredentials: async () => installedCredentials,
+                readCredentials: async () => hostAccount.credentials,
                 isOwnerCurrent: () => sessionNetworkPeers.has(sessionId),
                 onSettings: () => {},
               }),
@@ -687,13 +706,36 @@ it(
         registerCapabilitiesHandlers(rpc, {
           filesystemEffectAdmission: filesystem,
         });
-        registerDaemonContributionRegistryProjectionHandler(rpc);
+        registerDaemonContributionRegistryProjectionHandler(rpc, {
+          resolvePluginProjectionExecutionOriginContext: () => ({ serverIdentityId: serverId, machineId }),
+          resolveAccountPluginExecutionSelection: (pluginId, signal) =>
+            readCurrentMountedAccountPluginExecutionSelection({
+              pluginId,
+              runtime: { credentials: installedAccount.credentials, serverHttpBaseUrl: origin, isCurrent: async () => true },
+              ...(signal ? { signal } : {}),
+            }),
+        });
         const direct = { machineId, invoke: rpc.invokeLocal.bind(rpc) };
         const definitions = createCommittedContributedActionDefinitionLister();
+        const daemonWork = new AbortController();
         const createDaemonExecutor = (
           receiverCredentials: persistence.StoredCredentials,
-          savedSecretOperationContext?: Parameters<typeof createCliActionExecutorHarness>[0]['savedSecretOperationContext'],
-        ) => createCliActionExecutorHarness(
+          requesterAccountContext?: RequesterAccountActionContext,
+        ) => {
+          const approvalOriginCurrentness = (source: persistence.StoredCredentials) =>
+            createDaemonApprovalExecutionOriginCurrentnessFromCredentials({
+              credentials: source, machineId, serverId, serverApiUrl: origin,
+            });
+          const isApprovalExecutionOriginCurrent = approvalOriginCurrentness(receiverCredentials);
+          const prepareApprovalExecutionAuthorization = createDaemonApprovalExecutionAuthorizationPreparer({
+            machineId, serverId, serverBaseUrl: origin, requesterAccountContext,
+            daemonWorkSignal: daemonWork.signal,
+            resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: serverId, machineId }),
+            prepareRequesterAccountContext: async request =>
+              await prepareSessionRequesterAccountContext?.(request) ?? null,
+          });
+          const invokeContributedAction = createDaemonExternalActionContributedInvoker();
+          return createCliActionExecutorHarness(
           {
             token: receiverCredentials.token,
             credentials: receiverCredentials,
@@ -706,7 +748,7 @@ it(
             runtimeActionMachineId: machineId,
             actionsSettingsProvider,
             machineActionDirectTargetTransport: direct,
-            savedSecretOperationContext,
+            savedSecretOperationContext: requesterAccountContext?.savedSecretOperationContext,
             externalActionMachineInstallationId: installationId,
             externalActionMachineRequestPrivateKey: keys.secretKey,
             resolveServerFeaturesSnapshot: async () => ({
@@ -715,13 +757,24 @@ it(
             }),
           },
           {
-            invokeContributedAction:
-              createDaemonExternalActionContributedInvoker(),
+            invokeContributedAction: request => invokeContributedAction(request, receiverCredentials),
+            isApprovalExecutionOriginCurrent,
+            prepareApprovalExecutionAuthorization,
+            targetActionApprovalReplay: createDaemonExternalActionContributedApprovalReplay({
+              credentials: receiverCredentials,
+              isApprovalExecutionOriginCurrent,
+              prepareApprovalExecutionAuthorization,
+              resolvePreparedApprovalExecutionOriginCurrentness: authorization => {
+                const requester = readRequesterAccountActionContext(authorization);
+                return requester && approvalOriginCurrentness(requester.credentials);
+              },
+            }),
             listContributedActionDefinitions: definitions,
             readContributedActionSchemas:
               createCommittedContributedActionSchemaReader(definitions),
           },
-        );
+          );
+        };
         const requesterRoot = createDaemonExecutor(credentials);
         const installedRoot = createDaemonExecutor(installedCredentials);
         const daemon = await startChainReviewDaemonAdmission({
@@ -792,14 +845,24 @@ it(
               };
             },
           });
-          await registerMachineActionHomeHttp(app, {
+          const machineReceiver = {
             machineId,
             serverId,
             serverIdentityId: serverId,
             serverHttpBaseUrl: origin,
             accountId,
             credentials,
+            installation,
             readInstalledAccount: () => installedAccount,
+            get executor() { return installedAccount.accountId === accountId ? requesterRoot.executor : installedRoot.executor; },
+            createRequesterExecutor: (admitted: RequesterAccountActionContext) =>
+              createDaemonExecutor(admitted.credentials, admitted).executor,
+          };
+          // The person's decision has its own Home route. The Action route below
+          // is registered last, so its Home socket carries the Session RPCs.
+          await registerMachineApprovalDecisionHomeHttp(app, machineReceiver);
+          await registerMachineActionHomeHttp(app, {
+            ...machineReceiver,
             executionAuthorizationRefusals: [
               {
                 token: foreignCredentials.token,
@@ -816,11 +879,6 @@ it(
               },
             ],
             actionId: 'action.invoke',
-            get executor() { return installedAccount.accountId === accountId ? requesterRoot.executor : installedRoot.executor; },
-            createRequesterExecutor: admitted => createDaemonExecutor(
-              admitted.credentials,
-              admitted.savedSecretOperationContext,
-            ).executor,
             configureScopedRpcNetwork: ({
               server,
               issued,
@@ -1003,13 +1061,6 @@ it(
                 );
               });
             },
-            installation: {
-              version: 1,
-              installationId,
-              createdAt: 1,
-              privateKey: Buffer.from(keys.secretKey).toString('base64url'),
-              publicKey: Buffer.from(keys.publicKey).toString('base64url'),
-            },
           });
           source = await createTriageGithubChainSource({
             app,
@@ -1020,6 +1071,11 @@ it(
             credentials,
             baseSha,
             headSha,
+            changedPath: repository.trackedPath,
+            readPullRequestPatch: (head) => {
+              const diff = git('diff', baseSha, head);
+              return diff.slice(diff.indexOf('@@'));
+            },
             happyHomeDir: homeDir,
             controller: pluginReloadController,
             additionalPlugins: [
@@ -1029,7 +1085,7 @@ it(
               }),
             ],
             runtimeOptions: {
-              resolveAuthenticatedAccountId: async () => accountId,
+              resolveAuthenticatedAccountId: async () => installedAccount.accountId,
               externalActionHomeBinding: {
                 serverId,
                 serverIdentityId: serverId,
@@ -1039,6 +1095,16 @@ it(
               machineActionDirectTargetTransport: direct,
             },
           });
+          const readArtifactBody = (artifactId: string): unknown => {
+            const row = source!.artifacts.read(artifactId);
+            if (!row) throw new Error('The Account has no such record');
+            const content = decodePlainArtifactStoredContent(row.body);
+            if (!content || typeof content !== 'object' || !('body' in content) || typeof content.body !== 'string')
+              throw new Error('The Account record has no readable body');
+            return JSON.parse(content.body);
+          };
+          const readSavedApproval = (artifactId: string) =>
+            StoredTargetActionApprovalRequestV1Schema.parse(readArtifactBody(artifactId));
           const receiveMachine = async (
             params: Parameters<typeof machineRpc.callExactMachineRpc>[0],
           ) => {
@@ -1112,6 +1178,24 @@ it(
                 throw error;
               });
           };
+          const signMachineIn = async (account: typeof installedAccount) => {
+            installedAccount = account;
+            await writeFile(daemon.statePath, JSON.stringify({ ...daemonState, machineId, accountId: account.accountId }));
+            await persistence.writeStoredCredentialsForServerId(serverId, account.credentials);
+            await source!.reopenRuntime();
+          };
+          // The requester's own client, on a Machine that may be signed in as someone else.
+          const callMachineAsRequester = (
+            actionId: Parameters<typeof dispatchOriginalAccountAction>[0]['actionId'],
+            input: unknown,
+            requestId: string = randomUUID(),
+          ) => dispatchOriginalAccountAction({
+            actionId, input, requestId, credentials,
+            target: { kind: 'machine', machineId },
+            serverHttpBaseUrl: origin, serverIdentityId: serverId,
+            authority: 'present_user',
+            invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user' },
+          });
           vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(
             receiveMachine,
           );
@@ -1138,6 +1222,7 @@ it(
                 },
               });
               const refusals: unknown[] = [];
+              const askedActions: string[] = [];
               const executeAction = async (
                 action: string | { pluginId: string; localId: string },
                 actionInput: unknown,
@@ -1149,6 +1234,8 @@ it(
                 const wrapper = { action: ref, input: actionInput };
                 const target = { kind: 'machine' as const, machineId };
                 const requestId = randomUUID();
+                const birthsAtAsk = spawn.births.length;
+                const runsAtAsk = runManagers.flatMap(manager => manager.listPublic()).length;
                 if (scenario === 'other-account') {
                   // Another client's bearer is refused at Home before it can
                   // acquire this process's Account runtime or Machine custody.
@@ -1173,7 +1260,7 @@ it(
                   });
                 }
                 if (scenario !== 'unauthenticated') {
-                  const result = installedAccount.accountId === accountId
+                  const asked = installedAccount.accountId === accountId
                     ? await accountExecutor.execute('action.invoke', wrapper, {
                         surface: 'cli',
                         authority: 'present_user',
@@ -1182,21 +1269,24 @@ it(
                         externalActionTarget: target,
                         actionRequestId: requestId,
                       })
-                    : await dispatchOriginalAccountAction({
-                        actionId: 'action.invoke',
-                        input: wrapper,
-                        requestId,
-                        target,
-                        credentials,
-                        serverHttpBaseUrl: origin,
-                        serverIdentityId: serverId,
-                        authority: 'present_user',
-                        invocation: {
-                          caller: { kind: 'host' },
-                          surface: 'cli',
-                          authority: 'present_user',
-                        },
-                      });
+                    : await callMachineAsRequester('action.invoke', wrapper, requestId);
+                  const pending = asked.ok
+                    ? ActionApprovalRequestCreatedResultSchema.safeParse(asked.result) : undefined;
+                  let result = asked;
+                  if (pending?.success) {
+                    // Nothing starts until this requester answers the saved Ask.
+                    askedActions.push(ref.localId);
+                    expect(spawn.births).toHaveLength(birthsAtAsk);
+                    expect(runManagers.flatMap(manager => manager.listPublic())).toHaveLength(runsAtAsk);
+                    const decided = await callMachineAsRequester('approval.request.decide', {
+                      artifactId: pending.data.artifactId, decision: 'approve',
+                      serverIdentityId: serverId, originServerId: serverId,
+                    });
+                    // The saved request keeps the outcome this person's client reads.
+                    const saved = readSavedApproval(pending.data.artifactId);
+                    result = decided.ok
+                      ? buildActionExecuteResultFromRecordedApprovalExecution(saved) ?? decided : decided;
+                  }
                   if (!result.ok) {
                     refusals.push(result);
                     throw Object.assign(
@@ -1285,6 +1375,29 @@ it(
                 expect(runManagers).toHaveLength(managersBefore);
                 continue;
               }
+              // A terminal command is no press: without an Ask it starts nothing.
+              expect(
+                await submitTriageEntrySessionStart({ executeAction }, input),
+                JSON.stringify({ transportResults, transportFailures }),
+              ).toMatchObject({ type: 'workspacePreparationFailed' });
+              expect(askedActions).toEqual([]);
+              expect(spawn.births).toHaveLength(0);
+              expect(runManagers).toHaveLength(0);
+              // This person asks to approve both starts from a terminal.
+              for (const localId of [
+                TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1,
+                TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1,
+              ])
+                accountSettings = {
+                  ...accountSettings,
+                  actionsSettingsV1: setActionApprovalOverride({
+                    settings: accountSettings.actionsSettingsV1,
+                    actionId: `happier.triage/actions/${localId}`,
+                    surface: 'cli',
+                    approvalRequired: true,
+                  }),
+                };
+              publishAccountSettings();
               const started = await submitTriageEntrySessionStart(
                 { executeAction },
                 input,
@@ -1293,6 +1406,9 @@ it(
                 started,
                 JSON.stringify({
                   started,
+                  askedActions,
+                  refusals,
+                  homeErrors,
                   acceptedWorkspaces: spawn.acceptedWorkspaces.map(
                     ({ sessionId, phase, metadata }) => ({
                       sessionId,
@@ -1376,6 +1492,14 @@ it(
                   }),
                 ]),
               );
+              // The page reads the pull request's comparison before it offers the review.
+              const observed = TriageReobserveEntryResultV1Schema.parse(await executeAction(
+                TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1,
+                { v: 1, entryRef: input.entryRef, sourceInstanceId,
+                  lastKnownLocator: input.display.locator, includeComparisonSource: true },
+              ));
+              if (observed.kind !== 'observed' || !observed.comparisonSource)
+                throw new Error(`The pull request has no comparison: ${JSON.stringify(observed)}`);
               // The mounted chooser uses the canonical Review composition;
               // this is the person's explicit selection at that UI boundary.
               const prepared =
@@ -1410,21 +1534,21 @@ it(
                     sessionId: started.sessionId,
                     review: started.review,
                     instructions: 'Review this captured pull request.',
+                    comparisonSource: observed.comparisonSource,
                   },
                   undefined,
                 );
               expect(prepared.kind, JSON.stringify({ prepared, homeErrors, transportFailures })).toBe('ready');
               if (prepared.kind !== 'ready')
                 throw new Error('The mounted Review chooser did not prepare');
-              // The preexisting Session retains its requester's ownership. Home
-              // admits the new Review through an installed Account other than that owner.
-              installedAccount = { accountId: installedAccountId, credentials: installedCredentials };
-              await writeFile(daemon.statePath, JSON.stringify({ ...daemonState, machineId, accountId: installedAccountId }));
+              // The preexisting Session retains its requester's ownership. From here the
+              // Machine is signed in as another Account, which admits the new Review.
+              await signMachineIn({ accountId: installedAccountId, credentials: installedCredentials });
               promptLibraryRowsReadable = false;
-              await expect.soft(executeAction(
+              await expect(executeAction(
                 TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1, prepared.input,
               )).rejects.toMatchObject({ failure: { errorCode: 'account_role_overrides_unavailable' } });
-              expect.soft(transportResults.at(-1)).toMatchObject({
+              expect(transportResults.at(-1)).toMatchObject({
                 method: `${started.sessionId}:execution.run.start`,
                 errorCode: 'account_role_overrides_unavailable',
                 details: { reason: 'forbidden', executionRunStart: { runCreation: 'noRunCreated' } },
@@ -1476,10 +1600,6 @@ it(
               expect(daemon.admissionRequests).toEqual(
                 expect.arrayContaining([{ status: 200 }]),
               );
-              const relation = await source!.readRelation(accountExecutor, {
-                sourceInstanceId,
-                entryRef: input.entryRef,
-              });
               if (
                 continuation.kind !== 'settled' ||
                 !('review' in continuation.result) ||
@@ -1499,13 +1619,6 @@ it(
               expect(committedComments).toMatchObject([{ structural: {
                 accountId, reviewId: review.reviewId, sessionId: started.sessionId,
               } }]);
-              expect(relation).toMatchObject({
-                kind: 'read',
-                admittedReview: review,
-                linkedSessions: expect.arrayContaining([
-                  expect.objectContaining({ sessionId: started.sessionId }),
-                ]),
-              });
               expect(transcript.length).toBeGreaterThan(0);
               const row = source!.artifacts.read(review.reviewId);
               expect(row?.ownerAccountId).toBe(accountId);
@@ -1519,8 +1632,28 @@ it(
                 reviewId: review.reviewId,
                 requestedBy: { actorKind: 'person', accountId },
               });
+              expect(ReviewArtifactBodyV1Schema.parse(readArtifactBody(review.reviewId)).rounds)
+                .toMatchObject([{ ordinal: 1, state: 'completed', reviewedHead: headSha }]);
+              // Back on a Machine signed in as this person, their client reads the pull request.
+              await signMachineIn({ accountId, credentials: requesterTerminalCredentials });
+              const relation = await source!.readRelation(accountExecutor, {
+                sourceInstanceId,
+                entryRef: input.entryRef,
+              });
+              expect(relation).toMatchObject({
+                kind: 'read',
+                admittedReview: review,
+                linkedSessions: expect.arrayContaining([
+                  expect.objectContaining({ sessionId: started.sessionId }),
+                ]),
+              });
               expect(refusals).toEqual([
                 expect.objectContaining({ ok: false, errorCode: 'account_role_overrides_unavailable' }),
+              ]);
+              expect(askedActions).toEqual([
+                TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1,
+                TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1,
+                TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1,
               ]);
               expect(transportFailures).toEqual([]);
               expect(spawn.failures).toEqual([]);
@@ -1528,6 +1661,7 @@ it(
             }
           });
         } finally {
+          daemonWork.abort();
           sessionNetworkPeers.clear();
           for (const manager of runManagers) await manager.dispose();
           for (const session of parentSessions) await session.close();

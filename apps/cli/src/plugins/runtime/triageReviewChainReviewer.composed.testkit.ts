@@ -133,6 +133,7 @@ export const CHAIN_SESSION_AGENT_IDENTITY = {
 // This is the external reviewer/model answer. The host Review profile still
 // prepares the real captured comparison and parses this answer normally.
 const answer = JSON.stringify({
+  reviewOutcome: 'complete',
   summary: 'The captured comparison was reviewed.',
   findings: [{
     id: 'chain-finding',

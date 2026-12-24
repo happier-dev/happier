@@ -84,6 +84,7 @@ import {
   GITHUB_AUTHENTICATED_USER_RESPONSE,
   GITHUB_PULL_REQUEST_RESPONSE,
   GITHUB_REPOSITORY_RESPONSE,
+  githubChangedFile,
 } from '../../../../../packages/plugins/scm-github/src/triage/__fixtures__/githubResponses';
 
 type RuntimeOptions = NonNullable<
@@ -103,6 +104,8 @@ export async function createTriageGithubChainSource(
     credentials: StoredCredentials;
     baseSha: string;
     headSha: string;
+    changedPath: string;
+    readPullRequestPatch: (headSha: string) => string;
     runtimeOptions?: RuntimeOptions;
     happyHomeDir?: string;
     controller?: Parameters<
@@ -348,6 +351,18 @@ export async function createTriageGithubChainSource(
       },
     },
     base: { ...GITHUB_PULL_REQUEST_RESPONSE.base, sha: options.baseSha },
+    changed_files: 1,
+  };
+  const readChangedFiles = () => {
+    const patch = options.readPullRequestPatch(pullRequest.head.sha);
+    return [{
+      ...githubChangedFile({
+        filename: options.changedPath,
+        additions: patch.match(/^\+/gm)?.length ?? 0,
+        deletions: patch.match(/^-/gm)?.length ?? 0,
+      }),
+      patch,
+    }];
   };
   const githubFetch = vi.spyOn(nativeHttp, 'loadUndici').mockResolvedValue({
     ...http,
@@ -381,10 +396,20 @@ export async function createTriageGithubChainSource(
         return http.Response.json({ ...pullRequest, pull_request: {} });
       if (
         url.pathname ===
-        `/repos/${GITHUB_FIXTURE_OWNER}/${GITHUB_FIXTURE_REPOSITORY}/pulls/${pullRequest.number}`
+          `/repositories/${GITHUB_FIXTURE_REPOSITORY_ID}/pulls/${pullRequest.number}` ||
+        url.pathname ===
+          `/repos/${GITHUB_FIXTURE_OWNER}/${GITHUB_FIXTURE_REPOSITORY}/pulls/${pullRequest.number}`
       ) {
         return http.Response.json(pullRequest);
       }
+      if (url.pathname.endsWith(`/pulls/${pullRequest.number}/files`))
+        return http.Response.json(readChangedFiles());
+      if (url.pathname.endsWith(`/compare/${options.baseSha}...${pullRequest.head.sha}`))
+        return http.Response.json({
+          base_commit: { sha: options.baseSha },
+          merge_base_commit: { sha: options.baseSha },
+          files: readChangedFiles(),
+        });
       if (url.pathname === '/graphql')
         return http.Response.json({ data: { nodes: [] } });
       throw new Error(`Unexpected GitHub fixture URL ${url.pathname}`);
@@ -418,9 +443,11 @@ export async function createTriageGithubChainSource(
       };
     }),
   );
-  const runtime = await runWithServerHttpBaseUrl(origin, () =>
+  const openRuntime = (replaceExisting: boolean) => runWithServerHttpBaseUrl(origin, () =>
     createAuthoredAdmittedPluginRuntimeFixture({
-      plugins: [...plugins, ...(options.additionalPlugins ?? [])],
+      plugins: [...plugins, ...(options.additionalPlugins ?? [])].map(
+        plugin => ({ ...plugin, replaceExisting }),
+      ),
       ...(options.happyHomeDir ? { happyHomeDir: options.happyHomeDir } : {}),
       controller,
       async resolveContributes(happyHomeDir) {
@@ -444,8 +471,14 @@ export async function createTriageGithubChainSource(
       },
     }),
   );
+  let runtime = await openRuntime(false);
   return {
-    runtime,
+    get runtime() { return runtime; },
+    /** The daemon reopens its plugins under the sign-in now stored on this Machine. */
+    async reopenRuntime() {
+      await runtime.dispose();
+      runtime = await openRuntime(true);
+    },
     accountStorageDependencies,
     collectionBoundaries,
     githubRequests,

@@ -3852,7 +3852,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     ...resolveSessionMetadataCryptoFromCredentials(accountCredentials),
                     serverId: accountServerId,
                     // The Home this runtime talks to, from the host: the signed root is spent only there.
-                    ...(tokenRootAdmitted && sessionCredentialsHomeServerIdentityId ? { serverIdentityId: sessionCredentialsHomeServerIdentityId } : {}),
+                    ...(sessionCredentialsHomeServerIdentityId ? { serverIdentityId: sessionCredentialsHomeServerIdentityId } : {}),
                     serverHttpBaseUrl: requester?.serverHttpBaseUrl ?? notificationServerHttpBaseUrl,
                     ...(accountOperation ? { savedSecretOperationContext: accountOperation } : {}),
                 }),
