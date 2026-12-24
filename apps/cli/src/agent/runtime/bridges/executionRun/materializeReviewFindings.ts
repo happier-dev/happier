@@ -41,7 +41,10 @@ export function readReviewFindingsMaterializationError(
 function titleFindingByFirstSentence<T extends Readonly<{ title: string; summary: string }>>(finding: T): T {
   if (!finding.summary.startsWith(finding.title)) return finding;
   const [, sentence, rest] = /^([^\n]+?)[.!?]\s+(?=[\p{Lu}`'"(])([\s\S]+)$/u.exec(finding.summary) ?? [];
-  return sentence && rest && sentence.length < finding.title.length ? { ...finding, title: sentence, summary: rest } : finding;
+  if (sentence && rest && sentence.length < finding.title.length) return { ...finding, title: sentence, summary: rest };
+  // The title stands on its own line over the text: the text need not repeat it.
+  const below = /^\s*\n\s*(\S[\s\S]*)$/u.exec(finding.summary.slice(finding.title.length))?.[1];
+  return below ? { ...finding, summary: below } : finding;
 }
 
 /** Both bounded completion and retained turns persist through the incumbent ReviewComment owner. */

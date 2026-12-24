@@ -327,7 +327,7 @@ export function createReviewRunCommentService(deps: Readonly<{
               runId: producingRunId, reviewerId,
               ...(scope.workspace ? { machineId: scope.workspace.machineId } : {}),
               ...(producingSessionId ? { sessionId: producingSessionId } : {}) } } : {}),
-            anchor, snapshot, body: [finding.title, finding.summary, finding.whyItMatters, finding.evidence, finding.suggestion].filter(Boolean).join('\n\n'),
+            anchor, snapshot, body: [finding.title, finding.summary === finding.title ? undefined : finding.summary, finding.whyItMatters, finding.evidence, finding.suggestion].filter(Boolean).join('\n\n'),
             authorIntent: record(intentInput)?.reviewCommentAuthorIntent === 'open' ? 'open' : 'propose', fingerprint,
             linkedRefs: [...(pullRequestUrl ? [{ kind: 'pullRequest' as const, url: pullRequestUrl }] : []), ...(params.run ? [{ kind: 'executionRun' as const, id: producingRunId }] : []), ...(producingSessionId ? [{ kind: 'session' as const, id: producingSessionId }] : [])],
             clientMutationId: `review-finding:${createHash('sha256').update(mutationSource).digest('hex')}`,

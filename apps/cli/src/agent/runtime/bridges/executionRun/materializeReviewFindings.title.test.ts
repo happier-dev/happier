@@ -22,6 +22,8 @@ it('titles a finding with its first sentence when a review tool gives one paragr
   expect(await materializedFinding({ title: 'Totals drop a line. The loop stops early.',
     summary: 'Totals drop a line. The loop stops early.\n\nUse len(items).' })).toEqual({
     title: 'Totals drop a line', summary: 'The loop stops early.\n\nUse len(items).' });
+  expect(await materializedFinding({ title: 'Compare the owner', summary: 'Compare the owner\n\n`!=` lets strangers in.' }))
+    .toEqual({ title: 'Compare the owner', summary: '`!=` lets strangers in.' });
 });
 
 it('keeps a title its reviewer wrote', async () => {
