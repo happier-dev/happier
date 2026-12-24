@@ -61,8 +61,8 @@ describe('private requester Account context on an external Action', () => {
       installationId: 'installation', serverIdentityId: 'home', installationPrivateKey: installation.secretKey, includeInvocation: true as const };
     const { provenRequest, ...opened } = requester.openExternalActionRequesterAccountContextV1(receive)!;
     expect(opened).toEqual({ credentials, invocation });
-    // An own encrypted request also proves that it came from a device of theirs.
-    expect(verifyRequesterAccountKeyProofV1({ ...provenRequest, proof: provenRequest.proof, accepts: accountProofKeys })).toBe(mode === 'e2ee');
+    // A device that holds Account keys also proves that the request came from it, in either Account mode.
+    expect(verifyRequesterAccountKeyProofV1({ ...provenRequest, proof: provenRequest.proof, accepts: accountProofKeys })).toBe(true);
     expect(JSON.stringify(sealed)).not.toContain('acme.switch');
     expect(requester.openExternalActionRequesterAccountContextV1({ ...receive,
       authorization: { ...sealed, binding: { ...sealed.binding, requestId: 'other' } } })).toBeNull();
