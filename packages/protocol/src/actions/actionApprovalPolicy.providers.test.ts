@@ -68,6 +68,33 @@ describe('Provider Settings present-user approval policy', () => {
       }
     }, 60_000,
   );
+  it.each(['providers.connections.enabled.set'] as const)(
+    'takes %s typed at the person’s own command line as their yes, unless their settings ask', async actionId => {
+      const { getActionSpec } = await import('./actionSpecs.js');
+      const { resolveActionApprovalRouting } = await import('./actionApprovalPolicy.js');
+      const { ActionsSettingsV1Schema } = await import('./actionSettings.js');
+      const spec = getActionSpec(actionId);
+      const typed = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+      // The same command, delivered to a computer under the person's signed request.
+      const delivered = { ...typed, externalActionExecutionAuthorization: { v: 1, token: 'signed-root', binding: {
+        serverIdentityId: 'home', accountId: 'person', custodianAccountId: 'person', authentication: { kind: 'account', tokenEpoch: 1 },
+        accountEncryptionMode: 'plain', actionId, requestId: 'typed', target: { kind: 'machine', machineId: 'theirs' }, machineId: 'theirs',
+        installationId: 'installation', requestEnvelopeDigest: '0'.repeat(64) } } } as const;
+      const asks = ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] } } });
+      for (const context of [typed, delivered]) {
+        for (const settings of [undefined, ActionsSettingsV1Schema.parse({ v: 1 })]) {
+          const decision = resolveActionApprovalRouting({ actionId, spec, context, settings });
+          expect(decision.required).toBe(false);
+          expect(decision.uiConfirmationRequired).toBeFalsy();
+        }
+        expect(resolveActionApprovalRouting({ actionId, spec, context, settings: asks }).required).toBe(true);
+      }
+      for (const context of [{ surface: 'agent', authority: 'account_automation' }, { surface: 'cli', authority: 'account_automation' },
+        { ...typed, actionCaller: { kind: 'session', sessionId: 'asking', starterDepth: 0, turnDepth: 0 } }] as const) {
+        expect(resolveActionApprovalRouting({ actionId, spec, context }).required).toBe(true);
+      }
+    }, 60_000,
+  );
   it('does not promote Session RPC authority into the person’s direct UI decision', async () => {
     const { getActionSpec } = await import('./actionSpecs.js');
     const { resolveActionApprovalRouting } = await import('./actionApprovalPolicy.js');

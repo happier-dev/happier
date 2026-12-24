@@ -239,6 +239,7 @@ function providerSpec<Id extends ProviderActionIdV1>(id: Id, title: string, summ
   return {
     id, approvalPolicy: { uiConfirmation: options.confirm ? 'policy' : 'direct',
       ...(id === 'providers.models.experimental.confirm' ? { retainUiFieldIntent: true } : {}),
+      ...(id === 'providers.connections.enabled.set' ? { directSurfaces: ['cli' as const] } : {}),
     }, approval: { result: 'required' }, title, safety: options.danger ? 'danger' : 'safe',
     ...(id === 'providers.connections.update' ? { safetyForInput: (input: unknown) => {
       const parsed = inputs['providers.connections.update'].safeParse(input);

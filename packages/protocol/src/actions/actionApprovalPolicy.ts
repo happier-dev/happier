@@ -107,7 +107,11 @@ export function originalPersonAwaitsLiveResult(spec: ActionSpec, ctx: ActionExec
 }
 
 function isOwnUiInvocation(actionId: ActionSettingsActionId, ctx?: ApprovalInvocationContext | null): boolean {
-  if (ctx?.surface !== 'ui' || ctx.callerSurface === 'foreign_session_html') return false;
+  return ctx?.surface === 'ui' && ctx.callerSurface !== 'foreign_session_html' && isOwnPersonInvocation(actionId, ctx);
+}
+
+/** The person's own press or command, here or delivered under their signed request. */
+function isOwnPersonInvocation(actionId: ActionSettingsActionId, ctx: ApprovalInvocationContext): boolean {
   if (isPresentUserHostInvocation(ctx)) return true;
   const builtIn = asBuiltInActionId(actionId);
   return builtIn !== null && isHomeAdmittedPresentUserHostInvocation(ctx, builtIn);
@@ -301,7 +305,9 @@ function requiresDefaultApprovalFloor(
   }
   if (safety === 'danger') {
     if (surface.kind === 'ambiguous') return true;
-    if (policy?.directSurfaces?.includes(surface.surface)) return false;
+    // A command that the person typed themselves is their yes; a command line without a present person still asks.
+    if (policy?.directSurfaces?.includes(surface.surface)
+      && (surface.surface !== 'cli' || !!ctx && isOwnPersonInvocation(actionId, ctx))) return false;
     // General RPC remains an internal transport surface. These new semantic
     // filesystem methods are directly reachable effect entry points, however,
     // and use the same configurable Ask-first owner as their other surfaces.
