@@ -9,11 +9,13 @@ import { RECONCILIATION } from './machine/schemas.js';
 
 const contributionRef = { pluginId: 'happier.machine.railway', localId: 'railway' };
 const launch = { environmentId: 'environment-one' };
-const input = { operationId: 'build-one', input: { launch: { provider: contributionRef, schemaVersion: 1, choices: launch },
-  cli: { identity: 'public-release:0.3.0', versionId: '0.3.0', binaryPath: '/opt/happier/cli/happier',
-    installScript: 'cp payload "$HOME/installed-cli"; exit 0', files: [{ path: 'payload', contentsBase64: 'Q0xJ' }] },
+const operationId = 'build-one';
+/** The CLI lands where the prepared guest is asked for it, inside this test's own guest home. */
+const buildInput = (vendor: Readonly<{ home: string }>) => ({ operationId, input: { launch: { provider: contributionRef, schemaVersion: 1, choices: launch },
+  cli: { identity: 'public-release:0.3.0', versionId: '0.3.0', binaryPath: vendor.home + '/installed-cli',
+    installScript: 'cp payload "$HOME/installed-cli"; chmod 700 "$HOME/installed-cli"; exit 0', files: [{ path: 'payload', contentsBase64: 'Q0xJ' }] },
   setupScript: 'test "$(cat "$HOME/installed-cli")" = CLI; printf setup > "$HOME/setup-finished"',
-} };
+} });
 function services(request: typeof fetch, waitForNativeObservation: () => Promise<void>): PluginTestServicesFixture {
   // Substitute only credential custody and Railway's GraphQL/files transport.
   return {
@@ -34,7 +36,7 @@ describe('Railway preparation through public Actions', () => {
   it('builds a clean guest, installs credential-free files, runs setup, checkpoints, launches and verifies both deletions', async () => {
     const vendor = railwayVendor(), kit = await kitFor(vendor.request);
     try {
-      const result = MachineProvisionerPreparationBuildResultV1Schema.parse(await kit.invokeAction('prepare-build', input, { surface: 'plugin' }));
+      const result = MachineProvisionerPreparationBuildResultV1Schema.parse(await kit.invokeAction('prepare-build', buildInput(vendor), { surface: 'plugin' }));
       expect(result.kind).toBe('ready');
       if (result.kind !== 'ready') throw new Error('Preparation did not finish');
       expect(readFileSync(vendor.home + '/installed-cli', 'utf8')).toBe('CLI');
@@ -43,7 +45,7 @@ describe('Railway preparation through public Actions', () => {
       const artifact = result.artifact;
       expect(artifact.value).toMatchObject({ environmentId: launch.environmentId, checkpointId: 'checkpoint-one',
         launch: { environmentId: launch.environmentId, checkpoint: expect.stringContaining('happier-prepared-') } });
-      const inspected = MachineProvisionerPreparationInspectResultV1Schema.parse(await kit.invokeAction('prepare-inspect', { operationId: input.operationId, launch }, { surface: 'plugin' }));
+      const inspected = MachineProvisionerPreparationInspectResultV1Schema.parse(await kit.invokeAction('prepare-inspect', { operationId, launch }, { surface: 'plugin' }));
       expect(inspected).toEqual(result);
       const acquired = RECONCILIATION.result.parse(await kit.invokeAction('acquire', { managedId: 'session-one', launch: artifact.value.launch }, { surface: 'plugin' }));
       expect(acquired).toMatchObject({ kind: 'bound' });
@@ -63,9 +65,9 @@ describe('Railway preparation through public Actions', () => {
     const vendor = railwayVendor(); vendor.loseCreate();
     const kit = await kitFor(vendor.request);
     try {
-      const result = await kit.invokeAction('prepare-build', input, { surface: 'plugin' });
-      expect(result).toMatchObject({ kind: 'unknown', code: 'railway_preparation_create_unconfirmed', nativeOperationRef: { value: { operationId: input.operationId } } });
-      expect(await kit.invokeAction('prepare-inspect', { operationId: input.operationId, launch }, { surface: 'plugin' }))
+      const result = await kit.invokeAction('prepare-build', buildInput(vendor), { surface: 'plugin' });
+      expect(result).toMatchObject({ kind: 'unknown', code: 'railway_preparation_create_unconfirmed', nativeOperationRef: { value: { operationId } } });
+      expect(await kit.invokeAction('prepare-inspect', { operationId, launch }, { surface: 'plugin' }))
         .toMatchObject({ kind: 'unknown', code: 'railway_preparation_create_unconfirmed' });
       expect(vendor.calls.filter(call => call.query.includes('sandboxCreate('))).toHaveLength(1);
     } finally { await kit.dispose(); vendor.cleanup(); }
@@ -79,7 +81,7 @@ describe('Railway preparation through public Actions', () => {
     };
     const kit = await kitFor(request);
     try {
-      const result = MachineProvisionerPreparationBuildResultV1Schema.parse(await kit.invokeAction('prepare-build', input, { surface: 'plugin' }));
+      const result = MachineProvisionerPreparationBuildResultV1Schema.parse(await kit.invokeAction('prepare-build', buildInput(vendor), { surface: 'plugin' }));
       expect(result).toMatchObject({ kind: 'unknown', code: 'credential_unavailable', nativeOperationRef: { value: { sandboxId: 'sandbox-one' } } });
       if (result.kind !== 'unknown') throw new Error('Missing paid resource identity');
       const cleanupKit = await kitFor(vendor.request);
@@ -94,7 +96,7 @@ describe('Railway preparation through public Actions', () => {
     const vendor = railwayVendor(); vendor.setStatus('FAILED');
     const kit = await kitFor(vendor.request);
     try {
-      const result = MachineProvisionerPreparationBuildResultV1Schema.parse(await kit.invokeAction('prepare-build', input, { surface: 'plugin' }));
+      const result = MachineProvisionerPreparationBuildResultV1Schema.parse(await kit.invokeAction('prepare-build', buildInput(vendor), { surface: 'plugin' }));
       expect(result).toMatchObject({ kind: 'unknown', code: 'railway_sandbox_failed', nativeOperationRef: { value: { sandboxId: 'sandbox-one' } } });
       if (result.kind !== 'unknown') throw new Error('Missing validated guest identity');
       expect(await kit.invokeAction('prepare-destroy', { nativeOperation: result.nativeOperationRef }, { surface: 'plugin' })).toEqual({ kind: 'confirmed' });
@@ -106,8 +108,8 @@ describe('Railway preparation through public Actions', () => {
     const vendor = railwayVendor(); vendor.loseCheckpoint();
     const kit = await kitFor(vendor.request);
     try {
-      expect(await kit.invokeAction('prepare-build', input, { surface: 'plugin' })).toMatchObject({ kind: 'unknown' });
-      const recovered = MachineProvisionerPreparationInspectResultV1Schema.parse(await kit.invokeAction('prepare-inspect', { operationId: input.operationId, launch }, { surface: 'plugin' }));
+      expect(await kit.invokeAction('prepare-build', buildInput(vendor), { surface: 'plugin' })).toMatchObject({ kind: 'unknown' });
+      const recovered = MachineProvisionerPreparationInspectResultV1Schema.parse(await kit.invokeAction('prepare-inspect', { operationId, launch }, { surface: 'plugin' }));
       expect(recovered).toMatchObject({ kind: 'failed', code: 'railway_preparation_guest_cleanup_required', nativeOperationRef: { value: { sandboxId: 'sandbox-one', checkpointId: 'checkpoint-one' } } });
       if (recovered.kind !== 'failed') throw new Error('Missing cleanup reference');
       expect(await kit.invokeAction('prepare-destroy', { nativeOperation: recovered.nativeOperationRef }, { surface: 'plugin' })).toEqual({ kind: 'confirmed' });
@@ -120,7 +122,7 @@ describe('Railway preparation through public Actions', () => {
   it('does not claim deletion while Railway still lists the checkpoint', async () => {
     const vendor = railwayVendor(), kit = await kitFor(vendor.request);
     try {
-      const built = MachineProvisionerPreparationBuildResultV1Schema.parse(await kit.invokeAction('prepare-build', input, { surface: 'plugin' }));
+      const built = MachineProvisionerPreparationBuildResultV1Schema.parse(await kit.invokeAction('prepare-build', buildInput(vendor), { surface: 'plugin' }));
       if (built.kind !== 'ready') throw new Error('Missing ready artifact');
       vendor.deferCheckpointDelete(true);
       expect(await kit.invokeAction('prepare-destroy', { artifact: built.artifact }, { surface: 'plugin' })).toMatchObject({ kind: 'pending' });
@@ -137,7 +139,7 @@ describe('Railway preparation through public Actions', () => {
       if (waits === 1) vendor.setStatus('RUNNING'); else vendor.disappearGuest();
     });
     try {
-      expect(await kit.invokeAction('prepare-build', input, { surface: 'plugin' })).toMatchObject({ kind: 'ready' });
+      expect(await kit.invokeAction('prepare-build', buildInput(vendor), { surface: 'plugin' })).toMatchObject({ kind: 'ready' });
       expect(vendor.present).toBe(false);
       expect(waits).toBe(2);
       expect(vendor.calls.filter(call => call.query.includes('sandboxCreate('))).toHaveLength(1);
@@ -149,7 +151,7 @@ describe('Railway preparation through public Actions', () => {
     const vendor = railwayVendor(); vendor.checkpointMismatch(true);
     const kit = await kitFor(vendor.request);
     try {
-      expect(await kit.invokeAction('prepare-build', input, { surface: 'plugin' })).toMatchObject({ kind: 'unknown',
+      expect(await kit.invokeAction('prepare-build', buildInput(vendor), { surface: 'plugin' })).toMatchObject({ kind: 'unknown',
         code: 'railway_checkpoint_identity_mismatch', nativeOperationRef: { value: { sandboxId: 'sandbox-one', checkpointKey: expect.stringContaining('happier-prepared-') } } });
       expect(vendor.calls.some(call => call.query.includes('sandboxCheckpointDelete('))).toBe(false);
     } finally { await kit.dispose(); vendor.cleanup(); }
@@ -158,7 +160,7 @@ describe('Railway preparation through public Actions', () => {
   it('refuses a mismatched checkpoint deletion id without deleting another cache entry', async () => {
     const vendor = railwayVendor(), kit = await kitFor(vendor.request);
     try {
-      const built = MachineProvisionerPreparationBuildResultV1Schema.parse(await kit.invokeAction('prepare-build', input, { surface: 'plugin' }));
+      const built = MachineProvisionerPreparationBuildResultV1Schema.parse(await kit.invokeAction('prepare-build', buildInput(vendor), { surface: 'plugin' }));
       if (built.kind !== 'ready') throw new Error('Missing ready artifact');
       const foreign = { ...built.artifact, value: { ...built.artifact.value, checkpointId: 'foreign-checkpoint' } };
       expect(await kit.invokeAction('prepare-destroy', { artifact: foreign }, { surface: 'plugin' }))
@@ -172,7 +174,7 @@ describe('Railway preparation through public Actions', () => {
     vendor.abortFiles(() => controller.abort());
     const kit = await kitFor(vendor.request);
     try {
-      const result = MachineProvisionerPreparationBuildResultV1Schema.parse(await kit.invokeAction('prepare-build', input, { surface: 'plugin', signal: controller.signal }));
+      const result = MachineProvisionerPreparationBuildResultV1Schema.parse(await kit.invokeAction('prepare-build', buildInput(vendor), { surface: 'plugin', signal: controller.signal }));
       expect(result).toMatchObject({ kind: 'unknown', nativeOperationRef: { value: { sandboxId: 'sandbox-one' } } });
       if (result.kind !== 'unknown') throw new Error('Missing interrupted operation');
       expect(await kit.invokeAction('prepare-destroy', { nativeOperation: result.nativeOperationRef }, { surface: 'plugin' })).toEqual({ kind: 'confirmed' });
@@ -183,9 +185,9 @@ describe('Railway preparation through public Actions', () => {
   it.each(['prepare-build', 'prepare-inspect', 'prepare-destroy'])('preserves typed host refusals through %s', async action => {
     const error = new PluginError({ code: 'plugin_fetch_interceptor_failed' });
     const kit = await kitFor(async () => { throw error; });
-    const nativeOperation = { contributionRef, schemaVersion: 1, value: { operationId: input.operationId, environmentId: launch.environmentId } };
+    const nativeOperation = { contributionRef, schemaVersion: 1, value: { operationId, environmentId: launch.environmentId } };
     try {
-      await expect(kit.invokeAction(action, action === 'prepare-build' ? input : { nativeOperation }, { surface: 'plugin' })).rejects.toMatchObject({ data: error.data });
+      await expect(kit.invokeAction(action, action === 'prepare-build' ? buildInput({ home: '/home/guest' }) : { nativeOperation }, { surface: 'plugin' })).rejects.toMatchObject({ data: error.data });
     } finally { await kit.dispose(); }
   });
 });
