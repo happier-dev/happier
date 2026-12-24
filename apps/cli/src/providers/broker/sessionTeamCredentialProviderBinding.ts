@@ -697,6 +697,7 @@ export async function openSessionTeamCredentialProviderBinding(input: Readonly<{
     signal: input.signal,
     openBroker: input.openBroker,
     openTunnel: input.openTunnel,
+    ...(input.beginBrokerRequest ? { beginBrokerRequest: input.beginBrokerRequest } : {}),
     ...(input.exposeEndpoint ? { exposeEndpoint: input.exposeEndpoint } : {}),
   });
 }

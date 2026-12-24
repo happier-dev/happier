@@ -957,6 +957,33 @@ describe('createProviderBrokerMachineCarrierTunnelOpen', () => {
     await expect(transport?.handshakeProvider?.()).rejects.toMatchObject({ code: 'broker_binding_changed' });
   });
 
+  it('reaches the other computer again after it returns at a new address', async () => {
+    const dialed: unknown[] = [];
+    const closed: number[] = [];
+    const openHttpTunnel = vi.fn<DaemonMachineIrohRuntime['openHttpTunnel']>(async (_transport, endpoint) => {
+      const dial = dialed.push(endpoint.directAddresses);
+      return { localPort: 41_001, localCapability: 'c'.repeat(64), remoteEndpointId: targetEndpoint,
+        observedPath: 'direct' as const, close: async () => { closed.push(dial); } };
+    });
+    const open = createProviderBrokerMachineCarrierTunnelOpen({
+      accountId: 'account-worker', localMachineId: 'machine-worker',
+      runtime: { endpoint: { endpointId: initiatorEndpoint }, openHttpTunnel },
+      resolveTrustRoots: () => [root], nowMs: () => 200,
+    });
+    const moved = brokerOpen(authority(), { endpoint: { endpointId: targetEndpoint, directAddresses: ['10.0.0.2:9999'] } });
+    const refreshBrokerOpen = vi.fn(async () => moved).mockResolvedValueOnce(brokerOpen());
+    await open({ brokerOpen: brokerOpen(), openedForThisDial: true, refreshBrokerOpen });
+    const nextStream = openHttpTunnel.mock.calls[0]?.[0].handshakeProvider;
+    await nextStream?.();
+    await nextStream?.();
+    expect(dialed).toEqual([['10.0.0.2:7777']]);
+    await nextStream?.();
+    await nextStream?.();
+    // One dial teaches the native endpoint the new address; the listener the Agent uses stays open.
+    expect(dialed).toEqual([['10.0.0.2:7777'], ['10.0.0.2:9999']]);
+    expect(closed).toEqual([2]);
+  });
+
   it('settles acknowledged retirement even if private control close fails', async () => {
     let opened = 0;
     let controlClosed = false;

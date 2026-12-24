@@ -166,7 +166,7 @@ export function createProviderBrokerMachineCarrierTunnelOpen(input: Readonly<{
       );
     }
 
-    const endpoint = brokerOpen.target.endpoint;
+    let endpoint = brokerOpen.target.endpoint;
     /** Withdrawal stops ordinary streams before any remote retirement work. */
     let releasing = false;
 
@@ -235,6 +235,16 @@ export function createProviderBrokerMachineCarrierTunnelOpen(input: Readonly<{
         const verified = verifyAuthority(freshAuthority, (input.nowMs ?? Date.now)(), freshAuthority);
         if (!verified.valid) {
           throw new MachineCarrierError(verified.reasonCode, 'Fresh Provider broker authority was rejected.');
+        }
+        // A restarted computer keeps its identity but can return at another
+        // address. The open tunnel redials the one it started with; the shared
+        // native endpoint learns the new one from this dial.
+        if (!isDeepStrictEqual(freshOpen.target.endpoint, endpoint)) {
+          const moved = await awaitMachineCarrierTunnelOpen(input.runtime.openHttpTunnel({
+            alpn: MACHINE_ALPN, remoteEndpointId: payload.target.endpointId, flow: 'provider_broker', handshake,
+          }, freshOpen.target.endpoint), signal);
+          await moved.close();
+          endpoint = freshOpen.target.endpoint;
         }
         signal?.throwIfAborted();
         if (readmittedSession) priorSessionAuthority = SignedProviderBrokerModelRouteGrantV1Schema.parse(freshAuthority);

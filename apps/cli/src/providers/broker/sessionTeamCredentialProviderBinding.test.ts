@@ -264,10 +264,12 @@ describe('Session Team credential Provider binding', () => {
       await once(server, 'listening');
       onTestFinished(() => new Promise<void>(resolve => { server.close(() => resolve()); }));
     }
-    const worker = await openExactSessionTeamCredentialProviderBinding({
+    const recorded: unknown[] = [];
+    const worker = await openSessionTeamCredentialProviderBinding({
       consumer, machineId: 'worker-1', agentId: 'codex',
-      selection: { ...row.selection, descriptor: row.descriptor, application: row.application,
-        sourceRevision: row.sourceRevision, sourceFacts: row.sourceFacts, brokerMachineId: 'broker-1' },
+      agentTargetKey: row.selection.agentTargetKey, modelId: row.selection.modelId,
+      binding: { v: 1, slot: { kind: 'provider_model' }, resourceId: 'resource-1', expectedResourceRevision: 3, deliveryMode: 'brokered' },
+      readCatalog: async () => [row], beginBrokerRequest: () => denial => { recorded.push(denial); },
       lease: lease({ v: 1, adapterVersion: 1, prepare: prepareSpawnEnv, materialize: materializeBrokerAuthoritySpawnEnv },
         'openai-responses', 'authorization'),
       materializationBaseDir: '/tmp/happier-team-borrowed-pool', signal: new AbortController().signal,
@@ -296,6 +298,7 @@ describe('Session Team credential Provider binding', () => {
           retire: async () => {}, close: async () => {} };
       },
     });
+    if (!worker) throw new Error('Expected the pool binding');
     const agentCredential = worker.environmentOverlay.find(entry => entry.name === 'BROKER_AUTHORITY')?.value;
     const endpointUrl = worker.providerBinding.upstream.normalizedUrl;
     const send = async () => await fetch(`${endpointUrl}/responses`, {
@@ -311,6 +314,8 @@ describe('Session Team credential Provider binding', () => {
       expect(denial.headers.get('x-happier-provider-broker-pool-usage-event')).toBeNull();
       const body = await denial.text();
       expect(body).not.toMatch(/upstream-(resource|team|owner)/u);
+      // The person reads why from this record, never from the Agent's own wording.
+      expect(recorded).toEqual([null, { v: 1, resourceId: 'resource-1', reasonCode: 'access_removed' }]);
       expect(observations).toEqual(['Home:account-1']);
       disposition.allowed = true;
       expect(await (await send()).text()).toBe('borrowed output');
