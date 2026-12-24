@@ -5,9 +5,11 @@ import type {
 
 import type { BitbucketSourceRuntime } from './authorization.js';
 import { readBitbucketBuildsPage } from '../detail/reads.js';
+import { readBitbucketCommitOid } from '../identity.js';
 import { admitBitbucketEntryInvocation } from './invocationAdmission.js';
 import { observeBitbucketEntry } from './observeEntry.js';
 import { buildBitbucketBuildFact } from './observations.js';
+import { buildBitbucketComparisonSource } from './prepareReviewWorkspace.js';
 
 /**
  * Bitbucket Cloud V1 never concludes absence.
@@ -54,8 +56,13 @@ export async function getBitbucketSourceEntry(
   if (observation.kind !== 'present') return observation;
 
   const fact = buildBitbucketBuildFact(builds.ok ? builds.value.rollup : null);
-  return fact === null ? observation : {
-    ...observation,
+  const baseOid = readBitbucketCommitOid(observation.snapshot.reviewRevision?.baseSha);
+  const headOid = readBitbucketCommitOid(observation.snapshot.reviewRevision?.headSha);
+  const present = baseOid === null || headOid === null ? observation : { ...observation,
+    comparisonSource: buildBitbucketComparisonSource({ instance: input.instance, localRef: input.localRef,
+      lastKnownLocator: input.lastKnownLocator, repositoryKey: admitted.route.repositoryKey, revision: { baseOid, headOid } }) };
+  return fact === null ? present : {
+    ...present,
     snapshot: { ...observation.snapshot, facts: [...observation.snapshot.facts, fact] },
   };
 }

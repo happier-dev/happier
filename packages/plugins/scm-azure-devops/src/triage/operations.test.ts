@@ -1547,6 +1547,18 @@ describe('Azure DevOps Triage get', () => {
     expect(missing.result.failure.code).toBe('azure-devops/not-found-or-forbidden');
   });
 
+  it('names the exact comparison a Review of this pull request reads', async () => {
+    const pinned = { baseOid: 'a'.repeat(40), headOid: 'b'.repeat(40) };
+    const { result } = await get(pullRequestRoute({ body: pullRequest(17, {
+      lastMergeSourceCommit: { commitId: pinned.headOid }, lastMergeTargetCommit: { commitId: pinned.baseOid },
+    }) }), scopeFor());
+    if (result.kind !== 'present') throw new Error('expected present');
+    expect(result.comparisonSource).toMatchObject({ kind: 'pullRequest', locator: {
+      providerId: 'azure-devops', repository: 'acme/Payments/checkout', number: 17, ...pinned,
+      sourceAction: { action: { localId: 'triage-list-iteration-changes' }, input: { comparison: pinned } },
+    } });
+  });
+
   it('reports no involvement for a viewer who neither authored nor was asked to review', async () => {
     const { result } = await get(
       pullRequestRoute({

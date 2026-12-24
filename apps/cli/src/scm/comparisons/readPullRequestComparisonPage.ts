@@ -2,7 +2,7 @@ import * as z from 'zod/mini';
 import { createActionExecuteFailureError, isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { FileChangeKind, ScmComparison, ScmComparisonSource } from '@happier-dev/protocol';
 import { ScmPullRequestChangedFilesPageV1Schema, ScmPullRequestHeadEvidenceV1Schema, type ScmPullRequestChangedFilesPageV1 } from '@happier-dev/protocol/scm/comparison';
-import type { GitComparisonFile } from './readGitComparisonFiles';
+import { readGitComparisonFiles, type GitComparisonFile } from './readGitComparisonFiles';
 
 export type PullRequestComparisonSourceAction = NonNullable<Extract<ScmComparisonSource, { kind: 'pullRequest' }>['locator']['sourceAction']>;
 
@@ -83,6 +83,8 @@ function projectRow(row: ScmPullRequestChangedFilesPageV1['rows'][number]): Host
 
 export async function readPullRequestComparison(input: Readonly<{
   source: Extract<ScmComparisonSource, { kind: 'pullRequest' }>; readPage?: ReadPullRequestComparisonPage;
+  /** A checkout that may hold both commits; it supplies patch text the source does not publish. */
+  cwd?: string;
 }>): Promise<HostedComparison> {
   const files: HostedFile[] = []; const reasons: string[] = [];
   let before: string | undefined; let after: string | undefined;
@@ -90,7 +92,7 @@ export async function readPullRequestComparison(input: Readonly<{
   let freshness: ScmComparison['freshness'] = 'unknown';
   let continuation: string | undefined; let totalFileCount: number | null | undefined;
   const continuations = new Set<string>(); const paths = new Set<string>();
-  let deliveredCount = 0; let completed = false;
+  let deliveredCount = 0; let completed = false; let attested = true;
   if (!input.source.locator.sourceAction || !input.readPage) return { files, reasons: ['Configured pull-request source Action is unavailable'], state: 'unavailable', freshness };
   try {
     do {
@@ -102,6 +104,7 @@ export async function readPullRequestComparison(input: Readonly<{
       }
       const page = ScmPullRequestChangedFilesPageV1Schema.parse(response);
       const facts = page.comparison;
+      attested &&= facts.locator !== undefined;
       if (!facts.locator) reasons.push('Pull-request source did not attest the selected locator');
       else if (!matchesPullRequestLocator(input.source.locator, facts.locator)) {
         reasons.push('Pull-request source locator does not match the selected comparison'); break;
@@ -145,6 +148,13 @@ export async function readPullRequestComparison(input: Readonly<{
     // Without any evidence the refusal is the result. A later page's refusal keeps the usable prefix and names itself.
     if (isActionExecuteFailure(error) && !files.length) throw error;
     reasons.push(error instanceof Error ? error.message : 'Pull-request source could not be read');
+  }
+  if (input.cwd && before && after && attested && freshness === 'current' && files.some((file) => file.unavailableReason)) {
+    // The source attested both immutable commits, so the checkout's diff between them is this same comparison.
+    const local = await readGitComparisonFiles({ cwd: input.cwd, before, after, env: { GIT_NO_LAZY_FETCH: '1' } });
+    if (local.enumerationComplete && !local.reasons.length) {
+      return { before, after, ...(pullRequest ? { pullRequest } : {}), files: local.files, reasons: [], freshness, state: 'complete' };
+    }
   }
   return { before, after, ...(pullRequest ? { pullRequest } : {}), files, reasons: [...new Set(reasons)], freshness,
     state: completed && !reasons.length ? 'complete' : files.length ? 'incomplete' : 'unavailable' };

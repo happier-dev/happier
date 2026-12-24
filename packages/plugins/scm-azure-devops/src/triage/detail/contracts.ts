@@ -7,6 +7,7 @@ import {
   defineProtocolUnion,
   defineProtocolUtf8String,
 } from '@happier-dev/plugin-sdk/protocol';
+import { ScmPullRequestChangedFilesPageV1ProtocolSchema, ScmPullRequestHeadEvidenceV1ProtocolSchema } from '@happier-dev/plugin-sdk/scm';
 import {
   MAX_TRIAGE_ROUTING_TOKEN_UTF8_BYTES_V1,
   TriageConfiguredSourceConnectedAccountInstanceV1Schema,
@@ -33,6 +34,15 @@ import {
  * everything at once with no cursor at all. Flattening those into one page shape
  * would require inventing the two positions Azure does not issue.
  */
+
+/** Native detail Action ids shared by the mounted detail body and agent callers. */
+export const AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS = Object.freeze({
+  readIterations: 'triage-read-iterations',
+  listCommits: 'triage-list-commits',
+  listIterationChanges: 'triage-list-iteration-changes',
+  readPolicies: 'triage-read-policies',
+  readThreads: 'triage-read-threads',
+});
 
 const AzureBooleanSchema = defineProtocolUnion([
   defineProtocolLiteral(true),
@@ -77,12 +87,13 @@ const RoutingTokenSchema = defineProtocolUtf8String({
 /** Azure's own continuation token, carried verbatim and never constructed. */
 const ContinuationTokenSchema = defineProtocolString({ minLength: 1 });
 
-const entryInput = defineProtocolObject({
+const azureEntryShape = {
   v: defineProtocolLiteral(1),
   instance: TriageConfiguredSourceConnectedAccountInstanceV1Schema,
   localRef: TriageSourceEntryLocalRefV1Schema,
   routingToken: RoutingTokenSchema,
-}, { policy: 'closed' });
+} as const;
+const entryInput = defineProtocolObject(azureEntryShape, { policy: 'closed' });
 
 const AzureDetailUnavailableSchema = defineProtocolObject({
   kind: defineProtocolLiteral('unavailable'),
@@ -161,11 +172,10 @@ export type AzureCommitsResultV1 = ReturnType<typeof AzureCommitsResultV1Schema.
 
 /* --------------------------------------------------------- iteration changes */
 
+const CommitOidSchema = defineProtocolString({ pattern: '^[a-f0-9]{40}$' });
+
 const azureIterationChangesInputShape = {
-  v: defineProtocolLiteral(1),
-  instance: TriageConfiguredSourceConnectedAccountInstanceV1Schema,
-  localRef: TriageSourceEntryLocalRefV1Schema,
-  routingToken: RoutingTokenSchema,
+  ...azureEntryShape,
   /**
    * The real iteration the detail root selected. It is an input rather than a
    * second read: one iteration owner per mounted body, and both consuming tabs
@@ -181,6 +191,14 @@ export const AzureIterationChangesInputV1Schema = defineProtocolUnion([
     /** Both are provider-issued. A half-position is invalid, not completed locally. */
     skip: CountSchema,
     top: CountSchema,
+  }, { policy: 'closed' }),
+  /** The comparison a Review captures: its live head, or the files between two exact commits. */
+  defineProtocolObject({
+    ...azureEntryShape,
+    comparison: defineProtocolUnion([
+      defineProtocolLiteral('head'),
+      defineProtocolObject({ baseOid: CommitOidSchema, headOid: CommitOidSchema }, { policy: 'closed' }),
+    ]),
   }, { policy: 'closed' }),
 ]);
 export type AzureIterationChangesInputV1 = ReturnType<
@@ -217,6 +235,8 @@ export const AzureIterationChangesResultV1Schema = defineProtocolUnion([
     omittedRowCount: CountSchema,
     projectionTruncated: AzureBooleanSchema,
   }, { policy: 'closed' }),
+  ScmPullRequestHeadEvidenceV1ProtocolSchema,
+  ScmPullRequestChangedFilesPageV1ProtocolSchema,
   AzureDetailUnavailableSchema,
 ]);
 export type AzureIterationChangesResultV1 = ReturnType<

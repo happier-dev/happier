@@ -9,6 +9,7 @@ import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
 import { executeTriageReviewWorkspaceActionV1, projectTriageSourceInvocationFailureV1 } from '@happier-dev/triage-sources/runtime';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import type {
+  TriageGetInputV1,
   TriagePrepareReviewWorkspaceInputV1,
   TriagePrepareReviewWorkspaceResultV1,
   TriageSourceFailureV1,
@@ -49,6 +50,26 @@ type BitbucketPreparedReview = Readonly<{
   sourceTip: BitbucketPreparedSourceTip;
   pullRequest: Readonly<{ number: number }>;
 }>;
+
+/** The exact comparison a Review captures, served by the detail diff read. */
+export function buildBitbucketComparisonSource(input: Readonly<{
+  instance: TriageGetInputV1['instance'];
+  localRef: TriageGetInputV1['localRef'];
+  lastKnownLocator: TriageGetInputV1['lastKnownLocator'];
+  repositoryKey: string;
+  revision: Readonly<{ baseOid: string; headOid: string }>;
+}>) {
+  const { kindId, collisionScope, entryId } = input.localRef;
+  return {
+    kind: 'pullRequest' as const,
+    locator: { providerId: BITBUCKET_SCM_HOSTING_PROVIDER_LOCAL_ID, repository: input.repositoryKey,
+      number: Number(entryId), ...input.revision, sourceAction: {
+        action: { pluginId: BITBUCKET_PLUGIN_ID, localId: BITBUCKET_TRIAGE_DETAIL_ACTION_IDS.readDiff },
+        input: { v: 1, instance: input.instance, lastKnownLocator: input.lastKnownLocator,
+          localRef: { kindId, collisionScope, entryId }, comparison: input.revision },
+      } },
+  };
+}
 
 function projectAdmissionFailure(
   failure: TriageSourceFailureV1,
@@ -225,16 +246,10 @@ export async function prepareBitbucketReviewWorkspace(
   if (review.kind !== 'authorized') return review;
   const { prepared, pinned } = review;
   if (prepared === null) return { kind: 'refused', reason: 'pullRequestMoved' };
-  const comparison = pinned === undefined ? undefined : {
-    kind: 'pullRequest' as const,
-    locator: { providerId: BITBUCKET_SCM_HOSTING_PROVIDER_LOCAL_ID, repository: admitted.route.repositoryKey,
-      number: prepared.pullRequest.number, ...pinned, sourceAction: {
-      action: { pluginId: BITBUCKET_PLUGIN_ID, localId: BITBUCKET_TRIAGE_DETAIL_ACTION_IDS.readDiff },
-      input: { v: 1, instance: input.instance, lastKnownLocator: input.lastKnownLocator,
-        localRef: { kindId: input.entryRef.kindId, collisionScope: input.entryRef.collisionScope, entryId: input.entryRef.entryId },
-        comparison: pinned },
-    } },
-  };
+  const comparison = pinned === undefined ? undefined : buildBitbucketComparisonSource({
+    instance: input.instance, localRef: input.entryRef, lastKnownLocator: input.lastKnownLocator,
+    repositoryKey: admitted.route.repositoryKey, revision: pinned,
+  });
 
   const materialized = await executeTriageReviewWorkspaceActionV1({
     actions: runtime.actions,

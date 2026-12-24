@@ -630,7 +630,8 @@ async function captureComparison(input: CaptureScmComparisonInput): Promise<Capt
       return captured.treeSha;
     };
     if (source.kind === 'pullRequest') {
-      const hosted = await readPullRequestComparison({ source, readPage: input.readPullRequestComparisonPage });
+      const hosted = await readPullRequestComparison({ source, readPage: input.readPullRequestComparisonPage,
+        cwd: context?.detection.rootPath ?? undefined });
       before = hosted.before; after = hosted.after; files = [...hosted.files];
       pullRequest = hosted.pullRequest;
       reasons.push(...hosted.reasons); state = hosted.state; freshness = hosted.freshness;

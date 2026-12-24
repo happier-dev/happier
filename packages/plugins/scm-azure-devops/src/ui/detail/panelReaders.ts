@@ -484,6 +484,7 @@ export function useAzureIterationChanges(
       if (parsed.data.kind === 'unavailable') {
         return { kind: 'failed' as const, failure: parsed.data.failure };
       }
+      if (parsed.data.kind !== 'iterationChanges') return { kind: 'failed' as const, failure: UNREADABLE_RESULT };
       const page = parsed.data;
       return {
         kind: 'page' as const,

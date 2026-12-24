@@ -379,6 +379,33 @@ describe('Azure iteration changes plane', () => {
     expect(settled).not.toHaveProperty('nextTop');
   });
 
+  it('answers a Review comparison with every changed file between the exact commits', async () => {
+    const pinned = { baseOid: 'c'.repeat(40), headOid: 'a'.repeat(40) };
+    const seam = harness((url) => {
+      if (new URL(url).pathname.endsWith('/iterations')) return collection([
+        { id: 1, sourceRefCommit: { commitId: 'd'.repeat(40) }, commonRefCommit: { commitId: 'e'.repeat(40) } },
+        { id: 2, sourceRefCommit: { commitId: pinned.headOid }, commonRefCommit: { commitId: 'b'.repeat(40) } },
+      ]);
+      if (!url.includes('/iterations/2/changes')) return undefined;
+      return url.includes('$skip=0')
+        ? { body: { changeEntries: [
+          { changeType: 'edit', item: { path: '/src/a.ts' } }, { changeType: 'add', item: { path: '/src', isFolder: true } },
+        ], nextSkip: 100, nextTop: 100 } }
+        : { body: { changeEntries: [{ changeType: 'add', item: { path: '/src/b.ts' } }], nextSkip: 0, nextTop: 0 } };
+    });
+    const read = async (comparison: unknown) => AzureIterationChangesResultV1Schema.parse(
+      await listAzureDevOpsIterationChanges(planeInput({ comparison }), seam.context),
+    );
+    const locator = { providerId: 'azure-devops', repository: 'acme/Payments/checkout', number: PULL_REQUEST_ID };
+    expect(await read(pinned)).toMatchObject({
+      kind: 'changedFiles', rows: [{ path: 'src/a.ts', status: 'modified' }, { path: 'src/b.ts', status: 'added' }],
+      comparison: { locator, ...pinned, beforeOid: 'b'.repeat(40), totalFileCount: 2, enumeratedFileCount: 2,
+        freshness: 'current', inventory: 'complete', content: 'incomplete' },
+    });
+    expect(await read('head')).toEqual({ kind: 'pullRequestHead', locator, headOid: 'a'.repeat(40) });
+    expect(await read({ ...pinned, headOid: 'f'.repeat(40) })).toMatchObject({ kind: 'unavailable' });
+  });
+
   it('uses compareTo=0 while never path-addressing iteration 0', async () => {
     const seam = harness(() => undefined);
     // A `0` iteration id is refused by the published input shape, before a URL

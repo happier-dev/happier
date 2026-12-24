@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -56,6 +56,29 @@ describe('hosted comparison unified evidence', () => {
       after: pinned.headOid, state: 'complete', files: [{ path: 'admitted.ts' }],
     });
     expect(await readPullRequestComparisonHead({ source, readPage })).toMatchObject({ headOid: liveHead });
+  });
+
+  it('reads missing patch text from the checkout that holds the same two commits', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'happier-pr-local-'));
+    try {
+      const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.test', ...args], { cwd, encoding: 'utf8' }).trim();
+      git('init', '-q');
+      writeFileSync(join(cwd, 'a.ts'), 'old\n'); git('add', '.'); git('commit', '-qm', 'one');
+      const beforeOid = git('rev-parse', 'HEAD');
+      writeFileSync(join(cwd, 'a.ts'), 'new\n'); git('commit', '-qam', 'two');
+      const headOid = git('rev-parse', 'HEAD');
+      const locator = { providerId: 'azure-devops', repository: 'org/project/repo', number: 17 };
+      const read = (head: string) => readPullRequestComparison({ cwd,
+        source: { kind: 'pullRequest', locator: { ...locator, sourceAction: { action: { pluginId: 'p', localId: 'l' }, input: {} } } },
+        readPage: async () => ({ kind: 'changedFiles', omittedRowCount: 0, projectionTruncated: false,
+          rows: [{ path: 'a.ts', status: 'modified', diffAvailable: false, evidence: { state: 'unavailable', reason: 'provider_patch_missing' } }],
+          comparison: { beforeOid, baseOid: beforeOid, headOid: head, locator, totalFileCount: 1, enumeratedFileCount: 1,
+            freshness: 'current', inventory: 'complete', content: 'incomplete', reasons: [] } }) });
+      const local = await read(headOid);
+      expect(local).toMatchObject({ state: 'complete', reasons: [], before: beforeOid, after: headOid, files: [{ path: 'a.ts' }] });
+      expect(local.files[0]?.unifiedDiff).toContain('+new');
+      expect(await read('d'.repeat(40))).toMatchObject({ state: 'incomplete', files: [{ path: 'a.ts', unavailableReason: 'provider_patch_missing' }] });
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
   });
 
   it('frames renamed provider fragments with lossless Git paths', async () => {

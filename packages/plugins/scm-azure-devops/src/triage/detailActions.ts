@@ -12,6 +12,7 @@ import type {
   TriageSourceFailureV1,
 } from '@happier-dev/triage-protocol/v1';
 
+import { AZURE_DEVOPS_SCM_HOSTING_PROVIDER_LOCAL_ID } from '../azureDevopsContracts.js';
 import { resolveAzureConfiguredOrigin } from './configuration.js';
 import {
   AzureCommitsInputV1Schema,
@@ -25,6 +26,7 @@ import {
   type AzurePoliciesResultV1,
   type AzureThreadsResultV1,
 } from './detail/contracts.js';
+import { readAzureComparison } from './detail/comparison.js';
 import {
   AZURE_CHANGES_PAGE_SIZE_V1,
   readAzureCommitsPage,
@@ -62,14 +64,7 @@ import type { AzureDevOpsApiClient, AzurePullRequestRow } from './types.js';
  * eventually do.
  */
 
-/** Native detail Action ids shared by the mounted detail body and agent callers. */
-export const AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS = Object.freeze({
-  readIterations: 'triage-read-iterations',
-  listCommits: 'triage-list-commits',
-  listIterationChanges: 'triage-list-iteration-changes',
-  readPolicies: 'triage-read-policies',
-  readThreads: 'triage-read-threads',
-});
+export { AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS } from './detail/contracts.js';
 
 /**
  * How long one mounted detail read may take before this source stops waiting.
@@ -410,11 +405,27 @@ export async function listAzureDevOpsIterationChanges(
   }, context);
   if (!authorized.ok) return unavailable(authorized.failure);
   try {
+  if ('comparison' in parsed.data) {
+    const { comparison } = parsed.data;
+    const proof = await proveAzureDetailPullRequest(authorized);
+    if (!proof.ok) return unavailable(proof.failure);
+    // The proof read refuses a pull request whose own repository key is not this routing token.
+    const repository = parsed.data.routingToken;
+    if (comparison === 'head') {
+      const headOid = proof.row.lastMergeSourceCommitId;
+      return headOid === null ? unavailable(malformedPullRequest()) : { kind: 'pullRequestHead', headOid,
+        locator: { providerId: AZURE_DEVOPS_SCM_HOSTING_PROVIDER_LOCAL_ID, repository, number: proof.row.pullRequestId } };
+    }
+    return await readAzureComparison({
+      address: authorized.address, repository, row: proof.row, revision: comparison,
+    }, authorized.dependencies);
+  }
+  const { iterationId } = parsed.data;
   const [proof, read] = await Promise.all([
     proveAzureDetailPullRequest(authorized),
     readAzureIterationChangesPage({
       ...authorized.address,
-      iterationId: parsed.data.iterationId,
+      iterationId,
       skip: 'skip' in parsed.data ? parsed.data.skip : 0,
       top: 'top' in parsed.data ? parsed.data.top : AZURE_CHANGES_PAGE_SIZE_V1,
     }, authorized.dependencies),
@@ -425,7 +436,7 @@ export async function listAzureDevOpsIterationChanges(
   const { next } = read.value;
   return fitActionResultSequenceV1(read.value.rows, (rows, omittedByEnvelope) => Object.freeze({
     kind: 'iterationChanges' as const,
-    iterationId: parsed.data.iterationId,
+    iterationId,
     rows,
     // Present together or absent together: half a position is an offset the
     // caller would have to complete by guessing.

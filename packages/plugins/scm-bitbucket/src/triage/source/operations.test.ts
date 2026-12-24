@@ -1066,6 +1066,23 @@ describe('Bitbucket get', () => {
     expect(requests.some(request => request.url === next || /\/commit\/[^/]+\//u.test(request.url))).toBe(false);
   });
 
+  it('names the exact comparison a Review of this pull request reads', async () => {
+    const pinned = { baseOid: `c07d5b21f4ae${'0'.repeat(28)}`, headOid: `3f6c1a8e9b24${'0'.repeat(28)}` };
+    const { connectedAccounts } = createConnectedAccountsStub({ accounts: [{ accountId: 'account-1' }] });
+    const { http } = createHttpStub(routeBitbucket({
+      '/commit/c07d5b21f4ae': { body: { hash: pinned.baseOid } }, '/commit/3f6c1a8e9b24': { body: { hash: pinned.headOid } },
+    }));
+    const result = TriageGetResultV1Schema.parse(await getBitbucketSourceEntry(createRuntime(connectedAccounts, http), {
+      v: 1, instance: configuredInstance(),
+      localRef: { kindId: 'pull-request', collisionScope: `bitbucket:${REPOSITORY_UUID}`, entryId: '42' },
+      lastKnownLocator: { v: 1, routingToken: 'example-workspace/deploy-tools' },
+    }));
+    expect(result).toMatchObject({ kind: 'present', comparisonSource: { kind: 'pullRequest', locator: {
+      repository: 'example-workspace/deploy-tools', number: 42, ...pinned,
+      sourceAction: { action: { localId: 'triage-read-diff' }, input: { comparison: pinned } },
+    } } });
+  });
+
   it('reads one pull request authoritatively through its exact configured instance', async () => {
     const { connectedAccounts } = createConnectedAccountsStub({
       accounts: [{ accountId: 'account-1' }],

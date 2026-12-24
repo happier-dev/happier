@@ -50,6 +50,7 @@ import {
 import { decodeAzureScanContinuation, encodeAzureScanContinuation } from './continuation.js';
 import { decodeAzureConnectionData, decodeAzurePullRequestRow, readRecord, readString } from './decode.js';
 import { AZURE_DEVOPS_TRIAGE_PURPOSE } from './descriptor.js';
+import { buildAzureComparisonSource } from './detail/comparison.js';
 import { createAzureSourceFailure, projectAzureSourceFailure } from './failureProjection.js';
 import { classifyAzureDevOpsTransportFailure } from './failures.js';
 import { isAzureGuid } from './identity.js';
@@ -734,7 +735,11 @@ export async function runAzureTriageGet(input: Readonly<{
   const { observation } = projectAzureEntryObservation({ reread, viewerId: viewer.viewerId, origin, localRef });
   if (observation.kind !== 'present' || observation.repository === undefined || reread.kind !== 'resolved') return observation;
   const { row, scope } = reread;
-  return { ...observation, snapshot: { ...observation.snapshot, pullRequestAutomation: {
+  const routingToken = observation.locator.routingToken;
+  const comparisonSource = routingToken === undefined ? null : buildAzureComparisonSource({
+    instance: request.instance, localRef, repository: observation.repository.repository, routingToken, row,
+  });
+  return { ...observation, ...(comparisonSource === null ? {} : { comparisonSource }), snapshot: { ...observation.snapshot, pullRequestAutomation: {
     number: row.pullRequestId,
     eventLocalId: AZURE_DEVOPS_PULL_REQUEST_EVENT_ID,
     repositoryInput: {
