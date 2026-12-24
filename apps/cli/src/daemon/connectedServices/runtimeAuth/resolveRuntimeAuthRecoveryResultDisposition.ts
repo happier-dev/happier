@@ -45,7 +45,7 @@ export type RuntimeAuthRecoveryResultDisposition =
     }>
     | Readonly<{ kind: 'terminal'; reason: string; nextRetryAtMs?: number; multiProviderPoolRecoveryV1?: MultiProviderPoolRecoveryV1 }>;
 
-function resolveEarliestFutureWaitCandidateMs(
+export function resolveEarliestFutureWaitCandidateMs(
     candidates: ReadonlyArray<number | null>,
     nowMs: number,
 ): number | null {

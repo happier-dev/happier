@@ -25,7 +25,7 @@ import {
   readRuntimeAuthRecoverySwitchResult,
   resolveRuntimeAuthRecoveryProof,
 } from './resolveRuntimeAuthRecoveryOutcome';
-import { resolveRuntimeAuthRecoveryResultDisposition } from './resolveRuntimeAuthRecoveryResultDisposition';
+import { DEFAULT_USAGE_LIMIT_RECOVERY_BACKOFF_MS, resolveEarliestFutureWaitCandidateMs, resolveRuntimeAuthRecoveryResultDisposition } from './resolveRuntimeAuthRecoveryResultDisposition';
 import { sanitizeConnectedServiceDiagnosticString } from './sanitizeConnectedServiceDiagnosticString';
 import { sanitizeConnectedServiceRuntimeFailureClassification } from './sanitizeConnectedServiceRuntimeFailureClassification';
 import { readRuntimeAuthFailureReportSourceIdentity } from './runtimeAuthFailureReportIdentity';
@@ -1101,15 +1101,20 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
           errorClassification: intent.lastErrorClassification,
           failureKind: intent.classification.kind,
         });
+        // One account's wait asks that account whenever it is checked. The failure's own handler
+        // compares the exact credential revision, which every token refresh changes.
+        const continueAfterReset = intent.classification.kind === 'usage_limit'
+          && intent.classification.groupId === null
+          && intent.classification.quotaScope === 'account' ? deps.continueAfterUsageLimitReset : undefined;
+        const resetAtMs = intent.classification.resetsAtMs ?? null;
+        const probeRequired = Boolean(continueAfterReset) && !(resetAtMs !== null && resetAtMs <= this.#nowMs());
+        const keepAccountWait = () => ({
+          status: 'wait' as const, lastError: intent.lastError,
+          nextRetryAtMs: resolveEarliestFutureWaitCandidateMs([intent.nextRetryAtMs, resetAtMs], this.#nowMs())
+            ?? this.#nowMs() + DEFAULT_USAGE_LIMIT_RECOVERY_BACKOFF_MS,
+          intent: { ...intent, status: 'waiting' as const, attemptCount: Math.max(0, intent.attemptCount - 1) },
+        });
         try {
-          const accountWait = intent.classification.kind === 'usage_limit'
-            && intent.classification.groupId === null
-            && intent.classification.quotaScope === 'account';
-          const resetAtMs = intent.classification.resetsAtMs;
-          const dueAccountReset = accountWait && typeof resetAtMs === 'number'
-            && Number.isFinite(resetAtMs) && resetAtMs <= this.#nowMs();
-          const probeRequired = accountWait && !dueAccountReset && context.reason === 'quota_observed';
-          const continueAfterReset = dueAccountReset || probeRequired ? deps.continueAfterUsageLimitReset : undefined;
           const continuingAfterReset = Boolean(continueAfterReset);
           const alreadyAwaitingContinuationProof = continuingAfterReset
             && intent.lastError === 'usage_limit_continuation_awaiting_provider_outcome';
@@ -1128,10 +1133,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
                 interruptedOriginId: intent.attemptId ?? this.#keyForIntent(intent),
               });
           if (probeRequired && asRecord(result)?.status === 'not_ready') {
-            return {
-              status: 'wait' as const, nextRetryAtMs: intent.nextRetryAtMs, lastError: intent.lastError,
-              intent: { ...intent, status: 'waiting', attemptCount: Math.max(0, intent.attemptCount - 1) },
-            };
+            return keepAccountWait();
           }
           if (asRecord(result)?.status === 'continuation_cancelled') {
             return { status: 'terminal' as const, lastError: 'usage_limit_continuation_cancelled', intent: {
@@ -1311,6 +1313,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
           if (!errorClassification.retryable) {
             return { status: 'terminal' as const, lastError: errorClassification.kind };
           }
+          if (probeRequired) return keepAccountWait();
           // S2: a connection-level endpoint outage thrown during the recovery fetch
           // (ECONNREFUSED / socket hang up / reset = `network`) is a degraded local condition, not a
           // provider failure. Group lease contention likewise waits for local coordination without

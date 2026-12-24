@@ -672,7 +672,11 @@ Registered Session `check_now` controls route a current daemon-owned intent to
 the Machine's existing recovery endpoint, including for active Sessions. The
 current failure fingerprint qualifies that route; a superseded attempt cannot
 capture a new failure's check. An unavailable daemon check retains its custody
-instead of starting another provider-local scheduler.
+instead of starting another provider-local scheduler. The wait of one connected
+account asks that account at every check, by the person, a new limit reading or
+the timer, so a token refresh in between doesn't end it. Before the reset it
+continues only when the provider is ready; otherwise, or after a temporary error,
+it keeps its reset time, or tries again after the unknown-reset backoff.
 
 After local daemon-state publication, runtime-auth recovery re-arms persisted
 deadlines and initial in-band attempts restored from a previous process. Initial
