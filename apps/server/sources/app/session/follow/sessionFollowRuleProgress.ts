@@ -627,6 +627,7 @@ export function sessionFollowInputFrontiers(delivery: SessionFollowInputV1) {
 export type SessionFollowInputRelation = SessionFollowDeliveredColumns & Readonly<{
     destinationSessionId: string; sourceSessionId: string | null; relation: string; attachedAt: Date;
     policyJson: string;
+    setByAnotherPerson: boolean;
     sourceKey?: string;
     deliveredWorkflowRunRevision?: number | null;
     deliveredExecutionRunTerminalEventId?: string | null;

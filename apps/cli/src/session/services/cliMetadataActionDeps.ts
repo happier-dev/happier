@@ -15,6 +15,7 @@ import { VoiceProviderContributionSchema } from '@happier-dev/protocol/plugins/c
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { withCliPromptLibraryArtifactReader } from '@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks';
 import { SessionUpdatePostInputV1Schema, workerDeliverablesBelongToSessionV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { projectSessionManagerSourceKeyPreparationV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import type { SessionFollowSourceKeyPreparationResultV1, ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import type { updateSessionStateFieldForTarget } from '@/session/services/updateSessionStateFieldForTarget';
@@ -132,6 +133,7 @@ export function createCliMetadataActionDeps(
       const { setSessionManager } = await import("@/session/transport/http/sessionsHttp");
       const mutate = () => setSessionManager({
         token: credentials.token, sessionId, managerSessionId, expectedManagerSessionId,
+        ...(isUnapprovedWorkForAnotherPersonV1(context) ? { setByAnotherPerson: true } : {}),
         ...(signal ? { signal } : {}),
         resolveAuthorizationHeaders: (request) => resolveServerRequestHeaders(context, 'session.manager.set', request),
       });

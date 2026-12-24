@@ -9,7 +9,11 @@ import { SessionAwarenessPresentationStateV1Schema } from '../awareness/presenta
 const SessionIdV1Schema = asProtocolZod(SessionIdSchema);
 
 /** V1 identity and mutation envelopes are closed; relation membership grants no rights. */
-export const SessionManagerV1Schema = lazyZodSchema(() => z.strictObject({ sessionId: SessionIdV1Schema }));
+export const SessionManagerV1Schema = lazyZodSchema(() => z.strictObject({
+  sessionId: SessionIdV1Schema,
+  /** Only on a creation request: the daemon started the Session for another person than its owner. */
+  setByAnotherPerson: zMini.optional(z.literal(true)),
+}));
 export type SessionManagerV1 = z.infer<typeof SessionManagerV1Schema>;
 
 export const SessionManagedSessionsV1Schema = lazyZodSchema(() => z.strictObject({
@@ -36,6 +40,12 @@ export const SessionManagerSetRequestV1Schema = lazyZodSchema(() => z.strictObje
   expectedManagerSessionId: zMini.nullable(SessionIdV1Schema),
 }));
 export type SessionManagerSetRequestV1 = z.infer<typeof SessionManagerSetRequestV1Schema>;
+
+/** What a host sends to Home: the Action's request, and whether it ran for another person than the Account's own. */
+export const SessionManagerSetBodyV1Schema = lazyZodSchema(() => z.strictObject({
+  ...SessionManagerSetRequestV1Schema.shape,
+  setByAnotherPerson: SessionManagerV1Schema.shape.setByAnotherPerson,
+}));
 
 export const SessionManagerSetActionInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(SessionManagerSetRequestV1Schema, {
   sessionId: SessionIdV1Schema,

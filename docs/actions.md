@@ -7983,8 +7983,18 @@ records which turn a spoken request started, but its app-server never sends that
 it keeps one for `thread/realtime/list` only when its `realtime_frames_local` feature is on,
 which is off by default. The task text Codex does send marks words as the person's even when
 nobody spoke them, so it is not evidence.
-Wakes from followed work and from `session.wake.schedule` name no requester yet, so an
-App Action in such a turn is refused until the owner sends a message.
+A wake from followed work counts as the Session owner's request when the owner, or work running for
+the owner, set the follow. When someone else set it in a shared Session, the wake names nobody. The same
+holds for the lead a Session reports to, when another person chose it, or when a turn or Workflow of
+theirs did: the daemon tells Home so when it starts the helper Session or sets its lead
+(`setByAnotherPerson`). A question that a lead passes up wakes the higher lead without a relation, so there
+Home checks every lead on the way up. Home stores that with the relation and states it in the input's receipt
+(`followSetByAnotherPerson`), unless a follow or rule of the owner's own asks for the same delivery.
+The turn's cause then says `fromAnotherPerson`, and the turn is treated like one of the other person's:
+App Actions, changes to the owner's Account and the owner's other Sessions are refused. An Action that
+needs a person's confirmation is refused too, because there is nobody named to ask. The owner's next
+message is the owner's request again. Setting the same follow again changes nothing, so an owner who
+wants another person's follow to count as their own removes it and sets it. A wake from `session.wake.schedule` names the person whose turn scheduled it.
 When only the Session's or Workflow's approval profile asks, the App cannot know it. The
 daemon first has Home choose the App, by the rule that would deliver the call, so opening another
 App to approve can't move it. The live approval names that App (`answeringApp`), and the call goes
@@ -10141,7 +10151,8 @@ which acts for the person at that App; the inventory test in
 `actionExecutor.accountChanges.test.ts` fails without an answer. When it is `true`, the core executor
 refuses work that names another person with `permission_denied` before it prepares anything or asks
 anyone, also when the owner waived the Ask, for a host child, and for an Ask the Agent files itself. The
-Account owner's own work, work that names nobody, and an Action the owner approved are unchanged.
+Account owner's own work, work that names nobody (unless its cause says `fromAnotherPerson`), and an Action
+the owner approved are unchanged.
 Decide by whose signature writes and where the row lies, not by the Action's name: a shared Session's writes are
 signed for its owner, so a new or changed document lands with the owner, whoever asked for it. Answer `false` for
 the Session's own content, settings, checklist, Board and turns, for commands, files and processes on the computer,

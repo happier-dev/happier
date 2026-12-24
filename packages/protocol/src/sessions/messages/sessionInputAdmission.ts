@@ -1083,6 +1083,8 @@ export const SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1 = {
 const SESSION_FOLLOW_INPUT_RECEIPT_FIELDS_V1 = {
   ...SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1,
   followDeliveryV1: z.optional(z.lazy(() => SessionFollowReceiptDeliveryV1Schema)),
+  /** Home's own fact: someone other than the Session owner set a follow behind this input, so it names no requester. */
+  followSetByAnotherPerson: z.optional(z.literal(true)),
 };
 
 export const SessionInputAdmissionReceiptV1Schema = lazyZodSchema(() => z.discriminatedUnion('issuer', [

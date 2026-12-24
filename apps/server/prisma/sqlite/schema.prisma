@@ -2858,9 +2858,9 @@ enum SessionFollowDeliveredTurnStatus {
 ///
 /// The Home stores the authorized pair and the content-free
 /// frontier this destination has already consumed. It never stores source
-/// content, a delivery Account, a configuring author, runtime reachability, key
-/// readiness, a pause flag, or a Follow-specific generation: every one of those
-/// is derived by its own owner from current facts.
+/// content, a delivery Account, runtime reachability, key readiness, a pause
+/// flag, or a Follow-specific generation: every one of those is derived by its
+/// own owner from current facts.
 model SessionFollowEdge {
     /// SQL enforces exactly one source FK and its matching domain-qualified key.
     sourceKey            String
@@ -2877,6 +2877,8 @@ model SessionFollowEdge {
     /// Nullable unique projection enforces one manager on all three providers.
     /// SQL constraints require source identity for managers and null for followers.
     managerSourceSessionId String? @unique
+    /// Someone other than the destination Session's owner last set this relation. Its wakes name nobody.
+    setByAnotherPerson     Boolean @default(false)
     /// Strict FollowPolicyV1 JSON; no implicit policy for a new relation.
     policyJson            String
     deliveredTranscriptSeq     Int    @default(0)

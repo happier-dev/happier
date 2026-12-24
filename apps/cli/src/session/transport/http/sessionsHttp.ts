@@ -101,6 +101,7 @@ export async function applySessionOrganizationBatch(params: Readonly<{
 
 export async function setSessionManager(params: SessionManagerSetActionInputV1 & Readonly<{
   token: string;
+  setByAnotherPerson?: true;
   signal?: AbortSignal;
   resolveAuthorizationHeaders?: (request: Readonly<{ method: 'POST'; path: string; body: unknown }>) => Readonly<Record<string, string>> | null;
 }>): Promise<SessionManagerSetResultV1 | ActionCredentialScopeDeniedFailureV1> {
@@ -108,7 +109,8 @@ export async function setSessionManager(params: SessionManagerSetActionInputV1 &
     sessionId: params.sessionId, managerSessionId: params.managerSessionId, expectedManagerSessionId: params.expectedManagerSessionId,
   });
   const path = `/v1/sessions/${encodeSessionIdPathSegment(request.sessionId)}/manager`;
-  const body = { managerSessionId: request.managerSessionId, expectedManagerSessionId: request.expectedManagerSessionId };
+  const body = { managerSessionId: request.managerSessionId, expectedManagerSessionId: request.expectedManagerSessionId,
+    ...(params.setByAnotherPerson ? { setByAnotherPerson: true } : {}) };
   const authorizationHeaders = params.resolveAuthorizationHeaders?.({ method: 'POST', path, body })
     ?? (params.resolveAuthorizationHeaders ? null : { Authorization: `Bearer ${params.token}` });
   if (!authorizationHeaders) throw createExternalActionHeaderRefusalError();

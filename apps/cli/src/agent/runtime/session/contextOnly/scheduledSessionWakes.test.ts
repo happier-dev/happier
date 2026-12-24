@@ -99,6 +99,23 @@ it('delivers each person’s due wakes separately and names who scheduled them, 
   expect(delivered).toEqual([{ person: 'alice', wakes: ['owner-one', 'owner-two'] }, { person: 'bob', wakes: ['contributor'] }]);
 });
 
+it('keeps the owner’s own unnamed wake apart from one that another person set off', async () => {
+  vi.setSystemTime(new Date('2027-01-02T03:04:05.000Z'));
+  const sessionId = 'calling-session';
+  const wakes = openWakes();
+  for (const [requestId, cause] of [['own', {}], ['other', { fromAnotherPerson: true }]] as const) {
+    await wakes.control({ actionId: 'session.wake.schedule', sessionId, requestId, input: { inMinutes: 1 },
+      actionRequestAttributionV1: ActionRequestAttributionV1Schema.parse({ requestRef: requestId, requester: null, ...cause,
+        persona: { serverId: 'home', sessionId }, origin: null }) });
+  }
+  vi.setSystemTime(new Date('2027-01-02T03:05:05.000Z'));
+  const texts: string[] = [];
+  await wakes.flushDue(async ({ localId, text }) => { texts.push(text); return { status: 'accepted' as const, localId }; }, new AbortController().signal);
+  expect(texts).toHaveLength(1);
+  expect(texts[0]).toContain('own');
+  expect(texts[0]).not.toContain('other');
+});
+
 it('arms the idle deadline and waits for cancellation instead of waking for an edited schedule', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   vi.setSystemTime(new Date('2027-01-02T03:04:05.000Z'));

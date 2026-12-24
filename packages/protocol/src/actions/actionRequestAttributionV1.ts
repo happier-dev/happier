@@ -93,12 +93,13 @@ export function readActionPrincipalAccountIdV1(context: Pick<ActionExecutorConte
 
 /**
  * Work that names another person, such as their turn or a Workflow it started, and that the owner of the executing
- * Account didn't approve. Work that names nobody stays the owner's.
+ * Account didn't approve. Work that names nobody stays the owner's, unless its cause says another person set it off.
  */
 export function isUnapprovedWorkForAnotherPersonV1(context: RequesterContext | undefined): boolean {
-  const requesterAccountId = context?.actionCaller?.kind === 'host' ? undefined : context?.actionRequestAttributionV1?.requester?.accountId;
+  const cause = context?.actionCaller?.kind === 'host' ? undefined : context?.actionRequestAttributionV1;
+  const requesterAccountId = cause?.requester?.accountId;
   const principalAccountId = readActionPrincipalAccountIdV1(context);
-  if (!requesterAccountId || requesterAccountId === principalAccountId) return false;
+  if (!cause?.fromAnotherPerson && (!requesterAccountId || requesterAccountId === principalAccountId)) return false;
   return !principalAccountId || context?.presentUserApproval?.decidingAccountId !== principalAccountId;
 }
 
@@ -165,10 +166,12 @@ export function deriveSessionInputActionRequestAttributionV1(params: Readonly<{
     }
   }
   if (!params.persona) return undefined;
-  const accountId = deriveSessionMessageAuthorAccountIdV1(params);
+  // The owner's computer delivers a followed update, but a follow someone else set is not the owner's request.
+  const accountId = receipt.data.followSetByAnotherPerson ? null : deriveSessionMessageAuthorAccountIdV1(params);
   return materializeActionRequestAttributionV1({
     requestRef: params.requestRef,
     requester: accountId ? { serverId: params.persona.serverId, accountId } : null,
+    ...(receipt.data.followSetByAnotherPerson ? { fromAnotherPerson: true } : {}),
     persona: params.persona,
     origin: params.origin,
   });

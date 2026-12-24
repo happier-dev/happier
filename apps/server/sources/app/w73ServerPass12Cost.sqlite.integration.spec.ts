@@ -665,6 +665,7 @@ describe("W73-SERVER-P12 Single-Query inReadSnapshot, N+1 Batching, Bind-Ceiling
                 sourceKey,
                 relation: "follower",
                 attachedAt,
+                setByAnotherPerson: false,
                 policyJson: JSON.stringify({ v: 1 }),
                 deliveredTranscriptSeq: 0,
                 deliveredReadyEventSeq: 0,

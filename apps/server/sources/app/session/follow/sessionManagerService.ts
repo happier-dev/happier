@@ -23,6 +23,17 @@ export async function readSessionManagerInTx(tx: Tx, sessionId: string) {
     return tx.sessionFollowEdge.findUnique({ where: { managerSourceSessionId: sessionId, relation: 'manager' } });
 }
 
+/** Whether another person chose any lead on the way a question goes up from a worker to the lead that receives it. */
+export async function isSessionManagerPathSetByAnotherPersonInTx(tx: Tx, workerSessionId: string, leadSessionId: string): Promise<boolean> {
+    for (let sessionId = workerSessionId; sessionId !== leadSessionId;) {
+        const edge = await readSessionManagerInTx(tx, sessionId);
+        // A lead that changed since the question went up proves nothing, so the wake isn't the owner's.
+        if (!edge || edge.setByAnotherPerson) return true;
+        sessionId = edge.destinationSessionId;
+    }
+    return false;
+}
+
 /** Uses the committed Session presence verdict for the current reports-to receiver. */
 export async function readSessionManagerFinishedReceiverInTx(tx: Tx, sessionId: string) {
     const edge = await tx.sessionFollowEdge.findUnique({
@@ -57,6 +68,8 @@ export interface SessionManagerSetInput {
     sessionId: string;
     managerSessionId: string | null;
     expectedManagerSessionId: string | null;
+    /** The daemon acted as this Account for another person. */
+    setByAnotherPerson?: boolean;
     authentication: SessionAccessAuthentication;
 }
 export type SessionManagerSetResult = SessionManagerSetResultV1;
@@ -231,13 +244,15 @@ async function mutateSessionManagerInTx(tx: Tx, input: SessionManagerSetInput, c
     } else {
         const defaults = await readAccountFollowCreationPreferencesInTx(tx, input.accountId);
         const policyJson = JSON.stringify(FollowPolicyV1Schema.parse(defaults.managerPolicy));
+        const lead = await tx.session.findUniqueOrThrow({ where: { id: input.managerSessionId }, select: { accountId: true } });
+        const setByAnotherPerson = input.setByAnotherPerson === true || input.accountId !== lead.accountId;
         await tx.sessionFollowEdge.upsert({
             where: { managerSourceSessionId: input.sessionId },
             create: { relation: 'manager', sourceSessionId: input.sessionId, managerSourceSessionId: input.sessionId,
                 sourceKey: sourceKeyForSessionFollowSourceV1({ kind: 'session', sessionId: input.sessionId }),
-                policyJson,
+                policyJson, setByAnotherPerson,
                 destinationSessionId: input.managerSessionId, attachedAt: changedAt, ...seedCurrentState(child) },
-            update: { destinationSessionId: input.managerSessionId, attachedAt: changedAt, policyJson, ...seedCurrentState(child) },
+            update: { destinationSessionId: input.managerSessionId, attachedAt: changedAt, policyJson, setByAnotherPerson, ...seedCurrentState(child) },
             select: { sourceKey: true },
         });
     }

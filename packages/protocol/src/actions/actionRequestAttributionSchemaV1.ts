@@ -8,6 +8,8 @@ import { ActionRequestRequesterV1Schema } from './actionActorV1.js';
 export const ActionRequestAttributionV1Schema = lazyZodSchema(() => z.strictObject({
   requestRef: z.string().check(z.minLength(1)),
   requester: z.nullable(ActionRequestRequesterV1Schema),
+  /** Nobody is named, but another person than the Session owner is known to have caused it. */
+  fromAnotherPerson: z.optional(z.literal(true)),
   persona: SessionMessageRefV1Schema.shape.session,
   origin: z.nullable(CoordinationMessageRefV1Schema),
 }));

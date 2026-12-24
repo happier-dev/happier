@@ -21,7 +21,7 @@ type Store = z.infer<typeof StoreSchema>;
 const purpose = 'session_scheduled_wakes';
 /** The Agent sees its wake; who scheduled it stays with the host. */
 const agentWake = ({ actionRequestAttributionV1: _attribution, ...wake }: Store['wakes'][number]) => wake;
-const personOf = (wake: Store['wakes'][number]) => JSON.stringify(wake.actionRequestAttributionV1?.requester ?? null);
+const personOf = (wake: Store['wakes'][number]) => JSON.stringify([wake.actionRequestAttributionV1?.requester, wake.actionRequestAttributionV1?.fromAnotherPerson]);
 
 export function createScheduledSessionWakes(options: Readonly<{
   homeDir: string;

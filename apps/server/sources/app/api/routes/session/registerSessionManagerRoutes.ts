@@ -1,5 +1,5 @@
 import { z } from 'zod/mini';
-import { SessionManagerSetRequestV1Schema, SessionManagerSetResultV1Schema, SessionManagerOptionsRequestV1Schema, SessionManagerOptionsV1Schema } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
+import { SessionManagerSetBodyV1Schema, SessionManagerSetResultV1Schema, SessionManagerOptionsRequestV1Schema, SessionManagerOptionsV1Schema } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
 import { setSessionManager, getSessionManagerOptions } from '@/app/session/follow/sessionManagerService';
 import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
@@ -47,7 +47,7 @@ export function registerSessionManagerRoutes(app: Fastify): void {
         } },
         schema: {
             params: paramsSchema,
-            body: SessionManagerSetRequestV1Schema,
+            body: SessionManagerSetBodyV1Schema,
             response: { 200: SessionManagerSetResultV1Schema, 400: SessionManagerSetResultV1Schema,
                 403: z.union([SessionManagerSetResultV1Schema, AccountRouteAuthenticationForbiddenResponseSchema]),
                 409: SessionManagerSetResultV1Schema },

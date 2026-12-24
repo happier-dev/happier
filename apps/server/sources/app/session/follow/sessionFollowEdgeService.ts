@@ -123,7 +123,7 @@ import {
  * Every HTTP route, generated Action, and internal Session-socket operation
  * delegates here, so authorization, seeding, dormancy and the acknowledgment
  * compare-and-set have exactly one implementation. This module stores no
- * content, no delivery Account, no configuring author, and no runtime state.
+ * content, no delivery Account, and no runtime state.
  */
 
 const SESSION_SELECT = {
@@ -1078,7 +1078,7 @@ export async function setSessionFollowSource(input: Readonly<{
                     sourceSessionId: input.sourceSessionId,
                     relation: 'follower',
                 } },
-                data: { policyJson },
+                data: { policyJson, setByAnotherPerson: input.accountId !== destination.accountId },
                 select: EDGE_SELECT,
             }));
             if (!updated) throw new Error('Session Follow update lost its Session source identity');
@@ -1104,6 +1104,7 @@ export async function setSessionFollowSource(input: Readonly<{
                 sourceSessionId: input.sourceSessionId,
                 relation: 'follower',
                 policyJson,
+                setByAnotherPerson: input.accountId !== destination.accountId,
                 ...writeSessionFollowFrontierColumns(readCurrentSourceSessionFollowFrontier(source)),
             },
             update: {},
@@ -1267,13 +1268,14 @@ export async function setOtherSessionFollowSource(input: Readonly<{
                 return { ok: false, error: 'session_follow_source_unavailable' };
         }
         const policyJson = serializeFollowPolicyV1(parsed.data);
+        const setByAnotherPerson = input.accountId !== destination.accountId;
         if (existing) {
             const projection = await projectOtherFollowSourceInTx(tx, existing, false, input.executionRunFrontier);
             if (!projection) return { ok: false, error: 'session_follow_source_unavailable' };
             if (isFollowPolicyEqualV1(projection.policy, parsed.data))
                 return { ok: true, value: { changed: false, source: projection } };
             const updated = await tx.sessionFollowEdge.update({ where: { destinationSessionId_sourceKey_relation: key },
-                data: { policyJson }, select: EDGE_SELECT });
+                data: { policyJson, setByAnotherPerson }, select: EDGE_SELECT });
             await invalidateSessionFollowDestinationsInTx(tx, [destination.id]);
             const source = await projectOtherFollowSourceInTx(tx, updated, false, input.executionRunFrontier);
             if (!source) throw new Error('Follow source update lost exact identity');
@@ -1291,7 +1293,7 @@ export async function setOtherSessionFollowSource(input: Readonly<{
                     select: { revision: true } })).revision }
                 : { deliveredExecutionRunTerminalEventId: input.executionRunFrontier?.terminalEventId ?? null };
         const created = await tx.sessionFollowEdge.upsert({ where: { destinationSessionId_sourceKey_relation: key },
-            create: { ...key, ...raw, ...baseline, policyJson }, update: {}, select: EDGE_SELECT });
+            create: { ...key, ...raw, ...baseline, policyJson, setByAnotherPerson }, update: {}, select: EDGE_SELECT });
         if (JSON.stringify(sourceForSessionFollowEdgeV1(created)) !== JSON.stringify(input.source))
             throw new Error('Follow Run source digest collision');
         await invalidateSessionFollowDestinationsInTx(tx, [destination.id]);

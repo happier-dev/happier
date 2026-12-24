@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from './actionExecutor.js';
 import { createEmptyActionAutomationPortV1 } from './executor/actionAutomationAdmission.testkit.js';
 import { ACTION_IDS, type ActionId } from './actionIds.js';
-import { ActionRequestAttributionV1Schema } from './actionRequestAttributionV1.js';
+import { ActionRequestAttributionV1Schema, deriveSessionInputActionRequestAttributionV1 } from './actionRequestAttributionV1.js';
 import { getActionSpec } from './actionSpecs.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { createSessionMembershipReadFixture } from '../sessions/read/sessionReadBatchV1.testkit.js';
@@ -220,6 +220,24 @@ describe('Actions that change what belongs to the executing Account', () => {
     }
     for (const context of [turnOf('owner'), turnOf(null), turnOf('guest', { runtimeAccountId: 'guest' }), turnOf('guest', answeredBy(actionId, 'owner'))]) {
       expect(isRefusal(await recordingExecutor().executor.execute(actionId, validInputs[actionId] ?? {}, context))).toBe(false);
+    }
+  });
+
+  it('refuses a turn another person\'s follow woke, and keeps the owner\'s own unnamed work', async () => {
+    const input = { v: 1, name: 'Team', requestKey: 'key' };
+    /** What the daemon derives from Home's receipt; neither turn names a person. */
+    const unnamed = (receipt: object) => {
+      const actionRequestAttributionV1 = deriveSessionInputActionRequestAttributionV1({ requestRef: 'wake', messageRole: 'user', origin: null,
+        persona: { serverId: 'home', sessionId: 'session' }, inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine', ...receipt } });
+      expect(actionRequestAttributionV1).toMatchObject({ requester: null });
+      return { actionRequestAttributionV1 };
+    };
+    const byAnotherPerson = unnamed({ followSetByAnotherPerson: true });
+    const woken = recordingExecutor();
+    expect(await woken.executor.execute('teams.create', input, turnOf(null, byAnotherPerson))).toMatchObject(refusal);
+    expect(woken.reached).toEqual([]);
+    for (const context of [turnOf(null, unnamed({})), turnOf(null, { ...byAnotherPerson, ...answeredBy('teams.create', 'owner') })]) {
+      expect(isRefusal(await recordingExecutor().executor.execute('teams.create', input, context))).toBe(false);
     }
   });
 

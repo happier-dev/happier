@@ -2207,6 +2207,32 @@ describe('createCliActionDeps hook dispatch', () => {
     expect(createSpawnedSession).toHaveBeenCalledWith(expect.objectContaining({ placementOrigin }));
   });
 
+  it.each([
+    { requester: 'guest', manager: { sessionId: 'sess-parent', setByAnotherPerson: true } },
+    { requester: 'owner', manager: { sessionId: 'sess-parent' } },
+  ])('tells Home whether the helper Session was started for another person ($requester)', async ({ requester, manager }) => {
+    createSpawnedSession.mockResolvedValue({ disposition: 'created', sessionId: 'sess-helper',
+      organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } });
+    mockPreparedMachineRpc({ ok: true, directory: '/repo/exact', directoryKind: 'path' as const,
+      directoryCreationRequired: false, checkout: null });
+    const deps = createCliActionDeps({ token: 'token', credentials: { token: 'token', encryption: null },
+      sessionId: 'sess-parent', mode: 'plain', ctx: null });
+    const creationKey = SessionCreationKeyV1Schema.parse(`helper-${requester}`);
+    await deps.sessionSpawnNew({
+      connectedServices: { v: 2, bindingsByServiceId: {} }, creationKey,
+      sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey }),
+      executionTarget: { serverId: configuration.activeServerId, machineId: 'machine-exact' },
+      directory: { kind: 'path' as const, path: '/repo/exact' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      manager: { sessionId: 'sess-parent' },
+      actionCaller: { kind: 'session', sessionId: 'sess-parent', starterDepth: 0, turnDepth: 0 },
+      context: { runtimeAccountId: 'owner', actionCaller: { kind: 'session', sessionId: 'sess-parent', starterDepth: 0, turnDepth: 0 },
+        actionRequestAttributionV1: { requestRef: 'turn', requester: { serverId: 'home', accountId: requester },
+          persona: { serverId: 'home', sessionId: 'sess-parent' }, origin: null } },
+    });
+    expect(createSpawnedSession.mock.lastCall?.[0].manager).toEqual(manager);
+  });
+
   it('forwards an admitted managed-target placement to the daemon spawn and keeps it in the Session record', async () => {
     const managedTargetPlacement = { managedId: 'managed-1', workspaceRoot: '/workspace' };
     createSpawnedSession.mockResolvedValue({

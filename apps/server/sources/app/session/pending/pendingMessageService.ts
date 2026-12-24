@@ -75,6 +75,7 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import { deriveSessionMessageAuthorAccountIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { isPreDispatchInputRejectionCodeV1, SessionInputAdmissionRejectionCodeV1Schema, type SessionInputAdmissionRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { createDeliveryMuteReaderInTx } from '@/app/session/follow/sessionDeliveryMuteService';
+import { isSessionManagerPathSetByAnotherPersonInTx } from '@/app/session/follow/sessionManagerService';
 import { readSessionFollowInputSuppressionInTx, retainSuppressedFollowInputInTx, retainSuppressedSessionFollowInputInTx } from '@/app/session/follow/sessionFollowSuppression';
 import { reconcileAutonomousExchangeAcceptedTurnInTx } from '@/app/session/pending/reconcileAutonomousExchangeAcceptedTurnInTx';
 import { backgroundDeliveryAuthentication } from '@/app/session/access/sessionAccessAuthentication';
@@ -1498,6 +1499,13 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 if (resolveSessionFollowInputSelectedDelivery(delivery, relations,
                     (inputAdmissionReceipt.followSources ?? []).map(witness => witness.selectedDelivery), questionHandler) !== delivery.delivery) {
                     return { ok: false, error: 'forbidden' } as const;
+                }
+                // An own follow or rule that asks for this same delivery keeps it the owner's. A question passed up has no relation here.
+                if (resolveSessionFollowInputSelectedDelivery(delivery, relations.filter(relation => !relation.setByAnotherPerson),
+                    (inputAdmissionReceipt.followSources ?? []).map(witness => witness.selectedDelivery)) !== delivery.delivery
+                    && (relations.some(relation => relation.setByAnotherPerson) || questionHandler && 'sourceSessionId' in delivery.original
+                        && await isSessionManagerPathSetByAnotherPersonInTx(tx, delivery.original.sourceSessionId, sessionId))) {
+                    inputAdmissionReceipt = { ...inputAdmissionReceipt, followSetByAnotherPerson: true };
                 }
                 if (suppressed) suppressedFollow = { delivery, progresses, relations };
                 const originalKey = deriveSessionFollowOriginalOccurrenceKeyV1(delivery.original);

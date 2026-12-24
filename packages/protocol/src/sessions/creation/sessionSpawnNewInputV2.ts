@@ -124,7 +124,7 @@ export const SessionSpawnNewInputV2BaseSchema = lazyZodSchema(() => z.strictObje
   initialInput: z.optional(SessionSpawnNewInitialInputV1Schema),
   initialTriggers: z.optional(z.array(z.lazy(() => SessionInitialTriggerV1Schema))),
   initialAccess: zMini.optional(SessionInitialAccessDraftV1Schema),
-  manager: zMini.optional(SessionManagerV1Schema),
+  manager: zMini.optional(zMini.omit(SessionManagerV1Schema, { setByAnotherPerson: true })),
   agentSessionStartupInstructionsV1: zMini.optional(AgentSessionStartupInstructionsV1Schema),
   /** Owner-private Voice fields committed with the new carrier. */
   initialVoiceConversation: z.optional(VoiceConversationBirthV1Schema),
