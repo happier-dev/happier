@@ -1231,5 +1231,6 @@
   "plugin.scmGithub.description": "偵測 GitHub 遠端並提供 GitHub 儲存庫操作。",
   "plugin.scmGithub.workflows.previewStatus.title": "發布預覽狀態",
   "plugin.scmGithub.workflows.previewStatus.description": "讀取預覽部署的結果並發布其狀態，無需重新部署。",
-  "plugin.scmGithub.hosting": "GitHub Cloud 和已設定的 GitHub Enterprise 儲存庫。"
+  "plugin.scmGithub.hosting": "GitHub Cloud 和已設定的 GitHub Enterprise 儲存庫。",
+  "channels.github.provider.description": "議題和提取要求中的留言。需要一個可存取該儲存庫的 GitHub 帳戶。"
 }

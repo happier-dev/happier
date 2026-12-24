@@ -1231,5 +1231,6 @@
   "plugin.scmGithub.description": "Wykrywa zdalne repozytoria GitHub i obsługuje je.",
   "plugin.scmGithub.workflows.previewStatus.title": "Opublikuj stan podglądu",
   "plugin.scmGithub.workflows.previewStatus.description": "Odczytuje wynik wdrożenia podglądu i publikuje jego stan bez ponownego wdrażania.",
-  "plugin.scmGithub.hosting": "Repozytoria GitHub Cloud i skonfigurowanego GitHub Enterprise."
+  "plugin.scmGithub.hosting": "Repozytoria GitHub Cloud i skonfigurowanego GitHub Enterprise.",
+  "channels.github.provider.description": "Komentarze do zgłoszeń i pull requestów. Potrzebujesz konta GitHub z dostępem do repozytorium."
 }

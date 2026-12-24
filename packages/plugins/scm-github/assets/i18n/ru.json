@@ -1231,5 +1231,6 @@
   "plugin.scmGithub.description": "Находит удалённые репозитории GitHub и работает с ними.",
   "plugin.scmGithub.workflows.previewStatus.title": "Опубликовать состояние предпросмотра",
   "plugin.scmGithub.workflows.previewStatus.description": "Читает результат развёртывания предпросмотра и публикует его состояние, не развёртывая заново.",
-  "plugin.scmGithub.hosting": "Репозитории GitHub Cloud и настроенного GitHub Enterprise."
+  "plugin.scmGithub.hosting": "Репозитории GitHub Cloud и настроенного GitHub Enterprise.",
+  "channels.github.provider.description": "Комментарии к задачам и pull request. Нужна учётная запись GitHub с доступом к репозиторию."
 }

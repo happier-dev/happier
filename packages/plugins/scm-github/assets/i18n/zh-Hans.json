@@ -1231,5 +1231,6 @@
   "plugin.scmGithub.description": "检测 GitHub 远程仓库并提供 GitHub 仓库操作。",
   "plugin.scmGithub.workflows.previewStatus.title": "发布预览状态",
   "plugin.scmGithub.workflows.previewStatus.description": "读取预览部署的结果并发布其状态，无需重新部署。",
-  "plugin.scmGithub.hosting": "GitHub Cloud 和已配置的 GitHub Enterprise 仓库。"
+  "plugin.scmGithub.hosting": "GitHub Cloud 和已配置的 GitHub Enterprise 仓库。",
+  "channels.github.provider.description": "议题和拉取请求中的评论。需要一个可访问该仓库的 GitHub 账户。"
 }

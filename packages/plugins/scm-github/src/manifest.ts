@@ -1146,7 +1146,7 @@ function createGithubPlugin(): GithubPlugin {
     [CHANNELS_PLUGIN_ID]: {
       [CONVERSATION_PROVIDERS_CONTRIBUTION_POINT_ID_V1]: {
         [GITHUB_CHANNEL_PROVIDER_CONTRIBUTION_ID]: providers.contribute({
-          descriptor: { v: 1, displayName: 'GitHub', description: 'Comments on issues and pull requests. You need a GitHub account with access to the repository.', pullRequests: GITHUB_CHANNEL_PULL_REQUESTS },
+          descriptor: { v: 1, displayName: 'GitHub', description: { key: 'channels.github.provider.description', fallback: 'Comments on issues and pull requests. You need a GitHub account with access to the repository.' }, pullRequests: GITHUB_CHANNEL_PULL_REQUESTS },
           operations: {
             setup: providers.operations.setup.bind(GITHUB_CHANNEL_ACTION_IDS.setup),
             connectionTest: providers.operations.connectionTest.bind(GITHUB_CHANNEL_ACTION_IDS.connectionTest),

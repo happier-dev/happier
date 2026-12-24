@@ -1231,5 +1231,6 @@
   "plugin.scmGithub.description": "Erkennt GitHub-Remotes und bietet Funktionen für GitHub-Repositories.",
   "plugin.scmGithub.workflows.previewStatus.title": "Vorschau-Status veröffentlichen",
   "plugin.scmGithub.workflows.previewStatus.description": "Liest das Ergebnis eines Vorschau-Deployments und veröffentlicht seinen Status, ohne neu zu deployen.",
-  "plugin.scmGithub.hosting": "Repositories auf GitHub Cloud und eingerichteten GitHub-Enterprise-Servern."
+  "plugin.scmGithub.hosting": "Repositories auf GitHub Cloud und eingerichteten GitHub-Enterprise-Servern.",
+  "channels.github.provider.description": "Kommentare zu Issues und Pull Requests. Du brauchst ein GitHub-Konto mit Zugriff auf das Repository."
 }

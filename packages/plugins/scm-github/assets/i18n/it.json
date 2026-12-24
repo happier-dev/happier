@@ -1231,5 +1231,6 @@
   "plugin.scmGithub.description": "Rileva i remoti GitHub e gestisce i repository GitHub.",
   "plugin.scmGithub.workflows.previewStatus.title": "Pubblica lo stato dell’anteprima",
   "plugin.scmGithub.workflows.previewStatus.description": "Legge il risultato di una distribuzione di anteprima e ne pubblica lo stato senza ridistribuire.",
-  "plugin.scmGithub.hosting": "Repository GitHub Cloud e GitHub Enterprise configurati."
+  "plugin.scmGithub.hosting": "Repository GitHub Cloud e GitHub Enterprise configurati.",
+  "channels.github.provider.description": "Commenti su issue e pull request. Ti serve un account GitHub con accesso al repository."
 }

@@ -1231,5 +1231,6 @@
   "plugin.scmGithub.description": "Détecte les dépôts distants GitHub et gère les dépôts GitHub.",
   "plugin.scmGithub.workflows.previewStatus.title": "Publier l’état de l’aperçu",
   "plugin.scmGithub.workflows.previewStatus.description": "Lit le résultat d’un déploiement d’aperçu et publie son état sans redéployer.",
-  "plugin.scmGithub.hosting": "Dépôts GitHub Cloud et GitHub Enterprise configurés."
+  "plugin.scmGithub.hosting": "Dépôts GitHub Cloud et GitHub Enterprise configurés.",
+  "channels.github.provider.description": "Commentaires sur les issues et les pull requests. Il te faut un compte GitHub avec accès au dépôt."
 }
