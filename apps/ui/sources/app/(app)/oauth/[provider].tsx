@@ -93,11 +93,11 @@ import {
     recordIdentityProviderTestReturn,
 } from '@/components/settings/home/identity/identityProviderTestReturn';
 import {
-    HOME_CHANNEL_APP_RETURN_PARAM,
     HOME_CHANNEL_APPS_PAGE_HREF,
     readHomeChannelAppReturnParams,
     recordHomeChannelAppReturn,
 } from '@/components/plugins/homeChannelApps/homeChannelAppReturn';
+import { HOME_CHANNEL_APP_RETURN_PARAMS_V1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 import { consumePendingGitHubAppManifestSetup, consumePendingGitHubAppVerification } from '@/components/settings/home/githubApps/githubAppOAuthReturn';
 import { homeAdministrationGitHubAppPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
 import { teamGitHubAppPath } from '@/components/settings/teams/teamsRoutes';
@@ -391,7 +391,8 @@ function OAuthProviderReturnBody() {
     const resolvedInstallationId = paramString(params, 'installationId');
     const resolvedManifestCreated = paramString(params, 'created');
     const resolvedCredentialTarget = paramString(params, 'credentialTarget');
-    const resolvedChannelInstallation = paramString(params, HOME_CHANNEL_APP_RETURN_PARAM);
+    const resolvedChannelInstallation = paramString(params, HOME_CHANNEL_APP_RETURN_PARAMS_V1.installation);
+    const resolvedChannelAppError = paramString(params, HOME_CHANNEL_APP_RETURN_PARAMS_V1.error);
     const resolvedEndpointUrl =
         paramString(params, 'endpointUrl')
         ?? paramString(params, 'endpoint');
@@ -1281,7 +1282,7 @@ function OAuthProviderReturnBody() {
             const boundConnect = pendingConnect?.provider === providerId ? pendingConnect : null;
             const connectReturnTo = normalizeInternalReturnPath(boundConnect?.returnTo) ?? '/settings/account';
             const channelAppReturn = flow === 'connect'
-                ? readHomeChannelAppReturnParams(providerId, resolvedChannelInstallation, error) : null;
+                ? readHomeChannelAppReturnParams(providerId, resolvedChannelInstallation, resolvedChannelAppError) : null;
             if (channelAppReturn) {
                 // The page that connects channels finishes it, as the Account that asked for it.
                 await TokenStorage.clearPendingExternalConnect();
@@ -1837,6 +1838,7 @@ function OAuthProviderReturnBody() {
         resolvedResultHandle,
         resolvedCredentialTarget,
         resolvedChannelInstallation,
+        resolvedChannelAppError,
         resolvedEndpointUrl,
         resolvedEndpointIdentity,
         resolvedCanonicalServerUrl,

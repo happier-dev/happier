@@ -7,7 +7,7 @@ import { readHomeConfigEnv } from '@/app/home/settings/homeSettings';
 import { readHostedSharedAppEligibilityInTx } from '@/app/plans/accountPlanEntitlement';
 import { inReadSnapshot } from '@/storage/inTx';
 
-import { readHomeDiscordBotConfiguration } from './homeDiscordGateway';
+import { readHomeDiscordBotConfiguration } from './homeDiscordApp';
 import { DISCORD_SHARED_INSTALLATION_SETUP_KIND_V1, discordProviderInstallationIdV1 } from './routingKind';
 
 type Answer = Exclude<Awaited<ReturnType<DiscordTransport['send']>>, null>;

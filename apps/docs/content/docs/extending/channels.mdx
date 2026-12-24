@@ -253,7 +253,7 @@ channel at it.
 
 | Provider | Credential purpose | How it reaches the provider |
 | --- | --- | --- |
-| Discord | `discord-bot-credential` | Discord REST plus a persistent gateway worker |
+| Discord | `discord-bot-credential`, or none through the Home's own bot | Discord REST plus a persistent gateway worker, or messages delivered to your Home |
 | Telegram | `telegram-bot-credential` | The Telegram bot API |
 | Slack | `slack-credentials` | Socket Mode, or Slack events delivered to your Home for a public Home address or the Home's own app |
 | GitHub | `github-connected-account` | Checkpointed REST polling, or a signed webhook for a Team GitHub App on a Home where App mode is enabled |
@@ -269,7 +269,35 @@ whose operator runs a Slack app offers two rows under **Connect an app**:
   connected by someone else on that Home is refused. The Home may need Always-On.
 - **Slack, your own app** keeps the usual path with an app you created.
 
+**Discord without creating a bot.** In unreleased 0.3 development source, a Home
+whose operator runs a Discord bot offers **Discord** next to **Discord, your own
+app**:
+
+1. Choose **Discord**, then **One channel** or **Direct messages**. For a channel,
+   paste its link: in Discord, open the channel's menu and choose **Copy Link**.
+2. Approve it in the Discord window that opens. For a channel you need to be an
+   administrator or the owner of its server.
+3. Check the review and select **Create connection**.
+
+The bot answers only in that channel and its threads, or only to you. Its token
+stays on the Home, so messages, files and replies pass through the Home in
+readable form, also for an encrypted Account. The Home checks your access to the
+channel in Discord on each request. The Home may need Always-On. Starting
+Workflows from Discord events needs your own bot.
+
 Homes without their own app show only the usual path.
+
+**Offering these apps on your Home.** The Home reads them from its environment,
+and offers an app only when all of its values are set, together with
+`HAPPIER_PUBLIC_SERVER_URL` and `HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED=1`.
+The redirect address goes into the app's own OAuth settings.
+
+| App | Environment | Redirect address on your Home |
+| --- | --- | --- |
+| Discord | `HAPPIER_ALWAYS_ON_DISCORD_APPLICATION_ID`, `HAPPIER_ALWAYS_ON_DISCORD_BOT_TOKEN`, `HAPPIER_ALWAYS_ON_DISCORD_CLIENT_SECRET` | `/v1/plugins/webhooks/discord/callback` |
+| Slack | `HAPPIER_ALWAYS_ON_SLACK_APP_ID`, `HAPPIER_ALWAYS_ON_SLACK_CLIENT_ID`, `HAPPIER_ALWAYS_ON_SLACK_CLIENT_SECRET`, `HAPPIER_ALWAYS_ON_SLACK_BOT_SCOPES`, `HAPPIER_ALWAYS_ON_SLACK_WEBHOOK_ROUTE_ID`, `HAPPIER_ALWAYS_ON_SLACK_SIGNING_SECRET` | `/v1/plugins/webhooks/slack/callback` |
+
+Everyone on the Home shares the Discord bot's sending limit with Discord.
 
 Each provider also checks provider-side permissions at setup, so a credential
 that authenticates but cannot actually reach the conversation is refused there

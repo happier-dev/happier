@@ -31,7 +31,8 @@ import { registerDiscordSharedInstallationOAuthRoutes } from "@/app/api/routes/p
 import { registerPluginWebhookEndpointRoutes } from "@/app/api/routes/plugins/webhooks/registerPluginWebhookEndpointRoutes";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { readManagedWakeTargets } from "@/app/machines/managed/managedWake";
-import type { PluginWebhookVerifierV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
+import { HOME_CHANNEL_APP_RETURN_PARAMS_V1, type PluginWebhookVerifierV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
+import { DiscordHomeBotInstallationV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import {
     PluginWebhookActionHttpPathsV1,
     PluginWebhookEndpointRoutingPolicyUpdateResultV1Schema,
@@ -490,16 +491,30 @@ describe("plugin webhook durable delivery admission", () => {
                 const url = callback.pathname + callback.search;
                 return { url, response: await app.inject({ method: "GET", url }) };
             };
-            expect((await authorize(scope, account.id)).response.statusCode).toBe(403);
+            // Whatever Discord says, the person lands back in the app, which tells them.
+            const returned = (response: { statusCode: number; headers: { location?: string } }) => {
+                expect(response.statusCode).toBe(302);
+                const { pathname, searchParams } = new URL(response.headers.location!);
+                expect(pathname.endsWith("/oauth/discord")).toBe(true);
+                return { installation: searchParams.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.installation), error: searchParams.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.error) };
+            };
+            const cancelled = await app.inject({ method: "POST", url: "/v1/plugins/webhooks/discord/install",
+                headers: { "x-test-user-id": account.id }, payload: scope });
+            const cancelledState = new URL(cancelled.json().authorizeUrl).searchParams.get("state")!;
+            expect(returned(await app.inject({ method: "GET",
+                url: `/v1/plugins/webhooks/discord/callback?state=${cancelledState}&error=access_denied` }))).toEqual({ installation: null, error: "access_denied" });
+            expect(returned((await authorize(scope, account.id)).response)).toEqual({ installation: null, error: "installation_conflict" });
             providerAuthorizes = true;
             const { url, response: authorized } = await authorize(scope, account.id);
-            expect(authorized.statusCode).toBe(302);
-            expect((await app.inject({ method: "GET", url })).statusCode).toBe(403);
-            const authorizedQuery = new URL(authorized.headers.location!).searchParams;
+            expect(returned(await app.inject({ method: "GET", url }))).toEqual({ installation: null, error: "installation_conflict" });
             const authorizedScope = { ...scope, guildJoinedAtMs: Date.parse(joinedAt) };
-            expect(authorizedQuery.get("guildJoinedAtMs")).toBe(String(authorizedScope.guildJoinedAtMs));
-            const ref = authorizedQuery.get("installationAuthorizationRef");
-            expect(ref).toBeTruthy();
+            const approved = (response: Parameters<typeof returned>[0]) => {
+                const { installation, error } = returned(response);
+                expect(error).toBeNull();
+                return DiscordHomeBotInstallationV1Schema.parse(JSON.parse(installation!));
+            };
+            const { installationAuthorizationRef: ref, ...approvedPlace } = approved(authorized);
+            expect(approvedPlace).toEqual({ applicationId, scope: authorizedScope });
             const ensure = (target: PluginWebhookDiscordInstallationScopeV1, installationAuthorizationRef: string | null, accountId: string) => app.inject({
                 method: "POST", url: PluginWebhookActionHttpPathsV1["plugin.webhook.endpoint.ensure"], headers: { "x-test-user-id": accountId },
                 payload: {
@@ -526,10 +541,9 @@ describe("plugin webhook durable delivery admission", () => {
             // Observe an existing binding created before sender policies were mandatory at ingress.
             await db.pluginWebhookEndpoint.update({ where: { id: endpointId }, data: { routingPolicy: getActivePrismaRuntime().DbNull } });
             const { response: directAuthorization } = await authorize({ kind: "directMessage" }, directAccount.id);
-            expect(directAuthorization.statusCode).toBe(302);
-            const directQuery = new URL(directAuthorization.headers.location!).searchParams;
-            expect(directQuery.get("userId")).toBe(authorId);
-            const directEnsured = await ensure({ kind: "directMessage", userId: authorId }, directQuery.get("installationAuthorizationRef"), directAccount.id);
+            const direct = approved(directAuthorization);
+            expect(direct.scope).toEqual({ kind: "directMessage", userId: authorId });
+            const directEnsured = await ensure({ kind: "directMessage", userId: authorId }, direct.installationAuthorizationRef, directAccount.id);
             expect(directEnsured.statusCode).toBe(200);
             directEndpointId = directEnsured.json().webhookEndpointId;
             await expect(db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: directEndpointId } }))

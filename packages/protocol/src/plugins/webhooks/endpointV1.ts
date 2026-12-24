@@ -169,6 +169,12 @@ const discordInstallationScopeV1 = lazyDefinition(() => defineProtocolUnion([
 export const PluginWebhookDiscordGuildChannelScopeV1Schema = lazyZodSchema(() => asProtocolZod(discordGuildChannelScopeV1));
 export const PluginWebhookDiscordGuildChannelTargetV1Schema = lazyZodSchema(() => asProtocolZod(discordGuildChannelTargetV1));
 export const PluginWebhookDiscordInstallationScopeV1Schema = lazyZodSchema(() => asProtocolZod(discordInstallationScopeV1));
+/** An approved place for the Home's Discord bot, as its approval returns it to the app. */
+export const DiscordHomeBotInstallationV1Schema = lazyZodSchema(() => z.strictObject({
+  applicationId: z.string(),
+  scope: PluginWebhookDiscordInstallationScopeV1Schema,
+  installationAuthorizationRef: z.string(),
+}));
 export type PluginWebhookDiscordInstallationScopeV1 = z.infer<typeof PluginWebhookDiscordInstallationScopeV1Schema>;
 
 /** Setup the generic Event author can complete without installation authorization. */

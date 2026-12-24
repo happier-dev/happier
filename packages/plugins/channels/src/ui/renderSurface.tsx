@@ -3,7 +3,7 @@ import * as React from 'react';
 import { NotificationDestinationPicker } from './notificationDestinationPicker.js';
 import { BindingSelectionActions } from './bindingSelectionActions.js';
 import { ConnectionWaitingBanner, useConnectionWaiting, useUntakenWebhookMessages, type UntakenWebhookMessages } from './connectionWaiting.js';
-import { HomeChannelAppProgress } from './homeChannelApp.js';
+import { HomeChannelAppPlaceSheet, HomeChannelAppProgress } from './homeChannelApp.js';
 import { useExplicitFreshRereadAfterUnknownOutcome } from './useExplicitFreshRereadAfterUnknownOutcome.js';
 import {
   useConversationProviderDescriptionResolver,
@@ -12817,15 +12817,20 @@ function ConnectionDeliveryResolutionControls(props: Readonly<{
 }
 
 /** One way to connect a provider: with this Home's own app where it runs one, or with an app the person made. */
-type ProviderSetupChoice = Readonly<{ operation: ProviderSetupOperation; app: 'home' | 'own' | 'only' }>;
+type ProviderSetupChoice = Readonly<{
+  operation: ProviderSetupOperation;
+  app: 'home' | 'own' | 'only';
+  /** The Home's app is approved for one place, which the person names first. */
+  forPlace?: boolean;
+}>;
 
 function providerSetupChoices(
   operations: readonly ProviderSetupOperation[],
-  homeAppPluginIds: readonly string[],
+  homeApps: Pick<PluginUiHomeChannelApps, 'pluginIds' | 'placePluginIds'>,
 ): readonly ProviderSetupChoice[] {
   return operations.flatMap((operation): readonly ProviderSetupChoice[] => (
-    homeAppPluginIds.includes(operation.contributor.pluginId)
-      ? [{ operation, app: 'home' }, { operation, app: 'own' }]
+    homeApps.pluginIds.includes(operation.contributor.pluginId)
+      ? [{ operation, app: 'home', forPlace: homeApps.placePluginIds.includes(operation.contributor.pluginId) }, { operation, app: 'own' }]
       : [{ operation, app: 'only' }]
   ));
 }
@@ -12843,7 +12848,9 @@ function useProviderSetupChoicePresentation(t: Translate) {
     return {
       title: choice.app === 'own' ? t('plugins.channels.surface.ownAppTitle', '{provider}, your own app', { provider }) : provider,
       description: choice.app === 'home'
-        ? t('plugins.channels.surface.homeAppDescription', 'Approve this Home’s app in your workspace. Nothing to copy.')
+        ? choice.forPlace
+          ? t('plugins.channels.surface.homeAppPlaceDescription', 'Use this Home’s bot in one channel or in direct messages. No bot to create.')
+          : t('plugins.channels.surface.homeAppDescription', 'Approve this Home’s app in your workspace. Nothing to copy.')
         : resolveDescription(pluginId),
       testIdSuffix: `${pluginId}-${contributionId}${choice.app === 'home' ? '-home' : ''}`,
     };
@@ -13249,9 +13256,9 @@ function ProviderSetupPicker(props: Readonly<{
     }
     const operationKey = pluginUiTargetedContributionOperationKey(operation);
     const currentProviderSetupDraft = providerSetupDraft;
-    // An added Home app is the whole setup: the account it just connected, answered on the Home.
+    // An added Home app brings the whole setup input, answered on the Home.
     const draft = homeApp !== undefined
-      ? { credentialRef: homeApp.account, transport: 'durablePush' }
+      ? homeApp.setupInput
       : currentProviderSetupDraft !== undefined && currentProviderSetupDraft.operationKey === operationKey
         ? currentProviderSetupDraft.input
         : undefined;
@@ -13740,9 +13747,12 @@ function ProviderSetupPicker(props: Readonly<{
     void selectProvider(operation, progress);
   }, [actionUnavailable, homeApps, operations, selectProvider]);
 
+  const [placePluginId, setPlacePluginId] = React.useState<string | null>(null);
   const connectChoice = async (choice: ProviderSetupChoice) => {
     if (choice.app === 'home') {
-      homeApps.add(choice.operation.contributor.pluginId);
+      const { pluginId } = choice.operation.contributor;
+      if (choice.forPlace) setPlacePluginId(pluginId);
+      else homeApps.add(pluginId);
       return;
     }
     homeApps.reset();
@@ -13819,7 +13829,7 @@ function ProviderSetupPicker(props: Readonly<{
           )
           : props.t('plugins.channels.surface.providerSetupDescription', 'Each says what you need first.')}
       >
-        {providerSetupChoices(unconnectedOperations, homeApps.pluginIds).map((choice) => (
+        {providerSetupChoices(unconnectedOperations, homeApps).map((choice) => (
           <ProviderSetupButton
             key={providerSetupChoiceKey(choice)}
             choice={choice}
@@ -13857,14 +13867,29 @@ function ProviderSetupPicker(props: Readonly<{
       {props.connectSheet === undefined ? null : (
         <ConnectAppSheet
           open={props.connectSheet.open}
-          choices={providerSetupChoices(operations, homeApps.pluginIds)}
+          choices={providerSetupChoices(operations, homeApps)}
           onOpenChange={props.connectSheet.onOpenChange}
           onContinue={connectChoice}
           t={props.t}
         />
       )}
+      {placePluginId === null ? null : (
+        <HomeChannelAppPlaceSheet
+          open
+          providerName={resolveProviderDisplayName(placePluginId)
+            ?? props.t('plugins.channels.surface.providerFallback', 'Integration provider')}
+          readPlaceLink={homeApps.readPlaceLink}
+          onClose={() => setPlacePluginId(null)}
+          onContinue={(place) => {
+            setPlacePluginId(null);
+            homeApps.add(placePluginId, place);
+          }}
+          t={props.t}
+        />
+      )}
       <HomeChannelAppProgress
         progress={homeApps.progress}
+        forPlace={homeAppPluginId !== undefined && homeApps.placePluginIds.includes(homeAppPluginId)}
         providerName={resolveProviderDisplayName(homeAppPluginId)
           ?? props.t('plugins.channels.surface.providerFallback', 'Integration provider')}
         t={props.t}

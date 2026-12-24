@@ -11,6 +11,7 @@ import { createOutboundFetch } from "@/app/net/outboundIdentityFetch";
 import { vendorIdentityEndpointNetworkPolicy } from "@/app/net/outboundIdentityNetworkPolicy";
 import { readHostedSharedAppEligibilityInTx } from "@/app/plans/accountPlanEntitlement";
 import { findBoundProviderInstallationV1 } from "@/app/plugins/webhooks/endpointStore";
+import { buildHomeChannelAppReturnUrl } from "@/app/plugins/webhooks/homeChannelAppReturn";
 import { readHomeSlackAppConfiguration } from "@/app/plugins/webhooks/homeSlackApp";
 import { slackProviderInstallationIdV1 } from "@/app/plugins/webhooks/routingKind";
 import { resolveSignedSharedWebhookRouteInTxV1 } from "@/app/plugins/webhooks/routeStore";
@@ -24,11 +25,7 @@ import type { Fastify } from "../../../types";
 import { PresentUserRequiredResponseSchema, requirePresentUser } from "../../../utils/requirePresentUser";
 import { consumeValidOAuthPendingInTx, createOAuthPendingKey, loadValidOAuthPending } from "../../connect/connectRoutes.oauthPending";
 import { consumeValidOAuthStateAttempt, oauthStateAttemptKey } from "../../connect/connectRoutes.oauthStateAttempt";
-import {
-    buildRedirectUrl,
-    resolveOauthStateAttemptTtlMsFromEnv,
-    resolveWebAppOAuthReturnUrlFromEnv,
-} from "../../connect/oauthExternal/oauthExternalConfig";
+import { resolveOauthStateAttemptTtlMsFromEnv } from "../../connect/oauthExternal/oauthExternalConfig";
 import { oauthExternalRateLimitCallbackPerIp, oauthExternalRateLimitConnectParamsPerUser } from "../../connect/oauthExternal/oauthExternalRateLimits";
 
 const CALLBACK_PATH = "/v1/plugins/webhooks/slack/callback";
@@ -108,8 +105,7 @@ export function registerSlackSharedInstallationOAuthRoutes(app: Fastify, options
         }
         const homeEnv = options.env ?? await readRequestHomeEnv(request);
         // The person is on Slack's page: whatever happened, they land back in the app, which says so.
-        const refuse = (error: string) => reply.redirect(buildRedirectUrl(resolveWebAppOAuthReturnUrlFromEnv(homeEnv, "slack"),
-            { flow: "connect", error }));
+        const refuse = (error: string) => reply.redirect(buildHomeChannelAppReturnUrl(homeEnv, "slack", { error }));
         const attempt = await consumeValidOAuthStateAttempt(stateKey(request.query.state));
         if (!attempt) return refuse("installation_conflict");
         if (request.query.error || !request.query.code) {
@@ -150,10 +146,7 @@ export function registerSlackSharedInstallationOAuthRoutes(app: Fastify, options
             encryptedBotToken: encodeBase64(encryptString(pendingBotTokenKey(binding.data.accountId, pending), installation.botToken)),
         } satisfies z.infer<typeof pendingInstallationSchema>;
         await db.repeatKey.create({ data: { key: pending, value: JSON.stringify(pendingInstallation), expiresAt: attempt.expiresAt } });
-        return reply.redirect(buildRedirectUrl(resolveWebAppOAuthReturnUrlFromEnv(homeEnv, "slack"), {
-            flow: "connect",
-            [SLACK_HOME_APP_INSTALLATION_V1.returnParam]: pending,
-        }));
+        return reply.redirect(buildHomeChannelAppReturnUrl(homeEnv, "slack", { installation: pending }));
     });
 
     app.post(SLACK_HOME_APP_INSTALLATION_V1.completePath, {

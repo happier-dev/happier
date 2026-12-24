@@ -1082,6 +1082,24 @@ describe('plugin contributed Action controller', () => {
                 .resolves.toEqual({ kind: 'unavailable', reason: 'invalid_draft' });
         });
 
+        it('settles a draft whose schema lets it say outright that it needs no account', async () => {
+            const draft = { credentialRef: null, homeInstallation: { applicationId: '100' } };
+            const controller = createPluginContributedActionController({
+                resolveCurrent: () => snapshot([action({ id: 'connection/prepare-v1', surfaces: ['plugin'], scopes: ['settings'], placementBindings: [],
+                    inputSchema: { type: 'object', properties: {
+                        credentialRef: { anyOf: [{ type: 'object' }, { type: 'null' }] },
+                        homeInstallation: { type: 'object', properties: { applicationId: { type: 'string' } }, required: ['applicationId'], additionalProperties: false },
+                    }, required: ['credentialRef'], additionalProperties: false },
+                    inputHints: { fields: [{ path: 'credentialRef', title: 'Account', widget: 'select', connectedAccountOptions: true, required: true }] },
+                })]), dispatch: vi.fn(),
+                resolveConnectedAccountOptions: vi.fn().mockResolvedValue({ supported: true, result: { ok: true, options: [{ value: bound, label: 'Work' }] } }),
+            });
+            const selected = await controller.selectActionInput(selectionRequest(targetedOperation(), draft));
+            expect(selected).toMatchObject({ kind: 'direct', result: { kind: 'submitted', input: draft, connectedAccount: { kind: 'none' } } });
+            if (selected.kind !== 'direct' || selected.result.kind !== 'submitted') throw new Error('expected direct selection');
+            expect(reconstructPluginUiSelectedActionInput(selected.result)).toEqual(draft);
+        });
+
         it('settles a native-service binding offered by the same account field with no form and no account', async () => {
             const service = { pluginId: 'com.acme.accounts', localId: 'service' };
             const controller = createPluginContributedActionController({

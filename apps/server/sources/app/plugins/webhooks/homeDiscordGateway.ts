@@ -10,6 +10,7 @@ import { acquireGlobalLock, MIN_GLOBAL_LOCK_TTL_MS, startGlobalLockLeaseMaintena
 import { log } from '@/utils/logging/log';
 import { delay } from '@/utils/runtime/delay';
 
+import { readHomeDiscordBotConfiguration } from './homeDiscordApp';
 import { admitVerifiedPluginWebhookV1 } from './ingest';
 import { readDiscordGatewayRouteWithActiveBindingV1, type ActivePluginWebhookRouteV1 } from './routeStore';
 import { discordProviderInstallationIdV1 } from './routingKind';
@@ -52,12 +53,6 @@ async function runWithGatewayLease(
         }
         await delay(leaseRetryMs, signal);
     }
-}
-
-export function readHomeDiscordBotConfiguration(env: NodeJS.ProcessEnv) {
-    const applicationId = env.HAPPIER_ALWAYS_ON_DISCORD_APPLICATION_ID?.trim();
-    const token = env.HAPPIER_ALWAYS_ON_DISCORD_BOT_TOKEN?.trim();
-    return applicationId && token ? { applicationId, token } : null;
 }
 
 /** Watches shared binding demand for the unsharded Home Gateway. */

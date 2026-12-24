@@ -12,6 +12,7 @@ import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 import { openXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { HOME_CHANNEL_APP_RETURN_PARAMS_V1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 import { PluginWebhookDeliveryContentV1Schema, StoredPluginWebhookDeliveryContentV1Schema } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 
@@ -1893,10 +1894,10 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
             if (provider === "slack") {
                 expect(replay.statusCode).toBe(302);
                 const refused = new URL(replay.headers.location!).searchParams;
-                expect(refused.get("error")).toBe("installation_conflict");
-                expect(refused.get("slackInstallation")).toBeNull();
+                expect(refused.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.error)).toBe("installation_conflict");
+                expect(refused.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.installation)).toBeNull();
                 expect(returned.href).not.toContain(slackBotToken);
-                const pending = returned.searchParams.get("slackInstallation");
+                const pending = returned.searchParams.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.installation);
                 expect(pending).toBeTruthy();
                 const stored = await db.repeatKey.findUnique({ where: { key: pending! } });
                 expect(stored?.value).toBeDefined();
@@ -1957,8 +1958,8 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
             const { callback: denied } = await authorize(other);
             if (provider === "slack") {
                 const refused = new URL(denied.headers.location!).searchParams;
-                expect(refused.get("error")).toBeTruthy();
-                expect(refused.get("slackInstallation")).toBeNull();
+                expect(refused.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.error)).toBeTruthy();
+                expect(refused.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.installation)).toBeNull();
             } else expect(new URL(denied.headers.location!).searchParams.get("installationAuthorizationRef")).toBeNull();
             expect(await db.pluginWebhookEndpoint.count()).toBe(0);
             providerAuthorizes = true;
@@ -1982,7 +1983,7 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
             if (provider === "slack") {
                 const { callback } = await authorize(other);
                 expect(callback.statusCode).toBe(302);
-                const pending = new URL(callback.headers.location!).searchParams.get("slackInstallation");
+                const pending = new URL(callback.headers.location!).searchParams.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.installation);
                 expect(pending).toBeTruthy();
                 const contested = await redeemSlackInstallation(other, pending!);
                 expect(contested.statusCode).toBe(403);

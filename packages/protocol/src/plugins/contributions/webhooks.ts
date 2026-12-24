@@ -55,10 +55,19 @@ export const SLACK_APP_WEBHOOK_CONTRIBUTION_V1 = Object.freeze({
 export const SLACK_HOME_APP_INSTALLATION_V1 = Object.freeze({
   installPath: '/v1/plugins/webhooks/slack/install',
   completePath: '/v1/plugins/webhooks/slack/complete',
-  /** The return page's parameter naming the approved installation. */
-  returnParam: 'slackInstallation',
   account: Object.freeze({ localId: 'slack-bot', modeId: 'events-api-bot-token', tokenFieldId: 'botToken' }),
 });
+/** The channel apps a Home can run itself, by the name its approval and return page use. */
+export const HOME_CHANNEL_APP_PLUGIN_IDS_V1 = Object.freeze({
+  slack: SLACK_APP_WEBHOOK_CONTRIBUTION_V1.pluginId, discord: 'happier.channel.discord',
+});
+/** Asking for this Home's own Discord bot in one channel, or in direct messages with the person asking. */
+export const DISCORD_HOME_BOT_INSTALL_PATH_V1 = '/v1/plugins/webhooks/discord/install';
+/**
+ * How a provider's approval of a Home app comes back to the app: approved, or why not. The names are their own, so a
+ * sign-in identity that shares the provider's name and return page is never taken for one.
+ */
+export const HOME_CHANNEL_APP_RETURN_PARAMS_V1 = Object.freeze({ installation: 'channelAppInstallation', error: 'channelAppError' });
 export const SlackHomeAppInstallationCompletedV1Schema = lazyZodSchema(() => z.strictObject({
   botToken: z.string(),
   installationAuthorizationRef: z.string(),

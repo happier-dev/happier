@@ -1,8 +1,10 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
 import type { PluginUiHomeChannelApps } from '@happier-dev/plugin-ui/advanced';
+import { DiscordHomeBotInstallationV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import {
-    SLACK_APP_WEBHOOK_CONTRIBUTION_V1,
+    DISCORD_HOME_BOT_INSTALL_PATH_V1,
+    HOME_CHANNEL_APP_PLUGIN_IDS_V1,
     SLACK_HOME_APP_INSTALLATION_V1,
     SlackHomeAppInstallationCompletedV1Schema,
 } from '@happier-dev/protocol/plugins/contributions/webhooks';
@@ -21,13 +23,15 @@ import { openExternalUrl } from '@/utils/url/openExternalUrl';
 import {
     readHomeChannelAppReturn,
     recordHomeChannelAppReturn,
-    SLACK_RETURN_PROVIDER,
     subscribeHomeChannelAppReturn,
 } from './homeChannelAppReturn';
 
 type Progress = PluginUiHomeChannelApps['progress'];
 
-const SLACK = SLACK_APP_WEBHOOK_CONTRIBUTION_V1.pluginId;
+const { slack: SLACK, discord: DISCORD } = HOME_CHANNEL_APP_PLUGIN_IDS_V1;
+const PLACE_PLUGIN_IDS: readonly string[] = Object.freeze([DISCORD]);
+/** What Discord's own "Copy link" gives for a channel, or for a message in it. */
+const DISCORD_CHANNEL_LINK = /^https:\/\/(?:(?:canary|ptb)\.)?discord(?:app)?\.com\/channels\/([1-9]\d*)\/([1-9]\d*)(?:\/\d*)?$/u;
 const IDLE: Progress = Object.freeze({ kind: 'idle' });
 const NONE: readonly string[] = Object.freeze([]);
 
@@ -70,8 +74,20 @@ async function finishSlackInstallation(lifetime: ServerAccountScopeLifetime, mac
     if (begun.status !== 'awaitingManual' && begun.status !== 'starting') throw refusal('code' in begun ? begun.code : null);
     const settled = await authenticate({ operation: 'submitManual', attemptId: begun.attemptId, fields: { [tokenFieldId]: botToken } });
     if (settled.status !== 'connected') throw refusal('code' in settled ? settled.code : null);
-    return { account: settled.account, installationAuthorizationRef };
+    return { setupInput: { credentialRef: settled.account, transport: 'durablePush' }, installationAuthorizationRef };
 }
+
+/** The Home keeps its own bot's token: the approval names the place, and no account is made. */
+function finishDiscordInstallation(installation: string) {
+    const { applicationId, scope, installationAuthorizationRef } = DiscordHomeBotInstallationV1Schema.parse(JSON.parse(installation));
+    return { setupInput: { credentialRef: null, homeInstallation: { kind: 'discordSharedInstallationV1', applicationId, scope } },
+        installationAuthorizationRef };
+}
+
+const readPlaceLink: PluginUiHomeChannelApps['readPlaceLink'] = (link) => {
+    const [, guildId, channelId] = DISCORD_CHANNEL_LINK.exec(link.trim()) ?? [];
+    return guildId && channelId ? { kind: 'guildChannel', guildId, channelId } : null;
+};
 
 /**
  * The channel apps this Home runs, for the page that connects channels. `add` opens the provider's approval, which
@@ -99,20 +115,23 @@ export function useHomeChannelApps(lifetime: ServerAccountScopeLifetime | null, 
         run(pluginId, async (show) => {
             if ('error' in returned) throw refusal(returned.error);
             show({ kind: 'finishing', pluginId });
-            show({ kind: 'added', pluginId, ...await finishSlackInstallation(lifetime, machineId, returned.installation) });
+            show({ kind: 'added', pluginId, ...pluginId === DISCORD ? finishDiscordInstallation(returned.installation)
+                : await finishSlackInstallation(lifetime, machineId, returned.installation) });
         });
     }, [lifetime, machineId, returned, run]);
 
-    const add = React.useCallback((pluginId: string) => {
-        if (!lifetime || pluginId !== SLACK) return;
+    const add = React.useCallback<PluginUiHomeChannelApps['add']>((pluginId, place) => {
+        const provider = pluginId === SLACK ? 'slack' : pluginId === DISCORD && place ? 'discord' : null;
+        if (!lifetime || !provider) return;
         run(pluginId, async (show) => {
             show({ kind: 'opening', pluginId });
-            const answer = await postToHome(lifetime, SLACK_HOME_APP_INSTALLATION_V1.installPath, {}) as { authorizeUrl?: unknown } | null;
+            const answer = await postToHome(lifetime, provider === 'slack' ? SLACK_HOME_APP_INSTALLATION_V1.installPath
+                : DISCORD_HOME_BOT_INSTALL_PATH_V1, place ?? {}) as { authorizeUrl?: unknown } | null;
             if (typeof answer?.authorizeUrl !== 'string') throw refusal(null);
             const { serverId } = lifetime.scope;
             // The approval opens a new document on the web, so where to come back to is kept where every connect keeps it.
             await TokenStorage.setPendingExternalConnect({
-                provider: SLACK_RETURN_PROVIDER, serverId, serverUrl: getServerProfileById(serverId)?.serverUrl,
+                provider, serverId, serverUrl: getServerProfileById(serverId)?.serverUrl,
                 returnTo: Platform.OS === 'web' && typeof window !== 'undefined'
                     ? `${window.location.pathname}${window.location.search}` : pathname,
             });
@@ -124,6 +143,7 @@ export function useHomeChannelApps(lifetime: ServerAccountScopeLifetime | null, 
 
     return React.useMemo(() => ({
         // Without a computer or cloud computer there is nowhere to keep the account yet.
-        pluginIds: machineId && offered ? offered.filter(id => id === SLACK) : NONE, progress, add, reset,
+        pluginIds: machineId && offered ? offered.filter(id => id === SLACK || id === DISCORD) : NONE,
+        placePluginIds: PLACE_PLUGIN_IDS, progress, add, readPlaceLink, reset,
     }), [add, machineId, offered, progress, reset]);
 }

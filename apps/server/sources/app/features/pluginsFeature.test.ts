@@ -70,6 +70,23 @@ describe("plugins server feature resolver", () => {
         expect(read({ ...configured, HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "0" })).toBeUndefined();
     });
 
+    it("offers this Home's own Discord bot only once people can be sent to its approval", () => {
+        const configured = {
+            HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1",
+            HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test",
+            HAPPIER_ALWAYS_ON_DISCORD_APPLICATION_ID: "100", HAPPIER_ALWAYS_ON_DISCORD_BOT_TOKEN: "private-value",
+            HAPPIER_ALWAYS_ON_DISCORD_CLIENT_SECRET: "private-value",
+        };
+        const read = (env: Record<string, string>) => {
+            const payload = resolveServerFeaturePayload(env as NodeJS.ProcessEnv, serverFeatureRegistry);
+            expect(JSON.stringify(payload)).not.toContain("private-value");
+            return payload.capabilities.plugins?.homeChannelApps;
+        };
+        expect(read(configured)).toEqual(["happier.channel.discord"]);
+        const { HAPPIER_ALWAYS_ON_DISCORD_CLIENT_SECRET: _missing, ...incomplete } = configured;
+        expect(read(incomplete)).toBeUndefined();
+    });
+
     it("keeps Account UI artifact hosting disabled until an operator configures coherent limits", () => {
         const defaulted = resolvePluginsFeature({} as NodeJS.ProcessEnv);
         expect(defaulted.capabilities).toMatchObject({

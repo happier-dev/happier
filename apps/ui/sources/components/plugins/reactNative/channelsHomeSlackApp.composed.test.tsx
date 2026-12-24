@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer';
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import type { SurfaceContext } from '@happier-dev/plugin-sdk/ui';
@@ -41,6 +42,7 @@ const HOME_ID = 'srv_channels_slack';
 const MACHINE = { machineId: 'computer' };
 const SLACK = 'happier.channel.slack';
 const ACCOUNT = { service: { pluginId: SLACK, localId: 'slack-bot' }, accountId: 'workspace-account' };
+const DISCORD = 'happier.channel.discord';
 const APPROVAL = 'plugin-webhook-installation-approved';
 const point = { pointId: 'providers', protocol: { id: 'happier.channels/providers', version: 1 } } as const;
 const adapters: ReturnType<typeof createCanonicalPluginReactNativeHostApiAdapter>[] = [];
@@ -70,13 +72,13 @@ function answerFeatures(homeChannelApps?: readonly string[]) {
 }
 
 /** The page with no connection yet. The computer's own answers (setup, create) are the boundary; the rest is real. */
-async function mountPage() {
+async function mountPage(pluginId = SLACK) {
     const execute = createFrontDoorActionExecute();
     const selections: unknown[] = [];
     const creations: Record<string, unknown>[] = [];
-    const contributor = { pluginId: SLACK, contributionId: 'slack-provider', occurrenceId: 'slack-occurrence',
+    const contributor = { pluginId, contributionId: 'slack-provider', occurrenceId: 'slack-occurrence',
         sourceCustody: { kind: 'managed', immutableGenerationId: 'slack-generation', installSource: 'npm' } } as const;
-    const operation = { point, contributor, role: 'setup', action: { pluginId: SLACK, localId: 'connection-setup' } } as const;
+    const operation = { point, contributor, role: 'setup', action: { pluginId, localId: 'connection-setup' } } as const;
     const requestSurface = { pluginId: 'happier.channels', contributionId: 'channels-renderer', surfaceId: 'surface_channels_slack',
         placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [] } as const;
     const target = { pluginId: 'happier.channels', sourceCustody: { kind: 'development', registeredRootId: 'channels-root' } } as const;
@@ -90,9 +92,12 @@ async function mountPage() {
         watchResource: () => ({}),
         disposeHostResource: () => ({}),
         selectActionInput: async request => {
-            const { draft } = request.payload as { draft?: { credentialRef?: unknown } };
+            const { draft } = request.payload as { draft?: { credentialRef?: unknown; homeInstallation?: unknown } };
             selections.push(draft);
             const { occurrenceId: _occurrence, ...portable } = contributor;
+            const presentation = { connectedAccountLabel: null, machineDisplayName: 'Computer' };
+            if (draft?.homeInstallation) return { kind: 'submitted', action: operation.action, input: draft,
+                selection: { target, point, contributor: portable }, connectedAccount: { kind: 'none' }, presentation } as never;
             return { kind: 'submitted', action: operation.action, input: { transport: 'durablePush' },
                 selection: { target, point, contributor: portable },
                 connectedAccount: { kind: 'selected', fieldPath: 'credentialRef', ref: draft?.credentialRef ?? ACCOUNT },
@@ -107,9 +112,10 @@ async function mountPage() {
                 if (input.endpointContinuation) return { kind: 'created', connectionId: 'connection-1', revision: 1, authorityEpoch: 1 } as never;
                 return buildConversationConnectionEndpointRequiredResult({
                     attempt: mintConversationConnectionWebhookEndpointAttemptIdentity({ connectionId: 'connection-1' }),
-                    facts: { connectionId: 'connection-1', webhookContribution: { pluginId: SLACK, localId: 'slack-events' },
-                        targetMaterialization: { pluginId: SLACK, machineId: MACHINE.machineId, materializationId: 'materialization' } },
-                    webhookEndpointSetup: resolveConversationConnectionWebhookSetup({ kind: 'slackSharedInstallationV1', appId: 'A1', teamId: 'T1' },
+                    facts: { connectionId: 'connection-1', webhookContribution: { pluginId, localId: 'slack-events' },
+                        targetMaterialization: { pluginId, machineId: MACHINE.machineId, materializationId: 'materialization' } },
+                    webhookEndpointSetup: resolveConversationConnectionWebhookSetup(
+                        (input.providerSetupInput as { homeInstallation?: never }).homeInstallation ?? { kind: 'slackSharedInstallationV1', appId: 'A1', teamId: 'T1' },
                         input.installationAuthorizationRef as string | undefined) }) as never;
             }
             // The App's standard confirmation for a webhook address is answered with yes.
@@ -123,7 +129,7 @@ async function mountPage() {
         container: 'settingsPage' } as const satisfies SurfaceContext['mount'];
     const surface = createPluginSurfaceContextFixture({ mount, target: { kind: 'app' }, targetedContributions: {
         target: { ...target, occurrenceId: 'channels-occurrence' },
-        points: [{ pointId: point.pointId, protocols: [{ protocol: point.protocol, contributions: [{ contributor, descriptor: { v: 1, displayName: 'Slack' }, protocol: point.protocol,
+        points: [{ pointId: point.pointId, protocols: [{ protocol: point.protocol, contributions: [{ contributor, descriptor: { v: 1, displayName: pluginId === DISCORD ? 'Discord' : 'Slack' }, protocol: point.protocol,
             operations: [operation], surfaces: [] }] }] }] } } as never);
     const adapter = createCanonicalPluginReactNativeHostApiAdapter({ surface, requestSurface,
         handleRequest: owner.handleRequest, installedMethods: owner.installedMethods });
@@ -214,5 +220,57 @@ describe('connecting Slack with the app this Home runs', () => {
         const { screen } = await mountPage();
         await waitForHomeGovernance(() => expect(screen.findByTestId(OWN_ROW)).not.toBeNull());
         expect(screen.findByTestId(HOME_ROW)).toBeNull();
+    });
+});
+
+describe('connecting Discord with the bot this Home runs', () => {
+    const row = `channels-provider-setup-${DISCORD}-slack-provider-home`;
+    const scope = { kind: 'guildChannel', guildId: '200', channelId: '300', guildJoinedAtMs: 1 } as const;
+
+    it('asks for the channel, opens its approval, and creates the connection for that channel without an account', async () => {
+        answerFeatures([DISCORD]);
+        home.answer(serverId, '/v1/plugins/webhooks/discord/install', { body: { authorizeUrl: 'https://discord.test/oauth2/authorize?state=s' } });
+        const { screen, selections, creations } = await mountPage(DISCORD);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(row)).not.toBeNull());
+        await screen.pressByTestIdAsync(row);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('channels-home-app-place-link')).not.toBeNull());
+        expect(screen.getTextContent()).toContain('pass through this Home in readable form');
+        // Not a channel: the page says so, and nothing can be sent.
+        await act(async () => { screen.changeTextByTestId('channels-home-app-place-link', 'https://discord.com/channels/@me/300'); });
+        expect(screen.getTextContent()).toContain('isn’t a link to a Discord channel');
+        await act(async () => { screen.changeTextByTestId('channels-home-app-place-link', ' https://discord.com/channels/200/300 '); });
+        await screen.pressByTestIdAsync('channels-home-app-place-continue');
+        await waitForHomeGovernance(() => expect(openExternalUrl).toHaveBeenCalledWith('https://discord.test/oauth2/authorize?state=s'));
+        expect(home.requestsFor('/v1/plugins/webhooks/discord/install').map(request => request.input))
+            .toEqual([{ kind: 'guildChannel', guildId: '200', channelId: '300' }]);
+        expect(await TokenStorage.getPendingExternalConnect()).toMatchObject({ provider: 'discord' });
+
+        home.answer(serverId, '/v1/plugins/webhooks/endpoints/ensure', { body: { webhookEndpointId: 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA', revision: 1,
+            publicUrl: 'https://channels-slack.test/hooks/wh_ep_AAAAAAAAAAAAAAAAAAAAAA', readiness: 'ready' } });
+        recordHomeChannelAppReturn({ pluginId: DISCORD,
+            installation: JSON.stringify({ applicationId: '100', scope, installationAuthorizationRef: APPROVAL }) });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Create connection'));
+        const setupInput = { credentialRef: null, homeInstallation: { kind: 'discordSharedInstallationV1', applicationId: '100', scope } };
+        expect(selections).toEqual([setupInput]);
+        await screen.pressByTestIdAsync('channels-provider-setup-create');
+        await waitForHomeGovernance(() => expect(creations).toHaveLength(2));
+        expect(home.requestsFor('/v1/plugins/webhooks/endpoints/ensure').map(request => (request.input as { setup: unknown }).setup))
+            .toEqual([{ ...setupInput.homeInstallation, installationAuthorizationRef: APPROVAL }]);
+        expect(creations[1]).toMatchObject({ credentialRef: null, installationAuthorizationRef: APPROVAL });
+    });
+
+    it('asks nothing more for direct messages, and says who may add a channel when it was refused', async () => {
+        answerFeatures([DISCORD]);
+        home.answer(serverId, '/v1/plugins/webhooks/discord/install', { body: { authorizeUrl: 'https://discord.test/oauth2/authorize?state=d' } });
+        const { screen } = await mountPage(DISCORD);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(row)).not.toBeNull());
+        await screen.pressByTestIdAsync(row);
+        await screen.pressByTestIdAsync('channels-home-app-place-direct');
+        expect(screen.findByTestId('channels-home-app-place-link')).toBeNull();
+        await screen.pressByTestIdAsync('channels-home-app-place-continue');
+        await waitForHomeGovernance(() => expect(home.requestsFor('/v1/plugins/webhooks/discord/install').map(request => request.input))
+            .toEqual([{ kind: 'directMessage' }]));
+        recordHomeChannelAppReturn({ pluginId: DISCORD, error: 'installation_conflict' });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('not an administrator of that server'));
     });
 });

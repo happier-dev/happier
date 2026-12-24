@@ -62,7 +62,7 @@ it('takes an approved Slack app back to the page that asked for it', async () =>
     serverId: 'home-a',
     serverUrl: 'https://home-a.test',
   });
-  await renderReturn({ provider: 'slack', flow: 'connect', slackInstallation: 'pending-approval' });
+  await renderReturn({ provider: 'slack', flow: 'connect', channelAppInstallation: 'pending-approval' });
   await vi.waitFor(() =>
     expect(router.replace).toHaveBeenCalledWith('/channels?machineId=computer'),
   );
@@ -74,7 +74,7 @@ it('takes an approved Slack app back to the page that asked for it', async () =>
 });
 
 it('takes a refusal to the Channels page when this browser does not know who asked', async () => {
-  await renderReturn({ provider: 'slack', flow: 'connect', error: 'access_denied' });
+  await renderReturn({ provider: 'slack', flow: 'connect', channelAppError: 'access_denied' });
   await vi.waitFor(() =>
     expect(router.replace).toHaveBeenCalledWith('/settings/plugins/happier.channels/connections'),
   );
@@ -82,4 +82,28 @@ it('takes a refusal to the Channels page when this browser does not know who ask
     pluginId: 'happier.channel.slack',
     error: 'access_denied',
   });
+});
+
+it('takes an approved Discord place back to the page that asked for it', async () => {
+  await TokenStorage.setPendingExternalConnect({
+    provider: 'discord',
+    returnTo: '/channels?machineId=computer',
+    serverId: 'home-a',
+    serverUrl: 'https://home-a.test',
+  });
+  await renderReturn({ provider: 'discord', flow: 'connect', channelAppInstallation: '{"approved":true}' });
+  await vi.waitFor(() =>
+    expect(router.replace).toHaveBeenCalledWith('/channels?machineId=computer'),
+  );
+  expect(readHomeChannelAppReturn()).toEqual({
+    pluginId: 'happier.channel.discord',
+    installation: '{"approved":true}',
+  });
+});
+
+it('leaves a sign-in identity that has the same provider name to the sign-in page', async () => {
+  await renderReturn({ provider: 'slack', flow: 'connect', error: 'access_denied' });
+  await vi.waitFor(() => expect(router.replace).toHaveBeenCalled());
+  expect(router.replace).not.toHaveBeenCalledWith('/settings/plugins/happier.channels/connections');
+  expect(readHomeChannelAppReturn()).toBeNull();
 });

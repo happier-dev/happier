@@ -1757,13 +1757,14 @@ export function createPluginContributedActionController(params: Readonly<{
         let input = draft;
         let connectedAccount: PluginContributedActionExactSubmittedInputResult['connectedAccount'] = { kind: 'none' };
         let connectedAccountLabel: string | null = null;
-        if (named !== undefined) {
+        // An explicit null is the schema's own "no account": the whole input stands as it is.
+        if (named !== undefined && named !== null) {
             const selected = readExactConnectedAccountSelection(named, fieldPath, resolvedHints);
             if (!selected?.option) return refused;
             input = deletePath(draft, fieldPath);
             connectedAccount = { kind: 'selected', fieldPath, ref: selected.ref };
             connectedAccountLabel = selected.option.label.trim() || null;
-        } else if (!resolvedHints.nativeChoices.some((choice) => {
+        } else if (named === undefined && !resolvedHints.nativeChoices.some((choice) => {
             const service = PluginContributionIdentityV1Schema.safeParse(readPath(draft, choice.nativeServicePath));
             return choice.fieldPath === fieldPath && service.success
                 && service.data.pluginId === choice.service.pluginId && service.data.localId === choice.service.localId;
