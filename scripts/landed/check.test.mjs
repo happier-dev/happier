@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { createRequire } from 'node:module';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -10,14 +11,31 @@ import { fileURLToPath } from 'node:url';
 const source = dirname(fileURLToPath(import.meta.url));
 const { diagnostics, nearestTests, packagesToCheck, render } = await import('./check.mjs');
 
-// A small real repository whose packages print what a compiler would, checked by the real command in its real unit.
-test('names new type errors with the commit that made them, and never calls an unfinished check green', { skip: spawnSync('systemctl', ['--user', 'show-environment']).status !== 0 && 'needs systemd' }, async t => {
+const skip = spawnSync('systemctl', ['--user', 'show-environment']).status !== 0 && 'needs systemd';
+
+/** A small real repository, checked by the real command in its real unit. */
+function repository(t) {
   const home = mkdtempSync(join(tmpdir(), 'landed-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const repo = join(home, 'repo');
   const write = (path, text) => { mkdirSync(dirname(join(repo, path)), { recursive: true }); writeFileSync(join(repo, path), text); };
   const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], { cwd: repo, encoding: 'utf8' });
   const commit = (subject, lane) => { git('add', '-A'); git('commit', '-qm', `${subject}\n\nLane: ${lane}`); };
+  write('package.json', JSON.stringify({ private: true }));
+  cpSync(source, join(repo, 'scripts/landed'), { recursive: true });
+  write('pnpm-workspace.yaml', 'packages: [packages/*]\n');
+  write('.gitignore', 'node_modules\n');
+  const start = () => {
+    execFileSync('pnpm', ['install', '--lockfile-only', '--offline'], { cwd: repo });
+    git('init', '-q');
+    commit('feat: start', 'ONE');
+  };
+  return { repo, write, commit, start };
+}
+
+// Its packages print what a compiler would.
+test('names new type errors with the commit that made them, and never calls an unfinished check green', { skip }, async t => {
+  const { repo, write, commit, start } = repository(t);
   const command = ['scripts/landed/check.mjs', '--step', 'types'];
   const types = () => {
     const run = spawnSync(process.execPath, command, { cwd: repo, encoding: 'utf8' });
@@ -26,19 +44,13 @@ test('names new type errors with the commit that made them, and never calls an u
     return { ...messages.at(-1).state.types, events: messages.flatMap(({ events = [] }) => events), checked: [...new Set(messages.flatMap(({ now }) => now ?? []))] };
   };
   const typecheck = 'cat messages; test ! -s messages';
-  write('package.json', JSON.stringify({ private: true }));
   for (const [name, dependencies] of [['a', {}], ['b', { a: 'workspace:*' }], ['c', {}]]) {
     write(`packages/${name}/package.json`, JSON.stringify({ name, dependencies, scripts: { typecheck } }));
     write(`packages/${name}/messages`, '');
   }
   write('packages/a/src/value.ts', 'export const value = 1;\n');
   write('packages/b/src/use.ts', "import { value } from '@happier-dev/a/value';\n");
-  cpSync(source, join(repo, 'scripts/landed'), { recursive: true });
-  write('pnpm-workspace.yaml', 'packages: [packages/*]\n');
-  write('.gitignore', 'node_modules\n');
-  execFileSync('pnpm', ['install', '--lockfile-only', '--offline'], { cwd: repo });
-  git('init', '-q');
-  commit('feat: start', 'ONE');
+  start();
   const first = types();
   assert.deepEqual([first.checked.sort(), first.events, first.stopped], [['packages/a', 'packages/b', 'packages/c'], [], undefined]);
 
@@ -78,6 +90,61 @@ test('names new type errors with the commit that made them, and never calls an u
   write('node_modules/go', '');
   const resumed = types();
   assert.deepEqual([resumed.checked, Object.keys(resumed.failures).length], [['packages/b'], 1], 'the finished package stays, the interrupted one runs again');
+});
+
+/** The same repository with tests that the real Vitest runs. */
+function repositoryWithTests(t) {
+  const made = repository(t);
+  const { repo, write, start } = made;
+  write('packages/a/package.json', JSON.stringify({ name: 'a' }));
+  write('packages/a/vitest.config.ts', "export default { test: { exclude: ['**/*.integration.test.ts'] } };\n");
+  write('packages/a/src/value.ts', 'export const value = 1;\n');
+  start();
+  const tests = () => {
+    const run = spawnSync(process.execPath, ['scripts/landed/check.mjs', '--step', 'tests'], { cwd: repo, encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+    const { tests: state } = JSON.parse(run.stdout.trim().split('\n').at(-1)).state;
+    return { ...state, page: render({ tests: state }, { restart: 'R' }) };
+  };
+  tests(); // the first run only remembers the revision
+  symlinkSync(realpathSync(dirname(createRequire(import.meta.url).resolve('vitest/package.json'))), join(repo, 'node_modules/vitest'));
+  const file = (name, body) => write(`packages/a/src/${name}.test.ts`, `import { describe, expect, it } from 'vitest';\nimport { value } from './value';\n${body}\n`);
+  return { ...made, file, tests };
+}
+
+test('tests that were stopped are named and not green', { skip }, t => {
+  const { write, commit, file, tests } = repositoryWithTests(t);
+  file('one', "it('is one', () => expect(value).toBe(1));");
+  write('packages/a/vitest.config.ts', "throw new Error('no such setup');\n");
+  commit('test: add one', 'TWO');
+  const { page } = tests();
+  assert.match(page, /\*\*tests\*\*: NOT COMPLETE, 0 failures/u);
+  assert.match(page, /not run: tests of packages\/a[^\n]*no such setup[^\n]*: src\/one\.test\.ts/u);
+});
+
+test('only a file that ran and passed is green: skipped ones and those the configuration leaves out are named', { skip }, t => {
+  const { repo, commit, file, tests } = repositoryWithTests(t);
+  file('one', "it('is one', () => expect(value).toBe(2));");
+  commit('test: add one', 'TWO');
+  assert.equal(Object.keys(tests().failures).length, 1);
+
+  file('one', "describe.skip('later', () => { it('is one', () => expect(value).toBe(2)); });");
+  file('two.integration', "it('is two', () => expect(value).toBe(2));");
+  file('three', "it('is one', () => expect(value).toBe(1));");
+  commit('test: skip one, add two and three', 'THREE');
+  const open = tests();
+  assert.equal(Object.keys(open.failures).length, 1, 'a failure stays until its file ran green');
+  assert.match(open.page, /\*\*tests\*\*: NOT COMPLETE, 1 failures/u);
+  assert.match(open.page, /not run: tests of packages\/a: skipped[^\n]*: src\/one\.test\.ts/u);
+  assert.match(open.page, /not run: tests of packages\/a: the configuration leaves [^\n]*: src\/two\.integration\.test\.ts/u);
+  assert.doesNotMatch(open.page, /three/u);
+
+  file('one', "it('is one', () => expect(value).toBe(1));");
+  rmSync(join(repo, 'packages/a/src/two.integration.test.ts'));
+  commit('test: repair one, remove two', 'FOUR');
+  const green = tests();
+  assert.deepEqual(green.failures, {});
+  assert.match(green.page, /\*\*tests\*\*: green/u);
 });
 
 test('checks Protocol, the CLI, Server and App first, and everything after a change of the compiler setup', () => {
