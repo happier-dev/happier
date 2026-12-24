@@ -790,8 +790,9 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
             state: setup.state, machineSetup: machine.machineSetup!, ...(observedOperation ? { operation: observedOperation } : {}) });
         return { kind: 'pending', managedId: machine.id };
     }
-    // The computer started the Session itself, unless it handed the Start back: then this app sends it.
-    if (machine.homeCreation && !machine.homeCreation.errorCode) {
+    // The computer started the Session itself, unless it handed the Start back: then this app sends it. A computer this
+    // app made without a controller got its Start inside the creation, and only its birth names that Session.
+    if (machine.homeCreation ? !machine.homeCreation.errorCode : input.agentStart && !machine.controller) {
         const outcome = classifyHomeActionOutcome(await execute('machines.managed.birth.get', { homeId: machine.homeId, managedId: machine.id }, context));
         if (!current()) return fail('continuation_retired');
         if (outcome.kind !== 'completed') return unread(outcome.kind === 'failed' ? homeDomainFailureCode(outcome.failure) : 'approval_required');

@@ -505,6 +505,10 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
                 if (once) actionFailure = undefined;
                 throw error;
             }
+            if (request.actionId === 'machines.managed.birth.get') {
+                const sessionId = work.sessions.at(-1);
+                return { source: sessionId ? { kind: 'session', sessionId } : null };
+            }
             if (request.actionId === 'machines.managed.acquire' && input.losesAcquireResponse) {
                 acceptedAcquireRequestId = request.context.actionRequestId;
                 if (typeof input.losesAcquireResponse === 'object') {
@@ -568,6 +572,7 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
                     });
                 }
                 if (input.accountExecution) {
+                    if ('agentStart' in request.input && request.input.agentStart) work.sessions.push('made-session');
                     expect(request.context.executionRunTargetMachineId).toBeUndefined();
                     machine = { ...machine, enrolledMachineId: 'guest' };
                     return { managedId: machine.id };
@@ -861,6 +866,17 @@ describe('ordinary managed creation continuation', () => {
         expect(await boundary.run({ draft: selected })).toMatchObject({ kind: 'enrolled' });
         expect(boundary.actions.filter(action => action.actionId === 'machines.managed.acquire')).toHaveLength(1);
         expect(boundary.actions.filter(action => action.actionId === 'action.operations.get')).toHaveLength(0);
+    });
+    it('opens the Session this app started inside the creation instead of starting a second one', async () => {
+        const { controller: _receiptController, ...receipt } = draft.receipt;
+        if (draft.selection.kind !== 'one-off') throw new Error('Expected a one-off creation');
+        const { controller: _selectionController, ...selection } = draft.selection;
+        const selected = createManagedMachineSelectionDraft({ ...draft, selection, receipt });
+        const boundary = transport({ accountExecution: true });
+        const agentStart: ManagedAcquireAgentStartV1 = { creationKey: buildManualSessionCreationKey('send-1'), directory: { kind: 'path', path: '/work' },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, initialInput: { text: 'Do the work' } };
+        expect(await boundary.run({ draft: selected, agentStart, acquisition: { ...initial, selection } }))
+            .toMatchObject({ kind: 'enrolled', machine: { enrolledMachineId: 'guest' }, childSessionId: 'made-session' });
     });
     it.each([
         ...[{ entry: 'creation', approved: true, trust: false },
