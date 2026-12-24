@@ -187,6 +187,8 @@ const StoredManagedAdmissionSchema = z.strictObject({
     machineSetup: z.optional(z.strictObject({ requestEnvelopeDigest: z.string().check(z.minLength(1)) })),
     currentAdmission: z.optional(z.discriminatedUnion("kind", [
         z.strictObject({ kind: z.literal("control"), request: ManagedControlAdmissionInputV1Schema,
+            /** Who asked, for the Home's record of what was done; older requests name nobody. */
+            actorAccountId: z.optional(z.string().check(z.minLength(1))),
             rebuildSettled: z.optional(z.literal(true)), resizeSettled: z.optional(z.literal(true)),
             resizeProvisioner: z.optional(MachineProvisionerContributionV1Schema) }),
         z.strictObject({ kind: z.literal("policy"), request: ManagedPolicyAdmissionInputV1Schema,
