@@ -16,6 +16,17 @@ const stylesheet = StyleSheet.create(() => ({
 }));
 
 /**
+ * The glyph alone, at exactly `size`: a list row's or a menu's icon, whose column sets the size. Without a
+ * catalog mark it is the object's kind glyph.
+ */
+export const AgentMarkGlyph = React.memo((props: Readonly<{ agentId: string | null; size: number; iconName?: IconName }>) => {
+    const { theme } = useUnistyles();
+    return props.agentId !== null && hasAgentIconMark(props.agentId, theme)
+        ? <AgentIcon agentId={props.agentId} size={props.size} />
+        : <Icon name={props.iconName ?? 'sparkle'} size={props.size} color={theme.colors.text.secondary} />;
+});
+
+/**
  * The Agent behind a Run, drawn with the mark its catalog entry contributes. Generic UI never
  * branches on Agent ids: the catalog decides whether a mark exists; without one the tile keeps a
  * neutral glyph rather than a blank space.
@@ -28,9 +39,6 @@ export const ExecutionRunAgentMark = React.memo((props: Readonly<{
     /** The object's existing kind glyph when it has no Agent mark. */
     iconName?: IconName;
 }>) => {
-    const { theme } = useUnistyles();
-    const markSize = Math.round(props.size * 0.56);
-    const hasMark = props.agentId !== null && hasAgentIconMark(props.agentId, theme);
     return (
         <View
             testID={props.testID}
@@ -38,9 +46,7 @@ export const ExecutionRunAgentMark = React.memo((props: Readonly<{
             importantForAccessibility="no-hide-descendants"
             style={[stylesheet.tile, { width: props.size, height: props.size, borderRadius: Math.round(props.size * 0.3) }]}
         >
-            {hasMark && props.agentId
-                ? <AgentIcon agentId={props.agentId} size={markSize} />
-                : <Icon name={props.iconName ?? 'sparkle'} size={markSize} color={theme.colors.text.secondary} />}
+            <AgentMarkGlyph agentId={props.agentId} iconName={props.iconName} size={Math.round(props.size * 0.56)} />
         </View>
     );
 });

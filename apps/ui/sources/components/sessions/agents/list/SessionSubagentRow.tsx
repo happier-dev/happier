@@ -3,17 +3,13 @@ import { View } from 'react-native';
 import { HappierWorkRowShell } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet } from 'react-native-unistyles';
 
-import { useSessionSubagentActions } from '@/components/sessions/agents/actions/useSessionSubagentActions';
+import { useSessionSubagentMenu } from '@/components/sessions/agents/actions/useSessionSubagentMenu';
 import { SessionAgentActivitySummary } from '@/components/sessions/agents/presentation/SessionAgentActivitySummary';
 import { resolveSessionAgentActivityPresentation } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import type { SessionAgentActivityRow } from '@/components/sessions/agents/presentation/sessionAgentActivityRows';
-import { ContextMenu } from '@/components/ui/forms/dropdown/ContextMenu';
 import { useWorkTheme } from '@/components/work/workTheme';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
-import { t } from '@/text';
 
 /**
  * One roster row (agents lab AG1): the Agent's mark, the title, one line that says where the work
@@ -53,7 +49,6 @@ export const SessionSubagentRow = React.memo((props: Readonly<{
     onOpenAdvanced: (() => void) | null;
 }>) => {
     const styles = stylesheet;
-    const router = useRouter();
     const workTheme = useWorkTheme();
     const { entry, subagent } = props.row;
     const originLabel = props.originLabel ?? null;
@@ -62,19 +57,13 @@ export const SessionSubagentRow = React.memo((props: Readonly<{
         () => resolveSessionAgentActivityPresentation({ entry, subagent, originLabel, sessionAgentId }),
         [entry, originLabel, sessionAgentId, subagent],
     );
-    const actions = useSessionSubagentActions({
+    const { anchorRef, gestures, menu } = useSessionSubagentMenu({
         sessionId: props.sessionId,
         serverId: props.serverId,
         subagent,
         onOpenFull: props.onOpenFull,
         onOpenAdvanced: props.onOpenAdvanced,
     });
-    const anchorRef = React.useRef<View>(null);
-    const [menuOpen, setMenuOpen] = React.useState(false);
-    const hasActions = actions.items.length > 0;
-    const openMenu = React.useCallback(() => {
-        if (hasActions) setMenuOpen(true);
-    }, [hasActions]);
     const { onPress } = props;
 
     const body = (
@@ -95,21 +84,6 @@ export const SessionSubagentRow = React.memo((props: Readonly<{
             ) : null}
         </>
     );
-    // A sibling of the row, never its child: a portal still bubbles React events to its ancestors,
-    // and a press on a menu item must not also open the row.
-    const menu = hasActions ? (
-        <ContextMenu
-            testID={`session-subagent-actions:${subagent.id}`}
-            anchorRef={anchorRef}
-            open={menuOpen}
-            onOpenChange={setMenuOpen}
-            items={actions.items}
-            onSelect={(itemId) => {
-                setMenuOpen(false);
-                actions.select(itemId);
-            }}
-        />
-    ) : null;
 
     return (<>
         <HappierWorkRowShell
@@ -120,20 +94,11 @@ export const SessionSubagentRow = React.memo((props: Readonly<{
             selected={props.selected ?? props.expanded}
             expanded={props.expanded}
             onPress={onPress}
-            onLongPress={hasActions ? openMenu : undefined}
-            onContextMenu={hasActions ? (event) => {
-                if (event && typeof event === 'object' && 'preventDefault' in event && typeof event.preventDefault === 'function') event.preventDefault();
-                openMenu();
-            } : undefined}
+            {...gestures}
             theme={workTheme}
         >
             {body}
         </HappierWorkRowShell>
-        {actions.approval.approvalPending && actions.approval.approvalId && props.serverId ? (
-            <ActionApprovalPendingNotice testID={`session-subagent-stop-approval:${subagent.id}`}
-                message={t('approvals.status.open')}
-                onOpenApproval={() => router.push(`/inbox/approvals/${encodeURIComponent(actions.approval.approvalId!)}?serverId=${encodeURIComponent(props.serverId!)}`)} />
-        ) : null}
         {menu}
     </>);
 });

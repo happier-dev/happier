@@ -30,7 +30,7 @@ it('draws the started rows as elbows under the lead, then who has not started, t
     const onEditRow = vi.fn();
     const screen = await renderScreen(<SessionCrewTree onEditRow={onEditRow} inner={tree.roots} title="Ship 3.0" sessionId="lead" serverId="home" presented
         roles={snapshotSessionRolesAtSpawnV1({ roles: {}, crew: { source: { kind: 'account' }, rows } })}
-        onOpenItem={() => {}} renderRun={() => null} renderArchivedAction={() => null}
+        onOpenItem={() => {}} readRun={() => null} renderArchivedAction={() => null}
         footer={React.createElement('CrewFooter', { testID: 'closing-line' })} />);
     const guide = (id: string) => screen.findAllByType(Item).find(row => row.props.testID === id)?.props.treeGuide;
     expect(guide('session-crew-open:planner-session')).toEqual({ continues: [], last: false });
@@ -53,7 +53,7 @@ it('calls only the Session that leads the crew its lead', async () => {
     const qualifier = async (branchRowId?: string) => {
         const screen = await renderScreen(<SessionCrewTree inner={[]} title="Deckhand" sessionId="member" serverId="home" presented
             roles={{ ...snapshotSessionRolesAtSpawnV1({ roles: {}, crew: { source: { kind: 'account' }, rows: crewRows, ...(branchRowId ? { branchRowId } : {}) } }) }}
-            onOpenItem={() => {}} renderRun={() => null} renderArchivedAction={() => null} />);
+            onOpenItem={() => {}} readRun={() => null} renderArchivedAction={() => null} />);
         const found = screen.findAllByType(Item)[0]!.props.titleQualifier;
         await screen.unmount();
         return found;

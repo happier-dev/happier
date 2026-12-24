@@ -1519,7 +1519,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 <ContextualStartLead testID="execution-run-start-lead"
                     marks={leadAgentIds.length > 0 ? leadAgentIds.slice(0, 3).map((agentId) => (
                         <ExecutionRunAgentMark key={agentId} agentId={agentId} size={28} />
-                    )) : crewRow ? <SessionCrewRowMark row={crewRow.row} serverId={serverId} size={28} /> : null}
+                    )) : crewRow ? <SessionCrewRowMark row={crewRow.row} serverId={serverId} size={28} tile /> : null}
                     title={props.heading ?? (intent ? t(`runPage.launcher.titles.${intent}` as const) : t('agentStart.titles.conversation'))}
                     description={intent === 'review'
                         ? t('runPage.launcher.descriptions.review', { folder: reviewFolder })

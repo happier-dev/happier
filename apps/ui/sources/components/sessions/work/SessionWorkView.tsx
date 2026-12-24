@@ -20,7 +20,6 @@ import { createComparisonReviewExecutionRunDraftDetailsTab } from '@/components/
 import { projectAgentStartDrafts, type AgentStartDraft } from '@/components/sessions/agents/launch/agentStartDrafts';
 import { useSessionAgentLauncher, type SessionAgentLauncher } from '@/components/sessions/agents/launch/useSessionAgentLauncher';
 import { groupSessionSubagents } from '@/components/sessions/agents/list/groupSessionSubagents';
-import { SessionSubagentRow } from '@/components/sessions/agents/list/SessionSubagentRow';
 import { SessionSubagentGroup } from '@/components/sessions/agents/list/SessionSubagentGroup';
 import {
     readSessionAgentActivityRows,
@@ -68,8 +67,8 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { CurrentSessionPresentationIntentResultV1 } from '@happier-dev/protocol/sessions';
 
-import { projectSessionCrewTree, type SessionCrewTreeStart } from './projectSessionCrewTree';
-import { SessionCrewTree } from './SessionCrewTree';
+import { projectSessionCrewTree } from './projectSessionCrewTree';
+import { SessionCrewTree, type CrewTreeRun } from './SessionCrewTree';
 import { SessionCrewLine } from './SessionCrewLine';
 import { useSessionCrewOffer } from './useSessionCrewOffer';
 import { SessionApprovalReviewerRow } from './roles/SessionApprovalReviewerRow';
@@ -651,25 +650,18 @@ export const SessionWorkView = React.memo((props: Readonly<{
         openSubagentPreview, originLabelById, session, sessionAgentId, stableRoster,
     ]);
 
-    const renderCrewRun = React.useCallback((start: SessionCrewTreeStart, job: string) => {
-        const target = start.item.open;
-        const row = target.kind === 'agent_activity' ? agentRowByEntryId.get(target.entryId) : undefined;
+    const readCrewRun = React.useCallback((item: WorkItem): CrewTreeRun | null => {
+        const row = item.open.kind === 'agent_activity' ? agentRowByEntryId.get(item.open.entryId) : undefined;
         if (!row) return null;
-        return (
-            <SessionSubagentRow
-                sessionId={props.sessionId}
-                serverId={sessionServerId}
-                row={row}
-                sessionAgentId={sessionAgentId}
-                activityPreview={activityPreviewById.get(row.subagent.id) ?? job}
-                originLabel={originLabelById.get(row.subagent.id)}
-                onPress={() => openSubagentPreview(row.subagent)}
-                onOpenFull={() => openSubagentFull(row.subagent)}
-                onOpenAdvanced={row.subagent.capabilities.canOpenAdvancedRun ? () => openSubagentAdvanced(row.subagent) : null}
-            />
-        );
-    }, [activityPreviewById, agentRowByEntryId, openSubagentAdvanced, openSubagentFull, openSubagentPreview,
-        originLabelById, props.sessionId, sessionAgentId, sessionServerId]);
+        const { subagent } = row;
+        return {
+            row,
+            activityPreview: item.status.bucket === 'working' ? activityPreviewById.get(subagent.id) : undefined,
+            onPress: () => openSubagentPreview(subagent),
+            onOpenFull: () => openSubagentFull(subagent),
+            onOpenAdvanced: subagent.capabilities.canOpenAdvancedRun ? () => openSubagentAdvanced(subagent) : null,
+        };
+    }, [activityPreviewById, agentRowByEntryId, openSubagentAdvanced, openSubagentFull, openSubagentPreview]);
     const renderCrewArchivedAction = React.useCallback((item: WorkItem) => item.open.kind === 'session' ? (
         <WorkRowUnarchive sessionId={item.open.sessionId} serverId={sessionServerId} title={item.title} />
     ) : null, [sessionServerId]);
@@ -774,7 +766,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
                             serverId={sessionServerId}
                             presented={presented}
                             onOpenItem={openItem}
-                            renderRun={renderCrewRun}
+                            readRun={readCrewRun}
                             renderArchivedAction={renderCrewArchivedAction}
                             onEditRow={openCrewRow ? row => openCrewRow(row.as, row) : undefined}
                             leadAgentId={sessionAgentId}

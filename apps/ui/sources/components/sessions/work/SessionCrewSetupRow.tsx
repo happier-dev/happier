@@ -9,7 +9,7 @@ import type { Session } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 
-export function useSessionCrewSourcePresentation(source: SessionCrewSourceV1 | undefined, sessionId: string, serverId: string) {
+function useSessionCrewSourcePresentation(source: SessionCrewSourceV1 | undefined, sessionId: string, serverId: string) {
     const editSessionId = source?.kind === 'session_edit' && source.sessionId !== sessionId ? source.sessionId : undefined;
     const editSource = React.useMemo(() => editSessionId ? [{ sessionId: editSessionId, serverId }] : [], [editSessionId, serverId]);
     const [editSourceTitle] = useSessionDisplayTitles(editSource);

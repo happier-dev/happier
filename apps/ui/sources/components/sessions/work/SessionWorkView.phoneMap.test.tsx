@@ -85,6 +85,7 @@ const { SessionWorkSourcesProvider, useSessionWorkSources, useSessionWorkSources
 // The tray loads its real inline body and form lazily. Warm their cold module graph during collection.
 await import('@/components/tools/shell/views/ToolInlineBody');
 await import('@/components/tools/renderers/workflow/AskUserQuestionView');
+const { Item } = await import('@/components/ui/lists/Item');
 const { SessionWorkView } = await import('./SessionWorkView');
 const { SessionWorkMapDetailsView } = await import('./SessionWorkMapDetailsView');
 const { SessionPresentedSurfacePresentationTarget } = await import('@/components/sessions/companion/presentation/SessionPresentedSurfacePresentationTarget');
@@ -736,6 +737,9 @@ describe('phone Work List → Map', () => {
             const crew = screen.tree.findByType(SessionAgentsLaunchMenu).props.crew;
             // It already ran, so no row waits for a first start.
             expect(screen.findHostByTestId('session-crew-pending')).toBeNull();
+            // A Subagent stands in the tree as a Session does: the same row, hanging from its lead.
+            expect(screen.findAllByType(Item).find(row => row.props.testID === 'session-subagent-row:execution_run:scout-run')?.props)
+                .toMatchObject({ title: 'Scout', treeGuide: { continues: [], last: true } });
             expect(crew.rows.map((row: { rowId: string }) => row.rowId)).toEqual(['scout']);
             await act(async () => crew.onStart('scout'));
             expect(opened()).toMatchObject({ key: scoutTab.key, title: 'Scout', resource: { kind: 'executionRunLauncher', intent: 'delegate', crewRowId: 'scout' } });
