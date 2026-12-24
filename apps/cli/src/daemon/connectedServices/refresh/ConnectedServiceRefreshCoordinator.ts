@@ -235,6 +235,11 @@ export class ConnectedServiceRefreshCoordinator {
     completion: Promise<ConnectedServiceCredentialRefreshResult>;
     ensureProviderContext: boolean;
   }>>();
+  /**
+   * Services whose stale home a scheduled check is handing out; the check doesn't wait for it.
+   * One at a time per service: its accounts can share a home that the running one already repairs.
+   */
+  private readonly scheduledHandOuts = new Set<ConnectedServiceId>();
   private readonly inFlightRefreshRematerializations = new Map<string, Promise<RematerializedTargetsResult>>();
   private readonly inFlightRefreshAuthUpdatedNotifications = new Map<
     string,
@@ -998,12 +1003,27 @@ export class ConnectedServiceRefreshCoordinator {
   }
 
   private async maybeRefreshBinding(binding: BoundProfile, now: number): Promise<void> {
-    const result = await this.refreshOauthBinding(binding, now, { force: false, reason: 'scheduled' });
+    // Handing out takes every Session's switch lock in turn, which can take minutes. Waiting for it
+    // here would hold back the checks, and so the renewals, of every other account.
+    const result = await this.refreshOauthBinding(binding, now, {
+      force: false,
+      reason: 'scheduled',
+      returnWhenCredentialReady: true,
+    });
     if (result.status === 'refresh_failed') {
       throw new ConnectedServiceCredentialRefreshError(result.diagnostic);
     }
-    if (result.status === 'not_needed' && await this.hasStaleMaterializedHomeForBinding(binding, result, now)) {
-      await this.distributeRefreshedBinding(binding);
+    if (result.status !== 'not_needed' || this.scheduledHandOuts.has(binding.serviceId)) return;
+    if (await this.hasStaleMaterializedHomeForBinding(binding, result, now)) {
+      this.scheduledHandOuts.add(binding.serviceId);
+      void this.distributeRefreshedBinding(binding)
+        .catch((error: unknown) => {
+          logger.warn('[DAEMON RUN] Connected-service credential of a stale home could not be applied', {
+            serviceId: binding.serviceId,
+            error: sanitizeConnectedServiceDiagnosticString(error instanceof Error ? error.message : String(error), { redactedValues: [binding.profileId] }),
+          });
+        })
+        .finally(() => this.scheduledHandOuts.delete(binding.serviceId));
     }
     // A 'refreshed' result already distributed BY CONSTRUCTION on the completion path (RR-1).
   }
