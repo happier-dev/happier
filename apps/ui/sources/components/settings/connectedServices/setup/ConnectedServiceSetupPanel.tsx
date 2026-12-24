@@ -24,6 +24,7 @@ import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect
 import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
+import { useConnectedAccountHomeFeatures } from '@/hooks/server/connectedServices/useConnectedAccountHomeFeatures';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 
@@ -218,6 +219,7 @@ export const ConnectedServiceSetupPanel = React.memo(function ConnectedServiceSe
     const router = useRouter();
     const phone = useDeviceType() === 'phone';
     const accountScope = useActiveServerAccountScope();
+    const { features: homeFeatures } = useConnectedAccountHomeFeatures(accountScope?.serverId, props.target.kind === 'catalog');
     const selectionKey = JSON.stringify([accountScope ? serverAccountScopeKeySuffix(accountScope) : null, props.target]);
     const [method, setMethod] = React.useState<Readonly<{ key: string; id: string | null }>>({ key: selectionKey, id: null });
     const selectedModeId = method.key === selectionKey ? method.id : null;
@@ -337,6 +339,7 @@ export const ConnectedServiceSetupPanel = React.memo(function ConnectedServiceSe
         renderTile: ({ open }) => (
             <ConnectedServiceCatalogBlock
                 entry={candidate}
+                homeFeatures={homeFeatures}
                 localizePluginText={localizePluginText}
                 layout={phone ? 'row' : 'card'}
                 showCount
@@ -386,7 +389,7 @@ export const ConnectedServiceSetupPanel = React.memo(function ConnectedServiceSe
             testIDPrefix="connected-service-setup:service"
             accessibilityLabel={title}
             options={sheetCandidates.flatMap((candidate) => {
-                const description = candidate.statusLine ?? describeConnectedServiceCatalogEntry(candidate, localizePluginText);
+                const description = candidate.statusLine ?? describeConnectedServiceCatalogEntry(candidate, homeFeatures, localizePluginText);
                 if (serviceNeedle && !`${candidate.label} ${description ?? ''}`.toLocaleLowerCase().includes(serviceNeedle)) return [];
                 return [{
                     id: candidate.serviceKey,

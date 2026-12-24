@@ -37,7 +37,7 @@ describe('ConnectedServiceCatalogBlock web activation', () => {
         const connected = vi.fn();
         try {
             await act(async () => { root.render(<ConnectedServiceCatalogBlock
-                entry={{ ...entry, canAdd: false }} layout={layout} showCount={false} onConnect={connected}
+                entry={{ ...entry, canAdd: false }} homeFeatures={null} layout={layout} showCount={false} onConnect={connected}
             />); });
             const tile = container.querySelector<HTMLElement>(`[data-testid="connected-service-setup:tile:${entry.serviceKey}"]`);
             const connect = container.querySelector<HTMLElement>(`[data-testid="connected-service-setup:connect:${entry.serviceKey}"]`);
@@ -57,7 +57,7 @@ describe('ConnectedServiceCatalogBlock web activation', () => {
         const root = createRoot(container);
         const connected = vi.fn();
         try {
-            await act(async () => { root.render(<ConnectedServiceCatalogBlock entry={entry} layout={layout} showCount={false} onConnect={connected} />); });
+            await act(async () => { root.render(<ConnectedServiceCatalogBlock entry={entry} homeFeatures={null} layout={layout} showCount={false} onConnect={connected} />); });
             expect(container.querySelector('button button, button [role="button"], [role="button"] button')).toBeNull();
             const tile = container.querySelector<HTMLElement>('[data-testid="connected-service-setup:tile:happier.agent.gemini/gemini-account"]');
             const connect = container.querySelector<HTMLElement>('[data-testid="connected-service-setup:connect:happier.agent.gemini/gemini-account"]');
@@ -82,7 +82,7 @@ describe('ConnectedServiceCatalogBlock web activation', () => {
         const agents = ['gemini', 'claude', 'codex', 'opencode', 'cursor', 'kimi', 'qwen'];
         try {
             await act(async () => { root.render(<ConnectedServiceCatalogBlock
-                entry={{ ...entry, usedBy: agents, usedByAgentIds: agents }} layout={layout} showCount={false} onConnect={vi.fn()}
+                entry={{ ...entry, usedBy: agents, usedByAgentIds: agents }} homeFeatures={null} layout={layout} showCount={false} onConnect={vi.fn()}
             />); });
             const strip = container.querySelector<HTMLElement>(`[data-testid="connected-service-setup:agents:${entry.serviceKey}"]`);
             expect(strip).not.toBeNull();

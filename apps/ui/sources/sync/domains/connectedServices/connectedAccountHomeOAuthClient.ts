@@ -35,3 +35,10 @@ export function readConnectedAccountHomeOAuthClientState(input: Readonly<{
     if (!uses) return 'notNeeded';
     return mode.clientConfiguration ? 'ownClient' : 'unavailable';
 }
+
+/** Whether a new sign-in can start with this method here: the service list and the sign-in both offer only these. */
+export function startsConnectedAccountSignInOnHome(
+    input: Parameters<typeof readConnectedAccountHomeOAuthClientState>[0],
+): boolean {
+    return readConnectedAccountHomeOAuthClientState(input) !== 'unavailable';
+}

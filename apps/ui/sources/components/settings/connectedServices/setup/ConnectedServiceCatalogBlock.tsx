@@ -16,14 +16,15 @@ import type { PluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n
 import { resolveProjectedLocalizedText } from '@/components/plugins/surfaces/resolvePluginDisplayString';
 
 import { ConnectedServiceMark } from '../ConnectedServiceMark';
-import type { ConnectedServiceRegistryEntry } from '@/sync/domains/connectedServices/connectedServiceRegistry';
-import { getConnectedServiceSetupPresentation } from '@/sync/domains/connectedServices/connectedServiceRegistry';
+import type { FeaturesResponse } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import type { PluginConnectedAccountAuthenticationModeV2 } from '@happier-dev/protocol/connect/pluginConnectedAccountAuthenticationV2';
+import { startsConnectedAccountSignInOnHome } from '@/sync/domains/connectedServices/connectedAccountHomeOAuthClient';
+import { getConnectedServiceSetupPresentation, readConnectedServiceDeclaredCapabilities } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 
 import type { ConnectedServiceSetupCatalogEntry } from './ConnectedServiceSetupPanel';
 
 /** How a service signs in, in words: "Sign in with a browser or a code", "Paste a key". */
-export function describeConnectedServiceSignIn(entry: ConnectedServiceRegistryEntry | null): string | null {
-    const modes = entry?.authenticationModes ?? entry?.projectedDescriptor?.authentication.modes ?? [];
+function describeSignInMethods(modes: readonly PluginConnectedAccountAuthenticationModeV2[]): string | null {
     if (modes.length === 0) return null;
     const kinds = new Set(modes.map((mode) => mode.kind));
     const browser = kinds.has('oauthAuthorizationCode');
@@ -36,16 +37,29 @@ export function describeConnectedServiceSignIn(entry: ConnectedServiceRegistryEn
     return t('connectedServicesSettings.catalogPasteKey');
 }
 
-/** What a catalog entry offers, in its declaration's words, else how it signs in. */
+/**
+ * What a catalog entry offers on this Home: its declaration's words, else how it signs in. A method this Home can't
+ * start is not named; a service left with none says so, as its sign-in does.
+ */
 export function describeConnectedServiceCatalogEntry(
     entry: ConnectedServiceSetupCatalogEntry,
+    /** The Home's answered features, or null while it has not answered. */
+    homeFeatures: FeaturesResponse | null,
     localizePluginText?: PluginLocalizedTextResolver,
 ): string | null {
+    const modes = entry.entry?.authenticationModes ?? entry.entry?.projectedDescriptor?.authentication.modes ?? [];
+    const capabilities = readConnectedServiceDeclaredCapabilities(entry.service, { entries: entry.entry ? [entry.entry] : [] });
+    const startable = modes.filter((mode) => startsConnectedAccountSignInOnHome({
+        service: entry.service, mode, capabilities, features: homeFeatures }));
+    if (startable.length < modes.length) {
+        return startable.length > 0 ? describeSignInMethods(startable)
+            : t('connectedServicesSettings.setupHomeSignInUnavailable', { service: entry.entry?.shortName ?? entry.label });
+    }
     const presentation = getConnectedServiceSetupPresentation(entry.service, entry.entry);
     return resolveProjectedLocalizedText(presentation?.catalogDescription,
         entry.service && localizePluginText
             ? (value) => localizePluginText(entry.service!.pluginId, value)
-            : undefined) || describeConnectedServiceSignIn(entry.entry);
+            : undefined) || describeSignInMethods(modes);
 }
 
 /**
@@ -58,12 +72,14 @@ export const ConnectedServiceCatalogBlock = React.memo(function ConnectedService
     layout: 'card' | 'row';
     /** "3 connected" (the page's catalog); Home's first accounts have none to count. */
     showCount: boolean;
+    /** The Home's answered features (which sign-ins start here), or null while it has not answered. */
+    homeFeatures: FeaturesResponse | null;
     localizePluginText?: PluginLocalizedTextResolver;
     onConnect: NonNullable<HappierPressableProps['onPress']>;
 }>) {
     const { entry } = props;
     const card = props.layout === 'card';
-    const signIn = describeConnectedServiceCatalogEntry(entry, props.localizePluginText);
+    const signIn = describeConnectedServiceCatalogEntry(entry, props.homeFeatures, props.localizePluginText);
     const count = props.showCount && entry.connectedCount > 0
         ? t('connectedServicesSettings.setupConnectedCount', { count: entry.connectedCount })
         : null;

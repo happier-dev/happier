@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { invokeTestInstanceHandler, reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit';
 import { t } from '@/text';
-import { ConnectedServiceSetupPanel } from '../setup/ConnectedServiceSetupPanel';
+import { ConnectedServiceSetupPanel, type ConnectedServiceSetupCatalogEntry } from '../setup/ConnectedServiceSetupPanel';
 import { ConnectSheetContent } from '../setup/ConnectSheetContent';
 import type { ConnectSheetAccountRequest } from '../setup/ConnectedServiceSetupModal';
 import type { CustomModalChromeConfig } from '@/modal/types';
@@ -551,6 +551,50 @@ it('leads with the browser sign-in when the Home has a client for it', () => wit
     try {
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-oauth:start'), screen.getTextContent()).not.toBeNull());
         expect(screen.findHostByTestId('connected-service-setup:method:token')).not.toBeNull();
+    } finally { await screen.unmount(); }
+}));
+
+/** A catalog row as the live registry builds it: the declared descriptor and its sign-in methods. */
+function listedService(listed: typeof vercel, label: string, declared: Pick<NonNullable<typeof descriptor>, 'authentication' | 'capabilities'>): ConnectedServiceSetupCatalogEntry {
+    return { serviceKey: `${listed.pluginId}/${listed.localId}`, service: listed, legacyServiceId: null, label,
+        entry: { serviceId: listed.localId, service: listed, connectCommand: '', supportsOauth: true,
+            authenticationModes: declared.authentication.modes, projectedDescriptor: declared,
+        } as unknown as ConnectedServiceSetupCatalogEntry['entry'],
+        usedBy: [], usedByAgentIds: [], connectedCount: 0, section: 'tools', canAdd: true };
+}
+
+it('names in the service list only the sign-ins that start on this Home', () => withPortableSheetBrowser(async () => {
+    const services = [listedService(vercel, 'Vercel', descriptor), listedService(cloudflare, 'Cloudflare', cloudflareDescriptor),
+        listedService({ pluginId: 'example.browser-only', localId: 'account' }, 'Example', { ...descriptor, authentication: {
+            ...descriptor.authentication, modes: descriptor.authentication.modes.filter(mode => mode.kind === 'oauthAuthorizationCode') } })];
+    const readList = async (credentials: Parameters<typeof PortableSetup>[0]['credentials'], chrome: 'sheet' | 'page', expected: readonly string[]) => {
+        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><AppShellPluginUiProjectionProvider>
+            <ConnectedServiceSetupPanel chrome={chrome} target={{ kind: 'catalog' }} catalog={services} onTargetChange={() => {}} onClose={() => {}} />
+        </AppShellPluginUiProjectionProvider></InjectedAuthProvider>);
+        try {
+            await vi.waitFor(() => { for (const text of expected) expect(screen.getTextContent()).toContain(text); });
+            return screen.getTextContent();
+        } finally { await screen.unmount(); }
+    };
+    const browserOrKey = t('connectedServicesSettings.catalogSignInBrowserOrKey');
+    const without = await restorePortableFixture(vercel);
+    for (const chrome of ['sheet', 'page'] as const) {
+        const text = await readList(without.credentials, chrome, [t('connectedServicesSettings.catalogPasteKey'),
+            t('connectedServicesSettings.setupHomeSignInUnavailable', { service: 'Example' })]);
+        // Cloudflare keeps its browser way: the person can bring their own client.
+        expect(text.split(browserOrKey)).toHaveLength(2);
+    }
+}));
+
+it('names the browser sign-in in the service list when the Home has a client for it', () => withPortableSheetBrowser(async () => {
+    const fixture = await restorePortableFixture(vercel, true);
+    const screen = await renderScreen(<InjectedAuthProvider credentials={fixture.credentials}><AppShellPluginUiProjectionProvider>
+        <ConnectedServiceSetupPanel chrome="sheet" target={{ kind: 'catalog' }} onTargetChange={() => {}} onClose={() => {}}
+            catalog={[listedService(vercel, 'Vercel', descriptor)]} />
+    </AppShellPluginUiProjectionProvider></InjectedAuthProvider>);
+    try {
+        await flushHookEffects();
+        expect(screen.getTextContent()).toContain(t('connectedServicesSettings.catalogSignInBrowserOrKey'));
     } finally { await screen.unmount(); }
 }));
 

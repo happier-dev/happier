@@ -13,6 +13,7 @@ import { SetupBlockTile } from '@/components/ui/setupBlocks/SetupBlockTile';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { useConnectedAccountHomeFeatures } from '@/hooks/server/connectedServices/useConnectedAccountHomeFeatures';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { t } from '@/text';
@@ -65,6 +66,7 @@ export function ConnectedServicesConnectMore(props: ConnectedServicesConnectMore
     const localizePluginText = useProjectedPluginLocalizedTextResolver();
     const phone = useDeviceType() === 'phone';
     const scope = useActiveServerAccountScope();
+    const { features: homeFeatures } = useConnectedAccountHomeFeatures(scope?.serverId, props.layout === 'firstRun');
     const { hidden, dismiss } = useHomeSetupDismissals();
     const catalog = React.useMemo(() => buildConnectedServiceSetupCatalog(props.model), [props.model]);
     const addable = catalog.filter((entry) => entry.canAdd);
@@ -92,7 +94,7 @@ export function ConnectedServicesConnectMore(props: ConnectedServicesConnectMore
         renderTile: () => {
             const start = () => openSheet({ kind: 'service', serviceKey: entry.serviceKey });
             if (props.layout === 'firstRun') {
-                return <ConnectedServiceCatalogBlock entry={entry} localizePluginText={localizePluginText} layout={phone ? 'row' : 'card'} showCount={false} onConnect={start} />;
+                return <ConnectedServiceCatalogBlock entry={entry} homeFeatures={homeFeatures} localizePluginText={localizePluginText} layout={phone ? 'row' : 'card'} showCount={false} onConnect={start} />;
             }
             const agents = formatAgentNames(entry.usedBy);
             // A service you already use stays here for another account (owner #29): its count, and Add account.

@@ -35,8 +35,7 @@ import {
     useProjectedConnectedServicesRegistry,
 } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { MachineAdministrationTargetSelector, type MachineAdministrationTargetSelectorProps } from '@/components/settings/machines/MachineAdministrationTargetSelector';
-import type { FeaturesResponse } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
-import { readConnectedAccountHomeOAuthClientState, usesConnectedAccountHomeOAuthClient } from '@/sync/domains/connectedServices/connectedAccountHomeOAuthClient';
+import { readConnectedAccountHomeOAuthClientState, startsConnectedAccountSignInOnHome, usesConnectedAccountHomeOAuthClient } from '@/sync/domains/connectedServices/connectedAccountHomeOAuthClient';
 import { BROWSER_SIGN_IN_MACHINE_RECONNECTING, readConnectedAccountBrowserSignInMachineSupport } from '@/sync/domains/connectedServices/connectedAccountBrowserSignInMachineSupport';
 import { presentMachineAddSheet } from '@/components/machines/add/presentMachineAddSheet';
 import { isMachineAdministrationCandidateSelectable, machineAdministrationTargetsEqual } from '@/sync/domains/machines/administration/targetSelection';
@@ -52,6 +51,7 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useQualifiedConnectedAccountGroups } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountGroups';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useServerFeaturesSnapshotForServerId } from '@/sync/domains/features/featureDecisionRuntime';
+import { useConnectedAccountHomeFeatures } from '@/hooks/server/connectedServices/useConnectedAccountHomeFeatures';
 import { resolveConnectedAccountOAuthCallbackUrlV1 } from '@happier-dev/protocol/connect/oauthAuthorizationResponse';
 import { Modal } from '@/modal';
 import { getPreferredLanguage, t } from '@/text';
@@ -458,15 +458,9 @@ const ConnectedAccountServiceController = React.memo(
     const asksHomeOAuthClient = panelIntent !== null && !configurationRepair && (manualReconnectMethods !== null
         || serviceDeclaration?.modes.some(mode => usesConnectedAccountHomeOAuthClient(mode, serviceCapabilities)
             && (panelIntent.kind === 'add' || mode.id === reconnectedAccount?.authenticationModeId)) === true);
-    const homeSignInSnapshot = useServerFeaturesSnapshotForServerId(serverId, { enabled: asksHomeOAuthClient });
-    // The Home's last answer stays while a refresh runs, so a form in use keeps its place.
-    const homeSignInFeaturesRef = React.useRef<Readonly<{ serverId: string | null | undefined; features: FeaturesResponse }> | null>(null);
-    if (homeSignInSnapshot.status === 'ready' && homeSignInFeaturesRef.current?.features !== homeSignInSnapshot.features) {
-        homeSignInFeaturesRef.current = { serverId, features: homeSignInSnapshot.features };
-    }
-    const homeSignInFeatures = homeSignInFeaturesRef.current?.serverId === serverId ? homeSignInFeaturesRef.current?.features ?? null : null;
+    const { features: homeSignInFeatures, loading: homeSignInLoading } = useConnectedAccountHomeFeatures(serverId, asksHomeOAuthClient);
     const waitingForHomeSignIn = asksHomeOAuthClient && homeSignInFeatures === null && Boolean(serverId)
-        && homeSignInSnapshot.status === 'loading';
+        && homeSignInLoading;
     const readHomeClientState = React.useCallback((mode: PluginConnectedAccountAuthenticationModeV2) => service
         ? readConnectedAccountHomeOAuthClientState({ service, mode, capabilities: serviceCapabilities, features: homeSignInFeatures })
         : 'notNeeded', [service, serviceCapabilities, homeSignInFeatures]);
@@ -474,8 +468,8 @@ const ConnectedAccountServiceController = React.memo(
     const offersMode = React.useCallback((mode: PluginConnectedAccountAuthenticationModeV2) => (
         (!githubService || githubAppEnabled || mode.id !== GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID)
         // A saved account keeps its method's name; only a new sign-in needs the Home's client to be there.
-        && (!addsAccount || readHomeClientState(mode) !== 'unavailable')
-    ), [githubService, githubAppEnabled, addsAccount, readHomeClientState]);
+        && (!addsAccount || !service || startsConnectedAccountSignInOnHome({ service, mode, capabilities: serviceCapabilities, features: homeSignInFeatures }))
+    ), [githubService, githubAppEnabled, addsAccount, service, serviceCapabilities, homeSignInFeatures]);
     const declaredAuthentication = React.useMemo(() => serviceDeclaration && !serviceDeclaration.modes.every(offersMode)
         ? { ...serviceDeclaration, modes: serviceDeclaration.modes.filter(offersMode) } : serviceDeclaration,
     [serviceDeclaration, offersMode]);
