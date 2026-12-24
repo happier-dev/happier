@@ -114,21 +114,22 @@ export function createManagedReadAccessForHost(ports: Ports) {
             await ports.setBinding(secret);
             return { ok: true, status: 'configured', ...selected.reported };
         },
-        async create(request: Omit<Extract<DatabaseReadAccessCreateInputV1, { mode: 'preview' }>, 'target'>
-            | Omit<Extract<DatabaseReadAccessCreateInputV1, { mode: 'apply' }>, 'target'>): Promise<DatabaseReadAccessSetupResultV1> {
+        async create(request: Readonly<{ mode: DatabaseReadAccessCreateInputV1['mode'] }>
+            | Omit<Extract<DatabaseReadAccessCreateInputV1, { role: string }>, 'target'>): Promise<DatabaseReadAccessSetupResultV1> {
             const selected = await readEndpoint();
             const login = await ports.prepareBinding('write')?.();
             if (!login) return refuse(bindingRequired('write'));
             const writer = await open(selected, parseManagedConnectionUrl(login, 'database_connection_unavailable'), 'write', 'binding');
-            const role = request.mode === 'preview' ? generateDatabaseReadRoleName() : request.role;
+            const role = 'role' in request ? request.role : generateDatabaseReadRoleName();
             let password: string;
             try {
+                const plan = 'role' in request
+                    ? { engine: ports.engine, database: ports.database, role, statements: request.statements }
+                    : await writer.prepareReadRole(role, ports.signal);
                 if (request.mode === 'preview') {
-                    const plan = await writer.prepareReadRole(role, ports.signal);
                     return { ok: true, status: 'review', role: plan.role, statements: plan.statements, ...selected.reported };
                 }
-                const setup = await writer.setupReadRole({ engine: ports.engine, database: ports.database,
-                    role, statements: request.statements }, ports.signal);
+                const setup = await writer.setupReadRole(plan, ports.signal);
                 if (!setup.ok) return refuse(setup.code);
                 password = setup.password;
             } catch (error) {

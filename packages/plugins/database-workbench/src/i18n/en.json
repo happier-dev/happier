@@ -66,8 +66,6 @@
   "plugins.database.readSetup.create": "Create read-only login",
   "plugins.database.readSetup.description": "Choose a read-only login so you can browse this database’s tables.",
   "plugins.database.readSetup.pending": "Waiting for approval.",
-  "plugins.database.readSetup.review": "Review the read-only login",
-  "plugins.database.readSetup.reviewDescription": "These statements will create {role} and grant it read access to {database}, also to tables this connection creates later.",
   "plugins.database.readSetup.savedSecret": "Choose the connection URL for a read-only login to {database}. If it isn’t listed, save it in Saved Secrets first.",
   "plugins.database.readSetup.title": "Set up read-only access",
   "plugins.database.readSetup.unknown": "Could not verify the setup result.",

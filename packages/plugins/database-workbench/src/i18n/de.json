@@ -65,8 +65,6 @@
   "plugins.database.readSetup.create": "Nur-Lese-Zugang erstellen",
   "plugins.database.readSetup.description": "Wähle einen Nur-Lese-Zugang, damit du die Tabellen dieser Datenbank durchsuchen kannst.",
   "plugins.database.readSetup.pending": "Warten auf Genehmigung.",
-  "plugins.database.readSetup.review": "Nur-Lese-Zugang prüfen",
-  "plugins.database.readSetup.reviewDescription": "Diese Anweisungen erstellen die Rolle {role} und erteilen ihr Lesezugriff auf {database}, auch auf Tabellen, die diese Verbindung später anlegt.",
   "plugins.database.readSetup.savedSecret": "Wähle die Verbindungs-URL für einen Nur-Lese-Zugang zu {database}. Falls sie in der Liste fehlt, speichere sie zuerst unter „Gespeicherte Geheimnisse“.",
   "plugins.database.readSetup.title": "Lesezugriff einrichten",
   "plugins.database.readSetup.unknown": "Das Ergebnis der Einrichtung konnte nicht überprüft werden.",

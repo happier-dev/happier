@@ -65,8 +65,6 @@
   "plugins.database.readSetup.create": "Utwórz konto tylko do odczytu",
   "plugins.database.readSetup.description": "Wybierz konto z dostępem tylko do odczytu, aby przeglądać tabele tej bazy danych.",
   "plugins.database.readSetup.pending": "Oczekiwanie na zatwierdzenie.",
-  "plugins.database.readSetup.review": "Sprawdź konto tylko do odczytu",
-  "plugins.database.readSetup.reviewDescription": "Te polecenia utworzą rolę {role} i przyznają jej dostęp do odczytu bazy {database}, także tabel, które to połączenie utworzy później.",
   "plugins.database.readSetup.savedSecret": "Wybierz adres URL połączenia z bazą {database} dla konta tylko do odczytu. Jeśli nie ma go na liście, najpierw zapisz go w sekcji „Zapisane sekrety”.",
   "plugins.database.readSetup.title": "Skonfiguruj dostęp tylko do odczytu",
   "plugins.database.readSetup.unknown": "Nie udało się zweryfikować wyniku konfiguracji.",

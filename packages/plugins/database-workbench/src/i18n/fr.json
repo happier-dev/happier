@@ -65,8 +65,6 @@
   "plugins.database.readSetup.create": "Créer un compte de connexion en lecture seule",
   "plugins.database.readSetup.description": "Choisissez un compte de connexion en lecture seule pour parcourir les tables de cette base de données.",
   "plugins.database.readSetup.pending": "En attente d’approbation.",
-  "plugins.database.readSetup.review": "Vérifier le compte de connexion en lecture seule",
-  "plugins.database.readSetup.reviewDescription": "Ces instructions créeront le rôle {role} et lui accorderont un accès en lecture à {database}, y compris aux tables que l’identifiant de cette connexion créera plus tard.",
   "plugins.database.readSetup.savedSecret": "Choisissez l’URL de connexion d’un compte en lecture seule pour {database}. Si elle ne figure pas dans la liste, enregistrez-la d’abord dans « Secrets enregistrés ».",
   "plugins.database.readSetup.title": "Configurer l’accès en lecture seule",
   "plugins.database.readSetup.unknown": "Impossible de vérifier le résultat de la configuration.",

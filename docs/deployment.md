@@ -1589,7 +1589,7 @@ declaration, with no retry in another mode:
 - `encrypted_unverified` requires TLS but authenticates neither chain nor name.
   A plaintext-only server is refused. Read setup results and the connected
   database descriptor carry `endpointTrust: 'encrypted_unverified'`. Workbench
-  shows the same notice when you review a read-only login or staged writes.
+  shows the same notice when you review staged writes.
   A network
   attacker between the controller and the endpoint could impersonate the server
   and capture the login.

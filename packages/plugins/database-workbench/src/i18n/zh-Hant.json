@@ -65,8 +65,6 @@
   "plugins.database.readSetup.create": "建立唯讀登入帳號",
   "plugins.database.readSetup.description": "請選擇一個唯讀帳號，以便瀏覽此資料庫中的資料表。",
   "plugins.database.readSetup.pending": "正在等待核准。",
-  "plugins.database.readSetup.review": "檢查唯讀登入帳號",
-  "plugins.database.readSetup.reviewDescription": "這些陳述式將建立角色 {role}，並授予其對 {database} 的讀取權限，也包括此連線之後建立的資料表。",
   "plugins.database.readSetup.savedSecret": "請選擇用來以唯讀帳號登入 {database} 的連線 URL。如果清單中沒有該 URL，請先將它儲存到「已儲存的密鑰」。",
   "plugins.database.readSetup.title": "設定唯讀存取",
   "plugins.database.readSetup.unknown": "無法驗證設定結果。",

@@ -151,6 +151,17 @@ describe('managed read-access setup', () => {
         expect(ports.setBinding).toHaveBeenCalledWith(secretRef);
     });
 
+    it('creates the login in one request when no reviewed statements are given', async () => {
+        const { access, connection, ports } = fixture();
+        await expect(access.create({ mode: 'apply' })).resolves.toEqual({ ok: true, status: 'configured' });
+        expect(connection.prepareReadRole).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^happier_ro_/u), ports.signal);
+        expect(connection.setupReadRole).toHaveBeenCalledExactlyOnceWith(plan, ports.signal);
+        expect(ports.saveSecret).toHaveBeenCalledExactlyOnceWith(
+            expect.stringMatching(/^postgresql:\/\/happier_ro_[0-9a-f]+:fixture-generated@db\.example\.test\/app$/u), expect.stringMatching(/^happier_ro_/u));
+        expect(ports.setBinding).toHaveBeenCalledExactlyOnceWith(secretRef);
+        expect(ports.open).toHaveBeenCalledTimes(1);
+    });
+
     it('opens the reader and the role-setup writer with the declared unverified trust and reports it', async () => {
         const { access, ports } = fixture();
         ports.readEndpoint.mockResolvedValue({ connectionString: endpoint.connectionString, trust: 'encrypted_unverified' });

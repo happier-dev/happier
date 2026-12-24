@@ -65,8 +65,6 @@
   "plugins.database.readSetup.create": "Crea unes credencials de només lectura",
   "plugins.database.readSetup.description": "Tria unes credencials de només lectura per poder explorar les taules d’aquesta base de dades.",
   "plugins.database.readSetup.pending": "S’està esperant l’aprovació.",
-  "plugins.database.readSetup.review": "Revisa les credencials de només lectura",
-  "plugins.database.readSetup.reviewDescription": "Aquestes sentències crearan el rol {role} i li concediran accés de lectura a {database}, també a les taules que aquesta connexió creï més endavant.",
   "plugins.database.readSetup.savedSecret": "Tria l’URL de connexió d’unes credencials de només lectura per a {database}. Si no apareix a la llista, desa-la primer a «Secrets desats».",
   "plugins.database.readSetup.title": "Configura l’accés de només lectura",
   "plugins.database.readSetup.unknown": "No s’ha pogut verificar el resultat de la configuració.",

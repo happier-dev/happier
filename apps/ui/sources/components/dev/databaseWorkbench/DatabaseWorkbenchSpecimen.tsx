@@ -105,7 +105,7 @@ export type DatabaseWorkbenchSpecimenState = Readonly<{
 
 /**
  * `?review=`: a writable database's staged review (`unverified`; `mysql` for MySQL's write guarantee), or a Railway database that needs a read-only login:
- * its PostgreSQL or MySQL review, editing off, a login created but not yet in use, a refusal with details, or (`read-setup-writer`)
+ * PostgreSQL or MySQL, editing off, a login created but not yet in use, a refusal with details, or (`read-setup-writer`)
  * Create refused because the Environment has no write connection, which leads to the host's write setup.
  */
 export const DATABASE_WORKBENCH_REVIEW_STATES = [
@@ -156,35 +156,19 @@ function unansweringDatabasePath(): string {
 const CREATE_READ_ACCESS = databaseActionLocalIdV1(DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1);
 const READ_ACCESS = databaseActionLocalIdV1(DATABASE_ACCESS_READ_ACTION_ID_V1);
 const READ_ROLE = 'happier_ro_2b80ccb7367af66e';
-// The statements the read-role planner (`packages/databases/src/readRoleSetup.ts`) writes for each engine.
-const READ_SETUP_STATEMENTS = {
-  postgresql: [
-    `CREATE ROLE "${READ_ROLE}" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD <generated password>`,
-    `GRANT CONNECT ON DATABASE "railway" TO "${READ_ROLE}"`,
-    `GRANT USAGE ON SCHEMA "public" TO "${READ_ROLE}"`,
-    `GRANT SELECT ON ALL TABLES IN SCHEMA "public" TO "${READ_ROLE}"`,
-    `ALTER DEFAULT PRIVILEGES IN SCHEMA "public" GRANT SELECT ON TABLES TO "${READ_ROLE}"`,
-    `ALTER ROLE "${READ_ROLE}" SET default_transaction_read_only = on`,
-  ],
-  mysql: [
-    `CREATE USER '${READ_ROLE}'@'%' IDENTIFIED BY RANDOM PASSWORD REQUIRE SSL ACCOUNT LOCK`,
-    `GRANT SELECT, SHOW VIEW ON \`railway\`.* TO '${READ_ROLE}'@'%'`,
-    `ALTER USER '${READ_ROLE}'@'%' ACCOUNT UNLOCK`,
-  ],
-} as const;
 
 /** What the read-setup Actions settle with in each `?review=` state: the owner's typed refusals, as a host delivers them. */
-function readSetupRefusal(review: DatabaseWorkbenchReadSetupState | undefined, input: Record<string, unknown>): PluginUiActionControlExecution | null {
+function readSetupRefusal(review: DatabaseWorkbenchReadSetupState | undefined): PluginUiActionControlExecution | null {
   if (review === 'read-setup-refused')
     return { ok: false, errorCode: 'database_editing_off', error: 'database_editing_off' };
   if (review === 'read-setup-writer')
     return { ok: false, errorCode: 'write_connection_setup_required', error: 'write_connection_setup_required' };
-  if (review === 'read-setup-binding' && input.mode === 'apply')
+  if (review === 'read-setup-binding')
     return { ok: false, errorCode: 'database_read_role_binding_failed', effectAttempted: true,
       error: 'The database login and its Saved Secret were created, but binding it did not complete. Use the existing read-only login to finish.',
       details: { role: READ_ROLE, savedSecretRef: formatSharedSavedSecretRefV1('railway-billing-reader'), resourceRevision: 3 },
       failureCause: projectActionFailureCauseV1(new PluginError({ code: 'deployment_conflict' }), 'database.read_access.binding') };
-  if (review === 'read-setup-failed' && input.mode === 'apply')
+  if (review === 'read-setup-failed')
     return { ok: false, errorCode: 'database_read_role_failed', effectAttempted: false, requestId: 'req_01JDX4Q8M2ZK7',
       error: 'The database refused to create the read-only login.',
       failureCause: projectActionFailureCauseV1(Object.assign(new Error(), { code: '42501' }), 'database.read_access.create', { allowUnknownErrorCode: true }) };
@@ -241,9 +225,8 @@ function findingsAnswer(actionId: string, input: Record<string, unknown>) {
 
 async function answer(state: DatabaseWorkbenchSpecimenState, descriptor: DatabaseDescriptorV1, actionId: string, raw: unknown): Promise<unknown> {
   const input = raw as Record<string, unknown>;
-  if (state.review?.startsWith('read-setup') && actionId === CREATE_READ_ACCESS && input.mode === 'preview') {
-    return { ok: true, status: 'review', role: READ_ROLE, endpointTrust: 'encrypted_unverified',
-      statements: READ_SETUP_STATEMENTS[state.review === 'read-setup-mysql' ? 'mysql' : 'postgresql'] };
+  if (state.review?.startsWith('read-setup') && actionId === CREATE_READ_ACCESS) {
+    return { ok: true, status: 'configured', endpointTrust: 'encrypted_unverified' };
   }
   const operation =
     typeof input.operation === 'string' ? input.operation : actionId;
@@ -470,8 +453,8 @@ export function DatabaseWorkbenchSpecimen(
     [consoleState, descriptor, find, look, rowsState, schema, sharedScope, statsState, review],
   );
   // Run and Explain answer from the fixture; read setup is refused as its review state says.
-  const actionControls = React.useMemo(() => createSpecimenActionControls(execute, (action, input) => action === CREATE_READ_ACCESS
-    ? readSetupRefusal(review, input as Record<string, unknown>) : null), [execute, review]);
+  const actionControls = React.useMemo(() => createSpecimenActionControls(execute, action => action === CREATE_READ_ACCESS
+    ? readSetupRefusal(review) : null), [execute, review]);
   // `read-setup-writer` mounts the host's Workbench recoveries as an app page does; with no signed-in Account bound here,
   // its write setup draws its own waiting state rather than a fixture copy of it.
   const presentation = React.useMemo(() => ({ actionControls: actionControls.controls,

@@ -1401,7 +1401,7 @@ it('presents the checkout Ask from a confirmed mounted Start while its signed re
 
 
 it.each(['own', 'foreign', 'foreign cold', 'disabled', 'undeclared', 'enclosing-machine'] as const)(
-  'settles a mounted Workbench Preview through the Action front door (%s)', async mount => {
+  'settles a mounted Workbench read-only login setup through the Action front door (%s)', async mount => {
     const [
         { ReadAccessSetup }, { PLUGIN_MANIFEST }, { WORKBENCH_PAGE_VIEW_ID },
         { DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1, DatabaseReadAccessCreateInputV1Schema, DatabaseReadAccessSetupResultV1Schema },
@@ -1459,7 +1459,7 @@ it.each(['own', 'foreign', 'foreign cold', 'disabled', 'undeclared', 'enclosing-
             received = { action: action.action, input: DatabaseReadAccessCreateInputV1Schema.parse(action.input),
                 occurrenceId: action.expectedContributorOccurrenceId, target: context.target,
                 installationId: context.authorization.binding.installationId, authority: context.invocation.authority };
-            return preview;
+            return mount === 'own' ? { ok: true, status: 'configured' } : preview;
         },
         failure: () => refusePreview ? { errorCode: 'target_unavailable', error: 'target_unavailable' } : null,
     });
@@ -1564,7 +1564,7 @@ it.each(['own', 'foreign', 'foreign cold', 'disabled', 'undeclared', 'enclosing-
         `plugin-surface-action-control:${controller.actionControls!.getSnapshot()[0]!.id}`,
     );
     const assertSignedTarget = () => expect(received).toEqual({
-        action: { pluginId, localId }, input: { target, mode: 'preview' }, occurrenceId,
+        action: { pluginId, localId }, input: { target, mode: mount === 'own' ? 'apply' : 'preview' }, occurrenceId,
         target: { kind: 'machine', machineId }, installationId, authority: 'present_user',
     });
     if (mount !== 'own') {
@@ -1591,16 +1591,14 @@ it.each(['own', 'foreign', 'foreign cold', 'disabled', 'undeclared', 'enclosing-
         expect(refusal?.code).toBe('target_unavailable');
         assertSignedTarget();
     });
-    for (const statement of statements) expect(screen.getTextContent()).not.toContain(statement);
+    expect(configure).not.toHaveBeenCalled();
 
     refusePreview = false;
     received = undefined;
     await pressPreview();
     await vi.waitFor(assertSignedTarget);
-    await vi.waitFor(() => {
-        for (const statement of statements) expect(screen.getTextContent()).toContain(statement);
-    });
-    expect(configure).not.toHaveBeenCalled();
+    // The person's one press is the yes: the login is created without a second question.
+    await vi.waitFor(() => expect(configure).toHaveBeenCalledTimes(1));
 });
 
 it('settles Viewed writes through the native mount without an AppShell Action origin', async () => {

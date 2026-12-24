@@ -18,6 +18,8 @@ export type DatabaseReadAccessAttachInputV1 = ProtocolSchemaOutput<typeof Databa
 
 export const DatabaseReadAccessCreateInputV1Schema = defineProtocolUnion([
     defineProtocolObject({ target, mode: defineProtocolLiteral('preview') }, { policy: 'closed' }),
+    defineProtocolObject({ target, mode: defineProtocolLiteral('apply') }, { policy: 'closed' }),
+    /** Runs exactly the statements a preview returned. */
     defineProtocolObject({ target, mode: defineProtocolLiteral('apply'), role, statements }, { policy: 'closed' }),
 ]);
 export type DatabaseReadAccessCreateInputV1 = ProtocolSchemaOutput<typeof DatabaseReadAccessCreateInputV1Schema>;

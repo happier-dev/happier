@@ -65,8 +65,6 @@
   "plugins.database.readSetup.create": "Crear un usuario de solo lectura",
   "plugins.database.readSetup.description": "Elige un usuario de solo lectura para explorar las tablas de esta base de datos.",
   "plugins.database.readSetup.pending": "Esperando aprobación.",
-  "plugins.database.readSetup.review": "Revisar el usuario de solo lectura",
-  "plugins.database.readSetup.reviewDescription": "Estas sentencias crearán el rol {role} y le concederán acceso de lectura a {database}, también a las tablas que esta conexión cree más adelante.",
   "plugins.database.readSetup.savedSecret": "Elige la URL de conexión de un usuario de solo lectura para {database}. Si no aparece en la lista, guárdala primero en «Secretos guardados».",
   "plugins.database.readSetup.title": "Configurar el acceso de solo lectura",
   "plugins.database.readSetup.unknown": "No se pudo verificar el resultado de la configuración.",

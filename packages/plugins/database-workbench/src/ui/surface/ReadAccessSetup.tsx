@@ -5,15 +5,13 @@ import {
   DatabaseReadAccessAttachInputV1Schema,
   DatabaseReadAccessSetupResultV1Schema,
   type DatabaseManagedDeploymentTargetV1,
-  type DatabaseReadAccessSetupResultV1,
 } from '@happier-dev/plugin-sdk/database';
 import { databaseActionLocalIdV1, isPluginActionApprovalRequestCreated, readPluginActionFailureAuthorPayload } from '@happier-dev/plugin-sdk/actions';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginUiActionControlExecution } from '@happier-dev/plugin-sdk/ui';
-import { Action, Button, CodeBlock, ErrorState, PageHeader, Row, ScrollArea, Stack, SurfaceState, Text, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { Action, Button, ErrorState, PageHeader, Row, ScrollArea, Stack, SurfaceState, Text, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { SavedSecretChoiceList, type SavedSecretChoiceSelection } from '@happier-dev/plugin-ui/components';
 import { isPluginActionConfirmationDeclined, projectPluginActionControlExecutionV1, useHostDatabaseWorkbench, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
-import { translateUnverifiedServerNotice } from './connectionCopy.js';
 import type { WorkbenchTargetDisplay } from './subPath.js';
 import { databaseFacts } from './engines.js';
 import { renderWorkbenchWriteSetup } from './writeSetup.js';
@@ -28,7 +26,6 @@ export function ReadAccessSetup({ target, display, onConfigured }: Readonly<{
 }>) {
   const t = usePluginTranslation();
   const host = useHostDatabaseWorkbench();
-  const [review, setReview] = React.useState<Extract<DatabaseReadAccessSetupResultV1, { status: 'review' }> | null>(null);
   const [attaching, setAttaching] = React.useState(false);
   const [secret, setSecret] = React.useState<SavedSecretChoiceSelection | null>(null);
   const [recovery, setRecovery] = React.useState<Readonly<{
@@ -48,6 +45,7 @@ export function ReadAccessSetup({ target, display, onConfigured }: Readonly<{
   const attachTitle = t('plugins.database.readSetup.attach', 'Use existing read-only login');
   const createTitle = t('plugins.database.readSetup.create', 'Create read-only login');
   const unexpected = t('plugins.database.readSetup.unknown', 'Could not verify the setup result.');
+  const createInput = projectNativeJsonValueForTransport({ target, mode: 'apply' });
   const unavailable = t('plugins.database.readSetup.actionUnavailable', 'This host can’t confirm the read-only login.');
 
   function openAttach(selection: SavedSecretChoiceSelection | null) {
@@ -56,7 +54,7 @@ export function ReadAccessSetup({ target, display, onConfigured }: Readonly<{
     setAttaching(true);
   }
 
-  function settled(execution: PluginUiActionControlExecution, expected: 'review' | 'configured') {
+  function settled(execution: PluginUiActionControlExecution) {
     const result = projectPluginActionControlExecutionV1(execution, t);
     if (result.status === 'success') {
       if (isPluginActionApprovalRequestCreated(result.result)) {
@@ -64,16 +62,15 @@ export function ReadAccessSetup({ target, display, onConfigured }: Readonly<{
         return;
       }
       const parsed = DatabaseReadAccessSetupResultV1Schema.safeParse(result.result);
-      if (parsed.success && parsed.data.status === expected) {
-        if (parsed.data.status === 'review') setReview(parsed.data);
-        else onConfigured();
+      if (parsed.success && parsed.data.status === 'configured') {
+        onConfigured();
         return;
       }
       setNotice({ kind: 'unexpected', text: unexpected });
     } else if (isPluginActionConfirmationDeclined(result)) {
       setNotice(null);
     } else if (result.status === 'error' || result.status === 'outcomeUnknown') {
-      if (expected === 'configured' && !attaching && result.code === 'database_read_role_binding_failed') {
+      if (!attaching && result.code === 'database_read_role_binding_failed') {
         const message = t('plugins.database.failure.database_read_role_binding_failed',
           'The read-only login was created, but Workbench could not finish setting it up.');
         const details = readPluginActionFailureAuthorPayload(result.details).details ?? result.details;
@@ -81,7 +78,6 @@ export function ReadAccessSetup({ target, display, onConfigured }: Readonly<{
           ? DatabaseReadAccessAttachInputV1Schema.safeParse({ target, savedSecretRef: details.savedSecretRef,
             resourceRevision: details.resourceRevision }) : undefined;
         setNotice(null);
-        setReview(null);
         setRecovery({ execution: { ...result, message, authoredMessage: message },
           selection: selection?.success ? { ref: selection.data.savedSecretRef, resourceRevision: selection.data.resourceRevision } : null });
       } else {
@@ -114,7 +110,7 @@ export function ReadAccessSetup({ target, display, onConfigured }: Readonly<{
     ? notice.execution.remediation : undefined;
   const openProvider = remediation?.kind === 'openUrl' ? <Action.OpenExternal
     title={t('plugins.database.readSetup.openProvider', 'Open provider page')} url={remediation.url} /> : null;
-  if (!attaching && !review) {
+  if (!attaching) {
     // A prerequisite on a reachable database: its mark, not the unavailable kind's offline glyph.
     return <SurfaceState kind="unavailable" icon="database" size="page" title={title}
       description={editingOff
@@ -132,45 +128,35 @@ export function ReadAccessSetup({ target, display, onConfigured }: Readonly<{
           onPress={() => openAttach(recovery ? recovery.selection : secret)} />
         {editingOff || recovery ? null : <Action.Control action={createAction} title={createTitle} variant={writeSetupStands ? 'secondary' : 'primary'}
           disabled={notice?.kind === 'pending'}
-          controller={{
-            prepare: () => { setNotice(null); return { input: projectNativeJsonValueForTransport({ target, mode: 'preview' }) }; },
-            onSettled: execution => settled(execution, 'review'),
-          }}
+          reviewedInput={createInput}
+          controller={{ prepare: () => { setNotice(null); return { input: createInput }; }, onSettled: settled }}
           fallback={<Text tone="secondary" value={unavailable} />} />}
       </Row>} />;
   }
 
-  const input = attaching
-    ? secret && projectNativeJsonValueForTransport({ target, savedSecretRef: secret.ref, resourceRevision: secret.resourceRevision })
-    : review && projectNativeJsonValueForTransport({ target, mode: 'apply', role: review.role, statements: review.statements });
-  // One column: the header, the notice, the statements and the action that confirms them share the page's width.
+  const input = secret
+    && projectNativeJsonValueForTransport({ target, savedSecretRef: secret.ref, resourceRevision: secret.resourceRevision });
+  // One column: the header, the logins and the action that uses the chosen one share the page's width.
   return <ScrollArea><Stack gap="medium">
-    <PageHeader title={attaching ? attachTitle : t('plugins.database.readSetup.review', 'Review the read-only login')}
+    <PageHeader title={attachTitle}
       meta={identity ? [{ key: 'database', text: identity }] : undefined}
-      description={attaching
-        ? t('plugins.database.readSetup.savedSecret', 'Choose the connection URL for a read-only login to {database}. If it isn’t listed, save it in Saved Secrets first.', { database: target.database })
-        : t('plugins.database.readSetup.reviewDescription', 'These statements will create {role} and grant it read access to {database}, also to tables this connection creates later.', { role: review?.role ?? '', database: target.database })} />
-    {!attaching && review?.endpointTrust === 'encrypted_unverified'
-      ? <Text tone="secondary" value={translateUnverifiedServerNotice(t)} />
-      : null}
-    {attaching
-      ? <SavedSecretChoiceList testIDPrefix="database-read-access-secret" selectedRef={secret?.ref ?? null}
-          onSelect={(next) => { setNotice(null); setSecret(next); }} />
-      : review && <CodeBlock language="sql" wrap code={review.statements.join('\n\n')} />}
+      description={t('plugins.database.readSetup.savedSecret', 'Choose the connection URL for a read-only login to {database}. If it isn’t listed, save it in Saved Secrets first.', { database: target.database })} />
+    <SavedSecretChoiceList testIDPrefix="database-read-access-secret" selectedRef={secret?.ref ?? null}
+      onSelect={(next) => { setNotice(null); setSecret(next); }} />
     {failure}
     {notice?.kind === 'pending' ? <Text tone="secondary" value={notice.text} /> : null}
     <Stack gap="small" align="flex-start">
       {input === null ? null : <Action.Control
-        action={attaching ? attachAction : createAction}
-        title={attaching ? t('plugins.database.readSetup.confirmAttach', 'Use this login') : createTitle}
+        action={attachAction}
+        title={t('plugins.database.readSetup.confirmAttach', 'Use this login')}
         variant={writeSetupStands ? 'secondary' : 'primary'}
         disabled={notice?.kind === 'pending'}
         reviewedInput={input}
-        controller={{ prepare: () => { setNotice(null); return { input }; }, onSettled: execution => settled(execution, 'configured') }}
+        controller={{ prepare: () => { setNotice(null); return { input }; }, onSettled: settled }}
         fallback={<Text tone="secondary" value={unavailable}/>} />}
       {openProvider}
       <Button title={t('plugins.database.readSetup.back', 'Back to setup options')} variant="plain"
-        onPress={() => { setNotice(null); setReview(null); setAttaching(false); }} />
+        onPress={() => { setNotice(null); setAttaching(false); }} />
     </Stack>
   </Stack></ScrollArea>;
 }

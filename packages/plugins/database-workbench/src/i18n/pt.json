@@ -65,8 +65,6 @@
   "plugins.database.readSetup.create": "Criar um utilizador com acesso só de leitura",
   "plugins.database.readSetup.description": "Escolha um utilizador com acesso só de leitura para consultar as tabelas desta base de dados.",
   "plugins.database.readSetup.pending": "A aguardar aprovação.",
-  "plugins.database.readSetup.review": "Rever o utilizador com acesso só de leitura",
-  "plugins.database.readSetup.reviewDescription": "Estas instruções criarão a função {role} e conceder-lhe-ão acesso de leitura a {database}, incluindo às tabelas que esta ligação criar mais tarde.",
   "plugins.database.readSetup.savedSecret": "Escolha o URL de ligação de um utilizador com acesso só de leitura a {database}. Se não estiver na lista, guarde-o primeiro em «Segredos salvos».",
   "plugins.database.readSetup.title": "Configurar acesso só de leitura",
   "plugins.database.readSetup.unknown": "Não foi possível verificar o resultado da configuração.",

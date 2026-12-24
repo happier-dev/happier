@@ -2536,7 +2536,7 @@ describe('Database workbench surfaces', () => {
     ['mysql', 'MySQL', 'binding failure without a secret', 'browser approval'],
     ['postgresql', 'PostgreSQL', 'binding failure without a selection', 'direct'],
     ['postgresql', 'PostgreSQL', 'wrapped recoverable binding failure', 'direct'],
-  ] as const)('identifies Railway %s (%s) through setup, review and %s settlement (%s)',
+  ] as const)('identifies Railway %s (%s) through setup and %s settlement (%s)',
     async (engine, engineName, outcome, approval) => {
     const target = { kind: 'managed_deployment', environment: { serverId: 'home', environmentId: 'env', projectSourceId: 'source' },
         targetLinkId: 'link', contribution: { pluginId: 'happier.deploy.railway-data', contributionId: engine },
@@ -2554,7 +2554,6 @@ describe('Database workbench surfaces', () => {
     const subPath = options?.subPath?.slice(prefix.length);
     const content = JSON.stringify({ descriptor: connected, ownWriteRevision: 0, relationRevisions: [] });
     const digest = `sha256:${computeSha256HexDigest(content)}`;
-    const statements = ['CREATE ROLE happier_read LOGIN', 'GRANT SELECT ON railway.* TO happier_read'];
     const create = databaseActionLocalIdV1(DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1);
     const attach = databaseActionLocalIdV1(DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1);
     const savedSecretRef = formatSharedSavedSecretRefV1('billing-reader');
@@ -2573,11 +2572,7 @@ describe('Database workbench surfaces', () => {
         configured = true;
         return { ok: true, result: { ok: true, status: 'configured' } };
       }
-      if (input && typeof input === 'object' && 'mode' in input && input.mode === 'preview') {
-        return { ok: true, result: { ok: true, status: 'review', role: 'happier_read', statements,
-          endpointTrust: 'encrypted_unverified' } };
-      }
-      expect(input).toEqual({ target, mode: 'apply', role: 'happier_read', statements });
+      expect(input).toEqual({ target, mode: 'apply' });
       if (outcome !== 'applied') {
         const failure = { ok: false as const, errorCode: 'database_read_role_binding_failed', error: bindingFailureMessage,
           effectAttempted: true, details: { role: 'happier_read',
@@ -2688,20 +2683,15 @@ describe('Database workbench surfaces', () => {
       }
       await fixture.press(await fixture.getByRole('button', { name: 'Create read-only login' }));
       await settle(20);
+      // One press creates the login: the page never asks a second time.
       expect(execute.mock.calls.map(([{ action, input }]) => ({ action, input })))
-        .toEqual([{ action: create, input: { target, mode: 'preview' } }]);
+        .toEqual([{ action: create, input: { target, mode: 'apply' } }]);
       expect(daemon.mock.calls.map(([request]) => request.action)).not.toContain(create);
-      for (const sql of statements) expect(document.body.textContent).toContain(sql);
-      expect(await fixture.getByText(identity)).toBeTruthy();
-      expect(await fixture.getByText('The connection is encrypted, but the provider can’t prove this is your database server.')).toBeTruthy();
-      expect(configured).toBe(false);
-      await fixture.press(await fixture.getByRole('button', { name: 'Create read-only login' }));
-      await settle(20);
       if (outcome !== 'applied') {
         expect(configured).toBe(false);
-        expect(execute.mock.calls.map(([{ action }]) => action)).toEqual([create, create]);
+        expect(execute.mock.calls.map(([{ action }]) => action)).toEqual([create]);
         if (approval === 'browser approval') {
-          await execute.mock.results[1]?.value;
+          await execute.mock.results[0]?.value;
           expect(approvedFailureRecorded).toBe(true);
         }
         if (!hasRecoverySelection) {
@@ -2709,7 +2699,7 @@ describe('Database workbench surfaces', () => {
           expect(document.body.textContent).not.toContain('its Saved Secret were created');
           await fixture.press(await fixture.getByRole('button', { name: attachTitle }));
           expect(await fixture.getByText('Choose a saved URL')).toBeTruthy();
-          expect(execute.mock.calls).toHaveLength(2);
+          expect(execute.mock.calls).toHaveLength(1);
           return;
         }
         expect(document.body.textContent).toContain('could not finish setting it up');
@@ -2719,10 +2709,10 @@ describe('Database workbench surfaces', () => {
         await fixture.press(await fixture.getByRole('button', { name: attachTitle }));
         expect(await fixture.getByText('Saved read-only URL selected')).toBeTruthy();
         expect(await fixture.queryByRole('button', { name: 'Create read-only login' })).toBeUndefined();
-        expect(execute.mock.calls).toHaveLength(2);
+        expect(execute.mock.calls).toHaveLength(1);
         await fixture.press(await fixture.getByRole('button', { name: 'Use this login' }));
         await settle(20);
-        expect(execute.mock.calls.map(([{ action }]) => action)).toEqual([create, create, attach]);
+        expect(execute.mock.calls.map(([{ action }]) => action)).toEqual([create, attach]);
       }
       expect(configured).toBe(true);
       expect(await fixture.findByRole('button', { name: 'invoices' })).toBeTruthy();
@@ -2731,7 +2721,7 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
-  it.each(['refused', 'unexpected'] as const)('shows the %s signed Preview result without applying read access', async (outcome) => {
+  it.each(['refused', 'unexpected'] as const)('shows the %s signed Create result without opening the database', async (outcome) => {
     const target = { kind: 'managed_deployment', environment: { serverId: 'home', environmentId: 'env', projectSourceId: 'source' },
         targetLinkId: 'link', contribution: { pluginId: 'happier.deploy.railway-data', contributionId: 'postgresql' },
         platformProjectId: 'project', branchId: 'branch', database: 'billing_dev' } as const;
@@ -2747,8 +2737,7 @@ describe('Database workbench surfaces', () => {
     let editingOff = outcome === 'refused';
     const execute = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async () => {
       if (editingOff) return { ok: false, errorCode: code, error: code };
-      return { ok: true, result: outcome === 'refused' ? { ok: true, status: 'review', role: 'happier_read',
-        statements: ['CREATE ROLE happier_read'], endpointTrust: 'encrypted_unverified' } : null };
+      return { ok: true, result: outcome === 'refused' ? { ok: true, status: 'configured' } : null };
     });
     const control = createPluginUiActionControlTestHost(execute);
     const fixture = await createPluginUiTestkit({
@@ -2792,7 +2781,7 @@ describe('Database workbench surfaces', () => {
       await fixture.press(await fixture.getByRole('button', { name: 'Create read-only login' }));
       await settle(20);
       expect(execute.mock.calls.map(([{ action, input }]) => ({ action, input })))
-        .toEqual([{ action: create, input: { target, mode: 'preview' } }]);
+        .toEqual([{ action: create, input: { target, mode: 'apply' } }]);
       if (outcome === 'refused') {
         expect(document.body.textContent).toContain(reason);
         expect(await fixture.getByText(nextStep)).toBeTruthy();
@@ -2808,14 +2797,12 @@ describe('Database workbench surfaces', () => {
         await fixture.press(await fixture.getByRole('button', { name: 'Create read-only login' }));
         await settle(20);
         expect(execute.mock.calls).toHaveLength(2);
-        expect(execute.mock.calls[1]?.[0]).toMatchObject({ action: create, input: { target, mode: 'preview' } });
-        expect(await fixture.getByText('Review the read-only login')).toBeTruthy();
+        expect(execute.mock.calls[1]?.[0]).toMatchObject({ action: create, input: { target, mode: 'apply' } });
         return;
       } else {
         expect(await fixture.getByText('Could not verify the setup result.')).toBeTruthy();
         expect(presentActionFailure).not.toHaveBeenCalled();
       }
-      expect(document.body.textContent).not.toContain('Review the read-only login');
       expect(await fixture.getByRole('button', { name: 'Use existing read-only login' })).toBeTruthy();
     } finally { await fixture.dispose(); }
   });
@@ -2830,7 +2817,7 @@ describe('Database workbench surfaces', () => {
     let configured = false;
     let refusal = code;
     const execute = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async () => configured
-      ? { ok: true as const, result: { ok: true, status: 'review', role: 'happier_read', statements: ['CREATE ROLE happier_read'] } }
+      ? { ok: true as const, result: { ok: true, status: 'configured' } }
       : { ok: false as const, errorCode: refusal, error: refusal });
     const control = createPluginUiActionControlTestHost(execute);
     const renderWriteSetup = vi.fn((input: { onConfigured(): void }) =>
@@ -2871,7 +2858,7 @@ describe('Database workbench surfaces', () => {
       await act(async () => control.press('Create read-only login'));
       await settle(20);
       expect(execute.mock.calls.map(([{ action, input }]) => ({ action, input })))
-        .toEqual([{ action: create, input: { target, mode: 'preview' } }]);
+        .toEqual([{ action: create, input: { target, mode: 'apply' } }]);
       if (!writeSetup) {
         // A code no owner names keeps the generic failure presentation.
         expect(renderWriteSetup).not.toHaveBeenCalled();
@@ -2898,8 +2885,7 @@ describe('Database workbench surfaces', () => {
       await act(async () => control.press('Create read-only login'));
       await settle(20);
       expect(execute).toHaveBeenCalledTimes(3);
-      expect(execute.mock.calls[2]?.[0]).toMatchObject({ action: create, input: { target, mode: 'preview' } });
-      expect(await fixture.getByText('Review the read-only login')).toBeTruthy();
+      expect(execute.mock.calls[2]?.[0]).toMatchObject({ action: create, input: { target, mode: 'apply' } });
     } finally { await fixture.dispose(); }
   });
 
@@ -3040,12 +3026,12 @@ describe('Database workbench surfaces', () => {
         if (request.action === DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1) return {
           engine: 'postgresql', secretId: 'owner-url', teamIds: shared ? ['analytics'] : [], ...(shared ? { teamReadSecretRef: teamLogin } : {}),
         };
-        if (request.action === TEAM_LIST_ACTION_ID_V1) return TeamsPageV1Schema.parse({ items: [{ id: 'analytics', name: 'Analytics', description: null, logo: null,
+        if (request.action === TEAM_LIST_ACTION_ID_V1) return TeamsPageV1Schema.parse({ items: [['analytics', 'Analytics'], ['support', 'Support']].map(([id, name]) => ({ id, name, description: null, logo: null,
           archivedAt: null, recovery: null, viewerRole: 'member', counts: null,
           policy: { v: 1, sessionCreationPolicy: 'private_default', externalSharingPolicy: 'allowed', defaultSessionHistoryAccess: 'from_membership',
             admissionMode: 'invite_only', authenticationPolicy: null, authenticationPolicyStatus: 'available' },
           capabilities: { ...NO_TEAM_CAPABILITIES_V1, viewTeam: true },
-          admission: { historyChoice: { admin: 'choice', member: 'choice', guest: 'hidden' } } }], nextCursor: null }) as never;
+          admission: { historyChoice: { admin: 'choice', member: 'choice', guest: 'hidden' } } })), nextCursor: null }) as never;
         if (request.action === 'secrets.list') return { secrets: [{ secretId: 'owner-url', name: 'Reporting', kind: 'other', updatedAt: 4 }] };
         return daemonAnswers([shown])(request);
       }, actionControl: control.handler, openResource, replacePageLocation: async ({ subPath }) => subPath },
@@ -3073,9 +3059,20 @@ describe('Database workbench surfaces', () => {
       await fixture.press(await fixture.getByRole('button', { name: 'Cancel' }));
       await fixture.press(await fixture.getByRole('button', { name: 'Share with Team' }));
       await settle();
-      // A shared connection says with whom, and offers only to end it.
+      // A shared connection says with whom. Another Team can join them; it reads with the same login.
       expect(await fixture.getByText('Shared with Analytics')).toBeTruthy();
       expect(await fixture.queryByRole('radio', { name: 'A read-only login, The database makes a new one that can only read, also tables your login creates later.' })).toBeUndefined();
+      await fixture.press(await fixture.getByRole('button', { name: 'Team' }));
+      await settle();
+      expect(await fixture.queryByRole('menuitemradio', { name: 'Analytics' })).toBeUndefined();
+      await act(async () => fixture.press(await fixture.getByRole('menuitemradio', { name: 'Support' })));
+      await settle();
+      await act(async () => control.press('Share with Team'));
+      await settle();
+      expect(write.mock.calls.at(-1)?.[0]).toMatchObject({ action: DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1,
+        input: { audience: { teamGrants: ['analytics', 'support'] } } });
+      await fixture.press(await fixture.getByRole('button', { name: 'Share with Team' }));
+      await settle();
       await act(async () => control.press('Stop sharing with Team'));
       await settle();
       expect(write.mock.calls.at(-1)?.[0]).toMatchObject({ action: DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1, input: { target: ref } });
