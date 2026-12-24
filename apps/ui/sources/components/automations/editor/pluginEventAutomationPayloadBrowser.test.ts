@@ -14,6 +14,7 @@ describe('Plugin Event Automation payload browser', () => {
             { pointer: '/costUsd', label: 'Cost usd', scalarKind: 'number', sampleValue: 0 },
             { pointer: '/idleMinutes', label: 'Idle minutes', scalarKind: 'number', sampleValue: 0 },
             { pointer: '/prAction', label: 'Pr action', scalarKind: 'string', sampleValue: 'opened' },
+            { pointer: '/testsFailed', label: 'Tests failed', scalarKind: 'boolean', sampleValue: true },
         ]);
     });
     it('exposes only declared scalar leaves of a strict payload object and renders a bounded sample', () => {
