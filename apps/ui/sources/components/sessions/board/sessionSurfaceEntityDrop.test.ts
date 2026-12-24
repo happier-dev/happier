@@ -64,6 +64,11 @@ describe('qualified Session surface entity drops', () => {
             status: 'allowed', effect: { actionId: 'widgets.item.move' },
         });
     });
+    it('shows the up or down sign only for a neighbour that fills its row', () => {
+        const context = { item, scope, address, board: board(), viewId: 'b', preview, anchor: { side: 'after' as const, itemId: 'three' } };
+        expect(resolveSessionBoardEntityDrop(context)).toMatchObject({ status: 'allowed', effect: { preview: { glyph: 'below' } } });
+        expect(resolveSessionBoardEntityDrop({ ...context, beside: true })).toMatchObject({ status: 'allowed', effect: { preview: { glyph: 'move' } } });
+    });
     it('routes a qualified Project-area copy to Board and Companion through the existing movement Action', () => {
         const ref = { surface: { ...scope, owner: { kind: 'project' as const, projectId: 'portable-source' } }, instanceId: 'configured-one' };
         const carried: EntityDragItemV1 = { kind: 'widget-area-instance', scope, ref };

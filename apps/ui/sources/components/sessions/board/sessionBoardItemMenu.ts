@@ -33,6 +33,8 @@ export type SessionBoardItemMenuInput = Readonly<{
     density: SessionWidgetDensity;
     /** Lane 04 `editSessionRecords`. Without it the card is readable and nothing more. */
     canEdit: boolean;
+    /** The Board is saving a change: the rows that write keep their place and wait for it. */
+    changesHeld?: boolean | undefined;
     /** `null` while the record is not openable; only a ready item has operations. */
     item: SessionSurfaceItemV1 | null;
     /** The placement's current semantic width, announced as the selected value. */
@@ -183,6 +185,7 @@ export function buildSessionBoardItemActions(input: SessionBoardItemMenuInput): 
         return actions;
     }
 
+    const firstWrite = actions.length;
     if (input.editInputs) {
         actions.push({
             id: 'edit-inputs',
@@ -304,5 +307,5 @@ export function buildSessionBoardItemActions(input: SessionBoardItemMenuInput): 
             onPress: input.onRemove,
         });
     }
-    return actions;
+    return input.changesHeld ? actions.map((action, index) => index < firstWrite ? action : { ...action, disabled: true }) : actions;
 }

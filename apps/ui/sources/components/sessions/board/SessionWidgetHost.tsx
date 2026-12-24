@@ -10,7 +10,8 @@ import type {
 import { getSessionBoardWidgetFootprintV1, resolveSessionBoardWidgetSizeV1 } from '@happier-dev/protocol/widgets';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { Icon } from '@/components/ui/icons/Icon';
+import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { WidgetFrame, type WidgetFrameStyle } from '@/components/widgets/frame/WidgetFrame';
 import { WidgetFrameBodyCaptionContext, WidgetFrameBodyMetaContext } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
@@ -105,6 +106,10 @@ export type SessionWidgetDensity =
     | 'preview';
 
 export type SessionWidgetHostProps = Readonly<{
+    /** The Board is saving a change: this card's own changes wait, in place. */
+    changesHeld?: boolean;
+    /** The change being saved is this card's. */
+    saving?: boolean;
     entityDrag?: SessionSurfaceEntityBinding;
     /** Publishes the title this card shows (null, with the title it held, when it leaves) to the Board's drag descriptions. */
     onDisplayTitle?: (title: string | null, previous?: string) => void;
@@ -561,6 +566,7 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
     const itemActions = React.useMemo(() => buildSessionBoardItemActions({
         density: props.density,
         canEdit: props.canEdit,
+        changesHeld: props.changesHeld,
         item: state.kind === 'ready' ? state.item : null,
         width: props.width,
         onReadFull: props.onReadFull,
@@ -593,6 +599,7 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
         frame: props.frameOverride,
     }), [
         beginRename,
+        props.changesHeld,
         inputs.editInputs,
         definitionFlows.about,
         definitionFlows.addTo,
@@ -929,7 +936,7 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
 
     // A Companion section identifies its shared Board record. Board cards keep their header
     // clear; Companion membership still controls drag admission and the menu's inverse action.
-    const meta = section ? (
+    const boardMark = section ? (
         <View
             testID={`${testID}-on-board-mark`}
             accessibilityRole="image"
@@ -940,6 +947,11 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
             <Icon name="squares-four" size={13} color={theme.colors.text.tertiary} />
         </View>
     ) : null;
+    // A change to this card is on its way to the Home: the header's own quiet activity glyph, never a cover.
+    const meta = props.saving || sizeBusy ? (
+        <>{boardMark}<ActivitySpinner testID={`${testID}-saving`} size={ICON_SIZE.xs - 2} color={theme.colors.text.tertiary}
+            accessibilityLabel={t('files.editing.statusSaving')} /></>
+    ) : boardMark;
 
     // A Companion item has the Companion's own menu, which leads to the Board for everything else.
     const ownMenu = !section && itemActions.length > 0;

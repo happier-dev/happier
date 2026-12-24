@@ -13,7 +13,9 @@ export function resolveSessionSurfaceIndicatorEdge(input: Readonly<{
     bounds: WindowBounds | null;
     pointer: WindowPointer | null;
     companionTarget?: Readonly<{ itemKey: string; items: readonly SessionCompanionPresentationItemRefV1[] }>;
-    boardTarget?: Readonly<{ surface: WidgetSurfaceRefV1; tabId: string; itemId: string; itemIds: readonly string[] }>;
+    boardTarget?: Readonly<{ surface: WidgetSurfaceRefV1; tabId: string; itemId: string; itemIds: readonly string[];
+        /** The neighbour stands in the same row: the mark is a bar at its side (the start for `top`, the end for `bottom`). */
+        beside?: boolean }>;
     widgetAreaTarget?: Readonly<{ surface: WidgetSurfaceRefV1; area?: WidgetProjectAreaV1; groupId?: string | null; itemId: string; itemIds: readonly string[] }>;
 }>): 'top' | 'bottom' | null {
     if (input.effect.actionId === 'session.board.layout.update') {

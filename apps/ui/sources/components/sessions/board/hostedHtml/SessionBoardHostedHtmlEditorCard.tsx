@@ -25,7 +25,6 @@ import { resolveSessionBoardFailurePresentation } from '../sessionBoardFailurePr
 const stylesheet = StyleSheet.create((theme) => ({
     title: { ...Typography.default('semiBold'), fontSize: 16, color: theme.colors.text.primary },
     titleInput: {  ...Typography.variant('heading'), color: theme.colors.text.primary, paddingVertical: theme.space.s6 },
-    editorLabel: {  ...Typography.variant('body', 'semiBold'), color: theme.colors.text.secondary, paddingTop: theme.space.s8 },
     editor: { minHeight: 240, paddingTop: theme.space.s8 },
     review: {
         marginTop: theme.space.s12,
@@ -141,7 +140,6 @@ export function SessionBoardHostedHtmlEditorCard(props: SessionBoardHostedHtmlEd
                 placeholderTextColor={theme.colors.text.secondary}
                 accessibilityLabel={t('sessionBoard.item.renameA11y')}
             />
-            <Text style={styles.editorLabel}>{t('sessionBoard.add.interactiveView')}</Text>
             <View style={styles.editor} accessibilityLabel={t('sessionBoard.add.interactiveView')}>
                 <CodeEditor
                     ref={editorRef}

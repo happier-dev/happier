@@ -11,6 +11,7 @@ import type {
     SessionBoardHostedHtmlDraft,
     SessionBoardNoteDraft,
     SessionBoardRetainedMutation,
+    SessionBoardSaving,
 } from './useSessionBoardController';
 
 export type SessionBoardPresentationPosition = Readonly<{
@@ -43,7 +44,7 @@ export type SessionBoardContinuity = Readonly<{
         lastOutcome: StateCell<SessionBoardCommandOutcome | null>;
         retainedMutation: StateCell<SessionBoardRetainedMutation | null>;
         announcement: StateCell<string | null>;
-        busy: StateCell<boolean>;
+        saving: StateCell<SessionBoardSaving | null>;
         /**
          * Add asked for where the Board cannot add (the read-only sidebar, which then opens the Board in
          * Details): the next placement that draws the Board's Add opens its gallery once and clears it.
@@ -122,7 +123,7 @@ function QualifiedSessionBoardContinuityProvider(props: React.PropsWithChildren<
     const lastOutcome = React.useState<SessionBoardCommandOutcome | null>(null);
     const retainedMutation = React.useState<SessionBoardRetainedMutation | null>(null);
     const announcement = React.useState<string | null>(null);
-    const busy = React.useState(false);
+    const saving = React.useState<SessionBoardSaving | null>(null);
     const addRequest = React.useState(false);
     const [editorDraftsRef] = React.useState(() => ({ current: new Map<string, unknown>() }));
     const mountedRef = React.useRef(true);
@@ -203,7 +204,7 @@ function QualifiedSessionBoardContinuityProvider(props: React.PropsWithChildren<
                 lastOutcome,
                 retainedMutation,
                 announcement,
-                busy,
+                saving,
                 addRequest,
             },
             viewSelection: {
@@ -252,7 +253,7 @@ function QualifiedSessionBoardContinuityProvider(props: React.PropsWithChildren<
         addRequest[0],
         activeEditorOwnerId,
         activateEditor,
-        busy[0],
+        saving[0],
         deactivateEditor,
         focusedItemId[0],
         hostedHtmlDraft[0],

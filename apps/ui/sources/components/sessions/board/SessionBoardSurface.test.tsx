@@ -487,7 +487,7 @@ describe('SessionBoardSurface', () => {
         expect(screen.findHostByTestId('session-board-add-note')).toBeNull();
         const popover = await openAddPopover(screen, 'session-board-add-trigger');
         // Both built-in producers are available; no installed or hosted source exists here.
-        expect(popover.sections.flatMap((section) => section.entries.map((entry) => entry.id))).toEqual(['walkthrough', 'note']);
+        expect(popover.sections.flatMap((section) => section.entries.map((entry) => entry.id))).toEqual(['note', 'walkthrough']);
         expect(popover.ask).toBeDefined();
         await act(async () => { popover.ask?.onPick(); });
         expect(onAskAgent).toHaveBeenCalledOnce();
@@ -555,6 +555,12 @@ describe('SessionBoardSurface', () => {
             const other = drags[1]!;
             expect(widget.runtime.describeSource(widget.sourceId)?.title).toBe('Directory count');
             const labels = widget.runtime.getDestinations(other.sourceId).map(destination => destination.label ?? '');
+            expect(labels).toContain(t('entityDragDrop.preview.moveAbove', { target: 'Directory count' }));
+            // Measured wide enough for two cards in a row, the neighbour stands beside: neither above nor below it.
+            await act(async () => { screen.findHostByTestId('session-board-items')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 1200, height: 400 } } }); });
+            const besideLabels = widget.runtime.getDestinations(other.sourceId).map(destination => destination.label ?? '');
+            expect(besideLabels).toContain(t('entityDragDrop.preview.moveBefore', { target: 'Directory count' }));
+            expect(besideLabels).not.toContain(t('entityDragDrop.preview.moveAbove', { target: 'Directory count' }));
             expect(labels.some(label => label.includes('Directory count'))).toBe(true);
             expect(labels.some(label => label.includes('counter'))).toBe(false);
         } finally { await screen.unmount(); }
@@ -690,7 +696,7 @@ describe('SessionBoardSurface', () => {
         expect(screen.findByTestId('session-board-empty-action')).not.toBeNull();
         expect(screen.getTextContent()).toContain(t('sessionBoard.empty.editor.addNote'));
         const popover = await openAddPopover(screen, 'session-board-add-trigger');
-        expect(popover.sections.flatMap((section) => section.entries.map((entry) => entry.id))).toEqual(['walkthrough', 'note']);
+        expect(popover.sections.flatMap((section) => section.entries.map((entry) => entry.id))).toEqual(['note', 'walkthrough']);
         expect(screen.getTextContent()).not.toContain(t('sessionBoard.add.interactiveView'));
     });
 

@@ -329,7 +329,7 @@ describe('useSessionBoardController', () => {
             .toEqual({ kind: 'cancelled' });
     });
 
-    it('publishes durable mutation success through the presentation notice owner without Undo', async () => {
+    it('leaves a finished change to speak for itself on the Board', async () => {
         retirePresentationNotice();
         const actions = recordingActions();
         const hook = await mountController({
@@ -342,11 +342,35 @@ describe('useSessionBoardController', () => {
 
         await hook.getCurrent().run({ kind: 'item.resize', itemId: 'note-1', width: 'wide' });
 
-        expect(readPresentationNotice()).toMatchObject({
-            key: JSON.stringify(['session-board', '["home-1","session-1"]', 'item.resize', 'note-1']),
-            severity: 'info',
+        expect(hook.getCurrent().lastOutcome).toEqual({ kind: 'applied' });
+        expect(readPresentationNotice()).toBeNull();
+        await hook.unmount();
+    });
+
+    it('names the item being saved and keeps offering its changes, one write at a time', async () => {
+        const settle: { current: (() => void) | null } = { current: null };
+        const actions = recordingActions();
+        const updateLayout = vi.fn(async (input: Parameters<typeof actions.port.updateLayout>[0]) => {
+            await new Promise<void>(resolve => { settle.current = resolve; });
+            return await actions.port.updateLayout(input);
         });
-        expect(readPresentationNotice()).not.toHaveProperty('undo');
+        const hook = await mountController({
+            snapshot: readySnapshot({ layout: LAYOUT_TWO_VIEWS, items: [{ itemId: 'note-1', item: note('Plan', 'body') }] }),
+            actions: { ...actions.port, updateLayout },
+        });
+        expect(hook.getCurrent().saving).toBeNull();
+
+        let write: Promise<unknown> | undefined;
+        await act(async () => { write = hook.getCurrent().run({ kind: 'item.resize', itemId: 'note-1', width: 'wide' }); await Promise.resolve(); });
+        expect(hook.getCurrent().saving).toEqual({ itemId: 'note-1' });
+        expect(hook.getCurrent().offers('item.rename')).toBe(true);
+        expect(hook.getCurrent().supports('item.rename')).toBe(false);
+        await act(async () => { await hook.getCurrent().run({ kind: 'item.resize', itemId: 'note-1', width: 'full' }); });
+        expect(updateLayout).toHaveBeenCalledTimes(1);
+
+        await act(async () => { settle.current?.(); await write; });
+        expect(hook.getCurrent().saving).toBeNull();
+        expect(hook.getCurrent().supports('item.rename')).toBe(true);
         await hook.unmount();
     });
 
@@ -548,17 +572,14 @@ describe('useSessionBoardController', () => {
         expect(hook.getCurrent().supports('item.rename')).toBe(true);
     });
 
-    it('publishes caller-hosted HTML save success through the same notice owner', async () => {
+    it('says nothing over a saved interactive view: the view itself shows the change', async () => {
         retirePresentationNotice();
         const hook = await mountController({ snapshot: readySnapshot() });
 
         hook.getCurrent().onHostedHtmlSaved();
 
-        expect(readPresentationNotice()).toMatchObject({
-            key: JSON.stringify(['session-board-html-saved', '["home-1","session-1"]', null]),
-            severity: 'info',
-        });
-        expect(readPresentationNotice()).not.toHaveProperty('undo');
+        expect(hook.getCurrent().lastOutcome).toEqual({ kind: 'applied' });
+        expect(readPresentationNotice()).toBeNull();
         await hook.unmount();
     });
 

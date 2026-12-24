@@ -333,6 +333,8 @@ export function SessionSurfaceEntityTargetFeedback(props: Readonly<{ drag: Sessi
     if (!outline && !edge) return null;
     return <View pointerEvents="none" style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}>
         {outline ? <TreeDropOutline testID={`${props.testID}-drop-outline`} visual={{ kind: 'outline', targetId: props.drag.targetId }} style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }} />
+        : boardTarget?.beside ? <TreeDropIndicatorLine testID={`${props.testID}-drop-line`} orientation="vertical" visual={{ kind: 'line', targetId: props.drag.targetId, edge: edge ?? 'bottom', depth: 0 }} indentPx={0}
+            style={{ position: 'absolute', top: 0, bottom: 0, ...(edge === 'top' ? { start: 0 } : { end: 0 }) }} />
         : <TreeDropIndicatorLine testID={`${props.testID}-drop-line`} visual={{ kind: 'line', targetId: props.drag.targetId, edge: edge ?? 'bottom', depth: 0 }} indentPx={0} style={{ position: 'absolute', left: 0, right: 0, ...(edge === 'top' ? { top: 0 } : { bottom: 0 }) }} />}
     </View>;
 }

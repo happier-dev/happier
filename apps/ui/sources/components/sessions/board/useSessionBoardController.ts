@@ -240,6 +240,9 @@ export type SessionBoardControllerInput = Readonly<{
     beforeReplaceNoteDraft?: (replace: () => void | Promise<void>) => true | Promise<boolean>;
 }>;
 
+/** The change being written right now; `itemId` is null for a change to a view or a new item. */
+export type SessionBoardSaving = Readonly<{ itemId: string | null }>;
+
 export type SessionBoardController = Readonly<{
     snapshot: SessionBoardSnapshot | null;
     activeViewId: string;
@@ -253,6 +256,7 @@ export type SessionBoardController = Readonly<{
     addIntents: readonly SessionBoardAddIntent[];
     mutationsBlockedReason: SessionBoardMutationBlockedReason | null;
     busy: boolean;
+    saving: SessionBoardSaving | null;
     noteDraft: SessionBoardNoteDraft | null;
     closeNoteDraft: () => void;
     onNoteSaved: (result: SessionBoardMutationResult | null, committedItemRevision?: string | null, draftSettled?: boolean) => void;
@@ -271,6 +275,8 @@ export type SessionBoardController = Readonly<{
     /** A one-shot polite announcement, e.g. the active view was removed remotely. */
     announcement: string | null;
     supports: (kind: SessionBoardCommandKind) => boolean;
+    /** What this viewer may change, also while a change is being saved: controls stay in place, held, instead of leaving. */
+    offers: (kind: SessionBoardCommandKind) => boolean;
     /** Exact item-level Edit handler truth, including source runtime admission. */
     supportsItemEdit: (itemId: string) => boolean;
     run: (command: SessionBoardCommand) => Promise<SessionBoardCommandOutcome | null | void>;
@@ -360,8 +366,8 @@ function outcomeNotice(outcome: SessionBoardCommandOutcome): Readonly<{
     severity: 'info' | 'warning' | 'error';
 }> | null {
     switch (outcome.kind) {
+        // The Board itself shows the change.
         case 'applied':
-            return { message: t('common.done'), severity: 'info' };
         case 'cancelled':
             return null;
         case 'approvalPending':
@@ -380,6 +386,12 @@ function outcomeNotice(outcome: SessionBoardCommandOutcome): Readonly<{
             return resolveSessionBoardFailurePresentation(outcome.error);
     }
 }
+
+/** Commands the Board writes: one at a time. Everything else (opening an editor, selecting a view) never waits. */
+const WRITE_COMMAND_KINDS: ReadonlySet<SessionBoardCommandKind> = new Set<SessionBoardCommandKind>([
+    'item.rename', 'item.inputs', 'item.resize', 'item.frameStyle', 'item.height', 'item.network', 'item.move', 'item.moveAnchored',
+    'item.moveToView', 'item.remove', 'item.pin', 'item.unpin', 'view.create', 'view.rename', 'view.move', 'view.remove', 'item.addWidget',
+]);
 
 function boardNoticeAddressKey(serverId: string | null | undefined, sessionId: string): string {
     const address = normalizeSessionAddress(serverId ?? null, sessionId);
@@ -550,7 +562,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
     const localLastOutcome = React.useState<SessionBoardCommandOutcome | null>(null);
     const localRetainedMutation = React.useState<SessionBoardRetainedMutation | null>(null);
     const localAnnouncement = React.useState<string | null>(null);
-    const localBusy = React.useState(false);
+    const localSaving = React.useState<SessionBoardSaving | null>(null);
     const [noteDraftState, setNoteDraftState] = continuity?.controller.noteDraft ?? localNoteDraft;
     const [headingFocusRequest, setHeadingFocusRequest] = continuity?.controller.headingFocusRequest ?? localHeadingFocusRequest;
     const nextHeadingFocusRequestId = React.useRef(1);
@@ -558,7 +570,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
     const [lastOutcomeState, setLastOutcomeState] = continuity?.controller.lastOutcome ?? localLastOutcome;
     const [retainedMutationState, setRetainedMutationState] = continuity?.controller.retainedMutation ?? localRetainedMutation;
     const [announcement, setAnnouncement] = continuity?.controller.announcement ?? localAnnouncement;
-    const [busy, setBusy] = continuity?.controller.busy ?? localBusy;
+    const [saving, setSaving] = continuity?.controller.saving ?? localSaving;
     const mutationInFlightRef = React.useRef(false);
     // Synchronous guard for an approval this controller just registered. The
     // provider's `approvalPending` bit owns shared editor/generic state; never
@@ -708,9 +720,8 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
         return Object.freeze(intents);
     }, [canAskAgent, callerHostedHtmlAvailable, installedWidgetsAvailable, mutationsBlockedReason]);
 
-    const supports = React.useCallback((kind: SessionBoardCommandKind): boolean => {
-        const settled = !mutationInFlightRef.current
-            && !approvalPendingRef.current
+    const offers = React.useCallback((kind: SessionBoardCommandKind): boolean => {
+        const settled = !approvalPendingRef.current
             && guardedRemovalRef.current === null;
         const writable = mutationsBlockedReason === null && settled;
         // Opening an editor is not a mutation. The draft is local to the retained
@@ -752,6 +763,8 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
                 return true;
         }
     }, [addIntents.length, managePlugin, mutationsBlockedReason, openItemHere, prepareEncryption]);
+    const supports = React.useCallback((kind: SessionBoardCommandKind): boolean => offers(kind)
+        && !(mutationInFlightRef.current && WRITE_COMMAND_KINDS.has(kind)), [offers]);
 
     const stable = stableInputRef;
     const supportsItemEdit = React.useCallback((itemId: string): boolean => {
@@ -792,7 +805,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
             || retainedMutationRef.current !== null
             || stable.current.approvalPending === true) return null;
         mutationInFlightRef.current = true;
-        setBusy(true);
+        setSaving({ itemId: 'itemId' in command ? command.itemId : null });
         try {
             const baselineSnapshot = stable.current.binding.status === 'ready'
                 ? stable.current.binding.snapshot
@@ -913,7 +926,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
             return outcome;
         } finally {
             mutationInFlightRef.current = false;
-            setBusy(false);
+            setSaving(null);
         }
     }, [present, requestMutationRecoveryRefresh, setRetainedMutation]);
 
@@ -1617,15 +1630,6 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
         }
         if (!retainForGuardedRemoval && !retainForDraft) setHostedHtmlDraft(null);
         setLastOutcome({ kind: 'applied' });
-        publishPresentationNotice({
-            key: JSON.stringify([
-                'session-board-html-saved',
-                boardNoticeAddressKey(stable.current.serverId, stable.current.sessionId),
-                itemId ?? null,
-            ]),
-            message: t('common.done'),
-            severity: 'info',
-        });
     }, [continuity, setHostedHtmlDraft, setLastOutcome]);
 
     const suppliedAvailability = input.resolveSourceAvailability;
@@ -1634,7 +1638,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
         [suppliedAvailability],
     );
 
-    const controllerBusy = busy || input.approvalPending === true || approvalPendingRef.current;
+    const controllerBusy = saving !== null || input.approvalPending === true || approvalPendingRef.current;
     const visibleHostedHtmlDraft = callerHostedHtmlAvailable ? hostedHtmlDraft : null;
     const recoveryKind = retainedMutationState && retainedMutationState.kind !== 'approvalPending'
         ? retainedMutationState.kind : null;
@@ -1649,6 +1653,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
         addIntents,
         mutationsBlockedReason,
         busy: controllerBusy,
+        saving,
         get noteDraft() { return noteDraftRef.current; },
         closeNoteDraft,
         onNoteSaved,
@@ -1666,15 +1671,16 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
         retryLastMutation,
         announcement,
         supports,
+        offers,
         supportsItemEdit,
         run,
         resolveSourceAvailability,
     }), [
         snapshot, activeViewId, activeView, viewRemovalFocusRequest, acknowledgeViewRemovalFocus,
-        addIntents, mutationsBlockedReason, controllerBusy, noteDraftState, closeNoteDraft, onNoteSaved,
+        addIntents, mutationsBlockedReason, controllerBusy, saving, noteDraftState, closeNoteDraft, onNoteSaved,
         headingFocusRequest, acknowledgeHeadingFocus, visibleHostedHtmlDraft, closeHostedHtmlDraft,
         onHostedHtmlSaved, lastOutcomeState, recoveryKind, recoveryReady, retryLastMutation,
-        announcement, supports, supportsItemEdit, run, resolveSourceAvailability,
+        announcement, supports, offers, supportsItemEdit, run, resolveSourceAvailability,
     ]);
 }
 

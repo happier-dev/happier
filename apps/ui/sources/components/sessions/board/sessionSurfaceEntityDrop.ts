@@ -25,7 +25,9 @@ export function sessionSurfaceEntityDropDestinationKey(admission: Extract<Entity
 export type SessionBoardMoveBlockedReason = SessionBoardMutationBlockedReason | 'busy';
 type Context = Readonly<{ item: EntityDragItemV1; scope: EntityDragScopeV1; address: SessionAddress; board: SessionBoardSnapshot | null; preview: EntityDropPreviewV1; widgetSourceRef?: WidgetInstanceRefV1 | null;
     /** `null` when the Board can take a layout change. A blocked Board still answers a carry, with the reason. */
-    blocked?: SessionBoardMoveBlockedReason | null }>;
+    blocked?: SessionBoardMoveBlockedReason | null;
+    /** The anchor leaves room in its row, so the item lands beside it rather than above or below. */
+    beside?: boolean }>;
 export function moveBlockedReason(controller: Pick<SessionBoardController, 'mutationsBlockedReason' | 'supports'>): SessionBoardMoveBlockedReason | null {
     return controller.mutationsBlockedReason ?? (controller.supports('item.moveAnchored') ? null : 'busy');
 }
@@ -87,7 +89,7 @@ export function resolveSessionBoardEntityDrop(input: Context & Readonly<{ viewId
     // A move within this Board changes only its shared layout. The current Board
     // projection already proves the item and editor rights; configured widgets
     // use this same owner rather than waiting on cross-surface transfer admission.
-    return atDestination({ status: 'allowed', effect: { actionId: 'session.board.layout.update', preview: { ...input.preview, glyph: anchor ? anchor.side === 'before' ? 'above' : 'below' : 'move' }, input: {
+    return atDestination({ status: 'allowed', effect: { actionId: 'session.board.layout.update', preview: { ...input.preview, glyph: anchor && !input.beside ? anchor.side === 'before' ? 'above' : 'below' : 'move' }, input: {
         sessionId: input.address.sessionId, expectedLayoutRevision: board.layoutRevision,
         operation: { op: 'item.move', itemId: item.itemId, fromTabId: source.id, toTabId: target.id,
             ...(anchor ? { anchor: { side: anchor.side, itemId: anchor.itemId } } : {}) },

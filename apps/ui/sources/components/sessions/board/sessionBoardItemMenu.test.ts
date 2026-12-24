@@ -51,6 +51,15 @@ describe('buildSessionBoardItemActions', () => {
             .not.toEqual(expect.arrayContaining(['pin-to-board']));
     });
 
+    it('keeps every row while a change is being saved, holding only the ones that write', () => {
+        const input = { density: 'full' as const, canEdit: true, item, onReadFull: vi.fn(), onAddToCompanion: vi.fn(),
+            onRename: vi.fn(), onResize: vi.fn(), onRemove: vi.fn() };
+        const idle = buildSessionBoardItemActions(input);
+        const saving = buildSessionBoardItemActions({ ...input, changesHeld: true });
+        expect(saving.map(action => action.id)).toEqual(idle.map(action => action.id));
+        expect(saving.filter(action => !action.disabled).map(action => action.id)).toEqual(['read-full', 'add-to-companion']);
+    });
+
     it('offers Network access only to an editor with a handler, in the content group', () => {
         const onEditNetwork = vi.fn();
         const withHandler = buildSessionBoardItemActions({ density: 'full', canEdit: true, item, onEditNetwork });

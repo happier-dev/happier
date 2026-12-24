@@ -5,6 +5,7 @@ import type { SessionBoardItemWidth } from '@happier-dev/protocol/sessions/board
 import {
     SESSION_BOARD_GRID_GAP_PX,
     SESSION_BOARD_MIN_ITEM_WIDTH_PX,
+    canSessionBoardItemShareRow,
     resolveSessionBoardGridRowIndexes,
     resolveSessionBoardGridTier,
     resolveSessionBoardItemWidthPx,
@@ -73,6 +74,16 @@ describe('session board grid layout', () => {
             availableWidthPx: Number.NaN,
             tier: 'twelve',
         })).toBeNull();
+    });
+});
+
+describe('session Board neighbours', () => {
+    it('stand beside each other only where a card leaves room in its row', () => {
+        expect(canSessionBoardItemShareRow('medium', 'twelve')).toBe(true);
+        expect(canSessionBoardItemShareRow('wide', 'twelve')).toBe(true);
+        expect(canSessionBoardItemShareRow('wide', 'halves')).toBe(false);
+        expect(canSessionBoardItemShareRow('full', 'twelve')).toBe(false);
+        expect(canSessionBoardItemShareRow('compact', 'single')).toBe(false);
     });
 });
 

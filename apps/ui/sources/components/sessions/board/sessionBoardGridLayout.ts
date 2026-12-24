@@ -45,6 +45,11 @@ function columnsFor(width: SessionBoardItemWidth, tier: SessionBoardGridTier): n
     return tier === 'halves' ? HALVES[width] : TWELFTHS[width];
 }
 
+/** Whether a card leaves room beside it: a neighbour then stands before or after it, not above or below. */
+export function canSessionBoardItemShareRow(width: SessionBoardItemWidth, tier: SessionBoardGridTier): boolean {
+    return columnsFor(width, tier) < TIER_COLUMNS[tier];
+}
+
 /**
  * Which row each placement lands on, in the order the grid draws them.
  *

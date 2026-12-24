@@ -50,6 +50,7 @@ import {
 
 import {
     SESSION_BOARD_GRID_GAP_PX,
+    canSessionBoardItemShareRow,
     resolveSessionBoardGridRowIndexes,
     resolveSessionBoardGridTier,
     resolveSessionBoardItemWidthPx,
@@ -439,7 +440,7 @@ function ViewActions(props: Readonly<{
     const views = controller.snapshot?.views;
     const actions = React.useMemo((): ItemAction[] => {
         const built: ItemAction[] = [];
-        if (controller.supports('view.create')) {
+        if (controller.offers('view.create')) {
             built.push({
                 id: 'view-create',
                 title: t('sessionBoard.views.actions.create'),
@@ -447,7 +448,7 @@ function ViewActions(props: Readonly<{
                 onPress: () => { void controller.run({ kind: 'view.create' }); },
             });
         }
-        if (activeView && !activeView.synthetic && controller.supports('view.rename')) {
+        if (activeView && !activeView.synthetic && controller.offers('view.rename')) {
             // A view move needs a real neighbour to anchor against, exactly as an
             // item move does. At either end of the strip the layout Action has
             // nothing to write, so the direction is omitted rather than offered
@@ -488,7 +489,7 @@ function ViewActions(props: Readonly<{
                 onPress: () => { void controller.run({ kind: 'view.remove', viewId: activeView.id }); },
             });
         }
-        return built;
+        return controller.saving ? built.map(action => ({ ...action, disabled: true })) : built;
     }, [activeView, controller, props, views]);
 
     if (actions.length === 0) return null;
@@ -1023,6 +1024,11 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
         const moveDestinations = !placed ? [] : candidateMoveViews
             .filter((candidate) => !candidate.itemIds.has(itemId))
             .map((candidate) => ({ id: candidate.id, title: candidate.title }));
+        // In a grid a narrower card's neighbour stands beside it; a full one, and every card of one column, has them above and below.
+        const beside = placed && props.layout === 'grid' && gridWidth > 0 && canSessionBoardItemShareRow(placements[placementIndex]!.width, gridTier);
+        const moveLabel = (side: 'before' | 'after') => t(beside
+            ? side === 'before' ? 'entityDragDrop.preview.moveBefore' : 'entityDragDrop.preview.moveAfter'
+            : side === 'before' ? 'entityDragDrop.preview.moveAbove' : 'entityDragDrop.preview.moveBelow', { target: displayTitleOf() });
         const displayTitleOf = () => displayTitles.current.get(itemId) ?? resolveSessionBoardItemTitle(projected.state);
         // The sidebar monitor and a viewer who cannot edit draw no move grip: their view strip and cards register no drop targets.
         const entityDrag: SessionSurfaceEntityBinding | null = dragScope && dragAddress && mutationControls && snapshot.canEdit && placed && activeView && !activeView.synthetic ? {
@@ -1059,10 +1065,10 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
             },
             ...(mutationControls ? {
                 getBoardTarget: () => ({ surface: { ...dragScope.scope, owner: { kind: 'sessionBoard', sessionId: dragAddress.sessionId } },
-                    tabId: activeView.id, itemId, itemIds: controller.snapshot?.views.find(view => view.id === activeView.id)?.placements.map(placement => placement.itemId) ?? [] }),
+                    tabId: activeView.id, itemId, beside, itemIds: controller.snapshot?.views.find(view => view.id === activeView.id)?.placements.map(placement => placement.itemId) ?? [] }),
                 pointerDestination: (bounds: WindowBounds, pointer: Readonly<{ x: number; y: number }>) => {
                     const carried = dragRuntime.getSnapshot().item;
-                    if (carried?.kind !== 'session-board-item' || carried.address.sessionId !== dragAddress.sessionId) return { viewId: activeView.id, itemId, side: pointer.y < bounds.y + bounds.height / 2 ? 'before' : 'after' };
+                    if (carried?.kind !== 'session-board-item' || carried.address.sessionId !== dragAddress.sessionId) return { viewId: activeView.id, itemId, side: (beside ? pointer.x < bounds.x + bounds.width / 2 : pointer.y < bounds.y + bounds.height / 2) ? 'before' : 'after' };
                     const viewport = readScrollViewportBounds();
                     const sourceRect = carried?.kind === 'session-board-item' ? placementRects.current.get(carried.itemId) : null;
                     if (!viewport || !sourceRect || carried?.kind !== 'session-board-item') return null;
@@ -1079,11 +1085,11 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
                         const viewport = readScrollViewportBounds();
                         return !!viewport && pointer.y >= viewport.y && pointer.y <= viewport.y + viewport.height && pointer.x >= viewport.x && pointer.x <= viewport.x + viewport.width;
                     },
-                    listDestinations: () => (['before', 'after'] as const).map(side => ({ destination: { side, itemId, viewId: activeView.id }, group: `${t('sessionBoard.views.label')} · ${resolveSessionBoardViewTitle(activeView)}`, label: t(side === 'before' ? 'entityDragDrop.preview.moveAbove' : 'entityDragDrop.preview.moveBelow', { target: displayTitleOf() }) })),
+                    listDestinations: () => (['before', 'after'] as const).map(side => ({ destination: { side, itemId, viewId: activeView.id }, group: `${t('sessionBoard.views.label')} · ${resolveSessionBoardViewTitle(activeView)}`, label: moveLabel(side) })),
                     resolve: ({ item, destination }: Parameters<NonNullable<SessionSurfaceEntityBinding['target']>['resolve']>[0]) => {
                         const anchor = SessionBoardDestinationSchema.safeParse(destination);
-                        return anchor.success ? resolveSessionBoardEntityDrop({ item, scope: dragScope.scope, address: dragAddress, board: controller.snapshot, viewId: activeView.id, anchor: anchor.data, widgetSourceRef: widgetMovement.sourceRef, blocked: moveBlockedReason(controller),
-                            preview: { verb: t(anchor.data.side === 'before' ? 'entityDragDrop.preview.moveAbove' : 'entityDragDrop.preview.moveBelow', { target: displayTitleOf() }), target: displayTitleOf() } }) : sessionSurfaceDropRefused('same-position');
+                        return anchor.success ? resolveSessionBoardEntityDrop({ item, scope: dragScope.scope, address: dragAddress, board: controller.snapshot, viewId: activeView.id, anchor: anchor.data, beside, widgetSourceRef: widgetMovement.sourceRef, blocked: moveBlockedReason(controller),
+                            preview: { verb: moveLabel(anchor.data.side), target: displayTitleOf() } }) : sessionSurfaceDropRefused('same-position');
                     },
                     execute: (effect: Parameters<typeof executeSessionBoardEntityDrop>[1]) => executeSessionBoardEntityDrop(controller, effect),
                     autoscroll: (pointer: Readonly<{ x: number; y: number }>) => { dragPointerContentY.value = pointer.y; },
@@ -1116,11 +1122,13 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
                 // is gated on `mutationControls`); it does not decide executability.
                 density={props.density}
                 canEdit={mutationControls ? snapshot.canEdit : false}
+                changesHeld={controller.saving !== null}
+                saving={controller.saving?.itemId === itemId}
 
                 width={width}
                 frameStyle={resolveWidgetFrameStyle({ placement: 'board', surfaceDefault: boardFrameDefault, override: frameOverride })}
                 {...(arrivals.has(itemId) ? { fresh: true } : {})}
-                {...(mutationControls && placed && controller.supports('item.frameStyle')
+                {...(mutationControls && placed && controller.offers('item.frameStyle')
                     ? {
                         frameOverride: {
                             surfaceDefault: boardFrameDefault,
@@ -1156,38 +1164,38 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
                 {...(props.onOpenItemHere
                     ? { onOpenHere: () => props.onOpenItemHere?.(itemId) }
                     : {})}
-                {...(mutationControls && controller.supports('item.remove')
+                {...(mutationControls && controller.offers('item.remove')
                     ? { onRemove: () => { void controller.run({ kind: 'item.remove', itemId }); } }
                     : {})}
-                {...(mutationControls && placed && controller.supports('item.unpin')
+                {...(mutationControls && placed && controller.offers('item.unpin')
                     ? { onUnpin: () => { void controller.run({ kind: 'item.unpin', itemId }); } }
                     : {})}
                 {...(mutationControls && supportsEdit ? { onEdit: () => { void controller.run({ kind: 'item.edit', itemId }); } } : {})}
-                {...(mutationControls && controller.supports('item.rename')
+                {...(mutationControls && controller.offers('item.rename')
                     ? { onRename: async (title: string) => {
                         const result = await runAcknowledgedWidgetSetupCommand(() => controller.run({ kind: 'item.rename', itemId, title }), t('widgetAdd.saveFailed'));
                         if (!result.ok) throw new Error('widget_rename_refused');
                     } }
                     : {})}
-                {...(mutationControls && controller.supports('item.network')
+                {...(mutationControls && controller.offers('item.network')
                     ? { onSetNetwork: (network: SessionVisualNetworkChoice) => runAcknowledgedWidgetSetupCommand(
                         () => controller.run({ kind: 'item.network', itemId, network }),
                         t('sessionBoard.item.network.failed'),
                     ) }
                     : {})}
-                {...(mutationControls && controller.supports('item.inputs')
+                {...(mutationControls && controller.offers('item.inputs')
                     ? { onSetInputs: (bindings: WidgetInputBindingsV1) => runAcknowledgedWidgetSetupCommand(
                         () => controller.run({ kind: 'item.inputs', itemId, bindings }),
                         t('widgetAdd.saveFailed'),
                     ) }
                     : {})}
-                {...(mutationControls && placed && controller.supports('item.resize')
+                {...(mutationControls && placed && controller.offers('item.resize')
                     ? { onResize: (next: SessionBoardItemWidth) => { void controller.run({ kind: 'item.resize', itemId, width: next }); } }
                     : {})}
-                {...(mutationControls && controller.supports('item.height')
+                {...(mutationControls && controller.offers('item.height')
                     ? { onSetHeight: (height: SessionSurfaceItemV1['height']) => { void controller.run({ kind: 'item.height', itemId, height }); } }
                     : {})}
-                {...(mutationControls && controller.supports('item.move') && movable
+                {...(mutationControls && controller.offers('item.move') && movable
                     ? {
                         onMove: (direction: 'before' | 'after') => {
                             const current = controller.snapshot?.views.find(view => view.id === activeView?.id);
@@ -1199,7 +1207,7 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
                         canMoveAfter: movable.after,
                     }
                     : {})}
-                {...(mutationControls && controller.supports('item.moveToView') && moveDestinations.length > 0
+                {...(mutationControls && controller.offers('item.moveToView') && moveDestinations.length > 0
                     ? {
                         moveDestinations,
                         onMoveToView: (viewId: string) => { movePlacement(viewId); },
@@ -1482,13 +1490,14 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
                                                   * them, so these rows pass through the same body window.
                                                   */}
                                                 {renderItem(itemId, 'full', false, undefined, !bodyEligibleItemIds.has(itemId))}
-                                                {mutationControls && controller.supports('item.pin') ? (
+                                                {mutationControls && controller.offers('item.pin') ? (
                                                     <View style={styles.addRow}>
                                                         <RoundButton
                                                             size="small"
                                                             display="inverted"
                                                             testID={`${testID}-recovered-pin-${itemId}`}
                                                             title={t('sessionBoard.recovered.pin')}
+                                                            disabled={controller.saving !== null}
                                                             onPress={() => { void controller.run({ kind: 'item.pin', itemId }); }}
                                                         />
                                                     </View>
