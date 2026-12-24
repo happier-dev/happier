@@ -6597,7 +6597,7 @@ export async function startDaemonSessionControlRuntime(
         reason?: string;
       }>,
     ): Promise<ConnectedServiceAuthGroupGenerationApplyResult> => {
-      const apply = async () => await withSessionAccountContext(builderInput.sessionId, async (accountContext) => {
+      const apply = async (): Promise<ConnectedServiceAuthGroupGenerationApplyResult> => await withSessionAccountContext(builderInput.sessionId, async (accountContext) => {
         const sessionCredentials =
           accountContext?.bootstrap.credentials ?? params.credentials;
         const sessionApi = accountContext?.api ?? params.api;

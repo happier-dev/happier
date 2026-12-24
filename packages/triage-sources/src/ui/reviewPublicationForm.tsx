@@ -72,6 +72,30 @@ export function TriageReviewProposalReadState({ read, onLoadMore = read.loadMore
   );
 }
 
+export type TriageReviewPublicationFormV1 = Readonly<{
+  open: boolean;
+  onOpenChange: TriageReviewPublicationOpenChangeV1;
+  read: ReviewCommentProposalReadV1;
+  draft: ReturnType<typeof useTriageReviewPublicationDraftV1<VerdictChoice>>;
+  blocked: ReviewPublicationBlockedCause | null;
+  publishTitle: string;
+  selectedIds: readonly string[];
+  /** The checked proposals, in reading order. */
+  selected: readonly ReviewCommentProposalWithBodyV1[];
+  verdict: VerdictChoice;
+  verdictOptions: readonly Readonly<{ value: VerdictChoice; label: string }>[];
+  summary: string;
+  setSummary: (summary: string) => void;
+  walkthrough: Readonly<{ included: boolean; onChange: (included: boolean) => void; stopCount: number }> | null;
+  preview: ReturnType<typeof buildReviewPublicationSummaryV1> | null;
+  /** The Action input for exactly what the sheet shows, or `null` while it cannot be published. */
+  prepareInput: (build?: TriageReviewPublicationInputBuilderV1) => JsonValue | null;
+  /** What is published leaves the draft; when nothing asked for is left, the step ends. */
+  onPublished: (published: TriageReviewPublishedV1) => void;
+  /** The one checked comment on its own, when the service can post it that way. */
+  singleComment: JsonValue | null;
+}>;
+
 /**
  * The Publish step's draft and the one plan it makes: summary, verdict, checked findings, walkthrough, why Publish
  * cannot run, and the preview. A service supplies only its input builders (module functions) and whether it always posts a
@@ -88,7 +112,7 @@ export function useTriageReviewPublicationFormV1({
   buildInput: TriageReviewPublicationInputBuilderV1;
   /** For the services that can also post one checked comment without a review; a module function too. */
   buildSingleComment?: TriageReviewPublicationInputBuilderV1;
-}>) {
+}>): TriageReviewPublicationFormV1 {
   const text = usePluginTranslation();
   const { proposals } = read;
   const revision = input.observation.snapshot.reviewRevision;
@@ -198,7 +222,6 @@ export function useTriageReviewPublicationFormV1({
     blocked,
     publishTitle: publish.title,
     selectedIds,
-    /** The checked proposals, in reading order. */
     selected,
     verdict,
     verdictOptions,
@@ -206,15 +229,13 @@ export function useTriageReviewPublicationFormV1({
     setSummary,
     walkthrough: stopCount > 0 ? { included: includeWalkthrough, onChange: draft.setWalkthroughIncluded, stopCount } : null,
     preview,
-    /** The Action input for exactly what the sheet shows, or `null` while it cannot be published. */
-    prepareInput: (build: TriageReviewPublicationInputBuilderV1 = buildInput): JsonValue | null => {
+    prepareInput: (build = buildInput) => {
       if (blocked !== null) return null;
       const content = contentWith(preview === null || verdict === 'none'
         ? null : { kind: verdict, body: serializeReviewPublicationSummaryForForgeV1(preview) });
       return content === null ? null : build(input, content);
     },
-    /** What is published leaves the draft; when nothing asked for is left, the step ends. */
-    onPublished: ({ commentIds, verdict: verdictPublished, complete, report }: TriageReviewPublishedV1): void => {
+    onPublished: ({ commentIds, verdict: verdictPublished, complete, report }) => {
       uncheck(commentIds);
       if (verdictPublished) {
         setVerdict(verdictRequired ? 'comment' : 'none');
@@ -222,7 +243,6 @@ export function useTriageReviewPublicationFormV1({
       }
       if (complete) onOpenChange(false, report);
     },
-    /** The one checked comment on its own, when the service can post it that way. */
     singleComment,
   };
 }
@@ -234,7 +254,7 @@ export function useTriageReviewPublicationFormV1({
 export function TriageReviewPublicationStep({
   form, action, forgeName, submit, testID, description, blocked: serviceBlocked = null, notices, extraActions, children,
 }: Readonly<{
-  form: ReturnType<typeof useTriageReviewPublicationFormV1>;
+  form: TriageReviewPublicationFormV1;
   action: TriageReviewPublicationActionV1;
   forgeName: string;
   /** The service's Publish Action, or what stands in its place while the service cannot offer it. */

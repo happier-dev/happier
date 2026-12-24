@@ -100,7 +100,6 @@ import { resolveWorkspaceRefById } from '@/workspaces/workspaceRefsV1';
 import { createWorkflowRunCommittedNotificationHandler, createWorkflowRunReviewEntryNotificationHandler } from '@/notifications/activity/dispatchWorkflowRunUpdateNotification';
 import {
   isAvailableE2eeAutomationAccountEncryptionV1,
-  type AvailableAutomationAccountEncryptionV1,
 } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import {
   classifyWorkflowAbort,
@@ -2117,7 +2116,7 @@ export async function resolveWorkflowTriggerClaimSource(params: Readonly<{
   target: TriggerTargetV1;
   expectedOwner?: import('@happier-dev/protocol/artifacts/artifactOwnerV1').ArtifactOwnerV1;
   credentials: StoredCredentials;
-  encryption: AvailableAutomationAccountEncryptionV1;
+  encryption: WorkflowRunAccountEncryptionV1;
   event?: WorkflowTriggerEventIdentityV1;
   signal?: AbortSignal;
 }>): Promise<WorkflowTriggerClaimSource | null> {
