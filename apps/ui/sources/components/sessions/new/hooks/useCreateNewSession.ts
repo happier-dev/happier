@@ -2247,7 +2247,8 @@ export function useCreateNewSession(params: Readonly<{
                 settings,
                 sessionOverride: current.windowsRemoteSessionLaunchModeOverride ?? undefined,
             }).mode;
-            const windowsTerminalWindowName = typeof settings.sessionWindowsTerminalWindowName === 'string'
+            // The launch mode is set only for a Windows computer; no other one has a terminal window to name.
+            const windowsTerminalWindowName = windowsRemoteSessionLaunchMode && typeof settings.sessionWindowsTerminalWindowName === 'string'
                 ? settings.sessionWindowsTerminalWindowName.trim()
                 : '';
             const normalizedSessionPrompt = sessionPrompt.trim();

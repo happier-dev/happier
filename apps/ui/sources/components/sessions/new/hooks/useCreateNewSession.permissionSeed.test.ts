@@ -2694,7 +2694,10 @@ describe('useCreateNewSession permission seeding', () => {
         expect(routerReplace).toHaveBeenCalledWith('/session/sess_new?serverId=server-a', expect.anything());
     });
 
-    it('reads current Windows settings at creation intent while preserving the per-session launch-mode override', async () => {
+    it.each([
+        ['win32', { launchMode: 'windows_terminal', windowName: 'happier-current' }],
+        ['linux', undefined],
+    ] as const)('sends the current Windows settings to a %s computer only where they apply', async (platform, windows) => {
         const {
             useCreateNewSession,
             captured,
@@ -2722,7 +2725,7 @@ describe('useCreateNewSession permission seeding', () => {
             id: 'm1',
             metadata: {
                 ...canonicalMachineMetadata,
-                platform: 'win32',
+                platform,
                 windowsRemoteSessionLaunchMode: 'console',
             },
         });
@@ -2769,7 +2772,6 @@ describe('useCreateNewSession permission seeding', () => {
             await invokeHandleCreateSession(handleCreateSession, { initialMessage: 'skip' });
         });
 
-        expect(captured.value?.terminal?.windows?.launchMode).toBe('windows_terminal');
-        expect(captured.value?.terminal?.windows?.windowName).toBe('happier-current');
+        expect(captured.value?.terminal?.windows).toEqual(windows);
     });
 });
