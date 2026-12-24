@@ -2400,6 +2400,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.mode.definition": "定義",
   "plugins.database.mode.label": "檢視方式",
   "plugins.database.mode.structure": "結構",
+  "plugins.database.oneTimeForgotten.body": "此資料庫只開啟一次，因此 Happier 沒有保留其位址。你可以在開發伺服器中重新連線。",
+  "plugins.database.oneTimeForgotten.title": "請重新連線此資料庫",
   "plugins.database.overview.found": "Happier 的偵測位置",
   "plugins.database.overview.foundDescription": "自動偵測而得，沒有儲存任何內容。若位址變更，資料庫會跟著更新。",
   "plugins.database.overview.foundIn": "{variable}，位於 {place}",

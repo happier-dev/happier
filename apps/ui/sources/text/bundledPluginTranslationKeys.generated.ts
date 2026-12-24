@@ -2398,6 +2398,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.mode.definition'
     | 'plugins.database.mode.label'
     | 'plugins.database.mode.structure'
+    | 'plugins.database.oneTimeForgotten.body'
+    | 'plugins.database.oneTimeForgotten.title'
     | 'plugins.database.overview.found'
     | 'plugins.database.overview.foundDescription'
     | 'plugins.database.overview.foundIn'
@@ -9108,6 +9110,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.mode.definition",
   "plugins.database.mode.label",
   "plugins.database.mode.structure",
+  "plugins.database.oneTimeForgotten.body",
+  "plugins.database.oneTimeForgotten.title",
   "plugins.database.overview.found",
   "plugins.database.overview.foundDescription",
   "plugins.database.overview.foundIn",

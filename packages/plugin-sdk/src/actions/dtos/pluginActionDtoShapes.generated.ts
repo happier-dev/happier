@@ -2811,6 +2811,35 @@ export type ActionDtoShape_0b065e40871f4389 = [
         composeDigest: string;
     }
 ][0];
+export type ActionDtoShape_0b088c24ebd0a593 = [
+    {
+        title: null | string;
+        latestMessage: ActionDtoShape_105a8c9cc1eba168;
+        anchor: ActionDtoShape_8bd1257c97fb8a74;
+        id: string;
+        capabilities: ActionDtoShape_fe01839ae6aad996;
+        access: 'admin' | 'comment' | 'edit' | 'owner' | 'view';
+        ownerAccountId: string;
+        dataEncryptionKey: null | string;
+        encryptionMode: 'e2ee' | 'plain';
+        archivedAt: null | number;
+        keyReadiness: boolean;
+        creationLocalId: null | string;
+        messageSeq: number;
+        lastReadSeq: null | number;
+        unreadCount: number;
+        unreadMentionCount: number;
+        recentAuthorAccountIds: string[];
+        firstMessage?: ActionDtoShape_bebf6b6c7a63255e;
+        sharedWithTeamScope?: 'group' | 'team' | 'team_and_group' | undefined;
+        participantSessionIds?: string[] | undefined;
+        roundOutcomeV1?: ActionDtoShape_75f877a57bc90b5c;
+        openCommentCount?: null | number | undefined;
+        recipientKeyPreparationRequired?: boolean | undefined;
+        participantAccounts?: ActionDtoShape_b3d733a1b3f5507f;
+        publicReviewLinkV1?: ActionDtoShape_e636eb8fca38f6b8;
+    }
+][0];
 export type ActionDtoShape_0b0a7da2272d40b3 = [
     undefined | ActionDtoShape_1e6763a3ba21465a
 ][0];
@@ -25532,6 +25561,20 @@ export type ActionDtoShape_6b343ba418910222 = [
         reason: 'terminal_attachment_descriptor_retirement_failed' | 'terminal_control_serviceability_retirement_failed';
     }
 ][0];
+export type ActionDtoShape_6b4dc0b5e840afe5 = [
+    {
+        roleId: string;
+        role: ActionDtoShape_b7612a085fe7dcb1;
+        shared: boolean;
+        viewOnly: boolean;
+        migratedFromV0_2: boolean;
+        revision?: ActionDtoShape_fd53b42ff78cf321;
+        owner?: ActionDtoShape_7329bd0273040256;
+        ownerDisplayName?: null | string | undefined;
+        canDelete?: boolean | undefined;
+        pluginDisplayName?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_6b501012b5916e32 = [
     undefined | ActionDtoShape_4e95f725f9fe4ba7[]
 ][0];
@@ -29622,19 +29665,6 @@ export type ActionDtoShape_7c30cf8099dc1d2b = [
 export type ActionDtoShape_7c32ccf1bd310fe9 = [
     null | undefined | ActionDtoShape_20645ff160059435
 ][0];
-export type ActionDtoShape_7c38939148d1938c = [
-    {
-        roleId: string;
-        role: ActionDtoShape_b7612a085fe7dcb1;
-        shared: boolean;
-        viewOnly: boolean;
-        migratedFromV0_2: boolean;
-        revision?: ActionDtoShape_fd53b42ff78cf321;
-        owner?: ActionDtoShape_7329bd0273040256;
-        ownerDisplayName?: null | string | undefined;
-        pluginDisplayName?: string | undefined;
-    }
-][0];
 export type ActionDtoShape_7c3d8b3ad01c7fec = [
     {
         name: string;
@@ -30259,6 +30289,13 @@ export type ActionDtoShape_7e93428d82176346 = [
 export type ActionDtoShape_7e9be12cd6aaeac4 = [
     {
         kind: 'deploymentEnvironment';
+    }
+][0];
+export type ActionDtoShape_7ea3ca12d1790041 = [
+    {
+        artifactId: string;
+        shareId: string;
+        everyoneSeesComments: boolean;
     }
 ][0];
 export type ActionDtoShape_7ea438599d2484ed = [
@@ -48384,6 +48421,14 @@ export type ActionDtoShape_cb605174a01ca2cc = [
 export type ActionDtoShape_cb63c0a65e12e3d7 = [
     undefined | ActionDtoShape_1c78951defcdcfad
 ][0];
+export type ActionDtoShape_cb661a6db36d9525 = [
+    {
+        discussion: ActionDtoShape_0b088c24ebd0a593;
+        v: 1;
+        serverId: string;
+        ownedSessions?: ActionDtoShape_a18fa114685fa6a7;
+    }
+][0];
 export type ActionDtoShape_cb6dea28ae89ef7a = [
     undefined | ActionDtoShape_cf8623c57b03e9fc
 ][0];
@@ -51265,34 +51310,6 @@ export type ActionDtoShape_d8387373128eeb7e = [
 ][0];
 export type ActionDtoShape_d840b96a9c0f0f19 = [
     undefined | ActionDtoShape_b0434159135b5d23
-][0];
-export type ActionDtoShape_d847602f6fa7dac8 = [
-    {
-        title: null | string;
-        latestMessage: ActionDtoShape_105a8c9cc1eba168;
-        anchor: ActionDtoShape_8bd1257c97fb8a74;
-        id: string;
-        capabilities: ActionDtoShape_fe01839ae6aad996;
-        access: 'admin' | 'comment' | 'edit' | 'owner' | 'view';
-        ownerAccountId: string;
-        dataEncryptionKey: null | string;
-        encryptionMode: 'e2ee' | 'plain';
-        archivedAt: null | number;
-        keyReadiness: boolean;
-        creationLocalId: null | string;
-        messageSeq: number;
-        lastReadSeq: null | number;
-        unreadCount: number;
-        unreadMentionCount: number;
-        recentAuthorAccountIds: string[];
-        firstMessage?: ActionDtoShape_bebf6b6c7a63255e;
-        sharedWithTeamScope?: 'group' | 'team' | 'team_and_group' | undefined;
-        participantSessionIds?: string[] | undefined;
-        roundOutcomeV1?: ActionDtoShape_75f877a57bc90b5c;
-        openCommentCount?: null | number | undefined;
-        recipientKeyPreparationRequired?: boolean | undefined;
-        participantAccounts?: ActionDtoShape_b3d733a1b3f5507f;
-    }
 ][0];
 export type ActionDtoShape_d850ba77980feb3a = [
     {
@@ -54236,6 +54253,9 @@ export type ActionDtoShape_e633874121eb029d = [
 ][0];
 export type ActionDtoShape_e636416ef5389bc6 = [
     undefined | ActionDtoShape_7d38da8389ca8b9b
+][0];
+export type ActionDtoShape_e636eb8fca38f6b8 = [
+    null | undefined | ActionDtoShape_7ea3ca12d1790041
 ][0];
 export type ActionDtoShape_e63a62edfc7f7b12 = [
     {
@@ -59065,14 +59085,6 @@ export type ActionDtoShape_fb2f45d255ff2f24 = [
         status: 'accept' | 'defer' | 'needs_refinement' | 'reject';
         commentId?: string | undefined;
         comment?: string | undefined;
-    }
-][0];
-export type ActionDtoShape_fb3cce1524ffec0e = [
-    {
-        discussion: ActionDtoShape_d847602f6fa7dac8;
-        v: 1;
-        serverId: string;
-        ownedSessions?: ActionDtoShape_a18fa114685fa6a7;
     }
 ][0];
 export type ActionDtoShape_fb4972ae0abdac18 = [

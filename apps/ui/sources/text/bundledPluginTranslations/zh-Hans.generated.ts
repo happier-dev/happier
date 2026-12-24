@@ -2400,6 +2400,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.mode.definition": "定义",
   "plugins.database.mode.label": "视图",
   "plugins.database.mode.structure": "结构",
+  "plugins.database.oneTimeForgotten.body": "该数据库仅打开一次，因此 Happier 没有保留其地址。可在「开发服务器」中重新连接。",
+  "plugins.database.oneTimeForgotten.title": "请重新连接此数据库",
   "plugins.database.overview.found": "Happier 在哪里找到它",
   "plugins.database.overview.foundDescription": "自动发现；未保存任何内容。如果地址发生变化，数据库会随之更新。",
   "plugins.database.overview.foundIn": "{place} 中的 {variable}",

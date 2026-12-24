@@ -2400,6 +2400,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.mode.definition": "Definició",
   "plugins.database.mode.label": "Vista",
   "plugins.database.mode.structure": "Estructura",
+  "plugins.database.oneTimeForgotten.body": "Es va obrir una sola vegada, així que Happier no en va desar l’adreça. Torna-la a connectar des de «Servidors de desenvolupament».",
+  "plugins.database.oneTimeForgotten.title": "Torna a connectar aquesta base de dades",
   "plugins.database.overview.found": "On l’ha trobada Happier",
   "plugins.database.overview.foundDescription": "Trobada automàticament; no s’ha desat res. Si l’adreça canvia, la base de dades la segueix.",
   "plugins.database.overview.foundIn": "{variable} a {place}",

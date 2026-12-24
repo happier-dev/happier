@@ -2400,6 +2400,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.mode.definition": "Definizione",
   "plugins.database.mode.label": "Visualizzazione",
   "plugins.database.mode.structure": "Struttura",
+  "plugins.database.oneTimeForgotten.body": "È stato aperto una sola volta, quindi Happier non ne ha conservato l’indirizzo. Ricollegalo da «Server di sviluppo».",
+  "plugins.database.oneTimeForgotten.title": "Ricollega questo database",
   "plugins.database.overview.found": "Dove l’ha trovato Happier",
   "plugins.database.overview.foundDescription": "Trovato automaticamente; non è stato salvato nulla. Se l’indirizzo cambia, il database lo segue.",
   "plugins.database.overview.foundIn": "{variable} in {place}",
