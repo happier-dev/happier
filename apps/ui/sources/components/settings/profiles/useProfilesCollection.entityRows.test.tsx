@@ -26,7 +26,7 @@ import { settingsParse } from '@/sync/domains/settings/settings';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { createArtifactListHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createArtifactListHttpResponse, createArtifactReadBatchHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -214,8 +214,7 @@ describe('Profile editor entity writer', () => {
         acpRead = () => Response.json({ status: 'present', revision: 0, content: { t: 'plain', v: { v: 1, definitions: [] } } });
         beforeProfileRead = undefined;
         record = ProfileRecordV1Schema.parse({ v: 1, id: profile.id, definition: { kind: 'inline', profile }, enabled: false,
-            promptStack: [{ id: 'attached-prompt', ref: { kind: 'doc', artifactId: 'prompt-doc' },
-                enabled: true, placement: 'system_append' }],
+            promptStack: [],
             secretBindings: { TOKEN: 'happier:shared-secret:v1:profile-token' } });
         // HTTP and disconnected sockets are genuine boundaries; Account capture, crypto,
         // mutation schemas, operation services and the mounted store remain real.
@@ -255,6 +254,11 @@ describe('Profile editor entity writer', () => {
                 const rows = [...artifacts.values()].map(row => ({ ...row, kind: 'other' as const, kindHint: 'launch-profile.v1' }));
                 return createArtifactListHttpResponse(new URL(String(url)), rows);
             }
+            if (path === '/v1/artifacts/read') return createArtifactReadBatchHttpResponse(JSON.parse(String(init?.body)), artifactId => {
+                const artifact = artifacts.get(artifactId);
+                return artifact ? { artifactId, ok: true, artifact: { publicAudience: 'none', ...artifact, kind: 'other', kindHint: 'launch-profile.v1' }, recipientCensus: null }
+                    : { artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false };
+            });
             if (path.startsWith('/v1/artifacts/') && init?.method !== 'POST' && init?.method !== 'PUT') {
                 const artifact = artifacts.get(decodeURIComponent(path.slice('/v1/artifacts/'.length)));
                 if (artifact) return Response.json({ ...artifact, kind: 'other' });
