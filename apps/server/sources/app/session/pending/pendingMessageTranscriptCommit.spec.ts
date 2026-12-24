@@ -10,18 +10,12 @@ const transcriptWriter = vi.hoisted(() => ({
     writeSessionTranscriptMessageInTx: vi.fn(),
 }));
 
-// The canonical join branch registers derived-projection work through
-// `afterTx`, which is only valid for transactions created by `inTx()`. The
-// owner boundary under test is the join decision, not transaction plumbing,
-// so collect the callbacks exactly like sessionTranscriptMutationObserver.spec.ts.
-const afterTxCallbacks = vi.hoisted(() => ({ callbacks: [] as Array<() => void> }));
-vi.mock("@/storage/inTx", async (importOriginal) => {
-    const actual = await importOriginal<typeof import("@/storage/inTx")>();
-    return {
-        ...actual,
-        afterTx: (_tx: unknown, callback: () => void) => afterTxCallbacks.callbacks.push(callback),
-    };
-});
+// The canonical join branch tells the observer about its write, which needs a transaction created by
+// `inTx()`. The join decision is under test here, not what follows a commit.
+vi.mock("@/app/session/sessionTranscriptMutationObserver", async (importOriginal) => ({
+    ...await importOriginal<typeof import("@/app/session/sessionTranscriptMutationObserver")>(),
+    notifySessionTranscriptMutationAfterCommit: vi.fn(),
+}));
 
 vi.mock("@/app/session/sessionTranscriptWrite", async (importOriginal) => {
     const actual = await importOriginal<typeof import("@/app/session/sessionTranscriptWrite")>();
@@ -44,15 +38,18 @@ const tx = {
         findFirst: vi.fn(),
         update: vi.fn(),
     },
+    sessionPendingMessage: {
+        findUnique: vi.fn(),
+    },
 } as unknown as Tx;
 
 describe("Pending transcript commit", () => {
     beforeEach(() => {
         vi.clearAllMocks();
-        afterTxCallbacks.callbacks.splice(0);
         transcriptWriter.validateSessionTranscriptStoredContent.mockReturnValue({ ok: true });
         transcriptWriter.validateSessionTranscriptWriteAuthorityInTx.mockResolvedValue({ ok: true });
         (tx.sessionMessage.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue(null);
+        (tx.sessionPendingMessage.findUnique as ReturnType<typeof vi.fn>).mockResolvedValue(null);
         (tx.account.findUnique as ReturnType<typeof vi.fn>).mockImplementation(async ({ where }: { where: { id: string } }) => ({ id: where.id }));
         transcriptWriter.writeSessionTranscriptMessageInTx.mockResolvedValue({
             ok: true,
