@@ -187,6 +187,8 @@ export function createCliDeploymentActionDeps(params: Readonly<{
         context.signal?.throwIfAborted();
         release = requester.retain();
         unsubscribe = requester.subscribeEnvironmentAccess(listener);
+        // The caller reads access after this returns. History must arrive before that read, or it ends the new view.
+        await requester.waitForPendingChanges?.(context.signal);
       } else {
         if (!params.localAccount) return failure('admission_unavailable');
         // Account admission above owns local authority; join its existing pooled Account/Home observation.
@@ -195,6 +197,7 @@ export function createCliDeploymentActionDeps(params: Readonly<{
         await own.read(context.signal, { requireLiveObservation: true });
         context.signal?.throwIfAborted();
         unsubscribe = own.subscribeEnvironmentAccess(listener);
+        await own.waitForPendingChanges(context.signal);
       }
       context.signal?.addEventListener('abort', retire, { once: true });
       context.signal?.throwIfAborted();

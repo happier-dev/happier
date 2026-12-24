@@ -55,6 +55,7 @@ export type RequesterAccountActionContext = Readonly<{
   /** Existing requester Account/Home feed; invalidation only, never an access grant. */
   readHomeSessionDefaults?: ReturnType<typeof acquireRequesterAccountEncryptionCurrentness>['readHomeSessionDefaults'];
   subscribeEnvironmentAccess(listener: (event: RequesterEnvironmentAccessObservation) => void): () => void;
+  waitForPendingChanges?: ReturnType<typeof acquireRequesterAccountEncryptionCurrentness>['waitForPendingChanges'];
   /** Retained relationship custody needs an installed lifetime owner independent of finite ingress. */
   retainCustody?: (signal?: AbortSignal) => RetainedRequesterAccountCustody;
   /** An admitted operation replaces its transport lifetime without spending a new Home admission.
@@ -357,6 +358,7 @@ export function createAdmittedRequesterAccountActionContext(params: Readonly<{
     refreshAccountSettings,
     readHomeSessionDefaults: observation.readHomeSessionDefaults,
     subscribeEnvironmentAccess: observation.subscribeEnvironmentAccess,
+    waitForPendingChanges: observation.waitForPendingChanges,
     serverHttpBaseUrl: input.serverHttpBaseUrl,
     // input.isCurrent spent Home admission above. Finite work keeps installed
     // custody; only a forwarded receiver retains its own child proof.

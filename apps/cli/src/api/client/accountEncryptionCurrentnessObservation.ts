@@ -92,6 +92,8 @@ type Observation = Readonly<{
     subscribeSessionFollowSources(listener: FollowSourceListener, receiverRecovery?: FollowReceiverRecovery): () => void;
     subscribeSessionInventory(listener: (event: RequesterSessionInventoryObservation) => void): () => void;
     subscribeEnvironmentAccess(listener: (event: RequesterEnvironmentAccessObservation) => void): () => void;
+    /** A first subscriber starts the Account feed; its history has been delivered once this settles. */
+    waitForPendingChanges(signal?: AbortSignal): Promise<void>;
     /**
      * A same-process reader of this exact Account feed (the Machine catch-up) becomes its feed owner:
      * while attached, Account wakes no longer trigger this observer's own `/v2/changes` read; the owner
@@ -491,6 +493,8 @@ export function acquireRequesterAccountEncryptionCurrentness(scope: Scope): Obse
             return () => { subscriptions.delete(detach); detach(); };
         },
         consumeOwnedFeedPage: page => { if (!released) owned.consumeOwnedFeedPage(page); },
+        waitForPendingChanges: signal => owned.waitForPendingChanges(
+            signal ? AbortSignal.any([signal, retirement.signal]) : retirement.signal),
         subscribeEnvironmentAccess(listener) {
             if (released) throw new AccountEncryptionCurrentnessUnavailableError();
             const release = owned.subscribeEnvironmentAccess(listener);
@@ -1052,6 +1056,9 @@ function createObservation(scope: Scope): SharedObservation {
             listener({ kind: connected ? 'reset' : 'retired' });
             if (!alreadyDemanded) syncFollowChanges();
             return () => { environmentAccessListeners.delete(listener); };
+        },
+        async waitForPendingChanges(signal) {
+            if (followSyncPending) await waitForObservation(followSyncPending, signal ?? retirement.signal);
         },
         async releaseCredential(token) {
             if (disposed || token !== activeToken || references.has(token)) return;

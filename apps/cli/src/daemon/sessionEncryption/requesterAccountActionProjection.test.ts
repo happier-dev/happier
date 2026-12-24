@@ -344,12 +344,13 @@ describe('admitted requester Action projection', () => {
     let requesterCurrent = true;
     let changes: Omit<ChangeEntry, 'cursor' | 'changedAt'>[] = [];
     let accessReads = 0;
+    let feedReads = 0;
     vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
       if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
       if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
       if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
         mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
-      if (url.includes('/v2/changes?')) return { status: 200, data: { changes: changes.map(change => ({ ...change,
+      if (url.includes('/v2/changes?') && ++feedReads) return { status: 200, data: { changes: changes.map(change => ({ ...change,
         cursor, changedAt: cursor })), nextCursor: cursor } };
       throw new Error('Unexpected Environment observer HTTP read');
     });
@@ -390,13 +391,19 @@ describe('admitted requester Action projection', () => {
         errorCode: 'admission_unavailable' });
       expect(await deps.readEnvironmentAccess({ serverId: 'stable-home', environmentIds: ['environment'] }, actionContext,
         'machines.services.list')).toMatchObject({ ok: true, items: [{ environmentId: 'environment' }] });
+      // The Account already has a history: the first reader of its feed receives it.
+      cursor = 1;
+      changes = [buildAccountIdentitiesChangeV1()];
       const observedSubscription = await observe({ serverId: 'stable-home' }, actionContext, (fact: unknown) => {
         observed.push(fact);
         visible = false;
       });
       if (!('dispose' in observedSubscription)) throw new Error('Expected an Environment access subscription');
       subscription = observedSubscription;
+      const known = observed.length;
+      await vi.waitFor(() => expect(feedReads).toBe(1));
       await channel.settleTransport();
+      expect(observed.slice(known), 'history arrives before the opened disclosure reads access, never as a later change').toEqual([]);
       await context.dispose();
       observed.length = 0;
       visible = true;
