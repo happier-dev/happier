@@ -302,7 +302,7 @@ describe('a finished Workflow Run in the mounted transcript', () => {
 
     function stepMessage(id: string, seq: number, stepRunId: string): Message {
         return { kind: 'user-text', id, seq, localId: null, createdAt: seq, text: `Prompt of ${id}`, meta: { happierProvenanceV1: { v: 2,
-            kind: 'workflow_invocation', runId: stepRunId, invocationRecordId: `${id}-record`, retired: true, stepOrdinal: '1' } } };
+            kind: 'workflow_invocation', runId: stepRunId, invocationRecordId: `${id}-record`, stepOrdinal: '1' } } };
     }
 
     async function openTranscript(reader: 'owner' | 'edit') {
@@ -325,7 +325,7 @@ describe('a finished Workflow Run in the mounted transcript', () => {
         const session = createSessionFixture({ id: 'shared-run', serverId, access: createSessionAccessFixture(reader),
             sessionTurns: { v: 1, sessionId: 'shared-run', updatedAt: 3, turns: [{ turnId: 'folded-turn', status: 'completed', startedAt: 3,
                 updatedAt: 3, terminalAt: 3, workflowInvocation: { runId: foldedRunId, invocationRecordId: 'folded-record' },
-                transcriptAnchors: { startUserMessageSeq: null, userMessageSeqs: [], startSeqInclusive: 3, endSeqInclusive: 3 } }] } });
+                transcriptAnchors: { userMessageSeqs: [], startSeqInclusive: 3, endSeqInclusive: 3 } }] } });
         storage.setState({
             sessions: { [session.id]: session },
             sessionMessages: { [session.id]: { ...createSessionMessagesFixture({ messageIdsOldestFirst: messages.map(message => message.id),

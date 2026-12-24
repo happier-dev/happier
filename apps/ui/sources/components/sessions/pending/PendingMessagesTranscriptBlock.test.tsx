@@ -779,7 +779,7 @@ describe('PendingMessagesTranscriptBlock', () => {
                 metadata: writeSessionExplicitStopV1ToMetadata({ path: '/repo' },
                     { v: 1, cause: 'explicit_stop', requestId: 'person-stop', requestedAtMs: 1 }) };
         }
-        async function renderHeld(resume: (...args: unknown[]) => Promise<boolean>, message: Partial<typeof heldOriginal> = {}) {
+        async function renderHeld(resume: (...args: unknown[]) => Promise<boolean>, message: Partial<typeof heldOriginal> & Readonly<{ displayText?: string }> = {}) {
             const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
             function ComposerResumeOwner() {
                 useSessionResumeRequestListener('s1', resume as never, homeA);

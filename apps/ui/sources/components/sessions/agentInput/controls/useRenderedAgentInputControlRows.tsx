@@ -87,6 +87,7 @@ export function useRenderedAgentInputControlRows(params: Readonly<{
 }>): Readonly<{
     controlNodes: ReadonlyArray<React.ReactNode>;
     headerControls: ReadonlyArray<React.ReactNode>;
+    stopControls: ReadonlyArray<React.ReactNode>;
     hasPermissionControl: boolean;
     secondaryLeadingControls: ReadonlyArray<React.ReactNode>;
     secondaryTrailingControls: ReadonlyArray<React.ReactNode>;

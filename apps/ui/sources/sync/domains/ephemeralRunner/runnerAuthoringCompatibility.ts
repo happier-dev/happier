@@ -87,7 +87,8 @@ export function findRunnerUnsupportedAuthoringField(
     selectedAgentProviderOwnedEnvironmentKeys: readonly string[] = [],
 ): RunnerUnsupportedAuthoringField | null {
     if (hasUnportableConnectedServiceSelection(authoring.connectedServices)) return 'connectedServices';
-    if (resolveNewSessionTranscriptStorageV1(authoring.transcriptStorage) === 'direct') return 'transcriptStorage';
+    if (authoring.transcriptStorage === 'direct'
+        && resolveNewSessionTranscriptStorageV1(authoring.transcriptStorage) === 'direct') return 'transcriptStorage';
     if (hasRunnerIsolationEnvironmentOverride(authoring.environmentVariables)) return 'environmentVariables';
     if (hasRunnerProviderOwnedEnvironmentOverride(
         authoring.environmentVariables,
