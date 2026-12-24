@@ -1040,12 +1040,30 @@ describe('canonical Run page occurrence target', () => {
         await seedWorkflowSummary(row);
         const pending = createDeferred<void>();
         harness.answer(serverId, DETAIL_PATH, { respondAfter: pending.promise, body: detail(row) });
+        const { createWorkflowAutomationDetailFixture, selectWorkflowAutomationListFixture } =
+            await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+        const automation = createWorkflowAutomationDetailFixture({ id: 'a1', revision: 1 });
+        harness.answer(serverId, 'POST /v3/automations/query', { select: input => ({ body: selectWorkflowAutomationListFixture([automation], input) }) });
         const screen = await open(row);
         const label = workflowRunState === 'waiting_for_review' ? 'workflows.review.waitTitle' : 'workflows.runState.interrupted';
         expect(screen.getTextContent()).toContain(label);
         await act(async () => pending.resolve());
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(label));
         expect(screen.getTextContent()).not.toContain('automations.detail.runMeta.state.running');
+    });
+
+    it('stays in its loading state when the Home drops the Automation while the Run is still being read', async () => {
+        const row = { ...run({ state: 'running' }), workflowRunState: 'interrupted' as const };
+        await seedWorkflowSummary(row);
+        const pending = createDeferred<void>();
+        harness.answer(serverId, DETAIL_PATH, { respondAfter: pending.promise, body: detail(row) });
+        // The Home lists no Automation, so its refresh releases the cached occurrence under the open page.
+        const screen = await open(row);
+        const { storage } = await import('@/sync/domains/state/storage');
+        await waitForHomeGovernance(() => expect(Object.values(storage.getState().workflowRunsById).every(held => held.automation === null)).toBe(true));
+        expect(screen.getTextContent()).not.toContain('runs.runDetails.failedToLoad');
+        await act(async () => pending.resolve());
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('workflows.runState.interrupted'));
     });
 
     it('opens Home B with the same Run ids while Home A is active, without reading A content', async () => {

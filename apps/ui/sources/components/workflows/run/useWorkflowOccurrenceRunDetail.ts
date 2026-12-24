@@ -104,7 +104,7 @@ export function useWorkflowOccurrenceRunDetail(props: Readonly<{
     });
     const [loadingState, setLoadingState] = React.useState<RouteScopedState<boolean>>({
         generation: routeGeneration,
-        value: cachedRun === null,
+        value: true,
     });
     const [loadFailureState, setLoadFailureState] = React.useState<RouteScopedState<false | Readonly<{ code: string | null }>>>({
         generation: routeGeneration,
@@ -141,8 +141,9 @@ export function useWorkflowOccurrenceRunDetail(props: Readonly<{
     // The occurrence's start is immutable: a newer cached status never makes it stale, so it keeps its
     // last opened value instead of falling back to the bare cause between direct reads.
     const conversationTrigger = readAutomationRunDetailConversationTrigger(directDetail?.privateContent);
-    const loading = loadingState.generation !== routeGeneration || loadingState.value
-        || (directHome !== null && resolution.kind === 'resolving');
+    // A read in progress is loading only while no Run is on screen; a refresh can release the cached Run at any moment.
+    const loading = run === null && (loadingState.generation !== routeGeneration || loadingState.value
+        || (directHome !== null && resolution.kind === 'resolving'));
     const loadFailure = loadFailureState.generation === routeGeneration ? loadFailureState.value : false;
     const loadFailed = loadFailure !== false;
     const readinessHold = directDetailIsCurrent && directDetail.detail.state === 'queued'
@@ -196,9 +197,7 @@ export function useWorkflowOccurrenceRunDetail(props: Readonly<{
 
         const currentCachedRun = cachedRunRef.current;
         setLoadFailureState({ generation: request.generation, value: false });
-        if (!currentCachedRun) {
-            setLoadingState({ generation: request.generation, value: true });
-        }
+        setLoadingState({ generation: request.generation, value: true });
         const directRead = sync.getAutomationRunDetailInspection(automationId, runId, {
             ...(props.serverId ? { accountLifetime } : {}),
             ...(props.eventOnly ? { eventOnly: true } : {}),
