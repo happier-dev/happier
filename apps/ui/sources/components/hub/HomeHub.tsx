@@ -523,7 +523,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
     // Reading order of the drawn cards' menus: focus follows it when a card is removed.
     const menuOrder = React.useMemo(() => layout.hasSnapshot ? layout.sections.filter(section => !section.hidden)
         .flatMap(section => section.kind === 'group' ? [section.id, ...section.children.map(child => child.id)] : [section.id]) : null, [layout.hasSnapshot, layout.sections]);
-    const customizeRef = React.useRef<View>(null);
+    const customizeRef = React.useRef<React.ComponentRef<typeof View>>(null);
     const topLevelIds = layout.order;
     const [customizeOpen, setCustomizeOpen] = React.useState(false);
     // The Look chip stands over the art or in the header, as the background decides; its panel outlives that move.

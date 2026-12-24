@@ -219,7 +219,7 @@ const WidgetAreaWithLayout = React.memo(function WidgetAreaWithLayout(props: Wid
     usePreferredLanguage();
     const { layout } = props;
     const loadingFrame = useWidgetAreaFrame(GEOMETRY_PLACEMENT[props.geometry]).style;
-    const addAnchorRef = React.useRef<View | null>(null);
+    const addAnchorRef = React.useRef<React.ComponentRef<typeof View> | null>(null);
     const [addOpen, setAddOpen] = React.useState(false);
     // What the last change came to, said where it belongs (never a line that pushes the area down):
     // a refused change on the card it was for, with Retry, until a later change succeeds; one held
@@ -1153,7 +1153,7 @@ const AREA_LABELS = (surfaceName: string): AccountWidgetSurfaceLabels => ({
 
 /** The shared Add surface, counted "N here"; every add is the area's `widgets.item.add`. */
 function WidgetAreaAddPopover(props: Readonly<{
-    anchorRef: React.RefObject<View | null>;
+    anchorRef: React.RefObject<unknown>;
     surface: WidgetSurfaceRefV1;
     area?: 'main' | 'aside';
     placements: readonly WidgetPlacementV1[];

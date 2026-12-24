@@ -146,7 +146,7 @@ function feedbackFor(entry: Readonly<{ id: string; title: string }>, result: Wid
 export function WidgetAddSurface(props: Omit<WidgetAddPanelProps, 'composition' | 'phone'> & Readonly<{
     open: boolean;
     /** The control that opened it; focus returns here. */
-    anchorRef: React.RefObject<View | null>;
+    anchorRef: React.RefObject<unknown>;
     /**
      * The band the surface centres on, when the control sits inside a wider bar that spans the page's
      * content column (Home's Customize bar): the surface then sits centred in that column.

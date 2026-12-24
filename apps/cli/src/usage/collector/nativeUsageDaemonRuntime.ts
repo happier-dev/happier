@@ -224,7 +224,7 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
                     signal, resolveBoundary: agentId => resolveBoundary(registry, agentId),
                 });
                 // Only the registry knows that an absent Agent is a plugin that refused to start.
-                const refused = new Set(registry.targetActivationFacts.filter(fact => fact.status === 'unavailable'
+                const refused = new Set((registry.targetActivationFacts ?? []).filter(fact => fact.status === 'unavailable'
                     && fact.diagnostics.some(diagnostic => diagnostic.code === 'plugin_activation_failed')).map(fact => fact.pluginId));
                 return descriptors.map(descriptor => descriptor.error === 'agent_unavailable' && refused.has(descriptor.agent.pluginId)
                     ? { ...descriptor, error: 'plugin_activation_failed' } : descriptor);
