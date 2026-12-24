@@ -54,6 +54,7 @@ import type { Artifact } from '@/sync/domains/artifacts/artifactTypes';
 import { GlyphSurface, type GlyphSurfaceProps } from '@/components/atmosphere/glyph/GlyphSurface';
 import { HomeCompletedBots } from './HomeCompletedBots';
 import { HomeBotFaces } from './HomeBotFaces';
+import { VoiceBriefButton } from '@/components/voice/brief/VoiceBriefButton';
 import { HOME_HUB_COMPOSER_SECTION_ID } from './HomeHubSectionList';
 import { setHomeArrivalMotionPending } from './homeArrival';
 import { atmosphereStageStore } from '@/components/atmosphere/atmosphereStage';
@@ -890,6 +891,8 @@ describe('HomeHub', () => {
         expect(screen.findByTestId('home-hub.section.default:builtin:your_home')).toBeTruthy();
         expect(screen.findByTestId('home-hub.section.default:builtin:usage_parallel')).toBeTruthy();
         expect(screen.findByTestId('home-hub.section.default:builtin:usage_capacity')).toBeTruthy();
+        // The first step is the machine: the greeting doesn't ask for Voice before there is one.
+        expect(screen.findAllByType(VoiceBriefButton.type)).toHaveLength(0);
         // No suggestion can run before a machine exists: the composer stands alone.
         expect(widgets.composerSuggestions.at(-1)).toBe('none');
         // appFirst.homeOpen: nothing on Home asks a machine (there is none to ask).

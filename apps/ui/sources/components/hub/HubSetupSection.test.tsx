@@ -607,6 +607,15 @@ describe('HubSetupSection on Home (tiles)', () => {
         expect(reopened.findByTestId('hub-setup.askHappier')).toBeNull();
     });
 
+    it('leads with Add a machine until the Home has one', async () => {
+        state.dismissed = false;
+        state.profileName = null;
+        const screen = await renderSection();
+        const tiles = screen.findAll((node) => typeof node.type === 'string' && ['hub-setup.addMachine', 'hub-setup.addName', 'settings-add-your-phone-shortcut'].includes(node.props?.testID))
+            .map((node) => node.props.testID as string);
+        expect([...new Set(tiles)]).toEqual(['hub-setup.addMachine', 'hub-setup.addName', 'settings-add-your-phone-shortcut']);
+    });
+
     it('leaves Home once every step is done or dismissed', async () => {
         state.dismissed = true;
         state.layout = { order: [], hidden: ['setup:addPhone', 'setup:addMachine', 'setup:installComputer', 'setup:personalize', 'setup:askHappier'] };
@@ -642,10 +651,10 @@ describe('HubSetupSection on Home (tiles)', () => {
             personalizeProgressState.set('progress', { savedSteps: [], resumeAt: null });
         });
 
-        it('comes after the phone and machine steps on a computer and opens step 1 in place', async () => {
+        it('comes after the machine and phone steps on a computer and opens step 1 in place', async () => {
             state.dismissed = true;
             const screen = await renderSection();
-            expect(tileOrder(screen)).toEqual(['settings-add-your-phone-shortcut', 'hub-setup.addMachine', 'hub-setup.personalize']);
+            expect(tileOrder(screen)).toEqual(['hub-setup.addMachine', 'settings-add-your-phone-shortcut', 'hub-setup.personalize']);
 
             await act(async () => { screen.pressByTestId('hub-setup.personalize.action'); });
             await flushHookEffects({ cycles: 2 });
@@ -664,13 +673,13 @@ describe('HubSetupSection on Home (tiles)', () => {
             expect(artifact.layout().hidden).toEqual([]);
         });
 
-        it('comes first on a phone and opens the flow sheet', async () => {
+        it('comes right after Add a machine on a phone and opens the flow sheet', async () => {
             state.dismissed = true;
             phoneWindow();
             const shown: unknown[] = [];
             state.show = (options) => { shown.push(options); };
             const screen = await renderSection();
-            expect(tileOrder(screen)[0]).toBe('hub-setup.personalize');
+            expect(tileOrder(screen).slice(0, 2)).toEqual(['hub-setup.addMachine', 'hub-setup.personalize']);
 
             await act(async () => { screen.pressByTestId('hub-setup.personalize.action'); });
             expect(shown).toEqual([expect.objectContaining({ chrome: expect.objectContaining({ phonePresentation: 'sheet' }) })]);

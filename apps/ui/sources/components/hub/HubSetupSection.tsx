@@ -89,8 +89,8 @@ const PROGRESS_METER_WIDTH = 72;
  * counts as done), plus Add your phone once its launched pairing flow succeeds or is dismissed.
  * Each disappears once done. Connecting a computer and browsing plugins remain actions.
  *
- * `tiles` (Home) shows, on a computer, Add your phone · Add a machine;
- * on a phone, Connect a computer · Add a machine (lab I1/I1p). Every tile has a dismiss that the
+ * `tiles` (Home) leads with Add a machine, then shows, on a computer, Add your phone;
+ * on a phone, Connect a computer (lab I1/I1p). Every tile has a dismiss that the
  * Account layout keeps (Customize → Hidden setup steps brings them back), and the section leaves
  * when nothing is left. `checklist` (the Settings Overview) lists the steps and the ways to connect a
  * device as rows under a meter counting the done steps out of those plus the rows this device shows.
@@ -302,16 +302,19 @@ function HubSetupTiles(props: HubSectionProps & Readonly<{ machineStopped?: bool
         ),
         ...(entry.panel ? { renderPanel: ({ close }: Readonly<{ close: () => void }>) => renderSetupPanel(entry.panel!, close, () => dismiss('addPhone')) } : {}),
     }));
+    // Nothing runs before there is a computer, so adding one leads.
+    const addMachineItem = items.filter((item) => item.id === 'addMachine');
 
     const allItems: SetupBlockItem[] = [
         ...(machineStep ? [{ id: 'startMachine', renderTile: () => <StartMachineTile step={machineStep} layout={tileLayout} /> }] : []),
+        ...addMachineItem,
         ...teamSetupItems,
         ...(personalize.item && phone ? [personalize.item] : []),
         ...(firstAgent.item ? [firstAgent.item] : []),
         ...journeyItems,
         ...(addName.item ? [addName.item] : []),
         ...(voice.item ? [voice.item] : []),
-        ...items,
+        ...items.filter((item) => item.id !== 'addMachine'),
         ...(personalize.item && !phone ? [personalize.item] : []),
         ...(services.item ? [services.item] : []),
         ...(askHappier.item ? [askHappier.item] : []),
