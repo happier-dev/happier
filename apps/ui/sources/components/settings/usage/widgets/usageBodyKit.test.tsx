@@ -1145,7 +1145,8 @@ describe('shared Usage identity and dependent coverage', () => {
         expect(screen.getTextContent()).not.toContain(t('usage.board.page.coverageReason_unknown_token_categories'));
         const detail = usageCoverageDescription(slice, ['accounting']);
         expect(detail).toContain(t('usage.board.page.coverageReason_unknown_token_categories'));
-        expect(detail).toContain(t('usage.board.page.coverageReason_incomplete_history'));
+        // The headline already says that some history is missing; the same fact is not listed again as a reason.
+        expect(detail).not.toContain(t('usage.board.page.coverageReason_incomplete_history'));
         expect(detail).toContain(t('usage.board.sources.unsupported'));
     });
     it('dates incomplete source observations explicitly and advances only when that source changes', async () => {

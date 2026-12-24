@@ -566,10 +566,7 @@ describe('one selected money basis across Usage bodies', () => {
     expect(chart().props.model.weeks[0]?.shares).toEqual([{ agentId: 'claude', share: 1 }]);
     const coverage = {
       short: t('usage.board.charts.coveragePartialShort'),
-      long: [
-        t('usage.board.page.coveragePartial', { sources: usageSourceTitle('accounting') }),
-        t('usage.board.page.coverageReason_incomplete_history'),
-      ].join(' · '),
+      long: t('usage.board.page.coveragePartial', { sources: usageSourceTitle('accounting') }),
     };
     expect(chart().props.model.coverage).toEqual(coverage);
     await screen.update(body('pending'));

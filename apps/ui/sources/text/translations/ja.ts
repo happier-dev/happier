@@ -20318,7 +20318,6 @@ settingsSession: {
             longestStreak: ({ count }: { count: string | number }) => `最長連続: ${count}日`,
             rhythmEmptyTitle: "この期間のアクティビティは記録されていません",
             rhythmEmptyReason: "どのマシンで実行したセッションもここに表示されます。",
-            activeDays: "アクティブな日",
             weekdayHour: "曜日 × 時間",
             byHour: "時間帯別",
             unnamedRun: "無題のセッション",

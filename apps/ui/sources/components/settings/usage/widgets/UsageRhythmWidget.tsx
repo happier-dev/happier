@@ -72,15 +72,15 @@ function UsageRhythmWidgetOriginal(props: UsageBodyProps) {
     (view?.punchCard.total ?? 0) > 0 || (view?.hourRhythm.total ?? 0) > 0;
   const streak = readUsageStreak(view?.hero.longestStreakDays, props.slice.accounting?.coverage);
   const pageNothingRecorded = useUsageWidgetPageNothingRecorded();
-  // The caption line always says something: the streak once there is one, otherwise the period (never a blank line),
-  // then what an active day is here: a day with recorded usage (W2).
+  // The caption line always says something: the streak once there is one, otherwise the period (never a blank line).
+  // What its days are is the calendar's heading below: a day with recorded usage, in the same words everywhere (W2).
   const { period } = useUsageCardCaptionFacts(props.query);
-  useWidgetFrameBodyCaption(joinUsageCaption(streak && streak.days > 0
+  const days = usageActiveDayBasis('usage');
+  useWidgetFrameBodyCaption(streak && streak.days > 0
     ? streak.bound === 'at_least' ? [t('usage.board.charts.recordStreak'), t('usage.board.page.atLeast'),
-      t('usage.board.recap.daysValue', { count: streak.days })].join(' ')
+      t('usage.board.charts.daysCount', { count: streak.days })].join(' ')
       : t('usage.board.howYouWork.longestStreak', { count: streak.days })
-    : period,
-    usageActiveDayBasis('usage')));
+    : period);
   if (!view || !activity || (!hasCalendar && !hasRhythm)) {
     if (isUsageReadOutstanding(props.slice, ['accounting']))
       return <UsageBodyReading testID={`${props.testID}.loading`} />;
@@ -102,13 +102,13 @@ function UsageRhythmWidgetOriginal(props: UsageBodyProps) {
       label={t('usage.workRhythm')} values={{ ...usageChartValuesLabels(), valueColumn: t('usage.events') }}
       spacing={usageRhythmSpacing(theme)}
       headings={{
-        calendar: <Text style={usageRhythmStyles.heading}>{t('usage.board.howYouWork.activeDays')}</Text>,
+        calendar: <Text style={usageRhythmStyles.heading}>{days}</Text>,
         weekdayHour: <Text style={usageRhythmStyles.heading}>{t('usage.board.howYouWork.weekdayHour')}</Text>,
         byHour: <Text style={usageRhythmStyles.heading}>{t('usage.board.howYouWork.byHour')}</Text>,
       }}
       calendar={hasCalendar && calendar ? {
         ...calendar,
-        datumOfCell: usageGridDatum(t('usage.board.howYouWork.activeDays')),
+        datumOfCell: usageGridDatum(days),
       } : undefined}
       punch={hasRhythm && matrix ? {
         ...usageDotGridPresentation(view.punchCard, accent, theme.colors.border.default),

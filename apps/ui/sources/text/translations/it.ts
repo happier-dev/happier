@@ -20410,7 +20410,6 @@ settingsSession: {
             longestStreak: ({ count }: { count: string | number }) => `Serie più lunga: ${count} ${plural({ count: Number(count), singular: 'giorno', plural: 'giorni' })}`,
             rhythmEmptyTitle: "Nessuna attività registrata in questo periodo",
             rhythmEmptyReason: "Le sessioni che esegui su qualsiasi macchina appaiono qui.",
-            activeDays: "Giorni attivi",
             weekdayHour: "Giorno × ora",
             byHour: "Per ora",
             unnamedRun: "Sessione senza titolo",

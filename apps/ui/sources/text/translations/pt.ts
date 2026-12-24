@@ -20135,7 +20135,6 @@ settingsSession: {
             longestStreak: ({ count }: { count: string | number }) => `Maior sequência: ${count} ${plural({ count: Number(count), singular: 'dia', plural: 'dias' })}`,
             rhythmEmptyTitle: "Nenhuma atividade registrada neste período",
             rhythmEmptyReason: "As sessões que você executar em qualquer máquina aparecem aqui.",
-            activeDays: "Dias ativos",
             weekdayHour: "Dia × hora",
             byHour: "Por hora",
             unnamedRun: "Sessão sem título",

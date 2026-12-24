@@ -466,7 +466,8 @@ function recordStreakRange(streak: Readonly<{ startDate: string; endDate: string
 export function UsageRecordsStyleBody(props: UsageChartStyleBodyProps) {
   const host = useUsageChartHost(props.serverId);
   const metric = resolveUsageChartMetric(props.query.metric, 'tokens');
-  useRhythmStyleName(t(USAGE_RECORDS_STYLE_NAME), usageActiveDayBasis('usage'));
+  // Only the streak counts days with usage, so only its row says so: a record turn or merged work aren't days.
+  useRhythmStyleName(t(USAGE_RECORDS_STYLE_NAME), null);
   const facts = React.useMemo(() => projectUsageRecordFacts(props.slice, metric, Date.now()), [props.slice, metric]);
   if (!facts) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
   const dates = usageChartDateLabels(props.query);
@@ -474,7 +475,7 @@ export function UsageRecordsStyleBody(props: UsageChartStyleBodyProps) {
   const records = [
     facts.longestStreak ? { id: 'streak', title: t('usage.board.charts.recordStreak'), value: [facts.longestStreak.bound === 'at_least' ? t('usage.board.page.atLeast') : null,
       t('usage.board.charts.daysCount', { count: facts.longestStreak.days })].filter(Boolean).join(' '),
-      detail: recordStreakRange(facts.longestStreak, dates.short) } : null,
+      detail: joinUsageCaption(recordStreakRange(facts.longestStreak, dates.short), usageActiveDayBasis('usage')) } : null,
     facts.busiestDay ? { id: 'busiest', title: t('usage.board.charts.recordBusiestDay'), value: formatUsageChartMetric(metric, facts.busiestDay.value),
       detail: `${usageChartMetricName(metric)} · ${dates.day(facts.busiestDay.date)}` } : null,
     facts.peakParallel ? { id: 'peak', title: t('usage.board.charts.recordPeak'), value: t('usage.board.charts.turnsCount', { count: facts.peakParallel.count }), detail: dates.day(facts.peakParallel.date) } : null,

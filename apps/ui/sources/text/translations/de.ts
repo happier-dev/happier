@@ -20220,7 +20220,6 @@ settingsSession: {
             longestStreak: ({ count }: { count: string | number }) => `Längste Serie: ${count} ${plural({ count: Number(count), singular: 'Tag', plural: 'Tage' })}`,
             rhythmEmptyTitle: "In diesem Zeitraum keine Aktivität erfasst",
             rhythmEmptyReason: "Sessions auf jedem Gerät erscheinen hier.",
-            activeDays: "Aktive Tage",
             weekdayHour: "Wochentag × Stunde",
             byHour: "Nach Stunde",
             unnamedRun: "Session ohne Titel",

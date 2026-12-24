@@ -19977,7 +19977,6 @@ settingsSession: {
             longestStreak: ({ count }: { count: string | number }) => `Самая длинная серия: ${count} дн.`,
             rhythmEmptyTitle: "За этот период активность не записана",
             rhythmEmptyReason: "Сеансы на любой машине появятся здесь.",
-            activeDays: "Активные дни",
             weekdayHour: "День недели × час",
             byHour: "По часам",
             unnamedRun: "Сеанс без названия",

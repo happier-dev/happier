@@ -424,7 +424,7 @@ function UsageRhythmRoom(props: Readonly<{ query: UsageQuery | null; bodyWidth: 
     <View style={{ gap: spacing.body, minWidth: 0 }}>
       <View style={[{ gap: spacing.blocks }, sideBySide ? { flexDirection: 'row', alignItems: 'flex-start' } : null]}>
         <View style={block}>
-          <Text style={usageRhythmStyles.heading}>{t('usage.board.howYouWork.activeDays')}</Text>
+          <Text style={usageRhythmStyles.heading}>{t('usage.board.charts.activeBasis_usage')}</Text>
           {skeleton(calendarPx, calendar.strip || calendar.columns === null ? undefined : calendar.geometry.contentWidth)}
         </View>
         <View style={block}>

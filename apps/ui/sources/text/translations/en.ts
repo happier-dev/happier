@@ -22522,7 +22522,6 @@ const enUsage = {
       longestStreak: ({ count }: { count: string | number }) => `Longest streak: ${count} ${plural({ count: Number(count), singular: 'day', plural: 'days' })}`,
       rhythmEmptyTitle: "No activity recorded in this period",
       rhythmEmptyReason: "Sessions you run on any machine appear here.",
-      activeDays: "Active days",
       weekdayHour: "Weekday × hour",
       byHour: "By hour",
       unnamedRun: "Untitled session",

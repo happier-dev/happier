@@ -3,14 +3,14 @@ import '@/agents/backendCatalog/agentCatalogProjection';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { getUsageQueryKey, normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { resolveUsagePageAggregation } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { UsageAnalyticsContributionSchema, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { WidgetFrameBodyCaptionContext, WidgetFrameBodyIdentityContext, type WidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import { t } from '@/text';
-import { UsageSkyOfDays } from '@happier-dev/plugin-ui/presentation';
+import { UsagePeriodSummaryBody, UsagePersonalRecords, UsageRhythmChart, UsageSkyOfDays } from '@happier-dev/plugin-ui/presentation';
 import { UsageCrewBody, UsagePlanetBody, UsageRecordsStyleBody } from './UsageChartStyleBodies';
 import { UsageRhythmWidget } from './UsageRhythmWidget';
 import { UsageOrbitStyleBody } from './UsagePlanetFamilyBodies';
@@ -86,7 +86,6 @@ it('shows the recorded usage streak on Sky when the busy-time plot only witnesse
 describe('each day-figure card names what it counts as an active day', () => {
   it.each([
     ['Sky of days counts days with its measure', <UsageRhythmWidget {...props} query={{ ...query, metric: 'busy' }} presentation={{ style: 'sky' }} />, 'usage.board.charts.activeBasis_busy'],
-    ['Personal records count days with recorded usage', <UsageRecordsStyleBody {...props} id="usage_recap" />, 'usage.board.charts.activeBasis_usage'],
     ['Rhythm counts days with recorded usage', <UsageRhythmWidget {...props} />, 'usage.board.charts.activeBasis_usage'],
     ['Your planet counts days with recorded usage', <UsagePlanetBody {...props} id="usage_planet" />, 'usage.board.charts.activeBasis_usage'],
     ['a calendar Style counts days with recorded usage', <UsageRhythmWidget {...props} presentation={{ style: 'ninetyPlanets' }} />, 'usage.board.charts.activeBasis_usage'],
@@ -101,26 +100,53 @@ describe('each day-figure card names what it counts as an active day', () => {
   });
 });
 
-it('keeps the Personal records caption on recorded days when tokens were added up from parts (acceptance 71 R1)', async () => {
+it('keeps how tokens were added up out of the Personal records caption when they were added up from parts (acceptance 71 R1)', async () => {
   const calendar = slice.howYouWork!.agentCalendar!;
   const partsSlice = { ...slice, howYouWork: { ...slice.howYouWork!, agentCalendar: { ...calendar,
     periodSummary: { ...calendar.periodSummary, totals: { ...calendar.periodSummary.totals, tokensFromParts: true as const } } } } };
   const screen = await renderScreen(<Card body={<UsageRecordsStyleBody {...props} slice={partsSlice} id="usage_recap" />} />);
   const caption = screen.findByType(WidgetFrame).props.source;
-  expect(caption).toContain(t('usage.board.charts.activeBasis_usage'));
-  expect(caption).not.toContain(t('usage.board.page.tokensFromParts'));
+  expect(caption ?? '').not.toContain(t('usage.board.page.tokensFromParts'));
   await screen.unmount();
 });
 
-it('names the records card by what it holds, not the Recap view, and says its day basis once (acceptance 78 N3)', async () => {
+it('names the records card by what it holds, not the Recap view, and says its day basis beside the streak alone (acceptance 78 N3)', async () => {
   let identity: WidgetFrameBodyIdentity | null = null;
+  const read = { ...slice, sources: slice.sources.map(source => source.source === 'how_you_work' ? { ...source, status: 'available' as const } : source) };
   const screen = await renderScreen(<WidgetFrameBodyIdentityContext.Provider value={value => { identity = value; }}>
-    <Card body={<UsageRecordsStyleBody {...props} id="usage_recap" />} />
+    <Card body={<UsageRecordsStyleBody {...props} slice={read} id="usage_recap" />} />
   </WidgetFrameBodyIdentityContext.Provider>);
   expect(identity).toEqual({ title: t('usage.board.charts.inputPersonalRecords') });
   const caption = screen.findByType(WidgetFrame).props.source;
-  expect(caption).not.toContain(t('usage.board.charts.inputPersonalRecords'));
-  expect(caption).toContain(t('usage.board.charts.activeBasis_usage'));
+  // Over every row it claimed that a record turn or merged work are days.
+  expect(caption ?? null).toBeNull();
+  const { model } = screen.findByType(UsagePersonalRecords).props;
+  expect(model.filter((record: { detail: string }) => record.detail.includes(t('usage.board.charts.activeBasis_usage'))).map((record: { id: string }) => record.id))
+    .toEqual(['streak']);
+  await screen.unmount();
+});
+
+it('uses one word for the days Rhythm counts: its streak and its calendar', async () => {
+  const screen = await renderScreen(<Card body={<UsageRhythmWidget {...props} />} />);
+  expect(screen.findByType(WidgetFrame).props.source).toBe([t('usage.board.charts.recordStreak'),
+    t('usage.board.page.atLeast'), t('usage.board.charts.daysCount', { count: 2 })].join(' '));
+  expect(screen.findByType(UsageRhythmChart).props.headings.calendar.props.children).toBe(t('usage.board.charts.activeBasis_usage'));
+  await screen.unmount();
+});
+
+it('keeps the Agent time place while its read runs, and gives it up only when the read ends without one', async () => {
+  const sessionQuery = normalizeUsageQuery({ ...query, includeSessionEvidence: true });
+  const sliceFor = (pending: boolean) => resolveUsagePageAggregation({ queries: [sessionQuery],
+    accounting: [{ query: sessionQuery, status: 'available', value: accounting }],
+    howYouWorkProgress: new Map([[getUsageQueryKey(sessionQuery), { pending }]]),
+    ...(pending ? {} : { howYouWork: [{ query: sessionQuery, asOfMs: startMs + 7 * day, detail: { status: 'partial' as const, facts: [] } }] }),
+  }, bundledUsageModelPriceCatalog).results[0]!;
+  const body = (pending: boolean) => <UsagePeriodSummaryWidget {...props} query={sessionQuery} slice={sliceFor(pending)} id="usage_period_summary" />;
+  const screen = await renderScreen(body(true));
+  const agent = () => screen.findByType(UsagePeriodSummaryBody).props.stats.find((stat: { id: string }) => stat.id === 'agent');
+  expect(agent()).toMatchObject({ label: t('usage.board.page.agentTime'), pending: true });
+  await screen.update(body(false));
+  expect(agent()).toBeUndefined();
   await screen.unmount();
 });
 

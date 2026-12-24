@@ -730,8 +730,10 @@ export function isUsageTotalMissingUsage(accounting: UsageQueryResultSlice['acco
   return bound === 'at_least' || bound === 'partial';
 }
 
-function usageAccountingCoverageReasons(coverage: UsageAnalyticsCoverage | undefined): string[] {
-  return [...new Set(coverage?.reasons ?? [])].map(reason => t(COVERAGE_REASON_KEYS[reason]));
+/** Under a headline that already says some history is missing (`gaps`), that reason isn't listed a second time. */
+function usageAccountingCoverageReasons(coverage: UsageAnalyticsCoverage | undefined, gaps: readonly UsageCoverageStatus[] = []): string[] {
+  const saysMissingHistory = usageCoverageHeadlineKey(gaps) === 'usage.board.page.coveragePartial';
+  return [...new Set(coverage?.reasons ?? [])].filter(reason => !saysMissingHistory || reason !== 'incomplete_history').map(reason => t(COVERAGE_REASON_KEYS[reason]));
 }
 
 /** Sources this body depends on that are not complete, worded once under the content. */
@@ -933,7 +935,7 @@ export function usageAdmittedAccountingCoverage(accounting: UsageQueryResultSlic
     short: t('usage.board.charts.coveragePartialShort'),
     long: (readUsageWholeTotalReasons(accounting, gaps) ?? [
       formatUsageCoverageHeadline(gaps, usageSourceTitle('accounting')),
-      ...usageAccountingCoverageReasons(accounting?.coverage),
+      ...usageAccountingCoverageReasons(accounting?.coverage, gaps),
     ]).join(' · '),
   };
 }
@@ -957,7 +959,7 @@ function formatUsageCoverageDescription(slice: UsageQueryResultSlice, sources: r
   const newer = gaps.filter(needsNewerServer);
   const rest = gaps.filter(gap => !needsNewerServer(gap) && !isUsageWorkOffline(gap) && !isUsageQuotaOwnershipUnproven(gap) && !usageScopeRefusalCode(gap));
   const reasons = sources.includes('accounting')
-    ? usageAccountingCoverageReasons(slice.accounting?.coverage) : [];
+    ? usageAccountingCoverageReasons(slice.accounting?.coverage, rest) : [];
   const headline = usageCoverageHeadlineKey(rest);
   const coveredByHeadline = headline === 'usage.board.page.coveragePartial' && sharedLabel === usagePartialHistoryLabel();
   return joinUsageCoverageLabels([
