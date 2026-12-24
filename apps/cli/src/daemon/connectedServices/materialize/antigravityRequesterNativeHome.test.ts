@@ -53,7 +53,7 @@ it("never lets another person's Antigravity Session fall back to the keyring of 
   // Reopened after the key is gone. A scoped Session is refused before this; a person admitted
   // on this computer with their own sign-in passes no such refusal, so the launch itself must hold.
   await expect(resolveScopedSessionCredentialRefusal({ agentId, registry: runtime.registry,
-    connectedServices: undefined, environmentVariables: {}, suppliedProvider: false, grantedSecrets: undefined,
+    connectedServices: undefined, environmentVariables: {}, grantedSecrets: undefined,
     sessionCredentialGrants: false, teamCredentialBindings: undefined })).resolves.toMatchObject({ errorCode: 'agent_signed_out' });
   const reopened = await launch('their-session', {});
   expectOwnStorage(reopened);
