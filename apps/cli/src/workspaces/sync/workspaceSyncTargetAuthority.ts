@@ -3856,13 +3856,17 @@ export function createWorkspaceSyncTargetAuthority(
         const retainedEntry = physicalRetained.get(authorityKey);
         if (retainedEntry) {
           const persistedRelationshipReentry = isExactPersistedRelationshipReentry(retainedEntry, owner, request);
-          const installedWorkerCopyReentry = persistedRelationshipReentry && retainedEntry.readyPublished
-            && retainedEntry.requesterCopyCustody && owner.relationship && owner.sourceWorkspace
+          // The SOURCE prepares its published link again on Resume, reconnect and
+          // restart without the person's original signed request. The installed
+          // Account may re-enter only a link it made itself.
+          const installedReentry = persistedRelationshipReentry && retainedEntry.readyPublished
             && !targetRouting && !sourceWriterTargetRouting && !context?.callerInputAuthorization
             && (!context?.machineAdmission || context.machineAdmission.actorAccountId === dependencies.localAccountId)
-            && await resolveInstalledWorkerCopyCustody(retainedEntry.requesterCopyCustody, owner.relationship, owner.sourceWorkspace, owner.targetWorkspace);
+            && (observeInstalledWriterLoan(retainedEntry, readSnapshot()) === true
+              || retainedEntry.requesterCopyCustody && owner.relationship && owner.sourceWorkspace
+                && await resolveInstalledWorkerCopyCustody(retainedEntry.requesterCopyCustody, owner.relationship, owner.sourceWorkspace, owner.targetWorkspace));
           if (retainedEntry.bootstrapOperationId === request.bootstrapOperationId
-            && !installedWorkerCopyReentry
+            && !installedReentry
             && (!isDeepStrictEqual(retainedEntry.targetRouting, targetRouting)
               || !isDeepStrictEqual(retainedEntry.sourceWriterTargetRouting, sourceWriterTargetRouting))) {
             throw authorityError('bootstrap_definition_conflict', 'Workspace sync target authority changed before preparation');
@@ -3882,7 +3886,7 @@ export function createWorkspaceSyncTargetAuthority(
             }
             await settleNormalTargetRecovery();
             return { ...retainedEntry.result, targetWorkspace: owner.targetWorkspace,
-              ...(installedWorkerCopyReentry ? { created: false } : {}) };
+              ...(installedReentry ? { created: false } : {}) };
           }
           await verifyRetainedRootOrDiscard(authorityKey, retainedEntry, owner.targetRootPath, 'Workspace sync target root identity changed before handoff rebinding');
           const reboundResult = WorkspaceSyncTargetBootstrapPrepareResultV1Schema.parse({

@@ -3452,6 +3452,67 @@ describe('workspace sync target bootstrap authority', () => {
     }
   });
 
+  it.each([
+    { requester: 'owner', title: 'lets the SOURCE prepare its own published link again after the person created it through a signed request' },
+    { requester: 'guest', title: 'keeps a link prepared for another Account closed to the SOURCE\'s own preparation' },
+  ])('$title', async ({ requester }) => {
+    const fixture = await realpath(await mkdtemp(join(tmpdir(), 'workspace-sync-authority-writer-reentry-')));
+    const alphaRoot = join(fixture, 'alpha');
+    const betaRoot = join(fixture, 'beta');
+    await mkdir(alphaRoot, { recursive: true });
+    const operationId = 'person-opened-link';
+    const openedId = deriveWorkspaceSyncRelationshipId(operationId);
+    const relationship = { ...prepareRequest().transientRelationship, relationshipId: openedId };
+    const published = snapshot(alphaRoot, betaRoot);
+    const harness = createAuthorityHarness({
+      localMachineId: 'machine-b', localAccountId: 'owner',
+      getProjectSnapshot: () => ({ ...published, relationships: [relationship] }),
+    });
+    const context = (phase: 'prepare' | 'release'): RpcHandlerContext => {
+      const requesterAdmission = { actorAccountId: requester, custodianAccountId: 'owner', machineId: 'machine-a',
+        installationId: 'source-installation', role: 'manage' as const, encryptionMode: 'plain' as const };
+      return {
+        signal: new AbortController().signal,
+        callerAuthority: 'present_user',
+        ...(phase === 'prepare' ? { callerInputAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({
+          v: 1, token: 'signed-create', binding: {
+            accountId: requester, custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 },
+            accountEncryptionMode: 'plain', serverIdentityId: 'server-1', machineId: 'machine-a',
+            installationId: 'source-installation', actionId: 'workspace.sync.relationship.create', requestId: operationId,
+            requestEnvelopeDigest: 'A'.repeat(43), admittedMachineRole: 'manage',
+            target: { kind: 'machine', machineId: 'machine-a' },
+          } }) } : {}),
+        workspaceSyncSourceWriterTargetRouting: WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse({
+          v: 1, sourceWriter: { machineId: 'machine-a', installationId: 'source-installation' },
+          source: { v: 1, phase: 'prepare', operationId, accountServerId: 'server-1', sourceMachineId: 'machine-a',
+            sourceRootPath: alphaRoot, sourceContext: { callerAuthority: 'present_user', machineAdmission: requesterAdmission } },
+          target: { v: 1, phase, operationId: openedId, accountServerId: 'server-1', targetMachineId: 'machine-b',
+            targetRootPath: betaRoot },
+        }),
+        machineAdmission: phase === 'prepare'
+          ? { ...requesterAdmission, machineId: 'machine-b', installationId: 'target-installation' }
+          : { ...requesterAdmission, actorAccountId: 'owner' },
+        verifyMachineAdmissionCurrent: async () => true,
+      };
+    };
+    const request = prepareRequest({ bootstrapOperationId: openedId,
+      owner: { kind: 'relationship', relationshipId: openedId }, transientRelationship: relationship });
+    try {
+      const prepared = await harness.authority.prepareBootstrapHere(request, undefined, context('prepare'));
+      await harness.authority.releaseBootstrapHere({ v: 1, bootstrapOperationId: openedId,
+        targetWorkspaceRefId: 'workspace-beta', reason: 'relationship_committed' }, undefined, context('release'));
+
+      // Resume, a reconnect and a restarted SOURCE all prepare again without the person's signed request.
+      const again = harness.authority.prepareBootstrapHere({ ...request, targetBootstrap: undefined });
+      if (requester === 'owner') await expect(again).resolves.toMatchObject({ state: 'ready', rootFingerprint: prepared.rootFingerprint });
+      else await expect(again).rejects.toMatchObject({ code: 'bootstrap_definition_conflict' });
+    } finally {
+      await harness.authority.releaseAllRetainedBootstraps();
+      await harness.cleanup();
+      await rm(fixture, { recursive: true, force: true });
+    }
+  });
+
   it('refuses a destructive approval stamped for another operation without touching the target', async () => {
     const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-authority-approval-operation-'));
     const alphaRoot = join(fixture, 'alpha');
