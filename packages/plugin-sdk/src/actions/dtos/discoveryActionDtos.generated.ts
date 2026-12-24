@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { ActionFailureCauseV1 } from '../../errors/index.js';
-import type { ActionDtoShape_008fc4aa50175919, ActionDtoShape_018437f8f05070dd, ActionDtoShape_0320584ffd6049cf, ActionDtoShape_0c967bb8f1f95ef2, ActionDtoShape_1a22d276909b7092, ActionDtoShape_29d6a0bdd89d7a5d, ActionDtoShape_35dbca9b1a7aae24, ActionDtoShape_4564ecd07263851c, ActionDtoShape_548d1d3794336e82, ActionDtoShape_58899814cad32ec8, ActionDtoShape_5a392adb71490b24, ActionDtoShape_5f3dbf3d6ccd0479, ActionDtoShape_6c095639c284e004, ActionDtoShape_6c3d9b3193aa8afd, ActionDtoShape_6ea5395eb7bfa696, ActionDtoShape_765d37687891704a, ActionDtoShape_76b7b65f319795f5, ActionDtoShape_8b0b0545d41c03ff, ActionDtoShape_90b861d015d745ac, ActionDtoShape_964ce6373ebb5217, ActionDtoShape_990e9ea08a665e3a, ActionDtoShape_a0388d01a67f0972, ActionDtoShape_a533c664dedf9813, ActionDtoShape_b694d6562eb378d0, ActionDtoShape_c1cce9fd6219c69a, ActionDtoShape_c912f5a5d5ab95c9, ActionDtoShape_ced0351403049665, ActionDtoShape_d16b9be846dc9ff3, ActionDtoShape_ec3d938d82ac1079, ActionDtoShape_ecb6bc217d030927 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_008fc4aa50175919, ActionDtoShape_018437f8f05070dd, ActionDtoShape_0320584ffd6049cf, ActionDtoShape_0c967bb8f1f95ef2, ActionDtoShape_1a22d276909b7092, ActionDtoShape_28cce024ab4f7e33, ActionDtoShape_29d6a0bdd89d7a5d, ActionDtoShape_35dbca9b1a7aae24, ActionDtoShape_4564ecd07263851c, ActionDtoShape_548d1d3794336e82, ActionDtoShape_5a392adb71490b24, ActionDtoShape_5f3dbf3d6ccd0479, ActionDtoShape_6333c3cd08a4f6cd, ActionDtoShape_6c095639c284e004, ActionDtoShape_6c3d9b3193aa8afd, ActionDtoShape_6ea5395eb7bfa696, ActionDtoShape_765d37687891704a, ActionDtoShape_76b7b65f319795f5, ActionDtoShape_90b861d015d745ac, ActionDtoShape_9408c239b63ab8aa, ActionDtoShape_964ce6373ebb5217, ActionDtoShape_990e9ea08a665e3a, ActionDtoShape_9df886fa41403adc, ActionDtoShape_a533c664dedf9813, ActionDtoShape_b694d6562eb378d0, ActionDtoShape_c1cce9fd6219c69a, ActionDtoShape_c912f5a5d5ab95c9, ActionDtoShape_ced0351403049665, ActionDtoShape_ec3d938d82ac1079, ActionDtoShape_ecb6bc217d030927 } from './pluginActionDtoShapes.generated.js';
 import type { PluginJsonSchemaV2 } from './pluginActionDtoSupport.generated.js';
 
 export type DiscoveryActionInputById = {
@@ -25,7 +25,7 @@ export type DiscoveryActionInputById = {
         consumer?: undefined | {
             kind: 'widget';
             surface: ActionDtoShape_964ce6373ebb5217;
-            definition: ActionDtoShape_8b0b0545d41c03ff;
+            definition: ActionDtoShape_9df886fa41403adc;
             selectedSession?: ActionDtoShape_6ea5395eb7bfa696;
         } | {
             kind: 'workflow';
@@ -52,7 +52,7 @@ export type DiscoveryActionResultById = {
             safety: 'danger' | 'safe';
             placements: ('agent_input_chips' | 'browser_context' | 'command_palette' | 'pending_messages' | 'run_card' | 'run_list' | 'session_action_menu' | 'session_header' | 'session_info' | 'slash_command' | 'voice_panel')[];
             surfaces: ActionDtoShape_c1cce9fd6219c69a;
-            inputHints: ActionDtoShape_58899814cad32ec8;
+            inputHints: ActionDtoShape_6333c3cd08a4f6cd;
             slash: null | {
                 tokens: string[];
             };
@@ -86,7 +86,7 @@ export type DiscoveryActionResultById = {
             safety: 'danger' | 'safe';
             placements: ('agent_input_chips' | 'browser_context' | 'command_palette' | 'pending_messages' | 'run_card' | 'run_list' | 'session_action_menu' | 'session_header' | 'session_info' | 'slash_command' | 'voice_panel')[];
             surfaces: ActionDtoShape_c1cce9fd6219c69a;
-            inputHints: ActionDtoShape_58899814cad32ec8;
+            inputHints: ActionDtoShape_6333c3cd08a4f6cd;
             slash: null | {
                 tokens: string[];
             };
@@ -135,7 +135,7 @@ export type DiscoveryActionResultById = {
         actionId: null | string;
         fieldPath: null | string;
         optionsSourceId: null | string;
-        options: readonly ActionDtoShape_a0388d01a67f0972[];
+        options: readonly ActionDtoShape_9408c239b63ab8aa[];
         teamCatalogFailureCause?: ActionFailureCauseV1 | undefined;
         nextCursor?: string | undefined;
         emptyAction?: undefined | {
@@ -146,7 +146,7 @@ export type DiscoveryActionResultById = {
             id: string;
             pluginId: string;
             pluginVersion: string;
-            definition: ActionDtoShape_d16b9be846dc9ff3;
+            definition: ActionDtoShape_28cce024ab4f7e33;
             occurrenceId?: string | undefined;
             executionOrigin?: undefined | ActionDtoShape_0320584ffd6049cf | ActionDtoShape_76b7b65f319795f5;
             source?: ActionDtoShape_5f3dbf3d6ccd0479;

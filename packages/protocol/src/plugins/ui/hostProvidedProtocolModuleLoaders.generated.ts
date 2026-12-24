@@ -2614,6 +2614,8 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/registries/registryUpstreamV1': () => require('@happier-dev/protocol/registries/registryUpstreamV1'),
     '@happier-dev/protocol/registries/registryWorkflowPublicationV1': () => require('@happier-dev/protocol/registries/registryWorkflowPublicationV1'),
     '@happier-dev/protocol/registries/storeWorkflowAutomationRecipeV1': () => require('@happier-dev/protocol/registries/storeWorkflowAutomationRecipeV1'),
+    '@happier-dev/protocol/registries/updates/registryUpdateCheckV1': () => require('@happier-dev/protocol/registries/updates/registryUpdateCheckV1'),
+    '@happier-dev/protocol/registries/updates/skillsUpdateTrackerV1': () => require('@happier-dev/protocol/registries/updates/skillsUpdateTrackerV1'),
     '@happier-dev/protocol/remoteHosts/remoteHostActionIdsV1': () => require('@happier-dev/protocol/remoteHosts/remoteHostActionIdsV1'),
     '@happier-dev/protocol/remoteHosts/remoteHostActionsV1': () => require('@happier-dev/protocol/remoteHosts/remoteHostActionsV1'),
     '@happier-dev/protocol/remoteHosts/remoteHostCatalogV1': () => require('@happier-dev/protocol/remoteHosts/remoteHostCatalogV1'),

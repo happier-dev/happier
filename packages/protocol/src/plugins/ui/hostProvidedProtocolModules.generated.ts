@@ -2615,6 +2615,8 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/registries/registryUpstreamV1': () => import('../../registries/registryUpstreamV1.js'),
     '@happier-dev/protocol/registries/registryWorkflowPublicationV1': () => import('../../registries/registryWorkflowPublicationV1.js'),
     '@happier-dev/protocol/registries/storeWorkflowAutomationRecipeV1': () => import('../../registries/storeWorkflowAutomationRecipeV1.js'),
+    '@happier-dev/protocol/registries/updates/registryUpdateCheckV1': () => import('../../registries/updates/registryUpdateCheckV1.js'),
+    '@happier-dev/protocol/registries/updates/skillsUpdateTrackerV1': () => import('../../registries/updates/skillsUpdateTrackerV1.js'),
     '@happier-dev/protocol/remoteHosts/remoteHostActionIdsV1': () => import('../../remoteHosts/remoteHostActionIdsV1.js'),
     '@happier-dev/protocol/remoteHosts/remoteHostActionsV1': () => import('../../remoteHosts/remoteHostActionsV1.js'),
     '@happier-dev/protocol/remoteHosts/remoteHostCatalogV1': () => import('../../remoteHosts/remoteHostCatalogV1.js'),

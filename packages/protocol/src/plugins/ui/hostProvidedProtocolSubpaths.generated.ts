@@ -2613,6 +2613,8 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/registries/registryUpstreamV1',
     '@happier-dev/protocol/registries/registryWorkflowPublicationV1',
     '@happier-dev/protocol/registries/storeWorkflowAutomationRecipeV1',
+    '@happier-dev/protocol/registries/updates/registryUpdateCheckV1',
+    '@happier-dev/protocol/registries/updates/skillsUpdateTrackerV1',
     '@happier-dev/protocol/remoteHosts/remoteHostActionIdsV1',
     '@happier-dev/protocol/remoteHosts/remoteHostActionsV1',
     '@happier-dev/protocol/remoteHosts/remoteHostCatalogV1',
