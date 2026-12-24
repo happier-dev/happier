@@ -28,6 +28,22 @@ describe('createDaemonPluginActionExecutor', () => {
       .toEqual(remote.map(row => row.id).sort());
   });
 
+  it('finds what this computer offers beside the Account catalog when the daemon answers itself', async () => {
+    const definition = (id: string, title: string, executionPlacement: 'account' | 'machine') => ({
+      ...serializeActionSpec(getActionSpec('action.spec.search'), { includeOutputSchema: false }), id, title, executionPlacement });
+    const machine = definition('acme.shop/actions/orders/list', 'List shop orders', 'machine');
+    const account = definition('acme.cloud/actions/orders/export', 'Export shop orders', 'account');
+    const executor = createPluginActionExecutor({
+      base: { execute: async () => ({ ok: true, result: { actionSpecs: [machine] } }) },
+      executeInCurrentProcess: async () => ({ matched: true, result: { ok: true, result: { actionSpecs: [account] } } }),
+    });
+    const result = await executor.execute('action.spec.search', { query: 'shop orders' }, { surface: 'agent' });
+    expect(result).toMatchObject({ ok: true });
+    if (!result.ok) return;
+    expect(PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.search'].parse(result.result).actionSpecs.map(row => row.id).sort())
+      .toEqual([account.id, machine.id]);
+  });
+
   it('refuses a plugin call without a bound local owner instead of reconstructing CLI authority', async () => {
     let transportRequests = 0;
     const executor = createDaemonPluginActionExecutor({

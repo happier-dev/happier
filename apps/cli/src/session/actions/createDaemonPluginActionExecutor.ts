@@ -127,7 +127,7 @@ export function createPluginActionExecutor(params: Readonly<{
       ? (await import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1')).resolveWorkflowRunStartedByForActionCallerV1(admittingCaller)
       : params.startedBy;
     const local = await params.executeInCurrentProcess?.(actionId, input, context);
-    if (local?.matched && (actionId !== 'action.spec.search' || !params.requestPluginActionExecution || context?.surface === 'plugin')) return local;
+    if (local?.matched && (actionId !== 'action.spec.search' || context?.surface === 'plugin')) return local;
     const unavailable = { matched: true as const, result: { ok: false as const,
       errorCode: 'plugin_action_execution_placement_unavailable', error: 'plugin_action_execution_placement_unavailable' } };
     // This transport carries terminal/Agent provenance, not a plugin caller.
@@ -147,13 +147,16 @@ export function createPluginActionExecutor(params: Readonly<{
         ? { expectedContributorOccurrenceId: context.expectedContributorOccurrenceId.trim() } : {}),
     };
     if (local?.matched) {
-      if (!local.result.ok || !params.requestPluginActionExecution) return local;
+      if (!local.result.ok) return local;
       const parsedLocal = ActionSpecSearchResultSchema.safeParse(local.result.result);
       if (!parsedLocal.success) return { matched: true as const, result: { ok: false as const,
         errorCode: 'invalid_action_transport_output', error: 'invalid_action_transport_output' } };
+      // The other half is this computer's catalog: asked over transport, or read here when this host is the daemon.
       let remote: CurrentProcessPluginActionExecutionAttempt;
-      try { remote = await params.requestPluginActionExecution(request, context?.signal ? { signal: context.signal } : undefined,
-        { actionId, ...(context ? { context } : {}) }); }
+      try { remote = params.requestPluginActionExecution
+        ? await params.requestPluginActionExecution(request, context?.signal ? { signal: context.signal } : undefined,
+          { actionId, ...(context ? { context } : {}) })
+        : { matched: true, result: await params.base.execute(actionId, input, context) }; }
       catch { context?.signal?.throwIfAborted(); return local; }
       if (!remote.matched || !remote.result.ok) return local;
       const parsedRemote = ActionSpecSearchResultSchema.safeParse(remote.result.result);

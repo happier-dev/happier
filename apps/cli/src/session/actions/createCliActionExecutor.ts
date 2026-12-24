@@ -563,6 +563,8 @@ export function createCliActionHost(params: CliActionExecutorParams):
   const pluginExecutor = params.pluginActionExecutionOwner === 'current_process'
     ? createPluginActionExecutor({ base, executeInCurrentProcess: async (actionId, input, context) =>
       usesPluginPlacement(actionId, input, context) ? executeInCurrentProcess(actionId, input, context)
+        // This registry is the whole catalog here, so the search reads it once.
+        : actionId === 'action.spec.search' && context?.surface !== 'plugin' ? { matched: false as const }
         // This bound registry owns caller and placement admission. Returning
         // unmatched would classify its nested plugin call as unbound transport.
         : { matched: true as const, result: await base.execute(actionId as ActionId, input, context) } })
