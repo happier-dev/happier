@@ -1,9 +1,10 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent} from '@happier-dev/protocol/storage/artifactStoredContent';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION} from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
-import { buildWorkBoardArtifactHeaderV1} from '@happier-dev/protocol/boards/workBoardArtifactV1';
+import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { buildWorkBoardArtifactHeaderV1, WORK_BOARD_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import {
     buildWorkBoardItemKeyV1, createWorkBoardV1,
     type WorkBoardV1, type WorkBoardIntentV1 } from '@happier-dev/protocol/boards/workBoardV1';
@@ -20,6 +21,7 @@ import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fi
 import { storage } from '@/sync/domains/state/storage';
 import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import { restoreConnectionToActiveServer } from '@/sync/runtime/orchestration/connectionManager';
 import { useWorkBoardEntityBinding } from './workBoardEntityBinding';
 import { useAcknowledgedWorkBoard, useDispatchWorkBoardIntent, useWorkBoard, useWorkBoardReadState, useWorkBoardSaveQueue, useWorkBoardSaveState } from './useWorkBoards';
 import { projectBoardMembership } from './boardMembership';
@@ -38,11 +40,10 @@ import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { WidgetSetupPopover } from '@/components/widgets/add/WidgetSetupPopover';
 import { describeAuthoredWidgetDefinitionV1 } from '@/components/widgets/widgetCatalog';
 import { Modal } from '@/modal';
-import { projectArtifactStoredKind } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createArtifactListHttpResponse, createArtifactReadBatchHttpResponse, projectArtifactStoredKind } from '@/dev/testkit/harness/artifactStoreBoundary';
 
 // HTTP, device credential storage and native theme are system boundaries.
 const runtimeFetch = vi.hoisted(() => vi.fn());
-vi.mock('@/utils/system/runtimeFetch', () => ({ runtimeFetch: (...args: unknown[]) => runtimeFetch(...args) }));
 // Successful mutation scenarios consent at the physical dialog boundary; Action policy stays real.
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -65,24 +66,26 @@ vi.mock('@legendapp/list/react-native', async original => (await import('@/dev/t
     .createCapturingLegendListMock({ original: await original<Record<string, unknown>>() }).module);
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 await import('@/sync/syncEngine');
+const { resetRuntimeFetch, setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+afterAll(resetRuntimeFetch);
 const previousState = storage.getState();
 const previousAppliedSnapshot = getAppliedActiveServerSnapshot();
 const previousRuntimeAvailable = isAppliedActiveServerRuntimeAvailable();
 afterEach(async () => { await standardCleanup();
     await (await import('@/sync/runtime/orchestration/connectionManager')).disconnectActiveServerConnection();
     retirePresentationNotice(); storage.setState(previousState); runtimeFetch.mockReset(); vi.restoreAllMocks();
+    vi.mocked(Modal.confirm).mockResolvedValue(true);
     publishAppliedActiveServerSnapshot(previousAppliedSnapshot, previousRuntimeAvailable); });
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
 
 async function mountAccount(name: string, boards: readonly WorkBoardV1[], enabled = true) {
+    // Disconnecting the previous Account also hands back its network boundary.
+    setRuntimeFetch((url, init) => runtimeFetch(url, init));
     const home = await upsertAndActivateServer({ serverUrl: `https://board-${name}.test` });
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
     const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'board-account' })), 'base64url')}.signature`;
     const credentials = { token };
     vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue(credentials);
-    storage.setState({ profileScope: { serverId: home.id, accountId: 'board-account' }, settingsScope: { serverId: home.id, accountId: 'board-account' }, isDataReady: true,
-        settings: { ...storage.getState().settings, actionsSettingsV1: normalizeActionsSettingsV1({ v: 1,
-            actions: { 'boards.apply': { enabled } } }) } });
     const rows = new Map<string, Artifact>(boards.map(board => [board.id, { id: board.id, ownerAccountId: 'board-account', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
         dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, header: encodePlainArtifactStoredContent(buildWorkBoardArtifactHeaderV1(board)),
         body: encodePlainArtifactStoredContent({ body: JSON.stringify(board) }), headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }]));
@@ -100,9 +103,17 @@ async function mountAccount(name: string, boards: readonly WorkBoardV1[], enable
         if (path === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
         if (path === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture());
         if (path.startsWith('/v1/artifacts') && init?.method !== 'POST' && init?.method !== 'DELETE' && blockArtifactReads) throw new Error('Read-back unavailable');
-        // The Artifact server selects by coarse kind and reports completeness; every row here is classified.
-        if (path === '/v1/artifacts' && init?.method !== 'POST') return json(new URL(String(url)).searchParams.has('kind')
-            ? { items: [...rows.values()], hasUnclassified: false } : [...rows.values()]);
+        // Every row here is a stored, classified Board (or an approval the test created with its own kind).
+        const readable = () => [...rows.values()].map(row => ({ ...projectArtifactStoredKind(deriveArtifactStoredKindV1({ kind: WORK_BOARD_ARTIFACT_KIND_V1 })), ...row }));
+        if (path === '/v1/artifacts' && init?.method !== 'POST') return createArtifactListHttpResponse(new URL(String(url)), readable());
+        if (path === '/v1/artifacts/read') {
+            if (blockArtifactReads) throw new Error('Read-back unavailable');
+            return createArtifactReadBatchHttpResponse(JSON.parse(String(init?.body)), artifactId => {
+                const artifact = readable().find(row => row.id === artifactId);
+                return artifact ? { artifactId, ok: true, artifact, recipientCensus: null }
+                    : { artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false };
+            });
+        }
         const id = path.split('/')[3];
         const row = rows.get(id!);
         if (path.endsWith('/access/grants') && row) return json({ artifactId: row.id, ownerAccountId: row.ownerAccountId, access: row.access, grants: [] });
@@ -129,6 +140,11 @@ async function mountAccount(name: string, boards: readonly WorkBoardV1[], enable
         }
         return row ? json(row) : json({ error: 'not_found' }, 404);
     });
+    // Boards read and write only for a sign-in the connection has admitted.
+    await restoreConnectionToActiveServer(credentials);
+    storage.setState({ profileScope: { serverId: home.id, accountId: 'board-account' }, settingsScope: { serverId: home.id, accountId: 'board-account' }, isDataReady: true,
+        settings: { ...storage.getState().settings, actionsSettingsV1: normalizeActionsSettingsV1({ v: 1,
+            actions: { 'boards.apply': { enabled } } }) } });
     const wrapper = ({ children }: React.PropsWithChildren) => <InjectedAuthProvider credentials={credentials}>{children}</InjectedAuthProvider>;
     return { home, rows, wrapper, offline(value: boolean) { offline = value; }, loseNextWriteAcknowledgement() {
         loseWriteAck = true;
@@ -139,7 +155,7 @@ async function mountAccount(name: string, boards: readonly WorkBoardV1[], enable
 }
 
 describe('mounted WorkBoard Action settlement', () => {
-    it.each(['pending', 'applied', 'refused'] as const)('keeps %s custody through widget Edit inputs, Rename and the drop adapter', async disposition => {
+    it.each(['declined', 'applied', 'refused'] as const)('keeps %s custody through widget Edit inputs, Rename and the drop adapter', async disposition => {
         const instance = { v: 1 as const, id: 'copy', definition: { kind: 'inline' as const, definition: {
             v: 1 as const, id: 'checks', name: 'Checks', provenance: { source: { kind: 'authored' as const } },
             sizeDeclaration: { sizes: ['medium'] as ['medium'], defaultSize: 'medium' as const },
@@ -156,8 +172,8 @@ describe('mounted WorkBoard Action settlement', () => {
             dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, header: encodePlainArtifactStoredContent(buildWorkBoardArtifactHeaderV1(board)),
             body: encodePlainArtifactStoredContent({ body: JSON.stringify(board) }), headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
         storage.setState({ settings: { ...storage.getState().settings, actionsSettingsV1: normalizeActionsSettingsV1({ v: 1,
-            actions: { 'boards.apply': { enabled: disposition !== 'refused', ...(disposition === 'pending' ? { approvalRequiredSurfaces: ['ui'] } : {}) } } }) } });
-        const binding = await renderHook(() => ({ board: useWorkBoard(boardId), binding: useWorkBoardEntityBinding({ board,
+            actions: { 'boards.apply': { enabled: disposition !== 'refused', ...(disposition === 'declined' ? { approvalRequiredSurfaces: ['ui'] } : {}) } } }) } });
+        const binding = await renderHook(() => ({ board: useWorkBoard(boardId), save: useWorkBoardSaveState(), binding: useWorkBoardEntityBinding({ board,
             membership: projectBoardMembership(board, { isHomeMounted: () => true, sections: {}, filtered: null }), isHomeMounted: () => true }) }), { wrapper: b.wrapper });
         function Card() {
             const dispatch = useDispatchWorkBoardIntent();
@@ -165,28 +181,30 @@ describe('mounted WorkBoard Action settlement', () => {
                 size="medium" index={0} count={1} dispatch={dispatch} active={false} testID="card" />;
         }
         const alert = vi.spyOn(Modal, 'alert');
+        // An Ask on the person's own edit is one question in place; No leaves the Board as it was and is no failure.
+        if (disposition === 'declined') vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
         const screen = await renderScreen(<Card />, { wrapper: b.wrapper });
         const action = (id: string) => (screen.findByType(ItemRowActions).props.actions as ItemAction[]).find(item => item.id === id)!;
         await act(async () => { action('editInputs').onPress?.(); });
         const setup = screen.findByType(WidgetSetupPopover).props.setup();
         await act(async () => { expect.soft(await setup.submit({ bindings: { repo: { kind: 'value', value: 'release' } } }))
-            .toMatchObject(disposition === 'pending' ? { ok: true, approvalPending: true } : { ok: disposition === 'applied' }); });
+            .toMatchObject({ ok: disposition === 'applied' }); });
         await act(async () => { action('rename').onPress?.(); });
         await act(async () => { screen.findByTestId('card-title-input')!.props.onChangeText('Release checks'); });
         await act(async () => { screen.findByTestId('card-title-input')!.props.onSubmitEditing(); });
         await vi.waitFor(() => expect(screen.findByTestId('card-title-input')?.props.editable).not.toBe(false));
         expect.soft(alert.mock.calls.length).toBe(disposition === 'refused' ? 1 : 0);
-        if (disposition === 'pending' || disposition === 'applied') expect.soft(screen.findByTestId('card-title-input')).toBeNull();
+        if (disposition !== 'refused') expect.soft(screen.findByTestId('card-title-input')).toBeNull();
         let drop;
         await act(async () => { drop = await binding.getCurrent().binding!.execute({ actionId: 'boards.apply', input: { intent: { kind: 'add_items', boardId,
             refs: [{ kind: 'machine', qualifiedId: { serverId: b.home.id, id: 'machine' } }] } }, preview: { verb: 'Add', target: 'Checks' } }); });
-        expect.soft(drop).toMatchObject({ status: disposition === 'pending' ? 'unknown' : disposition });
+        expect.soft(drop).toMatchObject({ status: disposition === 'applied' ? 'applied' : 'refused' });
         const stored = binding.getCurrent().board!;
         expect(stored.widgets?.[0]?.instance).toMatchObject(disposition === 'applied'
             ? { displayName: 'Release checks', bindings: { repo: { kind: 'value', value: 'release' } } } : instance);
-        if (disposition === 'pending') {
-            expect(readPresentationNotice()).toMatchObject({ severity: 'info' });
-            expect(b.rows.size).toBe(4); // Original board plus one approval for each intent.
+        if (disposition === 'declined') {
+            expect(binding.getCurrent().save).toMatchObject({ pending: [], failure: null });
+            expect(b.rows.size).toBe(1); // No Inbox request beside the Board.
         }
     });
     it('keeps the unknown outcome through the rendered Board add handler when read-back is unavailable', async () => {
@@ -226,7 +244,7 @@ describe('mounted WorkBoard Action settlement', () => {
         expect(hook.getCurrent().board?.widgets?.map(item => item.instance.id)).toEqual([instance.id]);
         expect(hook.getCurrent().save).toEqual({ pending: [], failure: null });
     });
-    it('offers another copy after acknowledgement and blocks button or keyboard Add while the real Action awaits approval', async () => {
+    it('offers another copy after acknowledgement and asks once while button or keyboard Add repeat under the open question', async () => {
         const board = createWorkBoardV1({ id: 'board-add-pending', name: 'Add' });
         const b = await mountAccount('add-pending', [board]);
         const surface = { serverId: b.home.id, accountId: 'board-account', owner: { kind: 'workBoard', boardId: board.id } } as const;
@@ -262,21 +280,23 @@ describe('mounted WorkBoard Action settlement', () => {
         expect(b.rows.get(board.id)).toBe(committed);
         await act(async () => { storage.setState({ settings: { ...storage.getState().settings, actionsSettingsV1: normalizeActionsSettingsV1({ v: 1,
             actions: { 'boards.apply': { approvalRequiredSurfaces: ['ui'] } } }) } }); });
+        receipt.current = null;
+        const { holdNativeConfirmation } = await import('@/dev/testkit/harness/nativeConfirmation');
+        const question = holdNativeConfirmation();
         await screen.pressByTestIdAsync('board-add-step.submit');
-        await act(async () => { await vi.waitFor(() => expect(receipt.current).toEqual({ ok: true, approvalPending: true })); });
-        expect(screen.findByTestId('board-add-step.submit')!.props.disabled).toBe(true);
-        expect(b.rows.get(board.id)).toBe(committed);
-        const approvals = [...b.rows.values()].filter(row => row.id !== board.id);
-        expect(approvals).toHaveLength(1);
-        // Even if policy later permits direct writes, the existing request still
-        // belongs to approval. Repeated controls cannot silently create another copy.
-        await act(async () => { storage.setState({ settings: { ...storage.getState().settings, actionsSettingsV1: normalizeActionsSettingsV1({ v: 1 }) } }); });
+        await act(async () => { await vi.waitFor(() => expect(question.presented).toEqual(['review'])); });
+        const submit = () => screen.findAllByType(RoundButton).find(node => node.props.testID === 'board-add-step.submit')!;
+        expect(submit().props.loading).toBe(true);
+        // Repeated controls neither ask again nor write behind the open question.
         await act(async () => { commandRef.current?.(); });
         await screen.pressByTestIdAsync('board-add-step.submit');
-        await vi.waitFor(() => expect(screen.findAllByType(RoundButton).find(node => node.props.testID === 'board-add-step.submit')!.props.loading).toBe(false));
-        expect(receipt.current).toEqual({ ok: true, approvalPending: true });
+        expect(question.presented).toEqual(['review']);
         expect(b.rows.get(board.id)).toBe(committed);
-        expect([...b.rows.values()].filter(row => row.id !== board.id)).toEqual(approvals);
+        await act(async () => { question.settle(false); });
+        await vi.waitFor(() => expect(submit().props.loading).toBe(false));
+        expect(receipt.current).toBeNull();
+        expect(b.rows.get(board.id)).toBe(committed);
+        expect(b.rows.size).toBe(1);
     });
     it.each([false, true])('opens a fresh client before Account activation and renews after restoration (Session index ready: %s)', async isDataReady => {
         const board = createWorkBoardV1({ id: 'fresh-client', name: 'Fresh client Board' });
@@ -324,7 +344,7 @@ describe('mounted WorkBoard Action settlement', () => {
         }));
         expect(b.rows.get(board.id)?.body).toBe(encodePlainArtifactStoredContent({ body: JSON.stringify(board) }));
     });
-    it.each([true, false])('keeps truthful acknowledged size and reports pending approval without a failed save (approval: %s)', async approval => {
+    it.each([true, false])('keeps the acknowledged size and no failed save after the person declines the question (declined: %s)', async declined => {
         const board = createWorkBoardV1({ id: 'board-size-pending', name: 'Size' });
         const b = await mountAccount('size-pending', [board]);
         const ref = { surface: { serverId: b.home.id, accountId: 'board-account', owner: { kind: 'workBoard' as const, boardId: board.id } }, instanceId: 'copy' };
@@ -337,15 +357,16 @@ describe('mounted WorkBoard Action settlement', () => {
         const hook = await renderHook(() => ({ dispatch: useDispatchWorkBoardIntent(), board: useWorkBoard(board.id), save: useWorkBoardSaveState() }), { wrapper: b.wrapper });
         await act(async () => { expect(await hook.getCurrent().dispatch({ kind: 'widget_add', boardId: board.id, ref, instance })).toMatchObject({ status: 'applied' }); });
         storage.setState({ settings: { ...storage.getState().settings, actionsSettingsV1: normalizeActionsSettingsV1({ v: 1,
-            actions: { 'widgets.item.size.set': { approvalRequiredSurfaces: approval ? ['ui'] : [] } } }) } });
+            actions: { 'widgets.item.size.set': { approvalRequiredSurfaces: declined ? ['ui'] : [] } } }) } });
+        if (declined) vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
         const before = b.rows.get(board.id);
         await act(async () => { expect(await hook.getCurrent().dispatch({ kind: 'widget_size', boardId: board.id, ref, size: 'wide' }))
-            .toMatchObject({ status: approval ? 'pending' : 'applied' }); });
-        if (approval) expect(b.rows.get(board.id)).toBe(before);
+            .toMatchObject(declined ? { status: 'refused', code: 'approval_canceled' } : { status: 'applied' }); });
+        if (declined) expect(b.rows.get(board.id)).toBe(before);
         else expect(b.rows.get(board.id)).not.toBe(before);
-        expect(hook.getCurrent().board?.widgets?.[0]?.size).toBe(approval ? 'medium' : 'wide');
+        expect(hook.getCurrent().board?.widgets?.[0]?.size).toBe(declined ? 'medium' : 'wide');
         expect(hook.getCurrent().save).toMatchObject({ pending: [], failure: null });
-        if (approval) expect(readPresentationNotice()).toMatchObject({ severity: 'info' });
+        expect(readPresentationNotice()).toBeNull();
     });
     it('admits mounted size edits through the universal widget Action rather than bypassing its disabled policy', async () => {
         const board = createWorkBoardV1({ id: 'board-size', name: 'Size' });
@@ -445,6 +466,7 @@ describe('mounted WorkBoard Action settlement', () => {
         expect(commits.b).toBeGreaterThan(before.b); expect(commits.acknowledgedB).toBeGreaterThan(before.acknowledgedB);
     });
     it.each(['unknown', 'refused'] as const)('preserves %s through the real queue and Action executor', async disposition => {
+        setRuntimeFetch((url, init) => runtimeFetch(url, init));
         const home = await upsertAndActivateServer({ serverUrl: `https://board-settlement-${disposition}.test` });
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
         const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'board-account' })), 'base64url')}.signature`;
@@ -466,6 +488,9 @@ describe('mounted WorkBoard Action settlement', () => {
             if (path === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
             if (path === '/v1/account/encryption/currentness') return json(createPlainAccountEncryptionCurrentnessFixture());
             if (path === '/v1/artifacts') return json(new URL(String(url)).searchParams.has('kind') ? { items: [row], hasUnclassified: false } : [row]);
+            if (path === '/v1/artifacts/read') return createArtifactReadBatchHttpResponse(JSON.parse(String(init?.body)), artifactId => disposition === 'refused'
+                ? { artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false }
+                : { artifactId, ok: true, artifact: row, recipientCensus: null });
             if (path === `/v1/artifacts/${board.id}/access/grants`) return json({ artifactId: row.id, ownerAccountId: row.ownerAccountId, access: row.access, grants: [] });
             if (path === `/v1/artifacts/${board.id}` && init?.method === 'POST') {
                 if (disposition === 'unknown') throw new Error('Connection lost after dispatch');
@@ -474,6 +499,8 @@ describe('mounted WorkBoard Action settlement', () => {
             if (path === `/v1/artifacts/${board.id}`) return disposition === 'refused' ? json({ error: 'not_found' }, 404) : json(row);
             throw new Error(`Unexpected route ${path}`);
         });
+        await restoreConnectionToActiveServer(credentials);
+        storage.setState({ profileScope: { serverId: home.id, accountId: 'board-account' }, settingsScope: { serverId: home.id, accountId: 'board-account' }, isDataReady: true });
         const wrapper = ({ children }: React.PropsWithChildren) => <InjectedAuthProvider credentials={credentials}>{children}</InjectedAuthProvider>;
         const hook = await renderHook(() => ({ binding: useWorkBoardEntityBinding({ board, membership: projectBoardMembership(board, {
             isHomeMounted: () => true, sections: {}, filtered: null }), isHomeMounted: () => true }), save: useWorkBoardSaveState() }), { wrapper });

@@ -265,6 +265,8 @@ export function useWorkBoardSaveQueue(context?: Omit<WorkBoardEntityContext, 'sc
                 return { status: 'refused', code };
             }
             const unknown = code === 'outcome_unknown' || code === 'approval_execution_outcome_unknown';
+            // The person's own No to the question is their answer, not a save that failed.
+            if (code === 'approval_canceled') return { status: 'refused', code };
             if (isCurrent() && queue.getState().failure === previousFailure) queue.recordFailure(intent, code === 'board_not_found' ? 'not_found'
                 : code === 'invalid_parameters' || code === 'widget_inputs_invalid' ? 'invalidValue' : 'unavailable');
             const details = !result.ok && !unknown ? result.details : undefined;

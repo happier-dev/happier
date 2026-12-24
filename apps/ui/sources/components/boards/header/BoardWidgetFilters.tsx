@@ -10,6 +10,7 @@ import { useWidgetGroupInputsEditor } from '@/components/widgets/group/useWidget
 import { readWidgetBindingFieldTitle } from '@/components/widgets/surface/widgetBindingValueLabel';
 import type { WidgetCandidate } from '@/components/widgets/widgetCatalog';
 import { Typography } from '@/constants/Typography';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
 import type { WorkBoardSaveOutcome } from '../model/workBoardSaveQueue';
@@ -33,7 +34,8 @@ export function BoardWidgetFilters(props: Readonly<{
     const setInputs = React.useCallback(async (bindings: WidgetInputBindingsV1) => {
         const outcome = await props.dispatch({ kind: 'board_inputs', boardId: props.board.id, bindings });
         if (outcome.status === 'pending') return { ok: true as const, approvalPending: true as const };
-        return outcome.status === 'applied' ? { ok: true as const } : { ok: false as const, message: t('widgetAdd.saveFailed') };
+        return outcome.status === 'applied' ? { ok: true as const }
+            : { ok: false as const, message: resolveActionExecutionErrorMessage(outcome, t('widgetAdd.saveFailed')) };
     }, [props.board.id, props.dispatch]);
     const editor = useWidgetGroupInputsEditor({
         group, candidates: props.candidates, title: props.board.name, scope: props.scope,

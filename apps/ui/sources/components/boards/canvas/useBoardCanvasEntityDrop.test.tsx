@@ -132,9 +132,9 @@ describe('Canvas browser drop at the shared entity owner', () => {
             await act(async () => { viewport.dispatchEvent(drop); await vi.waitFor(() => expect(runtime.getSnapshot().outcome?.status).toBe('applied')); });
             expect(drop.defaultPrevented).toBe(true);
             expect(persistence.acknowledged().boards[0]!.positionsByItemRef).toEqual({ [key]: settled, [obstacleKey]: { x: 504, y: 0 } });
-            // CAS reads the exact Board once before writing; its acknowledgement supplies
-            // the new state without another body read or an inventory refresh.
-            expect({ reads: persistence.reads, updates }).toEqual({ reads: [board.id], updates: 1 });
+            // The held Board is the save's basis: the edit leaves without a pre-read, and its
+            // acknowledgement supplies the new state without a body read or an inventory refresh.
+            expect({ reads: persistence.reads, updates }).toEqual({ reads: [], updates: 1 });
             expect(runtime.getSnapshot().outcome?.status).toBe('applied');
             source.dispatchEvent(drag('dragend', 578, 140, data));
             runtime.begin('invalid');
@@ -143,7 +143,7 @@ describe('Canvas browser drop at the shared entity owner', () => {
             expect(invalid.defaultPrevented).toBe(false);
             await act(async () => { viewport.dispatchEvent(drag('drop', 721, 460, data)); });
             expect(persistence.acknowledged().boards[0]!.positionsByItemRef[key]).toEqual(settled);
-            expect({ reads: persistence.reads, updates }).toEqual({ reads: [board.id], updates: 1 });
+            expect({ reads: persistence.reads, updates }).toEqual({ reads: [], updates: 1 });
         } finally {
             stopCancellation(); runtime.cancel();
             await sourceHook.unmount(); await canvas.unmount(); viewport.remove();

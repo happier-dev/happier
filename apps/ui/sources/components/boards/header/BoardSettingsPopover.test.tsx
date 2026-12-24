@@ -8,6 +8,7 @@ import { BoardSettingsButton } from './BoardSettingsPopover';
 import { Switch } from '@/components/ui/forms/Switch';
 import { act } from 'react-test-renderer';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { disconnectActiveServerConnection, restoreConnectionToActiveServer } from '@/sync/runtime/orchestration/connectionManager';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
@@ -37,6 +38,9 @@ describe('Board settings picked items', () => {
             body: encodePlainArtifactStoredContent({ body: JSON.stringify(board) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain', publicAudience: 'none' });
         const credentials = await TokenStorage.getCredentialsForServerUrl(home.home.serverUrl);
+        if (!credentials) throw new Error('Expected the Board Home credential');
+        // Boards read and write only for a sign-in the connection has admitted.
+        await restoreConnectionToActiveServer(credentials);
         const confirmation = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
         let dispatch: ReturnType<typeof useDispatchWorkBoardIntent> | undefined;
         function Queue() { dispatch = useDispatchWorkBoardIntent(); return null; }
@@ -49,7 +53,7 @@ describe('Board settings picked items', () => {
             expect(home.boundary.read(board.id)).toBeNull();
             expect(home.requests.filter(request => request.method === 'DELETE' && request.path.startsWith(`/v1/artifacts/${board.id}`)))
                 .toHaveLength(1);
-        } finally { await standardCleanup(); await home.dispose(); confirmation.mockRestore(); }
+        } finally { await standardCleanup(); await disconnectActiveServerConnection(); await home.dispose(); confirmation.mockRestore(); }
     });
 
     it.each(['applied', 'refused', 'canceled'] as const)('settles a confirmed delete through the Action before leaving (%s)', async disposition => {
@@ -66,6 +70,9 @@ describe('Board settings picked items', () => {
             body: encodePlainArtifactStoredContent({ body: JSON.stringify(board) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain', publicAudience: 'none' });
         const credentials = await TokenStorage.getCredentialsForServerUrl(home.home.serverUrl);
+        if (!credentials) throw new Error('Expected the Board Home credential');
+        // Boards read and write only for a sign-in the connection has admitted.
+        await restoreConnectionToActiveServer(credentials);
         const confirmation = vi.spyOn(Modal, 'confirm').mockResolvedValue(disposition !== 'canceled');
         let departures = 0;
         let leftBeforeAcknowledgement = false;
@@ -87,13 +94,15 @@ describe('Board settings picked items', () => {
                 else if (disposition === 'refused') expect(saveState?.failure).toMatchObject({ intent: { kind: 'delete', boardId: board.id }, reason: 'unavailable' });
                 else expect(confirmation).toHaveBeenCalledTimes(1);
             });
+            // The person's own No is not a failed save.
+            if (disposition === 'canceled') expect(saveState?.failure).toBeNull();
             expect(confirmation).toHaveBeenCalledTimes(1);
             expect(departures).toBe(disposition === 'applied' ? 1 : 0);
             expect(leftBeforeAcknowledgement).toBe(false);
             expect(home.requests.filter(request => request.method === 'DELETE' && request.path.startsWith(`/v1/artifacts/${board.id}`)))
                 .toHaveLength(disposition === 'canceled' ? 0 : 1);
             if (disposition !== 'applied') expect(home.boundary.read(board.id)).not.toBeNull();
-        } finally { await standardCleanup(); await home.dispose(); confirmation.mockRestore(); }
+        } finally { await standardCleanup(); await disconnectActiveServerConnection(); await home.dispose(); confirmation.mockRestore(); }
     });
     it('keeps settings short and removes picks through a separate navigable list', async () => {
         const cards: BoardCard[] = Array.from({ length: 40 }, (_, index) => {

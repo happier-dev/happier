@@ -21,6 +21,7 @@ import { useWidgetInstanceBindingLabel } from '@/components/widgets/surface/useW
 import { WidgetSurface } from '@/components/widgets/surface/WidgetSurface';
 import { readWidgetSourcePluginName, resolveWidgetInstanceTitle, widgetCandidateHoldsHtml, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { useEntityComposerMention } from '@/components/ui/treeDragDrop/useEntityComposerMention';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
@@ -88,7 +89,8 @@ export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardW
     const setInputs = React.useCallback(async (bindings: WidgetInputBindingsV1) => {
         const outcome = await edit({ kind: 'widget_inputs', bindings });
         if (outcome.status === 'pending') return { ok: true as const, approvalPending: true as const };
-        return outcome.status === 'applied' ? { ok: true as const } : { ok: false as const, message: t('widgetAdd.saveFailed') };
+        return outcome.status === 'applied' ? { ok: true as const }
+            : { ok: false as const, message: resolveActionExecutionErrorMessage(outcome, t('widgetAdd.saveFailed')) };
     }, [edit]);
     const surfaceContext = React.useMemo(() => widgetGroupSurfaceContext(NO_CONTEXT, props.boardContext, undefined, scope?.owner),
         [props.boardContext, scope?.owner]);
@@ -105,6 +107,8 @@ export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardW
         onRename: async (next) => {
             if (next === (instance.displayName ?? '')) return;
             const outcome = await edit({ kind: 'widget_rename', displayName: next || null });
+            // After the person's own No the copy keeps its name; nothing failed.
+            if (outcome.status === 'refused' && outcome.code === 'approval_canceled') return;
             if (outcome.status !== 'applied' && outcome.status !== 'pending') throw new Error('widget_rename_refused');
         },
         testID: props.testID,
