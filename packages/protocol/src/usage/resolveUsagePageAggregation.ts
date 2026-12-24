@@ -990,7 +990,9 @@ export function resolveUsagePageAggregation(input: UsagePageAggregationInput, fa
     const coachCurrentness = coachAsOfMs === null ? 'unknown' : detailSnapshot?.errorCode || snapshot?.status === 'error' || snapshot?.status === 'stale' ? 'stale'
       : snapshot?.status === 'available' || admittedDetail ? 'current' : 'unknown';
     // Keep the last projection's object while the plan reading says the same, so it re-evaluates nothing.
+    // A rolling period always reaches now; a chosen range that is over has no reset ahead of it.
     const readAllowance = query.includeSessionEvidence && query.includeCoach !== false
+      && ('relative' in query.period || (coachAsOfMs !== null && coachEndMs !== null && coachAsOfMs <= coachEndMs))
       ? projectUsageCoachUnusedAllowance(quotaFields.quota) : undefined;
     const admittedAllowance = admitted?.coach.inputs.unusedAllowance as typeof readAllowance;
     const unusedAllowance = readAllowance && admittedAllowance && sameStrictJsonValue(readAllowance, admittedAllowance)

@@ -554,8 +554,7 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput, fallbackCat
             }
             case 'unused_allowance': {
                 const allowance = input.unusedAllowance;
-                // A reset ahead of now says nothing about a period that has ended.
-                if (!allowance || input.asOfMs === null || input.asOfMs > input.period.endMs || allowance.resetAtMs <= input.asOfMs
+                if (!allowance || input.asOfMs === null || allowance.resetAtMs <= input.asOfMs
                     || allowance.observedAtMs < input.period.startMs) return insufficient(id, capability);
                 const { observedAtMs, unusedFraction, ...window } = allowance;
                 // Less than the 1% a person can read is used up.

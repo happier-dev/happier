@@ -11,6 +11,8 @@ import { UsageAnalyticsQueryResponseSchema } from '../usageAnalyticsContracts.js
 import { UsageModelPriceCatalogSchema } from '../usageModelPriceCatalog.js';
 import { repriceUsageAnalyticsResponse } from '../usageCostProjection.js';
 import { resolveUsageHowYouWork } from '../resolveUsageHowYouWork.js';
+import { resolveUsagePageAggregation } from '../resolveUsagePageAggregation.js';
+import { normalizeUsageQuery, type UsageQuery } from '../../inputs/usageQuery.js';
 
 const base = { queryKey: 'evidence', period: { startMs: 0, endMs: 1000 }, asOfMs: 1000, currentness: 'current' as const };
 const read = (input: Partial<UsageCoachEvaluationInput>, id: string) =>
@@ -49,8 +51,8 @@ const quotaRead = (accountId: string, meters: readonly { id: string; hours: numb
                 utilizationPct: meter.usedPct, unit: 'requests', windowDurationMs: meter.hours * HOUR, status: 'ok', details: {},
                 resetsAt: meter.resetInHours === undefined ? null : now + meter.resetInHours * HOUR })) }) });
 };
-const allowance = (quota: ReturnType<typeof quotaRead>[], period = { startMs: 900 * HOUR, endMs: 1_001 * HOUR }) =>
-    evaluateUsageCoach({ ...base, period, asOfMs: 1_000 * HOUR, unusedAllowance: projectUsageCoachUnusedAllowance(quota) },
+const allowance = (quota: ReturnType<typeof quotaRead>[]) =>
+    evaluateUsageCoach({ ...base, period: { startMs: 900 * HOUR, endMs: 1_001 * HOUR }, asOfMs: 1_000 * HOUR, unusedAllowance: projectUsageCoachUnusedAllowance(quota) },
         bundledUsageModelPriceCatalog);
 const allowanceRow = (...input: Parameters<typeof allowance>) =>
     allowance(...input).evaluations.find(row => row.detectorId === 'unused_allowance');
@@ -74,16 +76,28 @@ describe('allowance that would go unused', () => {
             { id: 'weekly', hours: 168, usedPct: 30, resetInHours: 84 }])]))
             .toMatchObject({ finding: { allowance: { meterId: 'weekly' }, measurements: [{ value: expect.closeTo(0.4, 6) }] } });
     });
-    it('says nothing without a known reset, without a reading, or about a period that is over', () => {
-        const idle = quotaRead('idle', [{ id: 'weekly', hours: 168, usedPct: 10, resetInHours: 84 }]);
+    it('says nothing without a known reset or without a reading', () => {
         expect(allowanceRow([quotaRead('plan', [{ id: 'weekly', hours: 168, usedPct: 10 }])])?.status).toBe('insufficient_evidence');
         // The week's reset is unknown, so its five-hour window cannot speak for the plan.
         expect(allowanceRow([quotaRead('plan', [{ id: 'weekly', hours: 168, usedPct: 10 }, { id: 'five_hour', hours: 5, usedPct: 0, resetInHours: 1 }])])?.status)
             .toBe('insufficient_evidence');
         expect(allowanceRow([])?.status).toBe('insufficient_evidence');
-        expect(allowanceRow([idle], { startMs: 800 * HOUR, endMs: 900 * HOUR })?.status).toBe('insufficient_evidence');
         // On pace to use all of it: checked, nothing to say.
         expect(allowanceRow([quotaRead('plan', [{ id: 'weekly', hours: 168, usedPct: 50, resetInHours: 84 }])])?.status).toBe('no_finding');
+    });
+    it('speaks for a rolling period whose reads finish after it was asked for, not for a range that is over', () => {
+        const now = 1_000 * HOUR;
+        const coachOf = (period: UsageQuery['period']) => {
+            const query = normalizeUsageQuery({ period, includeSessionEvidence: true, includeCoach: true });
+            return resolveUsagePageAggregation({ queries: [query], nowMs: now, coachPreferences: { v: 1 },
+                quota: { status: 'available', value: [quotaRead('idle', [{ id: 'weekly', hours: 168, usedPct: 10, resetInHours: 84 }])] },
+                howYouWork: [{ query, asOfMs: now + 4_000, detail: { status: 'partial' } }],
+            }, bundledUsageModelPriceCatalog).results[0]!.coach!;
+        };
+        const rolling = coachOf({ relative: '7days' });
+        expect(rolling.findings).toMatchObject([{ detectorId: 'unused_allowance', allowance: { account: { accountId: 'idle' } } }]);
+        expect(UsageCoachEvaluationSchema.safeParse(rolling).success).toBe(true);
+        expect(coachOf({ startMs: 800 * HOUR, endMs: 900 * HOUR }).findings).toEqual([]);
     });
     it('stays the same finding while the reading moves, so hiding it lasts until the reset', () => {
         const keyOf = (usedPct: number) => allowance([quotaRead('idle', [{ id: 'weekly', hours: 168, usedPct, resetInHours: 84 }])]).findings[0]!.evidenceKey;
