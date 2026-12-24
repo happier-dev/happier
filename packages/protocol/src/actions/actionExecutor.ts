@@ -4562,9 +4562,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     }
     const composedReview = actionId === 'review.start' && requiresReviewWorkflowCompositionV1(admittedInput as ReviewStartInput);
     const agentStartAction = !composedReview && isAgentStartActionInvocationV1(actionId, readRecord(admittedInput));
-    // A Session's agent changes the goal of a Session it leads only, also when that starts no work. Its own needs no check.
-    const goalMutation = selectorGoalMutation || (ctx.actionCaller?.kind === 'session'
-      && (actionId === 'session.goal.set' || actionId === 'session.goal.clear')
+    // Clear also removes the Session's triggers, which an agent changes in its own and led Sessions only.
+    const goalMutation = selectorGoalMutation || (ctx.actionCaller?.kind === 'session' && actionId === 'session.goal.clear'
       && !isActionCallerOwnSessionV1(ctx, readRecord(admittedInput).sessionId));
     const managedAgentStart = actionId === 'machines.managed.acquire' && readRecord(admittedInput).agentStart !== undefined;
     const nestedStartField = actionId === BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 ? 'creation'
