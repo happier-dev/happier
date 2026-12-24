@@ -21,7 +21,8 @@ node scripts/git/commitFromPrivateIndex.mjs --message-file message.txt -- <your 
 
 - Land small and often. Only the named files land. Other people's open edits stay as they are.
 - A file that also holds somebody else's edit: land your part with `--patch-file part.patch` (from `git diff`) instead of the files.
-- `Lines you changed also changed in v0.3`: put both changes in the file and land it with `--merged <file>`.
+- `Lines you changed also changed in v0.3`: put both changes in the file and land it with `--merged <file>@<commit>`, as the refusal says.
+- `This would undo what others landed`: your copy is older than v0.3. Put your change into the newest version. Use `--merged` only when these lines shall go.
 - The message follows Conventional Commits and has a `Lane:` line. It names no AI as author.
 - `--catch-up` brings a checkout to the newest version. `--dry-run` only checks.
 - It refuses keys and tokens, changes to a landed migration, a new file that is imported but not named, and a new dependency without its lockfile entry (`pnpm install --lockfile-only`).

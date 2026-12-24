@@ -89,7 +89,7 @@ test('never undoes a landed line: a conflicting file is kept, refused, and lands
   a.git('diff', '--output=../held.patch', '--', 'file.txt');
   assert.throws(() => a.land([], { patchFile: join(a.root, '../held.patch') }), /--merged/u);
   a.write('file.txt', numbered.replace('line 5\n', 'line 5 from a and b\n'));
-  a.land(['file.txt'], { merged: ['file.txt'] });
+  a.land(['file.txt'], { merged: [`file.txt@${a.git('rev-parse', 'HEAD').trim()}`] });
   assert.equal(landed('file.txt'), a.read('file.txt'));
   a.write('file.txt', a.read('file.txt') + 'more\n');
   a.land(['file.txt']);
@@ -307,8 +307,37 @@ test('refuses a named file that somebody wrote over with an older copy', t => {
   a.write('file.txt', stale);
   assert.throws(() => a.land(['file.txt']), /line 7 landed/u);
   assert.equal(landed('file.txt'), theirs);
-  a.land(['file.txt'], { merged: ['file.txt'] });
+  a.land(['file.txt'], { merged: [`file.txt@${a.git('rev-parse', 'HEAD').trim()}`] });
   assert.equal(landed('file.txt'), stale);
+});
+
+test('--merged covers only what had landed when the author merged', t => {
+  const { a, b, landed } = setup(t, { 'file.txt': numbered });
+  b.write('file.txt', numbered.replace('line 7\n', 'line 7 landed\n'));
+  const seen = b.land(['file.txt'], others);
+  a.write('file.txt', numbered.replace('line 7\n', 'line 7 mine\n'));
+  assert.throws(() => a.land(['file.txt']), new RegExp(`--merged <file>@${seen.slice(0, 11)}`, 'u'));
+  // The author puts both in the file. Meanwhile somebody else lands in it.
+  const both = numbered.replace('line 7\n', 'line 7 landed, and mine\n');
+  a.write('file.txt', both);
+  b.write('file.txt', b.read('file.txt').replace('line 20\n', 'line 20 later\n'));
+  b.land(['file.txt'], others);
+  a.git('fetch', '--quiet');
+  assert.throws(() => a.land(['file.txt'], { merged: ['file.txt'] }), /--merged file\.txt@<commit>/u);
+  a.land(['file.txt'], { merged: [`file.txt@${seen}`] });
+  const all = both.replace('line 20\n', 'line 20 later\n');
+  assert.equal(landed('file.txt'), all);
+  assert.equal(a.read('file.txt'), all);
+  assert.equal(a.git('status', '--short'), '');
+  // The same for a patch: it may take back what the author has seen, and nothing newer.
+  catchUp(b.root);
+  b.write('file.txt', all.replace('line 25\n', 'line 25 newest\n'));
+  b.land(['file.txt'], others);
+  catchUp(a.root);
+  const patchFile = stalePatch(a, 'HEAD', { 'file.txt': numbered });
+  assert.throws(() => a.land([], { patchFile, merged: [`file.txt@${seen}`] }), new RegExp(`git diff ${seen.slice(0, 11)} `, 'u'));
+  a.land([], { patchFile, merged: [`file.txt@${a.git('rev-parse', 'HEAD').trim()}`] });
+  assert.equal(landed('file.txt'), numbered);
 });
 
 test('lands changes of lines others landed, and lets a Lane take back its own', t => {

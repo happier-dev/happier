@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 const BRANCH = 'refs/heads/v0.3';
 const ORIGIN = 'refs/remotes/origin/v0.3';
-const usage = `Usage: node scripts/git/commitFromPrivateIndex.mjs --message-file FILE [--dry-run] [--merged FILE]... (--patch-file PATCH | -- <files>)
+const usage = `Usage: node scripts/git/commitFromPrivateIndex.mjs --message-file FILE [--dry-run] [--merged FILE@COMMIT]... (--patch-file PATCH | -- <files>)
        node scripts/git/commitFromPrivateIndex.mjs --catch-up`;
 
 /** What is at a path, if anything. */
@@ -172,7 +172,8 @@ function changedLines(patch) {
  * copy of the file does that, and then always to the newest landings in it, so the last few of two days are enough.
  * Taking out what somebody only added is also ordinary work: that counts for six hours.
  */
-function undoneLandings({ git }, base, tree, names, message) {
+function undoneLandings(repo, base, tree, names, message, merged) {
+  const { git } = repo;
   if (!names.length) return [];
   const lane = message.match(/^Lane:\s*(.+?)\s*$/mu)?.[1];
   const landings = new Map();
@@ -184,7 +185,10 @@ function undoneLandings({ git }, base, tree, names, message) {
     const [commit, time, by, subject] = head.split('\t');
     if (lane && by.trim() === lane) continue;
     landings.set(commit, { commit, by, subject, minutes: Math.round((Date.now() / 1000 - time) / 60) });
-    for (const file of files) if (last.get(file)?.size < 5) last.get(file).add(commit);
+    for (const file of files) {
+      const known = merged.get(file);
+      if (last.get(file)?.size < 5 && !(known && isAncestor(repo, commit, known))) last.get(file).add(commit);
+    }
   }
   const commits = [...landings.keys()].filter(commit => names.some(name => last.get(name).has(commit)));
   if (!commits.length) return [];
@@ -203,7 +207,7 @@ function undoneLandings({ git }, base, tree, names, message) {
   return found;
 }
 
-function undoneText(found) {
+function undoneText(found, base) {
   const files = new Map();
   for (const landing of found) files.set(landing.name, [...files.get(landing.name) ?? [], landing]);
   const text = [...files].map(([name, landings]) => {
@@ -217,7 +221,8 @@ function undoneText(found) {
     })].join('\n');
   });
   return `This would undo what others landed:\n${text.join('\n')}\n`
-    + 'An older copy of these files does that. Put your change into the newest v0.3 and land again. Only if these lines shall go: add --merged <file> for each.';
+    + 'An older copy of these files does that. Put your change into the newest v0.3 and land again. Only if these lines shall go: add '
+    + `--merged <file>@${base.slice(0, 11)} for each.`;
 }
 
 // A file whose open edit conflicts with a landed change keeps its bytes. Its hold remembers which
@@ -341,7 +346,7 @@ function swap(repo, files, scratch, blocked) {
 }
 
 /** Moves the checkout from its HEAD to a landed commit. Can be repeated after an interruption. */
-function advance(repo, to, scratch, merged = [], from = repo.rev('HEAD')) {
+function advance(repo, to, scratch, merged = new Map(), from = repo.rev('HEAD')) {
   const { git } = repo;
   if (from === to) return;
   const all = changes(repo, from, to);
@@ -353,9 +358,9 @@ function advance(repo, to, scratch, merged = [], from = repo.rev('HEAD')) {
     const starts = new Map();
     for (const { name, from: old, to: landed } of rows) {
       const draft = here.get(name);
-      const start = holdOf(repo, name);
+      const start = merged.get(name) ?? holdOf(repo, name);
       const base = start ? versions(repo, start, [name]).get(name) : old;
-      const next = merged.includes(name) ? draft : combine(repo, draft, base, landed);
+      const next = combine(repo, draft, base, landed);
       // A file that never comes to rest waits for its author.
       if (next === false || round > 20) hold(name, start);
       else if (next !== draft) { files.push({ name, draft, next }); starts.set(name, start); }
@@ -504,11 +509,22 @@ const fetchTip = repo => {
 };
 const follows = repo => repo.raw(['symbolic-ref', '--quiet', 'HEAD'], { exits: [0, 1] }).stdout.trim() === BRANCH;
 const isAncestor = (repo, older, newer) => repo.raw(['merge-base', '--is-ancestor', older, newer], { exits: [0, 1] }).status === 0;
-const startOf = (repo, name) => holdOf(repo, name)?.slice(0, 11) ?? repo.rev('HEAD').slice(0, 11);
-const conflict = (repo, names) => new Error(`Lines you changed also changed in v0.3:\n${names.map(name =>
-  `  ${name}   see: git diff ${startOf(repo, name)} origin/v0.3 -- ${name}`).join('\n')}\nPut both changes in the file, then land again with --merged <file> for each.`);
+const startOf = (repo, name, merged) => (merged.get(name) ?? holdOf(repo, name) ?? repo.rev('HEAD')).slice(0, 11);
+const conflict = (repo, names, base, merged) => new Error(`Lines you changed also changed in v0.3:\n${names.map(name =>
+  `  ${name}   see: git diff ${startOf(repo, name, merged)} ${base.slice(0, 11)} -- ${name}`).join('\n')}\nPut both changes in the file, then land again with --merged <file>@${base.slice(0, 11)} for each.`);
 
-export function land({ cwd = process.cwd(), paths = [], patchFile, messageFile, merged = [], dry = false }) {
+/** `<file>@<commit>`: the file here already has everything that had landed in it up to that commit of v0.3. */
+function mergedWith(repo, entries, base) {
+  return new Map(entries.map(entry => {
+    const at = entry.lastIndexOf('@');
+    if (at < 1) throw new Error(`Write --merged ${entry}@<commit>, with the commit of v0.3 you merged with. The refusal names it.`);
+    const commit = repo.raw(['rev-parse', '--verify', '--quiet', `${entry.slice(at + 1)}^{commit}`], { exits: [0, 1, 128] }).stdout.trim();
+    if (!commit || !isAncestor(repo, commit, base)) throw new Error(`--merged ${entry}: that commit is not on v0.3`);
+    return [entry.slice(0, at), commit];
+  }));
+}
+
+export function land({ cwd = process.cwd(), paths = [], patchFile, messageFile, merged: mergedFiles = [], dry = false }) {
   const repo = openRepo(cwd);
   const { git, rev } = repo;
   const message = readFileSync(messageFile, 'utf8');
@@ -520,6 +536,7 @@ export function land({ cwd = process.cwd(), paths = [], patchFile, messageFile, 
   }
   return withLock(repo, scratch => {
     let base = repo.raw(['rev-parse', '--verify', '--quiet', ORIGIN], { exits: [0, 1] }).stdout.trim() || fetchTip(repo);
+    const merged = mergedWith(repo, mergedFiles, base);
     for (;;) {
       const head = rev('HEAD');
       if (!isAncestor(repo, head, base)) {
@@ -538,14 +555,14 @@ export function land({ cwd = process.cwd(), paths = [], patchFile, messageFile, 
         const [start, landed] = [head, base].map(tree => versions(repo, tree, paths));
         const conflicts = [];
         const next = paths.map(name => {
-          const hold = holdOf(repo, name);
+          const hold = merged.get(name) ?? holdOf(repo, name);
           const old = hold ? versions(repo, hold, [name]).get(name) : start.get(name);
-          const version = merged.includes(name) ? here.get(name) : combine(repo, here.get(name), old, landed.get(name));
+          const version = combine(repo, here.get(name), old, landed.get(name));
           if (version === false) conflicts.push(name);
           else if (!version && !old && !landed.get(name)) throw new Error(`${name}: no such file`);
           return [name, version];
         });
-        if (conflicts.length) throw conflict(repo, conflicts);
+        if (conflicts.length) throw conflict(repo, conflicts, base, merged);
         git(['update-index', '--add', '-z', '--index-info'], { index, input: indexInfo(next) });
       }
       const tree = git(['write-tree'], { index }).trim();
@@ -553,14 +570,14 @@ export function land({ cwd = process.cwd(), paths = [], patchFile, messageFile, 
       if (!rows.length) throw new Error('Nothing to land: v0.3 already has this');
       if (patchFile) {
         const held = rows.filter(row => {
-          const hold = !merged.includes(row.name) && holdOf(repo, row.name);
+          const hold = merged.get(row.name) ?? holdOf(repo, row.name);
           const old = hold && versions(repo, hold, [row.name]).get(row.name);
           return hold && old !== row.from && !(row.to && row.from && old && contains(repo, row.to, old, row.from));
         });
-        if (held.length) throw conflict(repo, held.map(row => row.name));
+        if (held.length) throw conflict(repo, held.map(row => row.name), base, merged);
       }
-      const undone = undoneLandings(repo, base, tree, rows.map(row => row.name).filter(name => !merged.includes(name)), message);
-      if (undone.length) throw new Error(undoneText(undone));
+      const undone = undoneLandings(repo, base, tree, rows.map(row => row.name), message, merged);
+      if (undone.length) throw new Error(undoneText(undone, base));
       const found = problems(repo, { base, tree, rows, message });
       if (found.length) throw new Error(`Not landed:\n${found.map(line => `  ${line}`).join('\n')}`);
       const commit = git(['commit-tree', tree, '-p', base, '-F', resolve(messageFile)]).trim();
@@ -574,7 +591,7 @@ export function land({ cwd = process.cwd(), paths = [], patchFile, messageFile, 
       }
       git(['update-ref', ORIGIN, commit]);
       console.error(`Landed ${commit.slice(0, 11)}: ${rows.length} file(s)`);
-      if (follows(repo)) advance(repo, commit, scratch, merged.filter(name => paths.includes(name)));
+      if (follows(repo)) advance(repo, commit, scratch, patchFile ? undefined : merged);
       return commit;
     }
   });
@@ -597,7 +614,7 @@ export function catchUp(cwd = process.cwd()) {
 export function reconcileExactTreeCheckout({ repo: cwd, commit }) {
   const repo = openRepo(cwd);
   withLock(repo, scratch => {
-    if (repo.rev('HEAD') === commit) advance(repo, commit, scratch, [], repo.rev(`${commit}^`));
+    if (repo.rev('HEAD') === commit) advance(repo, commit, scratch, undefined, repo.rev(`${commit}^`));
   });
 }
 
