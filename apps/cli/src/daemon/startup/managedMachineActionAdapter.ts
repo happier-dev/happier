@@ -122,7 +122,7 @@ type ManagedMachineActionAdapterParams = Readonly<{
     onSessionTargetNativeAbsent?: (input: Readonly<{ sessionId: string; managedId: string }>) => Promise<void>;
     executeManagedPolicyAction?: <Machine extends ManagedMachineReadSnapshotV1>(machine: Machine, context: ActionExecutorContext,
         runApproved: (context: ActionExecutorContext) => Promise<Machine>, purpose: ManagedPolicyPurposeV1,
-        actionOrigin?: ExternalActionExecutionAuthorizationV1, reviewedMachineRead?: ManagedMachineReadV1) => Promise<Machine>;
+        actionOrigin?: ExternalActionExecutionAuthorizationV1, reviewedMachineRead?: ManagedMachineReadV1, causedByCustodian?: true) => Promise<Machine>;
     prepareRequesterAccountContext?: PrepareExternalActionRequesterAccountContext;
     acquireRuntimeRegistryLease(): Promise<PluginRuntimeRegistryLease>;
 }>;
@@ -731,8 +731,8 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
                                     policySchedulerSignal: schedulerSignal,
                                     ...(request.retentionContinuationRequestId ? { retentionContinuationRequestId: request.retentionContinuationRequestId } : {}),
                                     ...(actionOrigin ? { actionOrigin } : {}),
-                                    runPolicyAction: (machine, runApproved, reviewedMachineRead) => params.executeManagedPolicyAction!(
-                                        machine, context, runApproved, request.purpose, actionOrigin, reviewedMachineRead) },
+                                    runPolicyAction: (machine, runApproved, reviewedMachineRead, causedByCustodian) => params.executeManagedPolicyAction!(
+                                        machine, context, runApproved, request.purpose, actionOrigin, reviewedMachineRead, causedByCustodian) },
                             ));
                             return { ok: true as const, result };
                         } catch (error) {

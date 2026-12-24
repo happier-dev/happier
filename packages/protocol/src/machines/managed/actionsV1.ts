@@ -1050,7 +1050,9 @@ export const ManagedControllerCredentialDeliverySubmitOutputV1Schema: z.ZodMiniO
   qualifiedContext: z.optional(ManagedControllerContextOutputV1Schema),
 }));
 /** Policy admission retains the same strict context variants and their restart-safe delivery. */
-export const ManagedPolicyAdmissionOutputV1Schema = lazyZodSchema(() => z.union(managedControllerContextOutputVariants({ replayed: z.boolean() })));
+export const ManagedPolicyAdmissionOutputV1Schema = lazyZodSchema(() => z.union(managedControllerContextOutputVariants({ replayed: z.boolean(),
+  /** The computer's own Account caused this start. Absent: somebody else did, or it isn't known. */
+  causedByCustodian: z.optional(z.literal(true)) })));
 export const ManagedControllerMachineOutputV1Schema = lazyZodSchema(() => z.strictObject({ machine: ManagedMachineV1Schema }));
 export const ManagedControllerSubmitOutputV1Schema = lazyZodSchema(() => z.strictObject({ machine: ManagedMachineV1Schema, submitted: mini.boolean() }));
 /** Only the admitted controller captures this source-owned metadata before native spend. */

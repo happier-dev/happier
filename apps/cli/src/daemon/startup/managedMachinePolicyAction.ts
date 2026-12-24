@@ -1,5 +1,6 @@
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { ActionExecutorContext, ActionExecutorDeps, createActionExecutor } from '@happier-dev/protocol';
+import type { ActionExecutorContext, ActionExecutorDeps, ActionsSettingsV1, createActionExecutor } from '@happier-dev/protocol';
+import { readExplicitActionApprovalPreferenceV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { deriveManagedStartApprovalRequestIdV1 } from '@happier-dev/protocol/approvals/creation';
 import { MANAGED_DELETE_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import type { ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -8,14 +9,24 @@ import { ManagedMachineActionInputSchemasV1, type ManagedMachineReadV1 } from '@
 
 import { hasEndedBoundSessionDeletion } from '@/machines/managed/managedRetentionPolicy';
 
+/** The computer was made for the person whose daemon runs it, and no Team pays for it. */
+function isOwnManagedMachine(machine: ManagedMachineReadSnapshotV1): boolean {
+    return (machine.enrollmentAccountId ?? machine.custodianAccountId) === machine.custodianAccountId
+        && machine.launch !== undefined && !machine.launch.credentials?.some(credential => 'teamId' in credential);
+}
+
 /** Run managed policy through its recorded consent or the shared approval flow. */
 export async function executeManagedMachinePolicyAction<Machine extends ManagedMachineReadSnapshotV1>(input: Readonly<{
     machine: Machine;
     reviewedMachineRead?: ManagedMachineReadV1;
+    /** The Home verified that this Account itself caused the start. */
+    causedByCustodian?: true;
     purpose: ManagedPolicyPurposeV1;
     context: ActionExecutorContext;
     serverId: string;
     runApproved(context: ActionExecutorContext): Promise<Machine>;
+    /** The person's saved Action settings, given only by the daemon that runs their own computers. */
+    readOwnActionsSettings?(): ActionsSettingsV1;
     createExecutor(options: Readonly<{
         hostActionApprovalLifetime: Readonly<{ operationId: string; signal: AbortSignal }>;
         managedMachineAction: NonNullable<ActionExecutorDeps['managedMachineAction']>;
@@ -52,6 +63,16 @@ export async function executeManagedMachinePolicyAction<Machine extends ManagedM
         : context.actionRequestId;
     const externalActionTarget = context.externalActionTarget
         ?? (machine.controller ? { kind: 'machine' as const, machineId: machine.controller.machineId } : undefined);
+    // The daemon starts this itself; its Action settings are those of the CLI surface.
+    const surface = context.surface ?? 'cli';
+    // The person's saved Allow answers a power change of their own computer that they caused themselves; an
+    // idle rule is theirs. Delete, a Team's or another person's computer, and work somebody else caused or
+    // whose author isn't known stay a question that only a person may answer.
+    const causedByOwner = input.purpose.kind === 'retention' || input.causedByCustodian === true;
+    const ownSettings = causedByOwner && actionId === MANAGED_POWER_SET_ACTION_ID_V1 && isOwnManagedMachine(machine)
+        ? input.readOwnActionsSettings?.() : undefined;
+    const allowedBySetting = ownSettings !== undefined
+        && readExplicitActionApprovalPreferenceV1(actionId, ownSettings, { surface }) === false;
     let settledMachine: Machine | undefined;
     let approvedFailure: Readonly<{ error: unknown }> | undefined;
     const result = await input.createExecutor({
@@ -73,8 +94,9 @@ export async function executeManagedMachinePolicyAction<Machine extends ManagedM
             catch (error) { approvedFailure = { error }; throw error; }
             return { kind: 'accepted', managedId: settledMachine.id, intentRevision: settledMachine.intentRevision, operation: { operationId } };
         },
-    }).execute(actionId, actionInput, { ...context, actionRequestId, authority: 'account_automation',
-        actionCaller: { kind: 'host' }, serverId: input.serverId, approvalDeciderRequirement: 'person',
+    }).execute(actionId, actionInput, { ...context, surface, actionRequestId, authority: 'account_automation',
+        actionCaller: { kind: 'host' }, serverId: input.serverId,
+        ...(allowedBySetting ? {} : { approvalDeciderRequirement: 'person' as const }),
         ...(externalActionTarget ? { externalActionTarget } : {}) });
     if (!result.ok) {
         if (approvedFailure) throw approvedFailure.error;

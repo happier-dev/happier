@@ -7,6 +7,7 @@ import {
   createBlockingApprovalCoordinator,
   decideApprovalRequestTransition,
   resolveApprovalExecutor,
+  type ActionExecutorDeps,
   type ApprovalRequestV2,
 } from '@happier-dev/protocol';
 import { readLiveCliApprovalOriginScope } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -14,6 +15,7 @@ import { deriveManagedStartApprovalRequestIdV1 } from '@happier-dev/protocol/app
 import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedWakeTargetV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { resolveCliApprovalDecisionPlacement } from '@/session/actions/approvals/decisionPlacement';
 import { executeManagedMachinePolicyAction } from './managedMachinePolicyAction';
 
 function buildFixture() {
@@ -52,6 +54,11 @@ function buildFixture() {
   });
   return { controller, machine, target };
 }
+
+/** The controller's daemon runs Machine work itself, so it decides the Ask here instead of forwarding it. */
+const admitOnController: NonNullable<ActionExecutorDeps['admitOpenApprovalDecision']> = ({ request }) =>
+  resolveCliApprovalDecisionPlacement({ request, hostsMachineExecution: true, hasClientPort: false }).kind === 'local'
+    ? { kind: 'local' } : null;
 
 describe('executeManagedMachinePolicyAction', () => {
   it('marks installed-policy Start Asks person-only and routes approval through the retained controller instead of a live CLI room', async () => {
@@ -134,7 +141,7 @@ describe('executeManagedMachinePolicyAction', () => {
     expect(readLiveCliApprovalOriginScope(stored!)).toBeNull();
 
     // Non-person deciders must all be refused while the Ask remains open.
-    const controllerExecutor = createActionExecutor(baseDeps);
+    const controllerExecutor = createActionExecutor({ ...baseDeps, admitOpenApprovalDecision: admitOnController });
     const agentSettings = ActionsSettingsV1Schema.parse({
       v: 1,
       actions: {},
@@ -261,7 +268,7 @@ describe('executeManagedMachinePolicyAction', () => {
     lifetime.abort();
     await pending;
 
-    const controllerExecutor = createActionExecutor(baseDeps);
+    const controllerExecutor = createActionExecutor({ ...baseDeps, admitOpenApprovalDecision: admitOnController });
     const decided = await controllerExecutor.execute(
       'approval.request.decide',
       { artifactId, decision: 'approve' },
@@ -298,5 +305,58 @@ describe('executeManagedMachinePolicyAction', () => {
     expect(runApproved).not.toHaveBeenCalled();
     expect(detachedControl).not.toHaveBeenCalled();
     coordinator.dispose();
+  });
+
+  describe('the saved approval setting', () => {
+    const allow = (actionId: string) => ({ v: 1, approvalWaivedSurfaces: { [actionId]: ['cli'] } });
+    const allowPower = allow('machines.managed.power.set');
+    const teamCredential = { purpose: { kind: 'plugin', consumer: { pluginId: 'fixture.compute', localId: 'vm' }, purpose: 'default' },
+      teamId: 'team', selection: { kind: 'automatic' } };
+
+    async function runPolicy(input: Readonly<{ settings: unknown; own?: boolean; causedByCustodian?: false; machine?: Record<string, unknown>; retention?: true }>) {
+      const { machine: base, target } = buildFixture();
+      const machine = { ...base, ...input.machine } as typeof base;
+      const runApproved = vi.fn(async () => machine);
+      const asks: ApprovalRequestV2[] = [];
+      const settings = ActionsSettingsV1Schema.parse(input.settings);
+      const pending = executeManagedMachinePolicyAction({
+        machine, purpose: input.retention ? { kind: 'retention' } : { kind: 'accepted-input-start', target }, serverId: 'home', runApproved,
+        // The daemon's own operation names no surface.
+        context: { runtimeAccountId: 'owner', serverIdentityId: 'srv_home', signal: new AbortController().signal,
+          operationAcceptance: { operationId: 'op', accept() {} }, operationOwnerUpdate: { update() {} } },
+        ...(input.causedByCustodian === false || input.retention ? {} : { causedByCustodian: true as const }),
+        ...(input.own === false ? {} : { readOwnActionsSettings: () => settings }),
+        createExecutor: overrides => createActionExecutor({ ...createUnavailableActionTransportDeps(), ...overrides,
+          readActionsSettings: () => settings, isApprovalExecutionOriginCurrent: async () => true,
+          approvalsCreate: async ({ request }: { request: unknown }) => {
+            asks.push(ApprovalRequestV2Schema.parse(request));
+            return { artifactId: 'ask' };
+          },
+          approvalsWaitForDecision: async () => { throw Object.assign(new Error('still_open'), { code: 'still_open' }); } }),
+      });
+      await pending.catch(() => undefined);
+      return { asks, runApproved };
+    }
+
+    it.each(['start', 'resume', 'stop', 'suspend'] as const)('lets a saved Allow answer the automatic %s of the person\'s own computer', async desired => {
+      const { asks, runApproved } = await runPolicy({ settings: allowPower, machine: { desired },
+        ...(desired === 'stop' || desired === 'suspend' ? { retention: true as const } : {}) });
+      expect(asks).toEqual([]);
+      expect(runApproved).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      ['no setting', { settings: { v: 1 } }],
+      ['a saved Ask', { settings: { v: 1, actions: { 'machines.managed.power.set': { approvalRequiredSurfaces: ['cli'] } } } }],
+      ['Delete with a saved Allow', { settings: allow('machines.managed.delete'), machine: { desired: 'delete' }, retention: true }],
+      ['a message somebody else wrote, or whose author isn\'t known', { settings: allowPower, causedByCustodian: false }],
+      ['another person\'s computer', { settings: allowPower, own: false }],
+      ['a computer made for a Team member', { settings: allowPower, machine: { enrollmentAccountId: 'member' } }],
+      ['a computer a Team pays for', { settings: allowPower, machine: { launch: { ...buildFixture().machine.launch, credentials: [teamCredential] } } }],
+    ] as const)('still asks a person for %s', async (_name, input) => {
+      const { asks, runApproved } = await runPolicy(input);
+      expect(asks).toMatchObject([{ status: 'open', deciderRequirement: 'person' }]);
+      expect(runApproved).not.toHaveBeenCalled();
+    });
   });
 });

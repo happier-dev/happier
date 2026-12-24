@@ -10803,9 +10803,24 @@ for a waiting message, it runs `machines.managed.power.set` through this same
 approval (`executeManagedMachinePolicyAction`). On the person's own computer their
 saved Allow for that Action on the CLI surface answers it, and no Ask appears.
 Without a saved choice, or with Ask first, the Action asks and only a person may
-answer. Automatic Delete, a computer made for another Account and one that uses
-a Team credential always ask, whatever is saved. The computer is made for the
-Account in `enrollmentAccountId`, or for its custodian when that is absent.
+answer. The saved Allow never answers for Delete, for a computer made for another
+Account, or for one that uses a Team credential or has no recorded launch. The
+computer is made for the Account in `enrollmentAccountId`, or for its custodian
+when that is absent.
+
+Three changes don't ask, because the person already decided them: the Stop or
+Suspend that an unused rule sets, the Delete that Archive starts for a computer
+kept only for that Session, and the cleanup after a cancelled creation.
+
+The saved Allow also counts only for work the owner caused: their own message,
+their own Workflow Run or waiting command, and the computer's own retention rule.
+The Home says so with `causedByCustodian` when it prepares the policy
+(`admitManagedWakeOriginInTx`). Without it the Action asks. That covers a guest's
+message, a message another computer passed on without a verified author, text from
+a followed Session, and a webhook call.
+Who caused the start is the Home's word: a dishonest Home could start or stop such
+a computer under a saved Allow. That costs money or time; it opens no content and
+gives out no key.
 
 ### Database access in 0.3 development
 

@@ -77,7 +77,8 @@ import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { sessionPendingRoutes } from "@/app/api/routes/session/pendingRoutes";
 import { changesRoutes } from "@/app/api/routes/changes/changesRoutes";
 import { readManagedWakeTargets, assertManagedWakeOriginCurrentInTx } from '@/app/machines/managed/managedWake';
-import { reportManagedIntent } from '@/app/machines/managed/managedMutations';
+import { prepareManagedPolicy, reportManagedIntent } from '@/app/machines/managed/managedMutations';
+import { LUME_PLUGIN } from '../../../../../../packages/plugins/machine-lume/src/manifest';
 import { registerSessionListingRoutes } from "@/app/api/routes/session/registerSessionListingRoutes";
 import { registerSessionMessageRoutes } from "@/app/api/routes/session/registerSessionMessageRoutes";
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
@@ -9174,6 +9175,39 @@ describe("pendingMessageService (shared sessions)", () => {
         await expect(inTx(tx => assertManagedWakeOriginCurrentInTx(tx, { row: admitted, target })))
             .rejects.toMatchObject({ code: 'admission_unavailable' });
         expect(await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } })).toMatchObject({ desired: 'start' });
+    });
+
+    it.each(['owner', 'guest', 'unknown'] as const)('tells the controller whether the computer\'s own Account wrote the waiting message (%s)', async author => {
+        const { owner, session, homeId, controller, guest, managed } = await createManagedPendingFixture();
+        const provisioner = LUME_PLUGIN.manifest.contributes.machineProvisioners[0]!;
+        const launch = { provider: { pluginId: 'fixture.compute', localId: 'compute' }, schemaVersion: 1, name: 'Guest', choices: {} };
+        await db.managedMachine.update({ where: { id: managed.id }, data: { reviewedFacts: { launch, provisioner,
+            optionStatus: 'current', prerequisites: [], billing: provisioner.billing, retentionCapabilities: provisioner.retention,
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true } } });
+        const localId = `wake-author-${randomUUID()}`;
+        if (author === 'unknown') {
+            // A computer passed the message on, without anybody's proof of who wrote it.
+            await expect(enqueuePendingMessageByAuthenticatedMachine({ accountId: owner.id, sourceMachineId: controller.id,
+                targetMachineId: guest.id, sessionId: session.id, localId, content: { t: 'encrypted', c: 'private-input' },
+                requestedAction: { v: 1, kind: 'send_now' } })).resolves.toMatchObject({ status: 'accepted' });
+        } else {
+            const sender = author === 'owner' ? owner : await createAccount('managed-input-guest');
+            if (author === 'guest') await shareSession({ sessionId: session.id, ownerId: owner.id, participantId: sender.id, accessLevel: 'edit' });
+            await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
+                const response = await app.inject({ method: 'POST', url: `/v2/sessions/${session.id}/pending`,
+                    headers: { 'x-test-user-id': sender.id }, payload: { localId, targetMachineId: guest.id, messageRole: 'user',
+                        requestedAction: { v: 1, kind: 'send_now' }, ciphertext: 'private-input' } });
+                expect(response.statusCode, response.body).toBe(200);
+            });
+        }
+        const { pendingActivationManagedTarget } = await db.session.findUniqueOrThrow({ where: { id: session.id } });
+        const target = ManagedWakeTargetV1Schema.parse(pendingActivationManagedTarget);
+        const prepared = await prepareManagedPolicy({ custodianAccountId: owner.id, input: { homeId, managedId: managed.id,
+            expectedIntentRevision: managed.intentRevision, requestId: `policy-${localId}`,
+            controller: { machineId: controller.id, installationId: controller.installationId! },
+            purpose: { kind: 'accepted-input-start', target } } });
+        expect(prepared).toMatchObject({ machine: { desired: 'start' }, replayed: false });
+        expect('causedByCustodian' in prepared && prepared.causedByCustodian).toBe(author === 'owner');
     });
 
     it("reports a definite managed activation failure only from its exact authenticated current controller", async () => {

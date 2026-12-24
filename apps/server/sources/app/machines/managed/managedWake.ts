@@ -56,6 +56,7 @@ import { serializeMachinePresence } from '@/app/machines/machineSerialization';
 import { hasManagedWakeAuthority, readManagedWakeTargetBindingInTx, readManagedWakeTargetBindingsInTx } from './managedWakeBinding';
 import { readManagedWakeSessionIdsForGuestsInTx, readManagedWakeSessionsInTx, readPendingManagedWakeTargetsInTx,
     readPendingManagedWakeInputTarget, readSessionContextWakePlacementsInTx, type ContextWakePlacementScope } from './managedWakePlacement';
+import { readPendingSessionInputAdmission } from '@/app/session/pending/pendingInputAdmission';
 
 type FiniteWakePreparation = Readonly<{ kind: 'not-needed' | 'ready'; isCurrent(): Promise<boolean> }>
     | Readonly<{ kind: 'unavailable'; reason?: Extract<ReturnType<typeof resolveManagedWakeAvailabilityV1>, { kind: 'unavailable' }>['reason'];
@@ -110,6 +111,12 @@ async function readVerifiedManagedFiniteWakeCustodyInTx(tx: Tx, input: Readonly<
     };
 }
 
+/** A guest that answers needs no start, so its controller takes no part in the request. */
+async function isManagedWakeGuestReachableInTx(tx: Tx, machineId: string): Promise<boolean> {
+    const guest = await tx.machine.findUnique({ where: { id: machineId }, select: { active: true, lastActiveAt: true } });
+    return guest !== null && isMachineReachableV1({ machine: serializeMachinePresence(guest) });
+}
+
 /** One original finite root may disclose custody only to its current installed controller. */
 export async function readCurrentManagedFiniteWakeCustodyInTx(tx: Tx, input: Readonly<{
     actionOrigin: ExternalActionExecutionAuthorizationV1;
@@ -127,7 +134,11 @@ export async function readCurrentManagedFiniteWakeCustodyInTx(tx: Tx, input: Rea
         finiteActionId: binding.actionId,
     });
     if (!target) return null;
-    return await readVerifiedManagedFiniteWakeCustodyInTx(tx, { actionOrigin: input.actionOrigin, binding, target });
+    const custody = await readVerifiedManagedFiniteWakeCustodyInTx(tx, { actionOrigin: input.actionOrigin, binding, target });
+    // A controller that can't take this requester's context only matters when it has to start the guest.
+    if (custody?.requesterAccountRefusal && !input.target
+        && await isManagedWakeGuestReachableInTx(tx, binding.machineId)) return null;
+    return custody;
 }
 
 /** The Home's worker carries this Start out like one from the computer's page; taking it back ends the caller's wait. */
@@ -172,8 +183,7 @@ export async function prepareManagedFiniteActionWake(input: Readonly<{
         if (admission?.kind !== 'admitted' || admission.installationId !== binding.installationId
             || admission.custodianAccountId !== binding.custodianAccountId
             || binding.accountEncryptionMode === undefined) return null;
-        const guest = await tx.machine.findUnique({ where: { id: binding.machineId }, select: { active: true, lastActiveAt: true } });
-        if (guest && isMachineReachableV1({ machine: serializeMachinePresence(guest) })) return { nothingToStart: true as const };
+        if (await isManagedWakeGuestReachableInTx(tx, binding.machineId)) return { nothingToStart: true as const };
         const wakeInput = { actorAccountId: binding.accountId, machineId: binding.machineId,
             origin: { kind: 'finite-command' as const, actionRequestId: binding.requestId }, finiteActionId: binding.actionId, requireInspection: true };
         const placement = await readManagedWakeTargetBindingInTx(tx, wakeInput);
@@ -801,14 +811,19 @@ export async function assertManagedWakeOriginCurrentInTx(tx: Tx, input: Readonly
     /** Definite native refusal may itself establish unavailable storage. It never authorizes a native effect. */
     allowUnavailableObservation?: true;
 }>): Promise<void> {
-    await assertManagedWakeOriginCurrentInternalInTx(tx, input);
+    await admitManagedWakeOriginInTx(tx, input);
+}
+
+/** Admits the accepted work and names the Account that caused it, or null when that isn't known. */
+export async function admitManagedWakeOriginInTx(tx: Tx, input: Parameters<typeof assertManagedWakeOriginCurrentInTx>[1]): Promise<string | null> {
+    return await assertManagedWakeOriginCurrentInternalInTx(tx, input);
 }
 
 async function assertManagedWakeOriginCurrentInternalInTx(tx: Tx, input: Readonly<{
     row: StoredManagedMachine; target: ManagedWakeTargetV1;
     actionOrigin?: ExternalActionExecutionAuthorizationV1;
     allowUnavailableObservation?: true;
-}>, verifiedBinding?: VerifiedExternalActionBinding): Promise<void> {
+}>, verifiedBinding?: VerifiedExternalActionBinding): Promise<string | null> {
     const target = ManagedWakeTargetV1Schema.parse(input.target);
     const row = input.row;
     if (row.id !== target.managedId || row.homeId !== target.homeId || row.enrolledMachineId !== target.enrolledMachineId
@@ -821,6 +836,7 @@ async function assertManagedWakeOriginCurrentInternalInTx(tx: Tx, input: Readonl
     if (!input.allowUnavailableObservation
         && (projected.observation?.availability === 'absent' || projected.observation?.storage === 'lost')) throw new ManagedMachineError('admission_unavailable');
     let actorAccountId: string;
+    let causedByAccountId: string | null | undefined;
     let finiteActionId: string | undefined;
     if (target.origin.kind === 'session-input') {
         const origin = target.origin;
@@ -835,6 +851,9 @@ async function assertManagedWakeOriginCurrentInternalInTx(tx: Tx, input: Readonl
         const admittedTarget = readPendingManagedWakeInputTarget(session, pending ?? undefined, target);
         if (!admittedTarget || !await isCurrentSessionInputMachineTargetInTx(tx, admittedTarget)) throw new ManagedMachineError('admission_unavailable');
         actorAccountId = session.accountId;
+        // A followed Session's text is its source's. Input a computer passed on names its author only when Home verified one.
+        const receipt = pending && readPendingSessionInputAdmission({ sessionId: session.id, accountId: session.accountId, pending });
+        causedByAccountId = receipt && !receipt.followDeliveryV1 ? receipt.actorAccountId ?? null : null;
     } else if (target.origin.kind === 'workflow-assignment') {
         const origin = target.origin;
         const run = await tx.automationRun.findUnique({ where: { id: origin.runId }, select: {
@@ -862,6 +881,8 @@ async function assertManagedWakeOriginCurrentInternalInTx(tx: Tx, input: Readonl
         if (!delivery || delivery.state !== 'queued' || delivery.endpointId !== origin.endpointId
             || delivery.targetMachineId !== row.enrolledMachineId) throw new ManagedMachineError('admission_unavailable');
         actorAccountId = delivery.accountId;
+        // The endpoint is this Account's; whoever called it isn't known.
+        causedByAccountId = null;
     } else if (target.origin.kind === 'reply-handoff') {
         const origin = target.origin;
         const run = await tx.automationRun.findUnique({
@@ -898,6 +919,7 @@ async function assertManagedWakeOriginCurrentInternalInTx(tx: Tx, input: Readonl
         || !await resolveEffectiveMachineRoleInTx(tx, { actorAccountId, machineId: target.enrolledMachineId })) throw new ManagedMachineError('permission_denied');
     const guest = await tx.machine.findUnique({ where: { id: target.enrolledMachineId }, select: { revokedAt: true, replacedByMachineId: true } });
     if (classifyMachineAvailabilityState(guest) !== 'available') throw new ManagedMachineError('enrollment_retired');
+    return causedByAccountId === undefined ? actorAccountId : causedByAccountId;
 }
 
 export async function readPendingManagedWakeTargetInTx(tx: Tx, sessionId: string): Promise<ManagedWakeTargetV1 | undefined> {

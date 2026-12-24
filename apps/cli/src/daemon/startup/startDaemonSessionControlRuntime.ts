@@ -12822,8 +12822,10 @@ export async function startDaemonSessionControlRuntime(
       ? { readTargetCurrent: params.readManagedMachineTargetCurrent }
       : {}),
     acquireRuntimeRegistryLease: acquireDaemonPluginRuntimeRegistryLease,
-    executeManagedPolicyAction: (machine, context, runApproved, purpose, _actionOrigin, reviewedMachineRead) => executeManagedMachinePolicyAction({
-      machine, reviewedMachineRead, purpose, context, runApproved, serverId: params.serverId,
+    executeManagedPolicyAction: (machine, context, runApproved, purpose, _actionOrigin, reviewedMachineRead, causedByCustodian) => executeManagedMachinePolicyAction({
+      machine, reviewedMachineRead, causedByCustodian, purpose, context, runApproved, serverId: params.serverId,
+      readOwnActionsSettings: () => createActionSettingsProvider({
+        scopeKey: resolveForegroundAccountSettingsScopeKey(params.credentials) }).getActionsSettings(),
       createExecutor: overrides => createExternalActionExecutor(params.credentials, undefined, undefined, undefined, undefined, overrides),
     }),
     waitForActionOperationCompletion: async (...args: Parameters<ApiMachineClient['waitForActionOperationCompletion']>) => {
