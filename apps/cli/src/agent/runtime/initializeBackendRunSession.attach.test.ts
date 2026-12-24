@@ -18,7 +18,6 @@ describe('initializeBackendRunSession attachment', () => {
       waitForMetadataUpdate: async () => undefined,
       updateMetadata: async (update: (current: Metadata) => Metadata) => { metadata = update(metadata); },
       canWriteOwnerMetadata: () => true,
-      readGitIdentityKey: () => undefined,
       close: async () => undefined,
     } as unknown as ApiSessionClient;
 

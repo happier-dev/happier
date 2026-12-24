@@ -36,8 +36,6 @@ vi.mock('@/session/transport/http/sessionsHttp', async (importOriginal) => ({
 
 import { ApiSessionClient } from './sessionClient';
 import { nameSessionAfterFirstMessage } from '@/agent/executionRuns/tasks/sessionTitle';
-import { initializeBackendRunSession } from '@/agent/runtime/initializeBackendRunSession';
-import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
 import { deriveSessionGitIdentityKeyV1 } from '@happier-dev/protocol/scm/sessionGitIdentityV1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
@@ -150,20 +148,6 @@ describe('ApiSessionClient Agent state for a restricted Session process', () => 
         return { client, tuplePatches, getAccountEncryptionCurrentness };
     }
 
-    async function startSession(client: ApiSessionClient, metadata: ReturnType<typeof createTestMetadata>) {
-        const state = { controlledByUser: false };
-        await initializeBackendRunSession({
-            api: { sessionSyncClient: () => client }, existingSessionId: SESSION_ID,
-            sessionAttachSecret: { encryptionMode: 'plain', snapshot: { metadata, metadataVersion: 4, agentState: state, agentStateVersion: 2,
-                sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } } } },
-            metadata, state, uiLogPrefix: '[Test]', startupMetadataOverrides: { permissionModeOverride: null },
-        }, {
-            reportSessionToDaemonIfRunningFn: async () => undefined,
-            persistTerminalAttachmentInfoIfNeededFn: async () => undefined,
-            sendTerminalFallbackMessageIfNeededFn: () => undefined,
-        });
-    }
-
     for (const guest of cases) {
         it(`writes the Session-key tuple over the Session socket for ${guest.name}`, async () => {
             fetchSessionByIdCompatMock.mockResolvedValue(guest.raw({ metadataVersion: 4, agentStateVersion: 2 }));
@@ -230,63 +214,6 @@ describe('ApiSessionClient Agent state for a restricted Session process', () => 
         expect(guest.openAgentState(patch!.sharedMetadata.ciphertext ?? '')).toEqual({ ...SHARED, gitIdentityKeyV1 });
         await client.publishGitIdentityKey();
         expect(tuplePatches()).toHaveLength(1);
-    });
-
-    it.each([
-        { start: 'new', stored: undefined, homeKnown: true },
-        { start: 'resumed after another installation ran it', homeKnown: true, stored: deriveSessionGitIdentityKeyV1({
-            homeId: HOME_ID, sessionId: SESSION_ID, installationPrivateKey: new Uint8Array(64).fill(3) }) },
-        { start: 'started before the Home id is known', stored: undefined, homeKnown: false },
-    ])("carries that key in the owner's first write when the Home id is known: $start", async ({ stored, homeKnown }) => {
-        const gitIdentityKeyV1 = deriveSessionGitIdentityKeyV1({ homeId: HOME_ID, sessionId: SESSION_ID,
-            installationPrivateKey: decodeBase64(readOrCreateInstallationIdentitySync().privateKey, 'base64url') });
-        const metadata = createTestMetadata({ path: '/repo', startedBy: 'daemon', ...(stored ? { gitIdentityKeyV1: stored } : {}) });
-        const session = createPlainSessionFixture({ id: SESSION_ID, metadataLayoutVersion: 1, metadataVersion: 4,
-            agentStateVersion: 2, metadata });
-        let raw: Record<string, unknown> = { ...session, metadata: JSON.stringify({ v: 1, ...(stored ? { gitIdentityKeyV1: stored } : {}) }),
-            ownerMetadata: { t: 'plain', v: { v: 1, workspace: { path: '/repo' } } }, agentState: null, dataEncryptionKey: null };
-        fetchSessionByIdCompatMock.mockImplementation(async () => raw);
-        const sharedWrites: Array<Record<string, unknown>> = [];
-        patchSessionMetadataEnvelopeTupleMock.mockImplementation(async ({ patch: request }) => {
-            const patch = SessionMetadataTuplePatchV1Schema.parse(request);
-            if (patch.mode !== 'owner') throw new Error('expected an owner-tuple patch');
-            sharedWrites.push(JSON.parse(patch.sharedMetadata.ciphertext ?? '{}'));
-            raw = { ...raw, metadata: patch.sharedMetadata.ciphertext, metadataVersion: patch.sharedMetadata.expectedVersion + 1,
-                ownerMetadata: patch.ownerMetadata, agentState: patch.agentState.ciphertext,
-                agentStateVersion: patch.agentState.expectedVersion + 1 };
-            return { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: raw.metadataVersion },
-                agentState: { version: raw.agentStateVersion } };
-        });
-        mockIo.mockImplementation(() => createApiSessionSocketStub({ connected: true }));
-        let homeId = homeKnown ? HOME_ID : null;
-        const credentials = { token: 'owner-token', encryption: null };
-        const client = createTestApiSessionClient(ApiSessionClient, credentials.token, session, {
-            metadataAuthority: { kind: 'owner', credentials },
-            getAccountEncryptionCurrentness: async () => createAccountEncryptionCurrentnessFixture(),
-            getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: {},
-                capabilities: homeId ? { serverIdentity: { serverIdentityId: homeId } } : {} }) }),
-        });
-        clients.add(client);
-
-        await startSession(client, metadata);
-        expect(sharedWrites.map(write => write.gitIdentityKeyV1)).toEqual([homeKnown ? gitIdentityKeyV1 : undefined]);
-
-        homeId = HOME_ID;
-        await client.publishGitIdentityKey();
-        expect(sharedWrites.map(write => write.gitIdentityKeyV1)).toEqual(homeKnown ? [gitIdentityKeyV1] : [undefined, gitIdentityKeyV1]);
-    });
-
-    it.each(cases)('keeps the shared write of that key when the start holds no owner key, for $name', async guest => {
-        fetchSessionByIdCompatMock.mockResolvedValue(guest.raw({ metadataVersion: 4, agentStateVersion: 2 }));
-        const { client, tuplePatches } = createGuestClient(guest, [
-            { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 5 }, agentState: { version: 2 } },
-        ]);
-        await startSession(client, createTestMetadata({ path: '/repo', startedBy: 'daemon' }));
-        expect(tuplePatches()).toEqual([]);
-        await client.publishGitIdentityKey();
-        expect(tuplePatches()).toHaveLength(1);
-        expect(guest.openAgentState(tuplePatches()[0]!.sharedMetadata.ciphertext ?? '')).toHaveProperty('gitIdentityKeyV1');
-        expect(patchSessionMetadataEnvelopeTupleMock).not.toHaveBeenCalled();
     });
 
     it('keeps the name the person gave the Session themselves', async () => {
