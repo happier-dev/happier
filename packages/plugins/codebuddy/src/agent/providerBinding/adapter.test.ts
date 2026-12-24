@@ -60,19 +60,18 @@ describe('CodeBuddy Provider binding adapter', () => {
   it.each([
     ['openai-chat', 'openai-completions', '/chat/completions'],
     ['openai-responses', 'openai-responses', '/responses'],
-  ] as const)('materializes %s through the vendor custom-model serializer without embedding the key', async (protocol, api, suffix) => {
+  ] as const)('materializes %s with the key on the chosen model only', async (protocol, api, suffix) => {
     const { activation, adapter } = await registered();
     try {
       const result = await adapter.materialize(input(adapter, protocol));
     expect(AgentProviderBindingMaterializationV1Schema.parse(result)).toEqual(result);
     expect(result.kind).toBe('spawnEnv');
     const env = Object.fromEntries(result.env.map(row => [row.name, row.value]));
-    expect(env.CODEBUDDY_AUTH_TOKEN).toBe('selected-secret');
-    expect(env.CODEBUDDY_API_KEY).toBe('');
-    expect(env.ACC_PRODUCT_CONFIG_V3).not.toContain('selected-secret');
+    expect(result.env.filter(row => row.value?.includes('selected-secret')).map(row => row.name)).toEqual(['ACC_PRODUCT_CONFIG_V3']);
+    expect(env.CODEBUDDY_AUTH_TOKEN).toBeTruthy();
     expect(JSON.parse(env.ACC_PRODUCT_CONFIG_V3!)).toEqual({
       productFeatures: { ResponsesStore: false },
-      models: [{ id: 'vendor/model', name: 'vendor/model', tags: ['custom'], api, url: `https://gateway.example/v1${suffix}`,
+      models: [{ id: 'vendor/model', name: 'vendor/model', tags: ['custom'], api, url: `https://gateway.example/v1${suffix}`, apiKey: 'selected-secret',
         supportsToolCall: true, supportsReasoning: true }],
     });
       expect(env.CODEBUDDY_CUSTOM_HEADERS).toBe('cf-aigateway-id: gateway');

@@ -51,7 +51,6 @@ export const CODEBUDDY_PROVIDER_BINDING_ADAPTER_V1 = Object.freeze({
     if (input.prepared.materialization !== 'spawnEnv') {
       throw new Error('CodeBuddy Provider binding requires a spawn environment');
     }
-    const credential = resolveCredential(input);
     const baseUrl = input.binding.endpoint.normalizedUrl.replace(/\/+$/u, '');
     const api = protocol === 'openai-responses' ? 'openai-responses' : 'openai-completions';
     const url = `${baseUrl}${protocol === 'openai-responses' ? '/responses' : '/chat/completions'}`;
@@ -59,13 +58,14 @@ export const CODEBUDDY_PROVIDER_BINDING_ADAPTER_V1 = Object.freeze({
       modelId: input.binding.selection.model.id,
       api,
       url,
+      apiKey: resolveCredential(input),
       customHeaders: serializePublicHeaders(input.binding.endpoint.publicHeaders),
       ...(input.binding.selection.model.capabilities?.reasoningControls === 'supported' ? { supportsReasoning: true as const } : {}),
     });
     const values: Readonly<Record<string, string | null>> = {
       ...configuration.env,
-      // API-key mode also sends x-api-key. The binding requires one Authorization header.
-      CODEBUDDY_AUTH_TOKEN: credential,
+      // CodeBuddy needs a sign-in to start. This is none; the key stands on the chosen model.
+      CODEBUDDY_AUTH_TOKEN: 'happier',
     };
     return {
       v: 1 as const,

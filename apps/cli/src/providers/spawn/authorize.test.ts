@@ -1,4 +1,7 @@
+import axios from 'axios';
 import { logger } from '@/ui/logger';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { CODEBUDDY_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../packages/plugins/codebuddy/src/agent/providerBinding/adapter';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { buildDurableOutboundSessionMessagePayload } from '@/api/session/client/transport/outboundSessionMessagePayload';
@@ -20,16 +23,16 @@ import {
   ProviderConnectionIdSchema,
   accountSettingsParse,
   DEFAULT_PROVIDER_SETTINGS_V1,
-  encryptSecretStringV1,
+  FeaturesResponseSchema,
   ProviderContributionV1Schema,
   ProviderSettingsV1Schema,
   ProviderCredentialTransportV1Schema,
   SessionModelSelectionV1Schema,
-  setProviderExperimentalConfirmationV1,
   createProviderErrorV1,
 } from '@happier-dev/protocol';
 
 import { prepareProviderSpawnAuthorization, resolveProviderSpawnDefinitiveRejection, type ProviderSpawnAuthorization } from './resolve';
+import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -43,7 +46,6 @@ import type { ApiClient } from '@/api/api';
 import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { resolveProviderConnectionForMachine } from '../registry';
-import { resolveProviderModelCompatibility } from '../catalog/compatibility';
 import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
 import {
   createProviderSpawnAuthorizationAttempt,
@@ -257,12 +259,12 @@ describe('provider spawn authorization lifecycle', () => {
       if (!result.ok) throw new Error(result.error.code);
       const environment = Object.fromEntries(result.materialization.providerEnvironmentOverlay.map(entry => [entry.name, entry.value ?? undefined]));
       expect(environment.CODEBUDDY_DISABLE_PRODUCT_CACHE).toBe('1');
-      expect(environment.CODEBUDDY_AUTH_TOKEN).toBe(bearer);
+      expect(environment.ACC_PRODUCT_CONFIG_V3).toContain(bearer);
 
       runAddedHostedSession({ environment, workingDirectory: tmpdir(), end: () => {} }, () => {
         const registration = beginSessionLaunchSecretRedaction(result.redactionLease.values());
         try {
-          const message = 'start1end control-enabled';
+          const message = `start1end control-enabled ${environment.CODEBUDDY_AUTH_TOKEN}`;
           const durable = (text: string) => buildDurableOutboundSessionMessagePayload({ mode: 'plain', ctx: null }, {
             content: { role: 'agent', content: { type: 'acp', data: { type: 'message', message: text } } },
             sessionId: 'session-codebuddy', localId: 'fixture-local-id',
@@ -443,49 +445,38 @@ describe('provider spawn authorization lifecycle', () => {
     const granted = ProviderSettingsV1Schema.parse({ ...initial,
       accountGrants: [{ v: 1, connectionId, confirmedAt: 1,
         connectionSecurityFingerprint: connection.record.connectionSecurityFingerprint }],
-      ...(credentialKind === 'apiKey' ? { secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: 'secret-a' } } } } : {}),
+      ...(credentialKind === 'apiKey' ? { secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: 'happier:shared-secret:v1:secret-a' } } } } : {}),
     });
-    const adapter = readLeasedAgentProviderBindingAdapter({ lease: runtime.lease, agentId: 'codex' });
-    if (!adapter || !('staticModels' in definition.catalog)) throw new Error('Expected real Agent adapter and static Provider model');
-    const model = definition.catalog.staticModels[0]!;
-    const compatibility = resolveProviderModelCompatibility({ record: connection.record, providerSettings: granted,
-      agentTargetKey: 'agent:happier.agent.codex/codex', support: adapter.support,
-      adapterVersion: adapter.adapter.adapterVersion, model });
-    if (compatibility.result.status !== 'experimental') throw new Error('Expected experimental external Provider pairing');
-    let settings = setProviderExperimentalConfirmationV1(granted, { connectionId,
-      agentTargetKey: 'agent:happier.agent.codex/codex',
-      modelId: compatibility.result.confirmationScope.kind === 'model' ? model.id : null,
-      compatibilityFingerprint: compatibility.compatibilityFingerprint, confirmedAt: 1 });
-    // Mirror the explicit model confirmations performed before the live restart proposal.
-    for (const modelId of ['model-b', 'freeform-model']) {
-      const candidate = resolveProviderModelCompatibility({ record: connection.record, providerSettings: settings,
-        agentTargetKey: 'agent:happier.agent.codex/codex', support: adapter.support,
-        adapterVersion: adapter.adapter.adapterVersion, model: { id: modelId, name: modelId } });
-      if (candidate.result.status !== 'experimental') throw new Error('Expected experimental resume model');
-      settings = setProviderExperimentalConfirmationV1(settings, { connectionId,
-        agentTargetKey: 'agent:happier.agent.codex/codex',
-        modelId: candidate.result.confirmationScope.kind === 'model' ? modelId : null,
-        compatibilityFingerprint: candidate.compatibilityFingerprint, confirmedAt: 1 });
-    }
     const snapshot: ActiveAccountSettingsSnapshot = {
-      source: 'network', settings: accountSettingsParse({ secrets: credentialKind === 'apiKey' ? [{ id: 'secret-a', name: 'Fixture key', encryptedValue: {
-        _isSecretValue: true, encryptedValue: encryptSecretStringV1('fixture-key', new Uint8Array(32).fill(5),
-          length => new Uint8Array(length).fill(2)),
-      } }] : [] }), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [new Uint8Array(32).fill(5)], scopeKey: 'spawn-count-account',
-      providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: splitProviderSettingsV1(settings).catalog },
+      source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
+      scopeKey: resolveAccountSettingsScopeKeyForToken('spawn-count-token'),
+      providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: splitProviderSettingsV1(granted).catalog },
     };
-    return { runtime, snapshot };
+    // Home answers the key's row: Fetch reads the features, Axios the row.
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(
+      FeaturesResponseSchema.parse({ features: { teams: { enabled: true } }, capabilities: {} }),
+    ), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { resources: [{ resourceId: 'secret-a', encryptionMode: 'plain', recipientEnvelope: null,
+      entry: { ref: 'happier:shared-secret:v1:secret-a', source: 'shared_resource', relationship: 'owner', name: 'Fixture key', kind: 'apiKey',
+        ownerAccountId: 'spawn-count-account', revision: 1, materialStatus: 'ready',
+        capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+      storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'secret-a', mode: 'plain',
+        content: { v: 1, name: 'Fixture key', kind: 'apiKey', value: 'fixture-key' } }) }] } });
+    onTestFinished(() => { vi.restoreAllMocks(); });
+    const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({
+      credentials: { token: 'spawn-count-token', encryption: null }, snapshot, serverHttpBaseUrl: 'https://home.test', isCurrent: async () => true });
+    return { runtime, snapshot, savedSecretOperationContext };
   }
 
   it.each(['apiKey', 'none'] as const)('admits and materializes a %s Provider through the real Agent adapter', async (credentialKind) => {
-    const { runtime, snapshot } = await createAdmittedSpawnFixture(credentialKind);
+    const { runtime, snapshot, savedSecretOperationContext } = await createAdmittedSpawnFixture(credentialKind);
     vi.mocked(resolveProviderSpawnDefinitiveRejection).mockClear();
     vi.mocked(prepareProviderSpawnAuthorization).mockClear();
     const result = await createRuntimeProviderSpawnAuthorizationAttempt({
       selection: SessionModelSelectionV1Schema.parse({ v: 1, updatedAt: 1, ref: {
         agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: connectionId, modelId: 'model-a',
       } }), machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex', agentId: 'codex',
-      lease: runtime.lease, getAccountSettingsSnapshot: () => snapshot,
+      lease: runtime.lease, getAccountSettingsSnapshot: () => snapshot, savedSecretOperationContext,
       materializationBaseDir: '/unused', sessionId: 'spawn-count', resolveAddresses: async () => ['8.8.8.8'],
     });
     expect(result.ok, result.ok ? undefined : result.error.code).toBe(true);
@@ -512,7 +503,7 @@ describe('provider spawn authorization lifecycle', () => {
       if (!restored.selection) throw new Error('Expected persisted Resume intent');
       const resumed = await createRuntimeProviderSpawnAuthorizationAttempt({
         selection: restored.selection, machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex', agentId: 'codex',
-        lease: runtime.lease, getAccountSettingsSnapshot: () => snapshot,
+        lease: runtime.lease, getAccountSettingsSnapshot: () => snapshot, savedSecretOperationContext,
         materializationBaseDir: '/unused', sessionId: 'spawn-count', resolveAddresses: async () => ['8.8.8.8'],
       });
       expect(resumed.ok, `${credentialKind}/${modelId}: ${resumed.ok ? '' : resumed.error.code}`).toBe(true);
@@ -534,13 +525,13 @@ describe('provider spawn authorization lifecycle', () => {
   });
 
   it('lets an admitted launch finish across an Account switch and never materializes the old Account secret after it', async () => {
-    const { runtime, snapshot } = await createAdmittedSpawnFixture('apiKey');
+    const { runtime, snapshot, savedSecretOperationContext } = await createAdmittedSpawnFixture('apiKey');
     let current: ActiveAccountSettingsSnapshot = snapshot;
     const admit = () => createRuntimeProviderSpawnAuthorizationAttempt({
       selection: SessionModelSelectionV1Schema.parse({ v: 1, updatedAt: 1, ref: {
         agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: connectionId, modelId: 'model-a',
       } }), machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex', agentId: 'codex',
-      lease: runtime.lease, getAccountSettingsSnapshot: () => current,
+      lease: runtime.lease, getAccountSettingsSnapshot: () => current, savedSecretOperationContext,
       materializationBaseDir: '/unused', sessionId: 'account-switch', resolveAddresses: async () => ['8.8.8.8'],
     });
     const otherAccount: ActiveAccountSettingsSnapshot = { ...snapshot, scopeKey: 'other-account' };
