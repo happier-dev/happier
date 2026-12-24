@@ -1,6 +1,6 @@
 import type { readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import type { WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
-import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
+import { WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import type { z } from 'zod/mini';
 import { DeploymentBackupRestoreInputV1Schema, DeploymentBackupRestoreResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupRestoreV1';
 import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1,
@@ -18,29 +18,33 @@ import { readPreviewTemplateNativeDataForHost } from './templates/previewCreate'
 
 type ReadInvocations = (input: Readonly<{ runId: string; cursor?: string }>) => Promise<z.infer<typeof WorkflowInvocationListResultV1Schema>>;
 
-/** The Environments a finished first Run made, by block. Nothing else will complete their data; an interrupted Run keeps its own Retry. */
+/** The Environments the first Run made, by block, once that Run ended or stopped at a failed step. Only a later push completes their data. */
 export async function readPreviewUnfinishedCreationForHost(
     child: Pick<Awaited<ReturnType<typeof readDeploymentEnvironmentForHost>>, 'content'>,
     { readInvocations, readCreationState }: Readonly<{ readInvocations: ReadInvocations; readCreationState: (runId: string) => Promise<string> }>,
 ): Promise<Readonly<Record<string, JsonValue>> | undefined> {
     const runId = child.content.previewCreationRunId;
-    if (!runId || !isTerminalAutomationRunStateV3(await readCreationState(runId))) return undefined;
+    if (!runId) return undefined;
+    const state = await readCreationState(runId);
+    let ended = isTerminalAutomationRunStateV3(state);
+    if (!ended && state !== 'interrupted') return undefined;
     const created: Record<string, JsonValue> = {};
-    const startedDatabases = new Set<string>();
     let cursor: string | undefined;
     do {
         const page = await readInvocations({ runId, ...(cursor ? { cursor } : {}) });
         for (const { index, progress: { execution, invocationPath } } of page.invocationDetails ?? []) {
-            if (index.lifecycle !== 'completed' || execution?.kind !== 'action' || !isRecord(execution.output)) continue;
-            if (execution.actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1) created[invocationPath.blockId] = execution.output;
-            if (execution.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 && execution.output.previewCleanup
-                && typeof execution.output.environmentId === 'string') startedDatabases.add(execution.output.environmentId);
+            if (execution?.kind !== 'action') continue;
+            if (state === 'interrupted') {
+                // A step that may still act would work on the same database as the next push.
+                if (WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1.some(lifecycle => lifecycle === index.lifecycle)) return undefined;
+                ended ||= index.lifecycle === 'failed';
+            }
+            if (index.lifecycle === 'completed' && isRecord(execution.output)
+                && execution.actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1) created[invocationPath.blockId] = execution.output;
         }
         cursor = page.nextCursor;
     } while (cursor);
-    // Closing the pull request removes the database volumes this Run recorded; without that record a copy would stay behind.
-    return Object.values(created).every(output => !isRecord(output) || !Array.isArray(output.previewNativeData) || !output.previewNativeData.length
-        || typeof output.environmentId === 'string' && startedDatabases.has(output.environmentId)) ? created : undefined;
+    return ended ? created : undefined;
 }
 
 /** A later PR event reuses data only after the original preview has satisfied its prerequisites. */

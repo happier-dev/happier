@@ -47,7 +47,7 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { DeploymentEnvironmentUpdateStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -479,6 +479,7 @@ async function savedPreviewClaim(mode: 'plain' | 'e2ee') {
     /** What the Home lists as this pull request's previews. */
     const children: Detail[] = [];
     const serving: unknown[] = [];
+    const receipts: ReturnType<typeof createDeploymentReceiptHeaderV1>[] = [];
     const addChild = (id: string, previewProvenance?: Detail['content']['previewProvenance']) => {
         const child = structuredClone(template);
         Object.assign(child.environment, { id, contentArtifactId: `${id}-content`, runtimeTargetLinkId: `${id}-runtime` });
@@ -499,6 +500,8 @@ async function savedPreviewClaim(mode: 'plain' | 'e2ee') {
         if (pathname.endsWith('/environments')) return { status: 200, data: { ok: true, nextCursor: null, coverage: 'complete',
             items: searchParams.has('previewCompanionOfEnvironmentId') ? [] : children.map(child => child.environment),
             ...(serving.length ? { servingDeployments: serving } : {}) } };
+        if (pathname.endsWith('/deployments')) return { status: 200, data: { ok: true, nextCursor: null,
+            items: receipts.filter(receipt => pathname.includes(`/environments/${receipt.environmentId}/`)) } };
         const { projectSourceId } = template.environment;
         if (pathname.endsWith(`/sources/${projectSourceId}`)) return { status: 200, data: { ok: true, canManage: true,
             source: { id: projectSourceId, revision: 1, name: 'Project', owner: { kind: 'account', accountId: 'owner' }, audience: [],
@@ -580,7 +583,7 @@ async function savedPreviewClaim(mode: 'plain' | 'e2ee') {
                 installationId: 'installation', role: 'manage', encryptionMode: mode }, verifyMachineAdmissionCurrent: async () => true };
         return { input, deps, context, result: await deps.prepareDeploymentEnvironmentCreate({ input, context }) };
     };
-    return { created, rows: artifacts.rows, children, serving, storeLink, claim, template, environmentReads, contentReads, authored, seal, savedEnvelope, store, addChild, provenance, prepareCreate, writes: artifacts.writes };
+    return { created, rows: artifacts.rows, children, serving, receipts, storeContent, storeLink, claim, template, environmentReads, contentReads, authored, seal, savedEnvelope, store, addChild, provenance, prepareCreate, writes: artifacts.writes };
 }
 
 it.each(['plain', 'e2ee'] as const)('starts the preview an enrollment was saved for (%s)', async mode => {
@@ -729,6 +732,31 @@ it.each(['plain', 'e2ee'] as const)('removes only the preview whose content name
         ['deployments.teardown', { kind: 'literal', value: 'genuine' }],
         ['deployments.environments.delete', { kind: 'literal', value: 'genuine' }],
     ]);
+});
+
+it('removes the database a later push started, although the first Run never started one', async () => {
+    const f = await savedPreviewClaim('plain');
+    f.addChild('genuine', f.provenance);
+    const child = f.children[0]!;
+    child.content.template = { templateRef: { sourceId: 'data', itemId: 'postgres', version: '1', ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } },
+        definition: { kind: 'repository', ref: 'main' }, services: ['database'], data: [{ engine: 'postgres', service: 'database' }] };
+    f.store(child);
+    const { content } = createDeploymentReceiptDetailV1();
+    const approvedInputBasis = { v: 1, environmentId: 'genuine', environmentRevision: 1, targetLinkId: 'genuine-runtime', targetLinkRevision: 1,
+        sourceIntent: content.sourceIntent, manifestFingerprint: 'fingerprint', configInputDigests: [], physicalProjectName: 'preview', toolVersion: '2.0.0',
+        services: ['database'], profiles: [], members: [{ machineId: 'machine-a', installationId: 'installation-a' }], bindings: [], images: [] };
+    const volumes = (name: string) => [{ name, disposition: 'delete' as const, confirmation: name }];
+    for (const [id, requestKey, name] of [['app', 'preview-2', 'not-from-the-database'], ['database', 'preview-2-provision-repository', 'preview_pg_data'],
+        ['earlier', 'preview-1-provision-repository', 'earlier_pg_data']] as const) {
+        const contentArtifactId = `${id}-receipt`;
+        f.receipts.push(createDeploymentReceiptHeaderV1({ id, environmentId: 'genuine', targetLinkId: 'genuine-runtime', requestKey, contentArtifactId }));
+        f.storeContent(contentArtifactId, { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: id, environmentId: 'genuine' },
+            { ...content, ownServer: { approvedInputBasis, previewCleanup: { machines: ['machine-a'], volumes: volumes(name) } } });
+    }
+    const { accepted, outcome } = await f.claim(f.savedEnvelope, 'closed');
+    expect(accepted[0], JSON.stringify(outcome)).toMatchObject({ actionId: 'deployments.teardown', input: {
+        environmentId: { kind: 'literal', value: 'genuine' }, machines: { kind: 'literal', value: ['machine-a'] },
+        volumes: { kind: 'literal', value: volumes('preview_pg_data') } } });
 });
 
 it.each([

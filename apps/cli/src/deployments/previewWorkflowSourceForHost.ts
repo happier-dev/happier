@@ -4,7 +4,7 @@ import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentListResultV1Schema,
-    DeploymentDomainListResultV1Schema, type DeploymentEnvironmentListInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+    DeploymentDomainListResultV1Schema, hasDeploymentReceiptContentV1, type DeploymentEnvironmentListInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { DeploymentTargetLinkProviderContentV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
@@ -17,6 +17,7 @@ import type { ResolvedContributionRegistry } from '@/plugins/projection/registry
 import { readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { readDeploymentTargetV1 } from './targets/deploymentTargetCatalog';
 import { startsOnlyPreviewDatabase } from './previewDataProvision';
+import { openDeploymentReceiptForHost, readDeploymentReceiptHistoryHeadersForHost } from './readReceiptForHost';
 import { resolvePreviewWorkflowForHost, type PreviewTemplateRefForHost, type PreviewWorkflowForHostInput } from './previewWorkflowForHost';
 import { readPreviewCloseWorkflowForHost } from './previewCloseWorkflowForHost';
 import { readPreviewCopyReadinessForHost, readPreviewUnfinishedCreationForHost } from './previewCopyReadinessForHost';
@@ -164,6 +165,22 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<
                 return child && { ...child, targetLinks: child.targetLinks.map(targetLink => ({ targetLink })) };
             },
             readInvocations,
+            readDatabaseCleanup: async environment => {
+                const receipts = readDeploymentReceiptHistoryHeadersForHost({ environmentId: environment.id, readPage: async cursor => {
+                    const result = await input.executor.execute('deployments.receipts.list', { serverId: input.templateRef.serverId,
+                        environmentId: environment.id, operation: 'deploy', ...(cursor ? { cursor } : {}) }, context);
+                    if (!result.ok) throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: result.errorCode, error: result.errorCode }), { cause: result });
+                    return result.result;
+                } });
+                for await (const receipt of receipts) {
+                    if (receipt.targetLinkId !== environment.runtimeTargetLinkId || !startsOnlyPreviewDatabase(receipt)
+                        || !hasDeploymentReceiptContentV1(receipt)) continue;
+                    const { content } = await openDeploymentReceiptForHost(receipt, context, {
+                        open: artifactId => open(artifactId, input.expectedOwner), assertCurrent: async () => { input.signal?.throwIfAborted(); } });
+                    if (content.ownServer?.previewCleanup) return content.ownServer.previewCleanup;
+                }
+                return undefined;
+            },
         }),
     });
 }

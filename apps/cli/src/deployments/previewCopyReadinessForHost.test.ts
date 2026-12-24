@@ -190,22 +190,23 @@ it('keeps a retained preview incomplete when its managed connection Save only pa
 });
 
 it.each([
-    ['the copy was put back', 'succeeded', true, true], ['the first Run can still be retried', 'interrupted', true, false],
-    ['the database never started, so nothing recorded what closing must remove', 'succeeded', false, false],
-] as const)('continues a first preview Run only when nothing else will: %s', async (_name, state, started, continues) => {
+    ['the copy was put back', 'succeeded', 'completed', true], ['the database never started', 'interrupted', 'failed', true],
+    ['the database may still be starting', 'interrupted', 'running', false], ['nobody knows whether the database started', 'interrupted', 'outcome_uncertain', false],
+    ['the first Run still works', 'running', 'failed', false],
+] as const)('continues a first preview Run once its steps have ended: %s', async (_name, state, provision, continues) => {
     const child = createDeploymentEnvironmentDetailV1();
     child.content.previewCreationRunId = 'creation-run';
     const created = { environmentId: child.environment.id, runtimeTargetLinkId: child.environment.runtimeTargetLinkId, revision: 1,
         previewNativeData: [{ service: 'database', database: 'app' }] };
-    const step = (id: string, actionId: string, output: object) => {
+    const step = (id: string, actionId: string, lifecycle: string, output: object) => {
         const index = { id, runId: 'creation-run', sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0', contentRevision: '0',
-            lifecycle: 'completed', createdAt: '2026-11-10T00:00:00.000Z', updatedAt: '2026-11-10T00:00:01.000Z' };
+            lifecycle, createdAt: '2026-11-10T00:00:00.000Z', updatedAt: '2026-11-10T00:00:01.000Z' };
         return { index, parentRevision: 1, progress: { kind: 'happier.workflow-progress.v1', blockKind: 'action', invocationPath: { blockId: id, scope: [] },
             logicalInvocationRecordId: id, attempt: '0', execution: { kind: 'action', actionId, actionRequestId: id, localInputId: id, input: {}, output } } };
     };
-    const details = [step('preview-create', 'deployments.environments.create', created),
-        step('preview-data-provision', 'deployments.deploy', { ok: true, environmentId: child.environment.id, state: started ? 'succeeded' : 'failed',
-            ...(started ? { previewCleanup: { machines: ['machine'], volumes: [] } } : {}) })];
+    const details = [step('preview-create', 'deployments.environments.create', 'completed', created),
+        step('preview-data-provision', 'deployments.deploy', provision, provision === 'completed' ? { ok: true, environmentId: child.environment.id, state: 'succeeded' }
+            : { ok: false, errorCode: 'image_pull_failed', error: 'image_pull_failed' })];
     const page = WorkflowInvocationListResultV1Schema.parse({ parentRevision: 1, invocations: details.map(row => row.index), invocationDetails: details });
     expect(await readPreviewUnfinishedCreationForHost(child, { readInvocations: async () => page, readCreationState: async () => state }))
         .toEqual(continues ? { 'preview-create': created } : undefined);

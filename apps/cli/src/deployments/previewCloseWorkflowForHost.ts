@@ -20,6 +20,8 @@ export type PreviewCloseWorkflowHost = Readonly<{
     /** Null when the Environment's own content does not name this pull request. */
     readEnvironment(environmentId: string): Promise<DeploymentEnvironmentDetailV1 | null>;
     readInvocations(input: Readonly<{ runId: string; cursor?: string }>): Promise<z.infer<typeof WorkflowInvocationListResultV1Schema>>;
+    /** What the last start of this preview's own database recorded for its removal. */
+    readDatabaseCleanup?(environment: DeploymentEnvironmentHeaderV1): Promise<DeploymentPreviewCleanupV1 | undefined>;
 }>;
 
 /** PR close consumes the existing authenticated Workflow captures and teardown Actions. */
@@ -100,6 +102,9 @@ export async function readPreviewCloseWorkflowForHost(host: PreviewCloseWorkflow
                 captures.push({ runId, invocationId: invocation.index.id, targetLinkId: row.targetLink.id });
             }
         }
+        // A later push started the database when the first Run could not.
+        if (!nativeCleanup && header.runtimeTargetLinkId && child.content.template?.data?.length)
+            nativeCleanup = await host.readDatabaseCleanup?.(header);
         return { child, header, nativeCleanup, captures };
     })).filter(read => read !== null);
     // None of the listed Environments is this pull request's preview: remove nothing and say so in the failed Run.
