@@ -2381,7 +2381,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
         events: [],
       },
     });
-    expect(dispatchCommand).toHaveBeenCalledWith(command, { signal: undefined });
+    expect(dispatchCommand).toHaveBeenCalledWith(command, { signal: undefined, callerSessionId: 'sess_1' });
   });
 
   it('routes execution.run.action runtime ids through the canonical daemon runtime executor', async () => {

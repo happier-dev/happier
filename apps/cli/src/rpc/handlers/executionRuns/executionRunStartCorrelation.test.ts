@@ -337,18 +337,28 @@ describe('execution.run.start correlation freedom', () => {
       if (runClass === 'long_lived') void executor.execute('execution.run.send', { sessionId: null, runId, message: 'Begin.' },
         from('first'));
       await vi.waitFor(() => expect(turnOpen).toBe(true));
-      const send = (requestRef: string) => executor.execute('execution.run.send', { sessionId: null, runId, message: 'One more thing.',
-        delivery: 'steer_if_supported' }, from(requestRef));
+      const send = (requestRef: string, delivery: 'steer' | 'steer_if_supported' = 'steer_if_supported') => executor.execute(
+        'execution.run.send', { sessionId: null, runId, message: 'One more thing.', delivery }, from(requestRef));
       const sent = await send('second');
       expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true });
       expect(current()).toEqual(named('second'));
       // Input the Agent refuses leaves the Run as it was; a lost answer counts as taken.
-      steer.mockResolvedValueOnce({ status: 'rejected', diagnostic: { code: 'refused', severity: 'error' }, retryable: false });
-      expect(await send('refused')).toMatchObject({ ok: false });
+      const refusal = { status: 'rejected', diagnostic: { code: 'refused', severity: 'error' }, retryable: false } as const;
+      steer.mockResolvedValueOnce(refusal);
+      expect(await send('refused', 'steer')).toMatchObject({ ok: false });
+      expect(current()).toEqual(named('second'));
+      // Without "Steer now" it waits for a turn of its own, and the Run changes hands only with that turn.
+      steer.mockResolvedValueOnce(refusal);
+      const refusedSteers = steer.mock.calls.length;
+      const waiting = send('waiting');
+      await vi.waitFor(() => expect(steer).toHaveBeenCalledTimes(refusedSteers + 1));
       expect(current()).toEqual(named('second'));
       steer.mockRejectedValueOnce(new Error('connection lost'));
       expect(await send('unanswered')).toMatchObject({ ok: false, errorCode: 'execution_run_send_outcome_unknown' });
       expect(current()).toEqual(named('unanswered'));
+      endTurn();
+      expect(await waiting).toMatchObject({ ok: true });
+      expect(current()).toEqual(named('waiting'));
     } finally {
       endTurn();
       await manager.dispose();
