@@ -25915,7 +25915,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         policyDeniedField: 'Ustawienia agenta nie zezwalają na żądane ustawienie dla pracy rozpoczynanej przez agenta.',
         permissionExceedsCeiling: 'To wymaga większych uprawnień, niż ma agent, który to rozpoczął.',
         workDepthExceeded: 'To przekroczyłoby Twój limit delegowania. Zrób to w tej sesji lub zwiększ limit w Ustawienia › Delegowanie.',
-        definitionExceedsAuthority: 'Agent nie może zapisać przepływu pracy, który mógłby zrobić więcej, niż sam agent może rozpocząć.',
+        definitionExceedsAuthority: 'Agent nie może zapisać ani uruchomić przepływu pracy, który może więcej niż on sam. Zapisz go lub uruchom samodzielnie albo nadaj agentowi szerszy tryb uprawnień.',
         sourceUnavailable: 'Ten przepływ pracy jest niedostępny, więc jego wyzwalacze nie mogą się uruchomić.',
         placementCannotReadPrivateSessionPreset: 'Wybierz maszynę, która może otworzyć prywatne ustawienie sesji używane w tym przepływie pracy.',
         placementRequiresSessionMachine: 'Wybierz maszynę sesji dla kroków, które odczytują jej zawartość.',

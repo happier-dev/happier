@@ -25783,7 +25783,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         policyDeniedField: '你的代理設定不允許代理啟動的工作使用所要求的設定。',
         permissionExceedsCeiling: '這需要的權限超過了啟動它的代理所擁有的權限。',
         workDepthExceeded: '這會超過你的委派深度上限。請在此工作階段中完成，或前往設定 › 委派提高上限。',
-        definitionExceedsAuthority: '代理無法儲存能力超出其自身可啟動範圍的工作流程。',
+        definitionExceedsAuthority: '代理無法儲存或啟動權限超出其自身的工作流程。請自行儲存或啟動，或為該代理設定更寬的權限模式。',
         sourceUnavailable: '此工作流程無法使用，因此其觸發器無法執行。',
         placementCannotReadPrivateSessionPreset: '請選擇能開啟此工作流程所用私人工作階段預設的機器。',
         placementRequiresSessionMachine: '請為讀取工作階段內容的步驟選擇該工作階段所在的機器。',

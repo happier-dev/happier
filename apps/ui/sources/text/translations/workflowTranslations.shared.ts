@@ -1288,7 +1288,7 @@ export const en = {
         policyDeniedField: 'Your agent settings do not allow the requested setting for work an agent starts.',
         permissionExceedsCeiling: 'This needs more permission than the agent that started it has.',
         workDepthExceeded: 'This would go deeper than your delegation limit. Do it in this session, or raise the limit in Settings › Delegation.',
-        definitionExceedsAuthority: 'The agent cannot save a workflow that could do more than the agent itself can start.',
+        definitionExceedsAuthority: 'An agent can’t save or start a workflow that may do more than the agent itself. Save or start it yourself, or give the agent a wider permission mode.',
         sourceUnavailable: 'This workflow is unavailable, so its triggers cannot run.',
         placementCannotReadPrivateSessionPreset: 'Choose a Machine that can open the private Session preset used in this Workflow.',
         placementRequiresSessionMachine: 'Choose the Session’s Machine for steps that read its content.',

@@ -25823,7 +25823,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         policyDeniedField: 'エージェントが開始する作業では、要求された設定がエージェント設定で許可されていません。',
         permissionExceedsCeiling: 'これには、開始したエージェントが持つ以上の権限が必要です。',
         workDepthExceeded: '委任の上限を超えます。このセッションで行うか、設定 › 委任で上限を引き上げてください。',
-        definitionExceedsAuthority: 'エージェント自身が開始できる範囲を超えるワークフローは保存できません。',
+        definitionExceedsAuthority: 'エージェントは、自身より多くのことができるワークフローを保存または開始できません。自分で保存または開始するか、エージェントの権限モードを広げてください。',
         sourceUnavailable: 'このワークフローは利用できないため、トリガーを実行できません。',
         placementCannotReadPrivateSessionPreset: 'このワークフローで使う非公開のセッションプリセットを開けるマシンを選んでください。',
         placementRequiresSessionMachine: 'セッションの内容を読み取るステップには、そのセッションのマシンを選んでください。',

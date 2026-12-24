@@ -25964,7 +25964,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         policyDeniedField: 'Tes réglages d’agent n’autorisent pas le réglage demandé pour le travail démarré par un agent.',
         permissionExceedsCeiling: 'Cela nécessite plus d’autorisations que n’en possède l’agent qui l’a démarré.',
         workDepthExceeded: 'Cela dépasserait ta limite de délégation. Fais-le dans cette session ou augmente la limite dans Réglages › Délégation.',
-        definitionExceedsAuthority: 'L’agent ne peut pas enregistrer un flux de travail qui pourrait faire plus que ce qu’il peut lui-même démarrer.',
+        definitionExceedsAuthority: 'Un agent ne peut ni enregistrer ni démarrer un flux de travail qui peut faire plus que lui. Enregistrez-le ou démarrez-le vous-même, ou donnez à l’agent un mode d’autorisation plus large.',
         sourceUnavailable: 'Ce flux de travail n’est pas disponible, donc ses déclencheurs ne peuvent pas s’exécuter.',
         placementCannotReadPrivateSessionPreset: 'Choisis une machine qui peut ouvrir le préréglage de session privé utilisé dans ce flux de travail.',
         placementRequiresSessionMachine: 'Choisis la machine de la session pour les étapes qui lisent son contenu.',

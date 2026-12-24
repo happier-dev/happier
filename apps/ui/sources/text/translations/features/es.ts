@@ -25826,7 +25826,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         policyDeniedField: 'Los ajustes de tu agente no permiten el ajuste solicitado para trabajo que inicia un agente.',
         permissionExceedsCeiling: 'Esto necesita más permisos de los que tiene el agente que lo inició.',
         workDepthExceeded: 'Esto superaría tu límite de delegación. Hazlo en esta sesión o aumenta el límite en Ajustes › Delegación.',
-        definitionExceedsAuthority: 'El agente no puede guardar un flujo de trabajo que pueda hacer más de lo que el propio agente puede iniciar.',
+        definitionExceedsAuthority: 'Un agente no puede guardar ni iniciar un flujo de trabajo que pueda hacer más que el propio agente. Guárdalo o inícialo tú, o dale al agente un modo de permisos más amplio.',
         sourceUnavailable: 'Este flujo de trabajo no está disponible, por lo que sus disparadores no pueden ejecutarse.',
         placementCannotReadPrivateSessionPreset: 'Elige una máquina que pueda abrir el preajuste de sesión privado que usa este flujo de trabajo.',
         placementRequiresSessionMachine: 'Elige la máquina de la sesión para los pasos que leen su contenido.',

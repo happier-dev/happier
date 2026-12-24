@@ -25763,7 +25763,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         policyDeniedField: '你的代理设置不允许代理启动的工作使用所请求的设置。',
         permissionExceedsCeiling: '这需要的权限超过了启动它的代理所拥有的权限。',
         workDepthExceeded: '这会超过你的委派深度上限。请在此会话中完成，或前往设置 › 委派提高上限。',
-        definitionExceedsAuthority: '代理无法保存能力超出其自身可启动范围的工作流。',
+        definitionExceedsAuthority: '代理无法保存或启动权限超出其自身的工作流。请自行保存或启动，或为该代理设置更宽的权限模式。',
         sourceUnavailable: '此工作流不可用，因此其触发器无法运行。',
         placementCannotReadPrivateSessionPreset: '请选择能够打开此工作流所用私有会话预设的机器。',
         placementRequiresSessionMachine: '请为读取会话内容的步骤选择该会话所在的机器。',

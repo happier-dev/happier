@@ -25872,7 +25872,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         policyDeniedField: 'As definições do teu agente não permitem a definição pedida para trabalho iniciado por um agente.',
         permissionExceedsCeiling: 'Isto precisa de mais permissões do que o agente que o iniciou tem.',
         workDepthExceeded: 'Isto ultrapassaria o teu limite de delegação. Faz o trabalho nesta sessão ou aumenta o limite em Definições › Delegação.',
-        definitionExceedsAuthority: 'O agente não pode guardar um fluxo de trabalho que possa fazer mais do que o próprio agente pode iniciar.',
+        definitionExceedsAuthority: 'Um agente não pode guardar nem iniciar um fluxo de trabalho que possa fazer mais do que ele próprio. Guarde-o ou inicie-o você mesmo, ou dê ao agente um modo de permissões mais amplo.',
         sourceUnavailable: 'Este fluxo de trabalho está indisponível, pelo que os seus acionadores não podem ser executados.',
         placementCannotReadPrivateSessionPreset: 'Escolhe uma máquina que possa abrir a predefinição privada de sessão usada neste fluxo de trabalho.',
         placementRequiresSessionMachine: 'Escolha a máquina da sessão para os passos que leem o conteúdo dela.',

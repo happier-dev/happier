@@ -25904,7 +25904,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         policyDeniedField: 'La configuració del teu agent no permet el paràmetre demanat per a la feina que inicia un agent.',
         permissionExceedsCeiling: 'Això necessita més permisos dels que té l’agent que ho ha iniciat.',
         workDepthExceeded: 'Això superaria el teu límit de delegació. Fes-ho en aquesta sessió o augmenta el límit a Configuració › Delegació.',
-        definitionExceedsAuthority: 'L’agent no pot desar un flux de treball que pugui fer més del que l’agent mateix pot iniciar.',
+        definitionExceedsAuthority: 'Un agent no pot desar ni iniciar un flux de treball que pugui fer més que el mateix agent. Desa’l o inicia’l tu, o dona a l’agent un mode de permisos més ampli.',
         sourceUnavailable: 'Aquest flux de treball no està disponible, de manera que els seus activadors no es poden executar.',
         placementCannotReadPrivateSessionPreset: 'Tria una màquina que pugui obrir el preajust privat de sessió que fa servir aquest flux de treball.',
         placementRequiresSessionMachine: 'Tria la màquina de la sessió per als passos que en llegeixen el contingut.',

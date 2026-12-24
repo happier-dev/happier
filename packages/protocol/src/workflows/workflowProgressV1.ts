@@ -1170,7 +1170,7 @@ const workflowProblemCopy = {
   policyDeniedField: { key: 'workflows.problem.policyDeniedField', text: "Your agent settings do not allow the requested setting for work an agent starts." },
   permissionExceedsCeiling: { key: 'workflows.problem.permissionExceedsCeiling', text: "This needs more permission than the agent that started it has." },
   workDepthExceeded: { key: 'workflows.problem.workDepthExceeded', text: "This would go deeper than your delegation limit. Do it in this session, or raise the limit in Settings › Delegation." },
-  definitionExceedsAuthority: { key: 'workflows.problem.definitionExceedsAuthority', text: "The agent cannot save a workflow that could do more than the agent itself can start." },
+  definitionExceedsAuthority: { key: 'workflows.problem.definitionExceedsAuthority', text: "An agent can’t save or start a workflow that may do more than the agent itself. Save or start it yourself, or give the agent a wider permission mode." },
   needsRepair: { key: 'workflows.problem.needsRepair', text: "This workflow has settings that need repairing before it can run." },
   targetUnavailable: { key: 'workflows.problem.targetUnavailable', text: "The machine or agent this workflow needs is not available right now." },
   githubWebhookHomeUnreachable: { key: 'workflows.problem.githubWebhookHomeUnreachable', text: "GitHub can’t reach this Home. Make the Home reachable, deploy manually, or ask an agent to deploy." },

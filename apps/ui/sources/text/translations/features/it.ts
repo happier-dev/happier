@@ -25887,7 +25887,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         policyDeniedField: 'Le impostazioni del tuo agente non consentono l’impostazione richiesta per il lavoro avviato da un agente.',
         permissionExceedsCeiling: 'Servono più autorizzazioni di quelle possedute dall’agente che lo ha avviato.',
         workDepthExceeded: 'Questo supererebbe il tuo limite di delega. Fallo in questa sessione oppure aumenta il limite in Impostazioni › Delega.',
-        definitionExceedsAuthority: 'L’agente non può salvare un flusso di lavoro che potrebbe fare più di quanto l’agente stesso può avviare.',
+        definitionExceedsAuthority: 'Un agente non può salvare né avviare un flusso di lavoro che può fare più dell’agente stesso. Salvalo o avvialo tu, oppure dai all’agente una modalità di autorizzazione più ampia.',
         sourceUnavailable: 'Questo flusso di lavoro non è disponibile, quindi i suoi trigger non possono essere eseguiti.',
         placementCannotReadPrivateSessionPreset: 'Scegli una macchina che possa aprire il preset di sessione privato usato da questo flusso di lavoro.',
         placementRequiresSessionMachine: 'Scegli la macchina della sessione per i passaggi che ne leggono il contenuto.',
