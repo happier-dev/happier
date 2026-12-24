@@ -54,7 +54,7 @@ export function OverviewFacts({ targetKey }: Readonly<{ targetKey: string }>) {
           showLabel
             label={translate(
               'plugins.database.activity.connections',
-              'Connections',
+              'Other connections',
             )}
             value={unknown}
           />

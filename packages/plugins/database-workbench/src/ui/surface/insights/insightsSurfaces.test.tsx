@@ -1014,11 +1014,11 @@ describe('Database Insights surfaces', () => {
       }
       const summary = (await page.queryAllByRole('group')).map(group => group.name);
       if (isPage) {
-        expect(summary).toContain(`Connections sampled: ${WORKBENCH_DISPLAY_PAGE_ROWS}, 1 waiting · ${WORKBENCH_DISPLAY_PAGE_ROWS - 2} idle · 1 idle in a transaction`);
+        expect(summary).toContain(`Other connections sampled: ${WORKBENCH_DISPLAY_PAGE_ROWS}, 1 waiting · ${WORKBENCH_DISPLAY_PAGE_ROWS - 2} idle · 1 idle in a transaction`);
         expect(summary).toContain('Waiting on others in this sample: 1');
         expect(summary).toContain('Longest running in this sample: 6:12, Idle in a transaction');
       } else {
-        expect(summary).toContain('Connections: 2, 1 waiting · 1 idle in a transaction');
+        expect(summary).toContain('Other connections: 2, 1 waiting · 1 idle in a transaction');
         expect(summary).toContain('Waiting on others: 1');
       }
     } finally {

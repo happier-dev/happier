@@ -143,7 +143,7 @@ function waitText(view: SessionView, translate: PluginTranslate): string {
 }
 
 /**
- * The Connections metric: how many sessions, and how they split (working, waiting, idle, idle in a transaction). Activity and
+ * The connections metric: how many sessions besides Happier's own, and how they split (working, waiting, idle, idle in a transaction). Activity and
  * the database Overview draw this one metric.
  */
 export function ConnectionsMetric({ observation }: Readonly<{ observation: ActivityObservation }>) {
@@ -188,8 +188,8 @@ export function ConnectionsMetric({ observation }: Readonly<{ observation: Activ
       size="stat"
       showLabel
       label={observation.completeness.complete
-        ? translate('plugins.database.activity.connections', 'Connections')
-        : translate('plugins.database.activity.connectionsSampled', 'Connections sampled')}
+        ? translate('plugins.database.activity.connections', 'Other connections')
+        : translate('plugins.database.activity.connectionsSampled', 'Other connections sampled')}
       value={String(sessions.length)}
       {...(breakdown ? { caption: breakdown } : {})}
     />

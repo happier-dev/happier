@@ -9,7 +9,7 @@ export function compileMariaDbActivityStatsV1(operation: ActivityRead, lockWaits
     const parameters = [...(activityKey === undefined ? [] : [activityKey]), page.rows + 1, page.offset ?? 0];
     return statsSqlPlan('mysql', operation, { sql: `WITH requested AS (
         SELECT ID, STATE, COMMAND FROM information_schema.PROCESSLIST
-        WHERE DB=DATABASE() ${activityKey === undefined ? '' : 'AND ID=?'}
+        WHERE DB=DATABASE() AND ID<>CONNECTION_ID() ${activityKey === undefined ? '' : 'AND ID=?'}
         ORDER BY ID LIMIT ? OFFSET ?
     )
     SELECT CAST(r.ID AS CHAR) AS \`key\`, r.STATE AS state, r.COMMAND AS wait_class
@@ -85,7 +85,7 @@ export function compileMysqlActivityStatsV1(operation: ActivityRead, metadataVis
             FROM performance_schema.threads t
             ${metadataVisible ? 'LEFT JOIN metadata_participants m ON m.thread_id=t.THREAD_ID' : ''}
             WHERE (t.PROCESSLIST_DB=DATABASE()${metadataVisible ? ' OR m.thread_id IS NOT NULL' : ''})
-                ${activityKey === undefined ? '' : 'AND t.THREAD_ID=?'}
+                AND NOT (t.PROCESSLIST_ID<=>CONNECTION_ID()) ${activityKey === undefined ? '' : 'AND t.THREAD_ID=?'}
             ORDER BY t.THREAD_ID LIMIT ? OFFSET ?
         )
         SELECT CAST(r.thread_id AS CHAR) AS \`key\`, r.state, r.wait_class, e.EVENT_NAME AS wait_event,

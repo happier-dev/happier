@@ -3181,7 +3181,7 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.getByRole('group', { name: 'Size: 412 MB' })).toBeTruthy();
       expect(await fixture.getByRole('group', { name: 'Statement statistics: Off, Needs pg_stat_statements' })).toBeTruthy();
       expect(retainAutoRefresh.mock.calls).toEqual([[{ intervalMs: 0 }]]);
-      const sampleName = `Connections sampled: ${WORKBENCH_DISPLAY_PAGE_ROWS}, ${WORKBENCH_DISPLAY_PAGE_ROWS} idle`;
+      const sampleName = `Other connections sampled: ${WORKBENCH_DISPLAY_PAGE_ROWS}, ${WORKBENCH_DISPLAY_PAGE_ROWS} idle`;
       expect(await fixture.getByRole('group', { name: sampleName })).toBeTruthy();
       const statementSample = executeAction.mock.calls.map(([call]) => call.input)
         .find(input => typeof input === 'object' && input !== null && 'request' in input

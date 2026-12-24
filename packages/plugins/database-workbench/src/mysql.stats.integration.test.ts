@@ -91,9 +91,12 @@ describe.skipIf(!address)('MySQL stats against a real engine', () => {
         const size = await read({ kind: 'stats.read', group: 'size', selection: {} });
         expect(size).toMatchObject({ status: 'available', group: 'size', data: { measurement: 'table_bytes_estimate' } });
         if (size.status === 'available' && size.group === 'size') expect(BigInt(size.data.bytes)).toBeGreaterThan(0n);
-        const activity = await read({ kind: 'stats.read', group: 'activity', selection: { page: { rows: 100 } } });
-        expect(activity).toMatchObject({ status: 'available', group: 'activity', scope: { database } });
-        if (activity.status === 'available' && activity.group === 'activity') expect(activity.data.length).toBeGreaterThan(0);
+        const app = await openDatabase();
+        try {
+            const appKey = await threadKey(app);
+            expect(await read(activity)).toMatchObject({ status: 'available', group: 'activity', scope: { database },
+                data: [{ key: appKey }] });
+        } finally { await app.end(); }
     });
 
     it('reports the cross-database write-lock holder blocking a queued rename', async () => {

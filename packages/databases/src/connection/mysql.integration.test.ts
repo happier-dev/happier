@@ -149,8 +149,9 @@ for (const fixture of workbenchFixtures) {
                     } else {
                         expect(result).toMatchObject({ observation: { status: 'available' } });
                     }
-                    if (request.group === 'activity' && fixture.client === 'mariadb') {
-                        expect(result).toMatchObject({ observation: { coverage: { status: 'partial' }, data: [expect.objectContaining({ key: expect.any(String) })] } });
+                    if (request.group === 'activity') {
+                        expect(result).toMatchObject({ observation: { data: [],
+                            ...(fixture.client === 'mariadb' ? { coverage: { status: 'partial' } } : {}) } });
                     }
                     if (request.group === 'tables' && !fixture.instrumentation) {
                         expect(result).toMatchObject({ observation: { coverage: { status: 'partial', reasons: ['instrumentation_disabled'] }, data: [{ relation }] } });
@@ -168,7 +169,7 @@ for (const fixture of workbenchFixtures) {
                     try {
                         expect(await reader.execute(activity)).toMatchObject({ ok: true, observation: { status: 'available',
                             coverage: { status: 'partial', reasons: ['partial_observation', 'visibility_restricted'] },
-                            data: [{ key: expect.stringMatching(/^\d+$/u), blockingKeys: [] }],
+                            data: [],
                         } });
                     } finally { await reader.close(); }
                     const holder = await createConnection(login);
