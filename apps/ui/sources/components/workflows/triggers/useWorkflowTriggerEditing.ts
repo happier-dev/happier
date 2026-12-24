@@ -69,6 +69,8 @@ export type WorkflowTriggerEditing = Readonly<{
     valuesNeedSetup: boolean;
     intendedTriggers: readonly WorkflowIntendedTriggerV1[] | undefined;
     setDraft: (next: WorkflowTriggerDraft) => void;
+    /** Fills in what an unsaved Workflow opens with: Save writes it, but it isn't an edit yet. */
+    startWith: (draft: WorkflowTriggerDraft) => void;
     captureSnapshot: (draftOverride?: WorkflowTriggerDraft, loadedDefinition?: Readonly<{
         triggerId: AutomationTriggerId;
         revision: number;
@@ -77,7 +79,12 @@ export type WorkflowTriggerEditing = Readonly<{
     restoreSnapshot: (snapshot: WorkflowTriggerSnapshot, intent?: 'restore' | 'edit') => WorkflowTriggerSnapshot | null;
     /** The workflow's Where changed: triggers that ran there move with it. Returns the snapshot now in the draft. */
     followWhere: (snapshot: WorkflowTriggerSnapshot, before: WorkflowTriggerProjectV1 | null, next: WorkflowTriggerProjectV1 | null) => WorkflowTriggerSnapshot;
+    /** Something here still has to be written by Save, the triggers an unsaved Workflow opened with included. */
     dirty: boolean;
+    /** What the page opened with, before any edit: nothing for a saved Workflow. */
+    starting: Readonly<{ draft: WorkflowTriggerDraft; incomplete: WorkflowTriggerIncomplete }>;
+    /** Whether the person's triggers differ from `starting`; reads the latest draft, also between renders. */
+    isEdited: (incomplete?: WorkflowTriggerIncomplete) => boolean;
     /** Triggers on screen but not complete yet: the When card and the Sentence view show the same ones. */
     incomplete: WorkflowTriggerIncomplete;
     /** All authored When rows are configured; Save must not discard unfinished intent. */
@@ -118,6 +125,8 @@ export function useWorkflowTriggerEditing(params: Readonly<{
     sessionIntake?: Readonly<{ subject: Readonly<{ sessionId: string }> }>;
     accountLifetime?: ServerAccountScopeLifetime | null;
     initialIncomplete?: WorkflowTriggerIncomplete;
+    /** `initialIncomplete` was typed on the page before this one, so it already counts as an edit. */
+    initialIncompleteEdited?: boolean;
 }>): WorkflowTriggerEditing {
     const activeScope = useActiveServerAccountScope();
     const scope = params.accountLifetime === undefined ? activeScope : params.accountLifetime?.scope ?? null;
@@ -143,12 +152,13 @@ export function useWorkflowTriggerEditing(params: Readonly<{
             && matchesWorkflowTriggerQuery(workflowQueryKey, candidate) === true) ?? null;
     const set = params.definitionId === null && accepted ? accepted.set : listedSet;
     const pendingSave = React.useRef<Readonly<{ identity: object; draft: WorkflowTriggerDraft }> | null>(null);
-    const [state, setState] = React.useState(() => ({ identity, draft: EMPTY_WORKFLOW_TRIGGER_DRAFT, scheduleModes: EMPTY_SCHEDULE_MODE_CHOICES }));
+    const [state, setState] = React.useState(() => ({ identity, draft: EMPTY_WORKFLOW_TRIGGER_DRAFT, start: EMPTY_WORKFLOW_TRIGGER_DRAFT, scheduleModes: EMPTY_SCHEDULE_MODE_CHOICES }));
     const draft = state.identity === identity ? state.draft : EMPTY_WORKFLOW_TRIGGER_DRAFT;
     const scheduleModeChoices = state.identity === identity ? state.scheduleModes : EMPTY_SCHEDULE_MODE_CHOICES;
     const updateScheduleModes = React.useCallback<WorkflowTriggerScheduleModes['onChange']>((update) => {
         if (identityRef.current !== identity) return;
         setState(current => ({ identity, draft: current.identity === identity ? current.draft : EMPTY_WORKFLOW_TRIGGER_DRAFT,
+            start: current.identity === identity ? current.start : EMPTY_WORKFLOW_TRIGGER_DRAFT,
             scheduleModes: update(current.identity === identity ? current.scheduleModes : EMPTY_SCHEDULE_MODE_CHOICES) }));
     }, [identity]);
     const scheduleModes = React.useMemo(() => ({ state: scheduleModeChoices, onChange: updateScheduleModes }),
@@ -160,24 +170,34 @@ export function useWorkflowTriggerEditing(params: Readonly<{
             && !('triggerDefinitionEnvelope' in row.trigger) && row.trigger.subject === undefined)
             ? undefined : params.lifetimeSession ?? (params.sessionIntake ? { sessionId: params.sessionIntake.subject.sessionId } : undefined);
     const initialIncomplete = params.initialIncomplete ?? EMPTY_WORKFLOW_TRIGGER_INCOMPLETE;
-    const [incompleteState, setIncompleteState] = React.useState(() => ({ identity, value: initialIncomplete }));
+    const [incompleteState, setIncompleteState] = React.useState(() => ({ identity, value: initialIncomplete, start: initialIncomplete }));
     const incomplete = incompleteState.identity === identity ? incompleteState.value : initialIncomplete;
     const updateIncomplete = React.useCallback((update: (current: WorkflowTriggerIncomplete) => WorkflowTriggerIncomplete) => {
         if (identityRef.current !== identity) return;
-        setIncompleteState((current) => ({ identity, value: update(current.identity === identity ? current.value : initialIncomplete) }));
+        setIncompleteState((current) => ({ identity, value: update(current.identity === identity ? current.value : initialIncomplete),
+            start: current.identity === identity ? current.start : initialIncomplete }));
     }, [identity, initialIncomplete]);
+    // Once the Workflow is saved, every trigger not written yet is unsaved work, wherever it came from.
+    const unsaved = params.definitionId === null && accepted === null;
+    const startDraft = unsaved && state.identity === identity ? state.start : EMPTY_WORKFLOW_TRIGGER_DRAFT;
+    const startIncomplete = !unsaved || params.initialIncompleteEdited ? EMPTY_WORKFLOW_TRIGGER_INCOMPLETE
+        : incompleteState.identity === identity ? incompleteState.start : initialIncomplete;
+    const starting = React.useMemo(() => ({ draft: startDraft, incomplete: startIncomplete }), [startDraft, startIncomplete]);
     const eventProjection = React.useMemo(() => params.definitionId !== null && status !== 'ready'
         ? undefined : projectWorkflowTriggerEvents(set, draft), [params.definitionId, status, set, draft]);
     const mounted = React.useRef(true);
     React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
     const stateRef = React.useRef({ identity, set, draft, projectTarget: params.projectTarget, lifetimeSession });
     stateRef.current = { identity, set, draft, projectTarget: params.projectTarget, lifetimeSession };
-    const setDraft = React.useCallback((next: WorkflowTriggerDraft) => {
+    const replaceDraft = React.useCallback((next: WorkflowTriggerDraft, start?: WorkflowTriggerDraft) => {
         if (identityRef.current !== identity) return;
         stateRef.current = { ...stateRef.current, draft: next };
         setState(current => ({ identity, draft: next,
+            start: start ?? (current.identity === identity ? current.start : EMPTY_WORKFLOW_TRIGGER_DRAFT),
             scheduleModes: current.identity === identity ? current.scheduleModes : EMPTY_SCHEDULE_MODE_CHOICES }));
     }, [identity]);
+    const setDraft = React.useCallback((next: WorkflowTriggerDraft) => replaceDraft(next), [replaceDraft]);
+    const startWith = React.useCallback((next: WorkflowTriggerDraft) => replaceDraft(next, next), [replaceDraft]);
     const rowIdentities = React.useMemo(() => {
         const knownDefinitions: WorkflowTriggerKnownDefinitions = new Map();
         return {
@@ -203,6 +223,9 @@ export function useWorkflowTriggerEditing(params: Readonly<{
         return captureWorkflowTriggerSnapshot(latest.set, draftOverride ?? latest.draft, identify, rowIdentities.knownDefinitions);
     }, [identity, identify, rowIdentities]);
     const readDraft = React.useCallback(() => stateRef.current.draft, []);
+    const isEdited = React.useCallback((current: WorkflowTriggerIncomplete = incomplete) =>
+        !sameStrictJsonValue(stateRef.current.draft, starting.draft, { omitUndefinedObjectMembers: true })
+        || !sameStrictJsonValue(current, starting.incomplete, { omitUndefinedObjectMembers: true }), [incomplete, starting]);
     const restoreSnapshot = React.useCallback((snapshot: WorkflowTriggerSnapshot, intent: 'restore' | 'edit' = 'restore') => {
         if (identityRef.current !== identity) return null;
         const pending = pendingSave.current;
@@ -337,7 +360,7 @@ export function useWorkflowTriggerEditing(params: Readonly<{
     const valuesNeedSetup = [...incomplete.pending.map((row) => row.when), ...Object.values(incomplete.edits)]
         .some((when) => when.kind === 'pluginEvent' || when.kind === 'action');
     const complete = incomplete.pending.length === 0 && Object.keys(incomplete.edits).length === 0;
-    return { set, acceptedRevision: accepted ? accepted.set?.revision ?? null : undefined, lifetimeSession, draft, scheduleModes, readDraft, triggerEvents: eventProjection?.triggerEvents, valuesNeedSetup, intendedTriggers: eventProjection?.intendedTriggers, setDraft, captureSnapshot, restoreSnapshot, followWhere, status, retry,
+    return { set, acceptedRevision: accepted ? accepted.set?.revision ?? null : undefined, lifetimeSession, draft, scheduleModes, readDraft, triggerEvents: eventProjection?.triggerEvents, valuesNeedSetup, intendedTriggers: eventProjection?.intendedTriggers, setDraft, startWith, starting, isEdited, captureSnapshot, restoreSnapshot, followWhere, status, retry,
         dirty: !complete || isWorkflowTriggerDraftDirty(draft), incomplete, complete,
         updateIncomplete, summary, hasTriggerRow, save };
 }

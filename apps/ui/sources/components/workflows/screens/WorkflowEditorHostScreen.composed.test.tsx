@@ -55,7 +55,7 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 import { WorkflowEditorHostScreen, type WorkflowEditorSource } from './WorkflowEditorHostScreen';
 import { WorkflowEditorBody } from './WorkflowEditorBody';
 import { WorkflowRunComposer } from '../run/WorkflowRunComposer';
-import { insertWorkflowStarterExample, type WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import { createWorkflowEditorDraft, insertWorkflowStarterExample, type WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { removeWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { createPullRequestReviewWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/pullRequestReview';
@@ -4710,6 +4710,53 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(definitionActions.create).not.toHaveBeenCalled();
         expect(definitionActions.update).not.toHaveBeenCalled();
         expect(editorAutomations.creates).toHaveLength(0);
+        await screen.unmount();
+    });
+    it.each(['blank', 'starter with a schedule', 'starter with an event', 'draft with a schedule'] as const)(
+        'asks about unsaved changes only after the first edit (%s)', async kind => {
+        const schedule = { kind: 'schedule', enabled: true,
+            schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: null } } as const;
+        const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'new',
+            ...(kind === 'starter with a schedule' ? { exampleKey: 'restore-drill' }
+                : kind === 'starter with an event' ? { exampleKey: 'investigate-new-sentry-issue' }
+                : kind === 'draft with a schedule' ? { definitionDraftSeedId: storeWorkflowDefinitionDraftSeed({
+                    name: 'Prepared by an Agent', definition: createWorkflowDefinitionFixture(), trigger: schedule }) } : {}) }} />);
+        const readTriggers = () => {
+            const section = readBodyProps()!.triggersSection;
+            if (!React.isValidElement<React.ComponentProps<typeof WorkflowTriggerSection>>(section)) throw new Error('Expected trigger editor');
+            return section.props;
+        };
+        const asks = () => getActiveUnsavedChangesGuard()?.isDirtyRef.current ?? false;
+        const started = { adds: readTriggers().draft.adds, pending: readTriggers().incomplete!.state.pending };
+        expect(started.adds).toHaveLength(kind.endsWith('schedule') ? 1 : 0);
+        expect(started.pending).toHaveLength(kind === 'starter with an event' ? 1 : 0);
+        expect(asks()).toBe(false);
+
+        // Taking away the trigger it came with, or adding one, is an edit.
+        await act(async () => {
+            if (started.pending.length > 0) readTriggers().incomplete!.onChange(() => ({ pending: [], edits: {} }));
+            else readTriggers().onChangeDraft(editWorkflowTriggerDraft(readTriggers().draft, started.adds.length > 0
+                ? { kind: 'discardAdd', clientId: started.adds[0]!.clientId } : { kind: 'add', clientId: 'own-schedule', trigger: schedule }));
+        });
+        expect(asks()).toBe(true);
+
+        // Leaving without the edits brings back what it opened with, and that asks nothing again.
+        let left = false;
+        await act(async () => { void runGuardedNavigation(() => { left = true; }); });
+        expect(left).toBe(false);
+        await pressAlertButton('destructive');
+        expect(left).toBe(true);
+        expect(readTriggers().draft.adds).toEqual(started.adds);
+        expect(readTriggers().incomplete!.state.pending).toEqual(started.pending);
+        expect(asks()).toBe(false);
+        await screen.unmount();
+    });
+    it('still asks about triggers a person typed before opening the full editor', async () => {
+        const draft = createWorkflowEditorDraft({ draftId: 'typed-draft' });
+        const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'new',
+            definitionDraftSeedId: storeWorkflowDefinitionDraftSeed({ name: 'Typed', draft,
+                incompleteTriggers: { pending: [{ clientId: 'typed', when: { kind: 'schedule', schedule: null, expression: '', timezone: null } }], edits: {} } }) }} />);
+        expect(getActiveUnsavedChangesGuard()?.isDirtyRef.current).toBe(true);
         await screen.unmount();
     });
 

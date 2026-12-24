@@ -946,7 +946,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const triggers = useWorkflowTriggerEditing({ definitionId: editableDefinitionId, sourceKey: authoringSourceKey, projectTarget,
         ...(definitionDraftSeed?.lifetimeSession === undefined ? {} : { lifetimeSession: definitionDraftSeed.lifetimeSession }),
         ...(definitionDraftSeed?.startContext?.session === undefined ? {} : { sessionIntake: definitionDraftSeed.startContext.session }),
-        accountLifetime, initialIncomplete, scheduleEnvironment: definitionDraftSeed?.scheduleEnvironment,
+        accountLifetime, initialIncomplete, initialIncompleteEdited: definitionDraftSeed?.draft !== undefined, scheduleEnvironment: definitionDraftSeed?.scheduleEnvironment,
         shareDeployTrigger: definitionDraftSeed?.shareDeployTrigger });
     React.useEffect(() => {
         if (seededContextualTargetRef.current) return;
@@ -977,6 +977,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         if (privateSeedWithdrawn || saved !== null) return;
         if (definitionDraftSeed?.triggers !== undefined) {
             triggers.restoreSnapshot(definitionDraftSeed.triggers);
+            // Beside a draft they are the person's own edits, carried over from the page before.
+            if (definitionDraftSeed.draft === undefined) triggers.startWith(triggers.readDraft());
             return;
         }
         if (newSessionSeed !== null && newSessionSeed.triggers.length > 0) {
@@ -988,10 +990,11 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         }
         const trigger = definitionDraftSeed?.trigger ?? catalogExample?.trigger;
         if (trigger === undefined) return;
-        triggers.setDraft(editWorkflowTriggerDraft(EMPTY_WORKFLOW_TRIGGER_DRAFT, { kind: 'add', clientId: randomUUID(), trigger,
+        triggers.startWith(editWorkflowTriggerDraft(EMPTY_WORKFLOW_TRIGGER_DRAFT, { kind: 'add', clientId: randomUUID(), trigger,
             ...(definitionDraftSeed?.payloadSchema === undefined ? {} : { payloadSchema: definitionDraftSeed.payloadSchema }) }));
     }, [initializationKey, definitionDraftSeed?.trigger, definitionDraftSeed?.payloadSchema, definitionDraftSeed?.triggers,
-        catalogExample?.trigger, newSessionSeed, privateSeedWithdrawn, saved?.definitionId, triggers.setDraft, triggers.restoreSnapshot]);
+        definitionDraftSeed?.draft, catalogExample?.trigger, newSessionSeed, privateSeedWithdrawn, saved?.definitionId, triggers.setDraft,
+        triggers.startWith, triggers.readDraft, triggers.restoreSnapshot]);
     {
         const current = draftStore.get();
         snapshotRef.current = current === null ? null : { draft: current, description, projectTarget, executionTarget,
@@ -1044,7 +1047,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         // Callers update the trigger draft first; onUseExample must preserve this ordering.
         const current = deviceDraftBasisRef.current;
         const basis = current?.key === deviceDraft.key ? current.draft : undefined;
-        const triggerDirty = triggersChanged || isWorkflowTriggerDraftDirty(triggers.readDraft())
+        const triggersEdited = triggers.isEdited(snapshot.incompleteTriggers);
+        const triggerDirty = triggersChanged || triggersEdited || isWorkflowTriggerDraftDirty(triggers.readDraft())
             || snapshot.incompleteTriggers.pending.length > 0 || Object.keys(snapshot.incompleteTriggers.edits).length > 0;
         // Recovery follows unsaved intent. Returning to the accepted baseline
         // must retire the old revision before a later saved update can advance it.
@@ -1052,8 +1056,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             && snapshot.description === savedDescriptionRef.current
             && pluginJsonValuesEqual(snapshot.projectTarget, savedProjectTargetRef.current)
             && snapshot.executionTarget === savedExecutionTargetRef.current
-            && !isWorkflowTriggerDraftDirty(triggers.readDraft())
-            && snapshot.incompleteTriggers.pending.length === 0 && Object.keys(snapshot.incompleteTriggers.edits).length === 0) {
+            && !triggersEdited) {
             void clearDeviceDraft();
             return;
         }
@@ -2092,15 +2095,16 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         requests: actionFieldRequests.requests,
     });
 
+    const triggersEdited = triggers.isEdited();
     const readDraftDirty = (documentDraft: WorkflowEditorDraft | null, documentDescription: string) => documentDraft !== null
         && (projectTargetDirty || executionTarget !== savedExecutionTargetRef.current || saveConflict !== null
             || saveFailure !== undefined || (canEditDefinition && (definitionHasChanges(documentDraft) || documentDescription !== savedDescriptionRef.current || retargetFailed))
-            || (canManagePersonalTriggers && triggers.dirty));
+            || (canManagePersonalTriggers && triggersEdited));
     const hasDraft = useWorkflowEditorSelector(draftStore, readHasDraft);
     const routeDraftDirty = hasDraft
         && (projectTargetDirty || executionTarget !== savedExecutionTargetRef.current || saveConflict !== null || saveFailure !== undefined
             || (canEditDefinition && (definitionDraftDirty || descriptionDraftDirty || retargetFailed))
-            || (canManagePersonalTriggers && triggers.dirty));
+            || (canManagePersonalTriggers && triggersEdited));
     // Initial hydration, pushed saved content and Agent snapshots share one
     // adoption decision. Read dirty state when the read settles, not when it starts.
     const acceptSavedRevision = useEventCallback((revision: Pick<Awaited<ReturnType<typeof getWorkflowDefinition>>,
@@ -2466,7 +2470,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         else router.replace(collectionHref as never);
     }, [collectionHref, router]);
     const { reset: resetHistory } = history;
-    const { captureSnapshot: captureTriggerSnapshot, setDraft: setTriggerDraft, updateIncomplete: updateIncompleteTriggers } = triggers;
+    const { captureSnapshot: captureTriggerSnapshot, setDraft: setTriggerDraft, updateIncomplete: updateIncompleteTriggers, starting: startingTriggers } = triggers;
     const discardDepartingDraft = React.useCallback(() => {
         const baseline = savedDraftRef.current ?? initialDraftBaselineRef.current;
         const before = snapshotRef.current;
@@ -2476,20 +2480,20 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         // the host's edits and recovery history, not only the guard's dirty ref.
         snapshotRef.current = { ...before, draft: baseline, description: savedDescriptionRef.current,
             projectTarget: savedProjectTargetRef.current,
-            triggers: captureTriggerSnapshot(EMPTY_WORKFLOW_TRIGGER_DRAFT), incompleteTriggers: EMPTY_WORKFLOW_TRIGGER_INCOMPLETE };
+            triggers: captureTriggerSnapshot(startingTriggers.draft), incompleteTriggers: startingTriggers.incomplete };
         setDraft(baseline);
         setDescription(savedDescriptionRef.current);
         setProjectTarget(savedProjectTargetRef.current);
         setExecutionTarget(savedExecutionTargetRef.current);
-        setTriggerDraft(EMPTY_WORKFLOW_TRIGGER_DRAFT);
-        updateIncompleteTriggers(() => EMPTY_WORKFLOW_TRIGGER_INCOMPLETE);
+        setTriggerDraft(startingTriggers.draft);
+        updateIncompleteTriggers(() => startingTriggers.incomplete);
         resetHistory();
         setSelection(EMPTY_WORKFLOW_EDITOR_VIEW_STATE);
         setHighlightedBlockIds(NO_HIGHLIGHTED_BLOCKS);
         setSaveConflict(null);
         setSaveFailure(undefined);
         setRetargetFailed(false);
-    }, [captureTriggerSnapshot, clearDeviceDraft, resetHistory, setTriggerDraft, updateIncompleteTriggers]);
+    }, [captureTriggerSnapshot, clearDeviceDraft, resetHistory, setTriggerDraft, startingTriggers, updateIncompleteTriggers]);
     const captureDraftDecisionCurrentness = React.useCallback(() => {
         const lifetime = accountLifetime;
         const sourceIsCurrent = captureSourceGeneration();
