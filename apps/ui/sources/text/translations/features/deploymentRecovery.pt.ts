@@ -128,7 +128,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   backup_destination_changed: "Esta cópia de segurança está num destino anterior, que as definições atuais não abrem. Volte primeiro a esse destino ou reverta apenas o código.",
   backup_repository_reseal_required: "Guarde novamente as definições de cópia de segurança para dar ao controlador atual acesso ao repositório e tente novamente.",
   backup_source_not_running: "Nada foi copiado, porque os serviços que têm os dados não estão em execução. Coloque-os para funcionar de novo ou retire-os nas configurações de backup.",
-  backup_service_not_running: "Sem backup: {service} (não está em execução). Coloque-o para funcionar de novo ou retire-o nas configurações de backup.",
+  backup_service_not_running: "Sem backup: {service} (não está em execução ou reinicia continuamente). Coloque-o para funcionar de novo ou retire-o nas configurações de backup.",
   backup_failed: "A cópia de segurança falhou. Verifique o destino e as credenciais antes de a executar novamente.",
   backup_repository_missing: "A pasta ou o bucket de cópias já não tem nenhuma cópia. Se estiver noutro disco, ligue esse disco e tente novamente. Caso contrário, configure novamente as cópias para começar outras nesse local.",
   backup_integrity_failed: "Não foi possível verificar a cópia de segurança. Veja os detalhes e escolha uma cópia verificada antes de restaurar.",

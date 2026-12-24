@@ -128,7 +128,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   backup_destination_changed: "This backup is in an earlier backup destination, which the current settings don't open. Change the destination back first, or roll back the code only.",
   backup_repository_reseal_required: "Save your backup settings again to give the current controller access to the repository, then retry.",
   backup_source_not_running: "Nothing was backed up, because the services that hold the data aren't running. Get them running again, or leave them out in the backup settings.",
-  backup_service_not_running: "Not backed up: {service} (not running). Get it running again, or leave it out in the backup settings.",
+  backup_service_not_running: "Not backed up: {service} (not running, or it keeps restarting). Get it running again, or leave it out in the backup settings.",
   backup_failed: "The backup failed. Check the backup destination and credentials before running it again.",
   backup_repository_missing: "The backup folder or bucket has no backups any more. If it is on another disk, connect that disk and try again. Otherwise set up backups again to start new ones there.",
   backup_integrity_failed: "The backup could not be verified. Check its details and choose a verified backup before restoring.",

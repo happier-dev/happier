@@ -128,7 +128,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   backup_destination_changed: "Ta kopia zapasowa jest w poprzednim miejscu docelowym, którego bieżące ustawienia nie otwierają. Najpierw wróć do tego miejsca albo cofnij tylko kod.",
   backup_repository_reseal_required: "Zapisz ponownie ustawienia kopii zapasowych, aby dać bieżącemu kontrolerowi dostęp do repozytorium, i spróbuj jeszcze raz.",
   backup_source_not_running: "Nic nie zapisano w kopii, bo usługi z danymi nie działają. Uruchom je ponownie albo pomiń je w ustawieniach kopii zapasowych.",
-  backup_service_not_running: "Brak kopii zapasowej: {service} (nie działa). Uruchom usługę ponownie albo pomiń ją w ustawieniach kopii zapasowych.",
+  backup_service_not_running: "Brak kopii zapasowej: {service} (nie działa albo ciągle uruchamia się ponownie). Uruchom usługę ponownie albo pomiń ją w ustawieniach kopii zapasowych.",
   backup_failed: "Kopia zapasowa nie powiodła się. Sprawdź jej miejsce docelowe i dane logowania, zanim uruchomisz ją ponownie.",
   backup_repository_missing: "W folderze lub zasobniku kopii nie ma już żadnych kopii. Jeśli jest na innym dysku, podłącz ten dysk i spróbuj ponownie. W przeciwnym razie skonfiguruj kopie od nowa, aby zacząć tam nowe.",
   backup_integrity_failed: "Nie udało się zweryfikować kopii zapasowej. Sprawdź jej szczegóły i wybierz zweryfikowaną kopię przed przywróceniem.",

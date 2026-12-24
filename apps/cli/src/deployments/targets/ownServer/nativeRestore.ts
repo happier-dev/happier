@@ -117,6 +117,13 @@ function restoreServices(input: NativeRestoreServiceInput) {
             lifecycle(name);
             return services.get(name)!.native.settledHealth({ signal: input.context.operation.signal, justStarted });
         },
+        async someKeepRestarting(names: readonly string[]): Promise<boolean> {
+            const answers = await Promise.all(names.map(async name => {
+                lifecycle(name);
+                return services.get(name)!.native.keepsRestarting({ signal: input.context.operation.signal });
+            }));
+            return answers.includes(true);
+        },
         async readRunning(names: readonly string[]): Promise<string[] | null> {
             // Every read borrows the admitted native project until it settles.
             const signal = input.context.operation.signal;
@@ -447,8 +454,10 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
                     if (!mounted.some(service => service.name === source.service)) return unsupported();
                     const writable = mounted.filter(service => service.mounts.some(mount =>
                         mount.type === 'volume' && mount.source === source.volume && !mount.readOnly));
-                    const writers = await services.readRunning(writable.map(service => service.name));
-                    if (!writers) return { kind: 'outcome_unknown' };
+                    const writerNames = writable.map(service => service.name);
+                    const writers = await services.readRunning(writerNames);
+                    // One that keeps restarting would write into the copy, and can't be stopped and brought back for it.
+                    if (!writers) return await services.someKeepRestarting(writerNames) ? notRunning() : { kind: 'outcome_unknown' };
                     // Stop, finite copy and writer recovery share the existing
                     // protected stage so ordinary Stop cannot strand a writer.
                     return machineNativeEffectAdmission.runStage(input.context, async () => {
@@ -477,8 +486,9 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
                     message: 'The configured database binding is unavailable' });
                 if ('path' in selected) return sqlite.backup(request, selected);
                 if (!('database' in selected)) return unsupported();
-                // These databases are read through their own running server; one that is stopped can't answer.
-                if ((await services.readRunning([source.service]))?.length === 0) return notRunning();
+                // These databases are read through their own running server; one that is stopped or keeps restarting can't answer.
+                const answering = await services.readRunning([source.service]);
+                if (answering ? !answering.length : await services.someKeepRestarting([source.service])) return notRunning();
                 if (selected.adapter === 'mysql-v1') {
                     const containers = input.activation.nativeFactsForService(source.service).containerImages;
                     const container = containers.length === 1 ? containers[0] : undefined;

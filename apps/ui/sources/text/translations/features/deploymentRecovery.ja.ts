@@ -128,7 +128,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   backup_destination_changed: "このバックアップは以前の保存先にあり、現在の設定では開けません。先に保存先を元に戻すか、コードのみをロールバックしてください。",
   backup_repository_reseal_required: "現在のコントローラーがリポジトリにアクセスできるよう、バックアップ設定をもう一度保存してから、再試行してください。",
   backup_source_not_running: "データを持つサービスが動作していないため、何もバックアップされませんでした。サービスを再び動かすか、バックアップ設定で対象から外してください。",
-  backup_service_not_running: "バックアップされていません: {service}(動作していません)。再び動かすか、バックアップ設定で対象から外してください。",
+  backup_service_not_running: "バックアップされていません: {service}(動作していないか、再起動を繰り返しています)。再び動かすか、バックアップ設定で対象から外してください。",
   backup_failed: "バックアップに失敗しました。もう一度実行する前に、保存先と認証情報を確認してください。",
   backup_repository_missing: "バックアップのフォルダーまたはバケットに、バックアップがもうありません。別のディスクにある場合は、そのディスクを接続してもう一度お試しください。そうでなければ、バックアップを設定し直して、その場所で新しく始めてください。",
   backup_integrity_failed: "バックアップを検証できませんでした。詳細を確認し、検証済みのバックアップを選んでから復元してください。",

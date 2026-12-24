@@ -128,7 +128,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   backup_destination_changed: "Questo backup si trova in una destinazione precedente, che le impostazioni attuali non aprono. Torna prima a quella destinazione oppure ripristina solo il codice.",
   backup_repository_reseal_required: "Salva di nuovo le impostazioni di backup per dare al controller attuale l’accesso al repository, poi riprova.",
   backup_source_not_running: "Non è stato salvato nulla, perché i servizi che contengono i dati non sono in esecuzione. Riavviali oppure escludili nelle impostazioni di backup.",
-  backup_service_not_running: "Senza backup: {service} (non in esecuzione). Riavvialo oppure escludilo nelle impostazioni di backup.",
+  backup_service_not_running: "Senza backup: {service} (non in esecuzione o si riavvia di continuo). Riavvialo oppure escludilo nelle impostazioni di backup.",
   backup_failed: "Il backup non è riuscito. Controlla destinazione e credenziali prima di eseguirlo di nuovo.",
   backup_repository_missing: "La cartella o il bucket dei backup non contiene più alcun backup. Se è su un altro disco, collegalo e riprova. Altrimenti configura di nuovo i backup per iniziarne di nuovi lì.",
   backup_integrity_failed: "Non è stato possibile verificare il backup. Controlla i dettagli e scegli un backup verificato prima di ripristinare.",

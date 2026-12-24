@@ -128,7 +128,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   backup_destination_changed: "Dieses Backup liegt an einem früheren Backup-Ziel, das die aktuellen Einstellungen nicht öffnen. Wechsle zuerst zum alten Ziel zurück oder setze nur den Code zurück.",
   backup_repository_reseal_required: "Speichere deine Backup-Einstellungen erneut, damit der aktuelle Controller Zugriff auf das Repository bekommt, und versuche es dann erneut.",
   backup_source_not_running: "Es wurde nichts gesichert, weil die Dienste mit den Daten nicht laufen. Starte sie wieder oder nimm sie in den Backup-Einstellungen heraus.",
-  backup_service_not_running: "Nicht gesichert: {service} (läuft nicht). Starte ihn wieder oder nimm ihn in den Backup-Einstellungen heraus.",
+  backup_service_not_running: "Nicht gesichert: {service} (läuft nicht oder startet immer wieder neu). Starte ihn wieder oder nimm ihn in den Backup-Einstellungen heraus.",
   backup_failed: "Das Backup ist fehlgeschlagen. Prüfe Backup-Ziel und Zugangsdaten, bevor du es erneut ausführst.",
   backup_repository_missing: "Im Backup-Ordner oder Bucket sind keine Backups mehr. Liegt er auf einem anderen Datenträger, schließe ihn an und versuche es erneut. Richte die Backups sonst neu ein, um dort neu zu beginnen.",
   backup_integrity_failed: "Das Backup konnte nicht verifiziert werden. Prüfe seine Details und wähle ein verifiziertes Backup, bevor du wiederherstellst.",

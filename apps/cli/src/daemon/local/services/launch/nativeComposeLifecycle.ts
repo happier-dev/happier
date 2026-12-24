@@ -950,9 +950,16 @@ function createNativeComposeServiceCapture(input: NativeComposeServiceInput) {
             });
         }
     };
+    /** The service keeps crashing and the engine is between two starts, so nothing answers for it now. `inspect` leaves that
+     * unknown rather than stopped, because a stop still has to reach it. */
+    const keepsRestarting = async (options?: Readonly<{ signal?: AbortSignal }>): Promise<boolean> => {
+        const rows = await read(options?.signal);
+        return !!rows?.some(row => row.state === 'restarting') && !rows.some(row => row.state === 'running');
+    };
     return {
         lifecycle,
         settledHealth,
+        keepsRestarting,
         async assertAvailable(signal?: AbortSignal) {
             if (!launch?.cwd) throw new Error('native_service_admission_required');
             const env: Record<string, string> = {};

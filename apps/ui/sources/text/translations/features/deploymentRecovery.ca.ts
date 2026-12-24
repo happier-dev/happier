@@ -128,7 +128,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   backup_destination_changed: "Aquesta còpia de seguretat és en una destinació anterior, que la configuració actual no obre. Torna primer a aquella destinació o reverteix només el codi.",
   backup_repository_reseal_required: "Desa de nou la configuració de còpies de seguretat per donar accés al repositori al controlador actual i torna-ho a provar.",
   backup_source_not_running: "No s'ha copiat res, perquè els serveis que tenen les dades no estan en execució. Torna'ls a posar en marxa o treu-los a la configuració de còpies de seguretat.",
-  backup_service_not_running: "Sense còpia de seguretat: {service} (no està en execució). Torna'l a posar en marxa o treu-lo a la configuració de còpies de seguretat.",
+  backup_service_not_running: "Sense còpia de seguretat: {service} (no està en execució o es reinicia contínuament). Torna'l a posar en marxa o treu-lo a la configuració de còpies de seguretat.",
   backup_failed: "La còpia de seguretat ha fallat. Revisa’n la destinació i les credencials abans de tornar-la a executar.",
   backup_repository_missing: "La carpeta o el contenidor de còpies ja no conté cap còpia. Si és en un altre disc, connecta’l i torna-ho a provar. Si no, torna a configurar les còpies per començar-ne de noves allà.",
   backup_integrity_failed: "No s’ha pogut verificar la còpia de seguretat. Revisa’n els detalls i tria una còpia verificada abans de restaurar.",

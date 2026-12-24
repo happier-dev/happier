@@ -128,7 +128,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   backup_destination_changed: "Cette sauvegarde se trouve à une ancienne destination, que les réglages actuels n’ouvrent pas. Reviens d’abord à cette destination, ou rétablis uniquement le code.",
   backup_repository_reseal_required: "Enregistre de nouveau tes réglages de sauvegarde pour donner au contrôleur actuel l’accès au dépôt, puis réessaie.",
   backup_source_not_running: "Rien n'a été sauvegardé, car les services qui contiennent les données ne sont pas en cours d'exécution. Relancez-les ou retirez-les dans les paramètres de sauvegarde.",
-  backup_service_not_running: "Non sauvegardé : {service} (à l'arrêt). Relancez-le ou retirez-le dans les paramètres de sauvegarde.",
+  backup_service_not_running: "Non sauvegardé : {service} (à l'arrêt ou redémarre sans cesse). Relancez-le ou retirez-le dans les paramètres de sauvegarde.",
   backup_failed: "La sauvegarde a échoué. Vérifie sa destination et ses identifiants avant de la relancer.",
   backup_repository_missing: "Le dossier ou le bucket de sauvegarde ne contient plus aucune sauvegarde. S’il se trouve sur un autre disque, connecte-le et réessaie. Sinon, configure à nouveau les sauvegardes pour en commencer de nouvelles à cet endroit.",
   backup_integrity_failed: "La sauvegarde n’a pas pu être contrôlée. Vérifie ses détails et choisis une sauvegarde contrôlée avant de restaurer.",

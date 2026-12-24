@@ -561,7 +561,7 @@ function recoveryFor(details: Record<string, unknown>, errorCode?: string, reque
     if (code === 'backup_source_not_running') {
         const missing = DeploymentBackupMissingServicesV1Schema.safeParse(details.missingServices).data;
         if (missing) return namedRecovery({ id: 'backup_service_not_running', values: { service: missing.join(', ') } },
-            `Not backed up: ${missing.join(', ')} (not running). Get it running again, or leave it out in the backup settings.`,
+            `Not backed up: ${missing.join(', ')} (not running, or it keeps restarting). Get it running again, or leave it out in the backup settings.`,
             'settings', recoveries[code].nextAction.label);
     }
     // A backup that failed on its Machine has no deployment log: the last deployment's says nothing about it.

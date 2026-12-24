@@ -779,8 +779,8 @@ another Environment too, or asks before it runs.
 The Workflow backs up the configured data, verifies each
 returned snapshot, then applies the selected retention policy.
 
-In 0.3 development builds, a service that isn't running doesn't stop the backup
-of the others. This happens to a database you added later, when you roll back to
+In 0.3 development builds, a service that isn't running, or that keeps
+restarting, doesn't stop the backup of the others. This also happens to a database you added later, when you roll back to
 a version from before it. The backup keeps everything it can read, and the
 backup settings and your Inbox name the service that is missing. Get that
 service running again, or leave it out in the backup settings. A restore still
