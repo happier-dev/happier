@@ -40,7 +40,7 @@ function createHomeDeliverySubmitPort(port: SessionSubmitPort, args: Parameters<
             // The Home was away, but this device kept the message and sends it again by itself. A failure here
             // would leave the text in the composer beside its waiting row.
             const kept = sent.code === SESSION_INPUT_PENDING_CODE && storage.getState().sessionPending[sessionId]?.messages
-                .some(row => row.localId === sent.localId && row.source === 'local_outbound');
+                .some(row => row.localId === sent.localId && row.source === 'local_outbound' && row.pendingOutboxScope);
             if (kept) return { localId: sent.localId, accepted: false };
             throw new HappyError(sent.code, false, { code: sent.code });
         }

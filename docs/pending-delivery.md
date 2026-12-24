@@ -1081,6 +1081,15 @@ lifetime; retirement fences draft clearing and further effects, while an
 acknowledged or locally retained Pending input still reports
 `persistence: 'pending'` with its exact `localId`.
 
+A message leaves a Session's or Run's box at Send, before that handoff. The
+device-local draft record keeps its text, references and attachments in
+`localSupplement.submittedComposers` under the message's `localId`, and its ordinary
+outgoing row shows the text in the conversation. The handoff drops the kept copy. A
+definite refusal returns it to the box, before anything typed since. Without an
+answer, and after a reload, the App first asks the Home by `localId`: a message that
+arrived doesn't come back into the box. Until this is settled, the draft isn't synced.
+New Session and Run launcher boxes keep their text until they have started.
+
 Initial Queue submissions with raw Composer attachments use the same daemon
 prepare admission as Pending edits before creating local outbox custody. An
 unreachable prepare leaves the draft with its caller. Both writers use the same

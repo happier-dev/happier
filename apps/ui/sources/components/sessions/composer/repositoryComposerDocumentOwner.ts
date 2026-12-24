@@ -26,6 +26,9 @@ import { readServerAccountScopeOwnerLifetime, type ServerAccountScope, type Serv
 import {
     captureSessionDraftCurrentness,
     clearSessionDraftCurrentnessLocal,
+    holdSubmittedComposerDraft,
+    readSubmittedComposerDraft,
+    restoreSubmittedComposerDraft,
     deleteSessionDraft,
     getSessionDraftSnapshot,
     subscribeSessionDraft,
@@ -146,6 +149,12 @@ export function createRepositoryComposerDocumentOwner(input: Readonly<{
     };
     const repositoryCurrentnessByCapture = new WeakMap<ComposerDraftFieldCurrentness, SessionDraftCurrentness>();
 
+    const readAcceptedCurrentness = (currentness: ComposerDraftFieldCurrentness): SessionDraftCurrentness | null => {
+        if ((acceptedLifetime ? acceptedLifetime.isCurrent() : input.isCurrent?.()) === false) return null;
+        if (!sameComposerDocumentRef(input.ref, currentness.ref)) return null;
+        return repositoryCurrentnessByCapture.get(currentness) ?? null;
+    };
+
     const refresh = () => {
         const next = readRepositoryComposerDocument(input.scope, address, input.launcherDraftKey);
         const changes = readComposerDraftDocumentChanges(observed.document, next.document);
@@ -239,6 +248,16 @@ export function createRepositoryComposerDocumentOwner(input: Readonly<{
             }));
             return currentness;
         },
+        holdSubmitted: (currentness, localId) => {
+            const captured = readAcceptedCurrentness(currentness);
+            return captured !== null && holdSubmittedComposerDraft({ scope: input.scope, address, currentness: captured, localId });
+        },
+        restoreSubmitted: (currentness) => {
+            const captured = readAcceptedCurrentness(currentness);
+            if (!captured || !restoreSubmittedComposerDraft({ scope: input.scope, address, currentness: captured })) return false;
+            fireAndForget(flushSessionDraft({ scope: input.scope, address }), { tag: 'composer.restoreSubmittedDraft' });
+            return true;
+        },
         clearAccepted: (currentness) => {
             const noChange = () => ({
                 changed: false,
@@ -253,10 +272,18 @@ export function createRepositoryComposerDocumentOwner(input: Readonly<{
                     composerAttachments: false,
                 },
             } as const);
-            if ((acceptedLifetime ? acceptedLifetime.isCurrent() : input.isCurrent?.()) === false) return noChange();
-            if (!sameComposerDocumentRef(input.ref, currentness.ref)) return noChange();
-            const repositoryCurrentness = repositoryCurrentnessByCapture.get(currentness);
+            const repositoryCurrentness = readAcceptedCurrentness(currentness);
             if (!repositoryCurrentness) return noChange();
+            const submitted = readSubmittedComposerDraft({ scope: input.scope, address, currentness: repositoryCurrentness });
+            if (submitted) {
+                clearSessionDraftCurrentnessLocal({ scope: input.scope, address, currentness: repositoryCurrentness, fieldIds });
+                fireAndForget(flushSessionDraft({ scope: input.scope, address }), { tag: 'composer.clearAcceptedDraft' });
+                const hasItems = (value: StrictJsonValue | undefined) => Array.isArray(value) && value.length > 0;
+                const changes = { text: submitted.text.value !== '', structuredInputMentions: hasItems(submitted.mentions?.value),
+                    composerAttachments: hasItems(submitted.attachments?.value) };
+                return { changed: changes.text || changes.structuredInputMentions || changes.composerAttachments, changes,
+                    acceptedFieldsCurrent: { text: true, structuredInputMentions: true, composerAttachments: submitted.attachments !== undefined } };
+            }
             // References are text-bound, matching the ephemeral document owner:
             // mentions clear exactly when the accepted text clears, and a text
             // edited after capture keeps its still-binding mentions while the

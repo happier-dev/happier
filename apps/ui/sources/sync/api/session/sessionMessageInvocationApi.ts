@@ -69,6 +69,19 @@ export async function readConflictingSessionMessageArrival(
     return stored === message ? 'arrived' : stored === null ? 'absent' : 'different';
 }
 
+/** Whether the Home has a conversation message under this exact id; its content stays unread. */
+export async function hasSessionMessageAtHome({ localId, ...input }: SourceTranscriptScope & Readonly<{ localId: string }>): Promise<boolean> {
+    return runWithServerAccountScopeRequestGuard({ ...input, staleError: () => new Error('Composer submission retired') }, async guard =>
+        runWithServerRequestAuthorityForServerAccountScope({ scope: input.scope,
+            activeRequest: async () => { throw new Error('Source transcript requires captured Account authority'); },
+        }, async authority => {
+            const response = await readSessionMessageByLocalId(authority.request, input.sessionId, localId, guard.signal);
+            guard.check();
+            if (!response.ok && response.status !== 404) throw new Error('Session message unavailable');
+            return response.ok;
+        }));
+}
+
 /** Existing presentation history only. Never supplies executable target operands. */
 async function readSourceInvocation(context: SourceTranscriptContext, sessionId: string, submitLocalId: string) {
     const row = await readSourceRow(context, sessionId, deriveSessionMessageInvocationLocalIdV1(submitLocalId));

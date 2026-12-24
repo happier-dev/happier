@@ -153,6 +153,7 @@ let pendingEditCase = false;
 let providerUsageRead: (() => Promise<Response>) | null = null;
 let managedWakeRead: (() => Response) | null = null;
 let sendActionReply: ((body: unknown) => Response | Promise<Response>) | null = null;
+let sentMessageAtHome = false;
 let sideChatBindingCase = false;
 let publishCase = false;
 let heldSideChatBinding: { issued: SideChatCurrentUiRouteV1[]; acknowledge: ReturnType<typeof createDeferred<void>> } | null = null;
@@ -164,7 +165,7 @@ beforeEach(({ task }) => {
     const undo = [installLocalStorageMock().restore, installWebLockManagerMock().restore];
     restoreWebStorage = () => { for (const restore of undo) restore(); };
   }
-  draftRecords.clear(); heldDraftWrite = null; heldDraftRead = null; draftWritesStarted = 0; providerUsageRead = null; managedWakeRead = null; sendActionReply = null;
+  draftRecords.clear(); heldDraftWrite = null; heldDraftRead = null; draftWritesStarted = 0; providerUsageRead = null; managedWakeRead = null; sendActionReply = null; sentMessageAtHome = false;
   // Only the new cases extend their external Home contracts; preserve existing local-draft fixtures.
   syncDraftCase = task.name.includes('first draft-status') || task.name.includes('before its draft read lands');
   pendingEditCase = task.name.includes('real queued submission');
@@ -238,6 +239,9 @@ const runtime = installSessionPaneRuntimeTestHarness({
         sharedMetadata: { version: patch.sharedMetadata.expectedVersion + 1 }, agentState: { version: patch.agentState.expectedVersion } }));
     }
     if (path === '/v1/machines/managed/actions/get' && managedWakeRead) return managedWakeRead();
+    if (path.startsWith('/v2/sessions/s1/messages/by-local-id/')) {
+      return sentMessageAtHome ? Response.json({ message: { localId: path.split('/').at(-1) } }) : Response.json({ error: 'Message not found' }, { status: 404 });
+    }
     if (path === '/v1/actions/session.message.send' && sendActionReply) return sendActionReply(JSON.parse(String(init?.body)));
     if (path === '/v4/connect/qualified/provider-account-usage/record' && providerUsageRead) return providerUsageRead();
     if (/^\/v[12]\/account\/session-drafts\//.test(path)) {
@@ -304,7 +308,7 @@ const { SessionComposerAgentInput } = await import('@/components/sessions/compos
 const { SessionModelDiscoveryDetail } = await import('@/components/sessions/modelPicker/SessionModelDiscoveryDetail');
 const { ChatList } = await import('@/components/sessions/transcript/ChatList');
 const { clearSessionDraftValuesForSession } = await import('@/dev/testkit/sessionDraftRepositoryTestkit');
-const { getSessionComposerDraftSnapshot, flushSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+const { getSessionComposerDraftSnapshot, flushSessionDraft, resetSessionDraftRepositoryForTests } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
 await loadSyncSingletonForTests();
 const { sync } = await import('@/sync/sync');
 
@@ -343,6 +347,10 @@ async function typeCharacters(screen: Awaited<ReturnType<typeof renderScreen>>, 
   return typed;
 }
 
+function conversationRows(localId?: string) {
+  return (storage.getState().sessionPending.s1?.messages ?? []).filter(row => row.localId === localId);
+}
+
 function storedDraftText(): unknown {
   const scope = runtime.accountScope;
   if (!scope) throw new Error('Expected the restored composer Account');
@@ -365,6 +373,8 @@ function publishSessionOwnerMetadata(
 describe('SessionView composer typing', () => {
   // A draft outlives its mount: one a case keeps only on this device would conflict with the next case's Home.
   afterEach(() => { if (!syncDraftCase) clearSessionDraftValuesForSession(runtime.accountScope, 's1'); });
+  // A sent message's row waits for its transcript row, which these fixtures don't send; left behind it starts reads in the next case.
+  afterEach(() => { for (const row of storage.getState().sessionPending.s1?.messages ?? []) storage.getState().removePendingMessage('s1', row.id); });
 
   beforeEach(async () => {
     actionOperationStore.reset();
@@ -894,9 +904,83 @@ describe('SessionView composer typing', () => {
     }
   });
 
+  it.each([
+    { name: 'returns to the empty box', typed: '', arrived: false, left: 'refused by the Home' },
+    { name: 'stands before the words typed since', typed: 'something newer', arrived: false, left: 'refused by the Home\n\nsomething newer' },
+    { name: 'without an answer, although it arrived, does not come back', typed: 'something newer', arrived: true, left: 'something newer' },
+  ])('a message the Home refuses $name', async ({ typed, arrived, left }) => {
+    storage.getState().applySessions([{ ...storage.getState().sessions.s1!, runtimePlacement: { kind: 'home' }, encryptionMode: 'plain' }]);
+    const answer = createDeferred<Response>();
+    let sends = 0;
+    sendActionReply = () => { sends += 1; return answer.promise; };
+    const screen = await renderScreen();
+    try {
+      await typeCharacters(screen, '', 'refused by the Home');
+      await renderer.act(async () => { findAgentInput(screen).props.onSend(); });
+      await vi.waitFor(() => expect(sends).toBe(1));
+      expect(composerText(findAgentInput(screen))).toBe('');
+      if (typed) await typeCharacters(screen, '', typed);
+      sentMessageAtHome = arrived;
+      const refusal = projectExternalActionHttpError(arrived ? 'action_outcome_unknown' : 'action_not_admitted', 'refused');
+      await renderer.act(async () => { answer.resolve(Response.json(refusal.payload, { status: refusal.statusCode })); });
+      await vi.waitFor(() => expect(composerText(findAgentInput(screen))).toBe(left));
+      expect(storedDraftText()).toBe(left);
+      // Its row went with it, or stays because the message is there.
+      await vi.waitFor(() => expect(storage.getState().sessionPending.s1?.messages ?? []).toHaveLength(arrived ? 1 : 0));
+    } finally {
+      await screen.unmount();
+      storage.getState().applyPendingMessages('s1', []);
+    }
+  });
+
+  it.each([
+    { arrived: true, typed: '', left: '' },
+    { arrived: true, typed: 'something newer', left: 'something newer' },
+    { arrived: false, typed: '', left: 'sent before the reload' },
+    { arrived: false, typed: 'something newer', left: 'sent before the reload\n\nsomething newer' },
+  ])('asks the Home about a message sent before a reload (arrived: $arrived, typed since: "$typed")', async ({ arrived, typed, left }) => {
+    const text = 'sent before the reload';
+    storage.getState().applySessions([{ ...storage.getState().sessions.s1!, runtimePlacement: { kind: 'home' }, encryptionMode: 'plain' }]);
+    const sent: (string | undefined)[] = [];
+    const unanswered = createDeferred<Response>();
+    sendActionReply = body => {
+      sent.push(SessionSendUserTextInputSchema.parse(ExternalActionRequestEnvelopeV1Schema.parse(body).input).localId);
+      return unanswered.promise;
+    };
+    let screen = await renderScreen();
+    try {
+      await typeCharacters(screen, '', text);
+      await renderer.act(async () => { findAgentInput(screen).props.onSend(); });
+      await vi.waitFor(() => expect(sent).toHaveLength(1));
+      if (typed) await typeCharacters(screen, '', typed);
+      await screen.unmount();
+      // The page is gone with everything it held in memory; the device keeps the draft record.
+      resetSessionDraftRepositoryForTests();
+      storage.getState().applyPendingSnapshot('s1', { messages: [], discarded: [] });
+      storage.getState().removePendingMessage('s1', sent[0]!);
+      sentMessageAtHome = arrived;
+      screen = await renderScreen();
+      await vi.waitFor(() => expect(composerText(findAgentInput(screen))).toBe(left));
+      await renderer.act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+      expect(composerText(findAgentInput(screen))).toBe(left);
+      expect(storedDraftText() ?? '').toBe(left);
+      if (!arrived && !typed) {
+        await renderer.act(async () => { findAgentInput(screen).props.onSend(); });
+        await vi.waitFor(() => expect(sent).toHaveLength(2));
+        expect(sent[1]).toBe(sent[0]);
+      }
+    } finally {
+      await screen.unmount();
+      const refusal = projectExternalActionHttpError('action_not_admitted', 'refused');
+      await renderer.act(async () => { unanswered.resolve(Response.json(refusal.payload, { status: refusal.statusCode })); });
+      storage.getState().removePendingMessage('s1', sent[0]!);
+    }
+  });
+
   // The Home answers a Send to a stopping Session only once the Session is awake again; its row stands long before that.
   it.each([
-    { name: 'empties the box as soon as the message stands at the Home', page: 'open', edited: false, left: '' },
+    { name: 'empties the box at Send', page: 'open', edited: false, left: '' },
+    { name: 'gives words typed right after Send to the next message', page: 'open', edited: true, left: 'something newer' },
     { name: 'has emptied the box when the page was closed before the message stood there', page: 'reopened', edited: false, left: '' },
     { name: 'keeps newer text that was typed after the Send', page: 'reopened', edited: true, left: 'something newer' },
   ] as const)('$name while the Send is still unanswered', async ({ page, edited, left }) => {
@@ -913,8 +997,9 @@ describe('SessionView composer typing', () => {
       await typeCharacters(screen, '', text);
       await renderer.act(async () => { findAgentInput(screen).props.onSend(); });
       await vi.waitFor(() => expect(sent).toBeDefined());
-      // Not at the Home yet: the box still holds the only copy.
-      expect(composerText(findAgentInput(screen))).toBe(text);
+      // Not at the Home yet: the message has left the box and stands in the conversation; the saved draft keeps it.
+      expect(composerText(findAgentInput(screen))).toBe('');
+      expect(conversationRows(sent)).toMatchObject([{ source: 'local_outbound', deliveryStatus: 'queued', text }]);
       if (edited) await renderer.act(async () => { findAgentInput(screen).props.onChangeText(left); });
       if (page === 'reopened') {
         await screen.unmount();
@@ -928,6 +1013,7 @@ describe('SessionView composer typing', () => {
         expect(composerText(findAgentInput(screen))).toBe(left);
         expect(storedDraftText() ?? '').toBe(left);
       });
+      expect(conversationRows(sent)).toMatchObject([{ source: 'server_pending' }]);
     } finally {
       const refusal = projectExternalActionHttpError('action_outcome_unknown', 'late');
       await renderer.act(async () => { answer.resolve(Response.json(refusal.payload, { status: refusal.statusCode })); });

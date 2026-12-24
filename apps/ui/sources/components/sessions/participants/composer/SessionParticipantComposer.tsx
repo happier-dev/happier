@@ -47,6 +47,7 @@ import {
     composerReferencesFromStructuredMentions,
     composerStructuredMentionsFromReferences,
 } from '@/components/sessions/composer/composerScopeAdapters';
+import { returnUnarrivedSend, settleSentMessageRow, showSentMessage, useAbandonedSends, type SentMessageAddress } from '@/components/sessions/composer/sentMessageCustody';
 import { useRepositoryComposerDocumentOwner } from '@/components/sessions/composer/useRepositoryComposerDocumentOwner';
 import { AttachmentFilePicker } from '@/components/sessions/attachments/AttachmentFilePicker';
 import {
@@ -77,6 +78,7 @@ import { appendPictureStepNotes } from '@/components/sessions/attachments/pictur
 import { useSessionFileUploadAvailability } from '@/components/sessions/files/useSessionFileUploadAvailability';
 import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import {
+    readComposerSubmissionErrorCode,
     submitComposerSnapshot,
 } from '@/components/sessions/composer/composerSubmissionCoordinator';
 import {
@@ -312,6 +314,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         isCurrent: isParticipantComposerCurrent,
         onDocumentChange: () => notifyComposerPresentationTargetChanged(composerRef),
     });
+    useAbandonedSends(composerAccountLifetime, props.launcherDraftKey ? null : runDraftAddress);
     // The synchronized draft says out loud when it is not reaching the
     // user's other devices; an ephemeral participant draft has nothing to say.
     const runDraftScope = runDraftAddress ? composerAccountLifetime?.scope ?? null : null;
@@ -754,6 +757,15 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                 else writeSessionAttachmentDrafts(transferDraftScope, next);
             }
         };
+        // A separate expression is its own send occurrence. The
+        // mounted draft keeps its identity for a later Send or retry.
+        const submissionLocalId = (preserveDraft ? null : draftIdentity.pendingLocalId) ?? randomUUID();
+        if (!preserveDraft) draftIdentity.pendingLocalId = submissionLocalId;
+        const sentMessage: SentMessageAddress | null = props.sessionId !== null && composerAccountLifetime ? {
+            lifetime: composerAccountLifetime, sessionId: props.sessionId, localId: submissionLocalId,
+            ...(props.recipient?.kind === 'execution_run' ? { recipient: props.recipient } : {}),
+        } : null;
+        let submissionFailure: Readonly<{ errorCode?: string }> | null = null;
         fireAndForget(submitComposerSnapshot({
             snapshot,
             attachmentDraftIds: submittedTransferDrafts.map(draft => draft.id),
@@ -772,10 +784,6 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                         }
                 ),
                 admit: async (submittedSnapshot, handoff) => {
-                    // A separate expression is its own send occurrence. The
-                    // mounted draft keeps its identity for a later Send or retry.
-                    const submissionLocalId = (preserveDraft ? null : draftIdentity.pendingLocalId) ?? randomUUID();
-                    if (!preserveDraft) draftIdentity.pendingLocalId = submissionLocalId;
                     const onOutboundHandoff = () => {
                         if (!preserveDraft) {
                             draftIdentity.pendingLocalId = null;
@@ -948,6 +956,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                         else throw new Error(t('common.unavailable'));
                         return { status: 'accepted' };
                     } catch (error) {
+                        submissionFailure = { errorCode: readComposerSubmissionErrorCode(error) };
                         if (error instanceof ParticipantComposerSubmissionHeld || error instanceof AttachmentUploadCancelled) return { status: 'rejected' };
                         if (uploadedAttachments && composerAccountLifetime?.isCurrent() && !participantComposerPresentation.scopeSignal.aborted) {
                             const recover = recoverRejectedAttachmentDrafts(error, submittedTransferDrafts, uploadedAttachments);
@@ -970,8 +979,23 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                     }
                 },
             },
-            clearAcceptedSnapshot: () => submittedCurrentness !== null
-                && participantComposerDocumentOwner.clearAccepted(submittedCurrentness).changed,
+            // A launcher's box stays with it until the new Run takes over what is left in it.
+            ...(submittedCurrentness && !props.launcherDraftKey ? { submitted: {
+                hold: () => {
+                    participantComposerDocumentOwner.holdSubmitted(submittedCurrentness, submissionLocalId);
+                    if (sentMessage && snapshot.text.trim()) showSentMessage(sentMessage, { text: snapshot.text.trim() });
+                },
+                restore: () => {
+                    const restore = () => { participantComposerDocumentOwner.restoreSubmitted(submittedCurrentness); };
+                    if (!sentMessage) restore();
+                    else returnUnarrivedSend({ message: sentMessage, started: submissionFailure !== null, errorCode: submissionFailure?.errorCode,
+                        clear: () => { participantComposerDocumentOwner.clearAccepted(submittedCurrentness); }, restore });
+                },
+            } } : {}),
+            clearAcceptedSnapshot: () => {
+                if (sentMessage) settleSentMessageRow(sentMessage, true);
+                return submittedCurrentness !== null && participantComposerDocumentOwner.clearAccepted(submittedCurrentness).changed;
+            },
         }).then((result) => {
             if (
                 result.status === 'blocked'
@@ -986,6 +1010,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         props.disabled,
         props.emptyInputText,
         props.isSendDisabled,
+        props.launcherDraftKey,
         props.lockSendWhilePending,
         props.executionRunRequestedAction,
         props.onExecutionRunRequestedActionSent,

@@ -229,6 +229,12 @@ const participantComposerRef = {
     instanceId: 'participant-composer-scope',
 };
 
+/** A stored draft tells its edits apart by id; the composer itself takes the first one. */
+function useUniqueIdsAfterComposer() {
+    let next = 0;
+    randomUUIDSpy.mockImplementation(() => `id-${next += 1}`).mockReturnValueOnce('participant-composer-scope');
+}
+
 async function seedParticipantComposerSemanticSnapshot() {
     const initial = readComposerPresentationSnapshot(participantComposerRef);
     if (!initial) throw new Error('expected mounted participant composer target');
@@ -490,7 +496,7 @@ describe('SessionParticipantComposer', () => {
         syncSubmitMessageSpy.mockClear();
         sessionExecutionRunSendSpy.mockClear();
         isExecutionRunNotRunningSendErrorSpy.mockClear();
-        randomUUIDSpy.mockClear();
+        randomUUIDSpy.mockReset().mockReturnValue('participant-composer-scope');
         sessionAttachmentsUploadFileSpy.mockReset();
         sessionAttachmentsUploadFileSpy.mockResolvedValue({
             success: true,
@@ -965,6 +971,7 @@ describe('SessionParticipantComposer', () => {
     });
 
     it('reuses the mounted draft identity across an outcome-unknown retry', async () => {
+        useUniqueIdsAfterComposer();
         syncSubmitMessageSpy
             .mockRejectedValueOnce(new Error('admission outcome unknown'))
             .mockImplementationOnce(async (_sessionId, _text, _displayText, _meta, options) => {
@@ -1665,6 +1672,36 @@ describe('SessionParticipantComposer', () => {
         });
     });
 
+    it.each([
+        { recipient: null, answer: 'accepted' },
+        { recipient: { kind: 'execution_run' as const, runId: 'run_1' }, answer: 'accepted' },
+        { recipient: null, answer: 'refused' },
+        { recipient: { kind: 'execution_run' as const, runId: 'run_1' }, answer: 'refused' },
+    ])('empties the box at Send and keeps the words typed meanwhile when the Send is $answer ($recipient)', async ({ recipient, answer }) => {
+        useUniqueIdsAfterComposer();
+        const sending = createDeferred<void>();
+        syncSubmitMessageSpy.mockImplementationOnce(async (...args: unknown[]) => {
+            await sending.promise;
+            (args[4] as { onOutboundHandoff?: () => void }).onOutboundHandoff?.();
+        });
+        const { SessionParticipantComposer } = await import('./SessionParticipantComposer');
+        await renderScreen(<SessionParticipantComposer sessionId="s1" serverId="server-1" canSendMessages recipient={recipient} />);
+        type Input = { value: string; onChangeText: (text: string) => void; onSend: () => void };
+        const input = () => agentInputSpy.mock.lastCall?.[0] as Input;
+        const boxText = () => readComposerPresentationSnapshot(participantComposerRef)?.text;
+
+        await act(async () => { input().onChangeText('first message'); });
+        await act(async () => { input().onSend(); await flushHookEffects({ cycles: 1, turns: 1 }); });
+        expect(syncSubmitMessageSpy).toHaveBeenCalledTimes(1);
+        expect(boxText()).toBe('');
+        await act(async () => { input().onChangeText('next one'); });
+        await act(async () => {
+            if (answer === 'accepted') sending.resolve(); else sending.reject(new Error('refused'));
+            await flushHookEffects({ cycles: 2, turns: 2 });
+        });
+        expect(boxText()).toBe(answer === 'accepted' ? 'next one' : 'first message\n\nnext one');
+    });
+
     it('retains the participant document when coordinator admission rejects it', async () => {
         syncSubmitMessageSpy.mockRejectedValueOnce(new Error('participant send rejected'));
         const { SessionParticipantComposer } = await import('./SessionParticipantComposer');
@@ -1714,7 +1751,7 @@ describe('SessionParticipantComposer', () => {
         expect(modalAlertSpy).not.toHaveBeenCalledWith(t('common.error'), 'session_input_target_unavailable');
     });
 
-    it('preserves a participant reference whose exact token remains in newer text after acceptance', async () => {
+    it('takes references and attachments out of the box at Send and keeps a reference added since', async () => {
         const submission = createDeferred<void>();
         syncSubmitMessageSpy.mockImplementationOnce(async () => { await submission.promise; return acceptedSubmission; });
         const { SessionParticipantComposer } = await import('./SessionParticipantComposer');
@@ -1807,15 +1844,23 @@ describe('SessionParticipantComposer', () => {
             expect.objectContaining({ callerSurface: 'participant_composer' }),
         );
 
-        agentInputProps = agentInputSpy.mock.lastCall?.[0] as typeof agentInputProps;
-        const retainedMention = agentInputProps.structuredInputMentions?.[0];
-        if (!retainedMention) throw new Error('expected controlled participant mention');
+        const emptied = readComposerPresentationSnapshot(ref);
+        expect(emptied).toMatchObject({ text: '', references: [], attachments: [] });
         await act(async () => {
-            agentInputProps.onChangeText('Newer participant @issue');
+            expect(applyComposerPresentationTransaction({
+                ref,
+                transaction: {
+                    expectedRevision: emptied!.revision,
+                    operations: [
+                        { kind: 'text.set', text: 'Newer participant @issue' },
+                        { kind: 'reference.insert', reference: {
+                            kind: 'partner.reference', ref: 'partner:issue-42', token: '@issue', start: 18, end: 24, label: 'Issue #42',
+                        } },
+                    ],
+                },
+            }).status).toBe('applied');
+            await flushHookEffects({ cycles: 1, turns: 1 });
         });
-        expect(readComposerPresentationSnapshot(ref)?.references).toEqual([
-            expect.objectContaining({ ref: 'partner:issue-42', token: '@issue', start: 18, end: 24 }),
-        ]);
         submission.resolve();
         await act(async () => {
             await flushHookEffects({ cycles: 1, turns: 1 });
@@ -1825,123 +1870,6 @@ describe('SessionParticipantComposer', () => {
             text: 'Newer participant @issue',
             references: [expect.objectContaining({ ref: 'partner:issue-42', token: '@issue' })],
             attachments: [],
-        });
-    });
-
-    it('clears text-bound newer participant references atomically with unchanged accepted text', async () => {
-        const submission = createDeferred<void>();
-        syncSubmitMessageSpy.mockImplementationOnce(async () => { await submission.promise; return acceptedSubmission; });
-        const { SessionParticipantComposer } = await import('./SessionParticipantComposer');
-
-        await renderScreen(<SessionParticipantComposer
-            sessionId="s1"
-            canSendMessages
-            recipient={null}
-        />);
-
-        const submitted = await seedParticipantComposerSemanticSnapshot();
-        const agentInputProps = agentInputSpy.mock.lastCall?.[0] as { onSend: () => void };
-        await act(async () => {
-            agentInputProps.onSend();
-            await Promise.resolve();
-        });
-
-        await act(async () => {
-            expect(applyComposerPresentationTransaction({
-                ref: participantComposerRef,
-                transaction: {
-                    expectedRevision: submitted.revision,
-                    operations: [{
-                        kind: 'reference.insert',
-                        reference: {
-                            kind: 'partner.reference',
-                            ref: 'partner:issue-99',
-                            token: '@new',
-                            start: 28,
-                            end: 32,
-                            label: 'Issue #99',
-                        },
-                    }],
-                },
-            }).status).toBe('applied');
-            await flushHookEffects({ cycles: 1, turns: 1 });
-        });
-        expect(readComposerPresentationSnapshot(participantComposerRef)).toMatchObject({
-            text: 'Captured participant @issue @new',
-            references: [
-                expect.objectContaining({ ref: 'partner:issue-42', token: '@issue' }),
-                expect.objectContaining({ ref: 'partner:issue-99', token: '@new' }),
-            ],
-        });
-        submission.resolve();
-        await act(async () => {
-            await flushHookEffects({ cycles: 1, turns: 1 });
-        });
-
-        expect(readComposerPresentationSnapshot(participantComposerRef)).toMatchObject({
-            text: '',
-            references: [],
-            attachments: [],
-        });
-        const currentAgentInputProps = agentInputSpy.mock.lastCall?.[0] as {
-            structuredInputMentions?: readonly { ref?: string }[];
-        };
-        expect(currentAgentInputProps.structuredInputMentions).toEqual([]);
-    });
-
-    it('clears unchanged participant text and references when an attachment changes after submission', async () => {
-        const submission = createDeferred<void>();
-        syncSubmitMessageSpy.mockImplementationOnce(async () => { await submission.promise; return acceptedSubmission; });
-        const { SessionParticipantComposer } = await import('./SessionParticipantComposer');
-
-        await renderScreen(<SessionParticipantComposer
-            sessionId="s1"
-            canSendMessages
-            recipient={null}
-        />);
-
-        const submitted = await seedParticipantComposerSemanticSnapshot();
-        const agentInputProps = agentInputSpy.mock.lastCall?.[0] as { onSend: () => void };
-        await act(async () => {
-            agentInputProps.onSend();
-            await Promise.resolve();
-        });
-
-        const acceptedAttachment = submitted.attachments[0];
-        if (!acceptedAttachment) throw new Error('expected accepted participant attachment');
-        await act(async () => {
-            expect(createIssueAttachmentTransactionApplier().apply({
-                ref: participantComposerRef,
-                admittedContributor: {
-                    identity: { pluginId: 'acme.issues', localId: 'composer-control' },
-                    occurrenceId: 'issues-generation-1',
-                },
-                transaction: {
-                    expectedRevision: submitted.revision,
-                    operations: [{
-                        kind: 'attachment.update',
-                        instanceId: acceptedAttachment.instanceId,
-                        update: {
-                            value: { issueId: 99 },
-                            presentation: { label: 'Issue #99' },
-                        },
-                    }],
-                },
-            }).status).toBe('applied');
-            await flushHookEffects({ cycles: 1, turns: 1 });
-        });
-        submission.resolve();
-        await act(async () => {
-            await flushHookEffects({ cycles: 1, turns: 1 });
-        });
-
-        expect(readComposerPresentationSnapshot(participantComposerRef)).toMatchObject({
-            text: '',
-            references: [],
-            attachments: [expect.objectContaining({
-                instanceId: acceptedAttachment.instanceId,
-                value: { issueId: 99 },
-            })],
         });
     });
 

@@ -6920,7 +6920,7 @@ describe('SessionView (direct sessions)', () => {
   it.each([
     ['blocked input alongside a working turn', 'in_progress'],
     ['blocked input alongside a user action request', 'waiting'],
-  ] as const)('keeps the armed native model and draft on Send while the runtime has work for %s', async (_name, latestTurnStatus) => {
+  ] as const)('keeps the armed native model and the waiting message on Send while the runtime has work for %s', async (_name, latestTurnStatus) => {
     requireModelRestartAtSocketBoundary();
     featureEnabledState.providers = true;
     storageState.sessions.s1 = { ...storageState.sessions.s1,
@@ -6950,7 +6950,10 @@ describe('SessionView (direct sessions)', () => {
     await act(async () => { await findAgentInput(screen).props.onSend(); });
     const restarts = externalRpcRequests.filter(request => request.method === RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART_V2);
     expect(restarts).toHaveLength(0);
-    expect(readComposerText(findAgentInput(screen))).toBe('Recover on the available model');
+    // Nobody has taken the message yet: it left the box and waits once in the conversation.
+    expect(readComposerText(findAgentInput(screen))).toBe('');
+    const { storage } = await import('@/sync/domains/state/storage');
+    expect(storage.getState().sessionPending.s1.messages).toMatchObject([{ source: 'local_outbound', text: 'Recover on the available model' }]);
     expect(findAgentInput(screen).props.armedRouteContinuation).toBeTruthy();
   });
 
@@ -7985,7 +7988,7 @@ describe('SessionView (direct sessions)', () => {
     expect(payload.message.v.meta).not.toHaveProperty('acpConfigOptionOverridesV1');
   });
 
-  it('keeps composer text until direct-session acceptance, then clears it', async () => {
+  it('empties the box at a direct-session Send and leaves it empty on acceptance', async () => {
     await seatMachineSendRelay();
     installRunnerActiveDirectSubmitStatus();
     useCanonicalDraftScope();
@@ -8008,7 +8011,7 @@ describe('SessionView (direct sessions)', () => {
     await vi.waitFor(() => expect(syncSubmitMessageSpy).toHaveBeenCalledTimes(1));
 
     agentInput = findAgentInput(screen);
-    expect(readComposerText(agentInput)).toBe('continue this session');
+    expect(readComposerText(agentInput)).toBe('');
 
     await act(async () => {
       resolveSubmit();
@@ -8080,7 +8083,7 @@ describe('SessionView (direct sessions)', () => {
       await agentInput.props.onSend();
     });
     // The Home has the message; only its confirmation was lost, so the composer clears without a dialog.
-    await waitForHomeGovernance(() => expect(readCurrentSessionDraftDocument()?.composer.text.value ?? '').toBe(''));
+    await waitForHomeGovernance(() => expect(canonicalPendingBeforeLoss).toBeDefined());
     await settleDirectSessionView();
 
     agentInput = findAgentInput(screen);
@@ -8252,7 +8255,8 @@ describe('SessionView (direct sessions)', () => {
     storage.setState({ settings: permittedSettings });
     syncSubmitMessageSpy.mockImplementationOnce(async () => { throw new Error('Injected Send refusal'); });
     await act(async () => { await findAgentInput(screen).props.onSend(); });
-    expect(readComposerText(findAgentInput(screen))).toBe('use the selected mode');
+    // An untyped failure says nothing about arrival, so the Home is asked before the text returns.
+    await vi.waitFor(() => expect(readComposerText(findAgentInput(screen))).toBe('use the selected mode'));
     expect(readCurrentSessionDraftDocument()?.extensions.happier?.nextPromptPermissionModeV1?.value).toBe('read-only');
     syncSubmitMessageSpy.mockClear();
     await act(async () => { await findAgentInput(screen).props.onSend(); });
@@ -8817,7 +8821,7 @@ describe('SessionView (direct sessions)', () => {
     } finally { canonicalDraftScope = originalDraftScope; }
   });
 
-  it('holds a Send for the person\u2019s confirmation and retains the composer draft when it is declined', async () => {
+  it('holds a Send for the person\u2019s confirmation and returns its text to the box when it is declined', async () => {
     installRunnerActiveDirectSubmitStatus();
     useCanonicalDraftScope();
     renderRealAgentInputPermissionSurfaceState.current = true;
@@ -8829,9 +8833,9 @@ describe('SessionView (direct sessions)', () => {
     await act(async () => { findAgentInput(screen).props.onSend(); });
     await waitForHomeGovernance(() => expect(confirmation.presented).toHaveLength(1));
     expect(homes.artifacts(canonicalDraftScope.serverId).list()).toHaveLength(0);
-    expect(readComposerText(findAgentInput(screen))).toBe('wait for my approval');
+    expect(readComposerText(findAgentInput(screen))).toBe('');
     expect(syncSubmitMessageSpy).not.toHaveBeenCalled();
-    // Declining keeps the draft and sends nothing, without presenting an error.
+    // Declining returns the draft and sends nothing, without presenting an error.
     confirmation.settle(false);
     await settleDirectSessionView();
     expect(readComposerText(findAgentInput(screen))).toBe('wait for my approval');
@@ -9506,7 +9510,7 @@ describe('SessionView (direct sessions)', () => {
 
   });
 
-  it('keeps the composer text visible while a direct takeover send prompt is still pending', async () => {
+  it('empties the box while a direct takeover send prompt is still pending', async () => {
     showDirectSessionTakeoverDialogSpy.mockImplementationOnce(
       () => new Promise<{
         action: 'direct' | 'persisted' | null;
@@ -9525,7 +9529,7 @@ describe('SessionView (direct sessions)', () => {
     });
 
     agentInput = findAgentInput(screen);
-    expect(readComposerText(agentInput)).toBe('clear me immediately');
+    expect(readComposerText(agentInput)).toBe('');
     expect(syncSubmitMessageSpy).not.toHaveBeenCalled();
 
   });

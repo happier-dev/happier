@@ -79,6 +79,69 @@ it.each<NonNullable<NewSessionDraftPatch['authoring']>>([
     expect(reopened.getSessionDraftSnapshot(scope, address)?.materialized).toBe(true);
 });
 
+describe('a sent message until its handover', () => {
+    const attachment = (instanceId: string) => ({ v: 1, instanceId, attachment: { pluginId: 'acme.media', localId: 'image' },
+        key: instanceId, value: {}, presentation: { label: instanceId, typeLabel: 'Image' } });
+    const token = '[One](happier-ref:session:one)';
+    const mention = (start: number) => ({ kind: 'happier.session', ref: 'session:one', label: 'One', tokenText: token, start, end: start + token.length });
+    const read = (repository: ReturnType<typeof createSessionDraftRepository>) => {
+        const composer = repository.getSessionComposerDraftSnapshot(scope, sessionAddress)?.composer;
+        return { text: composer?.text.value, mentions: composer?.mentions.value, attachments: composer?.attachments.value };
+    };
+    const sent = { text: `ask ${token}`, mentions: [mention(4)], attachments: [attachment('sent')] };
+
+    it('leaves the box, and a page closed before the handover finds it again with its own identity', () => {
+        const storage = createMemoryStorage();
+        const repository = createSessionDraftRepository({ storage, cipher: plainCipher(), syncEnabled: false });
+        repository.writeExistingSessionDraft({ scope, sessionId: 'session-a', patch: sent });
+        const fieldIds = ['composer.text', 'composer.mentions', 'composer.attachments'] as const;
+        const currentness = repository.captureSessionDraftCurrentness({ scope, address: sessionAddress, fieldIds });
+        expect(repository.holdSubmittedComposerDraft({ scope, address: sessionAddress, currentness, localId: 'sent-1' })).toBe(true);
+        expect(read(repository)).toEqual({ text: '', mentions: [], attachments: [] });
+
+        const reopened = createSessionDraftRepository({ storage, cipher: plainCipher(), syncEnabled: false });
+        // Whether it arrived is the Home's to say: the box stays empty until the message is settled, and it is offered once.
+        expect(read(reopened)).toEqual({ text: '', mentions: [], attachments: [] });
+        const abandoned = reopened.takeAbandonedSubmittedComposerDrafts({ scope, address: sessionAddress });
+        expect(abandoned).toEqual([{ localId: 'sent-1', text: sent.text, currentness }]);
+        expect(reopened.takeAbandonedSubmittedComposerDrafts({ scope, address: sessionAddress })).toEqual([]);
+        expect(reopened.restoreSubmittedComposerDraft({ scope, address: sessionAddress, currentness })).toBe(true);
+        expect(read(reopened)).toEqual(sent);
+        // The same identity lets a second Send rejoin the message instead of creating another one.
+        expect(reopened.captureSessionDraftCurrentness({ scope, address: sessionAddress, fieldIds })).toEqual(currentness);
+    });
+
+    it('stands before what was typed since, with every reference on its own words', () => {
+        const storage = createMemoryStorage();
+        const repository = createSessionDraftRepository({ storage, cipher: plainCipher(), syncEnabled: false });
+        repository.writeExistingSessionDraft({ scope, sessionId: 'session-a', patch: sent });
+        const currentness = repository.captureSessionDraftCurrentness({ scope, address: sessionAddress });
+        repository.holdSubmittedComposerDraft({ scope, address: sessionAddress, currentness, localId: 'sent-1' });
+        repository.writeExistingSessionDraft({ scope, sessionId: 'session-a',
+            patch: { text: `${token} again`, mentions: [mention(0)], attachments: [attachment('new')] } });
+        const both = { text: `ask ${token}\n\n${token} again`, mentions: [mention(4), mention(6 + token.length)], attachments: [attachment('sent'), attachment('new')] };
+
+        expect(repository.restoreSubmittedComposerDraft({ scope, address: sessionAddress, currentness })).toBe(true);
+        expect(read(repository)).toEqual(both);
+    });
+
+    it('keeps the Home copy until the handover, then removes it', async () => {
+        const remote = createRemote();
+        const repository = createSessionDraftRepository({ storage: createMemoryStorage(), cipher: plainCipher(), transport: remote.transport, syncEnabled: true });
+        repository.writeExistingSessionDraft({ scope, sessionId: 'session-a', patch: sent });
+        await repository.flushSessionDraft({ scope, address: sessionAddress });
+        const currentness = repository.captureSessionDraftCurrentness({ scope, address: sessionAddress });
+        repository.holdSubmittedComposerDraft({ scope, address: sessionAddress, currentness, localId: 'sent-1' });
+        await repository.flushSessionDraft({ scope, address: sessionAddress });
+        expect(remote.readCurrent()?.content).not.toBeNull();
+
+        expect(repository.clearSessionDraftCurrentnessLocal({ scope, address: sessionAddress, currentness })).toBe(true);
+        await repository.flushSessionDraft({ scope, address: sessionAddress });
+        expect(remote.readCurrent()?.content).toBeNull();
+        expect(repository.getSessionDraftSnapshot(scope, sessionAddress)).toBeNull();
+    });
+});
+
 it('re-reads only the transferred draft after subscribe while retaining sibling draft ownership', async () => {
     const storage = createMemoryStorage();
     const main = createSessionDraftRepository({ storage, cipher: plainCipher(), syncEnabled: false });

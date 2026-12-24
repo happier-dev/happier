@@ -43,6 +43,7 @@ import {
 import { clearNewSessionAttachmentDrafts } from '@/components/sessions/new/attachments/newSessionAttachmentDraftStore';
 import { resolveNewSessionDraftAttachmentFlowId } from '@/components/sessions/new/attachments/newSessionDraftAttachmentFlowId';
 import { normalizeComposerDraftReferenceTokens } from '@/components/sessions/composer/composerScopeAdapters';
+import { joinSubmittedComposerDocument } from '@/components/sessions/composer/composerDocumentOwner';
 import { parseComposerStructuredInputMentionsForText } from '@/sync/domains/input/draftValues/sessionDraftValueTypes';
 
 export type SessionDraftRepositoryScope = ServerAccountScope;
@@ -127,7 +128,19 @@ function readSessionMessagingDraftCustody(value: unknown): SessionMessagingDraft
     return parsed;
 }
 
+const submittedDraftFieldSchema = z.strictObject({ mutationId: z.string(), value: StrictJsonValueSchema });
+/** A sent message's id and its own composer fields, under their own identities. */
+const submittedComposerDraftSchema = z.strictObject({
+    localId: z.string(),
+    text: submittedDraftFieldSchema,
+    mentions: z.optional(submittedDraftFieldSchema),
+    attachments: z.optional(submittedDraftFieldSchema),
+});
+type SubmittedComposerDraft = z.infer<typeof submittedComposerDraftSchema>;
+
 export type SessionDraftLocalSupplement = Readonly<{
+    /** Messages that left the box at Send and aren't handed over yet, oldest first. */
+    submittedComposers?: readonly SubmittedComposerDraft[];
     /** Local action-operation correlation; never sealed or sent to the server. */
     launchUserAttemptId?: string;
     /** Local embed owner correlation; token ids are identifiers, never credential material. */
@@ -822,6 +835,7 @@ function hasMeaningfulContent(
 ): boolean {
     const raw = isRecord(document) ? document : null;
     const targetKind = isRecord(raw?.target) ? raw.target.kind : null;
+    if (options?.localSupplement?.submittedComposers) return true;
     const value = (path: DraftFieldPathV1) => getSessionDraftDocumentFieldValue(document, path);
     if (targetKind === 'projectOpen') {
         return value({ kind: 'projectOpen', field: 'selection' }) !== null
@@ -921,6 +935,7 @@ function normalizeLocalSupplement(value: unknown, expectedAddress: SessionDraftA
         ? candidate.launchUserAttemptId.trim()
         : '';
     const normalized: {
+        submittedComposers?: readonly SubmittedComposerDraft[];
         launchUserAttemptId?: string;
         embedNewSessionOwnerId?: string;
         launchCurrentnessCapture?: SessionDraftLaunchCurrentnessCapture;
@@ -931,6 +946,8 @@ function normalizeLocalSupplement(value: unknown, expectedAddress: SessionDraftA
         legacyExistingSessionDraftV1?: true;
     } = {};
     if (launchUserAttemptId) normalized.launchUserAttemptId = launchUserAttemptId;
+    const submittedComposers = z.array(submittedComposerDraftSchema).safeParse(candidate.submittedComposers);
+    if (submittedComposers.success) normalized.submittedComposers = submittedComposers.data;
     const embedNewSessionOwnerId = typeof candidate.embedNewSessionOwnerId === 'string'
         ? candidate.embedNewSessionOwnerId.trim()
         : '';
@@ -1031,6 +1048,8 @@ function isNewSessionListAddress(address: SessionDraftAddressV2): boolean {
 }
 
 export class SessionDraftRepository {
+    /** Sent messages (by their text's identity) whose outcome this page waits for or looks up. */
+    private readonly submittedByThisPage = new Set<string>();
     private readonly scopeStates = new Map<string, ScopeState>();
     private readonly listeners = new Map<string, Set<Listener>>();
     private readonly listListeners = new Map<string, Set<Listener>>();
@@ -1142,6 +1161,7 @@ export class SessionDraftRepository {
     }
 
     resetForTests(): void {
+        this.submittedByThisPage.clear();
         this.scopeStates.clear();
         this.listeners.clear();
         this.listListeners.clear();
@@ -2106,6 +2126,99 @@ export class SessionDraftRepository {
         return true;
     }
 
+    /** Send: the captured message leaves the draft's composer and stays on this device beside it. */
+    holdSubmittedComposerDraft(params: Readonly<{
+        scope: SessionDraftRepositoryScope;
+        address: SessionDraftAddressV2;
+        currentness: SessionDraftCurrentness;
+        localId: string;
+    }>): boolean {
+        const replica = this.readReplica(params.scope, params.address);
+        const document = replica?.localRawDocument;
+        const text = getField(document, { kind: 'composer', field: 'text' });
+        if (!replica || !document || !text || text.mutationId !== params.currentness.mutationIds['composer.text']) return false;
+        const mentions = getField(document, { kind: 'composer', field: 'mentions' });
+        const attachments = getField(document, { kind: 'composer', field: 'attachments' });
+        const attachmentsCurrent = attachments && attachments.mutationId === params.currentness.mutationIds['composer.attachments'];
+        const submitted: SubmittedComposerDraft = { localId: params.localId, text,
+            ...(mentions ? { mentions } : {}), ...(attachmentsCurrent ? { attachments } : {}) };
+        this.submittedByThisPage.add(text.mutationId);
+        this.withAtomicScopeMutation(params.scope, () => {
+            this.clearCapturedDraftFields({ ...params, fieldIds: ['composer.text', 'composer.mentions', 'composer.attachments'],
+                clearComposerReferencesWithCurrentText: true }, { ...replica, localSupplement: { ...replica.localSupplement,
+                submittedComposers: [...replica.localSupplement.submittedComposers ?? [], submitted] } });
+        });
+        return true;
+    }
+
+    /** Messages an earlier page sent and never settled; each is handed out once. */
+    takeAbandonedSubmittedComposerDrafts(params: Readonly<{ scope: SessionDraftRepositoryScope; address: SessionDraftAddressV2 }>) {
+        const abandoned = (this.readReplica(params.scope, params.address)?.localSupplement.submittedComposers ?? [])
+            .filter((submitted) => !this.submittedByThisPage.has(submitted.text.mutationId));
+        return abandoned.map(({ localId, ...fields }) => {
+            this.submittedByThisPage.add(fields.text.mutationId);
+            const currentness: SessionDraftCurrentness = { address: params.address, mutationIds: Object.fromEntries(
+                Object.entries(fields).flatMap(([field, value]) => value ? [[`composer.${field}`, value.mutationId]] : [])) };
+            return { localId, text: typeof fields.text.value === 'string' ? fields.text.value : '', currentness };
+        });
+    }
+
+    /** The sent message a capture names, while it is held. */
+    readSubmittedComposerDraft(params: Readonly<{
+        scope: SessionDraftRepositoryScope;
+        address: SessionDraftAddressV2;
+        currentness: SessionDraftCurrentness;
+    }>): SubmittedComposerDraft | null {
+        return this.readReplica(params.scope, params.address)?.localSupplement.submittedComposers
+            ?.find((submitted) => submitted.text.mutationId === params.currentness.mutationIds['composer.text']) ?? null;
+    }
+
+    /** Refused or failed: the message returns to the composer, before anything written since. */
+    restoreSubmittedComposerDraft(params: Readonly<{
+        scope: SessionDraftRepositoryScope;
+        address: SessionDraftAddressV2;
+        currentness: SessionDraftCurrentness;
+    }>): boolean {
+        const submitted = this.readSubmittedComposerDraft(params);
+        const replica = this.readReplica(params.scope, params.address);
+        if (!submitted || !replica) return false;
+        this.writeReplica(params.scope, this.withRestoredSubmittedComposer(replica, submitted));
+        return true;
+    }
+
+    private withRestoredSubmittedComposer(replica: PersistedReplica, submitted: SubmittedComposerDraft): PersistedReplica {
+        const { submittedComposers, ...localSupplement } = replica.localSupplement;
+        const kept = (submittedComposers ?? []).filter((candidate) => candidate !== submitted);
+        let document = replica.localRawDocument ?? createEmptyDocument(replica.address, this.randomUUID);
+        let pending = [...replica.pendingFieldMutations];
+        const current = {
+            text: getField(document, { kind: 'composer', field: 'text' }),
+            mentions: getField(document, { kind: 'composer', field: 'mentions' }),
+            attachments: getField(document, { kind: 'composer', field: 'attachments' }),
+        };
+        const read = (fields: Readonly<Partial<Record<keyof typeof current, Readonly<{ value: StrictJsonValue }> | null>>>) => {
+            const text = typeof fields.text?.value === 'string' ? fields.text.value : '';
+            return { text, mentions: parseComposerStructuredInputMentionsForText(fields.mentions?.value, text).mentions,
+                attachments: Array.isArray(fields.attachments?.value) ? fields.attachments.value : [] };
+        };
+        const joined = joinSubmittedComposerDocument(read(submitted), read(current));
+        for (const field of ['text', 'mentions', 'attachments'] as const) {
+            const path = { kind: 'composer', field } as const;
+            const value = StrictJsonValueSchema.parse(joined[field]);
+            // An unchanged value keeps its identity, so the same Send can still be recognized.
+            const next = [submitted[field], current[field]].find((candidate) => candidate && areJsonValuesEqual(candidate.value, value))
+                ?? { mutationId: this.randomUUID(), value };
+            if (next.mutationId === current[field]?.mutationId) continue;
+            document = setField(document, path, next);
+            pending = pending.filter((mutation) => pathKey(mutation.path) !== pathKey(path));
+            pending.push({ path, mutationId: next.mutationId, intent: 'edit',
+                baseMutationId: getField(replica.baseRawDocument, path)?.mutationId ?? null, field: next });
+        }
+        return { ...replica, localRawDocument: document, documentRevision: (replica.documentRevision ?? 0) + 1,
+            pendingFieldMutations: pending, localSupplement: kept.length > 0 ? { ...localSupplement, submittedComposers: kept } : localSupplement,
+            updatedAt: this.now(), materialized: true, deleteWhenEmpty: false };
+    }
+
     clearSessionDraftCurrentnessLocal(params: Readonly<{
         scope: SessionDraftRepositoryScope;
         address: SessionDraftAddressV2;
@@ -2121,11 +2234,26 @@ export class SessionDraftRepository {
     }>): boolean {
         if (!addressesEqual(params.address, params.currentness.address)) return false;
         const replica = this.readReplica(params.scope, params.address);
-        if (!replica?.localRawDocument) return false;
+        if (!replica) return false;
+        // The handover also ends the custody of the message that left the box at Send.
+        const submitted = !params.fieldIds || params.fieldIds.includes('composer.text') ? this.readSubmittedComposerDraft(params) : null;
+        if (!submitted) return this.clearCapturedDraftFields(params, replica);
+        const { submittedComposers, ...localSupplement } = replica.localSupplement;
+        const kept = (submittedComposers ?? []).filter((candidate) => candidate !== submitted);
+        return this.clearCapturedDraftFields(params, { ...replica,
+            localSupplement: kept.length > 0 ? { ...localSupplement, submittedComposers: kept } : localSupplement }, true);
+    }
+
+    private clearCapturedDraftFields(
+        params: Parameters<SessionDraftRepository['clearSessionDraftCurrentnessLocal']>[0],
+        replica: PersistedReplica,
+        supplementChanged = false,
+    ): boolean {
+        if (!replica.localRawDocument) return false;
         const included = params.fieldIds ? new Set<string>(params.fieldIds) : null;
         let document = replica.localRawDocument;
         let pending = [...replica.pendingFieldMutations];
-        let changed = false;
+        let changed = supplementChanged;
         const capturedTextMutationId = params.currentness.mutationIds['composer.text'];
         const currentTextMutationId = getField(document, { kind: 'composer', field: 'text' })?.mutationId;
         const acceptedComposerTextIsCurrent = params.clearComposerReferencesWithCurrentText === true
@@ -2469,6 +2597,8 @@ export class SessionDraftRepository {
             const replica = this.readReplica(params.scope, params.address);
             if (!replica?.localRawDocument && !replica?.deleteWhenEmpty) return { status: 'clean' };
             if (replica.conflict) return { status: 'conflict' };
+            // The Home keeps the saved draft as it was until the sent message is handed over or comes back.
+            if (replica.localSupplement.submittedComposers) return { status: 'pending' };
             // Unauthored New Session context never reaches the Account; its first authored edit sends it all.
             if (isUnauthoredNewSessionContext(replica)) return { status: 'local-only' };
             if (replica.status === 'clean' && replica.pendingFieldMutations.length === 0 && !replica.deleteWhenEmpty) {
@@ -3037,7 +3167,8 @@ export class SessionDraftRepository {
                 if (local.deleteWhenEmpty) this.deleteReplica(scope, address);
                 return local.pendingFieldMutations.length > 0 && !local.deleteWhenEmpty;
             }
-            if (local.pendingFieldMutations.length === 0 || !local.localRawDocument || !hasMeaningfulContent(local.localRawDocument, address)) {
+            if (local.pendingFieldMutations.length === 0 || !local.localRawDocument
+                || !hasMeaningfulContent(local.localRawDocument, address, { localSupplement: local.localSupplement })) {
                 this.deleteReplica(scope, address, { authoritativeRemoval: true });
                 return false;
             }
@@ -3537,6 +3668,10 @@ export const captureSessionDraftLaunchCurrentness = singleton.captureSessionDraf
 export const readSessionDraftLaunchCapture = singleton.readSessionDraftLaunchCapture.bind(singleton);
 export const readSessionDraftLaunchCurrentness = singleton.readSessionDraftLaunchCurrentness.bind(singleton);
 export const clearSessionDraftLaunchCurrentness = singleton.clearSessionDraftLaunchCurrentness.bind(singleton);
+export const holdSubmittedComposerDraft = singleton.holdSubmittedComposerDraft.bind(singleton);
+export const takeAbandonedSubmittedComposerDrafts = singleton.takeAbandonedSubmittedComposerDrafts.bind(singleton);
+export const readSubmittedComposerDraft = singleton.readSubmittedComposerDraft.bind(singleton);
+export const restoreSubmittedComposerDraft = singleton.restoreSubmittedComposerDraft.bind(singleton);
 export const clearSessionDraftCurrentnessLocal = singleton.clearSessionDraftCurrentnessLocal.bind(singleton);
 export const clearSessionDraftCurrentness = singleton.clearSessionDraftCurrentness.bind(singleton);
 export const deleteSessionDraft = singleton.deleteSessionDraft.bind(singleton);

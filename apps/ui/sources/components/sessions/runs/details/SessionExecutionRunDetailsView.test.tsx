@@ -1547,9 +1547,15 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         await vi.waitFor(() => expect(sentMessages).toHaveLength(1));
         expect(sentMessages[0]).toMatchObject({ sessionId: 's1', message: 'Continue this conversation',
             recipient: { kind: 'execution_run', runId: 'run_1' } });
+        // Sent: out of the box and in the Run's conversation, before anybody answered.
+        const waitingRows = () => getStorage().getState().sessionPending.s1?.messages ?? [];
+        expect(readComposerText(screen.findByType(AgentInput))).toBe('');
+        expect(waitingRows()).toMatchObject([{ source: 'local_outbound', text: 'Continue this conversation', recipient: { runId: 'run_1' } }]);
         await screen.unmount();
         await act(async () => admission.resolve());
         await vi.waitFor(() => expect(draftText()).toBe(''));
+        // The Run's queue no longer lists it, so no waiting row stays beside the Run's own message.
+        await vi.waitFor(() => expect(waitingRows()).toEqual([]));
         await mount(); await loaded();
         await vi.waitFor(() => expect(readComposerText(screen.findByType(AgentInput))).toBe(''));
         await vi.waitFor(() => expect(composer().some(node => node.props.canSendMessages === true)).toBe(true));
@@ -1711,9 +1717,10 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         await vi.waitFor(() => expect(sentMessages).toHaveLength(1));
         const recipient = { kind: 'execution_run' as const, runId: 'run_1' };
         expect(sentMessages[0]).toMatchObject({ message: 'Also check the links', recipient, requestedAction: { v: 1, kind: 'steer_now' } });
+        const { localId } = sentMessages[0] as { localId: string };
 
         // Home hands it to the Run at once and the Run can't take it: each step is told before the App has read the one before.
-        const row = { localId: 'steer-1', recipient, messageRole: 'user' as const, requestedAction: { v: 1 as const, kind: 'steer_now' as const },
+        const row = { localId, recipient, messageRole: 'user' as const, requestedAction: { v: 1 as const, kind: 'steer_now' as const },
             content: SessionStoredMessageContentSchema.parse({ t: 'plain', v: {
                 role: 'user', content: { type: 'text', text: 'Also check the links' }, meta: {},
             } }), status: 'queued' as const, position: 0, createdAt: 1, updatedAt: 1 };

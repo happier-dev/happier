@@ -150,7 +150,7 @@ import { PROVIDER_REASONING_EFFORT_OPTION_ID } from "@happier-dev/protocol/provi
 import { readServerAccountScopeOwnerLifetime, serverAccountScopeKeySuffix } from "@/sync/domains/scope/serverAccountScope";
 import type { SubmitSessionUserMessageResult } from '@/sync/domains/session/input/types';
 import { readMessageDisplayText } from "@happier-dev/session-core/messages";
-import { isRecoveredHistoryTranscriptObservation } from "@happier-dev/session-core/messages";
+import { returnUnarrivedSend, selectCanonicalOutboundHandoffForLocalId, settleSentMessageRow, showSentMessage, useAbandonedSends, type SentMessageAddress } from "@/components/sessions/composer/sentMessageCustody";
 import { useWorkspaceScopeForSession } from "@/sync/domains/session/resolveWorkspaceScopeForSession";
 import { resolveSessionResumeEligibility } from "@/agents/runtime/resumeCapabilities";
 import { resolveConnectedServiceProfileActionRoute } from "@/sync/domains/connectedServices/resolveConnectedServiceProfileActionRoute";
@@ -453,48 +453,7 @@ const EMPTY_SESSION_MODEL_PROJECTION_GROUPS: readonly SessionModelProjectionGrou
 const EMPTY_TEAM_CREDENTIAL_RESOURCES: readonly never[] = [];
 const EMPTY_SESSION_ROUTE_HIDDEN_SOURCES: readonly never[] = [];
 
-/**
- * Where one submitted localId has got to, canonically — the single reader for
- * both questions the transition asks about it: whether it was admitted at all,
- * and whether anything has carried it yet.
- *
- * They are answered together because they come from the same two store slices,
- * and because a queued-input signal that cannot see `delivered` outlives the
- * message it describes: the armed outcome stays on screen for the life of the
- * Session, so a Session that answers and later idles out would otherwise be
- * reported as one whose message never went.
- */
 const EMPTY_OUTBOUND_HANDOFF_SCOPE: StorageSubscriptionScope = Object.freeze({});
-
-function selectCanonicalOutboundHandoffForLocalId(
-    state: StorageState,
-    sessionId: string,
-    localId: string | null,
-): ArmedAgentContinuationInputCustody {
-    if (!localId) return 'absent';
-
-    const sessionMessages = state.sessionMessages[sessionId];
-    const messagesById = sessionMessages?.messagesById ?? sessionMessages?.messagesMap;
-    // The transcript is checked FIRST: a materialized row is the stronger fact,
-    // and a pending row can briefly survive its own materialization.
-    const isDelivered = messagesById !== undefined && Object.values(messagesById).some((message) => (
-        message.kind === 'user-text'
-        && message.localId === localId
-        && !isRecoveredHistoryTranscriptObservation(message)
-    ));
-    if (isDelivered) return 'delivered';
-
-    const pending = state.sessionPending[sessionId];
-    // `discarded` still proves admission, but nothing is waiting on a runtime
-    // for it, so it does not count as queued.
-    const isQueued = (pending?.messages ?? []).some((message) => (
-        message.source === 'server_pending' && message.localId === localId
-    ));
-    if (isQueued) return 'queued';
-    return (pending?.discarded ?? []).some((message) => (
-        message.source === 'server_pending' && message.localId === localId
-    )) ? 'delivered' : 'absent';
-}
 
 /**
  * The same reader sampled once, for the imperative callers that ask at a single
@@ -3876,6 +3835,7 @@ export function useSessionComposerController({
         fireAndForget(flushSessionDraft({ scope: sessionAccountScope, address }), { tag: 'composer.clearSentDraft' });
     }, [clearTransientInputState, existingSessionComposerOwner, sentDraftAttempt, sentDraftStandsAtHome,
         sessionAccountLifetime, sessionAccountScope, sessionId]);
+    useAbandonedSends(sessionAccountLifetime, sessionDraftAddress, React.useCallback(() => setComposerDocumentRenderEpoch((current) => current + 1), []));
     const isPendingMessageEditAccountCurrent = React.useCallback((edit: PendingMessageComposerEditState): boolean => {
         if (edit.accountLifetime) return edit.accountLifetime.isCurrent();
         return edit.accountScope === null && sessionAccountScope === null;
@@ -8323,12 +8283,27 @@ export function useSessionComposerController({
                             trackMessageSent();
                             requestMountedTranscriptFollow();
                         };
+                        // The draft's retained Send identity (the one `submitSessionDraft` already uses): a resend of the
+                        // same draft rejoins its input instead of creating a second one when an acknowledgement was lost.
+                        const directSendAttempt = executionRunRecipient || hasAttachments || resetStart
+                            || outboundDestination.kind === 'armedAgentContinuation' ? null : getOrCreateSessionMessagingDraftMutationAttempt({
+                                scope: outboundAccountLifetime.scope, sessionId,
+                                currentness: semanticDraftSnapshot.repositoryCurrentness, intent: { kind: 'send', target: sessionId },
+                            });
+                        const sentMessage: SentMessageAddress = {
+                            lifetime: acceptedOutboundAccountLifetime, sessionId,
+                            localId: outboundDestination.kind === 'armedAgentContinuation' ? outboundDestination.localId
+                                : directSendAttempt?.localId ?? randomUUID(),
+                            ...(executionRunRecipient ? { recipient: executionRunRecipient } : {}),
+                        };
+                        let submissionStarted = false;
                         const clearAfterOutboundHandoff = () => {
                             if (!acceptedOutboundAccountLifetime.isCurrent()) return false;
                             // Composer admission ends at the durable outbound handoff. Runtime
                             // wake and provider delivery continue through their canonical session/Pending
                             // projections and must not keep the submit button in a local sending state.
                             if (composerPresentationMountedRef.current) setIsComposerSending(false);
+                            settleSentMessageRow(sentMessage, true);
                             const clearResult = clearSubmittedDraft();
                             semanticDraftFieldsClearedAtHandoff = clearResult.clearedFieldIds;
                             didClearTextAtOutboundHandoff = clearResult.textCleared;
@@ -8355,6 +8330,7 @@ export function useSessionComposerController({
                             // Account owns the receipt and the captured draft it may clear.
                             const retirement = acceptedOutboundAccountLifetime.onRetire(() => cancellation.abort());
                             try {
+                                submissionStarted = true;
                                 const prepared = await sync.preparePendingResetStartInput(sessionId, outbound.text,
                                     outbound.displayText, outbound.metaOverrides, {
                                         serverId: sessionRouteServerId, accountLifetime: outboundAccountLifetime,
@@ -8423,6 +8399,20 @@ export function useSessionComposerController({
                                             : { serverId: sessionRouteServerId, machineId }
                                     ),
                                     admit,
+                                },
+                                submitted: {
+                                    hold: () => {
+                                        if (existingSessionComposerOwner.holdSubmitted(semanticDraftSnapshot.composerCurrentness, sentMessage.localId)
+                                            && composerPresentationMountedRef.current) setComposerDocumentRenderEpoch((current) => current + 1);
+                                    },
+                                    restore: (errorCode) => returnUnarrivedSend({
+                                        message: sentMessage, started: submissionStarted, errorCode,
+                                        clear: clearSubmittedDraft,
+                                        restore: () => {
+                                            if (existingSessionComposerOwner.restoreSubmitted(semanticDraftSnapshot.composerCurrentness)
+                                                && composerPresentationMountedRef.current) setComposerDocumentRenderEpoch((current) => current + 1);
+                                        },
+                                    }),
                                 },
                                 clearAcceptedSnapshot: (acceptedSnapshot) => {
                                     if (
@@ -8612,7 +8602,8 @@ export function useSessionComposerController({
                                 isCurrent: () => outboundAccountLifetime.isCurrent(),
                                 onBeforeTransitionDispatch: () => {
                                     liveArmedContinuationLocalIdRef.current = issuedSubmission.localId;
-                                    return inSessionAgentPicker.recordArmedContinuationSubmission(issuedSubmission);
+                                    submissionStarted = inSessionAgentPicker.recordArmedContinuationSubmission(issuedSubmission);
+                                    return submissionStarted;
                                 },
                             }).finally(() => { liveArmedContinuationLocalIdRef.current = null; });
                             if (!outboundAccountLifetime.isCurrent() || callerSignal.aborted) return { status: 'rejected' };
@@ -8694,6 +8685,7 @@ export function useSessionComposerController({
                                         return { status: 'rejected' };
                                     }
                                     setIsUploadingAttachments(true);
+                                    if (!redirectTargets && !resetStart && trimmedText) showSentMessage(sentMessage, { text: trimmedText });
 
                                     // The destination is decided before anything can
                                     // start an Agent. Resuming an inactive Session
@@ -8724,8 +8716,8 @@ export function useSessionComposerController({
                                         sessionTarget: { ...outboundAccountLifetime.scope, sessionId },
                                         signal: sendUpload.signal,
                                         drafts: submittedAttachmentDrafts,
-                                        ...(attachmentSendDestination.kind === 'armedAgentContinuation'
-                                            ? { messageLocalId: attachmentSendDestination.localId } : {}),
+                                        messageLocalId: attachmentSendDestination.kind === 'armedAgentContinuation'
+                                            ? attachmentSendDestination.localId : sentMessage.localId,
                                         config: attachmentsUploadConfig,
                                         applyDraftPatch: (id, patch) => {
                                             const submitted = submittedAttachmentDrafts.find((draft) => draft.id === id);
@@ -8812,6 +8804,7 @@ export function useSessionComposerController({
                                         ? 'session_attachment_review_comment_composer' as const
                                         : 'session_attachment_composer' as const;
                                     if (redirectTargets && !await declineRedirectTargets()) return { status: 'rejected' };
+                                    submissionStarted = true;
                                     const sessionForSubmit = readLatestSessionForSubmit();
                                     const result = await submitAppSessionComposerMessage(sessionSubmitPort, {
                                         ...(redirectActionContext ? { actionContext: { surface: 'ui', ...redirectActionContext } } : {}),
@@ -9070,7 +9063,7 @@ export function useSessionComposerController({
                                 }
 
                                 if (resetStart) {
-                                    return await admitResetStart(outbound, () => {
+                                    return await admitResetStart({ ...outbound, localId: sentMessage.localId }, () => {
                                         admissionHandoff.accept();
                                         if (shouldSendReviewComments) clearSentReviewCommentDrafts();
                                     });
@@ -9085,18 +9078,14 @@ export function useSessionComposerController({
                                     return { status: 'accepted' };
                                 }
                                 const sessionForSubmit = readLatestSessionForSubmit();
-                                // The draft's retained Send identity (the one `submitSessionDraft` already uses): a resend of the
-                                // same draft rejoins its input instead of creating a second one when an acknowledgement was lost.
-                                const directSendAttempt = executionRunRecipient ? null : getOrCreateSessionMessagingDraftMutationAttempt({
-                                    scope: outboundAccountLifetime.scope, sessionId,
-                                    currentness: semanticDraftSnapshot.repositoryCurrentness, intent: { kind: 'send', target: sessionId },
-                                });
+                                if (!redirectTargets) showSentMessage(sentMessage, outbound);
+                                submissionStarted = true;
                                 const result = await submitAppSessionComposerMessage(sessionSubmitPort, {
                                     ...(redirectActionContext ? { actionContext: { surface: 'ui', ...redirectActionContext } } : {}),
                                     sessionId,
                                     session: sessionForSubmit,
                                     ...(homeKeepsMessage ? { homeKeepsMessage: true as const } : {}),
-                                    ...(directSendAttempt ? { localId: directSendAttempt.localId } : {}),
+                                    localId: sentMessage.localId,
                                     // Omitting the recipient keeps the main Session's exact fast
                                     // path: no target object, target query, or capability check.
                                     ...(executionRunRecipient
@@ -9153,7 +9142,7 @@ export function useSessionComposerController({
 
                                 if (!outboundAccountLifetime.isCurrent()) return { status: 'rejected' };
                                 // A lost confirmation names no message; the composer still knows which one it sent.
-                                const submittedLocalId = result.localId ?? directSendAttempt?.localId;
+                                const submittedLocalId = result.localId ?? sentMessage.localId;
                                 clearReviewDraftsAfterSubmit(result, submittedLocalId);
                                 if (!composerPresentationMountedRef.current) return { status: 'rejected' };
 

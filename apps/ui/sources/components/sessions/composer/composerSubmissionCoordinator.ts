@@ -15,11 +15,13 @@ import { INLINE_REFERENCE_ATTACHMENT_SCHEME_V1, scanInlineReferenceTokensV1 } fr
 import { ComposerContentHandleV1Schema } from '@happier-dev/protocol/runtime/input/composerContentV1';
 import { hasSessionInputContentV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAuthoringV1';
 import { SessionExecutionTargetV1Schema } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
+import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 
 import { sameComposerAttachmentViews } from '@/components/sessions/composer/composerDocumentOwner';
 import { getComposerMediaContentAvailability } from '@/sync/domains/transfers/runtime/transferRuntime';
 import type { SessionComposerSendDestination } from '@/sync/domains/session/input/resolveSessionComposerSendDestination';
 import type { SessionMessageCallerSurface, SubmitSessionUserMessageResult } from '@/sync/domains/session/input/types';
+import { HappyError } from '@/utils/errors/errors';
 
 type ComposerMentionRef = ComposerSnapshotV1['references'][number];
 
@@ -346,6 +348,11 @@ async function isStagedMediaAdmissionAvailable(
     }
 }
 
+/** The typed cause a thrown Send failure carries; none means that nobody answered. */
+export function readComposerSubmissionErrorCode(error: unknown): string | undefined {
+    return error instanceof HappyError ? error.code : readRpcErrorCode(error);
+}
+
 export async function submitComposerSnapshot(input: Readonly<{
     snapshot: ComposerSnapshotV1 | null;
     route: ComposerSubmissionRoute;
@@ -354,6 +361,8 @@ export async function submitComposerSnapshot(input: Readonly<{
     additionalSendableContent?: boolean;
     /** Upload drafts live beside plugin attachment views in their scope's transfer owner. */
     attachmentDraftIds?: readonly string[];
+    /** The captured message leaves the box when it is sent, and comes back unless it was handed over. */
+    submitted?: Readonly<{ hold: () => void; restore: (errorCode?: string) => void }>;
     /** Clears through the owner token associated with the exact captured snapshot. */
     clearAcceptedSnapshot: (capturedSnapshot: ComposerSnapshotV1) => boolean;
 }>): Promise<ComposerSubmissionResult> {
@@ -385,7 +394,9 @@ export async function submitComposerSnapshot(input: Readonly<{
     if (stagedMedia.status === 'invalid') {
         return { status: 'blocked', reason: 'mediaContentUnavailable', snapshot };
     }
+    input.submitted?.hold();
     if (stagedMedia.status === 'ready' && !await isStagedMediaAdmissionAvailable(stagedMedia.handles, input.route, input.signal)) {
+        input.submitted?.restore('mediaContentUnavailable');
         if (input.signal?.aborted) return { status: 'unavailable', reason: 'documentUnavailable' };
         return { status: 'blocked', reason: 'mediaContentUnavailable', snapshot };
     }
@@ -401,17 +412,23 @@ export async function submitComposerSnapshot(input: Readonly<{
         },
     };
 
-    let admission: ComposerSubmissionAdmissionOutcome;
-    switch (input.route.kind) {
-        case 'session':
-        case 'newSession':
-        case 'participantMessage':
-        case 'pendingMessage':
-            admission = await input.route.admit(snapshot, handoff);
-            break;
+    let admission: ComposerSubmissionAdmissionOutcome = { status: 'rejected' };
+    try {
+        switch (input.route.kind) {
+            case 'session':
+            case 'newSession':
+            case 'participantMessage':
+            case 'pendingMessage':
+                admission = await input.route.admit(snapshot, handoff);
+                break;
+        }
+    } catch (error) {
+        if (!didAcceptAtHandoff) input.submitted?.restore(readComposerSubmissionErrorCode(error));
+        throw error;
     }
 
     if (admission.status !== 'accepted') {
+        if (!didAcceptAtHandoff) input.submitted?.restore(admission.reason?.errorCode);
         return { ...admission, snapshot };
     }
 

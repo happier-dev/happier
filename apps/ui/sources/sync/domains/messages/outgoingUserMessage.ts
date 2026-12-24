@@ -237,6 +237,7 @@ export function buildLocalOutboundPendingUserMessage(params: Readonly<{
     updatedAt?: number;
     pendingOutboxScope?: ServerAccountScope;
     pendingOutboxOperation?: 'enqueue' | 'cancel';
+    recipient?: PendingMessage['recipient'];
     pendingLaunch?: PendingMessage['pendingLaunch'];
     sendState?: PendingMessage['sendState'];
     /** Whose message this local row is, when no outbox owns it. */
@@ -257,6 +258,7 @@ export function buildLocalOutboundPendingUserMessage(params: Readonly<{
         source: 'local_outbound',
         deliveryStatus: params.deliveryStatus,
         pendingOutboxScope: params.pendingOutboxScope,
+        ...(params.recipient ? { recipient: params.recipient } : {}),
         ...(authorScope && params.rawRecord.role === 'user'
             ? { accountActor: buildLocalOutboundAccountActor(authorScope) }
             : {}),
@@ -278,6 +280,7 @@ export function projectLocalOutboundUserMessage(params: Readonly<{
     deliveryStatus?: LocalOutboundDeliveryStatus;
     createdAt?: number;
     updatedAt?: number;
+    recipient?: PendingMessage['recipient'];
     pendingLaunch?: PendingMessage['pendingLaunch'];
     sendState?: PendingMessage['sendState'];
     /** Whose message this local row is, when no outbox owns it. */

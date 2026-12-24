@@ -48,6 +48,28 @@ export type ComposerDraftClearAcceptedResult = Readonly<{
     acceptedFieldsCurrent: ComposerDraftDocumentFieldChanges;
 }>;
 
+/** A sent message that comes back stands before what was written since; an untouched part keeps its own value. */
+export function joinSubmittedComposerDocument<
+    Mention extends Readonly<{ start: number; end: number }>,
+    Attachment,
+>(
+    submitted: Readonly<{ text: string; mentions: readonly Mention[]; attachments: readonly Attachment[] }>,
+    current: Readonly<{ text: string; mentions: readonly Mention[]; attachments: readonly Attachment[] }>,
+) {
+    const attachments = current.attachments.length === 0 ? submitted.attachments
+        : submitted.attachments.length === 0 ? current.attachments : [...submitted.attachments, ...current.attachments];
+    if (!current.text.trim()) return { text: submitted.text, mentions: submitted.mentions, attachments };
+    if (!submitted.text.trim()) return { text: current.text, mentions: current.mentions, attachments };
+    const before = `${submitted.text}\n\n`;
+    return {
+        text: before + current.text,
+        mentions: [...submitted.mentions, ...current.mentions.map((mention) => ({
+            ...mention, start: mention.start + before.length, end: mention.end + before.length,
+        }))],
+        attachments,
+    };
+}
+
 const NO_COMPOSER_DOCUMENT_CHANGES: ComposerDraftDocumentFieldChanges = Object.freeze({
     text: false,
     structuredInputMentions: false,
@@ -63,6 +85,12 @@ export interface ComposerDocumentOwner {
     observe(listener: () => void): () => void;
     apply(expectedRevision: number, mutation: ComposerPresentationDocumentMutation): ComposerTransactionResultV1;
     captureCurrentness(): ComposerDraftFieldCurrentness;
+    /**
+     * Send: the captured message leaves the box, and the owner keeps it until `clearAccepted` (handed over) or
+     * `restoreSubmitted` (refused or failed). False when the box no longer holds it or this draft can't keep it.
+     */
+    holdSubmitted(currentness: ComposerDraftFieldCurrentness, localId: string): boolean;
+    restoreSubmitted(currentness: ComposerDraftFieldCurrentness): boolean;
     clearAccepted(currentness: ComposerDraftFieldCurrentness): ComposerDraftClearAcceptedResult;
     clear(reason: ComposerDraftClearReason): void;
 }
@@ -248,6 +276,7 @@ export function createEphemeralComposerDocumentOwner(input: Readonly<{
     let structuredInputMentionsMutationRevision = 0;
     let composerAttachmentsMutationRevision = 0;
     const listeners = new Set<() => void>();
+    const submitted = new Map<ComposerDraftFieldCurrentness, ComposerDraftDocument>();
 
     const emit = () => {
         input.onDocumentChange?.(document);
@@ -308,7 +337,33 @@ export function createEphemeralComposerDocumentOwner(input: Readonly<{
             structuredInputMentionsMutationRevision,
             composerAttachmentsMutationRevision,
         }),
+        holdSubmitted: (currentness) => {
+            if (!sameComposerDocumentRef(input.ref, currentness.ref)
+                || textMutationRevision !== currentness.textMutationRevision) return false;
+            const attachmentsCurrent = composerAttachmentsMutationRevision === currentness.composerAttachmentsMutationRevision;
+            submitted.set(currentness, { ...document, composerAttachments: attachmentsCurrent ? document.composerAttachments : [] });
+            replaceDocument({ ...EMPTY_DOCUMENT, composerAttachments: attachmentsCurrent ? [] : document.composerAttachments });
+            return true;
+        },
+        restoreSubmitted: (currentness) => {
+            const held = submitted.get(currentness);
+            if (!held) return false;
+            submitted.delete(currentness);
+            const joined = joinSubmittedComposerDocument(
+                { text: held.text, mentions: held.structuredInputMentions, attachments: held.composerAttachments },
+                { text: document.text, mentions: document.structuredInputMentions, attachments: document.composerAttachments },
+            );
+            replaceDocument({ text: joined.text, structuredInputMentions: joined.mentions, composerAttachments: joined.attachments });
+            return true;
+        },
         clearAccepted: (currentness) => {
+            const held = submitted.get(currentness);
+            if (held) {
+                submitted.delete(currentness);
+                const changes = readComposerDraftDocumentChanges(held, EMPTY_DOCUMENT);
+                return { changed: changes.text || changes.structuredInputMentions || changes.composerAttachments, changes,
+                    acceptedFieldsCurrent: { text: true, structuredInputMentions: true, composerAttachments: true } };
+            }
             if (!sameComposerDocumentRef(input.ref, currentness.ref)) {
                 return {
                     changed: false,

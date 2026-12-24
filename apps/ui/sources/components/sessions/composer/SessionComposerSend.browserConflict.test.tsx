@@ -149,7 +149,7 @@ describe('mounted composer Send with a browser draft conflict', () => {
             await act(async () => { send = input().props.onSend(); });
             await vi.waitFor(() => expect(submitted).toHaveLength(1));
             expect(submitted[0]).toMatchObject({ actionId: 'session.message.send', input: { sessionId: 's1', message: unsaved } });
-            expect(text()).toBe(unsaved);
+            expect(text()).toBe('');
             admitted.resolve();
             await act(async () => { await send; });
             await vi.waitFor(() => expect(text()).toBe(''), { timeout: 10_000 });

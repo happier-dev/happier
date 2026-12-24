@@ -3500,7 +3500,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         }
     });
 
-    it('keeps composer text visible through the local pending projection until a current accepted ACK', async () => {
+    it('empties the box at Send and hands its message with the file to the daemon', async () => {
         featureEnabledState.reviewComments = false;
         sendMessageSpy.mockClear();
         resumeSessionSpy.mockClear();
@@ -3567,7 +3567,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             });
 
             agentInput = findTestInstanceByTypeWithProps(renderedTree, 'AgentInput' as any, {}) as any;
-            expect(readComposerText(agentInput)).toBe('Describe this image');
+            expect(readComposerText(agentInput)).toBe('');
             expect(enqueuePendingMessageSpy).toHaveBeenCalledTimes(0);
 
             await act(async () => {
@@ -3578,12 +3578,12 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             });
 
             agentInput = findTestInstanceByTypeWithProps(renderedTree, 'AgentInput' as any, {}) as any;
-            // The daemon holds the Send's acknowledgement: nothing is enqueued locally and the composer keeps its text.
+            // The daemon holds the Send's acknowledgement: nothing is enqueued locally.
             expect(relayedSends).toHaveLength(1);
             expect(relayedSends[0]!.message).toContain('Describe this image');
             expect(enqueuePendingMessageSpy).not.toHaveBeenCalled();
             expect(sendMessageSpy).not.toHaveBeenCalled();
-            expect(readComposerText(agentInput)).toBe('Describe this image');
+            expect(readComposerText(agentInput)).toBe('');
 
             await act(async () => {
                 if (!resolveSend) throw new Error('send did not start');
@@ -3883,148 +3883,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         }
     });
 
-    it('clears a reference-only edit with unchanged accepted Main Session text', async () => {
-        const acceptedToken = formatInlineReferenceTokenV1({ label: 'Accepted issue', ref: 'partner:accepted' });
-        const newerToken = formatInlineReferenceTokenV1({ label: 'Newer issue', ref: 'partner:newer' });
-        const submittedText = `Use ${acceptedToken} and ${newerToken}`;
-        featureEnabledState.reviewComments = false;
-        sendMessageSpy.mockClear();
-        resumeSessionSpy.mockClear();
-        uploadSpy.mockClear();
-        modalAlertSpy.mockClear();
-        resolveSessionComposerSendMock.mockClear();
-        reviewCommentDraftsState.current = [];
-        pendingFireAndForget.length = 0;
-
-        let resolveUpload: (() => void) | null = null;
-        const uploadStarted = new Promise<void>((resolveStarted) => {
-            uploadSpy.mockImplementationOnce(async () => {
-                resolveStarted();
-                return await new Promise((resolve) => {
-                    resolveUpload = () => resolve({ success: true, path: 'p1', sizeBytes: 1, sha256: 'h1' });
-                });
-            });
-        });
-        let acceptHandoff: (() => void) | null = null;
-        const sendStarted = new Promise<void>((resolveStarted) => {
-            messageAckSpy.mockImplementationOnce(async (payload) => {
-                resolveStarted();
-                return await new Promise<ReturnType<typeof acceptedMessageAck>>((resolve, reject) => {
-                    acceptHandoff = () => resolve(acceptedMessageAck(payload));
-                });
-            });
-        });
-
-        let tree: renderer.ReactTestRenderer | undefined;
-        try {
-            tree = (await renderScreen(<AppPaneProvider>
-                        <SessionView id="s1" />
-                    </AppPaneProvider>)).tree;
-
-            const renderedTree = tree;
-            if (!renderedTree) throw new Error('SessionView test renderer did not mount');
-            let agentInput = findTestInstanceByTypeWithProps(renderedTree, 'AgentInput' as any, {}) as any;
-            await act(async () => {
-                invokeTestInstanceHandler(agentInput, 'onChangeText', submittedText, 'AgentInput');
-            });
-
-            const sessionRef = { kind: 'session' as const, sessionId: 's1' };
-            await act(async () => {
-                const current = readComposerPresentationSnapshot(sessionRef);
-                if (!current) throw new Error('expected active Session Composer snapshot');
-                expect(current).toMatchObject({
-                    text: submittedText,
-                    capabilities: { references: true },
-                });
-                expect(applyComposerPresentationTransaction({
-                    ref: sessionRef,
-                    transaction: {
-                        expectedRevision: current.revision,
-                        operations: [{
-                            kind: 'reference.insert',
-                            reference: {
-                                kind: 'partner.reference',
-                                ref: 'partner:accepted',
-                                token: acceptedToken,
-                                start: 4,
-                                end: 4 + acceptedToken.length,
-                                label: 'Accepted issue',
-                            },
-                        }],
-                    },
-                }).status).toBe('applied');
-            });
-
-            agentInput = findTestInstanceByTypeWithProps(renderedTree, 'AgentInput' as any, {}) as any;
-            await act(async () => {
-                invokeTestInstanceHandler(agentInput, 'onAttachmentsAdded', [
-                    new File([new Uint8Array([97])], 'a.txt', { type: 'text/plain' }),
-                ], 'AgentInput');
-            });
-
-            agentInput = findTestInstanceByTypeWithProps(renderedTree, 'AgentInput' as any, {}) as any;
-            await act(async () => {
-                invokeTestInstanceHandler(agentInput, 'onSend', undefined, 'AgentInput');
-            });
-            expect(pendingFireAndForget).toHaveLength(1);
-            await act(async () => {
-                await uploadStarted;
-            });
-
-            const newerMention = {
-                kind: 'partner.reference',
-                ref: 'partner:newer',
-                token: newerToken,
-                start: submittedText.indexOf(newerToken),
-                end: submittedText.length,
-                label: 'Newer issue',
-            } as const;
-            await act(async () => {
-                const current = readComposerPresentationSnapshot(sessionRef);
-                if (!current) throw new Error('expected active Session Composer snapshot');
-                expect(applyComposerPresentationTransaction({
-                    ref: sessionRef,
-                    transaction: {
-                        expectedRevision: current.revision,
-                        operations: [{ kind: 'reference.insert', reference: newerMention }],
-                    },
-                }).status).toBe('applied');
-            });
-            agentInput = findTestInstanceByTypeWithProps(renderedTree, 'AgentInput' as any, {}) as any;
-            expect(readComposerText(agentInput)).toBe(submittedText);
-            expect(readComposerPresentationSnapshot(sessionRef)?.references).toEqual(expect.arrayContaining([
-                expect.objectContaining({ ref: newerMention.ref, token: newerMention.token }),
-            ]));
-
-            await act(async () => {
-                if (!resolveUpload) throw new Error('attachment upload did not start');
-                resolveUpload();
-                await vi.waitFor(() => expect(acceptHandoff).toBeTypeOf('function'));
-                await sendStarted;
-            });
-
-            await act(async () => {
-                if (!acceptHandoff) throw new Error('local pending projection callback was not registered');
-                acceptHandoff();
-                await pendingFireAndForget[0];
-            });
-
-            agentInput = findTestInstanceByTypeWithProps(renderedTree, 'AgentInput' as any, {}) as any;
-            // Both reference transactions are ranges in the unchanged accepted
-            // text. The document owner clears those ranges with their text.
-            expect(readComposerPresentationSnapshot(sessionRef)?.references).toEqual([]);
-            expect(readComposerText(agentInput)).toBe('');
-        } finally {
-            releaseDeferredResponse(resolveUpload);
-            releaseDeferredResponse(acceptHandoff);
-            act(() => {
-                tree?.unmount();
-            });
-            pendingFireAndForget.length = 0;
-        }
-    });
-
-    it('retains text and attachment drafts when the uploaded send is not accepted', async () => {
+    it('returns the text to its attachment drafts when the uploaded send is not accepted', async () => {
         featureEnabledState.reviewComments = false;
         sendMessageSpy.mockClear();
         resumeSessionSpy.mockClear();
@@ -4079,7 +3938,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             });
 
             agentInput = findTestInstanceByTypeWithProps(renderedTree, 'AgentInput' as any, {}) as any;
-            expect(readComposerText(agentInput)).toBe('Describe this image');
+            expect(readComposerText(agentInput)).toBe('');
             expect(agentInput.props.attachmentRowItems).toEqual([
                 expect.objectContaining({ label: 'a.txt', status: 'uploaded' }),
             ]);
@@ -4109,7 +3968,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         }
     });
 
-    it('does not restore a failed attachment send over a newer attachment-only draft', async () => {
+    it('returns the text of a failed attachment send beside a newer attachment', async () => {
         featureEnabledState.reviewComments = false;
         sendMessageSpy.mockClear();
         resumeSessionSpy.mockClear();
@@ -4164,13 +4023,12 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             });
 
             agentInput = findTestInstanceByTypeWithProps(renderedTree, 'AgentInput' as any, {}) as any;
-            expect(readComposerText(agentInput)).toBe('Describe this image');
+            expect(readComposerText(agentInput)).toBe('');
             expect(agentInput.props.attachmentRowItems).toEqual([
                 expect.objectContaining({ label: 'a.txt', status: 'uploaded' }),
             ]);
 
             await act(async () => {
-                invokeTestInstanceHandler(agentInput, 'onChangeText', '', 'AgentInput');
                 agentInput.props.attachmentRowItems[0].onRemove();
             });
 
@@ -4187,7 +4045,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             });
 
             agentInput = findTestInstanceByTypeWithProps(renderedTree, 'AgentInput' as any, {}) as any;
-            expect(readComposerText(agentInput)).toBe('');
+            expect(readComposerText(agentInput)).toBe('Describe this image');
             expect(agentInput.props.attachmentRowItems).toEqual([
                 expect.objectContaining({ label: 'next.txt' }),
             ]);

@@ -1637,7 +1637,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('keeps composer text and scroll until Home accepts a forced immediate send', async () => {
+    it('empties the box at a forced immediate send and keeps the message and scroll until Home accepts', async () => {
         updateSession({ active: true, activeAt: Date.now(), presence: 'online', agentStateVersion: 1 });
         const handoff = deferred<void>();
         homeSendResult = async localId => {
@@ -1651,7 +1651,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             await send(screen, { forceImmediate: true });
             await expectHomeSend({ message: 'hello now', requestedAction: { v: 1, kind: 'send_now' },
                 messageMeta: { happierDeliveryIntentV1: 'explicit_immediate' } });
-            expect(readComposerText(findAgentInput(screen))).toBe('hello now');
+            expect(readComposerText(findAgentInput(screen))).toBe('');
             expect(readAgentInputLocalUiState(scope(), draftOwner)?.scrollY).toBe(12);
             await act(async () => { handoff.resolve(); });
             await waitForSubmittedDraft(screen);
@@ -2103,7 +2103,8 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             expect(findAgentInput(screen).props.isSendDisabled).toBe(false);
             expect(homeSends).toHaveLength(2);
             expect(homeSends[1]?.input.localId).toBe(localId);
-            expect(storage.getState().sessionPending.s1.messages).toEqual([]);
+            // The message Home took before still stands there; the refused one is back in the box only.
+            expect(storage.getState().sessionPending.s1.messages).toMatchObject([{ text: 'Send while the daemon is ready', deliveryStatus: 'accepted' }]);
             expect(await loadPendingOutboxForSession('s1', scope())).toEqual([]);
             expect(pendingWrites()).toEqual([]);
 
