@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { inTx } from '@/storage/inTx';
@@ -16,6 +16,7 @@ import { projectReviewFindingRoundStatusV1 } from '@happier-dev/protocol/reviews
 import { createReviewCommentOperations } from './comments/operations';
 import { createSqlReviewCommentStore } from './comments/store';
 import { resolveReviewAccessInTx } from './reviewAccess';
+import { workflowRunAttentionWhere } from '@/app/workflows/workflowRunAttention';
 
 describe('durable Review lifecycle metadata', () => {
     const accountId = randomUUID();
@@ -69,6 +70,50 @@ describe('durable Review lifecycle metadata', () => {
         const byRun = await inTx(tx => listReviewsInTx(tx, { actorAccountId: accountId, workflowRunId: 'committed-run', limit: 5 }));
         expect(byRun.items.map(item => item.reviewId)).toEqual([artifactId]);
         expect((await inTx(tx => listReviewsInTx(tx, { actorAccountId: accountId, workflowRunId: 'replacement-run', limit: 5 }))).items).toEqual([]);
+    });
+    it('ends the waiting Runs of the rounds a new round replaces, and only those', async () => {
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId, metadata: '{}' } });
+        const run = async (state: string, lifecycle: string, data: Readonly<{ sourceArtifactId?: string }> = {}) => {
+            const created = await db.automationRun.create({ data: { accountId, originKind: 'direct', causeKind: null, causeOccurredAt: null, state,
+                scheduledAt: new Date(), dueAt: new Date(), leaseExpiresAt: new Date(1),
+                finishedAt: state === 'failed' ? new Date(50) : null,
+                workflowAcceptedSnapshotEnvelope: '{}', workflowCustodyState: state === 'failed' ? 'settled' : 'pending',
+                assignments: { create: { machineId: machine.id, priority: 0 } }, ...data } });
+            await db.workflowRunInvocation.create({ data: { id: randomUUID(), runId: created.id, sequence: 0n,
+                memberOrdinal: 0n, lifecycle, contentEnvelope: '{}' } });
+            return created.id;
+        };
+        const workflow = await db.artifact.create({ data: { id: randomUUID(), accountId, kind: 'v1:other:workflow.v1',
+            header: Buffer.from('header'), body: Buffer.from('body'), dataEncryptionKey: Buffer.from('key') } });
+        const stuck = await run('interrupted', 'needs_attention');
+        const failed = await run('failed', 'failed');
+        const working = await run('running', 'running');
+        const ownWorkflow = await run('interrupted', 'needs_attention', { sourceArtifactId: workflow.id });
+        const calling = await run('interrupted', 'needs_attention');
+        const current = await run('interrupted', 'needs_attention');
+        const unrelated = await run('interrupted', 'needs_attention');
+        const artifactId = randomUUID();
+        await db.artifact.create({ data: { id: artifactId, accountId, kind: 'v1:other:review.v1',
+            header: Buffer.from('header'), body: Buffer.from('body'), dataEncryptionKey: Buffer.from('key') } });
+        const start = (currentRoundOrdinal: number, workflowRunId: string) => inTx(tx => writeReviewRoundState(tx, {
+            reviewId: artifactId, actorAccountId: accountId, metadata: { projectSourceId: null, workflowId: null,
+                subjectKind: 'repository', sourceKind: 'direct', state: 'running', currentRoundOrdinal,
+                startedAt: currentRoundOrdinal, finishedAt: null, workflowRunId } }));
+        // Rounds from before this rule kept their Runs waiting; the next round ends them all.
+        await db.reviewMetadata.create({ data: { artifactId, subjectKind: 'repository', sourceKind: 'direct', state: 'running',
+            currentRoundOrdinal: 5, startedAt: new Date(5), workflowRuns: { create: [
+                { roundOrdinal: 1, runId: stuck }, { roundOrdinal: 2, runId: failed }, { roundOrdinal: 3, runId: working },
+                { roundOrdinal: 4, runId: ownWorkflow }, { roundOrdinal: 5, runId: calling, composedWorkflowRunId: 'composed' },
+            ] } } });
+        await start(6, current);
+        const needsYou = async () => (await db.automationRun.findMany({ where: { accountId,
+            AND: [workflowRunAttentionWhere(accountId)] }, select: { id: true } })).map(({ id }) => id).sort();
+        await vi.waitFor(async () => expect(await needsYou()).toEqual([ownWorkflow, calling, current, unrelated].sort()));
+        expect(await db.automationRun.findUnique({ where: { id: stuck } })).toMatchObject({ state: 'cancelled' });
+        expect(await db.automationRun.findUnique({ where: { id: failed } })).toMatchObject({ state: 'failed' });
+        expect(await db.automationRun.findUnique({ where: { id: working } })).toMatchObject({ state: 'running' });
+        // The Review keeps every round's Run.
+        expect(await db.reviewWorkflowRun.count({ where: { reviewId: artifactId } })).toBe(6);
     });
     it('keeps an absent finding unknown after real partial settlement without changing its decision', async () => {
         const artifactId = randomUUID();

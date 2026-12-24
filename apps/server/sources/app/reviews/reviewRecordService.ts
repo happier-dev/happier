@@ -1,10 +1,13 @@
 import type { ReviewMetadataWriteV1, ReviewRoundStartMetadataV1, ReviewRoundBindingV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
-import type { Tx } from '@/storage/inTx';
+import { afterTx, type Tx } from '@/storage/inTx';
 import { db } from '@/storage/db';
 import { PrincipalRefV1Schema } from '@happier-dev/protocol/teams/principal';
 import { admitReviewRequestedReviewersInTx, reviewRequestedReviewerAdmissionOrder } from './reviewReviewerAdmission';
 import { buildSessionAccessWhere } from '@/app/session/access/sessionAccessWhere';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
+import { workflowRunAttentionWhere } from '@/app/workflows/workflowRunAttention';
+import { cancelWorkflowRun, setWorkflowRunReadState } from '@/app/workflows/workflowRunService';
+import { warn } from '@/utils/logging/log';
 
 export class InvalidReviewRoundStateError extends Error {
     readonly code = 'invalid-params' as const;
@@ -61,6 +64,34 @@ async function writeReviewWorkflowRunLinkInTx(tx: Tx, input: ReviewWorkflowRunLi
     return true;
 }
 
+/**
+ * Once a round has a successor, nobody has to answer for its Run any more: a Run that waits for a
+ * person is stopped as its owner would stop it, and a failed one is marked seen. Work in progress
+ * goes on, and so does a Workflow somebody made or that only called this Review.
+ */
+async function endReplacedReviewRoundRuns(reviewId: string, currentRoundOrdinal: number): Promise<void> {
+    const links = await db.reviewWorkflowRun.findMany({ where: { reviewId }, select: { runId: true, roundOrdinal: true, composedWorkflowRunId: true } });
+    const current = links.find(link => link.roundOrdinal === currentRoundOrdinal)?.runId;
+    const replaced = links.filter(link => link.roundOrdinal < currentRoundOrdinal
+        && link.composedWorkflowRunId === null && link.runId !== current).map(link => link.runId);
+    if (replaced.length === 0) return;
+    const runs = await db.automationRun.findMany({ where: { id: { in: replaced }, originKind: 'direct', sourceArtifactId: null },
+        select: { id: true, accountId: true } });
+    for (const { id: runId, accountId } of runs) {
+        try {
+            const waiting = await db.automationRun.findFirst({ where: { id: runId, AND: [workflowRunAttentionWhere(accountId)] },
+                select: { state: true, revision: true, finishedAt: true } });
+            if (!waiting) continue;
+            if (waiting.state !== 'failed') await cancelWorkflowRun({ accountId, runId, expectedRevision: waiting.revision });
+            else if (waiting.finishedAt) await setWorkflowRunReadState({ accountId, runId, revision: waiting.revision,
+                failedAt: waiting.finishedAt.toISOString() });
+        } catch (error) {
+            // The Run stays in its owner's list, where Stop still ends it.
+            warn({ module: 'reviews', reviewId, runId, error }, 'Could not end the Run of a replaced Review round');
+        }
+    }
+}
+
 /** The existing Artifact mutation calls this once inside its content/publication transaction.
  * Later rounds advance lifecycle state and the covered Session position while retaining the Review's original source identity.
  */
@@ -100,6 +131,9 @@ export async function writeReviewRoundState(tx: Tx, input: Readonly<{ isCreate?:
             });
             await admitReviewRequestedReviewersInTx(tx, { reviewId, roundOrdinal: metadata.currentRoundOrdinal,
                 reviewers: requests.map(request => ({ principal: PrincipalRefV1Schema.parse(request.principal), required: request.required })) });
+            afterTx(tx, () => { void endReplacedReviewRoundRuns(reviewId, metadata.currentRoundOrdinal).catch(error => {
+                warn({ module: 'reviews', reviewId, error }, 'Could not read the Runs of replaced Review rounds');
+            }); });
         }
         else await tx.reviewMetadata.create({ data: { artifactId: reviewId, projectSourceId: metadata.projectSourceId,
             workflowId: metadata.workflowId,
