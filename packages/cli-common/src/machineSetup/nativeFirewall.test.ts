@@ -48,12 +48,14 @@ const driftedRules = rules.replace('    iifname "lo" accept', '    iifname "lo" 
 const basis = { kind: 'bootstrap' as const, managedId: 'managed', operationId: 'operation', admittedInputDigest: 'a'.repeat(64) };
 const roots: string[] = [];
 
-it('distinguishes a fresh Firewall footprint from an installed Firewall for Setup provenance', async () => {
+it('keeps the Firewall removable when changed ports replace the item that first turned it on', async () => {
     const f = await fixture();
     const check = () => checkMachineSetupEffectPlan({ basis, steps: [f.step], backend: f.backend });
     expect(readMachineSetupInitialPresenceV1(await check())).toBe('absent');
     await f.backend.apply(f.step);
-    expect(readMachineSetupInitialPresenceV1(await check())).toBe('present');
+    expect(readMachineSetupInitialPresenceV1(await check())).toBe('absent');
+    await f.fs.unlink(f.disk(rulesPath));
+    expect(readMachineSetupInitialPresenceV1(await check())).toBeUndefined();
 });
 
 it('re-applies reviewed Firewall rules over live drift only while recipe custody is intact', async () => {

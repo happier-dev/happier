@@ -38,10 +38,10 @@ export function readMachineSetupInitialPresenceV1(plan: MachineSetupEffectPlanV1
         });
       }
       if (step.kind === 'firewall') {
+        // The table, rules file and unit are Happier's own: one that is on already came from an earlier Setup
+        // run, for example with other ports. Foreign content under these names is never satisfied or drifted.
         const digests = [facts.rulesDigest, facts.unitDigest, facts.ownedTableDigest];
-        if (digests.some(digest => typeof digest === 'string') || facts.bootEnabled === true || facts.bootActive === true) return [true];
-        return [digests.every(digest => digest === null) && facts.bootEnabled === false && facts.bootActive === false
-          ? false : undefined];
+        return [digests.every(digest => digest === null || typeof digest === 'string') ? false : undefined];
       }
       if (step.kind === 'group' && step.existingOnly && step.state !== 'absent' && step.members.length > 0) {
         // The group is a prerequisite. Setup owns only the requested memberships it adds.
