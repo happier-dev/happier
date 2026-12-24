@@ -56,11 +56,10 @@ export function registerDaemonLocalServicePreviewSnapshotHandler(
             || admission.machineId !== options.machineId || request.target.machineId !== options.machineId) return reply(refused, 'machine_admission_unavailable');
         const target = request.target;
         if (target.kind === 'inventory_entry') {
-            if (admission.actorAccountId !== admission.custodianAccountId) return reply(refused, 'inventory_custodian_required');
-            const resource = await options.localServicesPreview?.readInventoryAdmission?.(target, admission.custodianAccountId);
+            const resource = await options.localServicesPreview?.readInventoryAdmission?.(target, admission.actorAccountId);
             if (!resource || context.signal.aborted) return reply(refused, 'inventory_preview_unavailable');
             return reply({ v: 1, kind: 'admitted', instanceId: resource.previewId, serviceTarget: target,
-                starterAccountId: admission.custodianAccountId, endpoint: resource.target });
+                starterAccountId: admission.actorAccountId, endpoint: resource.target });
         }
         if (!options.projectManagedServices) return reply(refused, 'service_target_unresolved');
         await options.projectManagedServices.restoreProjectServices?.();

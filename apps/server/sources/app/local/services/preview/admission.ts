@@ -87,8 +87,8 @@ export async function readLocalServicePreviewAdmission(input: Readonly<{
     if (result.instanceId !== instanceId || !isDeepStrictEqual(result.serviceTarget, target)) return decision('service_target_mismatch');
     if (!isDeepStrictEqual(result.endpoint, input.resource.target)) return decision('service_endpoint_mismatch');
     if (target.kind === 'inventory_entry') {
-        return result.starterAccountId === admission.custodianAccountId && !input.signal?.aborted
-            ? decision('admitted', admission) : decision('inventory_custodian_required');
+        return result.starterAccountId === input.accountId && !input.signal?.aborted
+            ? decision('admitted', admission) : decision('inventory_starter_mismatch');
     }
     if (input.resource.owner.kind !== 'user' || input.resource.owner.id !== result.starterAccountId) return decision('service_starter_mismatch');
     const starter = await resolveMachineAdmission({ actorAccountId: result.starterAccountId, machineId: admission.machineId,

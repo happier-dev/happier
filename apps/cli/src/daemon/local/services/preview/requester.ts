@@ -4,7 +4,15 @@ import type { createManagedServicesOwner } from '@/plugins/runtime/invocation/se
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { assertLocalServiceCredentialAdmission, assertLocalServiceReadCustody } from '../credentialAdmission';
 import { selectVisibleMachineProjectServices } from '../launch/machineServiceDisclosure';
+import { readRequesterSessionPlacement } from '@/daemon/sessionRegistry';
+import { previewIdForInventoryEntry } from './registry';
 import { createLocalServicePreviewServerRoutes, type LocalServicePreviewServerInput } from './serverRoutes';
+
+/** A found program is a requester's while the Session it belongs to runs on this Machine for them. */
+export async function isRequesterSessionRunningHere(sessionId: string, accountId: string): Promise<boolean> {
+    const placement = await readRequesterSessionPlacement(sessionId, accountId);
+    return placement?.running === true && !placement.requiresManagedTarget;
+}
 
 /** Select credentials and disclosure together at the preview lifecycle owner. Native
  * registration remains the daemon's job; an Open's viewer admission belongs to its actor. */
@@ -48,8 +56,18 @@ export async function admitLocalServicePreviewRequest(input: Readonly<{
             machineId: input.machineId }, handles, { requesterAccountId,
             context: { externalActionExecutionAuthorization: authorization } }) : [];
     };
+    // The id carries the Account it was opened for, so a requester's own found program needs no second record.
+    const isOwnInventoryPreview = (resource: LocalServicePreviewResourceV1) => requesterAccountId !== undefined
+        && resource.inventoryEntryId !== undefined && resource.previewId === previewIdForInventoryEntry(
+            requesterAccountId, resource.machineId, resource.sessionId, resource.inventoryEntryId);
     return {
         requesterOnly: requesterAccountId !== undefined,
+        requesterAccountId,
+        /** Whose inventory preview this request opens. */
+        accountId: requesterAccountId ?? input.accountId,
+        async canAccessPreview(resource: LocalServicePreviewResourceV1 | undefined) {
+            return !!resource && isOwnInventoryPreview(resource) || await this.canAccess(resource?.serviceTarget);
+        },
         server: serverInput ? createLocalServicePreviewServerRoutes(serverInput) : null,
         async canAccess(target: LocalServicePreviewServiceTargetV1 | undefined) {
             return !requesterAccountId || !!target && (await selectTargets([target])).length > 0;
@@ -58,7 +76,8 @@ export async function admitLocalServicePreviewRequest(input: Readonly<{
             if (!requesterAccountId) return resources;
             const visible = new Set((await selectTargets(resources.flatMap(resource => resource.serviceTarget ? [resource.serviceTarget] : [])))
                 .map(handle => handle.instanceId));
-            return resources.filter(resource => resource.serviceTarget && visible.has(resource.serviceTarget.managedServiceId));
+            return resources.filter(resource => isOwnInventoryPreview(resource)
+                || resource.serviceTarget && visible.has(resource.serviceTarget.managedServiceId));
         },
     };
 }

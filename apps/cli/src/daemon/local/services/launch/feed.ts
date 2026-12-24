@@ -320,7 +320,7 @@ export function createLocalServiceLauncherFeed(
                 ? [[resource.serviceTarget.managedServiceId, resource] as const] : []));
             const snapshot = buildLocalServiceLauncherSnapshot({
                 machineId: input.machineId,
-                accountId: input.accountId,
+                accountId: ownSession ? request?.requesterManagedServices?.accountId : input.accountId,
                 sessionId,
                 ...(workspaceScopePaths ? { workspaceScopePaths } : {}),
                 updatedAt: now(),
@@ -405,8 +405,9 @@ export function createLocalServiceLauncherFeed(
                     ...snapshot.targets.filter(target => !managedIds.has(target.id)
                         && !(target.sourceClass?.kind === 'inventory_entry' && correlatedInventoryIds.has(target.sourceClass.inventoryEntryId)))
                         .map(fenceExecutableAuthority)
-                        // Opening or stopping a found listener is the Machine owner's: a requester sees where it answers.
-                        .map(target => ownSessionId && target.sourceClass?.kind === 'inventory_entry' ? { ...target, actions: [] } : target),
+                        // A requester opens what their own Session runs; stopping a found listener stays the Machine owner's.
+                        .map(target => ownSessionId && target.sourceClass?.kind === 'inventory_entry'
+                            ? { ...target, actions: target.actions.filter(action => action === 'open_preview' || action === 'register_preview') } : target),
                     ...shownManaged,
                 ].map(target => {
                     const declaration = declarations.get(target.id);

@@ -202,8 +202,8 @@ export function createLocalServicePreviewRuntime(
         if (!accountId) {
             return { ok: false, reasonCode: "invalid_preview_resource" };
         }
-        const custodianAccountId = input.custodianAccountId ?? accountId;
         const previous = resources.get(parsed.data.previewId);
+        const custodianAccountId = input.custodianAccountId ?? previous?.custodianAccountId ?? accountId;
         // Minting another viewer URL does not replace the registration observed by in-flight admissions.
         const resource = previous && isDeepStrictEqual(previous.resource, parsed.data) ? previous.resource : parsed.data;
         const nativeDirect: LocalServicePreviewNativeDirectDescriptorV1 | undefined = input.nativeDirectSupported
@@ -465,7 +465,7 @@ export function createLocalServicePreviewRuntime(
                 if (attempt.machineId === machineId && attempt.accountIds.includes(accountId)) attempt.controller.abort();
             }
             for (const entry of resources.values()) {
-                if (!entry.resource.serviceTarget || entry.resource.machineId !== machineId) continue;
+                if (!entry.resource.serviceTarget && !entry.resource.inventoryEntryId || entry.resource.machineId !== machineId) continue;
                 if (entry.accountId === accountId || entry.custodianAccountId === accountId) { unregisterPreview(entry.resource.previewId); continue; }
                 for (const [hash, record] of entry.tokenRecords) if (record.actorAccountId === accountId) entry.tokenRecords.delete(hash);
                 for (const registration of entry.nativeRegistrations.values()) if (registration.actorAccountId === accountId) registration.controller.abort();

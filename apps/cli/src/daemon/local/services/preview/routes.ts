@@ -31,7 +31,7 @@ import { localServicePreviewDirectBindingV1 } from '@happier-dev/protocol/local/
 import type { LocalServicePreviewDirectBindingV1 } from '@happier-dev/protocol/local/services/preview/v1';
 import { startLocalServicePreviewNativeAdapter } from './nativeAdapter';
 import type { RpcHandlerContext } from '@/api/rpc/types';
-import { admitLocalServicePreviewRequest } from './requester';
+import { admitLocalServicePreviewRequest, isRequesterSessionRunningHere } from './requester';
 import type { createManagedServicesOwner } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import { matchesProjectManagedServiceTarget } from '@/plugins/runtime/invocation/services/projectServiceResolution';
 import { readProjectManagedServicePreviewEndpoint } from './projectEndpoint';
@@ -54,7 +54,7 @@ export type LocalServicePreviewLifecycleResult<TResponse> =
 export type LocalServicePreviewRoutes = Readonly<{
     resolveApplication(binding: LocalServicePreviewDirectBindingV1): Promise<LocalServicePreviewResourceV1>;
     readInventoryAdmission(target: Extract<NonNullable<LocalServicePreviewDirectBindingV1['serviceTarget']>, { kind: 'inventory_entry' }>,
-        custodianAccountId: string): Promise<LocalServicePreviewResourceV1 | null>;
+        accountId: string): Promise<LocalServicePreviewResourceV1 | null>;
     acquireNativeApplication(binding: LocalServicePreviewDirectBindingV1, grantId: string, signal?: AbortSignal): Promise<Readonly<{
         destination: Readonly<{ host: string; port: number }>; signal: AbortSignal; close: () => Promise<void>;
     }>>;
@@ -193,9 +193,8 @@ export function createLocalServicePreviewRoutes(input: Readonly<{
 
     return {
         resolveApplication: binding => resolveLocalServicePreviewApplication(input.registry, binding),
-        async readInventoryAdmission(target, custodianAccountId) {
-            if (custodianAccountId !== input.accountId) return null;
-            const previewId = previewIdForInventoryEntry(custodianAccountId, target.machineId, target.sessionId, target.inventoryEntryId);
+        async readInventoryAdmission(target, accountId) {
+            const previewId = previewIdForInventoryEntry(accountId, target.machineId, target.sessionId, target.inventoryEntryId);
             const row = input.registry.previewsById.get(previewId);
             if (!row?.occurrence) return null;
             const binding = localServicePreviewDirectBindingV1(row.resource);
@@ -343,7 +342,7 @@ export function createLocalServicePreviewRoutes(input: Readonly<{
             if (existingId) {
                 const existing = input.registry.previewsById.get(existingId)?.resource;
                 if (existing) {
-                    if (!await admission.canAccess(existing.serviceTarget)) return { ok: false, reasonCode: 'unknown_managed_service' };
+                    if (!await admission.canAccessPreview(existing)) return { ok: false, reasonCode: 'unknown_managed_service' };
                     if (existing.sessionId !== request.sessionId) return { ok: false, reasonCode: 'preview_session_mismatch' };
                     const published = await publish(admission, { ...existing, initialPath: request.initialPath ?? existing.initialPath }, signal, context);
                     if (!published.ok) return published;
@@ -359,8 +358,8 @@ export function createLocalServicePreviewRoutes(input: Readonly<{
                 }
             }
 
-            if (admission.requesterOnly) return { ok: false, reasonCode: 'unknown_inventory_entry' };
             if (!request.inventoryEntryId) {
+                if (admission.requesterOnly) return { ok: false, reasonCode: 'unknown_inventory_entry' };
                 // managed/launch targets that are not already registered have no daemon-resolvable
                 // loopback origin here — the managed launch path owns their registration.
                 return { ok: false, reasonCode: 'preview_target_unresolved' };
@@ -371,7 +370,10 @@ export function createLocalServicePreviewRoutes(input: Readonly<{
             let entry = input.inventoryRegistry.getSnapshot().entries.find((candidate) => (
                 candidate.id === request.inventoryEntryId && candidate.machineId === input.machineId
             ));
-            if (!entry) {
+            const { requesterAccountId } = admission;
+            const { sessionId } = request;
+            if (!entry || requesterAccountId !== undefined && (!sessionId || entry.provenance?.session?.id !== sessionId
+                || !await isRequesterSessionRunningHere(sessionId, requesterAccountId))) {
                 return { ok: false, reasonCode: 'unknown_inventory_entry' };
             }
             if (input.endpointEnricher || !entry.endpoint || !buildLocalServiceEndpointUrl(entry.endpoint)) {
@@ -393,7 +395,7 @@ export function createLocalServicePreviewRoutes(input: Readonly<{
                 return { ok: false, reasonCode: entry.endpoint?.reasonCode ?? 'endpoint_scheme_unknown' };
             }
             const existing = selectLocalServicePreviewForInventoryEntry(
-                listLocalServicePreviewResources(input.registry), entry, input.accountId, request.sessionId,
+                listLocalServicePreviewResources(input.registry), entry, admission.accountId, request.sessionId,
             );
             if (existing) {
                 const published = await publish(admission, { ...existing, initialPath: request.initialPath ?? existing.initialPath }, signal, context);
@@ -403,18 +405,21 @@ export function createLocalServicePreviewRoutes(input: Readonly<{
             const previewInput = buildInventoryPreviewInput({
                 entry,
                 machineId: input.machineId,
-                accountId: input.accountId ?? '',
+                accountId: admission.accountId ?? '',
                 sessionId: request.sessionId,
                 initialPath: request.initialPath,
             });
             if (!previewInput) {
                 return { ok: false, reasonCode: 'non_loopback_target' };
             }
-            if (!input.accountId) return { ok: false, reasonCode: 'preview_account_unavailable' };
+            if (!admission.accountId) return { ok: false, reasonCode: 'preview_account_unavailable' };
             const status = input.registry.previewsById.has(previewInput.previewId) ? 'existing' : 'created';
             const registeredEntry = entry;
             const registration = registerLocalServicePreview(input.registry, previewInput, { async isCurrent() {
                 const unavailable = () => Object.assign(new Error('preview_target_unresolved'), { reasonCode: 'preview_target_unresolved' });
+                // A requester's program is served only while its Session runs here; the resumed Session serves it again.
+                if (sessionId && requesterAccountId !== undefined
+                    && !await isRequesterSessionRunningHere(sessionId, requesterAccountId)) throw unavailable();
                 // Inventory is presentation: Forget hides rows and scan deadlines can
                 // mark them stale/gone. Only fresh native evidence can end this binding.
                 const process = registeredEntry.provenance?.process;
@@ -463,7 +468,7 @@ export function createLocalServicePreviewRoutes(input: Readonly<{
                 return { ok: false, reasonCode: 'wrong_machine' };
             }
             const resource = input.registry.previewsById.get(request.previewId)?.resource;
-            if (!await admission.canAccess(resource?.serviceTarget)) return { ok: false, reasonCode: 'unknown_managed_service' };
+            if (!await admission.canAccessPreview(resource)) return { ok: false, reasonCode: 'unknown_managed_service' };
             if (resource && (resource.serviceTarget
                 ? !request.serviceTarget || !matchesProjectManagedServiceTarget(request.serviceTarget, resource.serviceTarget)
                 : request.serviceTarget !== undefined)) {

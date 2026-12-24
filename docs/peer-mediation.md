@@ -1062,7 +1062,10 @@ execution; they do not send an effect through the credential-free metadata RPC p
 The native registration channel
 retains the daemon credential. Guest preview metadata uses the existing requester Service
 projection and omits viewer URLs; observing it does not require forwarding credentials
-or minting access. Inventory preview remains under the custodian's credential scope.
+or minting access. An inventory preview belongs to the Account that opened it. The custodian
+opens any listener of the Machine; a guest opens only a listener whose process belongs to
+their own Session, and publishes it with their own credential. The daemon serves it while that
+Session runs there, and the Home drops it when the guest's Machine access is withdrawn.
 For isolated server previews in unreleased 0.3, the runtime retains the Machine custodian
 from that admission separately from the Service starter and viewer. The Home opens its
 internal relay as the custodian, with the exact registered Service binding and destination;

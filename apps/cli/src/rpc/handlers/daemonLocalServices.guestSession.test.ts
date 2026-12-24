@@ -226,7 +226,7 @@ describe("Services ingress read of a guest's own Session", () => {
         workspace: { serverId: 'home-a', machineId: 'machine_1', workspaceId: 'workspace_1', rootPath: guestRoot },
         declaration: { workspaceRefId: 'workspace_1', selection: { kind: 'manifest', name } } } });
     const feed = createLocalServiceLauncherFeed({
-      machineId: 'machine_1', inventoryRegistry, previewRegistry: createLocalServicePreviewRegistry(),
+      machineId: 'machine_1', inventoryRegistry, previewRegistry: createLocalServicePreviewRegistry(), terminateDetectedEnabled: () => true,
       // Both are starting in the folder the guest's Session works in; one was started in that Session.
       startOperations: () => [starting('owner-starting'), starting('starting-here', 'guest-session')],
       // The Machine's known roots stand in for the daemon's accepted Projects.
@@ -283,6 +283,14 @@ describe("Services ingress read of a guest's own Session", () => {
     expect(read).toContain('starting-here');
     // Told explicitly that no Account opens the Project's definition: the Machine owner's never does.
     expect(definitionAccounts).toEqual([null]);
+  });
+
+  it("lets a guest open their own program from the list, and only the Machine owner stop a found one", async () => {
+    const { snapshot } = await setup();
+    const actionsOf = async (read: Promise<string>, id: string) => (JSON.parse(await read) as { snapshot: { targets: { sourceClass?: { inventoryEntryId?: string }; actions: string[] }[] } })
+      .snapshot.targets.find(target => target.sourceClass?.inventoryEntryId === id)?.actions;
+    expect(await actionsOf(snapshot({ sessionId: 'guest-session' }), 'guest-listener')).toEqual(['register_preview']);
+    expect(await actionsOf(snapshot({ scope: 'machine' }, 'custodian'), 'guest-listener')).toEqual(['register_preview', 'terminate_detected']);
   });
 
   it("shows nothing of that Session to another person, nor of one that ran in a managed computer", async () => {

@@ -653,7 +653,7 @@ async function handleRegisterPreviewRequest(
         return;
     }
     const userId = readString(request.userId);
-    const mintAccess = parsedResource.data.serviceTarget && userId ? options.retainMachineAccess({
+    const mintAccess = (parsedResource.data.serviceTarget || parsedResource.data.inventoryEntryId) && userId ? options.retainMachineAccess({
         machineId: parsedResource.data.machineId,
         accountIds: [userId, parsedResource.data.owner.id],
     }) : undefined;
@@ -671,7 +671,9 @@ async function handleRegisterPreviewRequest(
             sendError(reply, 403, "preview_access_denied", "session_not_authorized");
             return;
         }
-        if (parsedResource.data.inventoryEntryId && !await readLocalServicePreviewAdmission({ accountId: userId, resource: parsedResource.data })) {
+        const inventoryAdmission = parsedResource.data.inventoryEntryId
+            ? await readLocalServicePreviewAdmission({ accountId: userId, resource: parsedResource.data }) : null;
+        if (parsedResource.data.inventoryEntryId && !inventoryAdmission) {
             sendError(reply, 403, "preview_access_denied", "service_unavailable");
             return;
         }
@@ -681,7 +683,7 @@ async function handleRegisterPreviewRequest(
         const result = options.registerPreview({
             resource: parsedResource.data,
             accountId,
-            ...(serviceAdmission ? { custodianAccountId: serviceAdmission.custodianAccountId } : {}),
+            custodianAccountId: (serviceAdmission ?? inventoryAdmission)?.custodianAccountId,
             ...(serviceAdmission ? { viewerAccountId: userId } : {}),
             machineAccessSignal: mintAccess?.signal,
             nativeDirectSupported: options.resolveNativeDirectTarget

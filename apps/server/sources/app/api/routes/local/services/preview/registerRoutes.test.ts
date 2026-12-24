@@ -1261,6 +1261,73 @@ describe('local service preview routes', () => {
         } finally { eventRouter.clearIo(); }
     });
 
+    it("registers a guest's own Session program on the shared Machine's connection until that guest loses access", async () => {
+        const account = (id: string) => ({ id, status: 'active', encryptionMode: 'plain' });
+        machineFindUnique.mockResolvedValue({ id: 'machine_1', kind: 'persistent', accountId: 'user_1',
+            installationId: 'installation_1', active: true, revokedAt: null, replacedByMachineId: null,
+            metadataVersion: 1, daemonStateVersion: 0, daemonState: null,
+            metadata: encodePlainMachineStoredContent(MachinePublishedMetadataV1Schema.parse({ host: 'machine', platform: 'linux',
+                happyCliVersion: '0.3', homeDir: '/home/user', happyHomeDir: '/home/user/.happier' })),
+            dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), account: account('user_1'),
+            grants: [{ accountId: 'guest_1', accessLevel: 'view', account: account('guest_1'), principalKind: 'account' as const,
+                teamId: null, teamGroupId: null, team: null, teamGroup: null }] });
+        sessionFindUnique.mockResolvedValue({ ...sharedSession, accountId: 'guest_1', grants: [] });
+        const resource = { ...preview, inventoryEntryId: 'inventory_1' };
+        const serviceTarget = { kind: 'inventory_entry' as const, inventoryEntryId: resource.inventoryEntryId,
+            machineId: preview.machineId, sessionId: preview.sessionId! };
+        let starterAccountId = 'someone_else';
+        let answered = () => {};
+        const socket = { id: 'custodian_socket', data: { clientType: 'machine-scoped', userId: 'user_1', machineId: preview.machineId,
+            verifiedMachineInstallationId: 'installation_1', accountStoredContentCompatibility: {
+                supportsCurrentProtocol: true, supportsPluginDataProtocol: false, supportsSessionAccessWitnessProtocol: false,
+                supportsMachinePoolChangeProtocol: false, supportsSavedSecretResourceChangeProtocol: false,
+                outcome: 'accepted', declaration: { v: 1, protocolVersion: 2 }, upgradeRequired: null } },
+            timeout: () => ({ emitWithAck: async () => { answered(); return { v: 1, kind: 'admitted', instanceId: resource.previewId,
+                serviceTarget, starterAccountId, endpoint: resource.target }; } }) };
+        const room = { timeout: () => room, fetchSockets: async () => [socket], emit() {}, disconnectSockets() {} };
+        const io = { in: () => room, to: () => room, sockets: { adapter: { rooms: new Map() }, sockets: new Map() } } as unknown as Server;
+        eventRouter.setIo(io, { forwardRpc: request => forwardRpcCall({ ...request, io }) });
+        try {
+            const env = { HAPPIER_MANAGED_RELAY_PURPOSE: 'personal-home', HANDY_MASTER_SECRET: 'test-master-secret',
+                HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test', HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: 'true',
+                HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.happier-preview.test',
+                HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED: 'true', HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS: '' };
+            const runtimes = createLocalServiceRouteRuntimes(env);
+            const app = createFakeRouteApp();
+            registerLocalServiceRoutes(app as never, { env, runtimes });
+            const register = async (userId: string) => {
+                const reply = createReplyStub();
+                await getRouteHandler(app, 'POST', '/v1/local-services/preview')({ userId, authAuthority: 'present_user', body: resource }, reply);
+                return reply;
+            };
+            // The Machine names whose program it is; nobody registers another person's.
+            expect((await register('guest_1')).statusCode).toBe(403);
+            starterAccountId = 'guest_1';
+            expect((await register('user_1')).statusCode).toBe(403);
+            const allowed = await register('guest_1');
+            expect(allowed.statusCode, JSON.stringify(allowed.send.mock.calls[0]?.[0])).toBe(201);
+            const viewAccess = async () => {
+                const reply = createReplyStub();
+                await getRouteHandler(app, 'POST', '/v1/local-services/preview/:previewId/access')({ userId: 'guest_1', authAuthority: 'present_user',
+                    params: { previewId: resource.previewId }, body: { v: 1, kind: 'server_preview' } }, reply);
+                return reply;
+            };
+            const viewed = await viewAccess();
+            expect(viewed.statusCode, JSON.stringify(viewed.send.mock.calls[0]?.[0])).toBe(200);
+            // Requests reach the listener over the connection of the Machine's owner.
+            expect(runtimes.preview.resolvePreviewContext(resource.previewId)).toMatchObject({ accountId: 'guest_1', custodianAccountId: 'user_1' });
+
+            const loseAccess = () => eventRouter.receiveMachineAccessLoss({ accountId: 'guest_1', machineId: preview.machineId });
+            loseAccess();
+            expect(runtimes.preview.resolvePreview(resource.previewId)).toBeNull();
+            expect((await viewAccess()).statusCode).toBe(404);
+            // Access withdrawn while the Machine is still answering registers nothing either.
+            answered = loseAccess;
+            expect((await register('guest_1')).statusCode).not.toBe(201);
+            expect(runtimes.preview.resolvePreview(resource.previewId)).toBeNull();
+        } finally { eventRouter.clearIo(); }
+    });
+
     it('applies arbitrary-port policy to native preview admission too', async () => {
         sessionFindUnique.mockResolvedValue(sharedSession);
         const env = { HAPPIER_MANAGED_RELAY_PURPOSE: 'personal-home', HANDY_MASTER_SECRET: 'test-master-secret',
