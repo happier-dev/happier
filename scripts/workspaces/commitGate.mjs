@@ -102,7 +102,7 @@ async function postCommitChecks({ repo, base, tree, paths, env, cacheDir, onChec
               ? [`${file}: ${property} baseline increase rejected (${count})`] : []));
       }],
       ['producer closure', () => commitProducerClosure({ repo, base, tree, readView, paths }).findings],
-      ['Prisma runtime imports', () => commitPrismaRuntimeImports({ tree, paths, readView })],
+      ['Prisma runtime imports', async () => (await commitPrismaRuntimeImports({ tree, paths, readView })).findings],
       ['eager import cycle', () => commitImportCycles({ repo, base, tree, readView, cacheDir: join(scratch, 'import-cycles') }).findings],
       ['plugin import boundary', () => commitExtensionBoundaries({ repo, base, tree }).findings],
       ['plugin manifests', async () => (await commitPluginManifests({ repo, base, tree, cacheDir: scratch })).findings],
