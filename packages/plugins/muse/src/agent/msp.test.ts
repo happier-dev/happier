@@ -21,7 +21,7 @@ describe('Muse MSP native process transport', () => {
     it('initializes a selected account with native home discovery retained by the launch producer', async () => {
         const { launch, ...boundary } = await createMuseMspProcessFixture({ requireDataDirectory: true });
         const environment = resolveNativeAgentLaunchEnvironment({
-            processEnv: { HOME: '/native/requester/home', PRIVATE_AMBIENT_TOKEN: 'must-not-leak' },
+            processEnv: { HOME: '/native/requester/home', EXPORTED_BY_THE_PERSON: 'kept' },
             environmentVariables: { XDG_CONFIG_HOME: '/selected/account/config' }, platform: 'linux',
         });
         const exec = createStablePluginExecService({ signal: new AbortController().signal,
@@ -29,7 +29,8 @@ describe('Muse MSP native process transport', () => {
         const msp = await openMuseMsp({ exec, launch: { ...launch, env: { ...launch.env, ...environment.values } } });
         try {
             expect(msp.initializeResult).toMatchObject({ schema: { version: 1 } });
-            expect(environment.values).toEqual({ HOME: '/native/requester/home', XDG_CONFIG_HOME: '/selected/account/config' });
+            expect(environment.values).toEqual({ HOME: '/native/requester/home',
+                EXPORTED_BY_THE_PERSON: 'kept', XDG_CONFIG_HOME: '/selected/account/config' });
         } finally { await msp.dispose(); }
     });
     it('initializes once before reads, permits an additive fingerprint and preserves selected launch inputs', async () => {

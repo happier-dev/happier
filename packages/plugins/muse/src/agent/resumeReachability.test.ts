@@ -28,16 +28,17 @@ describe('Muse native resume proof through the admitted catalog', () => {
   });
   afterAll(async () => { await runtime?.dispose(); await pluginReloadController.shutdown(); });
 
-  it('reopens the retained native Session when the daemon has a different ambient XDG data directory', async () => {
+  it('looks for the retained native Session in the data directory the person exported', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'muse-connected-resume-native-environment-'));
     const script = join(directory, 'native-playback.cjs');
     const capture = await readFile(new URL('./testkit/fixtures/isolated-resume-fork-after.json', import.meta.url), 'utf8');
-    // A real MSP reply supplies the identity. Selecting the unrelated data root
-    // produces the same native refusal as a read after Stop on Muse 1.5.1.
+    const exportedData = join(directory, 'exported-data');
+    // A real MSP reply supplies the identity. The person's own Muse works in the data root
+    // they exported; any other root gives the refusal of a read after Stop on Muse 1.5.1.
     await writeFile(script, `
 process.env.MUSE_TEST_RECORDING = ${JSON.stringify(capture)};
 process.env.MUSE_TEST_PLAYBACK_STEPS = ${JSON.stringify(JSON.stringify([{ requestRow: 26, receiveUntilRow: 28 }]))};
-if (process.env.XDG_DATA_HOME) {
+if (process.env.XDG_DATA_HOME !== ${JSON.stringify(exportedData)}) {
     const captured = JSON.parse(process.env.MUSE_TEST_RECORDING);
     captured.rows[27].message = {jsonrpc:'2.0', id:captured.rows[27].message.id,
         error:{code:-32020, message:'Session not found', data:{kind:'sessionNotFound'}}};
@@ -88,7 +89,7 @@ ${MUSE_MSP_PLAYBACK_SCRIPT}`);
           readGroup: async () => { throw new Error('Profile launch must not read a group'); },
         },
         processEnv: { HOME: directory, PATH: `${directory}${delimiter}${process.env.PATH ?? ''}`,
-          XDG_DATA_HOME: join(directory, 'unrelated-daemon-data') },
+          XDG_DATA_HOME: exportedData },
         vendorResumeId: nativeSessionId,
         resumeReachabilityRequired: true,
       });
