@@ -30,6 +30,7 @@ export function describeManagedAcquisitionRefusal(code: string): string | null {
         case 'controller_retired': return t('session.startFailure.cause.controller_retired');
         case 'request_conflict': return t('session.startFailure.cause.request_conflict');
         case 'intent_changed': return t('session.startFailure.cause.intent_changed');
+        case 'native_intent_unsupported': return t('managedMachines.creation.intentUnsupported');
         case 'managed_not_found': return t('session.startFailure.cause.managed_not_found');
         case 'enrollment_retired': return t('session.startFailure.cause.enrollment_retired');
         case VERCEL_RESOURCE_STOPPED_CODE: return resolveSystemTaskFailureMessage({ code }) ?? null;

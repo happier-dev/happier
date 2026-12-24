@@ -100,6 +100,9 @@ describe('managed native failure Details', () => {
         expect(diagnostic).toContain('restart');
         expect(diagnostic).toContain('no such file or directory');
     });
+    it('says that Happier cannot do this on a computer made elsewhere', () => {
+        expect(describeManagedPresetAvailabilityFailure('native_intent_unsupported')).toBe(t('managedMachines.creation.intentUnsupported'));
+    });
     it('presents a preset waiting for its key as a state with no code behind Details', () => {
         expect(describeManagedPresetKeyPending(MACHINE_PRESET_TEAM_KEY_PENDING)).toEqual({
             title: t('machinePresets.keyPendingTitle'), reason: t('machinePresets.keyPendingReason') });

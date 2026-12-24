@@ -434,6 +434,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             keepOpen: ({ name }: { name: string }) => `Lass Happier geöffnet, bis ${name} beitritt.`,
             sendsOriginal: "Deine ursprüngliche Anfrage wird gesendet. Deine Änderungen bleiben als Entwurf erhalten.",
             stopping: "Falls der Computer schon existiert, entscheidest du gleich, ob er bleibt.",
+            intentUnsupported: "Happier kann das auf diesem Computer nicht tun. Erledige es bei seinem Anbieter.",
             cancelAndDelete: "Abbrechen und löschen",
             deleted: ({ name }: { name: string }) => `${name} wurde gelöscht.`,
             startedTooLateTitle: "Die Session war schon gestartet",

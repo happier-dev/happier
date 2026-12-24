@@ -449,6 +449,7 @@ export const managedMachinesEn = {
             keepOpen: ({ name }: { name: string }) => `Keep Happier open until ${name} joins.`,
             sendsOriginal: "Your original request is sent. Your edits stay as a draft.",
             stopping: "If the computer already exists, you decide next whether to keep it.",
+            intentUnsupported: "Happier can’t do this on this computer. Do it at its provider.",
             cancelAndDelete: "Cancel and delete",
             deleted: ({ name }: { name: string }) => `${name} was deleted.`,
             startedTooLateTitle: "The Session had already started",

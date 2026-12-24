@@ -350,7 +350,10 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         return () => { abort.abort(); retirement.dispose(); };
     }, [props.binding, parentControllerAvailable, parentReadKey, parentReadRevision]);
     const policy = proposedPolicy ?? machine;
-    const supportedIntents = policyParent?.capabilities.supportedIntents ?? machine.reviewedFacts?.retentionCapabilities.supportedIntents ?? [];
+    // Happier only works on a computer made elsewhere: its Home refuses to delete or rebuild it, whatever its provider can do.
+    const attached = machine.workspaceAttachment !== undefined;
+    const supportedIntents = (policyParent?.capabilities.supportedIntents ?? machine.reviewedFacts?.retentionCapabilities.supportedIntents ?? [])
+        .filter(intent => !attached || intent !== 'delete' && intent !== 'rebuild');
     const canManage = canPresentManagedMachineControl(props.binding?.accountId, machine, requiredController);
     const creatorScoped = isManagedMachineEnrollmentRequester(machine, props.binding?.accountId);
     // The installation that managed it is gone: the computer left the Account, or Happier was installed again on it.
@@ -366,7 +369,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const ended = managedCreationState(machine);
     const deletesEnded = ended.kind === 'absent' && ended.deletable === true;
     const canDelete = props.current && props.binding?.isCurrent() === true && (machine.archivedAt === undefined || deletesEnded)
-        && (canManage || creatorScoped) && pending === null && !approval.approvalPending;
+        && !attached && (canManage || creatorScoped) && pending === null && !approval.approvalPending;
     const canPresentCreationRecovery = props.current && props.binding?.isCurrent() === true && machine.archivedAt === undefined
         && machine.creationState === 'active' && (canManage || creatorScoped);
     const canRecoverCreation = canPresentCreationRecovery && pending === null && !approval.approvalPending;

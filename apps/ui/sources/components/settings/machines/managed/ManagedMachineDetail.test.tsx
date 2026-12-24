@@ -1752,6 +1752,39 @@ describe('managed Machine detail', () => {
             expect(screen.tree.findByType(ManagedCreationProgress).props.machine.resource).toEqual(machine.resource);
         } finally { await screen.unmount(); }
     });
+    it('offers Remove, never Delete or Rebuild, on a computer made elsewhere that Happier only works on', async () => {
+        const target = await upsertAndActivateServer({ serverUrl: 'https://managed-attached.test', scope: 'tab' });
+        await setServerProfileIdentityForUrl(target.serverUrl, 'srv_managed_attached');
+        await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.id }, { token: createAccountTokenForTests('owner', { currentAccount: true }) });
+        const provider = { pluginId: 'custom.provisioner', localId: 'native' };
+        const launch = { provider, schemaVersion: 1, name: 'Attached workspace', choices: {} };
+        const controller = { machineId: 'controller', installationId: 'installation' };
+        const machine: ManagedMachineFullV1 = { id: 'attached', homeId: 'srv_managed_attached', custodianAccountId: 'owner', launch, controller,
+            allocation: 'bound', creationState: 'active', enrolledMachineId: 'attached-guest',
+            resource: { contributionRef: provider, schemaVersion: 1, value: { resourceId: 'native-id' } },
+            workspaceAttachment: { os: 'linux', arch: 'x64', home: '/home/dev' },
+            desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            reviewedFacts: { launch, controller, optionStatus: 'current', billing: { location: 'cloud', stoppedBilling: 'unknown' }, prerequisites: [],
+                retentionCapabilities: { supportedIntents: ['start', 'stop', 'rebuild', 'delete'] }, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } };
+        expect(ManagedMachineV1Schema.safeParse(machine).success).toBe(true);
+        setRuntimeFetch(async input => {
+            const url = new URL(String(input));
+            if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+            if (url.pathname === '/v1/machines/managed/actions/get') return Response.json(machine);
+            return Response.json({ error: 'not_found' }, { status: 404 });
+        });
+        const screen = await renderScreen(<ManagedMachineDetail managedId={machine.id} serverId={target.id}
+            executeAction={createFrontDoorActionExecute(createDefaultActionExecutor())} />);
+        try {
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(screen.findByTestId('managed-machine.remove')).not.toBeNull();
+            });
+            expect(screen.findByTestId('managed-machine.delete')).toBeNull();
+            expect(screen.findByTestId('managed-machine.rebuild')).toBeNull();
+        } finally { await screen.unmount(); }
+    });
     it('keeps an archived enrolled resource at its retained recovery destination', async () => {
         const target = await upsertAndActivateServer({ serverUrl: 'https://managed-archived-detail.test', scope: 'tab' });
         await setServerProfileIdentityForUrl(target.serverUrl, 'srv_managed_archived_detail');
