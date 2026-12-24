@@ -1545,7 +1545,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
         : outcome === 'person-cancel' ? 123 : null);
       if (managedTarget) {
         await expect.soft(managedTarget.readSession()).resolves.toMatchObject({ archivedAt: expect.any(Date) });
-        await expect.soft(managedTarget.prepareRetentionDelete()).resolves.toBe('delete');
+        await expect.soft(managedTarget.prepareRetentionDelete()).resolves.toEqual({ intent: 'delete' });
       }
       if (result?.type !== 'error') throw new Error('Expected committed launch failure');
       const action = settleActionOutput('session.spawn_new', completeSpawnActionResult(projectSessionSpawnFailure(result)));
