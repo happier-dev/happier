@@ -87,8 +87,7 @@ export async function scheduleAutoPlug(request: ReturnType<typeof autoPlugInput.
     const outcome = asObject(value.outcome);
     const [post] = recordedPosts(outcome);
     if (!post || typeof outcome.publishedAt !== 'number') throw refusal('published_post_required');
-    const scheduledAt = outcome.publishedAt + (request.delayMinutes ?? 30) * minute;
-    if (scheduledAt <= invokedAtMs) throw refusal('follow_up_time_elapsed');
+    const scheduledAt = Math.max(outcome.publishedAt + (request.delayMinutes ?? 30) * minute, invokedAtMs);
     requireMediaDigest([request.part]);
     const accountInput = value.account.service.pluginId === SOCIAL_PLUGIN_ID ? 'account' : 'contributedAccount';
     const workflow = plugReply(accountInput);

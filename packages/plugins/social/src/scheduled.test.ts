@@ -2122,6 +2122,10 @@ describe('Social v2 Actions', () => {
                 }) },
                 trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: 1_802_000 } },
             }), expect.anything());
+            // The chosen moment has just passed: the reply goes out now.
+            clock.mockReturnValue(1_900_000);
+            await expect(host.invokeAction(SOCIAL_ACTIONS.autoPlug, { scheduledPostId: first.scheduledPostId, part, project },
+                fixture.context(1_900_000))).resolves.toMatchObject({ scheduledAt: 1_900_000 });
             expect(fixture.calls).toHaveLength(1);
         } finally { clock.mockRestore(); await host.dispose(); }
     });
