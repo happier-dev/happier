@@ -10115,7 +10115,10 @@ In 0.3 development, this Action covers the native Codex login and `connectedServ
 covers Connected Accounts. Both spend through `consumeCodexRateLimitResetCredit`, which names the
 redeem request after the ChatGPT account and the reset time of its exhausted limit. Two devices, the
 Session card and the account page, or automatic recovery and a person therefore spend one credit for
-one limit, and the later requests report that it was already used.
+one limit, and the later requests report that it was already used. An exhausted limit without a
+reset time can't be named that way, so Connected Accounts refuse it with the same
+`codex_reset_credit_window_unavailable`. A person can still use a reset before the limit is reached;
+automatic recovery can't.
 
 In 0.3 development, `client` executes on the answering app through admitted daemon reverse dispatch where that
 host has a machine client; absence is typed unavailable. A client-placed Action with a declared

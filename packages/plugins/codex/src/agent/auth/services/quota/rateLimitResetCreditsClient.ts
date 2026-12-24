@@ -90,6 +90,12 @@ export async function fetchCodexRateLimitResetCredits(
   return readJsonBody(response);
 }
 
+/** Without a reset time two computers can't name the same exhausted limit, so nobody spends for it. */
+export const CODEX_RESET_CREDIT_WINDOW_UNAVAILABLE = {
+  code: 'codex_reset_credit_window_unavailable',
+  message: "Codex did not report when this limit resets. This attempt didn't use a reset credit.",
+} as const;
+
 /**
  * The only place that spends a reset credit. One exhausted limit of one ChatGPT account has one
  * redeem id, whoever asks: the Session card, the account page, automatic recovery or another
@@ -97,8 +103,7 @@ export async function fetchCodexRateLimitResetCredits(
  */
 export async function consumeCodexRateLimitResetCredit(
   params: CodexRateLimitResetCreditsClientParams & Readonly<{
-    consumeUrl?: string;
-    /** When the exhausted limit resets by itself; null when no exhausted window names a time. */
+    /** When the exhausted limit resets by itself; null when no limit is exhausted yet. */
     limitResetAtMs: number | null;
     /** The caller's own id, for a request that no exhausted limit identifies. */
     fallbackIdempotencyKey?: string;
@@ -117,7 +122,7 @@ export async function consumeCodexRateLimitResetCredit(
     throw new Error('OpenAI reset-credit consume failed: missing redeem request id');
   }
   const response = await params.runtimeFetch.request({
-    url: params.consumeUrl ?? OPENAI_CODEX_DEFAULT_RATE_LIMIT_RESET_CREDIT_CONSUME_URL,
+    url: OPENAI_CODEX_DEFAULT_RATE_LIMIT_RESET_CREDIT_CONSUME_URL,
     method: 'POST',
     headers: buildHeaders(params),
     body: new TextEncoder().encode(JSON.stringify({

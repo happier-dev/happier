@@ -3702,7 +3702,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
             debitStarted = true;
             ${recoveryMode === 'not_available' || recoveryMode === 'nothing_to_reset' ? `await (await import('node:fs/promises')).writeFile(${JSON.stringify(recoveryConsumeMarker)}, String(++consumeAttemptCount));` : ''}
             ${reconciliationMode || loopbackMode || automaticLateAcknowledgement || heldReconciliation ? `await (await import('node:fs/promises')).appendFile(${JSON.stringify(recoveryConsumeMarker)}, 'debit\\n');` : ''}
-            ${recoveryMode === 'manual_known_no_effect_error' ? "if (++consumeAttemptCount === 1) throw Object.assign(new Error('No debit attempted'), { recoveryCreditConsumeOutcomeUnknown: false });" : ''}
+            ${recoveryMode === 'manual_known_no_effect_error' ? "if (++consumeAttemptCount === 1) throw Object.assign(new Error('No debit attempted'), { providerCode: 'limit_time_unknown', recoveryCreditConsumeOutcomeUnknown: false });" : ''}
             ${recoveryMode.startsWith('automatic_pending_') ? `if (request.providerLimitIds?.length === 0) {
               automaticRefusalPending = true;
               const fs = await import('node:fs/promises');
@@ -5424,6 +5424,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         const first = await consume();
         expect(first.ok).toBe(false);
         if (recoveryMode === 'manual_known_no_effect_error') {
+          expect(first).toMatchObject({ errorCode: 'limit_time_unknown', error: 'No debit attempted' });
           expect(first).not.toHaveProperty('receipt');
           await expect(consume()).resolves.toMatchObject({ ok: true, receipt: { status: 'consumed' } });
         } else {

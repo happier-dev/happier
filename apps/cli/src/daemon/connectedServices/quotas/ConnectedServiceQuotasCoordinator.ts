@@ -1684,11 +1684,15 @@ export class ConnectedServiceQuotasCoordinator {
         } catch (error) {
           // Older plugins omit the marker, so retain their conservative uncertainty.
           // Only the provider's explicit pre-effect failure can release the hold.
-          if (!receipt && error && typeof error === 'object'
+          const notAttempted = !receipt && error && typeof error === 'object'
             && 'recoveryCreditConsumeOutcomeUnknown' in error
-            && error.recoveryCreditConsumeOutcomeUnknown === false) pendingReceipt = undefined;
+            && error.recoveryCreditConsumeOutcomeUnknown === false;
+          if (notAttempted) pendingReceipt = undefined;
           return {
             ...unavailable('failed'),
+            // The provider's own reason for not trying reaches the person unchanged.
+            ...(notAttempted && 'providerCode' in error && typeof error.providerCode === 'string'
+              ? { errorCode: error.providerCode } : {}),
             error: error instanceof Error ? error.message : 'connected_service_quota_recovery_credit_failed',
             ...(receipt ?? pendingReceipt ? { receipt: receipt ?? pendingReceipt } : {}),
           };

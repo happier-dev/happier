@@ -31,6 +31,7 @@ import { readCodexUsageLimitRecoveryEvidence, readCodexUsageLimitRecoveryResult 
 import { readCodexRuntimeRateLimitsSnapshot } from '../auth/services/quota/runtimeRateLimits.js';
 import { mapCodexRateLimitResetCredits } from '../auth/services/quota/rateLimitResetCredits.js';
 import {
+  CODEX_RESET_CREDIT_WINDOW_UNAVAILABLE,
   consumeCodexRateLimitResetCredit,
   fetchCodexRateLimitResetCredits,
 } from '../auth/services/quota/rateLimitResetCreditsClient.js';
@@ -249,7 +250,7 @@ export function createCodexUsageLimitRecoveryControl(
         if (limit.result.status === 'ready') return withoutSpend(limit.result);
         if (limit.resetAtMs === null) {
           return { status: 'unavailable', retryable: true,
-            diagnostic: diagnostic('codex_reset_credit_window_unavailable', "Codex did not report when this limit resets. This attempt didn't use a reset credit.") };
+            diagnostic: diagnostic(CODEX_RESET_CREDIT_WINDOW_UNAVAILABLE.code, CODEX_RESET_CREDIT_WINDOW_UNAVAILABLE.message) };
         }
 
         // The live probe above lets Codex refresh its native login before we open it.

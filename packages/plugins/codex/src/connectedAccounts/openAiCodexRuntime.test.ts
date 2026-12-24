@@ -1005,7 +1005,7 @@ describe('OpenAI Codex Connected Account', () => {
       if (path === '/backend-api/wham/usage' && method === 'GET') {
         usageReads++;
         return response({
-          rate_limit: { secondary_window: { used_percent: utilization } },
+          rate_limit: { secondary_window: { used_percent: utilization, reset_at: Math.floor(Date.now() / 1_000) + 3_600 } },
           ...(emptyBalance ? { credits: { has_credits: true, unlimited: false, balance: '0' } } : {}),
         }, usageStatus);
       }
@@ -1085,6 +1085,30 @@ describe('OpenAI Codex Connected Account', () => {
       recoveryCredits!.consume({ idempotencyKey: 'automatic', providerCreditId: 'credit-2', providerLimitIds: [] }, account),
     ]);
     expect(available).toBe(1);
+  });
+
+  it.each([
+    { requester: 'a person', providerLimitIds: undefined },
+    { requester: 'automatic recovery', providerLimitIds: [] },
+  ])('spends no credit for $requester when the exhausted limit names no reset time', async ({ providerLimitIds }) => {
+    const { recoveryCredits } = activateConnectedAccountRuntime();
+    const request = vi.fn(async ({ url }: Readonly<{ url: string; method?: string }>) => ({
+      status: 200, finalUrl: url, headers: {},
+      body: new TextEncoder().encode(JSON.stringify(url.endsWith('/consume') ? { code: 'reset' }
+        : { rate_limit: { allowed: false, secondary_window: { used_percent: 100 } } })),
+    }));
+    const context = {
+      ...materializationContext(credentialStore(new Map([
+        ['accessToken', 'selected-token'], ['providerAccountId', 'selected-account'],
+      ])).store),
+      services: { http: { request } },
+    } as Parameters<NonNullable<PluginConnectedAccountRuntime['recoveryCredits']>['consume']>[1];
+    await expect(recoveryCredits!.consume({
+      idempotencyKey: 'one-computer', providerCreditId: 'credit-1', ...(providerLimitIds ? { providerLimitIds } : {}),
+    }, context)).rejects.toMatchObject({
+      providerCode: 'codex_reset_credit_window_unavailable', recoveryCreditConsumeOutcomeUnknown: false,
+    });
+    expect(request.mock.calls.filter(([{ method }]) => method === 'POST')).toEqual([]);
   });
 
   it('allows the host to mint identity when OpenAI returns no stable account id', async () => {

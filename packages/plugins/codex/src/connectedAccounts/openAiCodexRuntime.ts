@@ -1,9 +1,7 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
 import {
-  isConnectedServiceQuotaCreditMeter,
   parseConnectedAccountTokenEndpointFailure,
   QuotaFetchError,
-  readConnectedServiceQuotaMeterExhaustion,
   type ConnectedAccountReadContext,
   type ConnectedAccountPortableRuntime,
   type ConnectedAccountAuthenticationContext as PluginConnectedAccountAuthenticationContext,
@@ -34,6 +32,7 @@ import { mapCodexRateLimitResetCredits } from '../agent/auth/services/quota/rate
 import { CODEX_RATE_LIMIT_SNAPSHOT_STALE_AFTER_MS, readCodexRateLimitSnapshotPlanLabel, readCodexUsageLimitRecoveryEvidence } from '../agent/auth/services/quota/rateLimitSnapshot.js';
 import { fetchCodexSubscription, OPENAI_CODEX_DEFAULT_SUBSCRIPTION_URL } from '../agent/auth/services/quota/subscription.js';
 import {
+  CODEX_RESET_CREDIT_WINDOW_UNAVAILABLE,
   consumeCodexRateLimitResetCredit,
   fetchCodexRateLimitResetCredits,
 } from '../agent/auth/services/quota/rateLimitResetCreditsClient.js';
@@ -534,11 +533,16 @@ const openAiCodexRuntimeDefinition: PluginConnectedAccountRuntime = {
           quotaFetchErrorCode: 'malformed', recoveryCreditConsumeOutcomeUnknown: false,
         });
       }
-      if (request.providerLimitIds !== undefined) {
-        // The Session may send a model ID where the provider reports a window ID.
-        const hasExhaustedWindow = parseOpenAiCodexConnectedAccountQuotaLimits(payload).some(limit =>
-          !isConnectedServiceQuotaCreditMeter(limit) && readConnectedServiceQuotaMeterExhaustion(limit) === true);
-        if (!hasExhaustedWindow) return { status: 'nothing_to_reset' };
+      const limit = readCodexUsageLimitRecoveryEvidence(payload, Date.now());
+      const exhausted = limit !== null && limit.result.status !== 'ready';
+      // Automatic recovery sends limit ids, and may name a model where the provider names a window.
+      // Only a person may use a reset before the limit is reached.
+      if (!exhausted && request.providerLimitIds !== undefined) return { status: 'nothing_to_reset' };
+      if (exhausted && limit.resetAtMs === null) {
+        throw new QuotaFetchError(CODEX_RESET_CREDIT_WINDOW_UNAVAILABLE.message, {
+          quotaFetchErrorCode: 'malformed', providerCode: CODEX_RESET_CREDIT_WINDOW_UNAVAILABLE.code,
+          recoveryCreditConsumeOutcomeUnknown: false,
+        });
       }
 
       const outcome = await consumeCodexRateLimitResetCredit({
@@ -546,7 +550,7 @@ const openAiCodexRuntimeDefinition: PluginConnectedAccountRuntime = {
         accountId: providerAccountId,
         runtimeFetch: context.services.http,
         signal,
-        limitResetAtMs: readCodexUsageLimitRecoveryEvidence(payload, Date.now())?.resetAtMs ?? null,
+        limitResetAtMs: limit?.resetAtMs ?? null,
         fallbackIdempotencyKey: request.idempotencyKey,
         providerCreditId: request.providerCreditId,
       });
