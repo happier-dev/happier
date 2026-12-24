@@ -51,6 +51,7 @@ import { PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE } from '@/dev/testkit/fixture
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { Dimensions, Text } from 'react-native';
 import { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
+import type { PluginJsonValueV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import type { MachineProvisionerOptionsResultV1, MachineProvisionersListResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { MachineProvisionerContributionV1Schema, MachineProvisionerOptionsResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
@@ -3174,7 +3175,7 @@ describe('mounted managed configurator', () => {
     ['superserve', 'superserve', { snapshot: 'team' }],
     ['upstash-box', 'upstash-box', { runtime: 'node', size: 'medium', snapshotId: 'team' }],
     ['vercel', 'vercel', { image: 'node24', region: 'cdg1', vcpus: 4, timeoutMs: 300_000, snapshotExpirationMs: 0, snapshotId: 'team' }],
-  ] as const)('keeps every stored choice of a %s preset (%s) when only its name is edited', async (vendor, localId, choices) => {
+  ] satisfies [string, string, PluginJsonValueV2][])('keeps every stored choice of a %s preset (%s) when only its name is edited', async (vendor, localId, choices) => {
     const module = await import(`../../../../../../../packages/plugins/machine-${vendor}/src/manifest.ts`) as Record<string, { manifest?: unknown }>;
     const manifest = PluginPortableReleaseManifestV1Schema.parse(Object.values(module).find(value => value?.manifest)?.manifest);
     const descriptor = MachineProvisionerContributionV1Schema.parse(manifest.contributes.machineProvisioners?.find(entry => entry.id === localId));

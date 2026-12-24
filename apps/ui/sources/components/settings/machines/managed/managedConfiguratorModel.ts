@@ -10,6 +10,7 @@ import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plu
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
+import { isRecord } from '@happier-dev/protocol/common/records';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import { ConnectedAccountActionFormSelectionV1Schema, qualifiedPurposeKey } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
@@ -249,7 +250,8 @@ export function managedConfiguratorStoredChoices(draft: ManagedConfiguratorDraft
     const stored = draft.preset ? draft.selected?.launch : undefined;
     if (!stored) return undefined;
     const declared = createStoredReadSchema(draft.choicesSchema).safeParse(stored);
-    return declared.success && typeof declared.data === 'object' && declared.data !== null ? { ...declared.data } : { ...stored };
+    const choices = declared.success ? declared.data : stored;
+    return isRecord(choices) ? { ...choices } : undefined;
 }
 /**
  * The first form field whose own value the declared options schema refuses (a size the provider doesn't offer), when
