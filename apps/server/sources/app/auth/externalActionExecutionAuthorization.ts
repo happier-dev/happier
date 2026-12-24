@@ -221,7 +221,7 @@ import { PET_DAEMON_RPC_METHODS } from '@happier-dev/protocol/pets/daemonRpc';
 import { readSessionAgentReadinessChildActionV1, readSessionOperationGetRpcMethodV1, resolveMachineRpcExternalActionEffectV1, resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { isBackupReceiverSetupChildOperandV1, isFleetVitalsSummaryChildOperandV1, readBackupReceiverMachineIdV1,
     readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
-import { MACHINE_MANAGE_REQUIRED, type MachineAdmission, type SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MACHINE_MANAGE_REQUIRED, type MachineAccessClassV1, type MachineAdmission, type SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MANAGED_ACTIVITY_READ_RPC_METHOD, MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD,
     ManagedActivityReadRequestV1Schema, ManagedAdmissionDrainConfirmRequestV1Schema,
     type ManagedActivityRpcRequestV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
@@ -7834,7 +7834,9 @@ export async function readCurrentWorkspaceSyncHandoffWriterTarget(
     if (targetReceiver) {
         const { targetContext, ...phase } = targetReceiver.routing;
         // The metadata version only says how fresh the daemon's copy is; saving a computer's details doesn't change who was admitted.
-        const { kind: _kind, metadataVersion: _currentVersion, ...targetAdmission } = target;
+        // The installation's class is the reader's own fact, no part of the strict context the computer sends back.
+        const { kind: _kind, metadataVersion: _currentVersion, accessClass: _accessClass, ...targetAdmission }:
+            AdmittedMachine & Readonly<{ accessClass?: MachineAccessClassV1 }> = target;
         const { metadataVersion: _stampedVersion, ...stampedAdmission } = targetContext.machineAdmission;
         if (!sameManagedInput(phase, routing.target) || !sameManagedInput(stampedAdmission, targetAdmission)
             || !sameManagedInput({ ...targetContext, machineAdmission: routing.source.sourceContext.machineAdmission }, routing.source.sourceContext)) return null;
