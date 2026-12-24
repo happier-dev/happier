@@ -6,11 +6,7 @@ import { pipeline } from 'node:stream/promises';
 
 import { awaitPluginAcquisition } from '@/plugins/distribution/acquisitionLifetime';
 
-import {
-  openRemoteAcquisition,
-  type OpenedRemoteAcquisition,
-  type RemoteAcquisitionDestinationPolicy,
-} from './acquisition';
+import { openRemoteAcquisition, type OpenedRemoteAcquisition } from './acquisition';
 
 const REMOTE_FETCH_TIMEOUT_MS_ENV = 'HAPPIER_PLUGIN_REMOTE_FETCH_TIMEOUT_MS';
 const REMOTE_CATALOG_MAX_BYTES_ENV = 'HAPPIER_PLUGIN_REMOTE_CATALOG_MAX_BYTES';
@@ -36,19 +32,6 @@ export function resolvePluginRemoteArchiveMaxBytes(): number | null {
   return resolvePositiveEnvInt(REMOTE_ARCHIVE_MAX_BYTES_ENV);
 }
 
-/**
- * Remote plugin material is named by the current user (a typed install locator
- * or a configured catalog URL), so that first destination is their own network
- * intent. Everything the remote side then chooses — a redirect, a re-resolved
- * name — must stay on a destination this host has classified, and may never
- * move a public acquisition into a loopback, private or reserved network.
- */
-const REMOTE_PLUGIN_ACQUISITION_POLICY: RemoteAcquisitionDestinationPolicy = Object.freeze({
-  scheme: 'httpOrHttps',
-  redirects: 'anyAssessedOrigin',
-  privateNetwork: 'followCallerDestination',
-});
-
 function assertResponseContentLengthWithinLimit(params: Readonly<{
   response: Response;
   maxBytes: number | null;
@@ -72,7 +55,6 @@ async function openRemoteResponse(params: Readonly<{
   const opened = await openRemoteAcquisition({
     url: params.url,
     headers: { accept: params.accept },
-    policy: REMOTE_PLUGIN_ACQUISITION_POLICY,
     timeoutMs: params.timeoutMs,
     signal: params.signal,
     errorLabel: params.errorLabel,

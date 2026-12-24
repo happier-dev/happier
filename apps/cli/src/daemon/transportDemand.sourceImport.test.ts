@@ -44,11 +44,11 @@ describe('daemon transport first use', () => {
           `  const owner = await import(${JSON.stringify(sourceUrl('plugins/discovery/remote/acquisition.ts'))});`,
           '  assert.deepEqual(externalUndici(), [], "remote module import must stay cold");',
           '  const custom = await owner.openRemoteAcquisition({ url: baseUrl + "/custom", headers: {}, fetchImpl: globalThis.fetch,',
-          '    policy: { scheme: "httpOrHttps", redirects: "anyAssessedOrigin", privateNetwork: "followCallerDestination" }, errorLabel: "custom transport probe" });',
+          '    errorLabel: "custom transport probe" });',
           '  assert.equal(await custom.response.text(), "transport-ready"); await custom.dispose();',
           '  assert.deepEqual(externalUndici(), [], "a caller-owned remote transport must not load external Undici");',
           '  const opened = await owner.openRemoteAcquisition({ url: baseUrl + "/archive", headers: {},',
-          '    policy: { scheme: "httpOrHttps", redirects: "anyAssessedOrigin", privateNetwork: "followCallerDestination" }, errorLabel: "transport probe" });',
+          '    errorLabel: "transport probe" });',
           '  dispose = opened.dispose;',
           '  assert.equal(await opened.response.text(), "transport-ready");',
         ] : [

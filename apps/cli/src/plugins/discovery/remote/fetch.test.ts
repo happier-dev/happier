@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 
-import { openRemoteAcquisition, type RemoteAcquisitionDestinationPolicy } from './acquisition';
+import { openRemoteAcquisition } from './acquisition';
 import {
   downloadRemoteFileWithLimits,
   readRemoteJsonResponseWithLimits,
@@ -24,11 +24,6 @@ const archiveEnv = createEnvKeyScope([
   'HAPPIER_PLUGIN_REMOTE_CATALOG_MAX_BYTES',
   'HAPPIER_PLUGIN_REMOTE_FETCH_TIMEOUT_MS',
 ]);
-const CATALOG_POLICY: RemoteAcquisitionDestinationPolicy = Object.freeze({
-  scheme: 'httpOrHttps',
-  redirects: 'sameOrigin',
-  privateNetwork: 'followCallerDestination',
-});
 
 async function startServer(
   handler: (request: IncomingMessage, response: ServerResponse) => void,
@@ -98,13 +93,12 @@ describe('remote plugin body budget', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     const monotonicClock = vi.spyOn(performance, 'now').mockImplementation(() => Date.now());
     onTestFinished(() => monotonicClock.mockRestore());
-    let resolveDns!: (answers: readonly { address: string; family: 4 }[]) => void;
+    let respond!: (response: Response) => void;
     const operation = (async () => {
       const opened = await openRemoteAcquisition({
         url: 'https://catalog.example.test/index.json', headers: { accept: 'application/json' },
-        policy: CATALOG_POLICY, timeoutMs: resolvePluginRemoteFetchTimeoutMs(), errorLabel: 'Marketplace catalog',
-        resolveAddresses: () => new Promise((resolve) => { resolveDns = resolve; }),
-        fetchImpl: async () => new Response('{"ok":true}'),
+        timeoutMs: resolvePluginRemoteFetchTimeoutMs(), errorLabel: 'Marketplace catalog',
+        fetchImpl: () => new Promise((resolve) => { respond = resolve; }),
       });
       try {
         return await readRemoteJsonResponseWithLimits({ response: opened.response, signal: opened.signal, errorLabel: 'Marketplace catalog' });
@@ -116,7 +110,7 @@ describe('remote plugin body budget', () => {
     void operation.then(() => { settled = true; }, () => { settled = true; });
     await vi.advanceTimersByTimeAsync(300_001);
     expect(settled).toBe(false);
-    resolveDns([{ address: '93.184.216.34', family: 4 }]);
+    respond(new Response('{"ok":true}'));
     await expect(operation).resolves.toEqual({ ok: true });
   });
 
@@ -186,7 +180,7 @@ describe('remote plugin body budget', () => {
 
     const opened = await openRemoteAcquisition({
       url: `http://127.0.0.1:${port}/catalog.json`, headers: { accept: 'application/json' },
-      policy: CATALOG_POLICY, timeoutMs: 5_000, errorLabel: 'Marketplace catalog',
+      timeoutMs: 5_000, errorLabel: 'Marketplace catalog',
     });
     try {
       await expect(readRemoteJsonResponseWithLimits({
