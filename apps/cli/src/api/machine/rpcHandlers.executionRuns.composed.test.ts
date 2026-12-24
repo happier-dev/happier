@@ -787,7 +787,6 @@ describe('detached execution-run Machine composition', () => {
     phase = 'initial native child execution';
     const observedChild = await vi.waitFor(async () => {
       latestRunSnapshot = await deps.executionRunGet(null, { runId }, options);
-      if (JSON.stringify(latestRunSnapshot).includes('"failed"')) console.log('REDSDBG run', JSON.stringify(latestRunSnapshot).slice(0, 1500)); // REDSDBG
       latestNativeChild = JSON.parse(await readFile(receipt, 'utf8'));
       return latestNativeChild;
     }, { timeout: 30_000 });
