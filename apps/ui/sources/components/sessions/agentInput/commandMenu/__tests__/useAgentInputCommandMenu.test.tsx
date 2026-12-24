@@ -61,6 +61,19 @@ describe('useAgentInputCommandMenu', () => {
         await act(async () => hook.getCurrent().onSelectFromMenu());
         expect(onOpenPromptPicker).toHaveBeenCalledOnce();
     });
+    it('opens the picker on Enter only once no command matches, never while the commands are still looked up', async () => {
+        const onOpenPromptPicker = vi.fn();
+        const handleSuggestionSelect = vi.fn();
+        const hook = await renderHook((props: HookArgs) => useAgentInputCommandMenu(props), {
+            initialProps: buildDefaultArgs({ suggestions: [], selected: -1, activeWord: '/compact', onOpenPromptPicker, handleSuggestionSelect }),
+        });
+        await act(async () => hook.getCurrent().onSelectFromMenu());
+        expect(onOpenPromptPicker).not.toHaveBeenCalled();
+        expect(hook.getCurrent().commandMenuOpen).toBe(true);
+        await hook.rerender(buildDefaultArgs({ suggestions: [], selected: -1, activeWord: '/compact', settledEmpty: true, onOpenPromptPicker }));
+        await act(async () => hook.getCurrent().onSelectFromMenu());
+        expect(onOpenPromptPicker).toHaveBeenCalledOnce();
+    });
     it('opens only when suggestions and an active trigger are present', async () => {
         const { getCurrent, rerender } = await renderHook(
             (props: HookArgs) => useAgentInputCommandMenu(props),

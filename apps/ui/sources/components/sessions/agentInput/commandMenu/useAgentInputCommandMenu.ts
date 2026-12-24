@@ -163,7 +163,8 @@ export function useAgentInputCommandMenu(
   const selectedIndex =
     shown !== null
       ? shown.findIndex((row) => row.index === kindSelection?.selected)
-      : includePromptPicker && (pickerRowSelected || suggestions.length === 0)
+      // While the commands are still looked up, Enter must not take the picker for the command just typed.
+      : includePromptPicker && (pickerRowSelected || (suggestions.length === 0 && input.settledEmpty === true))
         ? suggestions.length
         : selected;
   const onSelectIndexFromMenu = React.useCallback(
