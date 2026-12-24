@@ -17877,6 +17877,7 @@ settingsSession: {
     boundCertificateDescription: ({ certificate }: { certificate: string }) => `Używa certyfikatu ${certificate}`,
     certificateBrowserChoice: 'Użyj certyfikatu w przeglądarce',
     certificateRequiredBody: "Wybierz lub zainstaluj certyfikat przekazany dla tego Home i spróbuj ponownie. Jeśli to już zrobione, zapytaj osobę, która nim zarządza.",
+    certificateLinkSpentTitle: "Ten link wygasł lub został już użyty",
     certificateOffTitle: "Logowanie certyfikatem jest wyłączone",
     certificateOffBody: "To Home nie przyjmuje teraz certyfikatów. Wróć i zaloguj się w inny sposób.",
     emailSignInDescription: "Zaloguj się adresem e-mail, którego już używasz.",

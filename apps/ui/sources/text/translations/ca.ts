@@ -17129,6 +17129,7 @@ settingsSession: {
         boundCertificateDescription: ({ certificate }: { certificate: string }) => `Fa servir ${certificate}`,
         certificateBrowserChoice: 'Fes servir un certificat al navegador',
         certificateRequiredBody: "Tria o instal·la el certificat proporcionat per a aquest Home i torna-ho a provar. Si ja ho has fet, pregunta a qui el gestiona.",
+        certificateLinkSpentTitle: "Aquest enllaç ha caducat o ja s’ha utilitzat",
         certificateOffTitle: "L’inici de sessió amb certificat està desactivat",
         certificateOffBody: "Aquest Home no accepta certificats ara mateix. Torna enrere i inicia la sessió d’una altra manera.",
         emailSignInDescription: 'Inicia sessió amb el correu que ja vas fer servir.',

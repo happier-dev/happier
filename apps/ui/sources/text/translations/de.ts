@@ -18151,6 +18151,7 @@ settingsSession: {
         boundCertificateDescription: ({ certificate }: { certificate: string }) => `Verwendet ${certificate}`,
         certificateBrowserChoice: 'Zertifikat im Browser verwenden',
         certificateRequiredBody: "Wähle oder installiere das Zertifikat für dieses Home und versuche es dann noch einmal. Hast du das schon getan, frag die Person, die das Home betreibt.",
+        certificateLinkSpentTitle: "Dieser Link ist abgelaufen oder wurde bereits verwendet",
         certificateOffTitle: "Die Anmeldung mit Zertifikat ist aus",
         certificateOffBody: "Dieses Home nimmt gerade keine Zertifikate an. Geh zurück und melde dich anders an.",
         emailSignInDescription: 'Melde dich mit der E-Mail an, die du bisher verwendet hast.',

@@ -296,7 +296,7 @@ describe('MtlsCallbackScreen', () => {
     });
 
     it.each([
-        [401, 'invalid-code', 'terminal.invalidConnectionLink', 'connectedServices.errors.accountAuthenticationRestartRequired'],
+        [401, 'invalid-code', 'welcome.certificateLinkSpentTitle', 'connectedServices.errors.accountAuthenticationRestartRequired'],
         [404, 'Not found', 'welcome.certificateOffTitle', 'welcome.certificateOffBody'],
         [403, 'e2ee-required', 'settingsAccount.requireE2eeNeedsEncryptionTitle', 'settingsAccount.encryptionRequiredByHome'],
         [403, 'terms_acceptance_required', 'settings.termsOfService', 'settingsAccount.nativePassword.cloudTermsRequired'],
@@ -433,7 +433,7 @@ describe('MtlsCallbackScreen', () => {
     it.each([
         ['mtls-required', 'homesJourneys.certificate.requiredTitle', false],
         ['not-eligible', 'homesJourneys.certificate.rejectedTitle', false],
-        ['invalid-code', 'terminal.invalidConnectionLink', false],
+        ['invalid-code', 'welcome.certificateLinkSpentTitle', false],
         ['method-off', 'welcome.certificateOffTitle', false],
         // A refusal carries no admission reference, and a Team sign-in must still hear why.
         ['mtls-required', 'homesJourneys.certificate.requiredTitle', true],

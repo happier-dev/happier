@@ -17872,6 +17872,7 @@ settingsSession: {
     boundCertificateDescription: ({ certificate }: { certificate: string }) => `Используется сертификат ${certificate}`,
     certificateBrowserChoice: 'Использовать сертификат в браузере',
     certificateRequiredBody: "Выберите или установите сертификат, выданный для этого Home, и попробуйте ещё раз. Если вы это уже сделали, обратитесь к тому, кто управляет этим Home.",
+    certificateLinkSpentTitle: "Срок действия ссылки истёк, или она уже использована",
     certificateOffTitle: "Вход по сертификату выключен",
     certificateOffBody: "Сейчас этот Home не принимает сертификаты. Вернитесь и войдите другим способом.",
     emailSignInDescription: "Войдите с адресом почты, который вы уже использовали.",

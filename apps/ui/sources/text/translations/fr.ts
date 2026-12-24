@@ -17922,6 +17922,7 @@ settingsSession: {
     boundCertificateDescription: ({ certificate }: { certificate: string }) => `Utilise ${certificate}`,
     certificateBrowserChoice: 'Utiliser un certificat dans le navigateur',
     certificateRequiredBody: "Choisis ou installe le certificat fourni pour ce Home, puis réessaie. Si c’est déjà fait, demande à la personne qui gère ce Home.",
+    certificateLinkSpentTitle: "Ce lien a expiré ou a déjà été utilisé",
     certificateOffTitle: "La connexion par certificat est désactivée",
     certificateOffBody: "Ce Home n’accepte pas les certificats pour le moment. Reviens en arrière et connecte-toi autrement.",
     emailSignInDescription: "Connecte-toi avec l’e-mail utilisé auparavant.",

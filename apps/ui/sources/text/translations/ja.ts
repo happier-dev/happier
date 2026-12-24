@@ -18332,6 +18332,7 @@ settingsSession: {
     boundCertificateDescription: ({ certificate }: { certificate: string }) => `${certificate} を使用します`,
     certificateBrowserChoice: 'ブラウザーで証明書を使用',
     certificateRequiredBody: "この Home 用に渡された証明書を選択またはインストールしてから、もう一度お試しください。すでに済んでいる場合は、この Home の管理者に問い合わせてください。",
+    certificateLinkSpentTitle: "このリンクは期限切れか、すでに使用されています",
     certificateOffTitle: "証明書でのサインインはオフです",
     certificateOffBody: "この Home は現在、証明書を受け付けていません。戻って別の方法でサインインしてください。",
     emailSignInDescription: "以前に使ったメールアドレスでサインインします。",

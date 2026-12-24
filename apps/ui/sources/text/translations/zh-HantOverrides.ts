@@ -14904,6 +14904,7 @@ settingsSession: {
     },
 
     welcome: {
+        certificateLinkSpentTitle: "此連結已過期或已被使用",
         certificateOffTitle: "憑證登入已關閉",
         certificateOffBody: "此 Home 目前不接受憑證。請返回並用其他方式登入。",
         // Main welcome screen for unauthenticated users

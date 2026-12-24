@@ -40,13 +40,13 @@ type CertificateProblem =
     | { kind: 'refused'; cause: ReturnType<typeof createAuthenticationFailure>; serverUrl: string }
     | { kind: 'unavailable'; code: NonNullable<ReturnType<typeof readHomeTransportFailure>> | 'iroh_transport_unavailable' | 'http_unavailable'; serverId?: string }
     | { kind: 'unverified-home'; code: 'no_approved_application_origin' | 'iroh_transport_failed_closed'; serverId?: string }
-    | { kind: 'invalid-link' | 'certificate-required' | 'e2ee-required' | 'terms_acceptance_required' | 'restore-required' | 'method-off' | 'failed' };
+    | { kind: 'invalid-link' | 'certificate-required' | 'e2ee-required' | 'terms_acceptance_required' | 'restore-required' | 'method-off' | 'link-spent' | 'failed' };
 
 type CertificateFailure = Readonly<CertificateProblem & { returnTo: string }>;
 
 function readCertificateClaimFailure(response: Response, body: unknown, serverId: string, serverUrl: string): CertificateProblem {
     const code = body !== null && typeof body === 'object' && 'error' in body ? body.error : undefined;
-    if (response.status === 401 && code === 'invalid-code') return { kind: 'invalid-link' };
+    if (response.status === 401 && code === 'invalid-code') return { kind: 'link-spent' };
     if (response.status === 404 && code === 'Not found') return { kind: 'method-off' };
     if (response.status === 403 && (code === 'e2ee-required' || code === 'terms_acceptance_required')) return { kind: code };
     if (response.status === 409 && code === 'restore-required') return { kind: code };
@@ -63,6 +63,7 @@ function readBrowserRefusal(error: string, serverUrl: string): CertificateProble
     if (error === 'mtls-required') return { kind: 'certificate-required' };
     if (error === 'not-eligible') return { kind: 'refused', cause: createAuthenticationFailure(403, { error }), serverUrl };
     if (error === 'method-off') return { kind: 'method-off' };
+    if (error === 'invalid-code') return { kind: 'link-spent' };
     return { kind: 'invalid-link' };
 }
 
@@ -99,6 +100,8 @@ function certificateProblemCopy(problem: CertificateProblem): { title: string; s
             return { title: t('homesJourneys.certificate.requiredTitle'), subtitle: t('welcome.certificateRequiredBody') };
         case 'invalid-link':
             return { title: t('terminal.invalidConnectionLink'), subtitle: t('connectedServices.errors.accountAuthenticationRestartRequired') };
+        case 'link-spent':
+            return { title: t('welcome.certificateLinkSpentTitle'), subtitle: t('connectedServices.errors.accountAuthenticationRestartRequired') };
         case 'e2ee-required':
             return { title: t('settingsAccount.requireE2eeNeedsEncryptionTitle'), subtitle: t('settingsAccount.encryptionRequiredByHome') };
         case 'terms_acceptance_required':

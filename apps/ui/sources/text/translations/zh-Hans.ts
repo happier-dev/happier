@@ -17560,6 +17560,7 @@ settingsSession: {
     boundCertificateDescription: ({ certificate }: { certificate: string }) => `使用 ${certificate}`,
     certificateBrowserChoice: '在浏览器中使用证书',
     certificateRequiredBody: "请选择或安装为此 Home 提供的证书，然后重试。如果已经这样做，请联系此 Home 的管理者。",
+    certificateLinkSpentTitle: "此链接已过期或已被使用",
     certificateOffTitle: "证书登录已关闭",
     certificateOffBody: "此 Home 目前不接受证书。请返回并用其他方式登录。",
     emailSignInDescription: "使用你之前用过的邮箱登录。",

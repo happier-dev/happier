@@ -20341,6 +20341,7 @@ const enWelcome = {
   boundCertificateDescription: ({ certificate }: { certificate: string }) => `Uses ${certificate}`,
   certificateBrowserChoice: 'Use a certificate in your browser',
   certificateRequiredBody: "Choose or install the certificate provided for this Home, then try again. If you already did, ask the person who runs it.",
+  certificateLinkSpentTitle: "This link has expired or was already used",
   certificateOffTitle: "Certificate sign-in is off",
   certificateOffBody: "This Home doesn’t accept certificates right now. Go back and sign in another way.",
   emailSignInDescription: 'Sign in with the email you used before.',
