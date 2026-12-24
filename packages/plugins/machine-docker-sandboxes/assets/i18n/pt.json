@@ -80,5 +80,8 @@
   "plugins.machineDockerSandboxes.text.writeDockerSandboxBootstrapFile": "Gravar arquivo de bootstrap do Docker Sandbox",
   "plugins.machineDockerSandboxes.text.createDockerPersonalAccessToken": "Criar token de acesso pessoal do Docker",
   "plugins.machineDockerSandboxes.text.useADockerPersonalAccessTokenWith": "Use um token de acesso pessoal do Docker com permissão Read.",
-  "plugins.machineDockerSandboxes.text.selectAllowCloudSandboxesAccessToAlso": "Selecione Allow Cloud Sandboxes access para usar também a nuvem do Docker."
+  "plugins.machineDockerSandboxes.text.selectAllowCloudSandboxesAccessToAlso": "Selecione Allow Cloud Sandboxes access para usar também a nuvem do Docker.",
+  "plugins.machineDockerSandboxes.text.personalAccessToken": "Token de acesso pessoal",
+  "plugins.machineDockerSandboxes.text.signIn": "Entrar",
+  "plugins.machineDockerSandboxes.text.signOut": "Sair"
 }

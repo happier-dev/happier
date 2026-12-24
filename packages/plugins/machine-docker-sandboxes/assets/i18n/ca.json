@@ -80,5 +80,8 @@
   "plugins.machineDockerSandboxes.text.writeDockerSandboxBootstrapFile": "Escriu el fitxer d’arrencada de Docker Sandbox",
   "plugins.machineDockerSandboxes.text.createDockerPersonalAccessToken": "Crea un token d’accés personal de Docker",
   "plugins.machineDockerSandboxes.text.useADockerPersonalAccessTokenWith": "Fes servir un token d’accés personal de Docker amb permís Read.",
-  "plugins.machineDockerSandboxes.text.selectAllowCloudSandboxesAccessToAlso": "Selecciona Allow Cloud Sandboxes access per fer servir també el núvol de Docker."
+  "plugins.machineDockerSandboxes.text.selectAllowCloudSandboxesAccessToAlso": "Selecciona Allow Cloud Sandboxes access per fer servir també el núvol de Docker.",
+  "plugins.machineDockerSandboxes.text.personalAccessToken": "Testimoni d’accés personal",
+  "plugins.machineDockerSandboxes.text.signIn": "Inicia la sessió",
+  "plugins.machineDockerSandboxes.text.signOut": "Tanca la sessió"
 }

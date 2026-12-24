@@ -20,7 +20,7 @@ export const GITHUB_LOCAL_ACT_ACTIONS_V1 = {
       + 'Does not enable ad-hoc commands, edit .happier/project.json, install tools or change hosted CI/push readiness. '
       + 'A local pass is a hint; forced termination may leave containers whose cleanup is unverified.',
     confirmationWhen: { presentUserUi: false } as const,
-    confirmation: { title: { key: 'plugins.scmGithub.text.runThisWorkflowLocallyQuestion', fallback: 'Run this workflow locally?' }, body: { key: 'plugins.scmGithub.text.runWorkflowCodeInLinuxContainersOn', fallback: 'Run workflow code in Linux containers on the accepted checkout’s primary Machine, using the selected images, files and secret references.' }, confirmLabel: 'Run locally' },
+    confirmation: { title: { key: 'plugins.scmGithub.text.runThisWorkflowLocallyQuestion', fallback: 'Run this workflow locally?' }, body: { key: 'plugins.scmGithub.text.runWorkflowCodeInLinuxContainersOn', fallback: 'Run workflow code in Linux containers on the accepted checkout’s primary Machine, using the selected images, files and secret references.' }, confirmLabel: { key: 'plugins.scmGithub.text.runLocally', fallback: 'Run locally' } },
     inputSchema: LocalRunSelectionV1Schema, resultSchema: LocalActRunResultV1Schema,
     run: async (input: unknown, context: PluginInvocationContext): Promise<LocalActRunResultV1> => (await import('./run.js')).runLocalActV1(input, context),
   },

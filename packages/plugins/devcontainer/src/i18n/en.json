@@ -50,5 +50,6 @@
   "plugins.devcontainer.text.replacesThisContainerAndRunsTheReviewed": "Replaces this container and runs the reviewed host and child setup hooks.",
   "plugins.devcontainer.text.executeDevcontainerEnrollment": "Execute Devcontainer enrollment",
   "plugins.devcontainer.text.openADevcontainerChannel": "Open a Devcontainer channel",
-  "plugins.devcontainer.text.writeDevcontainerEnrollmentPayload": "Write Devcontainer enrollment payload"
+  "plugins.devcontainer.text.writeDevcontainerEnrollmentPayload": "Write Devcontainer enrollment payload",
+  "plugins.devcontainer.text.rebuild": "Rebuild"
 }

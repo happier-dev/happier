@@ -58,5 +58,11 @@
   "plugins.machineLume.text.thisInstallsTheControllerHeldPublicSsh": "S’instal·la a la VM gestionada exacta la clau SSH pública que conserva el controlador.",
   "plugins.machineLume.text.changeThisLumeGuestsPowerQuestion": "Vols canviar l’encesa d’aquesta VM de Lume?",
   "plugins.machineLume.text.deleteThisLumeGuestQuestion": "Vols eliminar aquesta VM de Lume?",
-  "plugins.machineLume.text.thisStopsTheExactManagedVmAnd": "S’atura la VM gestionada exacta i se n’elimina de manera permanent el disc de l’emmagatzematge registrat."
+  "plugins.machineLume.text.thisStopsTheExactManagedVmAnd": "S’atura la VM gestionada exacta i se n’elimina de manera permanent el disc de l’emmagatzematge registrat.",
+  "plugins.machineLume.text.prepareImage": "Prepara la imatge",
+  "plugins.machineLume.text.deleteImage": "Suprimeix la imatge",
+  "plugins.machineLume.text.createGuest": "Crea la VM convidada",
+  "plugins.machineLume.text.prepareGuest": "Prepara la VM convidada",
+  "plugins.machineLume.text.changePower": "Engega o atura",
+  "plugins.machineLume.text.deleteGuest": "Suprimeix la VM convidada"
 }

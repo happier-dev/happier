@@ -187,6 +187,19 @@ describe('Widget Add candidates', () => {
         });
     });
 
+    it('shows the words of a plugin widget\u2019s own fields and choices, translated or plain', () => {
+        const [candidate] = selectSessionWidgetCandidates(projectionOf(
+            [inlineEntry({ pluginId: 'acme.telemetry', localId: 'vitals', title: 'App vitals', inputs: { fields: [
+                { path: 'range', title: { key: 'acme.range', fallback: 'Range' }, widget: 'select',
+                    options: [{ value: '24h', label: { key: 'acme.day', fallback: 'Last 24 hours' } }] },
+                { path: 'route', title: 'Route', widget: 'text', description: { key: 'acme.route', fallback: 'One route.' } },
+            ] } })],
+            { 'acme.telemetry': installedPackage('acme.telemetry', 'Telemetry') },
+        ));
+        expect(candidate?.inputs?.fields).toMatchObject([
+            { title: 'Range', options: [{ label: 'Last 24 hours' }] }, { title: 'Route', description: 'One route.' }]);
+    });
+
     it('names a saved copy of an installed widget by that widget\u2019s plugin, not by its own name (already its title)', () => {
         const projection = projectionOf(
             [inlineEntry({ pluginId: 'acme.review', localId: 'review-status-widget', title: 'Review status' })],

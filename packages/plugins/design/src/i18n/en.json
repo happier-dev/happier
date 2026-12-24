@@ -148,5 +148,16 @@
   "plugins.design.actions.system.blocks.delete.confirm": "Delete reusable Design block?",
   "plugins.design.actions.work.insert-block.confirm": "Insert reusable Design block?",
   "plugins.design.actions.work.insert-image.confirm": "Insert an image from a Design System?",
-  "plugins.design.actions.work.refresh-block.confirm": "Refresh reusable Design block?"
+  "plugins.design.actions.work.refresh-block.confirm": "Refresh reusable Design block?",
+  "plugins.design.text.removeBackground": "Remove background",
+  "plugins.design.text.post": "Post",
+  "plugins.design.text.ask": "Ask",
+  "plugins.design.text.import": "Import",
+  "plugins.design.text.keepImproving": "Keep improving",
+  "plugins.design.text.updateLink": "Update link",
+  "plugins.design.text.propose": "Propose",
+  "plugins.design.text.why": "Why",
+  "plugins.design.text.designIllustrations": "Design illustrations",
+  "plugins.design.text.panelRun": "Panel run",
+  "plugins.design.text.designPanel": "Design panel"
 }

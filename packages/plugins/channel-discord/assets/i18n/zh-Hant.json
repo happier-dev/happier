@@ -36,5 +36,7 @@
   "plugins.channelDiscord.text.createOrSelectAnApplicationInThe": "在 [Discord Developer Portal] 建立或選取應用程式，然後開啟其 Bot 設定。",
   "plugins.channelDiscord.text.copyItsBotTokenIfItIs": "複製機器人權杖；如果已無法看到，可用 Reset Token 建立替代權杖，舊權杖會隨即失效。",
   "plugins.channelDiscord.text.pasteTheBotTokenHere": "將機器人權杖貼到這裡。",
-  "plugins.channelDiscord.text.openDiscordApplications": "開啟 Discord 應用程式"
+  "plugins.channelDiscord.text.openDiscordApplications": "開啟 Discord 應用程式",
+  "plugins.channelDiscord.text.discordChannels": "Discord 頻道",
+  "plugins.channelDiscord.text.discordGatewayIngressOnThisMachine": "在這台機器上接收來自 Discord 閘道的訊息。"
 }

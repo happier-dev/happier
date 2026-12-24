@@ -331,5 +331,6 @@
   "plugins.sentry.text.openSentry": "Открыть Sentry",
   "plugins.sentry.text.createAnInternalIntegrationOrPersonalAuth": "Создайте токен аутентификации внутренней интеграции или личный токен в собственном развёртывании Sentry.",
   "plugins.sentry.text.pasteTheTokenAndEnterTheUrl": "Вставьте токен и введите URL того же развёртывания.",
-  "plugins.sentry.text.readSentryAuthenticationInstructions": "Прочитать инструкции по аутентификации Sentry"
+  "plugins.sentry.text.readSentryAuthenticationInstructions": "Прочитать инструкции по аутентификации Sentry",
+  "plugins.sentry.text.archive": "Архивировать"
 }

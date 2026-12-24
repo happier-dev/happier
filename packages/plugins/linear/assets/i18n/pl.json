@@ -204,5 +204,9 @@
   "plugins.linear.create.field.body": "Opis",
   "plugins.linear.text.inLinearOpenSettingsAccountSecurityAccess": "W [Linear] otwórz Settings > Account > Security & Access i utwórz osobisty klucz API.",
   "plugins.linear.text.giveItReadAccessTheTeamsYou": "Przyznaj mu dostęp Read, potrzebne zespoły oraz uprawnienia do zapisu dla działań na zgłoszeniach i komentarzach, których chcesz używać.",
-  "plugins.linear.text.openLinear": "Otwórz Linear"
+  "plugins.linear.text.openLinear": "Otwórz Linear",
+  "plugins.linear.text.createIssue": "Utwórz zgłoszenie",
+  "plugins.linear.text.changeState": "Zmień stan",
+  "plugins.linear.text.publishComment": "Opublikuj komentarz",
+  "plugins.linear.text.personalApiKey": "Osobisty klucz API"
 }

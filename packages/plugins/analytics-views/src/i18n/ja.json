@@ -15,5 +15,8 @@
   "plugins.analyticsViews.text.createThisDataViewQuestion": "このデータビューを作成しますか？",
   "plugins.analyticsViews.text.updateThisDataViewQuestion": "このデータビューを更新しますか？",
   "plugins.analyticsViews.text.letHappierCloudReadThisDataViewsQuestion": "Happier Cloudに、このデータビューのソースと、承認したデータベースのログインの読み取りを許可しますか？",
-  "plugins.analyticsViews.text.addThisDataViewToTheBoardQuestion": "このデータビューをボードに追加しますか？"
+  "plugins.analyticsViews.text.addThisDataViewToTheBoardQuestion": "このデータビューをボードに追加しますか？",
+  "plugins.analyticsViews.text.dataView": "データビュー",
+  "plugins.analyticsViews.text.period": "期間",
+  "plugins.analyticsViews.text.queryParameters": "クエリパラメーター"
 }

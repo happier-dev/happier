@@ -4,5 +4,6 @@
   "sessionInfo.grokSessionId": "Identifiant de session Grok",
   "sessionInfo.grokSessionIdCopied": "Identifiant de session Grok copié",
   "plugins.grok.text.signInWithGrok": "Se connecter avec Grok",
-  "plugins.grok.text.importGrokLogin": "Importer la connexion Grok"
+  "plugins.grok.text.importGrokLogin": "Importer la connexion Grok",
+  "plugins.grok.text.xaiApiKey": "Clé API xAI"
 }

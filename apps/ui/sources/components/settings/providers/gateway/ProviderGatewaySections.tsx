@@ -1,4 +1,4 @@
-import type { ProviderGatewayFamilyDeclaration, ProviderGatewayFamilyFacts } from '@/providers/connection/gatewayConfiguration';
+import type { ProviderGatewayFamilyDeclaration, ProviderGatewayFamilyFacts, ProviderGatewayModelRole } from '@/providers/connection/gatewayConfiguration';
 import * as React from 'react';
 import { RowArrivalReveal, SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { PROVIDER_GATEWAY_SETTINGS } from '../providersSettings';
@@ -16,7 +16,6 @@ import type { DaemonProviderConnectionViewV1 } from '@happier-dev/protocol/rpc';
 import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
 import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
-import type { AgentProviderRequirementsV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 
 import {
@@ -97,7 +96,7 @@ export type ProviderGatewaySectionsProps = Readonly<{
   /** `null` returns the gateway to each session's computer. */
   onChangePlacement: (placement: ProviderGatewayPlacementV1 | null) => void;
   helperModels: ProviderRoleModelsV1 | undefined;
-  modelRoles: NonNullable<AgentProviderRequirementsV1['modelRoles']>;
+  modelRoles: readonly ProviderGatewayModelRole[];
   /** Null until the catalog has answered; an empty array is an observed empty catalog. */
   models: readonly ProviderModelDescriptorV1[] | null;
   modelsLoading?: boolean;

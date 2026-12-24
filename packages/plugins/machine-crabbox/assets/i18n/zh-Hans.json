@@ -37,5 +37,18 @@
   "plugins.machineCrabbox.text.readCoordinatorSignInInstructions": "阅读协调器登录说明",
   "plugins.machineCrabbox.text.askYourCrabboxCoordinatorOperatorForIts": "向你的 Crabbox 协调器运维人员索取其 URL、组织命名空间和协调器 Bearer 令牌。",
   "plugins.machineCrabbox.text.enterThatCoordinatorUrlAndNamespaceThen": "输入该协调器的 URL 和命名空间，然后将令牌粘贴到此处。",
-  "plugins.machineCrabbox.text.useACoordinatorUserOrSharedOperator": "使用协调器用户令牌或共享运维令牌，而不是云提供商的 API 密钥。"
+  "plugins.machineCrabbox.text.useACoordinatorUserOrSharedOperator": "使用协调器用户令牌或共享运维令牌，而不是云提供商的 API 密钥。",
+  "plugins.machineCrabbox.text.approveThisCrabboxOperationQuestion": "批准此 Crabbox 操作？",
+  "plugins.machineCrabbox.text.operateTheReviewedCoordinatorLeaseUsingIts": "使用所选连接和主机持有的 SSH 凭据，操作已审查的协调器租约。",
+  "plugins.machineCrabbox.text.deleteThisCrabboxLeaseQuestion": "删除此 Crabbox 租约？",
+  "plugins.machineCrabbox.text.deleteThisExactLeaseAndItsNon": "删除这个租约及其未设为保留的文件系统。",
+  "plugins.machineCrabbox.text.deleteLease": "删除租约",
+  "plugins.machineCrabbox.text.operateTheReviewedNativeLeaseUsingIts": "使用所选连接和主机持有的 SSH 凭据，操作已审查的提供商租约。",
+  "plugins.machineCrabbox.text.requestNativeCleanupOfThisExactLease": "请求提供商清理这个租约。删除完成后，其计算资源和未设为保留的文件系统将会丢失。",
+  "plugins.machineCrabbox.text.buildThisPreparedCrabboxImageQuestion": "构建这个预备好的 Crabbox 镜像？",
+  "plugins.machineCrabbox.text.runTheReviewedCliInstallationAndSetup": "在干净的专用构建环境中运行已审查的 CLI 安装和设置。使用云端会产生提供商费用。",
+  "plugins.machineCrabbox.text.deleteThisPreparedCrabboxImageQuestion": "删除这个预备好的 Crabbox 镜像？",
+  "plugins.machineCrabbox.text.buildThisPreparedCrabboxCloudImageQuestion": "构建这个预备好的 Crabbox 云镜像？",
+  "plugins.machineCrabbox.text.createACleanNativeBuilderAndReusable": "创建干净的专用构建环境和可重复使用的镜像。会产生提供商费用。",
+  "plugins.machineCrabbox.text.deleteThisPreparedCrabboxCloudImageQuestion": "删除这个预备好的 Crabbox 云镜像？"
 }

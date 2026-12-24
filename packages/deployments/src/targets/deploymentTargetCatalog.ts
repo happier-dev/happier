@@ -6,7 +6,7 @@ import { readDeploymentTargetReferenceRolesV1 } from '@happier-dev/protocol/plug
 import { buildQualifiedPluginContributionKey, qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { resolvePluginActionConnectedAccountUseRequestsV2 } from '@happier-dev/protocol/plugins/manifest/v2';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import type { DeploymentTargetContributionV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargets';
+import { resolveDeploymentTargetPlansTextV1, type DeploymentTargetContributionV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargets';
 import type { DeploymentTargetLinkProviderContentV1 } from '@happier-dev/protocol/plugins/contributions/v2';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/publicTypes';
@@ -82,6 +82,7 @@ function normalizeTarget(entry: DeploymentTargetDeclarationV1): DeploymentTarget
     const normalizedRoles = entry.definition.role === 'runtime' ? { actions: roles }
         : entry.definition.dataV1 === undefined ? {} : { dataV1: roles };
     return DeploymentTargetV1Schema.parse({ ...entry.definition, v: 1,
+        ...(entry.definition.plans === undefined ? {} : { plans: resolveDeploymentTargetPlansTextV1(entry.definition.plans) }),
         source: { kind: 'plugin', contribution: entry.identity }, ...normalizedRoles,
     });
 }

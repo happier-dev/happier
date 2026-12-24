@@ -29,5 +29,7 @@
   "plugins.machineCoder.text.readCoderCliAuthenticationInstructions": "Прочитать инструкции по аутентификации CLI Coder",
   "plugins.machineCoder.text.openYourCoderDeploymentAndCreateA": "Откройте своё развёртывание Coder и создайте токен для пользователя, которому будут принадлежать эти рабочие пространства.",
   "plugins.machineCoder.text.enterTheDeploymentUrlAndPasteThe": "Введите URL развёртывания и вставьте токен пользователя.",
-  "plugins.machineCoder.text.useThisAfterInstallingCoderOnYour": "Используйте это после установки Coder на вашу машину. Happier создаёт первого администратора, выполняет вход и сохраняет в разделе «Подключённые сервисы» только полученный токен сеанса. Ваш пароль остаётся в Coder."
+  "plugins.machineCoder.text.useThisAfterInstallingCoderOnYour": "Используйте это после установки Coder на вашу машину. Happier создаёт первого администратора, выполняет вход и сохраняет в разделе «Подключённые сервисы» только полученный токен сеанса. Ваш пароль остаётся в Coder.",
+  "plugins.machineCoder.text.manageThisCoderWorkspaceQuestion": "Управлять этим рабочим пространством Coder?",
+  "plugins.machineCoder.text.coderTemplatesControlComputeStorageAndBilling": "Шаблоны Coder определяют вычислительные ресурсы, хранилище и оплату. При удалении Coder получит запрос на уничтожение этого рабочего пространства."
 }

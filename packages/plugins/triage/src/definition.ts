@@ -442,7 +442,7 @@ function createTriagePlugin(): TriagePlugin {
         confirmation: {
           title: { key: 'plugins.triage.text.prepareThisPullRequestReviewQuestion', fallback: 'Prepare this pull request review?' },
           body: { key: 'plugins.triage.text.thisPreparesTheSelectedWorkspaceAndCaptures', fallback: 'This prepares the selected workspace and captures the selected pull request comparison.' },
-          confirmLabel: 'Prepare review',
+          confirmLabel: { key: 'plugins.triage.text.prepareReview', fallback: 'Prepare review' },
           inputFields: [
             { path: 'entryRef.collisionScope', title: { key: 'bundledPlugins.shared.repository', fallback: 'Repository' } },
             { path: 'entryRef.entryId', title: { key: 'bundledPlugins.shared.pullRequest', fallback: 'Pull request' } },
@@ -482,7 +482,7 @@ function createTriagePlugin(): TriagePlugin {
         confirmation: {
           title: { key: 'plugins.triage.text.startASessionOnThisEntryQuestion', fallback: 'Start a session on this entry?' },
           body: { key: 'plugins.triage.text.thisCreatesOrRejoinsTheSelectedSession', fallback: 'This creates or rejoins the selected session, records this entry as its work, and opens the session.' },
-          confirmLabel: 'Start session',
+          confirmLabel: { key: 'plugins.triage.text.startSession', fallback: 'Start session' },
         },
         inputSchema: TriageStartEntrySessionInputV1Schema,
         resultSchema: TriageStartEntrySessionResultV1Schema,
@@ -502,7 +502,7 @@ function createTriagePlugin(): TriagePlugin {
         confirmation: {
           title: { key: 'plugins.triage.text.startThisPullRequestReviewQuestion', fallback: 'Start this pull request review?' },
           body: { key: 'plugins.triage.text.thisRereadsTheSelectedPullRequestAnd', fallback: 'This rereads the selected pull request and starts the chosen review engine.' },
-          confirmLabel: 'Start review',
+          confirmLabel: { key: 'plugins.triage.text.startReview', fallback: 'Start review' },
         },
         inputSchema: TriageStartPullRequestReviewInputV1Schema,
         resultSchema: TriageStartPullRequestReviewResultV1Schema,

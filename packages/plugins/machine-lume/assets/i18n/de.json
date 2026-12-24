@@ -58,5 +58,11 @@
   "plugins.machineLume.text.thisInstallsTheControllerHeldPublicSsh": "Der öffentliche SSH-Schlüssel des steuernden Rechners wird in genau dieser verwalteten VM installiert.",
   "plugins.machineLume.text.changeThisLumeGuestsPowerQuestion": "Diese Lume-VM starten oder stoppen?",
   "plugins.machineLume.text.deleteThisLumeGuestQuestion": "Diese Lume-VM löschen?",
-  "plugins.machineLume.text.thisStopsTheExactManagedVmAnd": "Genau diese verwaltete VM wird gestoppt, und ihre Festplatte wird dauerhaft aus dem erfassten Speicherort entfernt."
+  "plugins.machineLume.text.thisStopsTheExactManagedVmAnd": "Genau diese verwaltete VM wird gestoppt, und ihre Festplatte wird dauerhaft aus dem erfassten Speicherort entfernt.",
+  "plugins.machineLume.text.prepareImage": "Image vorbereiten",
+  "plugins.machineLume.text.deleteImage": "Image löschen",
+  "plugins.machineLume.text.createGuest": "Gast-VM erstellen",
+  "plugins.machineLume.text.prepareGuest": "Gast-VM vorbereiten",
+  "plugins.machineLume.text.changePower": "Betriebszustand ändern",
+  "plugins.machineLume.text.deleteGuest": "Gast-VM löschen"
 }

@@ -124,8 +124,8 @@ export const DATABASE_CAPTURE_PLUGIN = definePlugin({
  brand: { iconResourceId: 'brand-icon', monochrome: true },
  entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
  machineRoles: {
-  local: { title: 'Local database capture', description: 'Record database observations and application telemetry for local Workspaces.', partOf: 'workspaces', backgroundServices: ['local-capture'] },
-  telemetry: { title: 'Telemetry', description: 'Collect telemetry from deployed applications.', defaultActive: DATABASE_TELEMETRY_MACHINE_ROLE_CATALOG_V1[0].defaultActive, backgroundServices: ['telemetry-collector'] },
+  local: { title: { key: 'plugins.telemetry.text.localDatabaseCapture', fallback: 'Local database capture' }, description: { key: 'plugins.telemetry.text.recordDatabaseObservationsAndApplicationTelemetryFor', fallback: 'Record database observations and application telemetry for local Workspaces.' }, partOf: 'workspaces', backgroundServices: ['local-capture'] },
+  telemetry: { title: { key: 'plugins.telemetry.text.telemetry', fallback: 'Telemetry' }, description: { key: 'plugins.telemetry.text.collectTelemetryFromDeployedApplications', fallback: 'Collect telemetry from deployed applications.' }, defaultActive: DATABASE_TELEMETRY_MACHINE_ROLE_CATALOG_V1[0].defaultActive, backgroundServices: ['telemetry-collector'] },
  },
  daemonDatabases: { capture: localCaptureBackground.databaseDefinition, analytics: localCaptureBackground.analyticsDatabaseDefinition },
  inputTypes: telemetryExceptionManifestParts.inputTypes,
@@ -176,7 +176,7 @@ export const DATABASE_CAPTURE_PLUGIN = definePlugin({
    key: 'plugins.telemetry.exceptions.detail.fallback', fallback: 'Exception details are unavailable on this surface.' } } },
  ] },
  contributesTo: telemetryExceptionSourceContribution({ renderer: EXCEPTION_DETAIL_RENDERER_ID, fallbackRenderers: [EXCEPTION_DETAIL_FALLBACK_RENDERER_ID] }),
- healthCheckKinds: { [TELEMETRY_KEY_FLOW_HEALTH_KIND_V1.localId]: { title: 'Key flow', configSchema: keyFlowConfigSchema.jsonSchema,
+ healthCheckKinds: { [TELEMETRY_KEY_FLOW_HEALTH_KIND_V1.localId]: { title: { key: 'plugins.telemetry.text.keyFlow', fallback: 'Key flow' }, configSchema: keyFlowConfigSchema.jsonSchema,
   action: databaseActionLocalIdV1(TELEMETRY_KEY_FLOW_CHECK_ACTION_ID_V1) } },
  backgroundServices: [
   { declaration: { id: 'local-capture', title: 'Local database capture', placement: 'daemon', activation: 'continuous' }, runner: localCaptureBackground.run },

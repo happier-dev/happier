@@ -156,7 +156,7 @@ const plugin = definePlugin({
   connectedAccountDescriptors: { [ACCOUNT_ID]: {
     declaration: { title: 'Boat', ui: { category: 'cloud-machines', shortName: 'Boat' }, authentication: {
       account: defaults.execution.account, defaultModeId: 'token', modes: [{
-      id: 'token', kind: 'manual', title: 'API key', apiKey: true, outcomeReconciliation: 'none',
+      id: 'token', kind: 'manual', title: { key: 'bundledPlugins.shared.apiKey', fallback: 'API key' }, apiKey: true, outcomeReconciliation: 'none',
       // Boat /api/v1/limits rejects the Browser Origin at preflight (2026-12-18 zero-Machine web QA).
       browserReachability: 'unreachable',
       setup: { url: 'https://boat.dev/dashboard', createKeyTitle: { key: 'plugins.machineBoat.text.openBoatDashboard', fallback: 'Open Boat dashboard' },

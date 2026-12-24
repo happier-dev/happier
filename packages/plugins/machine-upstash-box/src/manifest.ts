@@ -79,7 +79,7 @@ export const PLUGIN = definePlugin({
   connectedAccountDescriptors: { [ACCOUNT_ID]: {
     declaration: { title: 'Upstash Box', ui: { category: 'cloud-machines' }, authentication: {
       account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'token', modes: [{
-        id: 'token', title: 'API key', kind: 'manual', apiKey: true, outcomeReconciliation: 'none', credentialOrigin: 'authentication',
+        id: 'token', title: { key: 'bundledPlugins.shared.apiKey', fallback: 'API key' }, kind: 'manual', apiKey: true, outcomeReconciliation: 'none', credentialOrigin: 'authentication',
         setup: { url: 'https://console.upstash.com/', createKeyTitle: { key: 'plugins.machineUpstashBox.text.openUpstashConsole', fallback: 'Open Upstash Console' },
           checklist: [{ key: 'plugins.machineUpstashBox.text.openUpstashBoxInTheUpstashConsole', fallback: 'Open Upstash Box in the [Upstash Console] and create a Box API key.' }, { key: 'plugins.machineUpstashBox.text.copyTheBoxApiKeyAndPaste', fallback: 'Copy the Box API key and paste it here.' }],
           shapeHint: { key: 'plugins.machineUpstashBox.text.useABoxApiKeyStartingWith', fallback: 'Use a Box API key starting with box_, not a Redis REST token or Developer API key.' } },

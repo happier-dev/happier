@@ -64,18 +64,19 @@ describe('gateway configuration Action request', () => {
 
     it('projects contributed roles once per connection role and preserves their declared labels', () => {
         const requirements = readAccountAgentProviderRequirements('agent:happier.agent.codex/codex', { kind: 'account' })!;
+        const localize = createPluginLocalizedTextResolver({ locale: 'en', projection: null });
         const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, agentsById: {
             first: { id: 'first', identity: { pluginId: 'acme.agent', localId: 'first' }, providerRequirements: {
-                ...requirements, modelRoles: [{ id: 'reviewer', title: 'Code reviewer' }],
+                ...requirements, modelRoles: [{ id: 'reviewer', title: { key: 'acme.reviewer', fallback: 'Code reviewer' } }],
             } },
             second: { id: 'second', identity: { pluginId: 'acme.agent', localId: 'second' }, providerRequirements: {
                 ...requirements, modelRoles: [{ id: 'reviewer', title: 'Code reviewer' }, { id: 'planner', title: 'Planner' }],
             } },
         } });
-        expect(readProviderGatewayModelRoles({ kind: 'machine', projection })).toEqual([
+        expect(readProviderGatewayModelRoles({ kind: 'machine', projection }, localize)).toEqual([
             { id: 'reviewer', title: 'Code reviewer' }, { id: 'planner', title: 'Planner' },
         ]);
-        expect(readProviderGatewayModelRoles({ kind: 'machine', projection: null })).toEqual([]);
+        expect(readProviderGatewayModelRoles({ kind: 'machine', projection: null }, localize)).toEqual([]);
     });
 
     it('builds Account configuration and slot edits without a machine target', () => {

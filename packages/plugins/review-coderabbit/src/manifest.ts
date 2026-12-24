@@ -62,7 +62,7 @@ export const CODERABBIT_PLUGIN = definePlugin({
           secretCredentialKeys: [CODERABBIT_NATIVE_AUTH_CONTENT_KEY],
           fields: [{ id: 'source', title: { key: 'bundledPlugins.shared.source', fallback: 'Source' }, secret: false, default: 'native', schema: { type: 'string', enum: ['native'] } }],
         }, {
-          id: 'api-key', kind: 'manual', title: 'Agentic API key', apiKey: true,
+          id: 'api-key', kind: 'manual', title: { key: 'bundledPlugins.reviewCoderabbit.text.agenticApiKey', fallback: 'Agentic API key' }, apiKey: true,
           outcomeReconciliation: 'none', secretCredentialKeys: [CODERABBIT_NATIVE_AUTH_CONTENT_KEY, 'apiKey'],
           credentialFieldKeys: { apiKey: 'apiKey' },
           // CLI 0.9.9 stores this login as { type: 'api_key', apiKey, region }: nothing refresh-capable to withhold.

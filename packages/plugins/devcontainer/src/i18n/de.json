@@ -50,5 +50,6 @@
   "plugins.devcontainer.text.replacesThisContainerAndRunsTheReviewed": "Ersetzt diesen Container und führt die geprüften Einrichtungs-Hooks für Host und Container aus.",
   "plugins.devcontainer.text.executeDevcontainerEnrollment": "Devcontainer mit Happier verbinden",
   "plugins.devcontainer.text.openADevcontainerChannel": "Kanal zum Devcontainer öffnen",
-  "plugins.devcontainer.text.writeDevcontainerEnrollmentPayload": "Verbindungsdaten für den Devcontainer schreiben"
+  "plugins.devcontainer.text.writeDevcontainerEnrollmentPayload": "Verbindungsdaten für den Devcontainer schreiben",
+  "plugins.devcontainer.text.rebuild": "Neu bauen"
 }

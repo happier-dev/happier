@@ -4,5 +4,6 @@
   "sessionInfo.grokSessionId": "Grok 工作階段 ID",
   "sessionInfo.grokSessionIdCopied": "已複製 Grok 工作階段 ID",
   "plugins.grok.text.signInWithGrok": "使用 Grok 登入",
-  "plugins.grok.text.importGrokLogin": "匯入 Grok 登入"
+  "plugins.grok.text.importGrokLogin": "匯入 Grok 登入",
+  "plugins.grok.text.xaiApiKey": "xAI API 金鑰"
 }

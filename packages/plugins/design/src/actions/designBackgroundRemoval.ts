@@ -25,7 +25,7 @@ export const designBackgroundRemovalActions = {
         scopes: ['global', 'session'],
         surfaces: ['ui', 'cli', 'mcp', 'agent', 'plugin'],
         dangerLevel: 'writesRemote',
-        confirmation: { title: { key: 'plugins.design.text.removeImageBackgroundQuestion', fallback: 'Remove image background?' }, body: { key: 'plugins.design.text.saveTheCutoutInThisDesignWork', fallback: 'Save the cutout in this Design Work.' }, confirmLabel: 'Remove background' },
+        confirmation: { title: { key: 'plugins.design.text.removeImageBackgroundQuestion', fallback: 'Remove image background?' }, body: { key: 'plugins.design.text.saveTheCutoutInThisDesignWork', fallback: 'Save the cutout in this Design Work.' }, confirmLabel: { key: 'plugins.design.text.removeBackground', fallback: 'Remove background' } },
         confirmationWhen: { presentUserUi: false },
         operation: { version: 1, cancellation: 'supported', visibility: 'activity', progress: 'reported', presentation: { onStart: 'current' } },
         inputSchema: designActionJsonSchema(inputSchema),

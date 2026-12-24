@@ -26,7 +26,7 @@ export const factoryCloudAccountDescriptor: PluginConnectedAccountDefinition = {
     authentication: {
       account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
       defaultModeId: 'token',
-      modes: [{ id: 'token', kind: 'manual', apiKey: true, title: 'Factory API key', outcomeReconciliation: 'none',
+      modes: [{ id: 'token', kind: 'manual', apiKey: true, title: { key: 'plugins.droid.text.factoryApiKey', fallback: 'Factory API key' }, outcomeReconciliation: 'none',
         // The authenticated environments endpoint does not allow the App origin on preflight.
         browserReachability: 'unreachable',
         directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },

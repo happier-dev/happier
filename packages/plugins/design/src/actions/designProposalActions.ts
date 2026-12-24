@@ -61,9 +61,9 @@ export const designProposalActions = {
     [ids.proposalsCreate]: {
         ...defineDesignAccountAction(ids.proposalsCreate, { key: 'plugins.design.actions.proposals.create', fallback: 'Propose a Design edit' }, DesignProposalCreateInputSchema, true,
             ({ designName, ...input }, context) => proposeCanvasEdit(input, context, { designName }), { invokingUi: true }),
-        confirmation: { title: { key: 'plugins.design.text.shareThisProposalQuestion', fallback: 'Share this proposal?' }, body: { key: 'plugins.design.text.reviewersCanChooseWhetherToApplyIt', fallback: 'Reviewers can choose whether to apply it.' }, confirmLabel: 'Propose',
+        confirmation: { title: { key: 'plugins.design.text.shareThisProposalQuestion', fallback: 'Share this proposal?' }, body: { key: 'plugins.design.text.reviewersCanChooseWhetherToApplyIt', fallback: 'Reviewers can choose whether to apply it.' }, confirmLabel: { key: 'plugins.design.text.propose', fallback: 'Propose' },
             // The title comes from the design itself; `designName` only words the transcript receipt.
-            inputFields: [{ path: 'target.ref', title: { key: 'plugins.design.text.design', fallback: 'Design' } }, { path: 'rationale', title: 'Why' }] },
+            inputFields: [{ path: 'target.ref', title: { key: 'plugins.design.text.design', fallback: 'Design' } }, { path: 'rationale', title: { key: 'plugins.design.text.why', fallback: 'Why' } }] },
         resultSchema: designActionJsonSchema(DesignProposalCreateResultSchema),
     },
 };

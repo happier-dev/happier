@@ -204,5 +204,9 @@
   "plugins.linear.create.field.body": "Beschreibung",
   "plugins.linear.text.inLinearOpenSettingsAccountSecurityAccess": "Öffne in [Linear] Settings > Account > Security & Access und erstelle einen persönlichen API-Schlüssel.",
   "plugins.linear.text.giveItReadAccessTheTeamsYou": "Gib ihm Read-Zugriff, die benötigten Teams und die Schreibberechtigungen für die Issue- und Kommentaraktionen, die du nutzen möchtest.",
-  "plugins.linear.text.openLinear": "Linear öffnen"
+  "plugins.linear.text.openLinear": "Linear öffnen",
+  "plugins.linear.text.createIssue": "Issue erstellen",
+  "plugins.linear.text.changeState": "Status ändern",
+  "plugins.linear.text.publishComment": "Kommentar veröffentlichen",
+  "plugins.linear.text.personalApiKey": "Persönlicher API-Schlüssel"
 }

@@ -7,7 +7,6 @@
 
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import type { UiRenderer, UiView } from '@happier-dev/plugin-sdk/ui';
-import type { InputFieldHint, InputHints } from '@happier-dev/plugin-sdk/actions';
 import { DEFAULT_TELEMETRY_WIDGET_METRIC, TELEMETRY_WIDGET_METRICS } from './widgetMetrics.js';
 
 /** The host option source that lists the Home's Environments with telemetry on (protocol `inputs`). */
@@ -23,6 +22,8 @@ export const TELEMETRY_WIDGET_ARTIFACTS = Object.freeze({
   slowestRoutes: 'telemetry-slowest-routes-widget-native',
 });
 
+type WidgetInputs = Extract<UiView, { container: 'widget'; inputs: object }>['inputs'];
+
 const environmentSchema = {
   type: 'object',
   additionalProperties: false,
@@ -33,15 +34,15 @@ const environmentSchema = {
   },
 } satisfies PluginJsonSchema;
 
-const environmentField: InputFieldHint = {
+const environmentField: WidgetInputs['fields'][number] = {
   path: 'environment',
-  title: 'Environment',
+  title: { key: 'plugins.telemetry.text.environment', fallback: 'Environment' },
   widget: 'select',
   required: true,
   optionsSourceId: TELEMETRY_WIDGET_ENVIRONMENT_OPTIONS_SOURCE_ID,
 };
 
-const environmentInputs: InputHints = { fields: [environmentField] };
+const environmentInputs: WidgetInputs = { fields: [environmentField] };
 const environmentInputSchema = {
   type: 'object',
   additionalProperties: false,
@@ -51,21 +52,21 @@ const environmentInputSchema = {
 
 const METRIC_OPTIONS = TELEMETRY_WIDGET_METRICS.map(({ value, label }) => ({ value, label }));
 const RANGE_OPTIONS = [
-  { value: '24h', label: 'Last 24 hours' },
-  { value: '7d', label: 'Last 7 days' },
+  { value: '24h', label: { key: 'plugins.telemetry.text.last24Hours', fallback: 'Last 24 hours' } },
+  { value: '7d', label: { key: 'plugins.telemetry.text.last7Days', fallback: 'Last 7 days' } },
 ];
 const SHOW_OPTIONS = [
-  { value: 'numberAndChart', label: 'Number and chart' },
-  { value: 'number', label: 'Number' },
-  { value: 'chart', label: 'Chart' },
+  { value: 'numberAndChart', label: { key: 'plugins.telemetry.text.numberAndChart', fallback: 'Number and chart' } },
+  { value: 'number', label: { key: 'plugins.telemetry.text.numberFigure', fallback: 'Number' } },
+  { value: 'chart', label: { key: 'plugins.telemetry.text.chart', fallback: 'Chart' } },
 ];
 
-const metricInputs: InputHints = {
+const metricInputs: WidgetInputs = {
   fields: [
     environmentField,
     {
       path: 'metric',
-      title: 'Metric',
+      title: { key: 'plugins.telemetry.text.metric', fallback: 'Metric' },
       widget: 'select',
       required: true,
       options: METRIC_OPTIONS,
@@ -74,16 +75,16 @@ const metricInputs: InputHints = {
     {
       // Request time and error rate read for one route when one is chosen; otherwise for the whole service.
       path: 'route',
-      title: 'Route',
-      description: 'For request time and error rate. Leave empty for the whole service.',
+      title: { key: 'plugins.telemetry.text.route', fallback: 'Route' },
+      description: { key: 'plugins.telemetry.text.forRequestTimeAndErrorRateLeave', fallback: 'For request time and error rate. Leave empty for the whole service.' },
       widget: 'select',
       required: false,
       optionsSourceId: TELEMETRY_WIDGET_ROUTE_OPTIONS_SOURCE_ID,
     },
     {
       path: 'eventName',
-      title: 'Event name',
-      description: 'Leave empty to include all events.',
+      title: { key: 'plugins.telemetry.text.eventName', fallback: 'Event name' },
+      description: { key: 'plugins.telemetry.text.leaveEmptyToIncludeAllEvents', fallback: 'Leave empty to include all events.' },
       widget: 'text',
       required: false,
       visibleWhen: {
@@ -95,8 +96,8 @@ const metricInputs: InputHints = {
     },
     {
       path: 'surface',
-      title: 'Surface',
-      description: 'Match a service name, such as app-ios. Leave empty to include all surfaces.',
+      title: { key: 'plugins.telemetry.text.surface', fallback: 'Surface' },
+      description: { key: 'plugins.telemetry.text.matchAServiceNameSuchAsApp', fallback: 'Match a service name, such as app-ios. Leave empty to include all surfaces.' },
       widget: 'text',
       required: false,
       visibleWhen: {
@@ -108,7 +109,7 @@ const metricInputs: InputHints = {
     },
     {
       path: 'range',
-      title: 'Range',
+      title: { key: 'plugins.telemetry.text.range', fallback: 'Range' },
       widget: 'select',
       required: true,
       options: RANGE_OPTIONS,
@@ -116,7 +117,7 @@ const metricInputs: InputHints = {
     },
     {
       path: 'show',
-      title: 'Show',
+      title: { key: 'plugins.telemetry.text.show', fallback: 'Show' },
       widget: 'select',
       required: true,
       options: SHOW_OPTIONS,

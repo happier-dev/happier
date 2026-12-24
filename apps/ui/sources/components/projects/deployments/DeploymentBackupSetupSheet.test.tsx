@@ -34,8 +34,8 @@ const destination: React.ComponentProps<typeof DeploymentBackupSetupSheet>['dest
             test: { kind: 'hostAction', actionId: 'deployments.backups.test' },
             open: { pluginId: 'com.acme.backups', localId: 'open' } },
         configSchema: { type: 'object', required: ['layout'], properties: { layout: { type: 'string', enum: ['legacy', 'modern'] } }, additionalProperties: false },
-        fieldHints: { fields: [{ path: 'layout', title: 'Archive layout', widget: 'select', required: true,
-            options: [{ value: 'legacy', label: 'Compatible' }, { value: 'modern', label: 'Current' }] }] } },
+        fieldHints: { fields: [{ path: 'layout', title: { key: 'acme.layout', fallback: 'Archive layout' }, widget: 'select', required: true,
+            options: [{ value: 'legacy', label: { key: 'acme.compatible', fallback: 'Compatible' } }, { value: 'modern', label: 'Current' }] }] } },
 };
 
 function environmentDetail() {
@@ -131,6 +131,12 @@ describe('Backup destination setup fields', () => {
                 onClose={() => {}} testID="setup" {...props} />);
         const layout = (screen: Awaited<ReturnType<typeof render>>) => screen.findAllByType(HappierInputField)
             .find(entry => entry.props.field.path === 'layout')!;
+
+        it('shows the destination\u2019s own field in words when its text names a translation', async () => {
+            const screen = await render({ destination: preset });
+            expect(layout(screen).props.field).toMatchObject({ title: 'Archive layout',
+                options: [{ label: 'Compatible' }, { label: 'Current' }] });
+        });
 
         it('opens a preset destination with its descriptor defaults and saves them unchanged', async () => {
             const configure = vi.fn<ConfigureProps['configure']>(draft => configured(draft));

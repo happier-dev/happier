@@ -5,7 +5,7 @@ import { PluginActionIconV2Schema } from '../plugins/actions/vocabulary.js';
 import { parseQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
 import { DeploymentTargetPlanV1Schema, DeploymentTargetStatusIntervalMsV1Schema, DeploymentTargetNativeSelectorSchemaV1,
     DeploymentTargetGitSourceV1Schema, createDeploymentTargetRuntimeActionsV1Schema, createDeploymentTargetDataV1Schema,
-    DeploymentTargetCreateResourceFieldV1Schema, type DeploymentTargetContributionV1 } from '../plugins/contributions/deploymentTargets.js';
+    DeploymentTargetCreateResourceFieldV1Schema, type DeploymentTargetContributionV1, type DeploymentTargetPlanV1 } from '../plugins/contributions/deploymentTargets.js';
 import { PluginJsonSchemaV2Schema, PluginLocalizedStringV2Schema } from '../plugins/contributions/publicTypes.js';
 import { deploymentTargetFitFieldsV1 } from './deployShapeV1.js';
 import { DeploymentIdentifierV1Schema as id } from './deploymentIdentifiersV1.js';
@@ -25,12 +25,13 @@ export type DeploymentResourceRefV1 = z.infer<typeof DeploymentResourceRefV1Sche
 type NormalizedTargetBase = {
     v: 1;
     source: z.infer<typeof DeploymentTargetSourceV1Schema>;
+    plans?: DeploymentTargetPlanV1[] | undefined;
 };
-export type DeploymentRuntimeTargetV1 = Omit<Extract<DeploymentTargetContributionV1, { role: 'runtime' }>, 'actions' | 'nativeSelectorSchema'> & NormalizedTargetBase & {
+export type DeploymentRuntimeTargetV1 = Omit<Extract<DeploymentTargetContributionV1, { role: 'runtime' }>, 'actions' | 'nativeSelectorSchema' | 'plans'> & NormalizedTargetBase & {
     nativeSelectorSchema?: z.infer<typeof DeploymentTargetNativeSelectorSchemaV1> | undefined;
     actions: z.infer<ReturnType<typeof createDeploymentTargetRuntimeActionsV1Schema<typeof DeploymentActionRefV1Schema>>>;
 };
-export type DeploymentDataTargetV1 = Omit<Extract<DeploymentTargetContributionV1, { role: 'data' }>, 'dataV1'> & NormalizedTargetBase & {
+export type DeploymentDataTargetV1 = Omit<Extract<DeploymentTargetContributionV1, { role: 'data' }>, 'dataV1' | 'plans'> & NormalizedTargetBase & {
     dataV1?: z.infer<ReturnType<typeof createDeploymentTargetDataV1Schema<typeof DeploymentActionRefV1Schema, typeof DeploymentResourceRefV1Schema>>> | undefined;
 };
 export type DeploymentTargetV1 = DeploymentRuntimeTargetV1 | DeploymentDataTargetV1;

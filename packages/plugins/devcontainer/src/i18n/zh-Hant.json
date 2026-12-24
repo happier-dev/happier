@@ -50,5 +50,6 @@
   "plugins.devcontainer.text.replacesThisContainerAndRunsTheReviewed": "取代此容器，並執行已審核的主機和子層設定掛鉤。",
   "plugins.devcontainer.text.executeDevcontainerEnrollment": "執行 Devcontainer 註冊",
   "plugins.devcontainer.text.openADevcontainerChannel": "開啟 Devcontainer 通道",
-  "plugins.devcontainer.text.writeDevcontainerEnrollmentPayload": "寫入 Devcontainer 註冊承載"
+  "plugins.devcontainer.text.writeDevcontainerEnrollmentPayload": "寫入 Devcontainer 註冊承載",
+  "plugins.devcontainer.text.rebuild": "重新建置"
 }

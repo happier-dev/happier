@@ -15,5 +15,8 @@
   "plugins.analyticsViews.text.createThisDataViewQuestion": "Utworzyć ten Widok danych?",
   "plugins.analyticsViews.text.updateThisDataViewQuestion": "Zaktualizować ten Widok danych?",
   "plugins.analyticsViews.text.letHappierCloudReadThisDataViewsQuestion": "Zezwolić Happier Cloud na odczyt źródła tego Widoku danych i każdego zatwierdzonego przez Ciebie loginu do bazy danych?",
-  "plugins.analyticsViews.text.addThisDataViewToTheBoardQuestion": "Dodać ten Widok danych do Tablicy?"
+  "plugins.analyticsViews.text.addThisDataViewToTheBoardQuestion": "Dodać ten Widok danych do Tablicy?",
+  "plugins.analyticsViews.text.dataView": "Widok danych",
+  "plugins.analyticsViews.text.period": "Okres",
+  "plugins.analyticsViews.text.queryParameters": "Parametry zapytania"
 }

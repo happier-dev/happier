@@ -29,5 +29,7 @@
   "plugins.machineCoder.text.readCoderCliAuthenticationInstructions": "Przeczytaj instrukcje uwierzytelniania CLI Coder",
   "plugins.machineCoder.text.openYourCoderDeploymentAndCreateA": "Otwórz swoje wdrożenie Coder i utwórz token dla użytkownika, do którego będą należeć te obszary robocze.",
   "plugins.machineCoder.text.enterTheDeploymentUrlAndPasteThe": "Wpisz adres URL wdrożenia i wklej token użytkownika.",
-  "plugins.machineCoder.text.useThisAfterInstallingCoderOnYour": "Użyj tego po zainstalowaniu Coder na swojej maszynie. Happier tworzy pierwszego administratora, loguje się i zachowuje w Połączonych usługach tylko zwrócony token sesji. Twoje hasło pozostaje w Coder."
+  "plugins.machineCoder.text.useThisAfterInstallingCoderOnYour": "Użyj tego po zainstalowaniu Coder na swojej maszynie. Happier tworzy pierwszego administratora, loguje się i zachowuje w Połączonych usługach tylko zwrócony token sesji. Twoje hasło pozostaje w Coder.",
+  "plugins.machineCoder.text.manageThisCoderWorkspaceQuestion": "Zarządzać tym obszarem roboczym Coder?",
+  "plugins.machineCoder.text.coderTemplatesControlComputeStorageAndBilling": "Szablony Coder określają zasoby obliczeniowe, pamięć i rozliczenia. Usunięcie zleca Coderowi zniszczenie tego obszaru roboczego."
 }

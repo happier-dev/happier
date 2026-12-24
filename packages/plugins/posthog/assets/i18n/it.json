@@ -307,5 +307,7 @@
   "plugins.posthog.text.openPersonalApiKeysInTheAccount": "Apri Personal API keys nelle impostazioni dell’account del deployment PostHog che vuoi collegare.",
   "plugins.posthog.text.createAPersonalApiKeyWithThe": "Crea una chiave API personale con gli scope necessari per i progetti e le azioni che vuoi usare.",
   "plugins.posthog.text.copyTheKeyAndEnterTheMatching": "Copia la chiave e inserisci qui l’URL del deployment corrispondente.",
-  "plugins.posthog.text.readPosthogApiKeyInstructions": "Leggi le istruzioni sulle chiavi API di PostHog"
+  "plugins.posthog.text.readPosthogApiKeyInstructions": "Leggi le istruzioni sulle chiavi API di PostHog",
+  "plugins.posthog.text.suppressIssue": "Silenzia problema",
+  "plugins.posthog.text.unsuppressIssue": "Riattiva problema"
 }

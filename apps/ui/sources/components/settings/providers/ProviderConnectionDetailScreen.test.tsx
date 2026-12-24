@@ -47,6 +47,7 @@ import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/
 import { recordMachineRequestFailed } from '@/sync/domains/machines/reachability/machineReachability';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
@@ -1211,7 +1212,7 @@ describe('ProviderConnectionDetailScreen', () => {
                 contributionKeys: ['happier.provider.cliproxyapi/cliproxyapi'],
             });
             const { readProviderGatewayModelRoles } = await import('@/providers/connection/gatewayConfiguration');
-            const role = readProviderGatewayModelRoles({ kind: 'account' })[0];
+            const role = readProviderGatewayModelRoles({ kind: 'account' }, (_pluginId, value) => resolvePluginLocalizedStringV2Text(value))[0];
             if (!role) throw new Error('Expected the bundled Agent to declare a model role');
             const helperTestId = `provider-gateway-helper:${role.id}`;
             state.connection = connection({ deployment: { kind: 'managedLocal', targetMachineId: 'machine-a', effects: null } });

@@ -2,6 +2,14 @@ import { ROBOREV_EXPLICIT_RUNNER_REFUSAL, ROBOREV_PANEL_OPTION_HINT } from './ac
 
 const ROBOREV_REVIEW_TYPES = ['exhaustive', 'security', 'design', 'lookahead', 'test-value'] as const;
 
+const ROBOREV_REVIEW_TYPE_OPTIONS = [
+  { value: 'exhaustive', label: { key: 'bundledPlugins.reviewPanels.text.exhaustive', fallback: 'exhaustive' } },
+  { value: 'security', label: { key: 'bundledPlugins.reviewPanels.text.security', fallback: 'security' } },
+  { value: 'design', label: { key: 'bundledPlugins.reviewPanels.text.design', fallback: 'design' } },
+  { value: 'lookahead', label: { key: 'bundledPlugins.reviewPanels.text.lookahead', fallback: 'lookahead' } },
+  { value: 'test-value', label: { key: 'bundledPlugins.reviewPanels.text.testValue', fallback: 'test-value' } },
+];
+
 export function createRoborevReviewExecutionProfile() {
   return {
     id: 'review', intent: 'review' as const, title: 'roborev',
@@ -20,7 +28,7 @@ export function createRoborevReviewExecutionProfile() {
     optionsInputHints: { fields: [
       ROBOREV_PANEL_OPTION_HINT,
       { path: 'reviewType', title: { key: 'bundledPlugins.reviewPanels.text.reviewType', fallback: 'Review type' }, widget: 'select' as const,
-        options: ROBOREV_REVIEW_TYPES.map(value => ({ value, label: value })) },
+        options: ROBOREV_REVIEW_TYPE_OPTIONS },
     ] },
     metadata: { reviewScopes: ['worktree'], savedReviewImport: true, explicitReviewRunnerRefusal: ROBOREV_EXPLICIT_RUNNER_REFUSAL },
   };

@@ -80,7 +80,7 @@ export const PLUGIN = definePlugin({
   connectedAccountDescriptors: { [ACCOUNT_ID]: {
     declaration: { title: { key: 'plugins.machineDaytona.text.daytonaAccount', fallback: 'Daytona account' }, ui: { category: 'cloud-machines', shortName: 'Daytona' }, authentication: {
       account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'token', modes: [{
-        id: 'token', title: 'API key', kind: 'manual', apiKey: true, outcomeReconciliation: 'none', credentialOrigin: 'authentication',
+        id: 'token', title: { key: 'bundledPlugins.shared.apiKey', fallback: 'API key' }, kind: 'manual', apiKey: true, outcomeReconciliation: 'none', credentialOrigin: 'authentication',
         setup: { url: 'https://app.daytona.io/dashboard/keys', createKeyTitle: { key: 'plugins.machineDaytona.text.openDaytonaApiKeys', fallback: 'Open Daytona API keys' },
           checklist: [{ key: 'plugins.machineDaytona.text.selectYourOrganizationInTheDaytonaDashboard', fallback: 'Select your organization in the [Daytona dashboard] and choose Create Key.' }, { key: 'plugins.machineDaytona.text.nameTheKeyAndEnableSandboxWrite', fallback: 'Name the key and enable sandbox write and delete permissions, then create it.' }, { key: 'plugins.machineDaytona.text.copyTheNewApiKeyAndPaste', fallback: 'Copy the new API key and paste it here.' }] },
         credentialFieldKeys: { token: 'token' }, directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },

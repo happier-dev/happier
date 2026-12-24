@@ -85,5 +85,8 @@
   "plugins.claude.text.readClaudeSetupTokenInstructions": "阅读 Claude setup-token 说明",
   "plugins.claude.text.onTheComputerYouWillImportFrom": "在要从中导入的电脑上运行 claude auth login，并使用你的 Claude 订阅登录。",
   "plugins.claude.text.chooseThatComputerInHappierToImport": "在 Happier 中选择那台电脑，导入其保存的 Claude Code 登录信息。",
-  "plugins.claude.text.readClaudeCodeLoginInstructions": "阅读 Claude Code 登录说明"
+  "plugins.claude.text.readClaudeCodeLoginInstructions": "阅读 Claude Code 登录说明",
+  "plugins.claude.text.fast": "快",
+  "plugins.claude.text.default": "默认",
+  "plugins.claude.text.strongest": "最强"
 }

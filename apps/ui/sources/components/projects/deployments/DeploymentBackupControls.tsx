@@ -33,6 +33,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { usePluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import { deriveActionInputHints } from '@happier-dev/protocol/actions/schemaInputHints';
+import { normalizeInputHintsText } from '@happier-dev/protocol/inputs/inputFields';
 import { seedInputByFieldHints } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import { resolveEffectiveInputFields } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import { ActionInputFields, formatActionInputFieldChoice, getValueAtPath } from '@/components/sessions/actions/ActionInputFields';
@@ -50,7 +51,7 @@ import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterA
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { Switch } from '@/components/ui/forms/Switch';
-import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
+import { usePluginLocalizedTextResolver, type PluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import type { DeploymentBackupConfigureInputV1, DeploymentBackupConfigureResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupConfigureV1';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
@@ -299,7 +300,7 @@ export function DeploymentBackupDestinationRow(props: Readonly<{
     destination?.definition.locality === 'local' ? deploymentDataTargetOperands(props.detail)?.machineId : undefined,
     props.configuration.config.path, props.lifetime, true);
   const inputHints = React.useMemo(() => destination
-    ? deriveActionInputHints(destination.definition.configSchema, destination.definition.fieldHints) : null, [destination]);
+    ? readDestinationInputHints(destination, localize) : null, [destination, localize]);
   const fields = React.useMemo(() => inputHints
     ? resolveEffectiveInputFields({ inputHints }, props.configuration.config) : [], [inputHints, props.configuration.config]);
   // The saved destination reads as its values on one line (lab d7: "acme-backups · happier-api/"), not as a
@@ -475,6 +476,11 @@ const BACKUP_RECEIVER_SUPPLIED_INPUTS = Object.freeze(['senderPublicKey']);
 const destinationFieldOptions = buildSessionActionFieldOptionsResolver({});
 
 type BackupDestination = NonNullable<NonNullable<ReturnType<typeof usePluginUiProjectionCurrentness>['pluginUiProjection']>['backupDestinationsById']>[string];
+/** The destination's fields as its form: the plugin's own words where it declares them, the schema's names for the rest. */
+function readDestinationInputHints({ pluginId, definition }: BackupDestination, localize: PluginLocalizedTextResolver) {
+  return deriveActionInputHints(definition.configSchema, definition.fieldHints
+    && normalizeInputHintsText(definition.fieldHints, text => localize(pluginId, text)));
+}
 
 type BackupConfigurePreparation = Exclude<DeploymentBackupConfigureInputV1, { intent: 'markNotNeeded' | 'rekeyAndSave' }>;
 type BackupConfigureDraft = Omit<BackupConfigurePreparation, 'serverId' | 'environmentId' | 'expectedRevision'>;
@@ -605,7 +611,7 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
     && entry.definition.id === SFTP_BACKUP_DESTINATION_REF_V1.localId);
   const anotherMachine = !intent && destinationId === 'anotherMachine' && receiverDestination !== undefined;
   const destination = anotherMachine ? receiverDestination : destinations.find(entry => entry.id === destinationId) ?? props.destination;
-  const inputHints = React.useMemo(() => deriveActionInputHints(destination.definition.configSchema, destination.definition.fieldHints), [destination]);
+  const inputHints = React.useMemo(() => readDestinationInputHints(destination, localize), [destination, localize]);
   const [fields, setFields] = React.useState<Record<string, unknown>>(() => seedInputByFieldHints({ inputHints },
     intent?.initialIntent?.configuration.config ?? {}));
   const [destinationSetup, setDestinationSetup] = React.useState<DeploymentBackupAnotherMachineSetupV1>();
@@ -680,8 +686,7 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
     const chosen = next === 'anotherMachine' ? receiverDestination : destinations.find(entry => entry.id === next);
     setDestinationId(next);
     // A provider preset is an editable S3 destination: its descriptor defaults seed the new draft.
-    setFields(chosen ? seedInputByFieldHints({ inputHints: deriveActionInputHints(chosen.definition.configSchema,
-      chosen.definition.fieldHints) }, {}) : {});
+    setFields(chosen ? seedInputByFieldHints({ inputHints: readDestinationInputHints(chosen, localize) }, {}) : {});
     setBindings([]); setDestinationSetup(undefined); setResult(null);
   };
   const submit = React.useCallback((intent: BackupConfigurePreparation['intent']) => {

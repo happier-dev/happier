@@ -37,5 +37,18 @@
   "plugins.machineCrabbox.text.readCoordinatorSignInInstructions": "コーディネーターのサインイン手順を読む",
   "plugins.machineCrabbox.text.askYourCrabboxCoordinatorOperatorForIts": "Crabbox コーディネーターの運用担当者に、URL、組織の名前空間、コーディネーターのベアラートークンを問い合わせてください。",
   "plugins.machineCrabbox.text.enterThatCoordinatorUrlAndNamespaceThen": "コーディネーターの URL と名前空間を入力してから、トークンをここに貼り付けてください。",
-  "plugins.machineCrabbox.text.useACoordinatorUserOrSharedOperator": "クラウドプロバイダーの API キーではなく、コーディネーターのユーザートークンまたは共有オペレータートークンを使用してください。"
+  "plugins.machineCrabbox.text.useACoordinatorUserOrSharedOperator": "クラウドプロバイダーの API キーではなく、コーディネーターのユーザートークンまたは共有オペレータートークンを使用してください。",
+  "plugins.machineCrabbox.text.approveThisCrabboxOperationQuestion": "この Crabbox の操作を承認しますか？",
+  "plugins.machineCrabbox.text.operateTheReviewedCoordinatorLeaseUsingIts": "確認済みのコーディネーターリースを、選択した接続とホストが保持する SSH 認証情報を使って操作します。",
+  "plugins.machineCrabbox.text.deleteThisCrabboxLeaseQuestion": "この Crabbox リースを削除しますか？",
+  "plugins.machineCrabbox.text.deleteThisExactLeaseAndItsNon": "このリースと、保持対象外のファイルシステムを削除します。",
+  "plugins.machineCrabbox.text.deleteLease": "リースを削除",
+  "plugins.machineCrabbox.text.operateTheReviewedNativeLeaseUsingIts": "確認済みのプロバイダーのリースを、選択した接続とホストが保持する SSH 認証情報を使って操作します。",
+  "plugins.machineCrabbox.text.requestNativeCleanupOfThisExactLease": "このリースの削除をプロバイダーに要求します。削除が完了すると、コンピュートと保持対象外のファイルシステムは失われます。",
+  "plugins.machineCrabbox.text.buildThisPreparedCrabboxImageQuestion": "この準備済み Crabbox イメージをビルドしますか？",
+  "plugins.machineCrabbox.text.runTheReviewedCliInstallationAndSetup": "確認済みの CLI インストールとセットアップを、クリーンな専用ビルド環境で実行します。クラウドを使う場合はプロバイダーの料金が発生します。",
+  "plugins.machineCrabbox.text.deleteThisPreparedCrabboxImageQuestion": "この準備済み Crabbox イメージを削除しますか？",
+  "plugins.machineCrabbox.text.buildThisPreparedCrabboxCloudImageQuestion": "この準備済み Crabbox クラウドイメージをビルドしますか？",
+  "plugins.machineCrabbox.text.createACleanNativeBuilderAndReusable": "クリーンな専用ビルド環境と再利用可能なイメージを作成します。プロバイダーの料金が発生します。",
+  "plugins.machineCrabbox.text.deleteThisPreparedCrabboxCloudImageQuestion": "この準備済み Crabbox クラウドイメージを削除しますか？"
 }

@@ -159,7 +159,7 @@ export const LUME_PLUGIN = definePlugin({
   ] },
   actions: {
     'prepare-build': { ...defaults, hostAccess: [...defaults.hostAccess, registryAccess], title: { key: 'plugins.machine.lume.actions.prepare-build', fallback: 'Prepare Lume base VM' }, dangerLevel: 'writesLocal',
-      confirmation: { title: { key: 'plugins.machineLume.text.prepareThisLumeImageQuestion', fallback: 'Prepare this Lume image?' }, body: { key: 'plugins.machineLume.text.downloadTheSelectedImageAndInstallThe', fallback: 'Download the selected image and install the CLI and reusable Setup steps in an owned VM. The stopped base uses disk space; each sandbox clones it.' }, confirmLabel: 'Prepare image' },
+      confirmation: { title: { key: 'plugins.machineLume.text.prepareThisLumeImageQuestion', fallback: 'Prepare this Lume image?' }, body: { key: 'plugins.machineLume.text.downloadTheSelectedImageAndInstallThe', fallback: 'Download the selected image and install the CLI and reusable Setup steps in an owned VM. The stopped base uses disk space; each sandbox clones it.' }, confirmLabel: { key: 'plugins.machineLume.text.prepareImage', fallback: 'Prepare image' } },
       inputSchema: PREPARATION_SCHEMAS.buildInput, resultSchema: PREPARATION_SCHEMAS.buildResult,
       async run(input, context) { return (await preparationRuntime(context)).build(input); },
     },
@@ -169,7 +169,7 @@ export const LUME_PLUGIN = definePlugin({
         ? { nativeOperation: input.nativeOperation.value } : input); },
     },
     'prepare-destroy': { ...defaults, title: { key: 'plugins.machine.lume.actions.prepare-destroy', fallback: 'Delete Lume prepared image' }, dangerLevel: 'destructive',
-      confirmation: { title: { key: 'plugins.machineLume.text.deleteThisLumeImageQuestion', fallback: 'Delete this Lume image?' }, body: { key: 'plugins.machineLume.text.permanentlyDeleteThisOwnedPreparedBaseVm', fallback: 'Permanently delete this owned prepared base VM and its disk.' }, confirmLabel: 'Delete image' },
+      confirmation: { title: { key: 'plugins.machineLume.text.deleteThisLumeImageQuestion', fallback: 'Delete this Lume image?' }, body: { key: 'plugins.machineLume.text.permanentlyDeleteThisOwnedPreparedBaseVm', fallback: 'Permanently delete this owned prepared base VM and its disk.' }, confirmLabel: { key: 'plugins.machineLume.text.deleteImage', fallback: 'Delete image' } },
       inputSchema: PREPARATION_SCHEMAS.destroyInput, resultSchema: PREPARATION_SCHEMAS.destroyResult,
       async run(input, context) { return (await preparationRuntime(context)).destroy({
         ...(input.artifact === undefined ? {} : { artifact: input.artifact.value }),
@@ -177,7 +177,7 @@ export const LUME_PLUGIN = definePlugin({
       }); },
     },
     install: { ...defaults, changesAccount: true, surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], title: { key: 'plugins.machine.lume.actions.install', fallback: 'Install Lume' }, dangerLevel: 'writesLocal',
-      confirmation: { title: { key: 'plugins.machineLume.text.installLumeOnThisMacQuestion', fallback: 'Install Lume on this Mac?' }, body: { key: 'plugins.machineLume.text.downloadTheVerifiedLumeAppBundleFor', fallback: 'Download the verified Lume app bundle for Apple silicon. This does not create a VM or start the Lume service.' }, confirmLabel: 'Install' },
+      confirmation: { title: { key: 'plugins.machineLume.text.installLumeOnThisMacQuestion', fallback: 'Install Lume on this Mac?' }, body: { key: 'plugins.machineLume.text.downloadTheVerifiedLumeAppBundleFor', fallback: 'Download the verified Lume app bundle for Apple silicon. This does not create a VM or start the Lume service.' }, confirmLabel: { key: 'bundledPlugins.shared.install', fallback: 'Install' } },
       inputSchema: LUME_ROLE_SCHEMAS.checkInput, resultSchema: defineProtocolLiteral(null),
       async run(_input, context) {
         await context.services.managedServices.dependencies.ensure(LUME_DEPENDENCY_ID, { signal: context.signal });
@@ -250,7 +250,7 @@ export const LUME_PLUGIN = definePlugin({
       async run(input, context) { return (await runtime(context)).provider.options(input); },
     },
     acquire: { ...defaults, hostAccess: [...defaults.hostAccess, registryAccess], title: { key: 'plugins.machine.lume.actions.acquire', fallback: 'Create Lume guest' }, dangerLevel: 'writesLocal',
-      confirmation: { title: { key: 'plugins.machineLume.text.createThisLumeGuestQuestion', fallback: 'Create this Lume guest?' }, body: { key: 'plugins.machineLume.text.thisDownloadsTheSelectedImageAndCreates', fallback: 'This downloads the selected image and creates a VM on the selected Mac and storage.' }, confirmLabel: 'Create guest' },
+      confirmation: { title: { key: 'plugins.machineLume.text.createThisLumeGuestQuestion', fallback: 'Create this Lume guest?' }, body: { key: 'plugins.machineLume.text.thisDownloadsTheSelectedImageAndCreates', fallback: 'This downloads the selected image and creates a VM on the selected Mac and storage.' }, confirmLabel: { key: 'plugins.machineLume.text.createGuest', fallback: 'Create guest' } },
       inputSchema: LUME_ROLE_SCHEMAS.acquireInput, resultSchema: LUME_RECONCILIATION_SCHEMAS.result,
       async run(input, context) {
         if (!input.managedId) return { kind: 'rejected' as const, code: 'invalid_request' as const };
@@ -277,7 +277,7 @@ export const LUME_PLUGIN = definePlugin({
       },
     },
     bootstrap: { ...defaults, title: { key: 'plugins.machine.lume.actions.bootstrap', fallback: 'Resolve protected Lume SSH bootstrap' }, dangerLevel: 'writesLocal',
-      confirmation: { title: { key: 'plugins.machineLume.text.prepareThisLumeGuestForHappierQuestion', fallback: 'Prepare this Lume guest for Happier?' }, body: { key: 'plugins.machineLume.text.thisInstallsTheControllerHeldPublicSsh', fallback: 'This installs the controller-held public SSH key in the exact managed guest.' }, confirmLabel: 'Prepare guest' },
+      confirmation: { title: { key: 'plugins.machineLume.text.prepareThisLumeGuestForHappierQuestion', fallback: 'Prepare this Lume guest for Happier?' }, body: { key: 'plugins.machineLume.text.thisInstallsTheControllerHeldPublicSsh', fallback: 'This installs the controller-held public SSH key in the exact managed guest.' }, confirmLabel: { key: 'plugins.machineLume.text.prepareGuest', fallback: 'Prepare guest' } },
       inputSchema: LUME_ROLE_SCHEMAS.bootstrapInput, resultSchema: MachineProvisionerBootstrapCarrierV1Schema,
       async run(input, context) {
         const [current, { resolveLumeBootstrap }] = await Promise.all([
@@ -298,7 +298,7 @@ export const LUME_PLUGIN = definePlugin({
       },
     },
     power: { ...defaults, title: { key: 'plugins.machine.lume.actions.power', fallback: 'Change Lume guest power' }, dangerLevel: 'writesLocal',
-      confirmation: { title: { key: 'plugins.machineLume.text.changeThisLumeGuestsPowerQuestion', fallback: 'Change this Lume guest’s power?' }, body: { key: 'bundledPlugins.shared.thisStartsOrStopsTheExactManaged', fallback: 'This starts or stops the exact managed VM. Stop does not preserve running memory.' }, confirmLabel: 'Change power' },
+      confirmation: { title: { key: 'plugins.machineLume.text.changeThisLumeGuestsPowerQuestion', fallback: 'Change this Lume guest’s power?' }, body: { key: 'bundledPlugins.shared.thisStartsOrStopsTheExactManaged', fallback: 'This starts or stops the exact managed VM. Stop does not preserve running memory.' }, confirmLabel: { key: 'plugins.machineLume.text.changePower', fallback: 'Change power' } },
       inputSchema: LUME_ROLE_SCHEMAS.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) {
         try { return await (await runtime(context)).provider.power(input.resource, input.intent); }
@@ -306,7 +306,7 @@ export const LUME_PLUGIN = definePlugin({
       },
     },
     destroy: { ...defaults, title: { key: 'plugins.machine.lume.actions.destroy', fallback: 'Delete exact Lume guest' }, dangerLevel: 'destructive',
-      confirmation: { title: { key: 'plugins.machineLume.text.deleteThisLumeGuestQuestion', fallback: 'Delete this Lume guest?' }, body: { key: 'plugins.machineLume.text.thisStopsTheExactManagedVmAnd', fallback: 'This stops the exact managed VM and permanently removes its disk from the recorded storage.' }, confirmLabel: 'Delete guest' },
+      confirmation: { title: { key: 'plugins.machineLume.text.deleteThisLumeGuestQuestion', fallback: 'Delete this Lume guest?' }, body: { key: 'plugins.machineLume.text.thisStopsTheExactManagedVmAnd', fallback: 'This stops the exact managed VM and permanently removes its disk from the recorded storage.' }, confirmLabel: { key: 'plugins.machineLume.text.deleteGuest', fallback: 'Delete guest' } },
       inputSchema: LUME_RECONCILIATION_SCHEMAS.destroyInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) {
         try { return await (await runtime(context)).provider.destroy('resource' in input ? input.resource : input.nativeOperation); }

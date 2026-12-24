@@ -29,5 +29,7 @@
   "plugins.machineCoder.text.readCoderCliAuthenticationInstructions": "Coder CLI の認証手順を読む",
   "plugins.machineCoder.text.openYourCoderDeploymentAndCreateA": "Coder のデプロイを開き、ワークスペースを所有するユーザーのトークンを作成してください。",
   "plugins.machineCoder.text.enterTheDeploymentUrlAndPasteThe": "デプロイの URL を入力し、ユーザートークンを貼り付けてください。",
-  "plugins.machineCoder.text.useThisAfterInstallingCoderOnYour": "マシンに Coder をインストールした後に使用してください。Happier は最初の管理者を作成してサインインし、返されたセッショントークンだけを接続済みサービスに保存します。パスワードは Coder にのみ保存されます。"
+  "plugins.machineCoder.text.useThisAfterInstallingCoderOnYour": "マシンに Coder をインストールした後に使用してください。Happier は最初の管理者を作成してサインインし、返されたセッショントークンだけを接続済みサービスに保存します。パスワードは Coder にのみ保存されます。",
+  "plugins.machineCoder.text.manageThisCoderWorkspaceQuestion": "この Coder ワークスペースを管理しますか？",
+  "plugins.machineCoder.text.coderTemplatesControlComputeStorageAndBilling": "コンピュート、ストレージ、請求は Coder のテンプレートで管理されます。「削除」を選ぶと、このワークスペースの破棄を Coder に要求します。"
 }

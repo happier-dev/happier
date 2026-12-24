@@ -178,5 +178,9 @@
   "machineServices.events.deploymentReceiptChanged.title": "Развёртывание или домен изменились",
   "machineServices.events.deploymentReceiptChanged.description": "Развёртывание или обслуживающий его домен изменились.",
   "machineServices.events.folderFileArrived.title": "В папке появился файл",
-  "machineServices.events.folderFileArrived.description": "В отслеживаемую папку поступил файл, запись которого завершена."
+  "machineServices.events.folderFileArrived.description": "В отслеживаемую папку поступил файл, запись которого завершена.",
+  "plugins.machineServices.text.certificate": "Сертификат",
+  "plugins.machineServices.text.heartbeat": "Сигнал активности",
+  "plugins.machineServices.text.machineServices": "Службы машины",
+  "plugins.machineServices.text.savedHealthChecksAndServiceEventsOn": "Сохранённые проверки состояния и события служб на этой машине."
 }

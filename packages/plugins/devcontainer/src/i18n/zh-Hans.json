@@ -50,5 +50,6 @@
   "plugins.devcontainer.text.replacesThisContainerAndRunsTheReviewed": "替换此容器，并运行已审核的主机和子级设置钩子。",
   "plugins.devcontainer.text.executeDevcontainerEnrollment": "执行 Devcontainer 注册",
   "plugins.devcontainer.text.openADevcontainerChannel": "打开 Devcontainer 通道",
-  "plugins.devcontainer.text.writeDevcontainerEnrollmentPayload": "写入 Devcontainer 注册载荷"
+  "plugins.devcontainer.text.writeDevcontainerEnrollmentPayload": "写入 Devcontainer 注册载荷",
+  "plugins.devcontainer.text.rebuild": "重新构建"
 }

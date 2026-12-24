@@ -6,7 +6,7 @@ import { PluginContributionIdentityV1Schema, PluginContributionLocalIdSchema, ty
 import { PluginJsonSchemaV2Schema, PluginLocalizedStringV2Schema } from './publicTypes.js';
 import { isRecursivelyClosedPluginJsonSchemaV2 } from './jsonSchema.js';
 import { DEPLOYMENT_BACKUP_TEST_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
-import { InputHintsSchema } from '../../inputs/inputFields.js';
+import { LocalizedInputHintsSchema } from '../../inputs/inputFields.js';
 
 /** The bundled receiver setup composes this exact destination configuration. */
 export const SFTP_BACKUP_DESTINATION_REF_V1 = Object.freeze({
@@ -27,7 +27,7 @@ export function isBackupVaultDestinationRefV1(ref: Readonly<{ pluginId: string; 
 export const BackupDestinationContributionV1Schema = lazyZodSchema(() => z.strictObject({
   id: asProtocolZod(PluginContributionLocalIdSchema),
   title: PluginLocalizedStringV2Schema,
-  fieldHints: z.optional(InputHintsSchema),
+  fieldHints: z.optional(LocalizedInputHintsSchema),
   configSchema: PluginJsonSchemaV2Schema.check(z.superRefine((schema, context) => {
     try {
       normalizePluginJsonSchema(schema);

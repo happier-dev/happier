@@ -148,5 +148,16 @@
   "plugins.design.actions.system.blocks.delete.confirm": "刪除可重複使用的設計區塊？",
   "plugins.design.actions.work.insert-block.confirm": "插入可重複使用的設計區塊？",
   "plugins.design.actions.work.insert-image.confirm": "插入設計系統中的圖片？",
-  "plugins.design.actions.work.refresh-block.confirm": "重新整理可重複使用的設計區塊？"
+  "plugins.design.actions.work.refresh-block.confirm": "重新整理可重複使用的設計區塊？",
+  "plugins.design.text.removeBackground": "移除背景",
+  "plugins.design.text.post": "貼文",
+  "plugins.design.text.ask": "提問",
+  "plugins.design.text.import": "匯入",
+  "plugins.design.text.keepImproving": "繼續改進",
+  "plugins.design.text.updateLink": "更新連結",
+  "plugins.design.text.propose": "提議",
+  "plugins.design.text.why": "原因",
+  "plugins.design.text.designIllustrations": "設計插圖",
+  "plugins.design.text.panelRun": "面板執行",
+  "plugins.design.text.designPanel": "設計小組"
 }

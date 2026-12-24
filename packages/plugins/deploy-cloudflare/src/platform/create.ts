@@ -259,12 +259,12 @@ const explicitRepositoryIds = { op: 'and', all: [gitOnly,
 // https://github.com/cloudflare/workers-sdk/issues/3222
 export const pagesCreateResourceField = { existingPath: 'preparedNative.projectName', namePath: 'resourceName', label: { key: 'bundledPlugins.shared.project', fallback: 'Project' },
   nameRule: { maxLength: 58, pattern: String.raw`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?![\s\S])`,
-    description: 'Use up to 58 lowercase letters, digits or dashes. Start and end with a letter or digit.' } } as const;
+    description: { key: 'bundledPlugins.deployCloudflare.text.useUpTo58LowercaseLettersDigits', fallback: 'Use up to 58 lowercase letters, digits or dashes. Start and end with a letter or digit.' } } } as const;
 // New Workers enable workers.dev. An existing Worker's name identifies the Worker that receives a build trigger.
 // https://developers.cloudflare.com/workers/configuration/routing/workers-dev/#limitations
 export const workersCreateResourceField = { existingPath: 'providerEnvironment', namePath: 'resourceName', label: 'Worker',
   nameRule: { maxLength: 63, pattern: String.raw`^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?![\s\S])`,
-    description: 'Use up to 63 letters, digits or dashes. Start and end with a letter or digit.' } } as const;
+    description: { key: 'bundledPlugins.deployCloudflare.text.useUpTo63LettersDigitsOr', fallback: 'Use up to 63 letters, digits or dashes. Start and end with a letter or digit.' } } } as const;
 
 export const pagesCreate: AccountAction = { ...common, changesAccount: true, title: { key: 'bundledPlugins.deployCloudflare.text.createACloudflarePagesProject', fallback: 'Create a Cloudflare Pages project' },
   description: "Create a Pages project in the selected Cloudflare account with the reviewed source method and production branch.",

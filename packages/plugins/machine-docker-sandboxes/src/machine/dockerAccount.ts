@@ -41,7 +41,7 @@ export const DOCKER_ACCOUNT_DESCRIPTOR = {
   declaration: { title: 'Docker Hub', ui: { category: 'cloud-machines' }, authentication: {
     account: { artifactId: 'account-runtime', exportName: 'activateAccount' },
     defaultModeId: 'pat',
-    modes: [{ id: 'pat', title: 'Personal access token', kind: 'manual', apiKey: true,
+    modes: [{ id: 'pat', title: { key: 'plugins.machineDockerSandboxes.text.personalAccessToken', fallback: 'Personal access token' }, kind: 'manual', apiKey: true,
       outcomeReconciliation: 'none', credentialOrigin: 'authentication',
       setup: { url: 'https://app.docker.com/settings/personal-access-tokens', createKeyTitle: { key: 'plugins.machineDockerSandboxes.text.createDockerPersonalAccessToken', fallback: 'Create Docker personal access token' },
         checklist: [{ key: 'plugins.machineDockerSandboxes.text.useADockerPersonalAccessTokenWith', fallback: 'Use a Docker personal access token with Read permission.' }, { key: 'plugins.machineDockerSandboxes.text.selectAllowCloudSandboxesAccessToAlso', fallback: 'Select Allow Cloud Sandboxes access to also use Docker cloud.' }] },

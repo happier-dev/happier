@@ -29,5 +29,7 @@
   "plugins.machineCoder.text.readCoderCliAuthenticationInstructions": "Read Coder CLI authentication instructions",
   "plugins.machineCoder.text.openYourCoderDeploymentAndCreateA": "Open your Coder deployment and create a token for the user who will own these workspaces.",
   "plugins.machineCoder.text.enterTheDeploymentUrlAndPasteThe": "Enter the deployment URL and paste the user token.",
-  "plugins.machineCoder.text.useThisAfterInstallingCoderOnYour": "Use this after installing Coder on your Machine. Happier creates the first administrator, signs in, and keeps only the returned session token in Connected services. Your password stays with Coder."
+  "plugins.machineCoder.text.useThisAfterInstallingCoderOnYour": "Use this after installing Coder on your Machine. Happier creates the first administrator, signs in, and keeps only the returned session token in Connected services. Your password stays with Coder.",
+  "plugins.machineCoder.text.manageThisCoderWorkspaceQuestion": "Manage this Coder workspace?",
+  "plugins.machineCoder.text.coderTemplatesControlComputeStorageAndBilling": "Coder templates control compute, storage and billing. Delete requests native destruction of this workspace."
 }

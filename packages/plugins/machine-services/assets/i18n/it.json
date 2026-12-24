@@ -178,5 +178,9 @@
   "machineServices.events.deploymentReceiptChanged.title": "Deployment o dominio modificato",
   "machineServices.events.deploymentReceiptChanged.description": "Il deployment o il dominio che lo serve è cambiato.",
   "machineServices.events.folderFileArrived.title": "File arrivato nella cartella",
-  "machineServices.events.folderFileArrived.description": "Una cartella monitorata ha ricevuto un file scritto per intero."
+  "machineServices.events.folderFileArrived.description": "Una cartella monitorata ha ricevuto un file scritto per intero.",
+  "plugins.machineServices.text.certificate": "Certificato",
+  "plugins.machineServices.text.heartbeat": "Heartbeat",
+  "plugins.machineServices.text.machineServices": "Servizi della macchina",
+  "plugins.machineServices.text.savedHealthChecksAndServiceEventsOn": "Controlli di integrità salvati ed eventi dei servizi su questa macchina."
 }

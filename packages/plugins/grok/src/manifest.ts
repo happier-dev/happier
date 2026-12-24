@@ -72,7 +72,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
             scopes: [...XAI_DEVICE_SCOPES],
             accessOnlyExport: XAI_SUBSCRIPTION_ACCESS_ONLY_EXPORT,
           }, {
-            id: 'api-key', kind: 'manual', apiKey: true, title: 'xAI API key',
+            id: 'api-key', kind: 'manual', apiKey: true, title: { key: 'plugins.grok.text.xaiApiKey', fallback: 'xAI API key' },
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             credentialOrigin: 'authentication', outcomeReconciliation: 'none',
             fields: [{ id: 'apiKey', title: { key: 'bundledPlugins.shared.xaiApiKey', fallback: 'xAI API key' }, secret: true, schema: { type: 'string', minLength: 1 } }],

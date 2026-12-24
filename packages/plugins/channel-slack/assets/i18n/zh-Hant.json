@@ -42,5 +42,7 @@
   "plugins.channelSlack.text.createOrSelectYourSlackAppAdd": "建立或選取你的 [Slack 應用程式]，加入所需的機器人權限範圍和事件訂閱，並安裝到你的工作區。",
   "plugins.channelSlack.text.copyItsBotUserOauthTokenFrom": "從 OAuth & Permissions 複製其 Bot User OAuth Token。",
   "plugins.channelSlack.text.enableSocketModeAndGenerateAnApp": "為同一個應用程式啟用 Socket Mode，並產生具備 connections:write 的應用程式層級權杖，然後將兩個權杖都貼到這裡。",
-  "plugins.channelSlack.text.openSlackApps": "開啟 Slack 應用程式"
+  "plugins.channelSlack.text.openSlackApps": "開啟 Slack 應用程式",
+  "plugins.channelSlack.text.slackChannels": "Slack 頻道",
+  "plugins.channelSlack.text.slackSocketModeIngressOnThisMachine": "在這台機器上透過 Slack Socket Mode 接收訊息。"
 }

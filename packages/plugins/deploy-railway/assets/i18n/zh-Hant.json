@@ -58,5 +58,11 @@
   "plugins.railway.logs.runtime": "讀取所選 Railway 的執行階段記錄",
   "plugins.railway.picker.type.project": "Railway 專案",
   "plugins.railway.picker.type.environment": "Railway 環境",
-  "plugins.railway.picker.type.service": "Railway 服務"
+  "plugins.railway.picker.type.service": "Railway 服務",
+  "plugins.deployRailway.text.memoryLimit": "記憶體限制",
+  "plugins.deployRailway.text.n05GbPerService": "每個服務 0.5 GB",
+  "plugins.deployRailway.text.forSmallAppsThatCanSleepWhen": "適合閒置時可休眠的小型應用程式",
+  "plugins.deployRailway.text.includedResourceUsage": "包含的資源用量",
+  "plugins.deployRailway.text.subscriptionFeeCountsTowardResourceUsage": "訂閱費可抵扣資源用量",
+  "plugins.deployRailway.text.useAServiceNameOf32Characters": "服務名稱不得超過 32 個字元。"
 }

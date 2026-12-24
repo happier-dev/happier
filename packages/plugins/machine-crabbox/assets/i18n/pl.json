@@ -37,5 +37,18 @@
   "plugins.machineCrabbox.text.readCoordinatorSignInInstructions": "Przeczytaj instrukcje logowania do koordynatora",
   "plugins.machineCrabbox.text.askYourCrabboxCoordinatorOperatorForIts": "Poproś operatora koordynatora Crabbox o jego adres URL, przestrzeń nazw organizacji i token bearer koordynatora.",
   "plugins.machineCrabbox.text.enterThatCoordinatorUrlAndNamespaceThen": "Wpisz adres URL i przestrzeń nazw tego koordynatora, a następnie wklej tutaj token.",
-  "plugins.machineCrabbox.text.useACoordinatorUserOrSharedOperator": "Użyj tokenu użytkownika koordynatora lub wspólnego tokenu operatora, a nie klucza API dostawcy chmury."
+  "plugins.machineCrabbox.text.useACoordinatorUserOrSharedOperator": "Użyj tokenu użytkownika koordynatora lub wspólnego tokenu operatora, a nie klucza API dostawcy chmury.",
+  "plugins.machineCrabbox.text.approveThisCrabboxOperationQuestion": "Zatwierdzić tę operację Crabbox?",
+  "plugins.machineCrabbox.text.operateTheReviewedCoordinatorLeaseUsingIts": "Obsługuje sprawdzoną dzierżawę koordynatora przy użyciu wybranego połączenia i danych logowania SSH przechowywanych na hoście.",
+  "plugins.machineCrabbox.text.deleteThisCrabboxLeaseQuestion": "Usunąć tę dzierżawę Crabbox?",
+  "plugins.machineCrabbox.text.deleteThisExactLeaseAndItsNon": "Usuwa dokładnie tę dzierżawę i jej niezachowywane pliki.",
+  "plugins.machineCrabbox.text.deleteLease": "Usuń dzierżawę",
+  "plugins.machineCrabbox.text.operateTheReviewedNativeLeaseUsingIts": "Obsługuje sprawdzoną dzierżawę u dostawcy przy użyciu wybranego połączenia i danych logowania SSH przechowywanych na hoście.",
+  "plugins.machineCrabbox.text.requestNativeCleanupOfThisExactLease": "Zleca dostawcy usunięcie dokładnie tej dzierżawy. Po zakończeniu usuwania jej zasoby obliczeniowe i niezachowywane pliki zostaną utracone.",
+  "plugins.machineCrabbox.text.buildThisPreparedCrabboxImageQuestion": "Zbudować ten przygotowany obraz Crabbox?",
+  "plugins.machineCrabbox.text.runTheReviewedCliInstallationAndSetup": "Uruchamia sprawdzoną instalację CLI i konfigurację na czystej maszynie budującej. Opcje w chmurze powodują naliczenie opłat przez dostawcę.",
+  "plugins.machineCrabbox.text.deleteThisPreparedCrabboxImageQuestion": "Usunąć ten przygotowany obraz Crabbox?",
+  "plugins.machineCrabbox.text.buildThisPreparedCrabboxCloudImageQuestion": "Zbudować ten przygotowany obraz Crabbox w chmurze?",
+  "plugins.machineCrabbox.text.createACleanNativeBuilderAndReusable": "Tworzy czystą maszynę budującą i obraz wielokrotnego użytku. Dostawca nalicza opłaty.",
+  "plugins.machineCrabbox.text.deleteThisPreparedCrabboxCloudImageQuestion": "Usunąć ten przygotowany obraz Crabbox w chmurze?"
 }

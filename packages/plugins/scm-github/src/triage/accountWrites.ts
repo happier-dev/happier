@@ -162,7 +162,7 @@ const triageLinkAndRelationshipRoles = defineGithubAccountHttpActions({
       confirmation: {
         title: { key: 'plugins.scmGithub.text.dismissThisDependabotAlertQuestion', fallback: 'Dismiss this Dependabot alert?' },
         body: { key: 'plugins.scmGithub.text.theFindingIsHiddenOnGithubDismissal', fallback: 'The finding is hidden on GitHub. Dismissal does not fix the vulnerability.' },
-        confirmLabel: 'Dismiss',
+        confirmLabel: { key: 'plugins.scmGithub.text.dismiss', fallback: 'Dismiss' },
         inputFields: [
           ...githubEntryReviewFields,
           { path: 'reason', title: { key: 'plugins.scmGithub.text.reason', fallback: 'Reason' } },
@@ -179,7 +179,7 @@ const triageLinkAndRelationshipRoles = defineGithubAccountHttpActions({
       confirmation: {
         title: { key: 'plugins.scmGithub.text.reopenThisDependabotAlertQuestion', fallback: 'Reopen this Dependabot alert?' },
         body: { key: 'plugins.scmGithub.text.theFindingBecomesOpenAgainOnGithub', fallback: 'The finding becomes open again on GitHub.' },
-        confirmLabel: 'Reopen',
+        confirmLabel: { key: 'plugins.scmGithub.text.reopen', fallback: 'Reopen' },
         inputFields: [
           ...githubEntryReviewFields,
         ],
@@ -194,7 +194,7 @@ const triageLinkAndRelationshipRoles = defineGithubAccountHttpActions({
       confirmation: {
         title: { key: 'plugins.scmGithub.text.dismissThisCodeScanningAlertQuestion', fallback: 'Dismiss this code scanning alert?' },
         body: { key: 'plugins.scmGithub.text.theFindingIsHiddenOnGithubDismissal2', fallback: 'The finding is hidden on GitHub. Dismissal does not fix the code.' },
-        confirmLabel: 'Dismiss',
+        confirmLabel: { key: 'plugins.scmGithub.text.dismiss', fallback: 'Dismiss' },
         inputFields: [
           ...githubEntryReviewFields,
           { path: 'reason', title: { key: 'plugins.scmGithub.text.reason', fallback: 'Reason' } },
@@ -211,7 +211,7 @@ const triageLinkAndRelationshipRoles = defineGithubAccountHttpActions({
       confirmation: {
         title: { key: 'plugins.scmGithub.text.reopenThisCodeScanningAlertQuestion', fallback: 'Reopen this code scanning alert?' },
         body: { key: 'plugins.scmGithub.text.theFindingBecomesOpenAgainOnGithub', fallback: 'The finding becomes open again on GitHub.' },
-        confirmLabel: 'Reopen',
+        confirmLabel: { key: 'plugins.scmGithub.text.reopen', fallback: 'Reopen' },
         inputFields: [
           ...githubEntryReviewFields,
         ],
@@ -229,7 +229,7 @@ const triageLinkAndRelationshipRoles = defineGithubAccountHttpActions({
       confirmation: {
         title: { key: 'plugins.scmGithub.text.changeYourViewedStateQuestion', fallback: 'Change your Viewed state?' },
         body: { key: 'plugins.scmGithub.text.thisChangesYourPrivateViewedStateFor', fallback: 'This changes your private viewed state for this file on GitHub.' },
-        confirmLabel: 'Change Viewed',
+        confirmLabel: { key: 'plugins.scmGithub.text.changeViewed', fallback: 'Change Viewed' },
         inputFields: [
           ...githubEntryReviewFields,
           { path: 'path', title: { key: 'bundledPlugins.shared.file', fallback: 'File' } },
@@ -246,7 +246,7 @@ const triageLinkAndRelationshipRoles = defineGithubAccountHttpActions({
       confirmation: {
         title: { key: 'plugins.scmGithub.text.linkClosingReferenceQuestion', fallback: 'Link closing reference?' },
         body: { key: 'plugins.scmGithub.text.theSelectedPullRequestWillBeLinked', fallback: 'The selected pull request will be linked to close this issue when merged.' },
-        confirmLabel: 'Link',
+        confirmLabel: { key: 'plugins.scmGithub.text.link', fallback: 'Link' },
         inputFields: [
           ...githubEntryReviewFields,
           { path: 'related.routingToken', title: { key: 'plugins.scmGithub.text.relatedItemRepository', fallback: 'Related item repository' } },
@@ -263,7 +263,7 @@ const triageLinkAndRelationshipRoles = defineGithubAccountHttpActions({
       confirmation: {
         title: { key: 'plugins.scmGithub.text.unlinkClosingReferenceQuestion', fallback: 'Unlink closing reference?' },
         body: { key: 'plugins.scmGithub.text.thisRemovesTheSelectedManualLinkReferences', fallback: 'This removes the selected manual link. References from description keywords remain.' },
-        confirmLabel: 'Unlink',
+        confirmLabel: { key: 'plugins.scmGithub.text.unlink', fallback: 'Unlink' },
         inputFields: [
           ...githubEntryReviewFields,
           { path: 'related.routingToken', title: { key: 'plugins.scmGithub.text.relatedItemRepository', fallback: 'Related item repository' } },
@@ -298,7 +298,7 @@ const triageLinkAndRelationshipRoles = defineGithubAccountHttpActions({
       confirmation: {
         title: { key: 'plugins.scmGithub.text.removeSubIssueQuestion', fallback: 'Remove sub-issue?' },
         body: { key: 'plugins.scmGithub.text.thisRemovesTheSelectedIssueFromThis', fallback: 'This removes the selected issue from this parent.' },
-        confirmLabel: 'Remove',
+        confirmLabel: { key: 'plugins.scmGithub.text.remove', fallback: 'Remove' },
         inputFields: [
           ...githubEntryReviewFields,
           { path: 'related.routingToken', title: { key: 'plugins.scmGithub.text.relatedItemRepository', fallback: 'Related item repository' } },
@@ -315,7 +315,7 @@ const triageLinkAndRelationshipRoles = defineGithubAccountHttpActions({
       confirmation: {
         title: { key: 'plugins.scmGithub.text.moveSubIssueQuestion', fallback: 'Move sub-issue?' },
         body: { key: 'plugins.scmGithub.text.thisChangesTheSelectedSubIssuesPosition', fallback: 'This changes the selected sub-issue’s position in its parent list.' },
-        confirmLabel: 'Move',
+        confirmLabel: { key: 'plugins.scmGithub.text.move', fallback: 'Move' },
         inputFields: [
           ...githubEntryReviewFields,
           { path: 'related.routingToken', title: { key: 'plugins.scmGithub.text.relatedItemRepository', fallback: 'Related item repository' } },
@@ -387,7 +387,7 @@ const triageLinkAndRelationshipRoles = defineGithubAccountHttpActions({
       confirmation: {
         title: { key: 'plugins.scmGithub.text.removeBlockedIssueQuestion', fallback: 'Remove blocked issue?' },
         body: { key: 'plugins.scmGithub.text.theSelectedIssueWillNoLongerBe', fallback: 'The selected issue will no longer be marked as blocked by this issue.' },
-        confirmLabel: 'Remove',
+        confirmLabel: { key: 'plugins.scmGithub.text.remove', fallback: 'Remove' },
         inputFields: [
           ...githubEntryReviewFields,
           { path: 'related.routingToken', title: { key: 'plugins.scmGithub.text.relatedItemRepository', fallback: 'Related item repository' } },
@@ -404,7 +404,7 @@ const triageLinkAndRelationshipRoles = defineGithubAccountHttpActions({
       confirmation: {
         title: { key: 'plugins.scmGithub.text.addToProjectQuestion', fallback: 'Add to Project?' },
         body: { key: 'plugins.scmGithub.text.thisAddsTheSelectedEntryToThe', fallback: 'This adds the selected entry to the selected GitHub Project.' },
-        confirmLabel: 'Add',
+        confirmLabel: { key: 'bundledPlugins.shared.add', fallback: 'Add' },
         inputFields: [
           ...githubEntryReviewFields,
           { path: 'projectId', title: { key: 'bundledPlugins.shared.project', fallback: 'Project' } },
@@ -420,7 +420,7 @@ const triageLinkAndRelationshipRoles = defineGithubAccountHttpActions({
       confirmation: {
         title: { key: 'plugins.scmGithub.text.removeFromProjectQuestion', fallback: 'Remove from Project?' },
         body: { key: 'plugins.scmGithub.text.thisRemovesTheSelectedEntryFromThe', fallback: 'This removes the selected entry from the selected GitHub Project.' },
-        confirmLabel: 'Remove',
+        confirmLabel: { key: 'plugins.scmGithub.text.remove', fallback: 'Remove' },
         inputFields: [
           ...githubEntryReviewFields,
           { path: 'projectId', title: { key: 'bundledPlugins.shared.project', fallback: 'Project' } },
@@ -437,7 +437,7 @@ const triageLinkAndRelationshipRoles = defineGithubAccountHttpActions({
       confirmation: {
         title: { key: 'plugins.scmGithub.text.saveProjectFieldQuestion', fallback: 'Save Project field?' },
         body: { key: 'plugins.scmGithub.text.thisUpdatesOneFieldOnTheSelected', fallback: 'This updates one field on the selected GitHub Project item.' },
-        confirmLabel: 'Save',
+        confirmLabel: { key: 'bundledPlugins.shared.save', fallback: 'Save' },
         inputFields: [
           ...githubEntryReviewFields,
           { path: 'projectId', title: { key: 'bundledPlugins.shared.project', fallback: 'Project' } },
@@ -456,7 +456,7 @@ const triageLinkAndRelationshipRoles = defineGithubAccountHttpActions({
       confirmation: {
         title: { key: 'plugins.scmGithub.text.clearProjectFieldQuestion', fallback: 'Clear Project field?' },
         body: { key: 'plugins.scmGithub.text.thisClearsTheSelectedFieldOnThe', fallback: 'This clears the selected field on the selected GitHub Project item.' },
-        confirmLabel: 'Clear',
+        confirmLabel: { key: 'plugins.scmGithub.text.clear', fallback: 'Clear' },
         inputFields: [
           ...githubEntryReviewFields,
           { path: 'projectId', title: { key: 'bundledPlugins.shared.project', fallback: 'Project' } },
@@ -478,7 +478,7 @@ const triageEntryAdministrationRoles = defineGithubAccountHttpActions({
       confirmation: {
         title: { key: 'plugins.scmGithub.text.savePullRequestChangesQuestion', fallback: 'Save pull request changes?' },
         body: { key: 'plugins.scmGithub.text.thisUpdatesTheSelectedTitleOrDescription', fallback: 'This updates the selected title or description on GitHub.' },
-        confirmLabel: 'Save changes',
+        confirmLabel: { key: 'bundledPlugins.shared.saveChanges', fallback: 'Save changes' },
         inputFields: [
           ...githubEntryReviewFields,
           { path: 'title', title: { key: 'bundledPlugins.shared.title', fallback: 'Title' } },
@@ -496,7 +496,7 @@ const triageEntryAdministrationRoles = defineGithubAccountHttpActions({
       confirmation: {
         title: { key: 'plugins.scmGithub.text.changeMilestoneQuestion', fallback: 'Change milestone?' },
         body: { key: 'plugins.scmGithub.text.thisChangesTheMilestoneOnGithub', fallback: 'This changes the milestone on GitHub.' },
-        confirmLabel: 'Save milestone',
+        confirmLabel: { key: 'plugins.scmGithub.text.saveMilestone', fallback: 'Save milestone' },
         inputFields: [
           ...githubEntryReviewFields,
           { path: 'milestone', title: { key: 'plugins.scmGithub.text.milestone', fallback: 'Milestone' } },
@@ -512,7 +512,7 @@ const triageEntryAdministrationRoles = defineGithubAccountHttpActions({
       confirmation: {
         title: { key: 'plugins.scmGithub.text.changeIssueTypeQuestion', fallback: 'Change issue type?' },
         body: { key: 'plugins.scmGithub.text.thisChangesTheSelectedIssuesTypeOn', fallback: 'This changes the selected issue’s type on GitHub.' },
-        confirmLabel: 'Save type',
+        confirmLabel: { key: 'plugins.scmGithub.text.saveType', fallback: 'Save type' },
         inputFields: [
           ...githubEntryReviewFields,
           { path: 'issueType', title: { key: 'plugins.scmGithub.text.issueType', fallback: 'Issue type' } },
@@ -528,7 +528,7 @@ const triageEntryAdministrationRoles = defineGithubAccountHttpActions({
       confirmation: {
         title: { key: 'plugins.scmGithub.text.lockConversationQuestion', fallback: 'Lock conversation?' },
         body: { key: 'plugins.scmGithub.text.thisRestrictsNewCommentsAccordingToGithubs', fallback: 'This restricts new comments according to GitHub’s repository permissions.' },
-        confirmLabel: 'Lock',
+        confirmLabel: { key: 'plugins.scmGithub.text.lock', fallback: 'Lock' },
         inputFields: [
           ...githubEntryReviewFields,
           { path: 'reason', title: { key: 'plugins.scmGithub.text.reason', fallback: 'Reason' } },
@@ -544,7 +544,7 @@ const triageEntryAdministrationRoles = defineGithubAccountHttpActions({
       confirmation: {
         title: { key: 'plugins.scmGithub.text.unlockConversationQuestion', fallback: 'Unlock conversation?' },
         body: { key: 'plugins.scmGithub.text.thisAllowsCommentsAgainUnderTheRepositorys', fallback: 'This allows comments again under the repository’s ordinary permissions.' },
-        confirmLabel: 'Unlock',
+        confirmLabel: { key: 'plugins.scmGithub.text.unlock', fallback: 'Unlock' },
         inputFields: [
           ...githubEntryReviewFields,
         ],
@@ -560,7 +560,7 @@ const triageEntryAdministrationRoles = defineGithubAccountHttpActions({
       confirmation: {
         title: { key: 'plugins.scmGithub.text.changeBaseBranchQuestion', fallback: 'Change base branch?' },
         body: { key: 'plugins.scmGithub.text.thisChangesTheTargetBranchAndThe', fallback: 'This changes the target branch and the comparison shown on GitHub.' },
-        confirmLabel: 'Change base',
+        confirmLabel: { key: 'plugins.scmGithub.text.changeBase', fallback: 'Change base' },
         inputFields: [
           ...githubEntryReviewFields,
           { path: 'baseBranch', title: { key: 'plugins.scmGithub.text.baseBranch', fallback: 'Base branch' } },
@@ -577,7 +577,7 @@ const triageEntryAdministrationRoles = defineGithubAccountHttpActions({
       confirmation: {
         title: { key: 'plugins.scmGithub.text.deleteSourceBranchQuestion', fallback: 'Delete source branch?' },
         body: { key: 'plugins.scmGithub.text.thisDeletesThePullRequestsSourceBranch', fallback: 'This deletes the pull request’s source branch on GitHub, not its base branch.' },
-        confirmLabel: 'Delete branch',
+        confirmLabel: { key: 'plugins.scmGithub.text.deleteBranch', fallback: 'Delete branch' },
         inputFields: [
           ...githubEntryReviewFields,
           { path: 'headRevision', title: { key: 'bundledPlugins.shared.headRevision', fallback: 'Head revision' } },
@@ -593,7 +593,7 @@ const triageEntryAdministrationRoles = defineGithubAccountHttpActions({
       confirmation: {
         title: { key: 'plugins.scmGithub.text.restoreSourceBranchQuestion', fallback: 'Restore source branch?' },
         body: { key: 'plugins.scmGithub.text.thisRecreatesTheDeletedSourceBranchAt', fallback: 'This recreates the deleted source branch at the selected commit.' },
-        confirmLabel: 'Restore branch',
+        confirmLabel: { key: 'plugins.scmGithub.text.restoreBranch', fallback: 'Restore branch' },
         inputFields: [
           ...githubEntryReviewFields,
           { path: 'headRevision', title: { key: 'bundledPlugins.shared.headRevision', fallback: 'Head revision' } },
@@ -609,7 +609,7 @@ const triageEntryAdministrationRoles = defineGithubAccountHttpActions({
       confirmation: {
         title: { key: 'plugins.scmGithub.text.createRevertPullRequestQuestion', fallback: 'Create revert pull request?' },
         body: { key: 'plugins.scmGithub.text.thisCreatesANewPullRequestOn', fallback: 'This creates a new pull request on GitHub; the merged original stays unchanged.' },
-        confirmLabel: 'Create revert',
+        confirmLabel: { key: 'plugins.scmGithub.text.createRevert', fallback: 'Create revert' },
         inputFields: [
           ...githubEntryReviewFields,
           { path: 'title', title: { key: 'bundledPlugins.shared.title', fallback: 'Title' } },
@@ -689,7 +689,7 @@ const triageEntryAdministrationRoles = defineGithubAccountHttpActions({
       confirmation: {
         title: { key: 'plugins.scmGithub.text.subscribeQuestion', fallback: 'Subscribe?' },
         body: { key: 'plugins.scmGithub.text.githubWillNotifyYouAboutThisConversation', fallback: 'GitHub will notify you about this conversation.' },
-        confirmLabel: 'Subscribe',
+        confirmLabel: { key: 'plugins.scmGithub.text.subscribe', fallback: 'Subscribe' },
         inputFields: [
           ...githubEntryReviewFields,
         ],
@@ -704,7 +704,7 @@ const triageEntryAdministrationRoles = defineGithubAccountHttpActions({
       confirmation: {
         title: { key: 'plugins.scmGithub.text.unsubscribeQuestion', fallback: 'Unsubscribe?' },
         body: { key: 'plugins.scmGithub.text.githubWillNotifyYouOnlyWhenParticipating', fallback: 'GitHub will notify you only when participating or mentioned.' },
-        confirmLabel: 'Unsubscribe',
+        confirmLabel: { key: 'plugins.scmGithub.text.unsubscribe', fallback: 'Unsubscribe' },
         inputFields: [
           ...githubEntryReviewFields,
         ],
@@ -722,7 +722,7 @@ const triageReviewRoles = defineGithubAccountHttpActions({
       confirmation: {
         title: { key: 'plugins.scmGithub.text.savePendingReviewQuestion', fallback: 'Save pending review?' },
         body: { key: 'plugins.scmGithub.text.thisSavesAReviewDraftOnGithub', fallback: 'This saves a review draft on GitHub without submitting it.' },
-        confirmLabel: 'Save draft',
+        confirmLabel: { key: 'plugins.scmGithub.text.saveDraft', fallback: 'Save draft' },
         inputFields: [
           ...githubEntryReviewFields,
           { path: 'headRevision', title: { key: 'bundledPlugins.shared.headRevision', fallback: 'Head revision' } },
@@ -739,7 +739,7 @@ const triageReviewRoles = defineGithubAccountHttpActions({
       confirmation: {
         title: { key: 'plugins.scmGithub.text.submitPendingReviewQuestion', fallback: 'Submit pending review?' },
         body: { key: 'plugins.scmGithub.text.thisPublishesTheSavedReviewAndIts', fallback: 'This publishes the saved review and its verdict on GitHub.' },
-        confirmLabel: 'Submit review',
+        confirmLabel: { key: 'plugins.scmGithub.text.submitReview', fallback: 'Submit review' },
         inputFields: [
           ...githubEntryReviewFields,
           { path: 'reviewId', title: { key: 'bundledPlugins.shared.review', fallback: 'Review' } },
@@ -758,7 +758,7 @@ const triageReviewRoles = defineGithubAccountHttpActions({
       confirmation: {
         title: { key: 'plugins.scmGithub.text.deletePendingReviewQuestion', fallback: 'Delete pending review?' },
         body: { key: 'plugins.scmGithub.text.thisDeletesTheReviewDraftAndIts', fallback: 'This deletes the review draft and its pending comments on GitHub.' },
-        confirmLabel: 'Delete review',
+        confirmLabel: { key: 'plugins.scmGithub.text.deleteReview', fallback: 'Delete review' },
         inputFields: [
           ...githubEntryReviewFields,
           { path: 'reviewId', title: { key: 'bundledPlugins.shared.review', fallback: 'Review' } },
@@ -774,7 +774,7 @@ const triageReviewRoles = defineGithubAccountHttpActions({
       confirmation: {
         title: { key: 'plugins.scmGithub.text.dismissReviewQuestion', fallback: 'Dismiss review?' },
         body: { key: 'plugins.scmGithub.text.thisWithdrawsTheReviewsApprovalOrRequest', fallback: 'This withdraws the review’s approval or request for changes on GitHub.' },
-        confirmLabel: 'Dismiss review',
+        confirmLabel: { key: 'plugins.scmGithub.text.dismissReview', fallback: 'Dismiss review' },
         inputFields: [
           ...githubEntryReviewFields,
           { path: 'reviewId', title: { key: 'bundledPlugins.shared.review', fallback: 'Review' } },
@@ -795,7 +795,7 @@ const triagePullRequestLifecycleRoles = defineGithubAccountHttpActions({
       confirmation: {
         title: { key: 'plugins.scmGithub.text.convertToDraftQuestion', fallback: 'Convert to draft?' },
         body: { key: 'plugins.scmGithub.text.thisPullRequestWillNoLongerBe', fallback: 'This pull request will no longer be marked ready for review.' },
-        confirmLabel: 'Convert to draft',
+        confirmLabel: { key: 'plugins.scmGithub.text.convertToDraft', fallback: 'Convert to draft' },
         inputFields: [
           ...githubEntryReviewFields,
         ],
@@ -886,7 +886,7 @@ const triagePullRequestLifecycleRoles = defineGithubAccountHttpActions({
       confirmation: {
         title: { key: 'plugins.scmGithub.text.mergeWhenReadyQuestion', fallback: 'Merge when ready?' },
         body: { key: 'plugins.scmGithub.text.githubMayMergeThisPullRequestImmediately', fallback: 'GitHub may merge this pull request immediately. This cannot be undone.' },
-        confirmLabel: 'Enable auto-merge',
+        confirmLabel: { key: 'plugins.scmGithub.text.enableAutoMerge', fallback: 'Enable auto-merge' },
         inputFields: [
           ...githubEntryReviewFields,
           { path: 'expectedHeadSha', title: { key: 'plugins.scmGithub.text.expectedHead', fallback: 'Expected head' } },

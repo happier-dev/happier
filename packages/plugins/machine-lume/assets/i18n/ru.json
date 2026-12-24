@@ -58,5 +58,11 @@
   "plugins.machineLume.text.thisInstallsTheControllerHeldPublicSsh": "Устанавливает публичный ключ SSH, хранящийся на контроллере, в именно эту управляемую ВМ.",
   "plugins.machineLume.text.changeThisLumeGuestsPowerQuestion": "Изменить питание этой ВМ Lume?",
   "plugins.machineLume.text.deleteThisLumeGuestQuestion": "Удалить эту ВМ Lume?",
-  "plugins.machineLume.text.thisStopsTheExactManagedVmAnd": "Останавливает именно эту управляемую ВМ и безвозвратно удаляет её диск из записанного хранилища."
+  "plugins.machineLume.text.thisStopsTheExactManagedVmAnd": "Останавливает именно эту управляемую ВМ и безвозвратно удаляет её диск из записанного хранилища.",
+  "plugins.machineLume.text.prepareImage": "Подготовить образ",
+  "plugins.machineLume.text.deleteImage": "Удалить образ",
+  "plugins.machineLume.text.createGuest": "Создать гостевую ВМ",
+  "plugins.machineLume.text.prepareGuest": "Подготовить гостевую ВМ",
+  "plugins.machineLume.text.changePower": "Включить или выключить",
+  "plugins.machineLume.text.deleteGuest": "Удалить гостевую ВМ"
 }

@@ -37,5 +37,18 @@
   "plugins.machineCrabbox.text.readCoordinatorSignInInstructions": "Anleitung zur Koordinator-Anmeldung lesen",
   "plugins.machineCrabbox.text.askYourCrabboxCoordinatorOperatorForIts": "Bitte den Betreiber deines Crabbox-Koordinators um die URL, den Organisations-Namespace und ein Bearer-Token des Koordinators.",
   "plugins.machineCrabbox.text.enterThatCoordinatorUrlAndNamespaceThen": "Gib die URL und den Namespace dieses Koordinators ein und füge dann das Token hier ein.",
-  "plugins.machineCrabbox.text.useACoordinatorUserOrSharedOperator": "Verwende ein Benutzer-Token oder ein gemeinsames Betreiber-Token des Koordinators, keinen API-Schlüssel eines Cloud-Anbieters."
+  "plugins.machineCrabbox.text.useACoordinatorUserOrSharedOperator": "Verwende ein Benutzer-Token oder ein gemeinsames Betreiber-Token des Koordinators, keinen API-Schlüssel eines Cloud-Anbieters.",
+  "plugins.machineCrabbox.text.approveThisCrabboxOperationQuestion": "Diesen Crabbox-Vorgang freigeben?",
+  "plugins.machineCrabbox.text.operateTheReviewedCoordinatorLeaseUsingIts": "Die geprüfte Koordinator-Reservierung über die ausgewählte Verbindung und die SSH-Zugangsdaten des Hosts verwalten.",
+  "plugins.machineCrabbox.text.deleteThisCrabboxLeaseQuestion": "Diese Crabbox-Reservierung löschen?",
+  "plugins.machineCrabbox.text.deleteThisExactLeaseAndItsNon": "Löscht genau diese Reservierung und ihr nicht aufbewahrtes Dateisystem.",
+  "plugins.machineCrabbox.text.deleteLease": "Reservierung löschen",
+  "plugins.machineCrabbox.text.operateTheReviewedNativeLeaseUsingIts": "Die geprüfte Reservierung beim Anbieter über die ausgewählte Verbindung und die SSH-Zugangsdaten des Hosts verwalten.",
+  "plugins.machineCrabbox.text.requestNativeCleanupOfThisExactLease": "Fordert den Anbieter auf, genau diese Reservierung zu bereinigen. Ihre Rechenleistung und ihr nicht aufbewahrtes Dateisystem gehen verloren, sobald die Löschung abgeschlossen ist.",
+  "plugins.machineCrabbox.text.buildThisPreparedCrabboxImageQuestion": "Dieses vorbereitete Crabbox-Image bauen?",
+  "plugins.machineCrabbox.text.runTheReviewedCliInstallationAndSetup": "Führt die geprüfte CLI-Installation und Einrichtung auf einer frischen Build-Umgebung des Anbieters aus. Bei Cloud-Varianten fallen Anbieterkosten an.",
+  "plugins.machineCrabbox.text.deleteThisPreparedCrabboxImageQuestion": "Dieses vorbereitete Crabbox-Image löschen?",
+  "plugins.machineCrabbox.text.buildThisPreparedCrabboxCloudImageQuestion": "Dieses vorbereitete Crabbox-Cloud-Image bauen?",
+  "plugins.machineCrabbox.text.createACleanNativeBuilderAndReusable": "Erstellt eine frische Build-Umgebung beim Anbieter und ein wiederverwendbares Image. Es fallen Anbieterkosten an.",
+  "plugins.machineCrabbox.text.deleteThisPreparedCrabboxCloudImageQuestion": "Dieses vorbereitete Crabbox-Cloud-Image löschen?"
 }

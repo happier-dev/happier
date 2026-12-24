@@ -204,5 +204,9 @@
   "plugins.linear.create.field.body": "Description",
   "plugins.linear.text.inLinearOpenSettingsAccountSecurityAccess": "Dans [Linear], ouvre Settings > Account > Security & Access et crée une clé API personnelle.",
   "plugins.linear.text.giveItReadAccessTheTeamsYou": "Donne-lui l’accès Read, les équipes dont tu as besoin et les autorisations d’écriture pour les actions sur les tickets et les commentaires que tu veux utiliser.",
-  "plugins.linear.text.openLinear": "Ouvrir Linear"
+  "plugins.linear.text.openLinear": "Ouvrir Linear",
+  "plugins.linear.text.createIssue": "Créer le ticket",
+  "plugins.linear.text.changeState": "Changer l’état",
+  "plugins.linear.text.publishComment": "Publier le commentaire",
+  "plugins.linear.text.personalApiKey": "Clé API personnelle"
 }

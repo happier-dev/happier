@@ -36,5 +36,7 @@
   "plugins.channelDiscord.text.createOrSelectAnApplicationInThe": "Create or select an application in the [Discord Developer Portal] and open its Bot settings.",
   "plugins.channelDiscord.text.copyItsBotTokenIfItIs": "Copy its bot token; if it is no longer visible, Reset Token creates a replacement and invalidates the old token.",
   "plugins.channelDiscord.text.pasteTheBotTokenHere": "Paste the bot token here.",
-  "plugins.channelDiscord.text.openDiscordApplications": "Open Discord applications"
+  "plugins.channelDiscord.text.openDiscordApplications": "Open Discord applications",
+  "plugins.channelDiscord.text.discordChannels": "Discord Channels",
+  "plugins.channelDiscord.text.discordGatewayIngressOnThisMachine": "Discord gateway ingress on this Machine."
 }

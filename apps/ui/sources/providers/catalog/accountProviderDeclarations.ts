@@ -108,6 +108,8 @@ export type AccountAgentProviderRequirements =
 
 export type AccountAgentProviderDeclaration = Readonly<{
     agentTargetKey: string;
+    /** The plugin whose words its texts are. */
+    pluginId: string;
     name?: string;
     requirements: AgentProviderRequirementsV1;
 }>;
@@ -117,12 +119,14 @@ export function readAccountAgentProviderDeclarations(context: ProviderDeclaratio
     if (context.kind === 'account' && !context.projection) return Object.values(BUNDLED_CANONICAL_AGENT_DECLARATIONS).flatMap(declaration =>
         declaration.providerRequirements ? [{
             agentTargetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: declaration.identity }),
+            pluginId: declaration.identity.pluginId,
             ...(declaration.cli?.displayName ? { name: declaration.cli.displayName } : {}),
             requirements: declaration.providerRequirements,
         }] : []);
     return Object.values(context.projection?.agentsById ?? {}).flatMap(declaration =>
         declaration.identity && declaration.providerRequirements ? [{
             agentTargetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: declaration.identity }),
+            pluginId: declaration.identity.pluginId,
             ...(declaration.title ? { name: declaration.title } : {}),
             requirements: declaration.providerRequirements,
         }] : []);

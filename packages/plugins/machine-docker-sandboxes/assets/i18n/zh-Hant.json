@@ -80,5 +80,8 @@
   "plugins.machineDockerSandboxes.text.writeDockerSandboxBootstrapFile": "寫入 Docker 沙盒引導檔案",
   "plugins.machineDockerSandboxes.text.createDockerPersonalAccessToken": "建立 Docker 個人存取權杖",
   "plugins.machineDockerSandboxes.text.useADockerPersonalAccessTokenWith": "使用具備 Read 權限的 Docker 個人存取權杖。",
-  "plugins.machineDockerSandboxes.text.selectAllowCloudSandboxesAccessToAlso": "若也要使用 Docker 雲端，請選取 Allow Cloud Sandboxes access。"
+  "plugins.machineDockerSandboxes.text.selectAllowCloudSandboxesAccessToAlso": "若也要使用 Docker 雲端，請選取 Allow Cloud Sandboxes access。",
+  "plugins.machineDockerSandboxes.text.personalAccessToken": "個人存取權杖",
+  "plugins.machineDockerSandboxes.text.signIn": "登入",
+  "plugins.machineDockerSandboxes.text.signOut": "登出"
 }

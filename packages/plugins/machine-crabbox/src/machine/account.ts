@@ -18,8 +18,8 @@ const reference = { pluginId: CRABBOX_PLUGIN_ID, localId: CRABBOX_COORDINATOR_PR
 const defaults = { scopes: ['machine'], surfaces: ['plugin'],
   execution: { target: 'account', account: { artifactId: 'coordinator', exportName: 'activate' } },
   hostAccess: [CRABBOX_CONNECTION_PURPOSE, 'crabbox-native-http'] } as const;
-const confirmation = { title: 'Approve this Crabbox operation?',
-  body: 'Operate the reviewed coordinator lease using its selected connection and host-owned SSH credential.', confirmLabel: 'Continue' };
+const confirmation = { title: { key: 'plugins.machineCrabbox.text.approveThisCrabboxOperationQuestion', fallback: 'Approve this Crabbox operation?' },
+  body: { key: 'plugins.machineCrabbox.text.operateTheReviewedCoordinatorLeaseUsingIts', fallback: 'Operate the reviewed coordinator lease using its selected connection and host-owned SSH credential.' }, confirmLabel: { key: 'bundledPlugins.shared.continue', fallback: 'Continue' } };
 
 async function coordinatorProvider(selection: CrabboxLaunchV1 | CrabboxResourceV1, context: PluginAccountActionContext) {
   if (selection.transport !== 'coordinator') throw new Error('native_route_unavailable');
@@ -60,8 +60,8 @@ export const CRABBOX_COORDINATOR_ACTIONS = {
       return reconcileCrabbox(input, context, coordinatorProvider, reference);
     } },
   'coordinator-destroy': { ...defaults, title: 'Release Crabbox coordinator lease', dangerLevel: 'destructive',
-    confirmation: { title: 'Delete this Crabbox lease?',
-      body: 'Delete this exact lease and its non-retained filesystem.', confirmLabel: 'Delete lease' },
+    confirmation: { title: { key: 'plugins.machineCrabbox.text.deleteThisCrabboxLeaseQuestion', fallback: 'Delete this Crabbox lease?' },
+      body: { key: 'plugins.machineCrabbox.text.deleteThisExactLeaseAndItsNon', fallback: 'Delete this exact lease and its non-retained filesystem.' }, confirmLabel: { key: 'plugins.machineCrabbox.text.deleteLease', fallback: 'Delete lease' } },
     inputSchema: CRABBOX_RECONCILIATION.destroyInput, resultSchema: CRABBOX_RECONCILIATION.destroyResult,
     async run(input: ProtocolSchemaOutput<typeof CRABBOX_RECONCILIATION.destroyInput>, context: PluginAccountActionContext) {
       return destroyCrabbox(input, context, coordinatorProvider);

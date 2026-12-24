@@ -150,7 +150,7 @@ export const LIMA_PLUGIN = definePlugin({
       changesAccount: true,
       title: { key: 'plugins.machine.lima.actions.install', fallback: 'Install Lima' }, scopes: ['machine'], surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
       execution: { target: 'daemon' }, dangerLevel: 'writesLocal',
-      confirmation: { title: { key: 'plugins.machineLima.text.installLimaOnThisComputerQuestion', fallback: 'Install Lima on this computer?' }, confirmLabel: 'Install' },
+      confirmation: { title: { key: 'plugins.machineLima.text.installLimaOnThisComputerQuestion', fallback: 'Install Lima on this computer?' }, confirmLabel: { key: 'bundledPlugins.shared.install', fallback: 'Install' } },
       inputSchema: LIMA_ROLE_SCHEMAS.checkInput, resultSchema: defineProtocolLiteral(null),
       async run(_input, context) {
         await context.services.managedServices.dependencies.ensure(LIMA_DEPENDENCY_ID, { signal: context.signal });

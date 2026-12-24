@@ -1,7 +1,7 @@
 import type { PluginProjectionV2, PluginProjectedResourceV2, PluginProjectedFamilyEntryV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { PluginJsonSchemaV2} from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import type { PluginContributionIdentityV1} from '@happier-dev/protocol/plugins/contribution-identity';
-import type { InputHints } from '@happier-dev/protocol/inputs';
+import type { LocalizedInputHints } from '@happier-dev/protocol/inputs';
 import { normalizePluginUiInlineSurfaceBindingV1 } from '@happier-dev/protocol/plugins/ui';
 import { WIDGET_SIZE_ORDER_V1, type WidgetSizeDeclarationV1 } from '@happier-dev/protocol/widgets';
 import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
@@ -28,7 +28,7 @@ export type WidgetFixtureEntry = Readonly<{
     description?: string | Readonly<{ key: string; fallback: string }>;
     target?: WidgetTargetKind;
     homeDefault?: WidgetHomeDefault;
-    inputs?: InputHints;
+    inputs?: LocalizedInputHints;
     inputSchema?: PluginJsonSchemaV2;
     headerInputPath?: string;
     sizeDeclaration?: WidgetSizeDeclarationV1;

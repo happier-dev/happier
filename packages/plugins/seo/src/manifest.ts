@@ -245,9 +245,9 @@ export const plugin = definePlugin({
             description: { key: 'bundledPlugins.seo.skills.productMarketing', fallback: 'Bootstrap and maintain a repository\'s shared product marketing context.' } },
     },
     registrySources: {
-        'marketing-playbooks': { title: 'Marketing playbooks', format: 'git', kinds: ['skill'], url: 'https://github.com/coreyhaines31/marketingskills', path: 'skills' },
-        'site-audit-playbooks': { title: 'Site audit playbooks', format: 'git', kinds: ['skill'], url: 'https://github.com/AgriciDaniel/claude-seo', path: 'skills' },
-        'search-playbooks': { title: 'Search playbooks', format: 'git', kinds: ['skill'], url: 'https://github.com/iannuttall/seo', path: 'skills' },
+        'marketing-playbooks': { title: { key: 'bundledPlugins.seo.text.marketingPlaybooks', fallback: 'Marketing playbooks' }, format: 'git', kinds: ['skill'], url: 'https://github.com/coreyhaines31/marketingskills', path: 'skills' },
+        'site-audit-playbooks': { title: { key: 'bundledPlugins.seo.text.siteAuditPlaybooks', fallback: 'Site audit playbooks' }, format: 'git', kinds: ['skill'], url: 'https://github.com/AgriciDaniel/claude-seo', path: 'skills' },
+        'search-playbooks': { title: { key: 'bundledPlugins.seo.text.searchPlaybooks', fallback: 'Search playbooks' }, format: 'git', kinds: ['skill'], url: 'https://github.com/iannuttall/seo', path: 'skills' },
     },
     resources: { ...accountDefinition.resources, [SEO_RESOURCE_ID]: {
         source: 'dynamic', kind: 'config', contentType: 'application/json', scope: 'surface', execution: { target: 'daemon' },

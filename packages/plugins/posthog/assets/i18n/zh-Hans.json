@@ -307,5 +307,7 @@
   "plugins.posthog.text.openPersonalApiKeysInTheAccount": "在要连接的 PostHog 部署的账户设置中打开 Personal API keys。",
   "plugins.posthog.text.createAPersonalApiKeyWithThe": "创建个人 API 密钥，并授予要使用的项目和操作所需的权限范围。",
   "plugins.posthog.text.copyTheKeyAndEnterTheMatching": "复制密钥，并在此处输入对应的部署 URL。",
-  "plugins.posthog.text.readPosthogApiKeyInstructions": "阅读 PostHog API 密钥说明"
+  "plugins.posthog.text.readPosthogApiKeyInstructions": "阅读 PostHog API 密钥说明",
+  "plugins.posthog.text.suppressIssue": "抑制问题",
+  "plugins.posthog.text.unsuppressIssue": "取消抑制问题"
 }

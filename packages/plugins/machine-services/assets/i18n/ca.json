@@ -178,5 +178,9 @@
   "machineServices.events.deploymentReceiptChanged.title": "Desplegament o domini canviat",
   "machineServices.events.deploymentReceiptChanged.description": "Ha canviat el desplegament o el domini que el serveix.",
   "machineServices.events.folderFileArrived.title": "Fitxer arribat a la carpeta",
-  "machineServices.events.folderFileArrived.description": "Una carpeta vigilada ha rebut un fitxer l’escriptura del qual ha acabat."
+  "machineServices.events.folderFileArrived.description": "Una carpeta vigilada ha rebut un fitxer l’escriptura del qual ha acabat.",
+  "plugins.machineServices.text.certificate": "Certificat",
+  "plugins.machineServices.text.heartbeat": "Senyal d’activitat",
+  "plugins.machineServices.text.machineServices": "Serveis de la màquina",
+  "plugins.machineServices.text.savedHealthChecksAndServiceEventsOn": "Comprovacions de salut desades i esdeveniments de serveis en aquesta màquina."
 }

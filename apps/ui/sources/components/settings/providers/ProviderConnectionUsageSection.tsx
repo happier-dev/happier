@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { ProviderUsageSourceV1 } from '@happier-dev/protocol/providers/contributions';
 import type { ProviderConnectedAccountUsageSourceV1 } from '@happier-dev/protocol/rpc/providers';
+import type { PluginLocalizedStringV2 } from '@happier-dev/protocol/plugins/contributions/public-types';
 import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { SavedSecretSlotBindingsV1 } from '@happier-dev/protocol/providers/settings/v1';
 import { readSavedSecretSlotBindingIdAtScopeV1, resolveSavedSecretSlotBindingIdV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
@@ -69,6 +70,7 @@ export const ProviderConnectionUsageSection = React.memo(function ProviderConnec
     onChooseBillingKey: ((slotId: string, event?: unknown) => void) | null;
     /** Null when the connection has no API key slot or the selected machine belongs to another Account. */
     onChooseApiKey: ((event?: unknown) => void) | null;
+    localizeText?: (value: PluginLocalizedStringV2) => string;
 }>) {
     const router = useRouter();
     const { refreshProviderConnectionUsage } = useProviderActionClient(props.serverId);
@@ -76,7 +78,7 @@ export const ProviderConnectionUsageSection = React.memo(function ProviderConnec
         scope: props.scope, connectionId: props.connectionId, connectedAccountSource: props.connectedAccountSource, machineId: props.machineId,
         identity: props.identity, secretBindings: props.secretBindings, active: props.active, invoke: refreshProviderConnectionUsage,
     });
-    const { secretBindings, machineId } = props;
+    const { secretBindings, machineId, localizeText } = props;
     const isBillingKeySaved = React.useCallback(
         (slotId: string) => readSavedSecretSlotBindingIdAtScopeV1(secretBindings, null, slotId) !== null,
         [secretBindings],
@@ -87,8 +89,8 @@ export const ProviderConnectionUsageSection = React.memo(function ProviderConnec
         isBillingSlotBound: (slotId) => machineId
             ? resolveSavedSecretSlotBindingIdV1(secretBindings, machineId, slotId) !== null
             : isBillingKeySaved(slotId),
-        view: usage.view,
-    }), [props.sources, props.connectedAccountPlanLabel, machineId, secretBindings, isBillingKeySaved, usage.view]);
+        view: usage.view, localizeText,
+    }), [props.sources, props.connectedAccountPlanLabel, machineId, secretBindings, isBillingKeySaved, usage.view, localizeText]);
     const approvalHref = usage.pendingApproval?.href ?? null;
     const onOpenApproval = React.useMemo(
         () => approvalHref ? () => router.pushRetainingCurrent(approvalHref as never) : null,

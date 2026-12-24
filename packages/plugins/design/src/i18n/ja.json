@@ -148,5 +148,16 @@
   "plugins.design.actions.system.blocks.delete.confirm": "再利用できるデザインブロックを削除しますか？",
   "plugins.design.actions.work.insert-block.confirm": "再利用できるデザインブロックを挿入しますか？",
   "plugins.design.actions.work.insert-image.confirm": "デザインシステムの画像を挿入しますか？",
-  "plugins.design.actions.work.refresh-block.confirm": "再利用できるデザインブロックを更新しますか？"
+  "plugins.design.actions.work.refresh-block.confirm": "再利用できるデザインブロックを更新しますか？",
+  "plugins.design.text.removeBackground": "背景を削除",
+  "plugins.design.text.post": "投稿",
+  "plugins.design.text.ask": "質問する",
+  "plugins.design.text.import": "インポート",
+  "plugins.design.text.keepImproving": "改善を続ける",
+  "plugins.design.text.updateLink": "リンクを更新",
+  "plugins.design.text.propose": "提案する",
+  "plugins.design.text.why": "理由",
+  "plugins.design.text.designIllustrations": "デザインのイラスト",
+  "plugins.design.text.panelRun": "パネルの実行",
+  "plugins.design.text.designPanel": "デザインパネル"
 }

@@ -50,5 +50,6 @@
   "plugins.devcontainer.text.replacesThisContainerAndRunsTheReviewed": "Substitui este contêiner e executa os hooks de configuração revisados do host e do contêiner filho.",
   "plugins.devcontainer.text.executeDevcontainerEnrollment": "Executar o cadastro do Devcontainer",
   "plugins.devcontainer.text.openADevcontainerChannel": "Abrir um canal de Devcontainer",
-  "plugins.devcontainer.text.writeDevcontainerEnrollmentPayload": "Gravar os dados de cadastro do Devcontainer"
+  "plugins.devcontainer.text.writeDevcontainerEnrollmentPayload": "Gravar os dados de cadastro do Devcontainer",
+  "plugins.devcontainer.text.rebuild": "Reconstruir"
 }

@@ -37,5 +37,18 @@
   "plugins.machineCrabbox.text.readCoordinatorSignInInstructions": "Lire les instructions de connexion au coordinateur",
   "plugins.machineCrabbox.text.askYourCrabboxCoordinatorOperatorForIts": "Demande à l’opérateur de ton coordinateur Crabbox son URL, l’espace de noms de l’organisation et un jeton bearer du coordinateur.",
   "plugins.machineCrabbox.text.enterThatCoordinatorUrlAndNamespaceThen": "Saisis l’URL et l’espace de noms de ce coordinateur, puis colle le jeton ici.",
-  "plugins.machineCrabbox.text.useACoordinatorUserOrSharedOperator": "Utilise un jeton d’utilisateur du coordinateur ou un jeton d’opérateur partagé, pas une clé API de fournisseur cloud."
+  "plugins.machineCrabbox.text.useACoordinatorUserOrSharedOperator": "Utilise un jeton d’utilisateur du coordinateur ou un jeton d’opérateur partagé, pas une clé API de fournisseur cloud.",
+  "plugins.machineCrabbox.text.approveThisCrabboxOperationQuestion": "Approuver cette opération Crabbox ?",
+  "plugins.machineCrabbox.text.operateTheReviewedCoordinatorLeaseUsingIts": "Gérer la réservation vérifiée du coordinateur avec la connexion sélectionnée et les identifiants SSH de l’hôte.",
+  "plugins.machineCrabbox.text.deleteThisCrabboxLeaseQuestion": "Supprimer cette réservation Crabbox ?",
+  "plugins.machineCrabbox.text.deleteThisExactLeaseAndItsNon": "Supprime précisément cette réservation et son système de fichiers non conservé.",
+  "plugins.machineCrabbox.text.deleteLease": "Supprimer la réservation",
+  "plugins.machineCrabbox.text.operateTheReviewedNativeLeaseUsingIts": "Gérer la réservation vérifiée chez le fournisseur avec la connexion sélectionnée et les identifiants SSH de l’hôte.",
+  "plugins.machineCrabbox.text.requestNativeCleanupOfThisExactLease": "Demande au fournisseur de nettoyer précisément cette réservation. Ses ressources de calcul et son système de fichiers non conservé seront perdus une fois la suppression terminée.",
+  "plugins.machineCrabbox.text.buildThisPreparedCrabboxImageQuestion": "Construire cette image Crabbox préparée ?",
+  "plugins.machineCrabbox.text.runTheReviewedCliInstallationAndSetup": "Exécute l’installation de la CLI et la configuration vérifiées dans un environnement de build vierge du fournisseur. Les options cloud entraînent des frais du fournisseur.",
+  "plugins.machineCrabbox.text.deleteThisPreparedCrabboxImageQuestion": "Supprimer cette image Crabbox préparée ?",
+  "plugins.machineCrabbox.text.buildThisPreparedCrabboxCloudImageQuestion": "Construire cette image cloud Crabbox préparée ?",
+  "plugins.machineCrabbox.text.createACleanNativeBuilderAndReusable": "Crée un environnement de build vierge chez le fournisseur et une image réutilisable. Des frais du fournisseur s’appliquent.",
+  "plugins.machineCrabbox.text.deleteThisPreparedCrabboxCloudImageQuestion": "Supprimer cette image cloud Crabbox préparée ?"
 }

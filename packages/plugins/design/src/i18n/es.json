@@ -148,5 +148,16 @@
   "plugins.design.actions.system.blocks.delete.confirm": "¿Eliminar el bloque de diseño reutilizable?",
   "plugins.design.actions.work.insert-block.confirm": "¿Insertar el bloque de diseño reutilizable?",
   "plugins.design.actions.work.insert-image.confirm": "¿Insertar una imagen de un sistema de diseño?",
-  "plugins.design.actions.work.refresh-block.confirm": "¿Actualizar el bloque de diseño reutilizable?"
+  "plugins.design.actions.work.refresh-block.confirm": "¿Actualizar el bloque de diseño reutilizable?",
+  "plugins.design.text.removeBackground": "Quitar fondo",
+  "plugins.design.text.post": "Publicación",
+  "plugins.design.text.ask": "Preguntar",
+  "plugins.design.text.import": "Importar",
+  "plugins.design.text.keepImproving": "Seguir mejorando",
+  "plugins.design.text.updateLink": "Actualizar enlace",
+  "plugins.design.text.propose": "Proponer",
+  "plugins.design.text.why": "Por qué",
+  "plugins.design.text.designIllustrations": "Ilustraciones de diseño",
+  "plugins.design.text.panelRun": "Ejecución del panel",
+  "plugins.design.text.designPanel": "Panel de diseño"
 }

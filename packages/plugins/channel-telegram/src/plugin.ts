@@ -287,7 +287,7 @@ function createTelegramPluginDefinition() {
       confirmation: {
         title: { key: 'plugins.channelTelegram.text.removeTelegramWebhookQuestion', fallback: 'Remove Telegram webhook?' },
         body: { key: 'plugins.channelTelegram.text.telegramWillStopDeliveringNewUpdatesTo', fallback: 'Telegram will stop delivering new updates to the current webhook. Pending updates will not be discarded.' },
-        confirmLabel: 'Remove webhook',
+        confirmLabel: { key: 'plugins.channelTelegram.text.removeWebhook', fallback: 'Remove webhook' },
       },
       inputHints: {
         title: { key: 'channels.telegram.remediation.title', fallback: 'Remove Telegram webhook' },

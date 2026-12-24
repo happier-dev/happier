@@ -58,5 +58,11 @@
   "plugins.railway.logs.runtime": "Читать журналы работы выбранного Railway",
   "plugins.railway.picker.type.project": "Проект Railway",
   "plugins.railway.picker.type.environment": "Окружение Railway",
-  "plugins.railway.picker.type.service": "Сервис Railway"
+  "plugins.railway.picker.type.service": "Сервис Railway",
+  "plugins.deployRailway.text.memoryLimit": "Лимит памяти",
+  "plugins.deployRailway.text.n05GbPerService": "0,5 GB на сервис",
+  "plugins.deployRailway.text.forSmallAppsThatCanSleepWhen": "Для небольших приложений, которые могут засыпать при простое",
+  "plugins.deployRailway.text.includedResourceUsage": "Включённое использование ресурсов",
+  "plugins.deployRailway.text.subscriptionFeeCountsTowardResourceUsage": "Абонентская плата засчитывается в счёт использования ресурсов",
+  "plugins.deployRailway.text.useAServiceNameOf32Characters": "Название сервиса — не длиннее 32 символов."
 }

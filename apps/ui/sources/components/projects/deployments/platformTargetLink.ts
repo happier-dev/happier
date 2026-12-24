@@ -12,6 +12,7 @@ import {
   type DeploymentTargetContributionV1,
   type DeploymentTargetLinkProviderContentV1,
 } from '@happier-dev/protocol/plugins/contributions/v2';
+import { resolveDeploymentTargetPlansTextV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargets';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { ConnectedAccountActionFormSelectionV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import type { AgentConnectedAccountPurposeTeamResourceDefault } from '@happier-dev/protocol/account/settings/connected-services';
@@ -34,8 +35,9 @@ import { readDeploymentRefusal, type DeploymentActionOutcome } from './deploymen
  * holds no catalog of its own: every fact here is the descriptor's.
  */
 type DeclaredCreateResourceField = NonNullable<Extract<DeploymentTargetContributionV1, { role: 'runtime' }>['createResourceField']>;
-type CreateResourceField = Readonly<Omit<DeclaredCreateResourceField, 'label' | 'parent'> & {
+type CreateResourceField = Readonly<Omit<DeclaredCreateResourceField, 'label' | 'nameRule' | 'parent'> & {
   label: string;
+  nameRule?: Readonly<Omit<NonNullable<DeclaredCreateResourceField['nameRule']>, 'description'> & { description: string }> | undefined;
   parent?: Readonly<Omit<NonNullable<DeclaredCreateResourceField['parent']>, 'label' | 'scopeLabel'> & {
     label: string;
     scopeLabel: string;
@@ -152,11 +154,13 @@ export function readDeploymentPlatformTargets(
       const createCredential = text(createId) && createAction ? readPluginActionCredentialPurposeV1(manifest, createId) : null;
       const resourceField = target.createResourceField;
       const parent = resourceField?.parent;
+      const nameRule = resourceField?.nameRule;
       const create = text(createId) && record(createAction) && createCredential ? {
         localId: createId,
         actionId: formatQualifiedPluginActionId({ pluginId: manifest.id, localId: createId }),
         ...createCredential,
         ...(resourceField ? { resourceField: { ...resourceField, label: words(resourceField.label),
+          nameRule: nameRule ? { ...nameRule, description: words(nameRule.description) } : undefined,
           parent: parent ? { ...parent, label: words(parent.label),
             scopeLabel: words(parent.scopeLabel) } : undefined } } : {}),
         fields: readFields(createAction),
@@ -190,7 +194,7 @@ export function readDeploymentPlatformTargets(
             return normalized?.role === 'runtime' ? {
               ...(normalized.accepts === undefined ? {} : { accepts: normalized.accepts }),
               ...(normalized.needs === undefined ? {} : { needs: normalized.needs }),
-              ...(normalized.plans?.length ? { plans: normalized.plans } : {}),
+              ...(target.plans?.length ? { plans: resolveDeploymentTargetPlansTextV1(target.plans, words) } : {}),
               ...(promoteAction ? { promote: { consequence: readPlatformActionConsequence(actions, promoteAction.localId) } } : {}),
               ...(normalized.gitSource ? { gitSource: normalized.gitSource } : {}),
               ...(normalized.generatedDomains ? { generatedDomains: true as const } : {}),

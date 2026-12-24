@@ -33,7 +33,7 @@ type Coordinates = ReturnType<typeof readRailwayCoordinates>;
 // https://docs.railway.com/services#constraints
 // https://docs.railway.com/infrastructure-as-code/reference#services
 export const serviceCreateResourceField = { existingPath: 'providerEnvironment', namePath: 'resourceName', label: { key: 'bundledPlugins.shared.service', fallback: 'Service' },
-  nameRule: { maxLength: 32, description: 'Use a service name of 32 characters or fewer.' } } as const;
+  nameRule: { maxLength: 32, description: { key: 'plugins.deployRailway.text.useAServiceNameOf32Characters', fallback: 'Use a service name of 32 characters or fewer.' } } } as const;
 type CreateInput = Omit<DeploymentTargetCreateInputV1, 'providerEnvironment'> & { providerEnvironment: RailwayCreateEnvironment };
 const createService = `mutation CreateGitService($input: ServiceCreateInput!) {
   serviceCreate(input: $input) { id projectId name }

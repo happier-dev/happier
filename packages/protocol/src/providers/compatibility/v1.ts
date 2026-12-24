@@ -4,6 +4,7 @@ import { AgentModelOptionValueIdSchema } from '../../models/descriptor.js';
 
 import { ConnectedAccountServiceKeyIngressSchema } from '../../connect/connectedServiceBindings.js';
 import { checkUniqueSessionEnvName, SessionEnvOverlayEntryV1Schema } from '../../spawn/envOverlay.js';
+import { PluginLocalizedStringV2Schema } from '../../plugins/contributions/publicTypes.js';
 import { ProviderCredentialFormatKindV1Schema } from '../credentials/v1.js';
 import {
   PROVIDER_WIRE_PROTOCOL_LIMITS_V1,
@@ -107,7 +108,7 @@ export const AgentProviderRequirementsV1Schema = lazyZodSchema(() => z.strictObj
   materialization: z.enum(['spawnEnv', 'engineConfig', 'configFile']),
   applyPolicy: ModelSelectionApplyPolicySchema,
   /** Additional model selections consumed by this Agent's Provider binding adapter. */
-  modelRoles: z.optional(z.array(z.strictObject({ id: z.string(), title: z.string() }))),
+  modelRoles: z.optional(z.array(z.strictObject({ id: z.string(), title: PluginLocalizedStringV2Schema }))),
   supportsFreeformModelIds: z.boolean(),
   /** Applies the selected Provider model's canonical reasoning_effort option. */
   supportsReasoningEffort: z.optional(z.literal(true)),

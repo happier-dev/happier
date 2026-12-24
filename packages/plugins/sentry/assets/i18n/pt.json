@@ -331,5 +331,6 @@
   "plugins.sentry.text.openSentry": "Abrir o Sentry",
   "plugins.sentry.text.createAnInternalIntegrationOrPersonalAuth": "Crie um token de autenticação pessoal ou de integração interna na sua própria implantação do Sentry.",
   "plugins.sentry.text.pasteTheTokenAndEnterTheUrl": "Cole o token e insira a URL dessa mesma implantação.",
-  "plugins.sentry.text.readSentryAuthenticationInstructions": "Ler as instruções de autenticação do Sentry"
+  "plugins.sentry.text.readSentryAuthenticationInstructions": "Ler as instruções de autenticação do Sentry",
+  "plugins.sentry.text.archive": "Arquivar"
 }

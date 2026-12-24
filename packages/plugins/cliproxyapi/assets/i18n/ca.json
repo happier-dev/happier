@@ -9,5 +9,7 @@
   "managedPurpose.devin.title": "Compte o grup de Devin",
   "managedPurpose.unavailable.sdkRegistration": "La passarel·la encara no pot fer servir aquests comptes. Fes-los servir amb el seu propi agent.",
   "plugin.cliproxyapi.description": "Fa servir models d’una passarel·la CLIProxyAPI externa o detectada localment.",
-  "managedPurpose.openrouter.title": "Compte de la clau d’API d’OpenRouter"
+  "managedPurpose.openrouter.title": "Compte de la clau d’API d’OpenRouter",
+  "plugins.cliproxyapi.text.cliproxyapiGateway": "Passarel·la de CLIProxyAPI",
+  "plugins.cliproxyapi.text.servesCliproxyapiModelsThroughTheCredentialBroker": "Ofereix models de CLIProxyAPI a través de l’intermediari de credencials."
 }

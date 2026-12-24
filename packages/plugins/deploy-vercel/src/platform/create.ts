@@ -29,7 +29,7 @@ function unknownOutcome(): never {
 // https://vercel.com/docs/errors/error-list#project-name-validation
 export const projectCreateResourceField = { existingPath: 'projectId', namePath: 'resourceName', label: { key: 'bundledPlugins.shared.project', fallback: 'Project' },
   nameRule: { maxLength: 100, pattern: String.raw`^(?!.*---)[a-z0-9._](?:[a-z0-9._-]*[a-z0-9._])?(?![\s\S])`,
-    description: 'Use up to 100 lowercase letters, digits, periods, underscores or dashes. Avoid dashes at either end and three consecutive dashes.' } } as const;
+    description: { key: 'plugins.deployVercel.text.useUpTo100LowercaseLettersDigits', fallback: 'Use up to 100 lowercase letters, digits, periods, underscores or dashes. Avoid dashes at either end and three consecutive dashes.' } } } as const;
 
 /** Native resource creation with optional vendor-owned Git linking; never deploy or probe after dispatch.
  * https://vercel.com/docs/rest-api/projects/create-a-new-project (2026-11-12).

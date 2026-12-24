@@ -11,7 +11,7 @@ import {
 } from '@happier-dev/plugin-sdk/protocol';
 
 export const S3_DESTINATION_ADDRESSING_OPTIONS = [
-  { value: 'auto', label: 'Automatic' }, { value: 'dns', label: 'Virtual hosted' }, { value: 'path', label: 'Path style' },
+  { value: 'auto', label: { key: 'bundledPlugins.backupDestinations.text.automatic', fallback: 'Automatic' } }, { value: 'dns', label: { key: 'bundledPlugins.backupDestinations.text.virtualHosted', fallback: 'Virtual hosted' } }, { value: 'path', label: { key: 'bundledPlugins.backupDestinations.text.pathStyle', fallback: 'Path style' } },
 ] as const;
 export type S3DestinationConfig = {
   endpoint: string; bucket: string; prefix: string;

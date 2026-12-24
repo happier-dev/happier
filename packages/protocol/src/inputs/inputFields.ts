@@ -603,6 +603,11 @@ export type InputFieldHint = z.infer<typeof InputFieldHintSchema>;
 export const InputHintsSchema = CanonicalInputHintsSchemas.hintsSchema;
 export type InputHints = z.infer<typeof InputHintsSchema>;
 
+/** A plugin's own fields as declared or projected: every text may name its translation. `normalizeInputHintsText` gives the reader's words. */
+export const LocalizedInputHintsSchema = lazyZodSchema(() =>
+  createInputHintsSchemas(PluginLocalizedStringV2Schema, InputOptionValueSchema).hintsSchema);
+export type LocalizedInputHints = z.infer<typeof LocalizedInputHintsSchema>;
+
 /**
  * Review-only approval presentation hints may declare strict descendant labels
  * beneath a declared `json` parent while preserving duplicate-path, non-JSON

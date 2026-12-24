@@ -331,5 +331,6 @@
   "plugins.sentry.text.openSentry": "開啟 Sentry",
   "plugins.sentry.text.createAnInternalIntegrationOrPersonalAuth": "在你自己的 Sentry 部署中建立內部整合權杖或個人驗證權杖。",
   "plugins.sentry.text.pasteTheTokenAndEnterTheUrl": "貼上權杖，並輸入同一個部署的 URL。",
-  "plugins.sentry.text.readSentryAuthenticationInstructions": "閱讀 Sentry 驗證說明"
+  "plugins.sentry.text.readSentryAuthenticationInstructions": "閱讀 Sentry 驗證說明",
+  "plugins.sentry.text.archive": "封存"
 }

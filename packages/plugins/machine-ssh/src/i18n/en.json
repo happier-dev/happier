@@ -4,5 +4,7 @@
   "plugin.machineSsh.name": "SSH workspaces",
   "plugin.machineSsh.description": "Folders on an existing SSH host",
   "plugins.machineSsh.text.remoteHost": "Remote Host",
-  "plugins.machineSsh.text.opensshFileTransfer": "OpenSSH file transfer"
+  "plugins.machineSsh.text.opensshFileTransfer": "OpenSSH file transfer",
+  "plugins.machineSsh.text.useThisSshHostQuestion": "Use this SSH host?",
+  "plugins.machineSsh.text.happierUsesTheSelectedRemoteHostTo": "Happier uses the selected Remote Host to access this workspace."
 }

@@ -4,5 +4,7 @@
   "plugin.machineSsh.name": "Espais de treball SSH",
   "plugin.machineSsh.description": "Carpetes en un amfitrió SSH existent",
   "plugins.machineSsh.text.remoteHost": "Amfitrió remot",
-  "plugins.machineSsh.text.opensshFileTransfer": "Transferència de fitxers amb OpenSSH"
+  "plugins.machineSsh.text.opensshFileTransfer": "Transferència de fitxers amb OpenSSH",
+  "plugins.machineSsh.text.useThisSshHostQuestion": "Vols fer servir aquest amfitrió SSH?",
+  "plugins.machineSsh.text.happierUsesTheSelectedRemoteHostTo": "Happier fa servir l’amfitrió remot seleccionat per accedir a aquest espai de treball."
 }

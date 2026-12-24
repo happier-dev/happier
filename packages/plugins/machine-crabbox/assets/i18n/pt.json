@@ -37,5 +37,18 @@
   "plugins.machineCrabbox.text.readCoordinatorSignInInstructions": "Ler as instruções de login do coordenador",
   "plugins.machineCrabbox.text.askYourCrabboxCoordinatorOperatorForIts": "Peça ao operador do seu coordenador Crabbox a URL, o namespace da organização e um bearer token do coordenador.",
   "plugins.machineCrabbox.text.enterThatCoordinatorUrlAndNamespaceThen": "Insira a URL e o namespace desse coordenador e cole o token aqui.",
-  "plugins.machineCrabbox.text.useACoordinatorUserOrSharedOperator": "Use um token de usuário do coordenador ou um token de operador compartilhado, não uma chave de API de um provedor de nuvem."
+  "plugins.machineCrabbox.text.useACoordinatorUserOrSharedOperator": "Use um token de usuário do coordenador ou um token de operador compartilhado, não uma chave de API de um provedor de nuvem.",
+  "plugins.machineCrabbox.text.approveThisCrabboxOperationQuestion": "Aprovar esta operação do Crabbox?",
+  "plugins.machineCrabbox.text.operateTheReviewedCoordinatorLeaseUsingIts": "Opera a reserva revisada do coordenador usando a conexão selecionada e a credencial SSH guardada no host.",
+  "plugins.machineCrabbox.text.deleteThisCrabboxLeaseQuestion": "Excluir esta reserva do Crabbox?",
+  "plugins.machineCrabbox.text.deleteThisExactLeaseAndItsNon": "Exclui exatamente esta reserva e os arquivos dela que não são retidos.",
+  "plugins.machineCrabbox.text.deleteLease": "Excluir reserva",
+  "plugins.machineCrabbox.text.operateTheReviewedNativeLeaseUsingIts": "Opera a reserva revisada no provedor usando a conexão selecionada e a credencial SSH guardada no host.",
+  "plugins.machineCrabbox.text.requestNativeCleanupOfThisExactLease": "Pede ao provedor que remova exatamente esta reserva. A computação e os arquivos não retidos serão perdidos quando a exclusão terminar.",
+  "plugins.machineCrabbox.text.buildThisPreparedCrabboxImageQuestion": "Criar esta imagem preparada do Crabbox?",
+  "plugins.machineCrabbox.text.runTheReviewedCliInstallationAndSetup": "Executa a instalação da CLI e a configuração revisadas em uma máquina de build limpa. As opções na nuvem geram cobranças do provedor.",
+  "plugins.machineCrabbox.text.deleteThisPreparedCrabboxImageQuestion": "Excluir esta imagem preparada do Crabbox?",
+  "plugins.machineCrabbox.text.buildThisPreparedCrabboxCloudImageQuestion": "Criar esta imagem de nuvem preparada do Crabbox?",
+  "plugins.machineCrabbox.text.createACleanNativeBuilderAndReusable": "Cria uma máquina de build limpa e uma imagem reutilizável. Há cobranças do provedor.",
+  "plugins.machineCrabbox.text.deleteThisPreparedCrabboxCloudImageQuestion": "Excluir esta imagem de nuvem preparada do Crabbox?"
 }

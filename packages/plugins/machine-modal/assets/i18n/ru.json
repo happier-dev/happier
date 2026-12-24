@@ -40,5 +40,6 @@
   "plugins.machineModal.text.openModalApiTokens": "Открыть токены API Modal",
   "plugins.machineModal.text.openYourWorkspaceSettingsInTheModal": "Откройте настройки рабочего пространства в [Modal Dashboard].",
   "plugins.machineModal.text.createAnApiTokenThenPasteIts": "Создайте токен API, затем вставьте сюда его идентификатор и секрет.",
-  "plugins.machineModal.text.useTheApiTokenIdAkAnd": "Используйте идентификатор (ak-…) и секрет (as-…) токена API, а не прокси-токен Web Function."
+  "plugins.machineModal.text.useTheApiTokenIdAkAnd": "Используйте идентификатор (ak-…) и секрет (as-…) токена API, а не прокси-токен Web Function.",
+  "plugins.machineModal.text.endSandbox": "Завершить песочницу"
 }

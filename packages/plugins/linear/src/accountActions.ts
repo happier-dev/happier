@@ -85,7 +85,7 @@ export const LINEAR_ACCOUNT_ACTIONS = {
         surfaces: sources.operations.create.declaration.surfaces, dangerLevel: 'writesRemote', changesAccount: true,
         confirmation: {
           title: { key: 'plugins.linear.text.createThisLinearIssueQuestion', fallback: 'Create this Linear issue?' },
-          confirmLabel: 'Create issue',
+          confirmLabel: { key: 'plugins.linear.text.createIssue', fallback: 'Create issue' },
           inputFields: [
             { path: 'instance.locator.displayLabel', title: { key: 'bundledPlugins.shared.source', fallback: 'Source' } },
             { path: 'kindId', title: { key: 'bundledPlugins.shared.type', fallback: 'Type' } },
@@ -103,7 +103,7 @@ export const LINEAR_ACCOUNT_ACTIONS = {
         surfaces: sources.operations.edit.declaration.surfaces, dangerLevel: 'writesRemote',
         confirmation: {
           title: { key: 'plugins.linear.text.editThisLinearIssueQuestion', fallback: 'Edit this Linear issue?' },
-          confirmLabel: 'Save changes',
+          confirmLabel: { key: 'bundledPlugins.shared.saveChanges', fallback: 'Save changes' },
           inputFields: [
             { path: 'lastKnownLocator.displayPath', title: { key: 'bundledPlugins.shared.issue', fallback: 'Issue' } },
             { path: 'instance.locator.displayLabel', title: { key: 'bundledPlugins.shared.source', fallback: 'Source' } },
@@ -130,7 +130,7 @@ export const LINEAR_ACCOUNT_ACTIONS = {
         surfaces: sources.operations.transition.declaration.surfaces, dangerLevel: 'writesRemote',
         confirmation: {
           title: { key: 'plugins.linear.text.changeThisLinearIssuesStateQuestion', fallback: 'Change this Linear issue’s state?' },
-          confirmLabel: 'Change state',
+          confirmLabel: { key: 'plugins.linear.text.changeState', fallback: 'Change state' },
           inputFields: [
             { path: 'lastKnownLocator.displayPath', title: { key: 'bundledPlugins.shared.issue', fallback: 'Issue' } },
             { path: 'instance.locator.displayLabel', title: { key: 'bundledPlugins.shared.source', fallback: 'Source' } },
@@ -150,7 +150,7 @@ export const LINEAR_ACCOUNT_ACTIONS = {
         surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'], dangerLevel: 'writesRemote', changesAccount: true,
         confirmation: {
           title: { key: 'plugins.linear.text.publishThisCommentInLinearQuestion', fallback: 'Publish this comment in Linear?' },
-          confirmLabel: 'Publish comment',
+          confirmLabel: { key: 'plugins.linear.text.publishComment', fallback: 'Publish comment' },
           inputFields: [
             { path: 'lastKnownLocator.displayPath', title: { key: 'bundledPlugins.shared.issue', fallback: 'Issue' } },
             { path: 'instance.locator.displayLabel', title: { key: 'bundledPlugins.shared.source', fallback: 'Source' } },

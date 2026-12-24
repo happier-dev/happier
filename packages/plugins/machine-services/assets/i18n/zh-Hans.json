@@ -178,5 +178,9 @@
   "machineServices.events.deploymentReceiptChanged.title": "部署或域名已更改",
   "machineServices.events.deploymentReceiptChanged.description": "部署或其对外服务的域名已更改。",
   "machineServices.events.folderFileArrived.title": "文件已到达文件夹",
-  "machineServices.events.folderFileArrived.description": "被监视的文件夹收到了一个已写入完成的文件。"
+  "machineServices.events.folderFileArrived.description": "被监视的文件夹收到了一个已写入完成的文件。",
+  "plugins.machineServices.text.certificate": "证书",
+  "plugins.machineServices.text.heartbeat": "心跳",
+  "plugins.machineServices.text.machineServices": "机器服务",
+  "plugins.machineServices.text.savedHealthChecksAndServiceEventsOn": "这台机器上已保存的健康检查和服务事件。"
 }

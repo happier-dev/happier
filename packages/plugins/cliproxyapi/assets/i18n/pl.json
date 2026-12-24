@@ -9,5 +9,7 @@
   "managedPurpose.devin.title": "Konto lub pula Devin",
   "managedPurpose.unavailable.sdkRegistration": "Brama nie może jeszcze używać tych kont. Użyj ich w ich własnym agencie.",
   "plugin.cliproxyapi.description": "Używa modeli z zewnętrznej lub lokalnie wykrytej bramy CLIProxyAPI.",
-  "managedPurpose.openrouter.title": "Konto klucza API OpenRouter"
+  "managedPurpose.openrouter.title": "Konto klucza API OpenRouter",
+  "plugins.cliproxyapi.text.cliproxyapiGateway": "Brama CLIProxyAPI",
+  "plugins.cliproxyapi.text.servesCliproxyapiModelsThroughTheCredentialBroker": "Udostępnia modele CLIProxyAPI przez pośrednika danych uwierzytelniających."
 }

@@ -148,5 +148,16 @@
   "plugins.design.actions.system.blocks.delete.confirm": "Удалить многоразовый блок Design?",
   "plugins.design.actions.work.insert-block.confirm": "Вставить многоразовый блок Design?",
   "plugins.design.actions.work.insert-image.confirm": "Вставить изображение из дизайн-системы?",
-  "plugins.design.actions.work.refresh-block.confirm": "Обновить многоразовый блок Design?"
+  "plugins.design.actions.work.refresh-block.confirm": "Обновить многоразовый блок Design?",
+  "plugins.design.text.removeBackground": "Удалить фон",
+  "plugins.design.text.post": "Публикация",
+  "plugins.design.text.ask": "Спросить",
+  "plugins.design.text.import": "Импортировать",
+  "plugins.design.text.keepImproving": "Продолжить улучшать",
+  "plugins.design.text.updateLink": "Обновить ссылку",
+  "plugins.design.text.propose": "Предложить",
+  "plugins.design.text.why": "Почему",
+  "plugins.design.text.designIllustrations": "Иллюстрации Design",
+  "plugins.design.text.panelRun": "Запуск панели",
+  "plugins.design.text.designPanel": "Группа дизайнеров"
 }

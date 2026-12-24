@@ -168,7 +168,7 @@ export const DEVCONTAINER_PLUGIN = definePlugin({
       } },
     'install-runtime': { changesAccount: true, title: { key: 'plugins.devcontainer.actions.install-runtime', fallback: 'Install container runtime' }, scopes: ['machine'], surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
       execution: { target: 'daemon' }, dangerLevel: 'writesLocal',
-      confirmation: { title: { key: 'plugins.devcontainer.text.installTheContainerRuntimeOnThisComputerQuestion', fallback: 'Install the container runtime on this computer?' }, confirmLabel: 'Install' },
+      confirmation: { title: { key: 'plugins.devcontainer.text.installTheContainerRuntimeOnThisComputerQuestion', fallback: 'Install the container runtime on this computer?' }, confirmLabel: { key: 'bundledPlugins.shared.install', fallback: 'Install' } },
       inputSchema: RuntimeRepairInputSchema, resultSchema: defineProtocolJsonValue(),
       async run(input, context) {
         // The host validates this JSON input against the recipe-owned mode schema.
@@ -179,7 +179,7 @@ export const DEVCONTAINER_PLUGIN = definePlugin({
       inputSchema: defineProtocolObject({ runtime: DevcontainerRuntimeSchema }, { policy: 'closed' }),
       resultSchema: defineProtocolLiteral(null) },
     'install-cli': { changesAccount: true, title: { key: 'plugins.devcontainer.actions.install-cli', fallback: 'Install Dev Containers CLI' }, scopes: ['machine'], surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], execution: { target: 'daemon' }, dangerLevel: 'writesLocal',
-      confirmation: { title: { key: 'plugins.devcontainer.text.installDevContainersCliOnThisComputerQuestion', fallback: 'Install Dev Containers CLI on this computer?' }, confirmLabel: 'Install' },
+      confirmation: { title: { key: 'plugins.devcontainer.text.installDevContainersCliOnThisComputerQuestion', fallback: 'Install Dev Containers CLI on this computer?' }, confirmLabel: { key: 'bundledPlugins.shared.install', fallback: 'Install' } },
       inputSchema: DEVCONTAINER_ROLE_SCHEMAS.checkInput, resultSchema: defineProtocolLiteral(null),
       async run(_input, context) { await context.services.managedServices.dependencies.ensure(devcontainerDependencyId, { signal: context.signal }); return null; } },
     options: { ...defaults, title: { key: 'plugins.devcontainer.actions.options', fallback: 'Review Devcontainer effects' }, dangerLevel: 'safe',
@@ -238,7 +238,7 @@ export const DEVCONTAINER_PLUGIN = definePlugin({
         return podman.available ? podman : docker;
       } },
     acquire: { ...defaults, title: { key: 'plugins.devcontainer.actions.acquire', fallback: 'Realize Devcontainer child' }, dangerLevel: 'writesLocal', inputSchema: DEVCONTAINER_ROLE_SCHEMAS.acquireInput,
-      confirmation: { title: { key: 'plugins.devcontainer.text.createDevcontainer', fallback: 'Create Devcontainer' }, body: { key: 'plugins.devcontainer.text.runsTheReviewedHostAndChildSetup', fallback: 'Runs the reviewed host and child setup hooks on this controller.' }, confirmLabel: 'Create' },
+      confirmation: { title: { key: 'plugins.devcontainer.text.createDevcontainer', fallback: 'Create Devcontainer' }, body: { key: 'plugins.devcontainer.text.runsTheReviewedHostAndChildSetup', fallback: 'Runs the reviewed host and child setup hooks on this controller.' }, confirmLabel: { key: 'bundledPlugins.shared.create', fallback: 'Create' } },
       resultSchema: DEVCONTAINER_RECONCILIATION_SCHEMAS.result,
       async run(input, context) { try {
         return await (await provider(context, input.launch)).acquire({ ...input.launch,
@@ -271,7 +271,7 @@ export const DEVCONTAINER_PLUGIN = definePlugin({
         catch (error) { return { kind: 'unknown' as const, code: code(error) }; }
       } },
     destroy: { ...defaults, title: { key: 'plugins.devcontainer.actions.destroy', fallback: 'Delete exact Devcontainer installation' }, dangerLevel: 'destructive',
-      confirmation: { title: { key: 'plugins.devcontainer.text.deleteDevcontainer', fallback: 'Delete Devcontainer' }, body: { key: 'plugins.devcontainer.text.deletesThisContainerPreservingBindMountedSources', fallback: 'Deletes this container, preserving bind-mounted sources and named volumes.' }, confirmLabel: 'Delete' },
+      confirmation: { title: { key: 'plugins.devcontainer.text.deleteDevcontainer', fallback: 'Delete Devcontainer' }, body: { key: 'plugins.devcontainer.text.deletesThisContainerPreservingBindMountedSources', fallback: 'Deletes this container, preserving bind-mounted sources and named volumes.' }, confirmLabel: { key: 'bundledPlugins.shared.delete', fallback: 'Delete' } },
       inputSchema: DEVCONTAINER_RECONCILIATION_SCHEMAS.destroyInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) {
         const operation = 'resource' in input ? input.resource : input.nativeOperation;
@@ -279,7 +279,7 @@ export const DEVCONTAINER_PLUGIN = definePlugin({
         try { return await (await provider(context, { runtime: selection.runtime })).destroy(operation); }
         catch (error) { return { kind: 'unknown' as const, code: code(error) }; } } },
     rebuild: { ...defaults, title: { key: 'plugins.devcontainer.actions.rebuild', fallback: 'Rebuild exact Devcontainer installation' }, dangerLevel: 'destructive',
-      confirmation: { title: { key: 'plugins.devcontainer.text.rebuildDevcontainer', fallback: 'Rebuild Devcontainer' }, body: { key: 'plugins.devcontainer.text.replacesThisContainerAndRunsTheReviewed', fallback: 'Replaces this container and runs the reviewed host and child setup hooks.' }, confirmLabel: 'Rebuild' },
+      confirmation: { title: { key: 'plugins.devcontainer.text.rebuildDevcontainer', fallback: 'Rebuild Devcontainer' }, body: { key: 'plugins.devcontainer.text.replacesThisContainerAndRunsTheReviewed', fallback: 'Replaces this container and runs the reviewed host and child setup hooks.' }, confirmLabel: { key: 'plugins.devcontainer.text.rebuild', fallback: 'Rebuild' } },
       inputSchema: DEVCONTAINER_ROLE_SCHEMAS.rebuildInput, resultSchema: DEVCONTAINER_ROLE_SCHEMAS.rebuildResult,
       async run(input, context) { return (await provider(context, input.resource)).rebuild(input.resource, input.reviewedEffectDigest, input.guestHome); } },
     reconcile: { ...defaults, title: { key: 'plugins.devcontainer.actions.reconcile', fallback: 'Observe Devcontainer replacement' }, dangerLevel: 'safe',

@@ -164,6 +164,8 @@
   "plugins.triage.surface.actions.subject.deploymentReceipt": "デプロイ",
   "plugins.triage.surface.actions.subject.deploymentEnvironment": "環境",
   "plugins.triage.surface.actions.subject.workflowRun": "ワークフローの実行",
+  "plugins.triage.surface.actions.fixDeploy": "このデプロイを修正",
+  "plugins.triage.surface.actions.setUpDeployment": "セットアップする",
   "plugins.triage.surface.actions.investigateRun": "この実行を調査",
   "plugins.triage.surface.actions.workspace.referenceOnly": "作業コピーなし",
   "plugins.triage.surface.actions.workspace.repository": "自分が選ぶプロジェクト",
@@ -1213,5 +1215,14 @@
   "plugins.triage.text.readAReview": "レビューを1件読み取る",
   "plugins.triage.approval.configured.sendTitle": "このセッションに送信しますか？",
   "plugins.triage.approval.configured.sendBody": "このエントリーとアクションの指示を、下のセッションに送信します。そのエージェントがそこで受け取り、新しいセッションは開始されません。",
-  "plugins.triage.approval.configured.sendConfirm": "送信"
+  "plugins.triage.approval.configured.sendConfirm": "送信",
+  "plugins.triage.text.changeStatus": "ステータスを変更",
+  "plugins.triage.text.deleteTask": "タスクを削除",
+  "plugins.triage.text.linkTask": "タスクをリンク",
+  "plugins.triage.text.applyChange": "変更を適用",
+  "plugins.triage.text.prepareReview": "レビューを準備",
+  "plugins.triage.text.startSession": "セッションを開始",
+  "plugins.triage.text.startReview": "レビューを開始",
+  "plugins.triage.text.createTask": "タスクを作成",
+  "plugins.triage.text.view": "表示"
 }

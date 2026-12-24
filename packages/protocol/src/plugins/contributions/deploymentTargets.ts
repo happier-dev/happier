@@ -12,7 +12,7 @@ import { embedProtocolJsonSchema, normalizePluginJsonSchema, pluginJsonValuesEqu
 import { PluginContributionLocalIdSchema } from '../contributionIdentity.js';
 import { PluginActionIconV2Schema } from '../actions/vocabulary.js';
 import type { PluginActionContributionV2 } from '../actions/v2.js';
-import { PluginJsonSchemaV2Schema, PluginLocalizedStringV2Schema, type PluginJsonSchemaV2 } from './publicTypes.js';
+import { PluginJsonSchemaV2Schema, PluginLocalizedStringV2Schema, resolvePluginLocalizedStringV2Text, type PluginJsonSchemaV2, type PluginLocalizedStringV2 } from './publicTypes.js';
 import { isRecursivelyClosedPluginJsonSchemaV2 } from './jsonSchema.js';
 import { DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import type { PluginResourceContributionV2 } from './v2.js';
@@ -81,27 +81,45 @@ export function createDeploymentTargetDataV1Schema<TAction extends z.ZodMiniType
     });
 }
 
-const planText = () => z.string().check(z.refine(value => !containsPriceTextV1(value), 'Declare a price as `price`.'));
-const planFactLabel = () => planText().check(z.refine(label => label.trim().toLowerCase() !== 'price', 'Declare the price as `price`.'));
+const statesNoPrice = (value: PluginLocalizedStringV2) => !containsPriceTextV1(resolvePluginLocalizedStringV2Text(value));
+
+/** The one plan shape. `title` is the platform's own plan name; every other text is the plugin's words. */
+function createDeploymentTargetPlanSchema<TText extends z.ZodMiniType<PluginLocalizedStringV2>>(textSchema: TText) {
+    const text = z.clone(textSchema).check(z.refine(statesNoPrice, 'Declare a price as `price`.'));
+    const label = z.clone(text).check(z.refine(value => resolvePluginLocalizedStringV2Text(value).trim().toLowerCase() !== 'price',
+        'Declare the price as `price`.'));
+    return z.strictObject({
+        id: local(), title: z.string().check(z.refine(statesNoPrice, 'Declare a price as `price`.')),
+        price: z.optional(ProviderAmountV1Schema),
+        // A fact states a price only as a ProviderAmountV1 `price`, which the shared cost presenter prints.
+        facts: z.array(z.union([
+            z.strictObject({ label, value: text }),
+            z.strictObject({ label, price: ProviderAmountV1Schema }),
+        ])),
+        included: z.optional(z.array(text)),
+        source: z.strictObject({ url: z.url(), checkedAt: z.iso.date() }),
+    });
+}
 
 /** Dated display facts, not executable billing rules or live price quotes. The price is data the shared cost presenter prints. */
-export const DeploymentTargetPlanV1Schema = lazyZodSchema(() => z.strictObject({
-    id: local(), title: planText(),
-    price: z.optional(ProviderAmountV1Schema),
-    // A fact states a price only as a ProviderAmountV1 `price`, which the shared cost presenter prints.
-    facts: z.array(z.union([
-        z.strictObject({ label: planFactLabel(), value: planText() }),
-        z.strictObject({ label: planFactLabel(), price: ProviderAmountV1Schema }),
-    ])),
-    included: z.optional(z.array(planText())),
-    source: z.strictObject({ url: z.url(), checkedAt: z.iso.date() }),
-}));
+export const DeploymentTargetPlanV1Schema = lazyZodSchema(() => createDeploymentTargetPlanSchema(z.string()));
+export type DeploymentTargetPlanV1 = z.infer<typeof DeploymentTargetPlanV1Schema>;
+/** A plugin's plans as declared: their texts may name a translation. */
+const DeploymentTargetDeclaredPlanV1Schema = lazyZodSchema(() => createDeploymentTargetPlanSchema(PluginLocalizedStringV2Schema));
+
+/** Declared plans in one reader's words; without a reader's own resolver, in the author's. */
+export function resolveDeploymentTargetPlansTextV1(plans: readonly z.infer<typeof DeploymentTargetDeclaredPlanV1Schema>[],
+    text: (value: PluginLocalizedStringV2) => string = value => resolvePluginLocalizedStringV2Text(value)): DeploymentTargetPlanV1[] {
+    return plans.map(plan => ({ ...plan,
+        facts: plan.facts.map(fact => 'price' in fact ? { ...fact, label: text(fact.label) } : { label: text(fact.label), value: text(fact.value) }),
+        ...(plan.included ? { included: plan.included.map(text) } : {}) }));
+}
 
 const descriptorFields = () => ({
     ...deploymentTargetFitFieldsV1(),
     id: local(), title: PluginLocalizedStringV2Schema, description: z.optional(PluginLocalizedStringV2Schema),
     icon: PluginActionIconV2Schema, targetKind: local(),
-    plans: z.optional(z.array(DeploymentTargetPlanV1Schema)),
+    plans: z.optional(z.array(DeploymentTargetDeclaredPlanV1Schema)),
     targetSchema: closedSchema, linkSchema: closedSchema, nativeSelectorSchema: DeploymentTargetNativeSelectorSchemaV1,
 });
 
@@ -148,7 +166,7 @@ export function describeDeploymentTargetGitCreateV1(source: z.infer<typeof Deplo
 const DeploymentTargetCreateNameRuleV1Schema = lazyZodSchema(() => z.strictObject({
     pattern: z.optional(z.string()),
     maxLength: z.optional(z.number().check(z.int(), z.positive())),
-    description: z.string().check(z.minLength(1)),
+    description: PluginLocalizedStringV2Schema,
 }));
 
 export function deploymentTargetRoleWithNativeSelectorV1(base: PluginJsonSchemaV2, selection: PluginJsonSchemaV2,
@@ -156,7 +174,8 @@ export function deploymentTargetRoleWithNativeSelectorV1(base: PluginJsonSchemaV
     const { $schema: _dialect, ...operand } = normalizePluginJsonSchema(selection);
     // The overlay shares the base's closed operand set. Only the name adds a constraint.
     const nameProperties = createNameRule && Object.fromEntries(
-        Object.keys(base.properties ?? {}).map(key => [key, key === 'resourceName' ? { type: 'string', ...createNameRule } : {}] as const));
+        Object.keys(base.properties ?? {}).map(key => [key, key === 'resourceName' ? { type: 'string', ...createNameRule,
+            description: resolvePluginLocalizedStringV2Text(createNameRule.description) } : {}] as const));
     return { ...base, properties: { ...base.properties, providerEnvironment: {
         type: 'object', properties: { kind: { const: 'native', type: 'string' },
             selection: embedProtocolJsonSchema(operand, ['properties', 'providerEnvironment', 'properties', 'selection']) },

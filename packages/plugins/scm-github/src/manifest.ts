@@ -646,7 +646,7 @@ function createGithubPlugin(): GithubPlugin {
       operation: TRIAGE_REVIEW_WORKSPACE_OPERATION_V1,
       confirmation: {
         title: { key: 'plugins.scmGithub.text.prepareGithubReviewWorkspace', fallback: 'Prepare GitHub review workspace' },
-        confirmLabel: 'Prepare workspace',
+        confirmLabel: { key: 'bundledPlugins.shared.prepareWorkspace', fallback: 'Prepare workspace' },
         inputFields: [
           { path: 'lastKnownLocator.routingToken', title: { key: 'bundledPlugins.shared.repository', fallback: 'Repository' } },
           { path: 'instance.locator.displayLabel', title: { key: 'bundledPlugins.shared.connectedAccount', fallback: 'Connected Account' } },

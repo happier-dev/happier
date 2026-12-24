@@ -16,7 +16,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { PluginProjectionSourceV2Schema, PluginProjectionBrandAssetV2Schema } from './pluginCatalogPresentation.js';
 export { PluginProjectionSourceV2Schema, PluginProjectionBrandAssetV2Schema,
   type PluginProjectionSourceV2, type PluginProjectionBrandAssetV2 } from './pluginCatalogPresentation.js';
-import { InputHintsSchema, InputPathSchema } from '../inputs/inputFields.js';
+import { InputPathSchema, LocalizedInputHintsSchema } from '../inputs/inputFields.js';
 import { InputPredicateSchema } from '../inputs/inputPredicates.js';
 import { WidgetConnectedAccountPurposeBindingV1Schema } from '../widgets/widgetConnectedAccountPurposeBindingV1.js';
 import { WidgetSizeDeclarationV1Schema } from '../widgets/widgetPresentationV1.js';
@@ -70,9 +70,7 @@ export {
 
 import {
   ActionInputHintsSchema,
-  ActionInputOptionValueSchema,
   ActionInputPathSchema,
-  createActionInputHintsSchemas,
 } from '../actions/actionInputHints.js';
 import { ActionOperationDeclarationV1Schema } from '../actions/operations/v1.js';
 import { ActionReturnsContentV1Schema, ActionToolExposureSchema } from '../actions/metadata.js';
@@ -1364,12 +1362,7 @@ export type PluginProjectedAgentV2 = z.infer<typeof PluginProjectedAgentV2Schema
  * while UI presentation resolves these values through the projected plugin
  * translation bundle rather than the daemon's execution normalization.
  */
-const PluginProjectedActionInputHintsSchemasV2 = createActionInputHintsSchemas(
-  PluginLocalizedStringV2Schema,
-  ActionInputOptionValueSchema,
-);
-export const PluginProjectedActionInputHintsV2Schema =
-  PluginProjectedActionInputHintsSchemasV2.hintsSchema;
+export const PluginProjectedActionInputHintsV2Schema = LocalizedInputHintsSchema;
 export type PluginProjectedActionInputHintsV2 = z.infer<
   typeof PluginProjectedActionInputHintsV2Schema
 >;
@@ -2234,7 +2227,7 @@ const PluginProjectedUiGenericEntryShapeV2Schema = lazyZodSchema(() => (<T exten
   widgetAreas: zMini.optional(PluginUiWidgetAreaDeclarationsV1Schema),
   routeAliases: zMini.optional(PluginUiAppPageRouteAliasesV1Schema),
   failureActions: zMini.optional(PluginUiFailureActionsBindingV1Schema),
-  inputs: zMini.optional(InputHintsSchema),
+  inputs: zMini.optional(LocalizedInputHintsSchema),
   inputSchema: zMini.optional(PluginJsonSchemaV2Schema),
   sessionInputPath: zMini.optional(InputPathSchema),
   headerInputPath: zMini.optional(InputPathSchema),

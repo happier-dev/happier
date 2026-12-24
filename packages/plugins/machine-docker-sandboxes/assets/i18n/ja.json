@@ -80,5 +80,8 @@
   "plugins.machineDockerSandboxes.text.writeDockerSandboxBootstrapFile": "Docker Sandboxのブートストラップファイルを書き込む",
   "plugins.machineDockerSandboxes.text.createDockerPersonalAccessToken": "Docker の個人用アクセストークンを作成",
   "plugins.machineDockerSandboxes.text.useADockerPersonalAccessTokenWith": "Read 権限を持つ Docker の個人用アクセストークンを使用してください。",
-  "plugins.machineDockerSandboxes.text.selectAllowCloudSandboxesAccessToAlso": "Docker のクラウドも使用する場合は、Allow Cloud Sandboxes access を選択してください。"
+  "plugins.machineDockerSandboxes.text.selectAllowCloudSandboxesAccessToAlso": "Docker のクラウドも使用する場合は、Allow Cloud Sandboxes access を選択してください。",
+  "plugins.machineDockerSandboxes.text.personalAccessToken": "個人アクセス トークン",
+  "plugins.machineDockerSandboxes.text.signIn": "サインイン",
+  "plugins.machineDockerSandboxes.text.signOut": "サインアウト"
 }

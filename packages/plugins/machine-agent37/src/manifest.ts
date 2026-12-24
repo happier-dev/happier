@@ -79,7 +79,7 @@ export const PLUGIN = definePlugin({
   connectedAccountDescriptors: { [ACCOUNT_ID]: {
     declaration: { title: 'Agent37', ui: { category: 'cloud-machines' }, authentication: {
       account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'token', modes: [{
-        id: 'token', title: 'API key', kind: 'manual', apiKey: true, outcomeReconciliation: 'none', credentialOrigin: 'authentication',
+        id: 'token', title: { key: 'bundledPlugins.shared.apiKey', fallback: 'API key' }, kind: 'manual', apiKey: true, outcomeReconciliation: 'none', credentialOrigin: 'authentication',
         browserReachability: 'unreachable',
         setup: { url: 'https://www.agent37.com/dashboard', createKeyTitle: { key: 'plugins.machineAgent37.text.openAgent37ApiKeys', fallback: 'Open Agent37 API keys' },
           checklist: [{ key: 'plugins.machineAgent37.text.openApiKeysInTheAgent37Dashboard', fallback: 'Open API keys in the [Agent37 dashboard].' }, { key: 'plugins.machineAgent37.text.chooseAnExistingSavedSecretForThe', fallback: 'Choose an existing Saved Secret for the API key, or enter a new key.' }],

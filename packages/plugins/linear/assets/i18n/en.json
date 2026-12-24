@@ -204,5 +204,9 @@
   "plugins.linear.create.field.body": "Description",
   "plugins.linear.text.inLinearOpenSettingsAccountSecurityAccess": "In [Linear], open Settings > Account > Security & Access and create a personal API key.",
   "plugins.linear.text.giveItReadAccessTheTeamsYou": "Give it Read access, the teams you need, and the write permissions for the issue and comment actions you want to use.",
-  "plugins.linear.text.openLinear": "Open Linear"
+  "plugins.linear.text.openLinear": "Open Linear",
+  "plugins.linear.text.createIssue": "Create issue",
+  "plugins.linear.text.changeState": "Change state",
+  "plugins.linear.text.publishComment": "Publish comment",
+  "plugins.linear.text.personalApiKey": "Personal API key"
 }

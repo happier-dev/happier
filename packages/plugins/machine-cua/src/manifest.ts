@@ -248,7 +248,7 @@ export const CUA_PLUGIN = definePlugin({
         [installAction]: { changesAccount: true, scopes: ['machine'], surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], execution: { target: 'daemon' },
             title: { key: 'plugins.machine.cua.actions.install', fallback: 'Install Cua' }, dangerLevel: 'writesLocal',
             confirmation: { title: { key: 'plugins.machineCua.text.installCuaOnThisComputerQuestion', fallback: 'Install Cua on this computer?' },
-                body: { key: 'plugins.machineCua.text.downloadTheVerifiedOfficialCuaCliRelease', fallback: 'Download the verified official Cua CLI release for this computer. Native runtime dependencies and their licenses remain separate; this does not elevate privileges or configure virtualization.' }, confirmLabel: 'Install' },
+                body: { key: 'plugins.machineCua.text.downloadTheVerifiedOfficialCuaCliRelease', fallback: 'Download the verified official Cua CLI release for this computer. Native runtime dependencies and their licenses remain separate; this does not elevate privileges or configure virtualization.' }, confirmLabel: { key: 'bundledPlugins.shared.install', fallback: 'Install' } },
             inputSchema: schemas.checkInput, resultSchema: defineProtocolLiteral(null),
             async run(_input, context) {
                 await context.services.managedServices.dependencies.ensure(dependencyId, { signal: context.signal });

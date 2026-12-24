@@ -15,5 +15,8 @@
   "plugins.analyticsViews.text.createThisDataViewQuestion": "Create this Data View?",
   "plugins.analyticsViews.text.updateThisDataViewQuestion": "Update this Data View?",
   "plugins.analyticsViews.text.letHappierCloudReadThisDataViewsQuestion": "Let Happier Cloud read this Data View’s source and any database login you approve?",
-  "plugins.analyticsViews.text.addThisDataViewToTheBoardQuestion": "Add this Data View to the Board?"
+  "plugins.analyticsViews.text.addThisDataViewToTheBoardQuestion": "Add this Data View to the Board?",
+  "plugins.analyticsViews.text.dataView": "Data View",
+  "plugins.analyticsViews.text.period": "Period",
+  "plugins.analyticsViews.text.queryParameters": "Query parameters"
 }

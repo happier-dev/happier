@@ -79,16 +79,16 @@ const deploymentTargets = { workers: { statusIntervalMs: cloudflareDeploymentSta
         },
         "facts": [
           {
-            "label": "Requests",
-            "value": "100,000 a day"
+            "label": { key: 'bundledPlugins.shared.requests', fallback: "Requests" },
+            "value": { key: 'bundledPlugins.deployCloudflare.text.n100000ADay', fallback: "100,000 a day" }
           },
           {
-            "label": "CPU time",
-            "value": "10 ms per invocation"
+            "label": { key: 'bundledPlugins.deployCloudflare.text.cpuTime', fallback: "CPU time" },
+            "value": { key: 'bundledPlugins.deployCloudflare.text.n10MsPerInvocation', fallback: "10 ms per invocation" }
           }
         ],
         "included": [
-          "No data transfer charges"
+          { key: 'bundledPlugins.deployCloudflare.text.noDataTransferCharges', fallback: "No data transfer charges" }
         ],
         "source": {
           "url": "https://developers.cloudflare.com/workers/platform/pricing/",
@@ -105,15 +105,15 @@ const deploymentTargets = { workers: { statusIntervalMs: cloudflareDeploymentSta
         },
         "facts": [
           {
-            "label": "Requests",
-            "value": "10M a month"
+            "label": { key: 'bundledPlugins.shared.requests', fallback: "Requests" },
+            "value": { key: 'bundledPlugins.deployCloudflare.text.n10mAMonth', fallback: "10M a month" }
           },
           {
-            "label": "CPU time",
-            "value": "30M ms a month"
+            "label": { key: 'bundledPlugins.deployCloudflare.text.cpuTime', fallback: "CPU time" },
+            "value": { key: 'bundledPlugins.deployCloudflare.text.n30mMsAMonth', fallback: "30M ms a month" }
           },
           {
-            "label": "Extra requests",
+            "label": { key: 'bundledPlugins.deployCloudflare.text.extraRequests', fallback: "Extra requests" },
             "price": {
               "amount": "0.30",
               "currency": "USD",
@@ -121,7 +121,7 @@ const deploymentTargets = { workers: { statusIntervalMs: cloudflareDeploymentSta
             }
           },
           {
-            "label": "Extra CPU time",
+            "label": { key: 'bundledPlugins.deployCloudflare.text.extraCpuTime', fallback: "Extra CPU time" },
             "price": {
               "amount": "0.02",
               "currency": "USD",
@@ -130,8 +130,8 @@ const deploymentTargets = { workers: { statusIntervalMs: cloudflareDeploymentSta
           }
         ],
         "included": [
-          "No data transfer charges",
-          "Pages Functions usage included in Workers billing"
+          { key: 'bundledPlugins.deployCloudflare.text.noDataTransferCharges', fallback: "No data transfer charges" },
+          { key: 'bundledPlugins.deployCloudflare.text.pagesFunctionsUsageIncludedInWorkersBilling', fallback: "Pages Functions usage included in Workers billing" }
         ],
         "source": {
           "url": "https://developers.cloudflare.com/workers/platform/pricing/",
@@ -162,22 +162,22 @@ const deploymentTargets = { workers: { statusIntervalMs: cloudflareDeploymentSta
           },
           "facts": [
             {
-              "label": "Builds",
-              "value": "500 a month"
+              "label": { key: 'bundledPlugins.deployCloudflare.text.builds', fallback: "Builds" },
+              "value": { key: 'bundledPlugins.deployCloudflare.text.n500AMonth', fallback: "500 a month" }
             },
             {
-              "label": "At a time",
-              "value": "1 build"
+              "label": { key: 'bundledPlugins.deployCloudflare.text.atATime', fallback: "At a time" },
+              "value": { key: 'bundledPlugins.deployCloudflare.text.n1Build', fallback: "1 build" }
             },
             {
-              "label": "Projects",
-              "value": "100 per account"
+              "label": { key: 'bundledPlugins.deployCloudflare.text.projects', fallback: "Projects" },
+              "value": { key: 'bundledPlugins.deployCloudflare.text.n100PerAccount', fallback: "100 per account" }
             }
           ],
           "included": [
-            "Custom domains",
-            "Preview deployments",
-            "Functions billed separately as Workers"
+            { key: 'bundledPlugins.deployCloudflare.text.customDomains', fallback: "Custom domains" },
+            { key: 'bundledPlugins.shared.previewDeployments', fallback: "Preview deployments" },
+            { key: 'bundledPlugins.deployCloudflare.text.functionsBilledSeparatelyAsWorkers', fallback: "Functions billed separately as Workers" }
           ],
           "source": {
             "url": "https://developers.cloudflare.com/pages/platform/limits/",

@@ -29,5 +29,7 @@
   "plugins.machineCoder.text.readCoderCliAuthenticationInstructions": "Anleitung zur Coder-CLI-Authentifizierung lesen",
   "plugins.machineCoder.text.openYourCoderDeploymentAndCreateA": "Öffne dein Coder-Deployment und erstelle ein Token für den Benutzer, dem diese Workspaces gehören sollen.",
   "plugins.machineCoder.text.enterTheDeploymentUrlAndPasteThe": "Gib die Deployment-URL ein und füge das Benutzer-Token ein.",
-  "plugins.machineCoder.text.useThisAfterInstallingCoderOnYour": "Verwende dies, nachdem du Coder auf deinem Rechner installiert hast. Happier erstellt den ersten Administrator, meldet sich an und bewahrt nur das zurückgegebene Sitzungstoken unter „Verbundene Dienste“ auf. Dein Passwort bleibt bei Coder."
+  "plugins.machineCoder.text.useThisAfterInstallingCoderOnYour": "Verwende dies, nachdem du Coder auf deinem Rechner installiert hast. Happier erstellt den ersten Administrator, meldet sich an und bewahrt nur das zurückgegebene Sitzungstoken unter „Verbundene Dienste“ auf. Dein Passwort bleibt bei Coder.",
+  "plugins.machineCoder.text.manageThisCoderWorkspaceQuestion": "Diesen Coder-Workspace verwalten?",
+  "plugins.machineCoder.text.coderTemplatesControlComputeStorageAndBilling": "Coder-Vorlagen bestimmen Rechenleistung, Speicher und Abrechnung. Beim Löschen wird Coder angewiesen, diesen Workspace zu zerstören."
 }

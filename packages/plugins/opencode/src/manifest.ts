@@ -103,7 +103,7 @@ export const OPENCODE_PLUGIN = definePlugin({
           account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
           defaultModeId: 'token',
           modes: [{
-            id: 'token', kind: 'manual', title: 'OpenCode Go API key', apiKey: true,
+            id: 'token', kind: 'manual', title: { key: 'bundledPlugins.opencode.text.opencodeGoApiKey', fallback: 'OpenCode Go API key' }, apiKey: true,
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             browserReachability: 'unreachable', outcomeReconciliation: 'none',
             fields: [{ id: 'token', title: { key: 'bundledPlugins.opencode.text.opencodeGoApiKey', fallback: 'OpenCode Go API key' }, secret: true, schema: { type: 'string', minLength: 1 } }],

@@ -331,5 +331,6 @@
   "plugins.sentry.text.openSentry": "Otwórz Sentry",
   "plugins.sentry.text.createAnInternalIntegrationOrPersonalAuth": "Utwórz token uwierzytelniający integracji wewnętrznej lub osobisty we własnym wdrożeniu Sentry.",
   "plugins.sentry.text.pasteTheTokenAndEnterTheUrl": "Wklej token i wpisz adres URL tego samego wdrożenia.",
-  "plugins.sentry.text.readSentryAuthenticationInstructions": "Przeczytaj instrukcje uwierzytelniania Sentry"
+  "plugins.sentry.text.readSentryAuthenticationInstructions": "Przeczytaj instrukcje uwierzytelniania Sentry",
+  "plugins.sentry.text.archive": "Zarchiwizuj"
 }

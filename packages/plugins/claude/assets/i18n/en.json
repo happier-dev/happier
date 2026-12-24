@@ -85,5 +85,8 @@
   "plugins.claude.text.readClaudeSetupTokenInstructions": "Read Claude setup-token instructions",
   "plugins.claude.text.onTheComputerYouWillImportFrom": "On the computer you will import from, run claude auth login and sign in with your Claude subscription.",
   "plugins.claude.text.chooseThatComputerInHappierToImport": "Choose that computer in Happier to import its saved Claude Code login.",
-  "plugins.claude.text.readClaudeCodeLoginInstructions": "Read Claude Code login instructions"
+  "plugins.claude.text.readClaudeCodeLoginInstructions": "Read Claude Code login instructions",
+  "plugins.claude.text.fast": "Fast",
+  "plugins.claude.text.default": "Default",
+  "plugins.claude.text.strongest": "Strongest"
 }

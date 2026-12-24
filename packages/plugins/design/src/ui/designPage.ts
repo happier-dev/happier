@@ -27,12 +27,12 @@ export const designPlacements = [
         container: 'appPage', target: { kind: 'project' }, renderer: DESIGN_PROJECT_RENDERER },
     { id: DESIGN_DETAILS_ID, title: { key: 'plugins.design.text.design', fallback: 'Design' }, container: 'detailsTab', target: { kind: 'session' },
         renderer: DESIGN_PAGE_RENDERER, instancePolicy: 'multiple' },
-    { id: DESIGN_PANEL_CARD_ID, title: DESIGN_PANEL_CARD_TITLE, container: 'widget', target: { kind: 'session' },
+    { id: DESIGN_PANEL_CARD_ID, title: { key: 'plugins.design.text.designPanel', fallback: DESIGN_PANEL_CARD_TITLE }, container: 'widget', target: { kind: 'session' },
         description: { key: 'plugins.design.panelCard.description', fallback: 'Follow a design panel’s run in the session you choose.' },
         renderer: DESIGN_PAGE_RENDERER, sizeDeclaration: { sizes: ['medium', 'wide', 'large'], defaultSize: 'large' },
         inputs: { fields: [
             { path: 'session', title: 'Session', widget: 'json', required: true, inputType: { hostType: 'session' } },
-            { path: 'panelRunId', title: 'Panel run', widget: 'text' },
+            { path: 'panelRunId', title: { key: 'plugins.design.text.panelRun', fallback: 'Panel run' }, widget: 'text' },
         ] },
         inputSchema: { type: 'object', additionalProperties: false, required: ['session'], properties: {
             session: { type: 'object', additionalProperties: false, required: ['serverId', 'sessionId'],

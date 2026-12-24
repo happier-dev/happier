@@ -48,5 +48,6 @@
   "plugins.channelTelegram.text.aTelegramChatMessageObservedThroughThe": "透過所選頻道輪詢觀察到的 Telegram 聊天訊息。",
   "plugins.channelTelegram.text.openTelegramBotfatherAndSendNewbotTo": "開啟 [Telegram BotFather]，傳送 /newbot 建立機器人，或選取現有的機器人。",
   "plugins.channelTelegram.text.copyTheBotApiTokenIssuedBy": "複製 BotFather 核發的機器人 API 權杖，並貼到這裡。",
-  "plugins.channelTelegram.text.openTelegramBotfather": "開啟 Telegram BotFather"
+  "plugins.channelTelegram.text.openTelegramBotfather": "開啟 Telegram BotFather",
+  "plugins.channelTelegram.text.removeWebhook": "移除 Webhook"
 }

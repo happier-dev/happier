@@ -21,7 +21,7 @@ describe('headless widget catalog projection', () => {
                   widgetAreas: [{ name: 'pinned', contextSchema: { type: 'object' } }] },
                 { sizeDeclaration: { sizes: ['small', 'medium', 'wide', 'full', 'tall', 'large'], defaultSize: 'medium' }, id: 'app', container: 'widget', target: { kind: 'app' }, renderer: 'content', title: { key: 'widget.app', fallback: 'App widget' } },
                 { sizeDeclaration: { sizes: ['small', 'medium', 'wide', 'full', 'tall', 'large'], defaultSize: 'medium' }, id: 'session', container: 'widget', target: { kind: 'session' }, renderer: 'content', title: 'Session widget', sessionInputPath: 'session',
-                  inputs: { fields: [{ path: 'session', title: 'Session', widget: 'select', optionsSourceId: 'sessions.list' }] }, inputSchema: { type: 'object', properties: { session: { type: 'object' } } } },
+                  inputs: { fields: [{ path: 'session', title: { key: 'widget.session', fallback: 'Session' }, widget: 'select', optionsSourceId: 'sessions.list' }] }, inputSchema: { type: 'object', properties: { session: { type: 'object' } } } },
             ], renderers: [{ id: 'content', kind: 'declarative', root: { kind: 'text', text: 'Widget' }, documentSource: { kind: 'resource', resourceId: 'document' } }] } },
         }), { sourceProvenance: 'registryCustodied' });
         if (!parsed.ok) throw new Error(JSON.stringify(parsed.diagnostics));
@@ -48,7 +48,7 @@ describe('headless widget catalog projection', () => {
         ]));
         expect(readCliWidgetCatalogProjectionV1(projection).filter(candidate => candidate.surface)).toMatchObject([
             { key: `${pluginId}/app`, title: 'App widget', target: 'app', availability: 'available', documentSource: { kind: 'resource', resourceId: 'document' } },
-            { key: `${pluginId}/session`, title: 'Session widget', target: 'session', availability: 'available', documentSource: { kind: 'resource', resourceId: 'document' } },
+            { key: `${pluginId}/session`, title: 'Session widget', fields: [{ path: 'session', title: 'Session' }], target: 'session', availability: 'available', documentSource: { kind: 'resource', resourceId: 'document' } },
         ]);
         const surface = { serverId: 'home', accountId: 'account', owner: { kind: 'pluginArea', pluginId, pageId: 'overview', area: 'pinned' } } as const;
         const entries = Object.values(projection.familiesById.pluginUi?.entriesById ?? {});

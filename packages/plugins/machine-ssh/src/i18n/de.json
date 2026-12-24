@@ -4,5 +4,7 @@
   "plugin.machineSsh.name": "SSH-Arbeitsbereiche",
   "plugin.machineSsh.description": "Ordner auf einem vorhandenen SSH-Host",
   "plugins.machineSsh.text.remoteHost": "Remote-Host",
-  "plugins.machineSsh.text.opensshFileTransfer": "OpenSSH-Dateiübertragung"
+  "plugins.machineSsh.text.opensshFileTransfer": "OpenSSH-Dateiübertragung",
+  "plugins.machineSsh.text.useThisSshHostQuestion": "Diesen SSH-Host verwenden?",
+  "plugins.machineSsh.text.happierUsesTheSelectedRemoteHostTo": "Happier greift über den ausgewählten Remote-Host auf diesen Arbeitsbereich zu."
 }

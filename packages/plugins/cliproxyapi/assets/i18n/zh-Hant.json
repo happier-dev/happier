@@ -9,5 +9,7 @@
   "managedPurpose.devin.title": "Devin 帳戶或帳戶集區",
   "managedPurpose.unavailable.sdkRegistration": "閘道暫時無法使用這些帳號。請改用它們自己的代理。",
   "plugin.cliproxyapi.description": "使用外部或在本機偵測到的 CLIProxyAPI 閘道所提供的模型。",
-  "managedPurpose.openrouter.title": "OpenRouter API 金鑰帳戶"
+  "managedPurpose.openrouter.title": "OpenRouter API 金鑰帳戶",
+  "plugins.cliproxyapi.text.cliproxyapiGateway": "CLIProxyAPI 閘道",
+  "plugins.cliproxyapi.text.servesCliproxyapiModelsThroughTheCredentialBroker": "透過憑證代理提供 CLIProxyAPI 模型。"
 }

@@ -3,7 +3,8 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { PluginJsonSchemaV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { PluginProjectionV2 } from '@happier-dev/protocol';
-import { InputHintsSchema } from '@happier-dev/protocol/inputs/inputFields';
+import { LocalizedInputHintsSchema, normalizeInputHintsText } from '@happier-dev/protocol/inputs/inputFields';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { InputPathSchema } from '@happier-dev/protocol/inputs/inputPredicates';
 import { defineProtocolArray } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { PluginUiSurfaceBindingV1Schema } from '@happier-dev/protocol/plugins/contributions/ui/surfaceRegistry';
@@ -54,7 +55,7 @@ export function readCliWidgetCatalogProjectionV1(projection: PluginProjectionV2)
     };
     const installed = selectedWidgets.flatMap(entry => {
         const title = display.safeParse(entry.display);
-        const inputs = InputHintsSchema.safeParse(entry.inputs);
+        const inputs = LocalizedInputHintsSchema.safeParse(entry.inputs);
         const inputSchema = PluginJsonSchemaV2Schema.safeParse(entry.inputSchema);
         const sessionInputPath = InputPathSchema.safeParse(entry.sessionInputPath);
         const headerInputPath = InputPathSchema.safeParse(entry.headerInputPath);
@@ -79,13 +80,14 @@ export function readCliWidgetCatalogProjectionV1(projection: PluginProjectionV2)
         // complete installed descriptor for validating what the Board stores.
         const hostedFallback = state === 'fallback' && entry.renderer !== null && typeof entry.renderer === 'object'
             && Reflect.get(entry.renderer, 'kind') === 'hostedWeb';
+        const inputHints = inputs.success ? normalizeInputHintsText(inputs.data, resolvePluginLocalizedStringV2Text) : undefined;
         return [{ surface: entry.binding.surface, key: buildQualifiedPluginContributionKey(entry.binding.surface),
             sizeDeclaration: sizeDeclaration.data,
             ...(publicPresentation.success ? { publicPresentation: publicPresentation.data } : {}),
             ...(documentSource?.success ? { documentSource: documentSource.data } : {}),
             title: title.data.title ?? title.data.developerFallback ?? entry.binding.surface.localId,
-            fields: inputs.success ? inputs.data.fields : [],
-            ...(inputs.success ? { inputs: inputs.data } : {}),
+            fields: inputHints?.fields ?? [],
+            ...(inputHints ? { inputs: inputHints } : {}),
             ...(inputSchema.success ? { inputSchema: inputSchema.data } : {}),
             ...(sessionInputPath.success ? { sessionInputPath: sessionInputPath.data } : {}),
             ...(headerInputPath.success ? { headerInputPath: headerInputPath.data } : {}),

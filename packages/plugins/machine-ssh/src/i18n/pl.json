@@ -4,5 +4,7 @@
   "plugin.machineSsh.name": "Obszary robocze SSH",
   "plugin.machineSsh.description": "Foldery na istniejącym hoście SSH",
   "plugins.machineSsh.text.remoteHost": "Zdalny host",
-  "plugins.machineSsh.text.opensshFileTransfer": "Przesyłanie plików przez OpenSSH"
+  "plugins.machineSsh.text.opensshFileTransfer": "Przesyłanie plików przez OpenSSH",
+  "plugins.machineSsh.text.useThisSshHostQuestion": "Użyć tego hosta SSH?",
+  "plugins.machineSsh.text.happierUsesTheSelectedRemoteHostTo": "Happier używa wybranego zdalnego hosta, aby uzyskać dostęp do tego obszaru roboczego."
 }

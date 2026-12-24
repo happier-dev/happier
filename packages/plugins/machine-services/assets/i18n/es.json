@@ -178,5 +178,9 @@
   "machineServices.events.deploymentReceiptChanged.title": "Despliegue o dominio modificado",
   "machineServices.events.deploymentReceiptChanged.description": "Cambió el despliegue o el dominio que lo sirve.",
   "machineServices.events.folderFileArrived.title": "Archivo llegado a la carpeta",
-  "machineServices.events.folderFileArrived.description": "Una carpeta vigilada recibió un archivo cuya escritura terminó."
+  "machineServices.events.folderFileArrived.description": "Una carpeta vigilada recibió un archivo cuya escritura terminó.",
+  "plugins.machineServices.text.certificate": "Certificado",
+  "plugins.machineServices.text.heartbeat": "Latido",
+  "plugins.machineServices.text.machineServices": "Servicios de la máquina",
+  "plugins.machineServices.text.savedHealthChecksAndServiceEventsOn": "Comprobaciones de estado guardadas y eventos de los servicios en esta máquina."
 }

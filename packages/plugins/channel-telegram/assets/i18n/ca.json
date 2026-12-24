@@ -48,5 +48,6 @@
   "plugins.channelTelegram.text.aTelegramChatMessageObservedThroughThe": "Un missatge d’un xat de Telegram observat mitjançant el sondeig de Canals seleccionat.",
   "plugins.channelTelegram.text.openTelegramBotfatherAndSendNewbotTo": "Obre [BotFather de Telegram] i envia /newbot per crear un bot, o selecciona un bot existent.",
   "plugins.channelTelegram.text.copyTheBotApiTokenIssuedBy": "Copia el token de l’API del bot que ha emès BotFather i enganxa’l aquí.",
-  "plugins.channelTelegram.text.openTelegramBotfather": "Obre BotFather de Telegram"
+  "plugins.channelTelegram.text.openTelegramBotfather": "Obre BotFather de Telegram",
+  "plugins.channelTelegram.text.removeWebhook": "Elimina el webhook"
 }

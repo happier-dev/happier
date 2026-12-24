@@ -58,5 +58,11 @@
   "plugins.machineLume.text.thisInstallsTheControllerHeldPublicSsh": "Instaluje w dokładnie tej zarządzanej VM publiczny klucz SSH przechowywany przez kontroler.",
   "plugins.machineLume.text.changeThisLumeGuestsPowerQuestion": "Zmienić zasilanie tej VM Lume?",
   "plugins.machineLume.text.deleteThisLumeGuestQuestion": "Usunąć tę VM Lume?",
-  "plugins.machineLume.text.thisStopsTheExactManagedVmAnd": "Zatrzymuje dokładnie tę zarządzaną VM i trwale usuwa jej dysk z zapisanego magazynu."
+  "plugins.machineLume.text.thisStopsTheExactManagedVmAnd": "Zatrzymuje dokładnie tę zarządzaną VM i trwale usuwa jej dysk z zapisanego magazynu.",
+  "plugins.machineLume.text.prepareImage": "Przygotuj obraz",
+  "plugins.machineLume.text.deleteImage": "Usuń obraz",
+  "plugins.machineLume.text.createGuest": "Utwórz maszynę gościa",
+  "plugins.machineLume.text.prepareGuest": "Przygotuj maszynę gościa",
+  "plugins.machineLume.text.changePower": "Włącz lub wyłącz",
+  "plugins.machineLume.text.deleteGuest": "Usuń maszynę gościa"
 }

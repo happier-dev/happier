@@ -4,7 +4,7 @@ const path = 'view';
 
 export const TRIAGE_LATEST_WIDGET_VIEW_INPUT = {
   headerInputPath: path,
-  inputs: { fields: [{ path, title: 'View', widget: 'select' as const,
+  inputs: { fields: [{ path, title: { key: 'plugins.triage.text.view', fallback: 'View' }, widget: 'select' as const,
     contextMode: 'own' as const, options: [
       { value: TRIAGE_LATEST_WIDGET_DEFAULT_VIEW, label: 'Needs you', labelKey: 'plugins.triage.surface.group.needsYou.title' },
       { value: BY_REPOSITORY, label: 'By repository', labelKey: 'plugins.triage.widget.byRepository' },

@@ -178,5 +178,9 @@
   "machineServices.events.deploymentReceiptChanged.title": "Zmiana wdrożenia lub domeny",
   "machineServices.events.deploymentReceiptChanged.description": "Wdrożenie lub obsługująca je domena uległy zmianie.",
   "machineServices.events.folderFileArrived.title": "Plik pojawił się w folderze",
-  "machineServices.events.folderFileArrived.description": "Obserwowany folder otrzymał plik, którego zapis się zakończył."
+  "machineServices.events.folderFileArrived.description": "Obserwowany folder otrzymał plik, którego zapis się zakończył.",
+  "plugins.machineServices.text.certificate": "Certyfikat",
+  "plugins.machineServices.text.heartbeat": "Sygnał aktywności",
+  "plugins.machineServices.text.machineServices": "Usługi maszyny",
+  "plugins.machineServices.text.savedHealthChecksAndServiceEventsOn": "Zapisane kontrole stanu i zdarzenia usług na tej maszynie."
 }

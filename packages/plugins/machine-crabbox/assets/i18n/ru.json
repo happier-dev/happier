@@ -37,5 +37,18 @@
   "plugins.machineCrabbox.text.readCoordinatorSignInInstructions": "Прочитать инструкции по входу в координатор",
   "plugins.machineCrabbox.text.askYourCrabboxCoordinatorOperatorForIts": "Запросите у оператора координатора Crabbox его URL, пространство имён организации и bearer-токен координатора.",
   "plugins.machineCrabbox.text.enterThatCoordinatorUrlAndNamespaceThen": "Введите URL и пространство имён этого координатора, затем вставьте токен сюда.",
-  "plugins.machineCrabbox.text.useACoordinatorUserOrSharedOperator": "Используйте токен пользователя координатора или общий токен оператора, а не ключ API облачного провайдера."
+  "plugins.machineCrabbox.text.useACoordinatorUserOrSharedOperator": "Используйте токен пользователя координатора или общий токен оператора, а не ключ API облачного провайдера.",
+  "plugins.machineCrabbox.text.approveThisCrabboxOperationQuestion": "Одобрить эту операцию Crabbox?",
+  "plugins.machineCrabbox.text.operateTheReviewedCoordinatorLeaseUsingIts": "Управляет проверенной арендой координатора через выбранное подключение и учётные данные SSH, хранящиеся на хосте.",
+  "plugins.machineCrabbox.text.deleteThisCrabboxLeaseQuestion": "Удалить эту аренду Crabbox?",
+  "plugins.machineCrabbox.text.deleteThisExactLeaseAndItsNon": "Удаляет именно эту аренду и её несохраняемые файлы.",
+  "plugins.machineCrabbox.text.deleteLease": "Удалить аренду",
+  "plugins.machineCrabbox.text.operateTheReviewedNativeLeaseUsingIts": "Управляет проверенной арендой у провайдера через выбранное подключение и учётные данные SSH, хранящиеся на хосте.",
+  "plugins.machineCrabbox.text.requestNativeCleanupOfThisExactLease": "Запрашивает у провайдера удаление именно этой аренды. Когда удаление завершится, её вычислительные ресурсы и несохраняемые файлы будут потеряны.",
+  "plugins.machineCrabbox.text.buildThisPreparedCrabboxImageQuestion": "Собрать этот подготовленный образ Crabbox?",
+  "plugins.machineCrabbox.text.runTheReviewedCliInstallationAndSetup": "Выполняет проверенную установку CLI и настройку на чистой сборочной машине. Для облачных вариантов провайдер взимает плату.",
+  "plugins.machineCrabbox.text.deleteThisPreparedCrabboxImageQuestion": "Удалить этот подготовленный образ Crabbox?",
+  "plugins.machineCrabbox.text.buildThisPreparedCrabboxCloudImageQuestion": "Собрать этот подготовленный облачный образ Crabbox?",
+  "plugins.machineCrabbox.text.createACleanNativeBuilderAndReusable": "Создаёт чистую сборочную машину и образ для повторного использования. Провайдер взимает плату.",
+  "plugins.machineCrabbox.text.deleteThisPreparedCrabboxCloudImageQuestion": "Удалить этот подготовленный облачный образ Crabbox?"
 }

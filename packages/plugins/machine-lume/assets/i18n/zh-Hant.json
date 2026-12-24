@@ -58,5 +58,11 @@
   "plugins.machineLume.text.thisInstallsTheControllerHeldPublicSsh": "這會將控制器持有的 SSH 公開金鑰安裝到所管理的這台客體機中。",
   "plugins.machineLume.text.changeThisLumeGuestsPowerQuestion": "變更此 Lume 客體機的電源狀態？",
   "plugins.machineLume.text.deleteThisLumeGuestQuestion": "刪除此 Lume 客體機？",
-  "plugins.machineLume.text.thisStopsTheExactManagedVmAnd": "這會停止所管理的這台虛擬機器，並從已記錄的儲存區中永久移除其磁碟。"
+  "plugins.machineLume.text.thisStopsTheExactManagedVmAnd": "這會停止所管理的這台虛擬機器，並從已記錄的儲存區中永久移除其磁碟。",
+  "plugins.machineLume.text.prepareImage": "準備映像",
+  "plugins.machineLume.text.deleteImage": "刪除映像",
+  "plugins.machineLume.text.createGuest": "建立客體機器",
+  "plugins.machineLume.text.prepareGuest": "準備客體機器",
+  "plugins.machineLume.text.changePower": "變更電源狀態",
+  "plugins.machineLume.text.deleteGuest": "刪除客體機器"
 }

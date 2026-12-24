@@ -9,5 +9,7 @@
   "managedPurpose.devin.title": "Учётная запись или пул Devin",
   "managedPurpose.unavailable.sdkRegistration": "Шлюз пока не может использовать эти аккаунты. Используйте их в их собственном агенте.",
   "plugin.cliproxyapi.description": "Использует модели внешнего или локально найденного шлюза CLIProxyAPI.",
-  "managedPurpose.openrouter.title": "Аккаунт ключа API OpenRouter"
+  "managedPurpose.openrouter.title": "Аккаунт ключа API OpenRouter",
+  "plugins.cliproxyapi.text.cliproxyapiGateway": "Шлюз CLIProxyAPI",
+  "plugins.cliproxyapi.text.servesCliproxyapiModelsThroughTheCredentialBroker": "Предоставляет модели CLIProxyAPI через посредника учётных данных."
 }

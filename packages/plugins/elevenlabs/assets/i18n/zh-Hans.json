@@ -29,5 +29,7 @@
   "plugins.elevenlabs.text.updateElevenlabsAgentQuestion": "更新 ElevenLabs 智能体？",
   "plugins.elevenlabs.text.reconcilesTheConfiguredHappierVoiceAgentAnd": "在所选 ElevenLabs 账户中，使已配置的 Happier 语音智能体及其客户端工具保持一致。",
   "plugins.elevenlabs.text.elevenlabsApiKey": "ElevenLabs API 密钥",
-  "plugins.elevenlabs.text.usedOnlyForByoConversationAuthenticationVoice": "仅用于自带账户（BYO）的对话认证、语音目录和明确的智能体设置操作。"
+  "plugins.elevenlabs.text.usedOnlyForByoConversationAuthenticationVoice": "仅用于自带账户（BYO）的对话认证、语音目录和明确的智能体设置操作。",
+  "plugins.elevenlabs.text.createAgent": "创建智能体",
+  "plugins.elevenlabs.text.updateAgent": "更新智能体"
 }

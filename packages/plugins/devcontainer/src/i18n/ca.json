@@ -50,5 +50,6 @@
   "plugins.devcontainer.text.replacesThisContainerAndRunsTheReviewed": "Substitueix aquest contenidor i executa els hooks de configuració revisats de l’amfitrió i del contenidor fill.",
   "plugins.devcontainer.text.executeDevcontainerEnrollment": "Executa la inscripció del Devcontainer",
   "plugins.devcontainer.text.openADevcontainerChannel": "Obre un canal de Devcontainer",
-  "plugins.devcontainer.text.writeDevcontainerEnrollmentPayload": "Escriu les dades d’inscripció del Devcontainer"
+  "plugins.devcontainer.text.writeDevcontainerEnrollmentPayload": "Escriu les dades d’inscripció del Devcontainer",
+  "plugins.devcontainer.text.rebuild": "Reconstrueix"
 }

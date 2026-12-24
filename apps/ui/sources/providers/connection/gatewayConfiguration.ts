@@ -13,7 +13,6 @@ import { readProviderGatewayContributionPurposesV1,
 export { listProviderGatewayContributionsV1, chooseProviderGatewayContributionV1 } from '@happier-dev/protocol/providers/gatewayContributionsV1';
 import { readAccountAgentProviderDeclarations, readAccountProviderDeclarations,
     type ProviderDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
-import type { AgentProviderRequirementsV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { PluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import type { useProviderConnectionMutation } from '@/providers/hooks/useProviderConnectionMutation';
@@ -24,12 +23,14 @@ export type ProviderGatewayConfigurationPatch = Readonly<{
 }>;
 export type ProviderGatewayConfigurationConnection = ProviderConnectionV1 | DaemonProviderConnectionViewV1;
 
+export type ProviderGatewayModelRole = Readonly<{ id: string; title: string }>;
+
 /** Role selections belong to the connection, including roles shared by several Agents. */
-export function readProviderGatewayModelRoles(context: ProviderDeclarationContext): NonNullable<AgentProviderRequirementsV1['modelRoles']> {
-    const roles = new Map<string, NonNullable<AgentProviderRequirementsV1['modelRoles']>[number]>();
+export function readProviderGatewayModelRoles(context: ProviderDeclarationContext, localize: PluginLocalizedTextResolver): readonly ProviderGatewayModelRole[] {
+    const roles = new Map<string, ProviderGatewayModelRole>();
     for (const declaration of readAccountAgentProviderDeclarations(context)) {
         for (const role of declaration.requirements.modelRoles ?? []) {
-            if (!roles.has(role.id)) roles.set(role.id, role);
+            if (!roles.has(role.id)) roles.set(role.id, { id: role.id, title: localize(declaration.pluginId, role.title) });
         }
     }
     return [...roles.values()];

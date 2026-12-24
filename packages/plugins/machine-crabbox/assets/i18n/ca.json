@@ -37,5 +37,18 @@
   "plugins.machineCrabbox.text.readCoordinatorSignInInstructions": "Llegeix les instruccions d’inici de sessió del coordinador",
   "plugins.machineCrabbox.text.askYourCrabboxCoordinatorOperatorForIts": "Demana a l’operador del teu coordinador de Crabbox l’URL, l’espai de noms de l’organització i un bearer token del coordinador.",
   "plugins.machineCrabbox.text.enterThatCoordinatorUrlAndNamespaceThen": "Introdueix l’URL i l’espai de noms d’aquest coordinador i després enganxa el token aquí.",
-  "plugins.machineCrabbox.text.useACoordinatorUserOrSharedOperator": "Fes servir un token d’usuari del coordinador o un token d’operador compartit, no una clau API d’un proveïdor de núvol."
+  "plugins.machineCrabbox.text.useACoordinatorUserOrSharedOperator": "Fes servir un token d’usuari del coordinador o un token d’operador compartit, no una clau API d’un proveïdor de núvol.",
+  "plugins.machineCrabbox.text.approveThisCrabboxOperationQuestion": "Vols aprovar aquesta operació de Crabbox?",
+  "plugins.machineCrabbox.text.operateTheReviewedCoordinatorLeaseUsingIts": "Opera la reserva revisada del coordinador amb la connexió seleccionada i la credencial SSH que guarda l’amfitrió.",
+  "plugins.machineCrabbox.text.deleteThisCrabboxLeaseQuestion": "Vols suprimir aquesta reserva de Crabbox?",
+  "plugins.machineCrabbox.text.deleteThisExactLeaseAndItsNon": "Suprimeix exactament aquesta reserva i els seus fitxers no conservats.",
+  "plugins.machineCrabbox.text.deleteLease": "Suprimeix la reserva",
+  "plugins.machineCrabbox.text.operateTheReviewedNativeLeaseUsingIts": "Opera la reserva revisada al proveïdor amb la connexió seleccionada i la credencial SSH que guarda l’amfitrió.",
+  "plugins.machineCrabbox.text.requestNativeCleanupOfThisExactLease": "Demana al proveïdor que elimini exactament aquesta reserva. El càlcul i els fitxers no conservats es perdran quan se n’acabi la supressió.",
+  "plugins.machineCrabbox.text.buildThisPreparedCrabboxImageQuestion": "Vols crear aquesta imatge preparada de Crabbox?",
+  "plugins.machineCrabbox.text.runTheReviewedCliInstallationAndSetup": "Executa la instal·lació de la CLI i la configuració revisades en una màquina de compilació neta. Les opcions al núvol generen càrrecs del proveïdor.",
+  "plugins.machineCrabbox.text.deleteThisPreparedCrabboxImageQuestion": "Vols suprimir aquesta imatge preparada de Crabbox?",
+  "plugins.machineCrabbox.text.buildThisPreparedCrabboxCloudImageQuestion": "Vols crear aquesta imatge al núvol preparada de Crabbox?",
+  "plugins.machineCrabbox.text.createACleanNativeBuilderAndReusable": "Crea una màquina de compilació neta i una imatge reutilitzable. S’apliquen càrrecs del proveïdor.",
+  "plugins.machineCrabbox.text.deleteThisPreparedCrabboxCloudImageQuestion": "Vols suprimir aquesta imatge al núvol preparada de Crabbox?"
 }

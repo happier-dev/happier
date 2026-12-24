@@ -85,5 +85,8 @@
   "plugins.claude.text.readClaudeSetupTokenInstructions": "Claude setup-token の手順を読む",
   "plugins.claude.text.onTheComputerYouWillImportFrom": "インポート元のコンピューターで claude auth login を実行し、Claude サブスクリプションでサインインしてください。",
   "plugins.claude.text.chooseThatComputerInHappierToImport": "Happier でそのコンピューターを選択し、保存されている Claude Code のログインをインポートしてください。",
-  "plugins.claude.text.readClaudeCodeLoginInstructions": "Claude Code のログイン手順を読む"
+  "plugins.claude.text.readClaudeCodeLoginInstructions": "Claude Code のログイン手順を読む",
+  "plugins.claude.text.fast": "速い",
+  "plugins.claude.text.default": "デフォルト",
+  "plugins.claude.text.strongest": "最上位"
 }

@@ -204,5 +204,9 @@
   "plugins.linear.create.field.body": "Описание",
   "plugins.linear.text.inLinearOpenSettingsAccountSecurityAccess": "В [Linear] откройте Settings > Account > Security & Access и создайте личный ключ API.",
   "plugins.linear.text.giveItReadAccessTheTeamsYou": "Предоставьте ему доступ Read, нужные команды и разрешения на запись для действий с задачами и комментариями, которыми хотите пользоваться.",
-  "plugins.linear.text.openLinear": "Открыть Linear"
+  "plugins.linear.text.openLinear": "Открыть Linear",
+  "plugins.linear.text.createIssue": "Создать задачу",
+  "plugins.linear.text.changeState": "Изменить состояние",
+  "plugins.linear.text.publishComment": "Опубликовать комментарий",
+  "plugins.linear.text.personalApiKey": "Личный ключ API"
 }

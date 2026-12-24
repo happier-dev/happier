@@ -31,10 +31,10 @@ import { createHealthCheckSourceInstanceIdV1, HEALTH_SETUP_OPEN_ACTION_ID, MACHI
 
 const healthKinds = {
     http: { title: 'HTTP', configSchema: HealthCheckHttpConfigV1ProtocolSchema.jsonSchema },
-    certificate: { title: 'Certificate', configSchema: HealthCheckHttpConfigV1ProtocolSchema.jsonSchema },
+    certificate: { title: { key: 'plugins.machineServices.text.certificate', fallback: 'Certificate' }, configSchema: HealthCheckHttpConfigV1ProtocolSchema.jsonSchema },
     tcp: { title: 'TCP', configSchema: HealthCheckTcpConfigV1ProtocolSchema.jsonSchema },
     dns: { title: 'DNS', configSchema: HealthCheckDnsConfigV1ProtocolSchema.jsonSchema },
-    heartbeat: { title: 'Heartbeat', configSchema: HealthCheckHeartbeatConfigV1ProtocolSchema.jsonSchema },
+    heartbeat: { title: { key: 'plugins.machineServices.text.heartbeat', fallback: 'Heartbeat' }, configSchema: HealthCheckHeartbeatConfigV1ProtocolSchema.jsonSchema },
 } satisfies Record<HealthCheckKindV1, Pick<HealthCheckKindContributionV1, 'title' | 'configSchema'>>;
 const locales = ['en', 'de', 'ru', 'pl', 'es', 'fr', 'it', 'pt', 'ca', 'zh-Hans', 'zh-Hant', 'ja'] as const;
 
@@ -137,7 +137,7 @@ export const plugin = definePlugin({
             ...(id === HEALTH_STATUS_EVENT ? { setupSurface: { renderer: 'health-setup' } } : {}) } },
     } }])) },
     // Machine roles (OWNER-RULINGS 2026-11-12): local service health and events belong to the Deployments role.
-    machineRoles: { services: { title: 'Machine services', description: 'Saved health checks and service events on this Machine.', partOf: 'deployments',
+    machineRoles: { services: { title: { key: 'plugins.machineServices.text.machineServices', fallback: 'Machine services' }, description: { key: 'plugins.machineServices.text.savedHealthChecksAndServiceEventsOn', fallback: 'Saved health checks and service events on this Machine.' }, partOf: 'deployments',
         backgroundServices: ['health-observer', ...[...deploymentEventBackgroundServices, ...managedSetupEventBackgroundServices,
             ...mcpUpdateEventBackgroundServices, ...machineOutcomeEventBackgroundServices, ...folderArrivalEventBackgroundServices].map(service => service.declaration.id)] } },
     backgroundServices: [{ declaration: { id: 'health-observer', title: 'Saved health checks', placement: 'daemon' }, runner: runHealthCheckObserver },

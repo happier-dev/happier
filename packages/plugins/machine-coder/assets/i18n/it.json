@@ -29,5 +29,7 @@
   "plugins.machineCoder.text.readCoderCliAuthenticationInstructions": "Leggi le istruzioni di autenticazione della CLI di Coder",
   "plugins.machineCoder.text.openYourCoderDeploymentAndCreateA": "Apri il tuo deployment di Coder e crea un token per l’utente a cui apparterranno queste aree di lavoro.",
   "plugins.machineCoder.text.enterTheDeploymentUrlAndPasteThe": "Inserisci l’URL del deployment e incolla il token dell’utente.",
-  "plugins.machineCoder.text.useThisAfterInstallingCoderOnYour": "Usa questa opzione dopo aver installato Coder sulla tua macchina. Happier crea il primo amministratore, effettua l’accesso e conserva solo il token di sessione ricevuto in Servizi collegati. La tua password resta in Coder."
+  "plugins.machineCoder.text.useThisAfterInstallingCoderOnYour": "Usa questa opzione dopo aver installato Coder sulla tua macchina. Happier crea il primo amministratore, effettua l’accesso e conserva solo il token di sessione ricevuto in Servizi collegati. La tua password resta in Coder.",
+  "plugins.machineCoder.text.manageThisCoderWorkspaceQuestion": "Gestire questo spazio di lavoro Coder?",
+  "plugins.machineCoder.text.coderTemplatesControlComputeStorageAndBilling": "I modelli Coder determinano risorse di calcolo, archiviazione e fatturazione. L’eliminazione chiede a Coder di distruggere questo spazio di lavoro."
 }

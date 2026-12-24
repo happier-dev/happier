@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { OWN_SERVER_DEPLOYMENT_TARGET_V1, OWN_SERVER_DEPLOYMENT_TARGET_SOURCE_V1, projectDeploymentSuggestionTargetsV1, selectDeploymentTargetTeardownAvailableV1, selectDeploymentTargetRemovalChoicesV1, deploymentTargetLinkRequiresTeardownV1 } from './deploymentTargetCatalog.js';
 import { listDeploymentTargetsV1 } from './deploymentTargetCatalog.js';
+import { DeploymentTargetContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargets';
 import { checkDeploySuggestionV1 } from '@happier-dev/protocol/deployments/suggestions/deploySuggestionsV1';
 
 it('preserves a contributed database engine while qualifying only executable references', () => {
@@ -34,6 +35,23 @@ it('carries a platform target\u2019s declared plans into the suggestion catalog 
     }]));
     expect(catalog.targets.find(target => target.id === 'com.example.host/pages')?.plans).toEqual(plans);
     expect(catalog.targets.find(target => target.id === 'own-server')).not.toHaveProperty('plans');
+});
+
+it('hands the suggestion catalog plain words for plan texts that name a translation', () => {
+    const closed = { type: 'object' as const, properties: {}, additionalProperties: false };
+    const words = (fallback: string) => ({ key: `plugins.example.${fallback}`, fallback });
+    const plan = (value: string) => ({ id: 'free', title: 'Free', facts: [{ label: words('Builds'), value: words(value) }],
+        included: [words('Custom domains')], source: { url: 'https://example.com/pricing', checkedAt: '2026-11-16' } });
+    const target = (value: string) => ({ id: 'pages', role: 'runtime' as const, title: 'Pages', icon: 'server-outline', targetKind: 'example',
+        targetSchema: closed, linkSchema: closed, nativeSelectorSchema: closed, plans: [plan(value)],
+        actions: { inspect: 'inspect', link: 'link', deploy: 'deploy', observe: 'observe' } });
+    const catalog = projectDeploymentSuggestionTargetsV1(listDeploymentTargetsV1([{ pluginId: 'com.example.host',
+        identity: { pluginId: 'com.example.host', localId: 'pages' }, definition: target('500 a month') }]));
+    expect(catalog.targets.find(entry => entry.id === 'com.example.host/pages')?.plans).toMatchObject([
+        { facts: [{ label: 'Builds', value: '500 a month' }], included: ['Custom domains'] }]);
+    // A price hidden in a translated text is still a price.
+    expect(DeploymentTargetContributionV1Schema.safeParse(target('500 a month')).success).toBe(true);
+    expect(DeploymentTargetContributionV1Schema.safeParse(target('$5 a month')).success).toBe(false);
 });
 
 it('offers each managed database target as a store choice the suggestion check admits (deploy auto-mode, PLAN Facts)', () => {

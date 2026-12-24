@@ -38,7 +38,7 @@ export const kiloCloudAccountDescriptor: PluginConnectedAccountDefinition = {
         apiKey: true,
         // The issuer's browser OPTIONS returns 204 without Access-Control-Allow-Origin.
         browserReachability: 'unreachable',
-        title: 'Kilo API key',
+        title: { key: 'bundledPlugins.kilo.text.kiloApiKey', fallback: 'Kilo API key' },
         outcomeReconciliation: 'none',
         secretCredentialKeys: ['token'],
         credentialFieldKeys: { token: 'token' },

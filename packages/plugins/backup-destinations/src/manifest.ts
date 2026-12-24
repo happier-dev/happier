@@ -8,14 +8,17 @@ import { LOCAL_DESTINATION_CREDENTIAL_ROLES, LocalDestinationConfigSchema, Local
 
 type S3Addressing = NonNullable<ReturnType<typeof prepareS3Destination>['config']['addressing']>;
 
-function s3Destination(title: PluginLocalizedStringV2, endpoint?: string, region?: string, addressing?: S3Addressing, description?: string) {
+function s3Destination(title: PluginLocalizedStringV2, endpoint?: string, region?: string, addressing?: S3Addressing, description?: PluginLocalizedStringV2) {
   return {
     title, configSchema: S3DestinationConfigSchema.jsonSchema,
     fieldHints: { fields: [
-      ...(endpoint ? [{ path: 'endpoint', title: 'Endpoint', widget: 'text' as const, defaultValue: endpoint, description }] : []),
-      ...(region ? [{ path: 'region', title: 'Region', widget: 'text' as const, defaultValue: region }] : []),
-      { path: 'addressing', title: 'Addressing style', widget: 'select' as const, options: S3_DESTINATION_ADDRESSING_OPTIONS,
+      { path: 'endpoint', title: { key: 'bundledPlugins.backupDestinations.text.endpoint', fallback: 'Endpoint' }, widget: 'text' as const, required: true,
+        ...(endpoint ? { defaultValue: endpoint, description } : {}) },
+      { path: 'region', title: { key: 'bundledPlugins.backupDestinations.text.region', fallback: 'Region' }, widget: 'text' as const, ...(region ? { defaultValue: region } : {}) },
+      { path: 'addressing', title: { key: 'bundledPlugins.backupDestinations.text.addressingStyle', fallback: 'Addressing style' }, widget: 'select' as const, options: S3_DESTINATION_ADDRESSING_OPTIONS,
         ...(addressing ? { defaultValue: addressing } : {}) },
+      { path: 'bucket', title: { key: 'bundledPlugins.backupDestinations.text.bucket', fallback: 'Bucket' }, widget: 'text' as const, required: true },
+      { path: 'prefix', title: { key: 'bundledPlugins.backupDestinations.text.prefix', fallback: 'Prefix' }, widget: 'text' as const, required: true },
     ] },
     credentialRoles: S3_DESTINATION_CREDENTIAL_ROLES, resticTransport: 's3' as const, locality: 'unknown' as const,
     actions: { test: { kind: 'hostAction' as const, actionId: 'deployments.backups.test' as const },
@@ -43,10 +46,10 @@ export const plugin = definePlugin({
     // Account/jurisdiction endpoint and auto region: https://developers.cloudflare.com/r2/api/s3/api/
     // Path addressing: https://developers.cloudflare.com/basin-catalog/config-examples/trino/
     'cloudflare-r2': s3Destination('Cloudflare R2', 'https://<account-id>.r2.cloudflarestorage.com', 'auto', 'path',
-      'Replace <account-id> with your Cloudflare Account ID. Use the jurisdiction endpoint for a restricted bucket.'),
+      { key: 'bundledPlugins.backupDestinations.text.cloudflareR2EndpointHelp', fallback: 'Replace <account-id> with your Cloudflare Account ID. Use the jurisdiction endpoint for a restricted bucket.' }),
     // HTTPS regional endpoint; both addressing styles: https://www.backblaze.com/docs/en/cloud-storage-call-the-s3-compatible-api
     'backblaze-b2': s3Destination('Backblaze B2', 'https://s3.us-east-005.backblazeb2.com', 'us-east-005', 'path',
-      'Use the endpoint and region shown for your bucket. This example uses us-east-005.'),
+      { key: 'bundledPlugins.backupDestinations.text.backblazeB2EndpointHelp', fallback: 'Use the endpoint and region shown for your bucket. This example uses us-east-005.' }),
     'happier-vault': {
       title: { key: 'bundledPlugins.backupDestinations.text.happierBackupVault', fallback: 'Happier Backup Vault' }, configSchema: defineProtocolObject({}, { policy: 'closed' }).jsonSchema,
       credentialRoles: [],
@@ -57,23 +60,27 @@ export const plugin = definePlugin({
     // https://docs.wasabi.com/docs/service-urls-for-wasabis-storage-regions
     // Path-style recommendation: https://docs.wasabi.com/apidocs/rest-api-introduction
     wasabi: s3Destination('Wasabi', 'https://s3.wasabisys.com', 'us-east-1', 'path',
-      'Use the endpoint and region for your bucket. This example uses us-east-1.'),
+      { key: 'bundledPlugins.backupDestinations.text.wasabiEndpointHelp', fallback: 'Use the endpoint and region for your bucket. This example uses us-east-1.' }),
     // Location region and --path off: https://docs.hetzner.com/storage/object-storage/getting-started/using-s3-api-tools/
     hetzner: s3Destination('Hetzner Object Storage', 'https://fsn1.your-objectstorage.com', 'fsn1', 'dns',
-      'Use your bucket location for both endpoint and region. This example uses Falkenstein (fsn1).'),
+      { key: 'bundledPlugins.backupDestinations.text.hetznerEndpointHelp', fallback: 'Use your bucket location for both endpoint and region. This example uses Falkenstein (fsn1).' }),
     [SFTP_BACKUP_DESTINATION_REF_V1.localId]: {
       title: { key: 'bundledPlugins.backupDestinations.text.sftpServer', fallback: 'SFTP server' }, configSchema: SftpDestinationConfigSchema.jsonSchema,
-      fieldHints: { fields: [{ path: 'hostKey', title: 'Server host key', widget: 'text',
-        description: 'The verified OpenSSH known-host entry for this server and port.' },
-        { path: 'path', title: 'Repository directory', widget: 'text', description: 'An absolute path on the server, or a path relative to the remote login’s home.' }] },
+      fieldHints: { fields: [
+        { path: 'host', title: { key: 'bundledPlugins.backupDestinations.text.host', fallback: 'Host' }, widget: 'text', required: true },
+        { path: 'port', title: { key: 'bundledPlugins.backupDestinations.text.port', fallback: 'Port' }, widget: 'integer' },
+        { path: 'username', title: { key: 'bundledPlugins.backupDestinations.text.username', fallback: 'Username' }, widget: 'text', required: true },
+        { path: 'hostKey', title: { key: 'bundledPlugins.backupDestinations.text.serverHostKey', fallback: 'Server host key' }, widget: 'text',
+        description: { key: 'bundledPlugins.backupDestinations.text.theVerifiedOpensshKnownHostEntryFor', fallback: 'The verified OpenSSH known-host entry for this server and port.' } },
+        { path: 'path', title: { key: 'bundledPlugins.backupDestinations.text.repositoryDirectory', fallback: 'Repository directory' }, widget: 'text', description: { key: 'bundledPlugins.backupDestinations.text.anAbsolutePathOnTheServerOr', fallback: 'An absolute path on the server, or a path relative to the remote login’s home.' } }] },
       credentialRoles: SFTP_DESTINATION_CREDENTIAL_ROLES,
       resticTransport: 'sftp', locality: 'unknown',
       actions: { test: { kind: 'hostAction', actionId: 'deployments.backups.test' }, open: { pluginId, localId: sftpOpenLocalId } },
     },
     local: {
       title: { key: 'bundledPlugins.backupDestinations.text.localDirectory', fallback: 'Local directory' }, configSchema: LocalDestinationConfigSchema.jsonSchema,
-      fieldHints: { fields: [{ path: 'path', title: 'Repository directory', widget: 'text',
-        description: 'A directory on the executing Machine.' }] },
+      fieldHints: { fields: [{ path: 'path', title: { key: 'bundledPlugins.backupDestinations.text.repositoryDirectory', fallback: 'Repository directory' }, widget: 'text',
+        description: { key: 'bundledPlugins.backupDestinations.text.aDirectoryOnTheExecutingMachine', fallback: 'A directory on the executing Machine.' } }] },
       credentialRoles: LOCAL_DESTINATION_CREDENTIAL_ROLES, resticTransport: 'local', locality: 'local',
       actions: { test: { kind: 'hostAction', actionId: 'deployments.backups.test' }, open: { pluginId, localId: 'local/open' } },
     },

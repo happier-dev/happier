@@ -164,6 +164,8 @@
   "plugins.triage.surface.actions.subject.deploymentReceipt": "Desplegaments",
   "plugins.triage.surface.actions.subject.deploymentEnvironment": "Entorns",
   "plugins.triage.surface.actions.subject.workflowRun": "Execucions de fluxos de treball",
+  "plugins.triage.surface.actions.fixDeploy": "Corregeix aquest desplegament",
+  "plugins.triage.surface.actions.setUpDeployment": "Configura-ho",
   "plugins.triage.surface.actions.investigateRun": "Investiga aquesta execució",
   "plugins.triage.surface.actions.workspace.referenceOnly": "Sense còpia de treball",
   "plugins.triage.surface.actions.workspace.repository": "El projecte que triï",
@@ -1213,5 +1215,14 @@
   "plugins.triage.text.readAReview": "Llegeix una revisió",
   "plugins.triage.approval.configured.sendTitle": "Vols enviar-ho a aquesta sessió?",
   "plugins.triage.approval.configured.sendBody": "Envia aquesta entrada i les instruccions de l’acció a la sessió de sota. El seu agent les recull allà; no s’inicia cap sessió nova.",
-  "plugins.triage.approval.configured.sendConfirm": "Envia"
+  "plugins.triage.approval.configured.sendConfirm": "Envia",
+  "plugins.triage.text.changeStatus": "Canvia l’estat",
+  "plugins.triage.text.deleteTask": "Suprimeix la tasca",
+  "plugins.triage.text.linkTask": "Enllaça la tasca",
+  "plugins.triage.text.applyChange": "Aplica el canvi",
+  "plugins.triage.text.prepareReview": "Prepara la revisió",
+  "plugins.triage.text.startSession": "Inicia una sessió",
+  "plugins.triage.text.startReview": "Inicia la revisió",
+  "plugins.triage.text.createTask": "Crea la tasca",
+  "plugins.triage.text.view": "Vista"
 }

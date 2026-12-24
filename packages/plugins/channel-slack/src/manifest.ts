@@ -257,7 +257,7 @@ function createSlackPlugin() {
       },
     },
     // Machine roles (P03-MACHINE-ROLES §4.4): the Socket Mode supervisor is part of Work intake.
-    machineRoles: { intake: { title: 'Slack Channels', description: 'Slack Socket Mode ingress on this Machine.', partOf: 'intake',
+    machineRoles: { intake: { title: { key: 'plugins.channelSlack.text.slackChannels', fallback: 'Slack Channels' }, description: { key: 'plugins.channelSlack.text.slackSocketModeIngressOnThisMachine', fallback: 'Slack Socket Mode ingress on this Machine.' }, partOf: 'intake',
       backgroundServices: [SLACK_SOCKET_BACKGROUND_SERVICE_ID] } },
     backgroundServices: [{ declaration: { id: SLACK_SOCKET_BACKGROUND_SERVICE_ID, title: 'Slack Socket Mode supervisor' }, runner: context => current().run(context) }],
     contributesTo: { 'happier.channels': { providers: { [SLACK_CHANNEL_PROVIDER_CONTRIBUTION_ID]: protocol.contribute({ descriptor: { v: 1, displayName: 'Slack', description: { key: 'channels.slack.provider.description', fallback: 'An app in your workspace’s channels and DMs. You need its bot and app tokens.' } }, operations: {

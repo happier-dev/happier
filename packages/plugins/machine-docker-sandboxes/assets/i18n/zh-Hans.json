@@ -80,5 +80,8 @@
   "plugins.machineDockerSandboxes.text.writeDockerSandboxBootstrapFile": "写入 Docker 沙盒引导文件",
   "plugins.machineDockerSandboxes.text.createDockerPersonalAccessToken": "创建 Docker 个人访问令牌",
   "plugins.machineDockerSandboxes.text.useADockerPersonalAccessTokenWith": "使用具有 Read 权限的 Docker 个人访问令牌。",
-  "plugins.machineDockerSandboxes.text.selectAllowCloudSandboxesAccessToAlso": "如果还要使用 Docker 云，请选择 Allow Cloud Sandboxes access。"
+  "plugins.machineDockerSandboxes.text.selectAllowCloudSandboxesAccessToAlso": "如果还要使用 Docker 云，请选择 Allow Cloud Sandboxes access。",
+  "plugins.machineDockerSandboxes.text.personalAccessToken": "个人访问令牌",
+  "plugins.machineDockerSandboxes.text.signIn": "登录",
+  "plugins.machineDockerSandboxes.text.signOut": "退出登录"
 }

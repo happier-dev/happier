@@ -29,5 +29,7 @@
   "plugins.elevenlabs.text.updateElevenlabsAgentQuestion": "更新 ElevenLabs 代理？",
   "plugins.elevenlabs.text.reconcilesTheConfiguredHappierVoiceAgentAnd": "在所選 ElevenLabs 帳戶中，使已設定的 Happier 語音代理及其用戶端工具保持一致。",
   "plugins.elevenlabs.text.elevenlabsApiKey": "ElevenLabs API 金鑰",
-  "plugins.elevenlabs.text.usedOnlyForByoConversationAuthenticationVoice": "僅用於自備帳戶（BYO）的對話驗證、語音目錄和明確的代理設定操作。"
+  "plugins.elevenlabs.text.usedOnlyForByoConversationAuthenticationVoice": "僅用於自備帳戶（BYO）的對話驗證、語音目錄和明確的代理設定操作。",
+  "plugins.elevenlabs.text.createAgent": "建立代理",
+  "plugins.elevenlabs.text.updateAgent": "更新代理"
 }

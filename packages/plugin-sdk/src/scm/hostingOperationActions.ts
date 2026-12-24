@@ -55,8 +55,8 @@ export function createHostingProviderOperationActions<const TOperations extends 
       placementBindings: [], dangerLevel: writes ? 'writesRemote' : 'safe', readOnly: !writes,
       ...(writes ? {} : { returnsContent: 'none' as const }),
       ...(writes ? { confirmation: operation === 'createRepository'
-        ? { title: { key: 'bundledPlugins.shared.createThisRepositoryQuestion', fallback: 'Create this repository?' }, body: { key: 'bundledPlugins.shared.createTheRequestedRepositoryOnTheSelected', fallback: 'Create the requested repository on the selected hosting provider with the reviewed owner, name and visibility.' }, confirmLabel: 'Create repository' }
-        : { title: { key: 'bundledPlugins.shared.createThisPullRequestQuestion', fallback: 'Create this pull request?' }, body: { key: 'bundledPlugins.shared.createTheRequestedPullRequestOnThe', fallback: 'Create the requested pull request on the selected hosting provider with the reviewed branches, title and description.' }, confirmLabel: 'Create pull request' } } : {}),
+        ? { title: { key: 'bundledPlugins.shared.createThisRepositoryQuestion', fallback: 'Create this repository?' }, body: { key: 'bundledPlugins.shared.createTheRequestedRepositoryOnTheSelected', fallback: 'Create the requested repository on the selected hosting provider with the reviewed owner, name and visibility.' }, confirmLabel: { key: 'bundledPlugins.shared.createRepository', fallback: 'Create repository' } }
+        : { title: { key: 'bundledPlugins.shared.createThisPullRequestQuestion', fallback: 'Create this pull request?' }, body: { key: 'bundledPlugins.shared.createTheRequestedPullRequestOnThe', fallback: 'Create the requested pull request on the selected hosting provider with the reviewed branches, title and description.' }, confirmLabel: { key: 'bundledPlugins.shared.createPullRequest', fallback: 'Create pull request' } } } : {}),
       execution: input.execution,
       hostAccess: input.hostAccess,
       inputSchema: schemas.input.jsonSchema,

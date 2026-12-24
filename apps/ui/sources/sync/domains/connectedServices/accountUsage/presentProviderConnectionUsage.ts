@@ -3,6 +3,7 @@ import { ConnectedServiceQuotaMeterV1Schema, type ConnectedServiceQuotaMeterV1 }
 import { resolveQuotaMeterTone } from '@happier-dev/protocol/connect/accountHealth';
 import { deriveQuotaMeterAmounts } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
 import type { ProviderUsageSourceV1 } from '@happier-dev/protocol/providers/contributions';
+import { resolvePluginLocalizedStringV2Text, type PluginLocalizedStringV2 } from '@happier-dev/protocol/plugins/contributions/public-types';
 import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 
 import { deriveQuotaMeterValues, selectLeastRemainingQuotaMeter } from '../deriveQuotaUtilizationPct';
@@ -182,6 +183,8 @@ export function presentProviderConnectionUsage(
     connectedAccountPlanLabel?: string | null;
     isBillingSlotBound: (slotId: string) => boolean;
     view: ProviderConnectionUsageRefreshView | null;
+    /** The reader's words for the plugin's texts; the author's without one. */
+    localizeText?: (value: PluginLocalizedStringV2) => string;
   }>,
 ): ProviderConnectionUsagePresentation {
   const billingSlots: ProviderUsageBillingSlot[] = [];
@@ -191,7 +194,8 @@ export function presentProviderConnectionUsage(
       continue;
     billingSlots.push({
       slotId: billing.slotId,
-      title: billing.title ?? null,
+      title: billing.title === undefined ? null
+        : input.localizeText?.(billing.title) ?? resolvePluginLocalizedStringV2Text(billing.title),
       keyUrl: billing.keyUrl ?? null,
       bound: input.isBillingSlotBound(billing.slotId),
     });

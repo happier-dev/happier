@@ -164,6 +164,8 @@
   "plugins.triage.surface.actions.subject.deploymentReceipt": "部署",
   "plugins.triage.surface.actions.subject.deploymentEnvironment": "環境",
   "plugins.triage.surface.actions.subject.workflowRun": "工作流程執行",
+  "plugins.triage.surface.actions.fixDeploy": "修正此次部署",
+  "plugins.triage.surface.actions.setUpDeployment": "進行設定",
   "plugins.triage.surface.actions.investigateRun": "調查此執行",
   "plugins.triage.surface.actions.workspace.referenceOnly": "沒有工作副本",
   "plugins.triage.surface.actions.workspace.repository": "我選擇的專案",
@@ -1213,5 +1215,14 @@
   "plugins.triage.text.readAReview": "讀取一項審查",
   "plugins.triage.approval.configured.sendTitle": "傳送到此工作階段？",
   "plugins.triage.approval.configured.sendBody": "將此項目和該動作的指示傳送到下方的工作階段。它的代理會在那裡接收，不會啟動新的工作階段。",
-  "plugins.triage.approval.configured.sendConfirm": "傳送"
+  "plugins.triage.approval.configured.sendConfirm": "傳送",
+  "plugins.triage.text.changeStatus": "變更狀態",
+  "plugins.triage.text.deleteTask": "刪除任務",
+  "plugins.triage.text.linkTask": "連結任務",
+  "plugins.triage.text.applyChange": "套用變更",
+  "plugins.triage.text.prepareReview": "準備審查",
+  "plugins.triage.text.startSession": "開始工作階段",
+  "plugins.triage.text.startReview": "開始審查",
+  "plugins.triage.text.createTask": "建立任務",
+  "plugins.triage.text.view": "檢視"
 }

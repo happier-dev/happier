@@ -80,5 +80,8 @@
   "plugins.machineDockerSandboxes.text.writeDockerSandboxBootstrapFile": "Записать файл начальной настройки Docker Sandbox",
   "plugins.machineDockerSandboxes.text.createDockerPersonalAccessToken": "Создать личный токен доступа Docker",
   "plugins.machineDockerSandboxes.text.useADockerPersonalAccessTokenWith": "Используйте личный токен доступа Docker с разрешением Read.",
-  "plugins.machineDockerSandboxes.text.selectAllowCloudSandboxesAccessToAlso": "Выберите Allow Cloud Sandboxes access, чтобы использовать и облако Docker."
+  "plugins.machineDockerSandboxes.text.selectAllowCloudSandboxesAccessToAlso": "Выберите Allow Cloud Sandboxes access, чтобы использовать и облако Docker.",
+  "plugins.machineDockerSandboxes.text.personalAccessToken": "Личный токен доступа",
+  "plugins.machineDockerSandboxes.text.signIn": "Войти",
+  "plugins.machineDockerSandboxes.text.signOut": "Выйти"
 }

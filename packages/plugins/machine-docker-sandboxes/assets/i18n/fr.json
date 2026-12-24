@@ -80,5 +80,8 @@
   "plugins.machineDockerSandboxes.text.writeDockerSandboxBootstrapFile": "Écrire le fichier de première configuration du bac à sable Docker",
   "plugins.machineDockerSandboxes.text.createDockerPersonalAccessToken": "Créer un jeton d’accès personnel Docker",
   "plugins.machineDockerSandboxes.text.useADockerPersonalAccessTokenWith": "Utilise un jeton d’accès personnel Docker avec l’autorisation Read.",
-  "plugins.machineDockerSandboxes.text.selectAllowCloudSandboxesAccessToAlso": "Sélectionne Allow Cloud Sandboxes access pour utiliser aussi le cloud Docker."
+  "plugins.machineDockerSandboxes.text.selectAllowCloudSandboxesAccessToAlso": "Sélectionne Allow Cloud Sandboxes access pour utiliser aussi le cloud Docker.",
+  "plugins.machineDockerSandboxes.text.personalAccessToken": "Jeton d’accès personnel",
+  "plugins.machineDockerSandboxes.text.signIn": "Se connecter",
+  "plugins.machineDockerSandboxes.text.signOut": "Se déconnecter"
 }

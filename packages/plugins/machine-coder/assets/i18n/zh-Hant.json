@@ -29,5 +29,7 @@
   "plugins.machineCoder.text.readCoderCliAuthenticationInstructions": "閱讀 Coder CLI 驗證說明",
   "plugins.machineCoder.text.openYourCoderDeploymentAndCreateA": "開啟你的 Coder 部署，並為將擁有這些工作區的使用者建立權杖。",
   "plugins.machineCoder.text.enterTheDeploymentUrlAndPasteThe": "輸入部署 URL，並貼上使用者權杖。",
-  "plugins.machineCoder.text.useThisAfterInstallingCoderOnYour": "在你的機器上安裝 Coder 後，請使用此方式。Happier 會建立第一位管理員並登入，且只會將傳回的工作階段權杖保存在「已連結的服務」中。你的密碼只會留在 Coder。"
+  "plugins.machineCoder.text.useThisAfterInstallingCoderOnYour": "在你的機器上安裝 Coder 後，請使用此方式。Happier 會建立第一位管理員並登入，且只會將傳回的工作階段權杖保存在「已連結的服務」中。你的密碼只會留在 Coder。",
+  "plugins.machineCoder.text.manageThisCoderWorkspaceQuestion": "管理此 Coder 工作區？",
+  "plugins.machineCoder.text.coderTemplatesControlComputeStorageAndBilling": "運算、儲存空間和計費由 Coder 範本控制。選擇「刪除」會要求 Coder 銷毀此工作區。"
 }

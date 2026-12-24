@@ -148,5 +148,16 @@
   "plugins.design.actions.system.blocks.delete.confirm": "删除可复用的设计模块？",
   "plugins.design.actions.work.insert-block.confirm": "插入可复用的设计模块？",
   "plugins.design.actions.work.insert-image.confirm": "插入设计系统中的图片？",
-  "plugins.design.actions.work.refresh-block.confirm": "刷新可复用的设计模块？"
+  "plugins.design.actions.work.refresh-block.confirm": "刷新可复用的设计模块？",
+  "plugins.design.text.removeBackground": "移除背景",
+  "plugins.design.text.post": "帖子",
+  "plugins.design.text.ask": "提问",
+  "plugins.design.text.import": "导入",
+  "plugins.design.text.keepImproving": "继续改进",
+  "plugins.design.text.updateLink": "更新链接",
+  "plugins.design.text.propose": "提议",
+  "plugins.design.text.why": "原因",
+  "plugins.design.text.designIllustrations": "设计插图",
+  "plugins.design.text.panelRun": "面板运行",
+  "plugins.design.text.designPanel": "设计小组"
 }

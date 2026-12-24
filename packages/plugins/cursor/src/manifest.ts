@@ -98,7 +98,7 @@ export const CURSOR_PLUGIN = definePlugin({
             id: 'subscription', kind: 'oauthDeviceCode', title: { key: 'plugins.cursor.text.signInWithCursor', fallback: 'Sign in with Cursor' }, scopes: [], outcomeReconciliation: 'none', browserReachability: 'unreachable',
             accessOnlyExport: CURSOR_SUBSCRIPTION_ACCESS_ONLY_EXPORT,
           }, {
-            id: 'api-key', kind: 'manual', apiKey: true, title: 'API key',
+            id: 'api-key', kind: 'manual', apiKey: true, title: { key: 'bundledPlugins.shared.apiKey', fallback: 'API key' },
             setup: {
               url: CURSOR_ACCOUNT_DASHBOARD_URL,
               checklist: [{ key: 'plugins.cursor.text.createAUserOrServiceApiKey', fallback: 'Create a user or service API key in [Cursor Dashboard → API Keys]. Admin keys are not supported.' }, { key: 'bundledPlugins.shared.copyTheKeyAndPasteItHere', fallback: 'Copy the key and paste it here.' }],

@@ -307,5 +307,7 @@
   "plugins.posthog.text.openPersonalApiKeysInTheAccount": "Откройте Personal API keys в настройках аккаунта того развёртывания PostHog, которое будете подключать.",
   "plugins.posthog.text.createAPersonalApiKeyWithThe": "Создайте личный ключ API с областями доступа, необходимыми для проектов и действий, которыми хотите пользоваться.",
   "plugins.posthog.text.copyTheKeyAndEnterTheMatching": "Скопируйте ключ и введите здесь URL соответствующего развёртывания.",
-  "plugins.posthog.text.readPosthogApiKeyInstructions": "Прочитать инструкции по ключам API PostHog"
+  "plugins.posthog.text.readPosthogApiKeyInstructions": "Прочитать инструкции по ключам API PostHog",
+  "plugins.posthog.text.suppressIssue": "Заглушить проблему",
+  "plugins.posthog.text.unsuppressIssue": "Больше не заглушать проблему"
 }

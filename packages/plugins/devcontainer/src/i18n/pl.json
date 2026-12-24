@@ -50,5 +50,6 @@
   "plugins.devcontainer.text.replacesThisContainerAndRunsTheReviewed": "Zastępuje ten kontener i uruchamia sprawdzone hooki konfiguracji hosta i potomka.",
   "plugins.devcontainer.text.executeDevcontainerEnrollment": "Wykonaj rejestrację Devcontainer",
   "plugins.devcontainer.text.openADevcontainerChannel": "Otwórz kanał Devcontainer",
-  "plugins.devcontainer.text.writeDevcontainerEnrollmentPayload": "Zapisz dane rejestracji Devcontainer"
+  "plugins.devcontainer.text.writeDevcontainerEnrollmentPayload": "Zapisz dane rejestracji Devcontainer",
+  "plugins.devcontainer.text.rebuild": "Przebuduj"
 }

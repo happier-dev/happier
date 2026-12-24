@@ -90,7 +90,7 @@ export const OPENROUTER_PROVIDER_CONTRIBUTION = {
   usageSources: [
     { id: 'key-usage', endpointTemplateId: 'openrouter-openai-chat', path: OPENROUTER_KEY_USAGE_PATH, parser: 'openrouter-key-usage' },
     { id: 'account-credits', endpointTemplateId: 'openrouter-openai-chat', path: '/api/v1/credits', parser: 'openrouter-account-credits',
-      billingCredential: { slotId: 'managementKey', title: 'Management key', keyUrl: `${OPENROUTER_ORIGIN}/settings/management-keys`,
+      billingCredential: { slotId: 'managementKey', title: { key: 'bundledPlugins.openrouter.text.managementKey', fallback: 'Management key' }, keyUrl: `${OPENROUTER_ORIGIN}/settings/management-keys`,
         destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } } },
   ],
   quotaTelemetry: {

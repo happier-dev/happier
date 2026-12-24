@@ -19,9 +19,9 @@ import { ModalPreparationInputSchema, ModalPreparedArtifactSchema, ModalPreparat
 const networkAccess = 'modal-network';
 const defaults = { scopes: ['machine'], surfaces: ['cli', 'plugin'], hostAccess: [MODAL_ACCOUNT_PURPOSE, networkAccess] } as const;
 const effectConfirmation = { confirmation: { title: { key: 'plugins.machineModal.text.approveThisModalOperationQuestion', fallback: 'Approve this Modal operation?' },
-  body: { key: 'plugins.machineModal.text.operateTheReviewedSandboxUsingItsSelected', fallback: 'Operate the reviewed Sandbox using its selected credential and native lifetime.' }, confirmLabel: 'Continue' } } as const;
+  body: { key: 'plugins.machineModal.text.operateTheReviewedSandboxUsingItsSelected', fallback: 'Operate the reviewed Sandbox using its selected credential and native lifetime.' }, confirmLabel: { key: 'bundledPlugins.shared.continue', fallback: 'Continue' } } } as const;
 const destroyConfirmation = { confirmation: { title: { key: 'plugins.machineModal.text.endThisModalSandboxQuestion', fallback: 'End this Modal Sandbox?' },
-  body: { key: 'plugins.machineModal.text.terminateThisExactSandboxItsRunningCompute', fallback: 'Terminate this exact Sandbox. Its running compute and filesystem will be lost.' }, confirmLabel: 'End Sandbox' } } as const;
+  body: { key: 'plugins.machineModal.text.terminateThisExactSandboxItsRunningCompute', fallback: 'Terminate this exact Sandbox. Its running compute and filesystem will be lost.' }, confirmLabel: { key: 'plugins.machineModal.text.endSandbox', fallback: 'End Sandbox' } } } as const;
 function code(error: unknown) {
   return error !== null && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : 'modal_unavailable';
 }

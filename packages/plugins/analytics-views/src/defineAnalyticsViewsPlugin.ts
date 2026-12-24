@@ -13,7 +13,7 @@ import { analyticsViewDetailResource, analyticsViewDocumentResource } from './vi
 const renderer = 'saved-view-document';
 const widgetInputSchema = AnalyticsViewWidgetInputV1Schema.jsonSchema;
 const artifactInput = {
-    path: 'artifactId', title: 'Data View', widget: 'select', required: true,
+    path: 'artifactId', title: { key: 'plugins.analyticsViews.text.dataView', fallback: 'Data View' }, widget: 'select', required: true,
     optionsSourceId: ANALYTICS_VIEW_ARTIFACT_KIND_V1,
 } as const;
 
@@ -58,8 +58,8 @@ export function defineAnalyticsViewsPlugin(queryReadAction: PluginContributionRe
                 home: { default: 'available' },
                 sizeDeclaration: { sizes: ['wide', 'full', 'large'], defaultSize: 'full' },
                 inputs: { fields: [artifactInput,
-                    { path: 'range', title: 'Period', widget: 'date_range' },
-                    { path: 'parameters', title: 'Query parameters', widget: 'database_values' },
+                    { path: 'range', title: { key: 'plugins.analyticsViews.text.period', fallback: 'Period' }, widget: 'date_range' },
+                    { path: 'parameters', title: { key: 'plugins.analyticsViews.text.queryParameters', fallback: 'Query parameters' }, widget: 'database_values' },
                 ] },
                 inputSchema: widgetInputSchema,
             }, {

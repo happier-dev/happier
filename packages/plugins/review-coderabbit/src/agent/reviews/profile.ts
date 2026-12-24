@@ -2,6 +2,14 @@ export const CODERABBIT_REVIEW_SCOPES: readonly ('worktree' | 'paths')[] = ['wor
 
 const CODE_RABBIT_SEVERITY_GATE = ['critical', 'major', 'minor', 'trivial', 'info'] as const;
 
+const CODE_RABBIT_SEVERITY_GATE_OPTIONS = [
+  { value: 'critical', label: { key: 'bundledPlugins.reviewCoderabbit.text.critical', fallback: 'critical' } },
+  { value: 'major', label: { key: 'bundledPlugins.reviewCoderabbit.text.major', fallback: 'major' } },
+  { value: 'minor', label: { key: 'bundledPlugins.reviewCoderabbit.text.minor', fallback: 'minor' } },
+  { value: 'trivial', label: { key: 'bundledPlugins.reviewCoderabbit.text.trivial', fallback: 'trivial' } },
+  { value: 'info', label: { key: 'bundledPlugins.reviewCoderabbit.text.info', fallback: 'info' } },
+];
+
 export function createCodeRabbitReviewExecutionProfile() {
   return {
     id: 'review',
@@ -22,7 +30,7 @@ export function createCodeRabbitReviewExecutionProfile() {
     optionsInputHints: { fields: [
       { path: 'configFiles', title: { key: 'bundledPlugins.reviewCoderabbit.text.instructionFiles', fallback: 'Instruction files' }, widget: 'text_list' as const, listSeparator: 'newline' as const },
       { path: 'gate', title: { key: 'bundledPlugins.reviewCoderabbit.text.severityGate', fallback: 'Severity gate' }, widget: 'select' as const,
-        options: CODE_RABBIT_SEVERITY_GATE.map(value => ({ value, label: value })) },
+        options: CODE_RABBIT_SEVERITY_GATE_OPTIONS },
     ] },
     metadata: { reviewScopes: CODERABBIT_REVIEW_SCOPES, reviewInstructionsInput: 'unsupported' },
   };

@@ -204,5 +204,9 @@
   "plugins.linear.create.field.body": "Descripción",
   "plugins.linear.text.inLinearOpenSettingsAccountSecurityAccess": "En [Linear], abre Settings > Account > Security & Access y crea una clave de API personal.",
   "plugins.linear.text.giveItReadAccessTheTeamsYou": "Dale acceso Read, los equipos que necesites y los permisos de escritura para las acciones de incidencias y comentarios que quieres usar.",
-  "plugins.linear.text.openLinear": "Abrir Linear"
+  "plugins.linear.text.openLinear": "Abrir Linear",
+  "plugins.linear.text.createIssue": "Crear incidencia",
+  "plugins.linear.text.changeState": "Cambiar estado",
+  "plugins.linear.text.publishComment": "Publicar comentario",
+  "plugins.linear.text.personalApiKey": "Clave de API personal"
 }

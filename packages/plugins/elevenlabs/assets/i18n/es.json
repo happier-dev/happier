@@ -29,5 +29,7 @@
   "plugins.elevenlabs.text.updateElevenlabsAgentQuestion": "¿Actualizar el agente de ElevenLabs?",
   "plugins.elevenlabs.text.reconcilesTheConfiguredHappierVoiceAgentAnd": "Sincroniza el agente de Happier Voice configurado y sus herramientas de cliente en la cuenta de ElevenLabs seleccionada.",
   "plugins.elevenlabs.text.elevenlabsApiKey": "Clave API de ElevenLabs",
-  "plugins.elevenlabs.text.usedOnlyForByoConversationAuthenticationVoice": "Se usa solo para la autenticación de conversaciones con tu propia cuenta, los catálogos de voces y las acciones explícitas de ajustes del agente."
+  "plugins.elevenlabs.text.usedOnlyForByoConversationAuthenticationVoice": "Se usa solo para la autenticación de conversaciones con tu propia cuenta, los catálogos de voces y las acciones explícitas de ajustes del agente.",
+  "plugins.elevenlabs.text.createAgent": "Crear agente",
+  "plugins.elevenlabs.text.updateAgent": "Actualizar agente"
 }

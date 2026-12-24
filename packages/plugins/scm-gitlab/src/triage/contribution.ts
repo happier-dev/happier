@@ -372,7 +372,7 @@ function declareOperationAction(input: Readonly<{
       }] } satisfies PluginActionDeclaration['inputHints'],
       confirmation: {
         title: { key: 'plugins.scmGitlab.text.prepareGitlabReviewWorkspace', fallback: 'Prepare GitLab review workspace' },
-        confirmLabel: 'Prepare workspace',
+        confirmLabel: { key: 'bundledPlugins.shared.prepareWorkspace', fallback: 'Prepare workspace' },
         inputFields: [
           { path: 'lastKnownLocator.routingToken', title: { key: 'bundledPlugins.shared.repository', fallback: 'Repository' } },
           { path: 'instance.locator.displayLabel', title: { key: 'bundledPlugins.shared.source', fallback: 'Source' } },

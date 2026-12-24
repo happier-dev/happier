@@ -36,5 +36,7 @@
   "plugins.channelDiscord.text.createOrSelectAnApplicationInThe": "Utwórz lub wybierz aplikację w [Discord Developer Portal] i otwórz jej ustawienia Bot.",
   "plugins.channelDiscord.text.copyItsBotTokenIfItIs": "Skopiuj token bota; jeśli nie jest już widoczny, Reset Token utworzy nowy i unieważni stary.",
   "plugins.channelDiscord.text.pasteTheBotTokenHere": "Wklej tutaj token bota.",
-  "plugins.channelDiscord.text.openDiscordApplications": "Otwórz aplikacje Discord"
+  "plugins.channelDiscord.text.openDiscordApplications": "Otwórz aplikacje Discord",
+  "plugins.channelDiscord.text.discordChannels": "Kanały Discord",
+  "plugins.channelDiscord.text.discordGatewayIngressOnThisMachine": "Odbiera wiadomości z bramy Discord na tej maszynie."
 }

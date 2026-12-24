@@ -94,7 +94,7 @@ export const PLUGIN = definePlugin({
   connectedAccountDescriptors: { [ACCOUNT_ID]: {
     declaration: { title: 'Maritime', ui: { category: 'cloud-machines' }, authentication: {
       account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'token', modes: [{
-        id: 'token', title: 'API key', kind: 'manual', apiKey: true, outcomeReconciliation: 'none', credentialOrigin: 'authentication',
+        id: 'token', title: { key: 'bundledPlugins.shared.apiKey', fallback: 'API key' }, kind: 'manual', apiKey: true, outcomeReconciliation: 'none', credentialOrigin: 'authentication',
         browserReachability: 'unreachable',
         setup: { url: 'https://maritime.sh/docs/sdk/authentication', createKeyTitle: { key: 'plugins.machineMaritime.text.maritimeApiKeySetup', fallback: 'Maritime API key setup' },
           checklist: [{ key: 'plugins.machineMaritime.text.useOneApiKeyWithManageScope', fallback: 'Use one API key with manage scope: deleting agent boxes requires manage, beyond deploy and computers.' }, { key: 'plugins.machineMaritime.text.selectAnExistingSavedSecretForThe', fallback: 'Select an existing Saved Secret for the API key, or enter a new key.' }],

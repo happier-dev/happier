@@ -42,5 +42,7 @@
   "plugins.channelSlack.text.createOrSelectYourSlackAppAdd": "Создайте или выберите своё [приложение Slack], добавьте нужные области доступа бота и подписки на события и установите его в рабочее пространство.",
   "plugins.channelSlack.text.copyItsBotUserOauthTokenFrom": "Скопируйте его Bot User OAuth Token из раздела OAuth & Permissions.",
   "plugins.channelSlack.text.enableSocketModeAndGenerateAnApp": "Включите Socket Mode и создайте для того же приложения токен уровня приложения с connections:write, затем вставьте сюда оба токена.",
-  "plugins.channelSlack.text.openSlackApps": "Открыть приложения Slack"
+  "plugins.channelSlack.text.openSlackApps": "Открыть приложения Slack",
+  "plugins.channelSlack.text.slackChannels": "Каналы Slack",
+  "plugins.channelSlack.text.slackSocketModeIngressOnThisMachine": "Приём сообщений Slack через Socket Mode на этой машине."
 }

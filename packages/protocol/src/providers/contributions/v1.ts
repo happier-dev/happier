@@ -602,7 +602,7 @@ export const ProviderUsageSourceV1Schema = lazyZodSchema(() => z.strictObject({
   /** Optional billing access; an unbound slot omits this source. */
   billingCredential: z.optional(z.strictObject({
     slotId: ProviderLocalIdSchema,
-    title: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(128))),
+    title: z.optional(PluginLocalizedStringV2Schema),
     keyUrl: z.optional(ProviderHttpsUrlSchema),
     origin: z.optional(CanonicalHttpOriginSchema.check(z.startsWith('https://'))),
     forwardPublicHeaders: z.optional(z.array(ProviderPublicHeaderNameV1Schema).check(

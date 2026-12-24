@@ -494,7 +494,7 @@ export function defineDesignAccountAction<Schema extends z.core.$ZodType>(localI
         ...(write ? { confirmation: options.confirmation ?? {
             title: typeof title === 'string' ? `${title}?` : { key: `${title.key}.confirm`, fallback: `${title.fallback}?` },
             body: { key: 'plugins.design.text.saveTheseChangesToYourHome', fallback: 'Save these changes to your Home.' },
-            confirmLabel: 'Save',
+            confirmLabel: { key: 'bundledPlugins.shared.save', fallback: 'Save' },
         } } : {}),
         ...(options.confirmVerb ? { confirmVerb: options.confirmVerb } : {}),
         ...(options.personOnly ? { personOnly: true as const } : {}),

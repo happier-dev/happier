@@ -10,6 +10,13 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { applyPlatformFieldPatch, buildPlatformTargetDraft, buildPlatformTargetLinkInput, readDeploymentPlatformTargets, readPlatformInspectOutcome }
   from './platformTargetLink';
 
+it('gives plan facts in the reader\u2019s words', () => {
+  const [platform] = readDeploymentPlatformTargets([{ manifest: entry.manifest as unknown as PluginPortableReleaseManifestV1 }],
+    (_pluginId, value) => value !== null && typeof value === 'object' && 'fallback' in value ? `DE ${String(value.fallback)}` : String(value));
+  expect(platform?.plans?.[0]).toMatchObject({ title: 'Hobby', facts: expect.arrayContaining([{ label: 'DE Seats', value: 'DE 1 developer' }]),
+    included: expect.arrayContaining(['DE Automatic HTTPS']) });
+});
+
 it.each(['daemon-root', 'portable-account'] as const)('admits pre-Save sheet choices without a caller-normalized identity through %s', async target => {
   const project = { id: 'prj_Uyy9CT3gK5T1FkB9QCZZu5ZXoxUj',
     accountId: 'team_IfWoDydKwqFwMDLSXA80FDAW', name: 'happier-qa-deploy' };

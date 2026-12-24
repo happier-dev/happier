@@ -40,5 +40,6 @@
   "plugins.machineModal.text.openModalApiTokens": "Modal の API トークンを開く",
   "plugins.machineModal.text.openYourWorkspaceSettingsInTheModal": "[Modal Dashboard] でワークスペースの設定を開いてください。",
   "plugins.machineModal.text.createAnApiTokenThenPasteIts": "API トークンを作成し、トークン ID とトークンシークレットをここに貼り付けてください。",
-  "plugins.machineModal.text.useTheApiTokenIdAkAnd": "Web Function のプロキシトークンではなく、API トークンの ID（ak-…）とシークレット（as-…）を使用してください。"
+  "plugins.machineModal.text.useTheApiTokenIdAkAnd": "Web Function のプロキシトークンではなく、API トークンの ID（ak-…）とシークレット（as-…）を使用してください。",
+  "plugins.machineModal.text.endSandbox": "サンドボックスを終了"
 }

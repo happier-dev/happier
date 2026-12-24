@@ -204,5 +204,9 @@
   "plugins.linear.create.field.body": "Descripció",
   "plugins.linear.text.inLinearOpenSettingsAccountSecurityAccess": "A [Linear], obre Settings > Account > Security & Access i crea una clau API personal.",
   "plugins.linear.text.giveItReadAccessTheTeamsYou": "Dona-li accés Read, els equips que necessitis i els permisos d’escriptura per a les accions d’incidències i comentaris que vols fer servir.",
-  "plugins.linear.text.openLinear": "Obre Linear"
+  "plugins.linear.text.openLinear": "Obre Linear",
+  "plugins.linear.text.createIssue": "Crea la incidència",
+  "plugins.linear.text.changeState": "Canvia l’estat",
+  "plugins.linear.text.publishComment": "Publica el comentari",
+  "plugins.linear.text.personalApiKey": "Clau d’API personal"
 }

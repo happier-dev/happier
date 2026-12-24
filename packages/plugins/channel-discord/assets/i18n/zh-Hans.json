@@ -36,5 +36,7 @@
   "plugins.channelDiscord.text.createOrSelectAnApplicationInThe": "在 [Discord Developer Portal] 中创建或选择一个应用，并打开其 Bot 设置。",
   "plugins.channelDiscord.text.copyItsBotTokenIfItIs": "复制机器人令牌；如果已不再显示，可用 Reset Token 创建新令牌，旧令牌会随之失效。",
   "plugins.channelDiscord.text.pasteTheBotTokenHere": "将机器人令牌粘贴到此处。",
-  "plugins.channelDiscord.text.openDiscordApplications": "打开 Discord 应用"
+  "plugins.channelDiscord.text.openDiscordApplications": "打开 Discord 应用",
+  "plugins.channelDiscord.text.discordChannels": "Discord 渠道",
+  "plugins.channelDiscord.text.discordGatewayIngressOnThisMachine": "在这台机器上接收来自 Discord 网关的消息。"
 }

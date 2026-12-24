@@ -29,5 +29,7 @@
   "plugins.elevenlabs.text.updateElevenlabsAgentQuestion": "Vols actualitzar l’agent d’ElevenLabs?",
   "plugins.elevenlabs.text.reconcilesTheConfiguredHappierVoiceAgentAnd": "Sincronitza l’agent de Happier Voice configurat i les seves eines de client al compte d’ElevenLabs seleccionat.",
   "plugins.elevenlabs.text.elevenlabsApiKey": "Clau API d’ElevenLabs",
-  "plugins.elevenlabs.text.usedOnlyForByoConversationAuthenticationVoice": "S’usa només per a l’autenticació de converses amb el teu propi compte, els catàlegs de veus i les accions explícites de configuració de l’agent."
+  "plugins.elevenlabs.text.usedOnlyForByoConversationAuthenticationVoice": "S’usa només per a l’autenticació de converses amb el teu propi compte, els catàlegs de veus i les accions explícites de configuració de l’agent.",
+  "plugins.elevenlabs.text.createAgent": "Crea l’agent",
+  "plugins.elevenlabs.text.updateAgent": "Actualitza l’agent"
 }

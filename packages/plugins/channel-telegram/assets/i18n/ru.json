@@ -48,5 +48,6 @@
   "plugins.channelTelegram.text.aTelegramChatMessageObservedThroughThe": "Сообщение в чате Telegram, замеченное через выбранный опрос каналов.",
   "plugins.channelTelegram.text.openTelegramBotfatherAndSendNewbotTo": "Откройте [BotFather в Telegram] и отправьте /newbot, чтобы создать бота, или выберите существующего бота.",
   "plugins.channelTelegram.text.copyTheBotApiTokenIssuedBy": "Скопируйте токен API бота, выданный BotFather, и вставьте его сюда.",
-  "plugins.channelTelegram.text.openTelegramBotfather": "Открыть BotFather в Telegram"
+  "plugins.channelTelegram.text.openTelegramBotfather": "Открыть BotFather в Telegram",
+  "plugins.channelTelegram.text.removeWebhook": "Удалить вебхук"
 }

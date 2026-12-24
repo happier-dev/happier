@@ -15,5 +15,8 @@
   "plugins.analyticsViews.text.createThisDataViewQuestion": "Создать это представление данных?",
   "plugins.analyticsViews.text.updateThisDataViewQuestion": "Обновить это представление данных?",
   "plugins.analyticsViews.text.letHappierCloudReadThisDataViewsQuestion": "Разрешить Happier Cloud читать источник этого представления данных и любой вход в базу данных, который вы одобрите?",
-  "plugins.analyticsViews.text.addThisDataViewToTheBoardQuestion": "Добавить это представление данных на доску?"
+  "plugins.analyticsViews.text.addThisDataViewToTheBoardQuestion": "Добавить это представление данных на доску?",
+  "plugins.analyticsViews.text.dataView": "Представление данных",
+  "plugins.analyticsViews.text.period": "Период",
+  "plugins.analyticsViews.text.queryParameters": "Параметры запроса"
 }

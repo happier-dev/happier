@@ -148,5 +148,16 @@
   "plugins.design.actions.system.blocks.delete.confirm": "Wiederverwendbaren Design-Block löschen?",
   "plugins.design.actions.work.insert-block.confirm": "Wiederverwendbaren Design-Block einfügen?",
   "plugins.design.actions.work.insert-image.confirm": "Bild aus einem Designsystem einfügen?",
-  "plugins.design.actions.work.refresh-block.confirm": "Wiederverwendbaren Design-Block aktualisieren?"
+  "plugins.design.actions.work.refresh-block.confirm": "Wiederverwendbaren Design-Block aktualisieren?",
+  "plugins.design.text.removeBackground": "Hintergrund entfernen",
+  "plugins.design.text.post": "Posten",
+  "plugins.design.text.ask": "Fragen",
+  "plugins.design.text.import": "Importieren",
+  "plugins.design.text.keepImproving": "Weiter verbessern",
+  "plugins.design.text.updateLink": "Link aktualisieren",
+  "plugins.design.text.propose": "Vorschlagen",
+  "plugins.design.text.why": "Warum",
+  "plugins.design.text.designIllustrations": "Design-Illustrationen",
+  "plugins.design.text.panelRun": "Panel-Lauf",
+  "plugins.design.text.designPanel": "Design-Gremium"
 }

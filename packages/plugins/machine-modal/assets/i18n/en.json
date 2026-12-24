@@ -40,5 +40,6 @@
   "plugins.machineModal.text.openModalApiTokens": "Open Modal API tokens",
   "plugins.machineModal.text.openYourWorkspaceSettingsInTheModal": "Open your workspace settings in the [Modal Dashboard].",
   "plugins.machineModal.text.createAnApiTokenThenPasteIts": "Create an API token, then paste its token ID and token secret here.",
-  "plugins.machineModal.text.useTheApiTokenIdAkAnd": "Use the API token ID (ak-…) and secret (as-…), not a Web Function proxy token."
+  "plugins.machineModal.text.useTheApiTokenIdAkAnd": "Use the API token ID (ak-…) and secret (as-…), not a Web Function proxy token.",
+  "plugins.machineModal.text.endSandbox": "End Sandbox"
 }

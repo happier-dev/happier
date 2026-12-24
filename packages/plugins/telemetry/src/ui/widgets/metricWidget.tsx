@@ -189,7 +189,7 @@ function TelemetryMetricContent({ inputs, state, caption, retry }: Readonly<{
   const theme = usePluginTheme();
   const locale = useSurfaceContext().locale;
   const { metric, range, route, eventName, surface, show } = inputs;
-  const label = text(`plugins.telemetry.widgets.metric.${metric.value}`, metric.label);
+  const label = text(metric.label.key, metric.label.fallback);
   const sourceLine = [route === null ? null : formatTelemetryRoute(route), eventName, surface, caption]
     .filter((part) => part !== null)
     .join(' · ');

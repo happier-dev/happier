@@ -1,4 +1,5 @@
 import { buildQualifiedPluginContributionKey, createPluginContributionIdentity } from '../plugins/contributionIdentity.js';
+import { resolvePluginLocalizedStringV2Text, type PluginLocalizedStringV2 } from '../plugins/contributions/publicTypes.js';
 import type { PluginRegistrySourceContributionV1 } from '../plugins/contributions/registrySources.js';
 import type { PluginProjectedRegistrySourceEntryV1 } from '../daemon/contributionRegistryProjection.js';
 import type { RegistrySourceDescriptorV1 } from './registrySourcesV1.js';
@@ -21,8 +22,12 @@ export function createPluginRegistrySourceDescriptorV1(input: Readonly<{
   occurrenceId?: string;
   definition: PluginRegistrySourceContributionV1;
   suppliers: readonly string[];
+  /** The reader's words for the declared title; the author's without one. */
+  text?: (value: PluginLocalizedStringV2) => string;
 }>): RegistrySourceDescriptorV1 {
-  const { id: localId, ...definition } = input.definition;
+  const { id: localId, title: declaredTitle, ...declared } = input.definition;
+  const title = input.text?.(declaredTitle) ?? resolvePluginLocalizedStringV2Text(declaredTitle);
+  const definition = { ...declared, title };
   if ('packageContent' in definition) {
     if (!input.pluginVersion || !input.occurrenceId) throw new Error('Packaged registry source requires a current plugin version and occurrence');
     return { ...definition, kinds: [...definition.kinds], id: buildQualifiedPluginContributionKey(createPluginContributionIdentity({ pluginId: input.pluginId, localId })),

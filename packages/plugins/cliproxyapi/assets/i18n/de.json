@@ -9,5 +9,7 @@
   "managedPurpose.devin.title": "Devin-Konto oder Pool",
   "managedPurpose.unavailable.sdkRegistration": "Das Gateway kann diese Konten noch nicht nutzen. Nutze sie stattdessen mit ihrem eigenen Agenten.",
   "plugin.cliproxyapi.description": "Nutzt Modelle aus einem externen oder lokal gefundenen CLIProxyAPI-Gateway.",
-  "managedPurpose.openrouter.title": "OpenRouter-Konto mit API-Schlüssel"
+  "managedPurpose.openrouter.title": "OpenRouter-Konto mit API-Schlüssel",
+  "plugins.cliproxyapi.text.cliproxyapiGateway": "CLIProxyAPI-Gateway",
+  "plugins.cliproxyapi.text.servesCliproxyapiModelsThroughTheCredentialBroker": "Stellt CLIProxyAPI-Modelle über den Zugangsdaten-Broker bereit."
 }

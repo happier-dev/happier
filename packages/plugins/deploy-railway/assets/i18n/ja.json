@@ -58,5 +58,11 @@
   "plugins.railway.logs.runtime": "選択したRailwayのランタイムログを読み取る",
   "plugins.railway.picker.type.project": "Railwayプロジェクト",
   "plugins.railway.picker.type.environment": "Railway環境",
-  "plugins.railway.picker.type.service": "Railwayサービス"
+  "plugins.railway.picker.type.service": "Railwayサービス",
+  "plugins.deployRailway.text.memoryLimit": "メモリ上限",
+  "plugins.deployRailway.text.n05GbPerService": "サービスあたり0.5 GB",
+  "plugins.deployRailway.text.forSmallAppsThatCanSleepWhen": "使わないときにスリープできる小規模アプリ向け",
+  "plugins.deployRailway.text.includedResourceUsage": "含まれるリソース使用量",
+  "plugins.deployRailway.text.subscriptionFeeCountsTowardResourceUsage": "サブスクリプション料金はリソース使用量に充当されます",
+  "plugins.deployRailway.text.useAServiceNameOf32Characters": "サービス名は32文字以内にしてください。"
 }

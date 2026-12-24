@@ -4,5 +4,7 @@
   "plugin.machineSsh.name": "Espacios de trabajo SSH",
   "plugin.machineSsh.description": "Carpetas en un host SSH existente",
   "plugins.machineSsh.text.remoteHost": "Host remoto",
-  "plugins.machineSsh.text.opensshFileTransfer": "Transferencia de archivos con OpenSSH"
+  "plugins.machineSsh.text.opensshFileTransfer": "Transferencia de archivos con OpenSSH",
+  "plugins.machineSsh.text.useThisSshHostQuestion": "¿Usar este host SSH?",
+  "plugins.machineSsh.text.happierUsesTheSelectedRemoteHostTo": "Happier usa el host remoto seleccionado para acceder a este espacio de trabajo."
 }

@@ -3,6 +3,14 @@ import { DEEPSEC_REVIEW_PROFILE_ID, DEEPSEC_SECURITY_AUDIT_PROFILE_ID } from './
 
 export const DEEPSEC_AGENT_CLIS = ['claude', 'codex', 'both'] as const;
 
+const DEEPSEC_THINKING_LEVEL_OPTIONS = [
+  { value: 'minimal', label: { key: 'bundledPlugins.reviewDeepsec.text.minimal', fallback: 'minimal' } },
+  { value: 'low', label: { key: 'bundledPlugins.reviewDeepsec.text.low', fallback: 'low' } },
+  { value: 'medium', label: { key: 'bundledPlugins.reviewDeepsec.text.medium', fallback: 'medium' } },
+  { value: 'high', label: { key: 'bundledPlugins.reviewDeepsec.text.high', fallback: 'high' } },
+  { value: 'xhigh', label: { key: 'bundledPlugins.reviewDeepsec.text.xhigh', fallback: 'xhigh' } },
+];
+
 export type DeepSecReviewProfileKind = 'review' | 'repository_security_audit';
 export function createDeepSecReviewExecutionProfile(kind: DeepSecReviewProfileKind) {
   const repositoryAudit = kind === 'repository_security_audit';
@@ -25,7 +33,7 @@ export function createDeepSecReviewExecutionProfile(kind: DeepSecReviewProfileKi
     optionsInputHints: { fields: [
       {
         path: 'thinkingLevel', title: { key: 'bundledPlugins.shared.reasoningEffort', fallback: 'Reasoning effort' }, widget: 'select' as const,
-        options: DEEPSEC_THINKING_LEVELS.map(value => ({ value, label: value })),
+        options: DEEPSEC_THINKING_LEVEL_OPTIONS,
       },
     ] },
     optionsSchema: {

@@ -164,6 +164,8 @@
   "plugins.triage.surface.actions.subject.deploymentReceipt": "Wdrożenia",
   "plugins.triage.surface.actions.subject.deploymentEnvironment": "Środowiska",
   "plugins.triage.surface.actions.subject.workflowRun": "Uruchomienia przepływów pracy",
+  "plugins.triage.surface.actions.fixDeploy": "Napraw to wdrożenie",
+  "plugins.triage.surface.actions.setUpDeployment": "Skonfiguruj",
   "plugins.triage.surface.actions.investigateRun": "Zbadaj to uruchomienie",
   "plugins.triage.surface.actions.workspace.referenceOnly": "Bez kopii roboczej",
   "plugins.triage.surface.actions.workspace.repository": "Projekt, który wskażę",
@@ -1213,5 +1215,14 @@
   "plugins.triage.text.readAReview": "Odczytaj Przegląd",
   "plugins.triage.approval.configured.sendTitle": "Wysłać do tej Sesji?",
   "plugins.triage.approval.configured.sendBody": "Wysyła ten wpis i instrukcje akcji do poniższej Sesji. Jej agent odbierze je tam; nowa Sesja nie jest uruchamiana.",
-  "plugins.triage.approval.configured.sendConfirm": "Wyślij"
+  "plugins.triage.approval.configured.sendConfirm": "Wyślij",
+  "plugins.triage.text.changeStatus": "Zmień status",
+  "plugins.triage.text.deleteTask": "Usuń zadanie",
+  "plugins.triage.text.linkTask": "Połącz zadanie",
+  "plugins.triage.text.applyChange": "Zastosuj zmianę",
+  "plugins.triage.text.prepareReview": "Przygotuj przegląd",
+  "plugins.triage.text.startSession": "Rozpocznij sesję",
+  "plugins.triage.text.startReview": "Rozpocznij przegląd",
+  "plugins.triage.text.createTask": "Utwórz zadanie",
+  "plugins.triage.text.view": "Widok"
 }

@@ -331,5 +331,6 @@
   "plugins.sentry.text.openSentry": "Sentry を開く",
   "plugins.sentry.text.createAnInternalIntegrationOrPersonalAuth": "自分の Sentry デプロイで、内部インテグレーションの認証トークンまたは個人用認証トークンを作成してください。",
   "plugins.sentry.text.pasteTheTokenAndEnterTheUrl": "トークンを貼り付け、同じデプロイの URL を入力してください。",
-  "plugins.sentry.text.readSentryAuthenticationInstructions": "Sentry の認証手順を読む"
+  "plugins.sentry.text.readSentryAuthenticationInstructions": "Sentry の認証手順を読む",
+  "plugins.sentry.text.archive": "アーカイブ"
 }

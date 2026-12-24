@@ -78,7 +78,7 @@ export const PLUGIN = definePlugin({
   connectedAccountDescriptors: { [ACCOUNT_ID]: {
     declaration: { title: 'Superserve', ui: { category: 'cloud-machines' }, authentication: {
       account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'token', modes: [{
-        id: 'token', title: 'API key', kind: 'manual', apiKey: true, outcomeReconciliation: 'none', credentialOrigin: 'authentication',
+        id: 'token', title: { key: 'bundledPlugins.shared.apiKey', fallback: 'API key' }, kind: 'manual', apiKey: true, outcomeReconciliation: 'none', credentialOrigin: 'authentication',
         browserReachability: 'unreachable',
         setup: { url: 'https://console.superserve.ai/', createKeyTitle: { key: 'plugins.machineSuperserve.text.openSuperserveConsole', fallback: 'Open Superserve console' },
           checklist: [{ key: 'plugins.machineSuperserve.text.selectYourTeamInTheSuperserveConsole', fallback: 'Select your team in the [Superserve console], then open Settings → API keys.' }, { key: 'plugins.machineSuperserve.text.chooseCreateKeyThenCopyTheNew', fallback: 'Choose Create key, then copy the new key and paste it here.' }],

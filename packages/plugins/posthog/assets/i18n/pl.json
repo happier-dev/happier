@@ -307,5 +307,7 @@
   "plugins.posthog.text.openPersonalApiKeysInTheAccount": "Otwórz Personal API keys w ustawieniach konta wdrożenia PostHog, które chcesz połączyć.",
   "plugins.posthog.text.createAPersonalApiKeyWithThe": "Utwórz osobisty klucz API z zakresami potrzebnymi do projektów i działań, których chcesz używać.",
   "plugins.posthog.text.copyTheKeyAndEnterTheMatching": "Skopiuj klucz i wpisz tutaj odpowiedni adres URL wdrożenia.",
-  "plugins.posthog.text.readPosthogApiKeyInstructions": "Przeczytaj instrukcje dotyczące kluczy API PostHog"
+  "plugins.posthog.text.readPosthogApiKeyInstructions": "Przeczytaj instrukcje dotyczące kluczy API PostHog",
+  "plugins.posthog.text.suppressIssue": "Wycisz problem",
+  "plugins.posthog.text.unsuppressIssue": "Wyłącz wyciszenie problemu"
 }

@@ -7,6 +7,7 @@ import {
   isMachineRoleActiveV1,
   matchesManagedMachineEnrollmentRolesV1,
   mutateMachineRolesV1,
+  projectMachineRolesListV1,
   readMachineRolesV1,
   resolveActiveMachineRolesV1,
   resolveManagedMachineEnrollmentRolesV1,
@@ -38,6 +39,18 @@ describe('Machine roles policy', () => {
     expect(readMachineRolesV1({ rolesV1: { active: ['sessions'] } })).toEqual({ status: 'ready', policy: { active: ['sessions'] }, source: 'stored' });
     expect(readMachineRolesV1({ rolesV1: { active: 'sessions' } })).toEqual({ status: 'invalid' });
     expect(readMachineRolesV1(null)).toEqual({ status: 'unavailable' });
+  });
+
+  it('lists a plugin role in the reader\u2019s words, and in the author\u2019s without a reader', () => {
+    const plugins = [{ pluginId: 'acme', declaration: MachineRoleDeclarationV1Schema.parse({ id: 'tests',
+      title: { key: 'plugins.acme.tests', fallback: 'Tests' }, description: 'Runs tests.' }) }];
+    const row = (text?: (pluginId: string, value: unknown) => string) => {
+      const list = projectMachineRolesListV1({ metadata: {}, metadataVersion: 1, plugins, ...(text ? { text } : {}) });
+      return list.status === 'ready' ? list.roles.find(role => role.id === 'acme/tests') : undefined;
+    };
+    expect(row()).toMatchObject({ title: 'Tests', description: 'Runs tests.' });
+    expect(row((pluginId, value) => typeof value === 'string' ? value : `${pluginId}: Prüfungen`))
+      .toMatchObject({ title: 'acme: Prüfungen', description: 'Runs tests.' });
   });
 
   it('answers one question for every reader: missing/unreadable = active, stored = membership', () => {

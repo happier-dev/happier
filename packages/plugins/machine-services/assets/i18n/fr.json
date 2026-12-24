@@ -178,5 +178,9 @@
   "machineServices.events.deploymentReceiptChanged.title": "Déploiement ou domaine modifié",
   "machineServices.events.deploymentReceiptChanged.description": "Le déploiement ou le domaine qui le sert a changé.",
   "machineServices.events.folderFileArrived.title": "Fichier arrivé dans le dossier",
-  "machineServices.events.folderFileArrived.description": "Un dossier surveillé a reçu un fichier entièrement écrit."
+  "machineServices.events.folderFileArrived.description": "Un dossier surveillé a reçu un fichier entièrement écrit.",
+  "plugins.machineServices.text.certificate": "Certificat",
+  "plugins.machineServices.text.heartbeat": "Signal de vie",
+  "plugins.machineServices.text.machineServices": "Services de la machine",
+  "plugins.machineServices.text.savedHealthChecksAndServiceEventsOn": "Contrôles de santé enregistrés et événements des services sur cette machine."
 }

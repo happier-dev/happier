@@ -9,13 +9,13 @@ export const plugin = definePlugin({
   hostAccess: { required: [], optional: [] },
   registrySources: {
     'data-services': {
-      title: 'Data services',
+      title: { key: 'bundledPlugins.deploymentTemplates.text.dataServices', fallback: 'Data services' },
       format: 'happier-catalog',
       kinds: ['app'],
       packageContent: { path: 'resources/registry/apps.json' },
     },
     starters: {
-      title: 'Project starters',
+      title: { key: 'bundledPlugins.deploymentTemplates.text.projectStarters', fallback: 'Project starters' },
       format: 'happier-catalog',
       kinds: ['starter'],
       packageContent: { path: 'resources/registry/starters.json' },

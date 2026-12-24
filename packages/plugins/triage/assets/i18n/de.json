@@ -164,6 +164,8 @@
   "plugins.triage.surface.actions.subject.deploymentReceipt": "Deployments",
   "plugins.triage.surface.actions.subject.deploymentEnvironment": "Umgebungen",
   "plugins.triage.surface.actions.subject.workflowRun": "Workflow-Ausführungen",
+  "plugins.triage.surface.actions.fixDeploy": "Dieses Deployment reparieren",
+  "plugins.triage.surface.actions.setUpDeployment": "Einrichten",
   "plugins.triage.surface.actions.investigateRun": "Diese Ausführung untersuchen",
   "plugins.triage.surface.actions.workspace.referenceOnly": "Keine Arbeitskopie",
   "plugins.triage.surface.actions.workspace.repository": "Das von mir ausgewählte Projekt",
@@ -1213,5 +1215,14 @@
   "plugins.triage.text.readAReview": "Review lesen",
   "plugins.triage.approval.configured.sendTitle": "An diese Session senden?",
   "plugins.triage.approval.configured.sendBody": "Sendet diesen Eintrag und die Anweisungen der Aktion an die Session unten. Ihr Agent macht dort damit weiter; es wird keine neue Session gestartet.",
-  "plugins.triage.approval.configured.sendConfirm": "Senden"
+  "plugins.triage.approval.configured.sendConfirm": "Senden",
+  "plugins.triage.text.changeStatus": "Status ändern",
+  "plugins.triage.text.deleteTask": "Aufgabe löschen",
+  "plugins.triage.text.linkTask": "Aufgabe verknüpfen",
+  "plugins.triage.text.applyChange": "Änderung anwenden",
+  "plugins.triage.text.prepareReview": "Review vorbereiten",
+  "plugins.triage.text.startSession": "Session starten",
+  "plugins.triage.text.startReview": "Review starten",
+  "plugins.triage.text.createTask": "Aufgabe erstellen",
+  "plugins.triage.text.view": "Ansicht"
 }

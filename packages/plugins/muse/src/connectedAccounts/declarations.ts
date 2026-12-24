@@ -39,7 +39,7 @@ export const museAccountDescriptor = {
       { id: 'device', kind: 'oauthDeviceCode', title: { key: 'plugins.muse.text.signInWithMeta', fallback: 'Sign in with Meta' }, scopes: [], outcomeReconciliation: 'none', browserReachability: 'unreachable',
         accessOnlyExport: MUSE_ACCESS_ONLY_EXPORT,
         secretCredentialKeys: [...MUSE_SECRET_CREDENTIAL_KEYS] },
-      { id: 'api-key', kind: 'manual', apiKey: true, title: 'API key', outcomeReconciliation: 'none',
+      { id: 'api-key', kind: 'manual', apiKey: true, title: { key: 'bundledPlugins.shared.apiKey', fallback: 'API key' }, outcomeReconciliation: 'none',
         directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
         // Meta documents dashboard keys at dev.meta.ai: shown once, prefixed LLM_ (research/MUSE-AUTH-REFERENCES-1112 §F).
         setup: { url: 'https://dev.meta.ai/', checklist: [{ key: 'plugins.muse.text.signInAtDevMetaAiAnd', fallback: 'Sign in at [dev.meta.ai] and create an API key.' }, { key: 'plugins.muse.text.copyItNowMetaShowsItOnly', fallback: 'Copy it now, Meta shows it only once, and paste it here.' }] },

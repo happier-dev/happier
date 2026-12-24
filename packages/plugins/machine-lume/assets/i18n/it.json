@@ -58,5 +58,11 @@
   "plugins.machineLume.text.thisInstallsTheControllerHeldPublicSsh": "Installa la chiave SSH pubblica della macchina di controllo in questa precisa VM gestita.",
   "plugins.machineLume.text.changeThisLumeGuestsPowerQuestion": "Avviare o arrestare questa VM Lume?",
   "plugins.machineLume.text.deleteThisLumeGuestQuestion": "Eliminare questa VM Lume?",
-  "plugins.machineLume.text.thisStopsTheExactManagedVmAnd": "Arresta questa precisa VM gestita e ne rimuove definitivamente il disco dall’archivio registrato."
+  "plugins.machineLume.text.thisStopsTheExactManagedVmAnd": "Arresta questa precisa VM gestita e ne rimuove definitivamente il disco dall’archivio registrato.",
+  "plugins.machineLume.text.prepareImage": "Prepara immagine",
+  "plugins.machineLume.text.deleteImage": "Elimina immagine",
+  "plugins.machineLume.text.createGuest": "Crea VM guest",
+  "plugins.machineLume.text.prepareGuest": "Prepara VM guest",
+  "plugins.machineLume.text.changePower": "Cambia stato di alimentazione",
+  "plugins.machineLume.text.deleteGuest": "Elimina VM guest"
 }

@@ -728,7 +728,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         description: 'Starts an external thread for a configured audience and routes replies to the named Session.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'], dangerLevel: 'writesRemote',
-        confirmation: { title: { key: 'plugins.channels.text.startThisConversationQuestion', fallback: 'Start this conversation?' }, body: { key: 'plugins.channels.text.thisSendsToTheConfiguredAudienceAnd', fallback: 'This sends to the configured audience and routes replies to the selected Session.' }, confirmLabel: 'Send' },
+        confirmation: { title: { key: 'plugins.channels.text.startThisConversationQuestion', fallback: 'Start this conversation?' }, body: { key: 'plugins.channels.text.thisSendsToTheConfiguredAudienceAnd', fallback: 'This sends to the configured audience and routes replies to the selected Session.' }, confirmLabel: { key: 'plugins.channels.text.send', fallback: 'Send' } },
         hostAccess: ['account-storage', 'bound-session'], run: startConversationForInvocation,
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingRead]: {
@@ -752,7 +752,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         confirmation: {
           title: { key: 'plugins.channels.text.createConversationPairingChallengeQuestion', fallback: 'Create conversation pairing challenge?' },
           body: { key: 'plugins.channels.text.thisCreatesAShortLivedPairingChallenge', fallback: 'This creates a short-lived pairing challenge for the selected connection.' },
-          confirmLabel: 'Create challenge',
+          confirmLabel: { key: 'plugins.channels.text.createChallenge', fallback: 'Create challenge' },
         },
         hostAccess: ['account-storage'],
         run: createConversationPairingForInvocation,
@@ -771,7 +771,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         confirmation: {
           title: { key: 'plugins.channels.text.finalizeConversationPairingQuestion', fallback: 'Finalize conversation pairing?' },
           body: { key: 'plugins.channels.text.thisEnablesAPrivatelyProvedDirectConversation', fallback: 'This enables a privately proved direct conversation. A shared conversation stays paused for review.' },
-          confirmLabel: 'Finalize pairing',
+          confirmLabel: { key: 'plugins.channels.text.finalizePairing', fallback: 'Finalize pairing' },
         },
         hostAccess: ['account-storage'],
         run: finalizeConversationPairingForInvocation,
@@ -788,7 +788,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         confirmation: {
           title: { key: 'plugins.channels.text.cancelConversationPairingQuestion', fallback: 'Cancel conversation pairing?' },
           body: { key: 'plugins.channels.text.thisCancelsTheSelectedUnfinishedPairingChallenge', fallback: 'This cancels the selected unfinished pairing challenge or proposal.' },
-          confirmLabel: 'Cancel pairing',
+          confirmLabel: { key: 'plugins.channels.text.cancelPairing', fallback: 'Cancel pairing' },
         },
         hostAccess: ['account-storage'],
         run: cancelConversationPairingForInvocation,
@@ -808,7 +808,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         confirmation: {
           title: { key: 'plugins.channels.text.createConversationConnectionQuestion', fallback: 'Create conversation connection?' },
           body: { key: 'plugins.channels.text.thisSavesTheConnectionAndItsCurrent', fallback: 'This saves the connection and its current transport configuration to this Happier Account.' },
-          confirmLabel: 'Create connection',
+          confirmLabel: { key: 'plugins.channels.text.createConnection', fallback: 'Create connection' },
         },
         hostAccess: ['account-storage'],
         run: createConversationConnectionForInvocation,
@@ -934,7 +934,7 @@ function createChannelsPlugin(): ChannelsPlugin {
           presentUserUi: false,
         },
         sessionTarget: { field: 'sessionId', cardinality: 'one' },
-        confirmation: { title: { key: 'plugins.channels.text.managePullRequestWatchQuestion', fallback: 'Manage pull request watch?' }, body: { key: 'plugins.channels.text.thisCanChangeHowTheSelectedSession', fallback: 'This can change how the selected Session responds to its pull request or send a configured Fix request.' }, confirmLabel: 'Continue' },
+        confirmation: { title: { key: 'plugins.channels.text.managePullRequestWatchQuestion', fallback: 'Manage pull request watch?' }, body: { key: 'plugins.channels.text.thisCanChangeHowTheSelectedSession', fallback: 'This can change how the selected Session responds to its pull request or send a configured Fix request.' }, confirmLabel: { key: 'bundledPlugins.shared.continue', fallback: 'Continue' } },
         hostAccess: ['account-storage'],
         run: manageSessionPullRequestWatchForInvocation,
         observeRead: observeSessionPullRequestWatchAction,
@@ -952,7 +952,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         confirmation: {
           title: { key: 'plugins.channels.text.transferConversationConnectionQuestion', fallback: 'Transfer conversation connection?' },
           body: { key: 'plugins.channels.text.thisReplacesTheSavedProviderSetupAnd', fallback: 'This replaces the saved provider setup and transport while retaining exact old-stop custody.' },
-          confirmLabel: 'Transfer connection',
+          confirmLabel: { key: 'plugins.channels.text.transferConnection', fallback: 'Transfer connection' },
         },
         hostAccess: ['account-storage'],
         run: transferConversationConnectionForInvocation,
@@ -977,7 +977,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         confirmation: {
           title: { key: 'plugins.channels.text.resolveConversationProviderSetupQuestion', fallback: 'Resolve conversation provider setup?' },
           body: { key: 'plugins.channels.text.thisAppliesTheSelectedProvidersRemoteSetup', fallback: 'This applies the selected provider’s remote setup repair using its selected account.' },
-          confirmLabel: 'Resolve setup',
+          confirmLabel: { key: 'plugins.channels.text.resolveSetup', fallback: 'Resolve setup' },
         },
         run: remediateConversationConnectionSetupForInvocation,
       },
@@ -1009,7 +1009,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         confirmation: {
           title: { key: 'plugins.channels.text.updateConversationConnectionQuestion', fallback: 'Update conversation connection?' },
           body: { key: 'plugins.channels.text.thisSavesTheEditedConnectionPolicyTo', fallback: 'This saves the edited connection policy to this Happier Account.' },
-          confirmLabel: 'Update connection',
+          confirmLabel: { key: 'plugins.channels.text.updateConnection', fallback: 'Update connection' },
         },
         hostAccess: ['account-storage'],
         run: updateConversationConnectionForInvocation,
@@ -1025,7 +1025,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         confirmation: {
           title: { key: 'plugins.channels.text.deleteConversationConnectionQuestion', fallback: 'Delete conversation connection?' },
           body: { key: 'plugins.channels.text.thisDisablesTheConnectionAndRemovesIts', fallback: 'This disables the connection and removes its retained conversations after cleanup.' },
-          confirmLabel: 'Delete connection',
+          confirmLabel: { key: 'plugins.channels.text.deleteConnection', fallback: 'Delete connection' },
         },
         hostAccess: ['account-storage'],
         run: deleteConversationConnectionForInvocation,
@@ -1041,7 +1041,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         confirmation: {
           title: { key: 'plugins.channels.text.dismissTheConversationHistoryNoticeQuestion', fallback: 'Dismiss the conversation history notice?' },
           body: { key: 'plugins.channels.text.thisDismissesTheNoticeNewMessagesAlready', fallback: 'This dismisses the notice. New messages already continue, and the saved cursor and retained input stay unchanged.' },
-          confirmLabel: 'Dismiss notice',
+          confirmLabel: { key: 'plugins.channels.text.dismissNotice', fallback: 'Dismiss notice' },
         },
         confirmationWhen: { presentUserUi: false },
         hostAccess: ['account-storage'],
@@ -1059,7 +1059,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         confirmation: {
           title: { key: 'plugins.channels.text.retryThisConversationPollQuestion', fallback: 'Retry this conversation poll?' },
           body: { key: 'plugins.channels.text.thisClearsTheSavedFailedPollState', fallback: 'This clears the saved failed poll state, including automatic backoff, so the current connection can retry it.' },
-          confirmLabel: 'Retry poll',
+          confirmLabel: { key: 'plugins.channels.text.retryPoll', fallback: 'Retry poll' },
         },
         hostAccess: ['account-storage'],
         run: retryConversationConnectionPollForInvocation,
@@ -1114,7 +1114,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         confirmation: {
           title: { key: 'plugins.channels.text.createConversationBindingQuestion', fallback: 'Create conversation binding?' },
           body: { key: 'plugins.channels.text.thisSavesTheExternalConversationBindingAnd', fallback: 'This saves the external conversation binding and its target policy to this Happier Account.' },
-          confirmLabel: 'Create binding',
+          confirmLabel: { key: 'plugins.channels.text.createBinding', fallback: 'Create binding' },
         },
         hostAccess: ['account-storage'],
         run: createConversationBindingForInvocation,
@@ -1131,7 +1131,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         confirmation: {
           title: { key: 'plugins.channels.text.updateConversationBindingQuestion', fallback: 'Update conversation binding?' },
           body: { key: 'plugins.channels.text.thisSavesTheEditedExternalConversationBinding', fallback: 'This saves the edited external conversation binding policy to this Happier Account.' },
-          confirmLabel: 'Update binding',
+          confirmLabel: { key: 'plugins.channels.text.updateBinding', fallback: 'Update binding' },
         },
         hostAccess: ['account-storage'],
         run: updateConversationBindingForInvocation,
@@ -1148,7 +1148,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         confirmation: {
           title: { key: 'plugins.channels.text.changeConversationBindingEnabledStateQuestion', fallback: 'Change conversation binding enabled state?' },
           body: { key: 'plugins.channels.text.thisChangesWhetherTheBindingMayRoute', fallback: 'This changes whether the binding may route eligible external messages to its saved target.' },
-          confirmLabel: 'Save binding state',
+          confirmLabel: { key: 'plugins.channels.text.saveBindingState', fallback: 'Save binding state' },
         },
         hostAccess: ['account-storage'],
         run: setConversationBindingEnabledForInvocation,
@@ -1164,7 +1164,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         confirmation: {
           title: { key: 'plugins.channels.text.deleteConversationBindingQuestion', fallback: 'Delete conversation binding?' },
           body: { key: 'plugins.channels.text.thisImmediatelyDisablesNewBindingEffectsWhile', fallback: 'This immediately disables new binding effects while retained ingress and delivery custody finish safely.' },
-          confirmLabel: 'Delete binding',
+          confirmLabel: { key: 'plugins.channels.text.deleteBinding', fallback: 'Delete binding' },
         },
         hostAccess: ['account-storage'],
         run: deleteConversationBindingForInvocation,
@@ -1180,7 +1180,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         confirmation: {
           title: { key: 'plugins.channels.text.dismissTheTranscriptHistoryNoticeQuestion', fallback: 'Dismiss the transcript history notice?' },
           body: { key: 'plugins.channels.text.newMessagesAlreadyContinueThisDismissesThe', fallback: 'New messages already continue. This dismisses the notice without changing the current cursor or delivery progress.' },
-          confirmLabel: 'Dismiss notice',
+          confirmLabel: { key: 'plugins.channels.text.dismissNotice', fallback: 'Dismiss notice' },
         },
         confirmationWhen: { presentUserUi: false },
         hostAccess: ['account-storage'],
@@ -1198,7 +1198,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         confirmation: {
           title: { key: 'plugins.channels.text.retryThisBlockedConversationInputQuestion', fallback: 'Retry this blocked conversation input?' },
           body: { key: 'plugins.channels.text.thisReEnablesTheSameFrozenAdmission', fallback: 'This re-enables the same frozen admission request for bounded retry.' },
-          confirmLabel: 'Retry input',
+          confirmLabel: { key: 'plugins.channels.text.retryInput', fallback: 'Retry input' },
         },
         hostAccess: ['account-storage'],
         run: retryConversationIngressForInvocation,
@@ -1215,7 +1215,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         confirmation: {
           title: { key: 'plugins.channels.text.recordThisDeliveryDecisionQuestion', fallback: 'Record this delivery decision?' },
           body: { key: 'plugins.channels.text.thisRecordsWhetherYouAcceptOrDiscard', fallback: 'This records whether you accept or discard the current delivery outcome. It does not resend the message.' },
-          confirmLabel: 'Record decision',
+          confirmLabel: { key: 'plugins.channels.text.recordDecision', fallback: 'Record decision' },
         },
         hostAccess: ['account-storage'],
         run: resolveConversationDeliveryForInvocation,
@@ -1281,7 +1281,7 @@ function createChannelsPlugin(): ChannelsPlugin {
     // Machine roles (OWNER-RULINGS 2026-11-12): conversation intake runs as part of
     // the built-in Work intake role, on by default like today.
     machineRoles: {
-      intake: { title: 'Channels', description: 'Conversation ingress and outward delivery on this Machine.', partOf: 'intake',
+      intake: { title: { key: 'plugins.channels.text.channels', fallback: 'Channels' }, description: { key: 'plugins.channels.text.conversationIngressAndOutwardDeliveryOnThis', fallback: 'Conversation ingress and outward delivery on this Machine.' }, partOf: 'intake',
         backgroundServices: ['ingress-supervisor', 'outward-delivery-supervisor'] },
     },
     // Socket services remain provider-owned. The core owns the two persisted

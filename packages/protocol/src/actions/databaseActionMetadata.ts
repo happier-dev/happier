@@ -116,7 +116,7 @@ const databaseActionDeclarations = {
         ...selectedExport, title: { key: 'bundledPlugins.shared.saveSelectedDatabaseRows', fallback: 'Save selected database rows' }, dangerLevel: 'writesLocal', readOnly: false,
         operation: { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'activity' } },
         confirmationWhen: { presentUserUi: false },
-        confirmation: { title: { key: 'bundledPlugins.shared.saveTheseDatabaseRowsQuestion', fallback: 'Save these database rows?' }, body: { key: 'bundledPlugins.shared.saveTheSelectedLoadedRowsToThe', fallback: 'Save the selected loaded rows to the receiving device’s chosen destination.' }, confirmLabel: 'Save' },
+        confirmation: { title: { key: 'bundledPlugins.shared.saveTheseDatabaseRowsQuestion', fallback: 'Save these database rows?' }, body: { key: 'bundledPlugins.shared.saveTheSelectedLoadedRowsToThe', fallback: 'Save the selected loaded rows to the receiving device’s chosen destination.' }, confirmLabel: { key: 'bundledPlugins.shared.save', fallback: 'Save' } },
     },
     [database.DATABASE_CELL_READ_ACTION_ID_V1]: {
         ...targetRead, title: { key: 'bundledPlugins.shared.readDatabaseCell', fallback: 'Read database cell' }, approvalInputCustody: 'live_only', secretInputPaths: ['key.[].value.value', oneTimeConnection],
@@ -156,7 +156,7 @@ const databaseActionDeclarations = {
         approvalInputCustody: 'live_only',
         confirmation: { title: { key: 'bundledPlugins.shared.applyTheseDatabaseChangesQuestion', fallback: 'Apply these database changes?' }, mountedReview: 'exact_input', inputFields: [
             { path: 'relation.name', title: { key: 'bundledPlugins.shared.table', fallback: 'Table' } }, { path: 'relation.schema', title: { key: 'bundledPlugins.shared.schema', fallback: 'Schema' } },
-            { path: 'changes.[].kind', title: { key: 'bundledPlugins.shared.change', fallback: 'Change' }, valueLabels: { insert: 'Add a row', update: 'Change a row', delete: 'Delete a row' } },
+            { path: 'changes.[].kind', title: { key: 'bundledPlugins.shared.change', fallback: 'Change' }, valueLabels: { insert: { key: 'bundledPlugins.shared.addARow', fallback: 'Add a row' }, update: { key: 'bundledPlugins.shared.changeARow', fallback: 'Change a row' }, delete: { key: 'bundledPlugins.shared.deleteARow', fallback: 'Delete a row' } } },
             { path: 'changes.[].values.[].column', title: { key: 'bundledPlugins.shared.columns', fallback: 'Columns' } },
             // Row values stay hidden; the review names what is hidden.
             { path: 'changes.[].key.[].value.value', title: { key: 'bundledPlugins.shared.rowKeys', fallback: 'Row keys' } },
@@ -206,7 +206,7 @@ const databaseActionDeclarations = {
         confirmation: {
             title: { key: 'bundledPlugins.shared.clearDatabaseHistoryQuestion', fallback: 'Clear database history?' },
             body: { key: 'bundledPlugins.shared.clearTheSqlHistoryForThisDatabase', fallback: 'Clear the SQL history for this database on the answering device. Keep the current SQL draft.' },
-            confirmLabel: 'Clear history',
+            confirmLabel: { key: 'bundledPlugins.shared.clearHistory', fallback: 'Clear history' },
         },
     },
     [database.DATABASE_STATS_READ_ACTION_ID_V1]: { ...read, ...oneTimeConnectionInput, title: { key: 'bundledPlugins.shared.readDatabaseStatistics', fallback: 'Read database statistics' } },
@@ -264,7 +264,7 @@ const databaseActionDeclarations = {
         confirmation: {
             title: { key: 'bundledPlugins.shared.turnOnCaptureQuestion', fallback: 'Turn on capture?' },
             body: { key: 'bundledPlugins.shared.recordsEachRequestsRouteTimeDatabaseQueries', fallback: 'Records each request’s route, time, database queries and logs on this Machine. Restarts this checkout’s dev servers once.' },
-            confirmLabel: 'Turn on capture',
+            confirmLabel: { key: 'bundledPlugins.shared.turnOnCapture', fallback: 'Turn on capture' },
         },
     },
     [database.TELEMETRY_METRICS_READ_ACTION_ID_V1]: { ...read, returnsContent: 'none', title: { key: 'bundledPlugins.shared.readSelectedTelemetryMetrics', fallback: 'Read selected telemetry metrics' },

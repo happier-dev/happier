@@ -15,5 +15,8 @@
   "plugins.analyticsViews.text.createThisDataViewQuestion": "创建此数据视图？",
   "plugins.analyticsViews.text.updateThisDataViewQuestion": "更新此数据视图？",
   "plugins.analyticsViews.text.letHappierCloudReadThisDataViewsQuestion": "允许 Happier Cloud 读取此数据视图的来源以及你批准的任何数据库登录信息？",
-  "plugins.analyticsViews.text.addThisDataViewToTheBoardQuestion": "将此数据视图添加到看板？"
+  "plugins.analyticsViews.text.addThisDataViewToTheBoardQuestion": "将此数据视图添加到看板？",
+  "plugins.analyticsViews.text.dataView": "数据视图",
+  "plugins.analyticsViews.text.period": "周期",
+  "plugins.analyticsViews.text.queryParameters": "查询参数"
 }

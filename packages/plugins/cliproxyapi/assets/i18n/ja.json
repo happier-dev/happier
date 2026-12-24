@@ -9,5 +9,7 @@
   "managedPurpose.devin.title": "Devin アカウントまたはプール",
   "managedPurpose.unavailable.sdkRegistration": "ゲートウェイではまだこのアカウントを使えません。代わりに専用のエージェントで使ってください。",
   "plugin.cliproxyapi.description": "外部またはローカルで見つかった CLIProxyAPI ゲートウェイのモデルを使います。",
-  "managedPurpose.openrouter.title": "OpenRouter APIキーのアカウント"
+  "managedPurpose.openrouter.title": "OpenRouter APIキーのアカウント",
+  "plugins.cliproxyapi.text.cliproxyapiGateway": "CLIProxyAPI ゲートウェイ",
+  "plugins.cliproxyapi.text.servesCliproxyapiModelsThroughTheCredentialBroker": "認証情報ブローカーを通じて CLIProxyAPI のモデルを提供します。"
 }

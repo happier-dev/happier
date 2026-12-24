@@ -325,7 +325,7 @@ export const AZURE_DEVOPS_PLUGIN = definePlugin({
       operation: TRIAGE_REVIEW_WORKSPACE_OPERATION_V1,
       confirmation: {
         title: { key: 'plugins.scmAzureDevops.text.prepareAzureDevopsReviewWorkspace', fallback: 'Prepare Azure DevOps review workspace' },
-        confirmLabel: 'Prepare workspace',
+        confirmLabel: { key: 'bundledPlugins.shared.prepareWorkspace', fallback: 'Prepare workspace' },
         inputFields: [
           { path: 'lastKnownLocator.routingToken', title: { key: 'bundledPlugins.shared.repository', fallback: 'Repository' } },
           { path: 'instance.locator.displayLabel', title: { key: 'bundledPlugins.shared.source', fallback: 'Source' } },

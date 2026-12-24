@@ -58,5 +58,11 @@
   "plugins.machineLume.text.thisInstallsTheControllerHeldPublicSsh": "コントローラーが保持する公開SSHキーを、管理対象ゲストにインストールします。",
   "plugins.machineLume.text.changeThisLumeGuestsPowerQuestion": "このLumeゲストの電源状態を変更しますか？",
   "plugins.machineLume.text.deleteThisLumeGuestQuestion": "このLumeゲストを削除しますか？",
-  "plugins.machineLume.text.thisStopsTheExactManagedVmAnd": "管理対象VMを停止し、記録されているストレージからそのディスクを完全に削除します。"
+  "plugins.machineLume.text.thisStopsTheExactManagedVmAnd": "管理対象VMを停止し、記録されているストレージからそのディスクを完全に削除します。",
+  "plugins.machineLume.text.prepareImage": "イメージを準備",
+  "plugins.machineLume.text.deleteImage": "イメージを削除",
+  "plugins.machineLume.text.createGuest": "ゲストを作成",
+  "plugins.machineLume.text.prepareGuest": "ゲストを準備",
+  "plugins.machineLume.text.changePower": "電源状態を変更",
+  "plugins.machineLume.text.deleteGuest": "ゲストを削除"
 }

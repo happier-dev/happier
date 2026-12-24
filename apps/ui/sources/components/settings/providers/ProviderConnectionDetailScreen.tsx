@@ -6,6 +6,7 @@ import { PROVIDER_DETAIL_SETTINGS } from './providersSettings';
 import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 import { areProviderContributionKeysEqualV1, parseProviderContributionIdentityV1 } from '@happier-dev/protocol/providers/contribution-identity';
+import type { PluginLocalizedStringV2 } from '@happier-dev/protocol/plugins/contributions/public-types';
 import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { ProviderUsageSourceV1 } from '@happier-dev/protocol/providers/contributions';
 import { readOwnRecordValue } from '@happier-dev/protocol/providers/ownRecordValue';
@@ -391,6 +392,8 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     // plugin's translations.
     const contributionIdentity = parseProviderContributionIdentityV1(connectionContributionKey);
     const contributionAuthorPluginId = contributionIdentity?.identity.pluginId ?? connectionContributionKey ?? '';
+    const localizeContributionText = React.useCallback((value: PluginLocalizedStringV2) => localizePluginText(contributionAuthorPluginId, value),
+        [localizePluginText, contributionAuthorPluginId]);
     const localInstallation = connectionContributionKey
         ? query.data?.localInstallations.find((installation) =>
             installation.machineId === machineId
@@ -802,7 +805,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
         ? presentProviderGatewayFamilyFacts({ contributionKey: connectionContributionKey, purposes: gatewayFamilies, localize: localizePluginText, catalogSnapshot: models.snapshot })
         : {}, [gatewayFamilies, connectionContributionKey, localizePluginText, models.snapshot]);
     const gatewayModelRoles = React.useMemo(() => gatewayDeclarations?.length
-        ? readProviderGatewayModelRoles(query.declarationContext) : [], [gatewayDeclarations?.length, query.declarationContext]);
+        ? readProviderGatewayModelRoles(query.declarationContext, localizePluginText) : [], [gatewayDeclarations?.length, query.declarationContext, localizePluginText]);
     const availabilityVisible = connection !== null && (gateway !== null || connection.scope === 'account' || connection.grants.accountState !== 'absent');
     const teamsSharingAvailable = Boolean(teamCredentialResourcesEnabled && selectedTargetServerMatchesActiveAccount && serverId);
     // An intentionally absent grant reports Off, not a broken configuration. Stale grants and actual
@@ -1644,6 +1647,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                     active={focused}
                     onChooseBillingKey={apiKeyActionsDisabled ? null : chooseBillingKey}
                     onChooseApiKey={apiKeyActionsDisabled || !connection.credential ? null : chooseApiKey}
+                    localizeText={localizeContributionText}
                 />
             ) : null}
 

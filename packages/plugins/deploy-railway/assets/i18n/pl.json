@@ -58,5 +58,11 @@
   "plugins.railway.logs.runtime": "Odczytaj logi działania wybranego Railway",
   "plugins.railway.picker.type.project": "Projekt Railway",
   "plugins.railway.picker.type.environment": "Środowisko Railway",
-  "plugins.railway.picker.type.service": "Usługa Railway"
+  "plugins.railway.picker.type.service": "Usługa Railway",
+  "plugins.deployRailway.text.memoryLimit": "Limit pamięci",
+  "plugins.deployRailway.text.n05GbPerService": "0,5 GB na usługę",
+  "plugins.deployRailway.text.forSmallAppsThatCanSleepWhen": "Dla małych aplikacji, które mogą być usypiane w czasie bezczynności",
+  "plugins.deployRailway.text.includedResourceUsage": "Wliczone zużycie zasobów",
+  "plugins.deployRailway.text.subscriptionFeeCountsTowardResourceUsage": "Opłata abonamentowa zalicza się na poczet zużycia zasobów",
+  "plugins.deployRailway.text.useAServiceNameOf32Characters": "Użyj nazwy usługi o długości do 32 znaków."
 }

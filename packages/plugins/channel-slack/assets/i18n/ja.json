@@ -42,5 +42,7 @@
   "plugins.channelSlack.text.createOrSelectYourSlackAppAdd": "[Slack アプリ]を作成または選択し、必要なボットスコープとイベントサブスクリプションを追加して、ワークスペースにインストールしてください。",
   "plugins.channelSlack.text.copyItsBotUserOauthTokenFrom": "OAuth & Permissions から Bot User OAuth Token をコピーしてください。",
   "plugins.channelSlack.text.enableSocketModeAndGenerateAnApp": "同じアプリで Socket Mode を有効にし、connections:write を持つアプリレベルトークンを生成してから、両方のトークンをここに貼り付けてください。",
-  "plugins.channelSlack.text.openSlackApps": "Slack アプリを開く"
+  "plugins.channelSlack.text.openSlackApps": "Slack アプリを開く",
+  "plugins.channelSlack.text.slackChannels": "Slack チャンネル",
+  "plugins.channelSlack.text.slackSocketModeIngressOnThisMachine": "このマシンで Slack Socket Mode からの受信を処理します。"
 }

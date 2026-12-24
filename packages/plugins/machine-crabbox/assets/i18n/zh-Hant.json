@@ -37,5 +37,18 @@
   "plugins.machineCrabbox.text.readCoordinatorSignInInstructions": "閱讀協調器登入說明",
   "plugins.machineCrabbox.text.askYourCrabboxCoordinatorOperatorForIts": "向你的 Crabbox 協調器營運人員索取其 URL、組織命名空間和協調器 Bearer 權杖。",
   "plugins.machineCrabbox.text.enterThatCoordinatorUrlAndNamespaceThen": "輸入該協調器的 URL 和命名空間，然後將權杖貼到這裡。",
-  "plugins.machineCrabbox.text.useACoordinatorUserOrSharedOperator": "請使用協調器使用者權杖或共用的營運人員權杖，而非雲端供應商的 API 金鑰。"
+  "plugins.machineCrabbox.text.useACoordinatorUserOrSharedOperator": "請使用協調器使用者權杖或共用的營運人員權杖，而非雲端供應商的 API 金鑰。",
+  "plugins.machineCrabbox.text.approveThisCrabboxOperationQuestion": "核准此 Crabbox 操作？",
+  "plugins.machineCrabbox.text.operateTheReviewedCoordinatorLeaseUsingIts": "使用所選連線和主機持有的 SSH 憑證，操作已審查的協調器租約。",
+  "plugins.machineCrabbox.text.deleteThisCrabboxLeaseQuestion": "刪除此 Crabbox 租約？",
+  "plugins.machineCrabbox.text.deleteThisExactLeaseAndItsNon": "刪除這個租約及其未設為保留的檔案系統。",
+  "plugins.machineCrabbox.text.deleteLease": "刪除租約",
+  "plugins.machineCrabbox.text.operateTheReviewedNativeLeaseUsingIts": "使用所選連線和主機持有的 SSH 憑證，操作已審查的供應商租約。",
+  "plugins.machineCrabbox.text.requestNativeCleanupOfThisExactLease": "要求供應商清理這個租約。刪除完成後，其運算資源和未設為保留的檔案系統將會遺失。",
+  "plugins.machineCrabbox.text.buildThisPreparedCrabboxImageQuestion": "建置這個預先準備的 Crabbox 映像？",
+  "plugins.machineCrabbox.text.runTheReviewedCliInstallationAndSetup": "在乾淨的專用建置環境中執行已審查的 CLI 安裝和設定。使用雲端會產生供應商費用。",
+  "plugins.machineCrabbox.text.deleteThisPreparedCrabboxImageQuestion": "刪除這個預先準備的 Crabbox 映像？",
+  "plugins.machineCrabbox.text.buildThisPreparedCrabboxCloudImageQuestion": "建置這個預先準備的 Crabbox 雲端映像？",
+  "plugins.machineCrabbox.text.createACleanNativeBuilderAndReusable": "建立乾淨的專用建置環境和可重複使用的映像。會產生供應商費用。",
+  "plugins.machineCrabbox.text.deleteThisPreparedCrabboxCloudImageQuestion": "刪除這個預先準備的 Crabbox 雲端映像？"
 }

@@ -37,5 +37,18 @@
   "plugins.machineCrabbox.text.readCoordinatorSignInInstructions": "Leer las instrucciones de inicio de sesión del coordinador",
   "plugins.machineCrabbox.text.askYourCrabboxCoordinatorOperatorForIts": "Pide al operador de tu coordinador de Crabbox su URL, el espacio de nombres de la organización y un token bearer del coordinador.",
   "plugins.machineCrabbox.text.enterThatCoordinatorUrlAndNamespaceThen": "Introduce la URL y el espacio de nombres de ese coordinador y luego pega aquí el token.",
-  "plugins.machineCrabbox.text.useACoordinatorUserOrSharedOperator": "Usa un token de usuario del coordinador o un token de operador compartido, no una clave de API de un proveedor de nube."
+  "plugins.machineCrabbox.text.useACoordinatorUserOrSharedOperator": "Usa un token de usuario del coordinador o un token de operador compartido, no una clave de API de un proveedor de nube.",
+  "plugins.machineCrabbox.text.approveThisCrabboxOperationQuestion": "¿Aprobar esta operación de Crabbox?",
+  "plugins.machineCrabbox.text.operateTheReviewedCoordinatorLeaseUsingIts": "Gestiona la reserva revisada del coordinador con la conexión seleccionada y la credencial SSH del host.",
+  "plugins.machineCrabbox.text.deleteThisCrabboxLeaseQuestion": "¿Eliminar esta reserva de Crabbox?",
+  "plugins.machineCrabbox.text.deleteThisExactLeaseAndItsNon": "Elimina exactamente esta reserva y su sistema de archivos no conservado.",
+  "plugins.machineCrabbox.text.deleteLease": "Eliminar reserva",
+  "plugins.machineCrabbox.text.operateTheReviewedNativeLeaseUsingIts": "Gestiona la reserva revisada en el proveedor con la conexión seleccionada y la credencial SSH del host.",
+  "plugins.machineCrabbox.text.requestNativeCleanupOfThisExactLease": "Solicita al proveedor que limpie exactamente esta reserva. Su capacidad de cómputo y su sistema de archivos no conservado se perderán cuando termine la eliminación.",
+  "plugins.machineCrabbox.text.buildThisPreparedCrabboxImageQuestion": "¿Compilar esta imagen de Crabbox preparada?",
+  "plugins.machineCrabbox.text.runTheReviewedCliInstallationAndSetup": "Ejecuta la instalación de la CLI y la configuración revisadas en un entorno de compilación limpio del proveedor. Las opciones en la nube generan cargos del proveedor.",
+  "plugins.machineCrabbox.text.deleteThisPreparedCrabboxImageQuestion": "¿Eliminar esta imagen de Crabbox preparada?",
+  "plugins.machineCrabbox.text.buildThisPreparedCrabboxCloudImageQuestion": "¿Compilar esta imagen en la nube de Crabbox preparada?",
+  "plugins.machineCrabbox.text.createACleanNativeBuilderAndReusable": "Crea un entorno de compilación limpio en el proveedor y una imagen reutilizable. Se aplican cargos del proveedor.",
+  "plugins.machineCrabbox.text.deleteThisPreparedCrabboxCloudImageQuestion": "¿Eliminar esta imagen en la nube de Crabbox preparada?"
 }

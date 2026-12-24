@@ -148,5 +148,16 @@
   "plugins.design.actions.system.blocks.delete.confirm": "Usunąć blok wielokrotnego użytku z Design?",
   "plugins.design.actions.work.insert-block.confirm": "Wstawić blok wielokrotnego użytku z Design?",
   "plugins.design.actions.work.insert-image.confirm": "Wstawić obraz z systemu projektowego?",
-  "plugins.design.actions.work.refresh-block.confirm": "Odświeżyć blok wielokrotnego użytku z Design?"
+  "plugins.design.actions.work.refresh-block.confirm": "Odświeżyć blok wielokrotnego użytku z Design?",
+  "plugins.design.text.removeBackground": "Usuń tło",
+  "plugins.design.text.post": "Opublikuj",
+  "plugins.design.text.ask": "Zapytaj",
+  "plugins.design.text.import": "Importuj",
+  "plugins.design.text.keepImproving": "Ulepszaj dalej",
+  "plugins.design.text.updateLink": "Zaktualizuj link",
+  "plugins.design.text.propose": "Zaproponuj",
+  "plugins.design.text.why": "Dlaczego",
+  "plugins.design.text.designIllustrations": "Ilustracje Design",
+  "plugins.design.text.panelRun": "Uruchomienie panelu",
+  "plugins.design.text.designPanel": "Panel projektowy"
 }

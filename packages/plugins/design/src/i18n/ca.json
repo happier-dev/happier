@@ -148,5 +148,16 @@
   "plugins.design.actions.system.blocks.delete.confirm": "Vols eliminar el bloc de disseny reutilitzable?",
   "plugins.design.actions.work.insert-block.confirm": "Vols inserir el bloc de disseny reutilitzable?",
   "plugins.design.actions.work.insert-image.confirm": "Vols inserir una imatge d’un sistema de disseny?",
-  "plugins.design.actions.work.refresh-block.confirm": "Vols actualitzar el bloc de disseny reutilitzable?"
+  "plugins.design.actions.work.refresh-block.confirm": "Vols actualitzar el bloc de disseny reutilitzable?",
+  "plugins.design.text.removeBackground": "Elimina el fons",
+  "plugins.design.text.post": "Publicació",
+  "plugins.design.text.ask": "Pregunta",
+  "plugins.design.text.import": "Importa",
+  "plugins.design.text.keepImproving": "Continua millorant",
+  "plugins.design.text.updateLink": "Actualitza l’enllaç",
+  "plugins.design.text.propose": "Proposa",
+  "plugins.design.text.why": "Per què",
+  "plugins.design.text.designIllustrations": "Il·lustracions de disseny",
+  "plugins.design.text.panelRun": "Execució del tauler",
+  "plugins.design.text.designPanel": "Panell de disseny"
 }

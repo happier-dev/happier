@@ -11,7 +11,7 @@ export const HAPPIER_HOSTED_VOICE_PROVIDER_ID = buildQualifiedPluginContribution
 export const OPENAI_REALTIME_VOICE_ENGINE_FIELDS: readonly VoiceProviderSettingField[] = [
   {
     id: 'model',
-    title: 'Model',
+    title: { key: 'bundledPlugins.shared.model', fallback: 'Model' },
     schema: {
       type: 'object',
       oneOf: [{
@@ -36,32 +36,32 @@ export const OPENAI_REALTIME_VOICE_ENGINE_FIELDS: readonly VoiceProviderSettingF
     presentation: { control: 'json' },
   }, {
     id: 'voice',
-    title: 'Voice',
+    title: { key: 'bundledPlugins.shared.voice', fallback: 'Voice' },
     schema: { type: 'string', minLength: 1, maxLength: 128 },
     default: 'marin',
     presentation: { control: 'text' },
   }, {
     id: 'instructions',
-    title: 'Instructions',
+    title: { key: 'bundledPlugins.shared.instructions', fallback: 'Instructions' },
     schema: { type: 'string', maxLength: 10_000 },
     default: '',
     presentation: { control: 'textarea' },
   }, {
     id: 'turnDetection',
-    title: 'Turn detection',
+    title: { key: 'bundledPlugins.shared.turnDetection', fallback: 'Turn detection' },
     schema: { type: 'string', enum: ['server_vad', 'semantic_vad', 'manual'] },
     default: 'server_vad',
     presentation: {
       control: 'select',
       options: [
-        { value: 'server_vad', title: 'Server voice activity detection' },
-        { value: 'semantic_vad', title: 'Semantic voice activity detection' },
-        { value: 'manual', title: 'Manual' },
+        { value: 'server_vad', title: { key: 'bundledPlugins.shared.serverVoiceActivityDetection', fallback: 'Server voice activity detection' } },
+        { value: 'semantic_vad', title: { key: 'bundledPlugins.shared.semanticVoiceActivityDetection', fallback: 'Semantic voice activity detection' } },
+        { value: 'manual', title: { key: 'bundledPlugins.shared.manual', fallback: 'Manual' } },
       ],
     },
   }, {
     id: 'inputTranscriptionModel',
-    title: 'Input transcription model',
+    title: { key: 'bundledPlugins.shared.inputTranscriptionModel', fallback: 'Input transcription model' },
     schema: { type: 'string', maxLength: 128 },
     default: '',
     presentation: { control: 'text' },

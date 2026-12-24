@@ -25,6 +25,15 @@ describe('plugin app registry declarations', () => {
     expect(RegistrySourceDescriptorV1Schema.safeParse({ ...active, origin: { ...active.origin,
       contributor: { pluginVersion: '1.0.0' } } }).success).toBe(false);
   });
+  it('names a source in the reader\u2019s words, and in the author\u2019s without a reader', () => {
+    const title = { key: 'plugins.acme.apps', fallback: 'Apps' };
+    const definition = PluginRegistrySourceContributionV1Schema.parse({ id: 'apps', title,
+      format: 'happier-catalog', kinds: ['app'], url: 'https://catalog.example/apps.json' });
+    const create = (text?: (value: unknown) => string) => RegistrySourceDescriptorV1Schema.parse(
+      createPluginRegistrySourceDescriptorV1({ pluginId: 'com.acme.apps', definition, suppliers: ['machine-a'], ...(text ? { text } : {}) })).title;
+    expect(create()).toBe('Apps');
+    expect(create(value => value === definition.title ? 'Anwendungen' : 'other')).toBe('Anwendungen');
+  });
   it('projects inert package content with the current occurrence and no fabricated URL', () => {
     const definition = PluginRegistrySourceContributionV1Schema.parse({ id: 'apps', title: 'Apps',
       format: 'happier-catalog', kinds: ['app'], packageContent: { path: 'resources/apps.json' } });

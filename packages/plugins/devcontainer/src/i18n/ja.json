@@ -50,5 +50,6 @@
   "plugins.devcontainer.text.replacesThisContainerAndRunsTheReviewed": "このコンテナを置き換え、確認済みのホストおよび子のセットアップフックを実行します。",
   "plugins.devcontainer.text.executeDevcontainerEnrollment": "Devcontainerの登録を実行",
   "plugins.devcontainer.text.openADevcontainerChannel": "Devcontainerのチャンネルを開く",
-  "plugins.devcontainer.text.writeDevcontainerEnrollmentPayload": "Devcontainerの登録ペイロードを書き込む"
+  "plugins.devcontainer.text.writeDevcontainerEnrollmentPayload": "Devcontainerの登録ペイロードを書き込む",
+  "plugins.devcontainer.text.rebuild": "再ビルド"
 }

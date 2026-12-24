@@ -54,26 +54,26 @@ export const plugin = definePlugin({
         },
         "facts": [
           {
-            "label": "Seats",
-            "value": "1 developer"
+            "label": { key: 'plugins.deployVercel.text.seats', fallback: "Seats" },
+            "value": { key: 'plugins.deployVercel.text.n1Developer', fallback: "1 developer" }
           },
           {
-            "label": "Transfer",
-            "value": "100 GB a month"
+            "label": { key: 'plugins.deployVercel.text.transfer', fallback: "Transfer" },
+            "value": { key: 'plugins.deployVercel.text.n100GbAMonth', fallback: "100 GB a month" }
           },
           {
-            "label": "CDN requests",
-            "value": "1M a month"
+            "label": { key: 'plugins.deployVercel.text.cdnRequests', fallback: "CDN requests" },
+            "value": { key: 'plugins.deployVercel.text.n1mAMonth', fallback: "1M a month" }
           },
           {
-            "label": "More usage",
-            "value": "Not available"
+            "label": { key: 'plugins.deployVercel.text.moreUsage', fallback: "More usage" },
+            "value": { key: 'plugins.deployVercel.text.notAvailable', fallback: "Not available" }
           }
         ],
         "included": [
-          "Personal, non-commercial projects",
-          "Automatic HTTPS",
-          "Preview deployments"
+          { key: 'plugins.deployVercel.text.personalNonCommercialProjects', fallback: "Personal, non-commercial projects" },
+          { key: 'plugins.deployVercel.text.automaticHttps', fallback: "Automatic HTTPS" },
+          { key: 'bundledPlugins.shared.previewDeployments', fallback: "Preview deployments" }
         ],
         "source": {
           "url": "https://vercel.com/docs/plans/hobby",
@@ -90,11 +90,11 @@ export const plugin = definePlugin({
         },
         "facts": [
           {
-            "label": "Seats",
-            "value": "1 seat"
+            "label": { key: 'plugins.deployVercel.text.seats', fallback: "Seats" },
+            "value": { key: 'plugins.deployVercel.text.n1Seat', fallback: "1 seat" }
           },
           {
-            "label": "Extra seat",
+            "label": { key: 'plugins.deployVercel.text.extraSeat', fallback: "Extra seat" },
             "price": {
               "amount": "20",
               "currency": "USD",
@@ -102,7 +102,7 @@ export const plugin = definePlugin({
             }
           },
           {
-            "label": "Usage credit",
+            "label": { key: 'plugins.deployVercel.text.usageCredit', fallback: "Usage credit" },
             "price": {
               "amount": "20",
               "currency": "USD",
@@ -110,22 +110,22 @@ export const plugin = definePlugin({
             }
           },
           {
-            "label": "Transfer",
-            "value": "1 TB a month"
+            "label": { key: 'plugins.deployVercel.text.transfer', fallback: "Transfer" },
+            "value": { key: 'plugins.deployVercel.text.n1TbAMonth', fallback: "1 TB a month" }
           },
           {
-            "label": "CDN requests",
-            "value": "1M a month"
+            "label": { key: 'plugins.deployVercel.text.cdnRequests', fallback: "CDN requests" },
+            "value": { key: 'plugins.deployVercel.text.n1mAMonth', fallback: "1M a month" }
           },
           {
-            "label": "More usage",
-            "value": "On-demand billing"
+            "label": { key: 'plugins.deployVercel.text.moreUsage', fallback: "More usage" },
+            "value": { key: 'plugins.deployVercel.text.onDemandBilling', fallback: "On-demand billing" }
           }
         ],
         "included": [
-          "Free viewer seats",
-          "Team collaboration",
-          "Spend management"
+          { key: 'plugins.deployVercel.text.freeViewerSeats', fallback: "Free viewer seats" },
+          { key: 'bundledPlugins.shared.teamCollaboration', fallback: "Team collaboration" },
+          { key: 'plugins.deployVercel.text.spendManagement', fallback: "Spend management" }
         ],
         "source": {
           "url": "https://vercel.com/docs/plans/pro-plan",

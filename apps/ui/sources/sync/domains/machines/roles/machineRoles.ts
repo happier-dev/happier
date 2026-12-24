@@ -1,4 +1,5 @@
 import { projectMachineRolesListV1, readMachineRolesSnapshotFromMetadataV1, readPublishedPluginMachineRolesV1, type MachineRolesGetResultV1, type MachineRolesListResultV1 } from '@happier-dev/protocol/machines/roles/machineRolesV1';
+import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 
 /** Synced metadata is already opened by the Account-mode-aware sync owner; offline Machines stay readable. */
@@ -12,7 +13,7 @@ export function readSyncedMachineRolesList(machine: Machine | null): MachineRole
     if (!readable(machine)) return { status: 'locked' };
     // Plugin roles come from the daemon's published plugin summary; the toggle state is the synced metadata.
     return projectMachineRolesListV1({ metadata: machine.metadata, metadataVersion: machine.metadataVersion,
-        plugins: readPublishedPluginMachineRolesV1(machine.daemonState) });
+        plugins: readPublishedPluginMachineRolesV1(machine.daemonState), text: createPluginLocalizedTextResolver({ projection: null }) });
 }
 
 export function readSyncedMachineRoles(machine: Machine | null): MachineRolesGetResultV1 {

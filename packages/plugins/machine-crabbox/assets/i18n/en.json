@@ -37,5 +37,18 @@
   "plugins.machineCrabbox.text.readCoordinatorSignInInstructions": "Read coordinator sign-in instructions",
   "plugins.machineCrabbox.text.askYourCrabboxCoordinatorOperatorForIts": "Ask your Crabbox coordinator operator for its URL, organization namespace and a coordinator bearer token.",
   "plugins.machineCrabbox.text.enterThatCoordinatorUrlAndNamespaceThen": "Enter that coordinator URL and namespace, then paste the token here.",
-  "plugins.machineCrabbox.text.useACoordinatorUserOrSharedOperator": "Use a coordinator user or shared operator token, not a cloud-provider API key."
+  "plugins.machineCrabbox.text.useACoordinatorUserOrSharedOperator": "Use a coordinator user or shared operator token, not a cloud-provider API key.",
+  "plugins.machineCrabbox.text.approveThisCrabboxOperationQuestion": "Approve this Crabbox operation?",
+  "plugins.machineCrabbox.text.operateTheReviewedCoordinatorLeaseUsingIts": "Operate the reviewed coordinator lease using its selected connection and host-owned SSH credential.",
+  "plugins.machineCrabbox.text.deleteThisCrabboxLeaseQuestion": "Delete this Crabbox lease?",
+  "plugins.machineCrabbox.text.deleteThisExactLeaseAndItsNon": "Delete this exact lease and its non-retained filesystem.",
+  "plugins.machineCrabbox.text.deleteLease": "Delete lease",
+  "plugins.machineCrabbox.text.operateTheReviewedNativeLeaseUsingIts": "Operate the reviewed native lease using its selected connection and host-owned SSH credential.",
+  "plugins.machineCrabbox.text.requestNativeCleanupOfThisExactLease": "Request native cleanup of this exact lease. Its compute and non-retained filesystem will be lost when deletion completes.",
+  "plugins.machineCrabbox.text.buildThisPreparedCrabboxImageQuestion": "Build this prepared Crabbox image?",
+  "plugins.machineCrabbox.text.runTheReviewedCliInstallationAndSetup": "Run the reviewed CLI installation and Setup on a clean native builder. Cloud routes incur provider charges.",
+  "plugins.machineCrabbox.text.deleteThisPreparedCrabboxImageQuestion": "Delete this prepared Crabbox image?",
+  "plugins.machineCrabbox.text.buildThisPreparedCrabboxCloudImageQuestion": "Build this prepared Crabbox cloud image?",
+  "plugins.machineCrabbox.text.createACleanNativeBuilderAndReusable": "Create a clean native builder and reusable image. Provider charges apply.",
+  "plugins.machineCrabbox.text.deleteThisPreparedCrabboxCloudImageQuestion": "Delete this prepared Crabbox cloud image?"
 }

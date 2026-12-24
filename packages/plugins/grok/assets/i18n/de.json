@@ -4,5 +4,6 @@
   "sessionInfo.grokSessionId": "Grok-Session-ID",
   "sessionInfo.grokSessionIdCopied": "Grok-Session-ID kopiert",
   "plugins.grok.text.signInWithGrok": "Mit Grok anmelden",
-  "plugins.grok.text.importGrokLogin": "Grok-Anmeldung importieren"
+  "plugins.grok.text.importGrokLogin": "Grok-Anmeldung importieren",
+  "plugins.grok.text.xaiApiKey": "xAI-API-Schlüssel"
 }

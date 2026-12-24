@@ -164,6 +164,8 @@
   "plugins.triage.surface.actions.subject.deploymentReceipt": "Déploiements",
   "plugins.triage.surface.actions.subject.deploymentEnvironment": "Environnements",
   "plugins.triage.surface.actions.subject.workflowRun": "Exécutions de workflows",
+  "plugins.triage.surface.actions.fixDeploy": "Corriger ce déploiement",
+  "plugins.triage.surface.actions.setUpDeployment": "Configurer",
   "plugins.triage.surface.actions.investigateRun": "Examiner cette exécution",
   "plugins.triage.surface.actions.workspace.referenceOnly": "Aucune copie de travail",
   "plugins.triage.surface.actions.workspace.repository": "Le projet que je choisis",
@@ -1213,5 +1215,14 @@
   "plugins.triage.text.readAReview": "Lire une revue",
   "plugins.triage.approval.configured.sendTitle": "Envoyer à cette session ?",
   "plugins.triage.approval.configured.sendBody": "Envoie cette entrée et les consignes de l’action à la session ci-dessous. Son agent les y prend en charge ; aucune nouvelle session ne démarre.",
-  "plugins.triage.approval.configured.sendConfirm": "Envoyer"
+  "plugins.triage.approval.configured.sendConfirm": "Envoyer",
+  "plugins.triage.text.changeStatus": "Changer le statut",
+  "plugins.triage.text.deleteTask": "Supprimer la tâche",
+  "plugins.triage.text.linkTask": "Associer la tâche",
+  "plugins.triage.text.applyChange": "Appliquer la modification",
+  "plugins.triage.text.prepareReview": "Préparer la revue",
+  "plugins.triage.text.startSession": "Démarrer la session",
+  "plugins.triage.text.startReview": "Démarrer la revue",
+  "plugins.triage.text.createTask": "Créer la tâche",
+  "plugins.triage.text.view": "Vue"
 }

@@ -50,5 +50,6 @@
   "plugins.devcontainer.text.replacesThisContainerAndRunsTheReviewed": "Remplace ce conteneur et exécute les scripts de configuration vérifiés de l’hôte et du conteneur.",
   "plugins.devcontainer.text.executeDevcontainerEnrollment": "Connecter le Devcontainer à Happier",
   "plugins.devcontainer.text.openADevcontainerChannel": "Ouvrir un canal vers le Devcontainer",
-  "plugins.devcontainer.text.writeDevcontainerEnrollmentPayload": "Écrire les données de connexion du Devcontainer"
+  "plugins.devcontainer.text.writeDevcontainerEnrollmentPayload": "Écrire les données de connexion du Devcontainer",
+  "plugins.devcontainer.text.rebuild": "Reconstruire"
 }

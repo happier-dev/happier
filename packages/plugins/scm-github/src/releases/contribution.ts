@@ -21,7 +21,7 @@ function operation<K extends ForgeReleaseOperationIdV1>(id: K, title: string, de
             projectNativeJsonValueForTransport(await (await import('./operations.js')).executeGithubReleaseOperationV1(id, input, context)),
     };
 }
-const saveConfirmation = { title: { key: 'plugins.scmGithub.text.saveThisGithubDraftQuestion', fallback: 'Save this GitHub draft?' }, body: { key: 'plugins.scmGithub.text.saveTheseReleaseNotesAsAnUnpublished', fallback: 'Save these release notes as an unpublished draft on GitHub.' }, confirmLabel: 'Save draft' };
+const saveConfirmation = { title: { key: 'plugins.scmGithub.text.saveThisGithubDraftQuestion', fallback: 'Save this GitHub draft?' }, body: { key: 'plugins.scmGithub.text.saveTheseReleaseNotesAsAnUnpublished', fallback: 'Save these release notes as an unpublished draft on GitHub.' }, confirmLabel: { key: 'plugins.scmGithub.text.saveDraft', fallback: 'Save draft' } };
 const releaseActions = {
     [GITHUB_RELEASE_ACTION_IDS_V1.listReleases]: operation('listReleases', 'List repository releases',
         'Read a page of releases from the selected GitHub repository, preserving continuation and incomplete coverage.'),
@@ -54,12 +54,12 @@ const releaseActions = {
         irreversible: true as const,
         confirmation: { title: { key: 'plugins.scmGithub.text.publishThisReleaseQuestion', fallback: 'Publish this release?' }, body: { key: 'plugins.scmGithub.text.publishThisExactSavedDraftForRepository', fallback: 'Publish this exact saved draft for repository readers. '
             + 'Review the selected tag, target, notes, existing assets and latest choice. Publication has no local Undo; '
-            + 'immutable release policy can lock its tag and assets. Unknown policy remains unknown.' }, confirmLabel: 'Publish release',
+            + 'immutable release policy can lock its tag and assets. Unknown policy remains unknown.' }, confirmLabel: { key: 'plugins.scmGithub.text.publishRelease', fallback: 'Publish release' },
             inputFields: [
                 { path: 'reviewed.repository.deployment', title: { key: 'plugins.scmGithub.text.githubDeployment', fallback: 'GitHub deployment' } },
                 { path: 'reviewed.repository.repository', title: { key: 'bundledPlugins.shared.repository', fallback: 'Repository' } },
                 { path: 'releaseId', title: { key: 'plugins.scmGithub.text.releaseId', fallback: 'Release ID' } },
-                { path: 'reviewed.tagName', title: 'Tag' },
+                { path: 'reviewed.tagName', title: { key: 'plugins.scmGithub.text.tag', fallback: 'Tag' } },
                 { path: 'reviewed.targetCommitish', title: { key: 'plugins.scmGithub.text.target', fallback: 'Target' } },
                 { path: 'reviewed.name', title: { key: 'bundledPlugins.shared.title', fallback: 'Title' } },
                 { path: 'reviewed.body', title: { key: 'plugins.scmGithub.text.notes', fallback: 'Notes' } },
@@ -83,7 +83,7 @@ const releaseActions = {
         operation: { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'activity' } } as const,
         hostAccess: ['github-api', GITHUB_CONNECTED_ACCOUNT_PURPOSE, 'github-downloads'],
         confirmationWhen: { presentUserUi: false } as const,
-        confirmation: { title: { key: 'plugins.scmGithub.text.downloadThisReleaseAssetQuestion', fallback: 'Download this release asset?' }, body: { key: 'plugins.scmGithub.text.writeTheSelectedAssetToTheReceiving', fallback: 'Write the selected asset to the receiving device’s admitted destination, preserving its overwrite choice.' }, confirmLabel: 'Download' },
+        confirmation: { title: { key: 'plugins.scmGithub.text.downloadThisReleaseAssetQuestion', fallback: 'Download this release asset?' }, body: { key: 'plugins.scmGithub.text.writeTheSelectedAssetToTheReceiving', fallback: 'Write the selected asset to the receiving device’s admitted destination, preserving its overwrite choice.' }, confirmLabel: { key: 'plugins.scmGithub.text.download', fallback: 'Download' } },
     },
     [GITHUB_RELEASE_MOUNTED_ACTION_ID_V1]: {
         title: { key: 'plugins.scmGithub.text.controlTheMountedReleasesEditor', fallback: 'Control the mounted Releases editor' }, description: 'Read current UI context for the mountId and operandless commands. '

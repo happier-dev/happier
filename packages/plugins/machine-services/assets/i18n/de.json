@@ -178,5 +178,9 @@
   "machineServices.events.deploymentReceiptChanged.title": "Deployment oder Domain geändert",
   "machineServices.events.deploymentReceiptChanged.description": "Das Deployment oder die Domain, unter der es erreichbar ist, hat sich geändert.",
   "machineServices.events.folderFileArrived.title": "Datei im Ordner eingetroffen",
-  "machineServices.events.folderFileArrived.description": "In einem überwachten Ordner ist eine vollständig geschriebene Datei eingetroffen."
+  "machineServices.events.folderFileArrived.description": "In einem überwachten Ordner ist eine vollständig geschriebene Datei eingetroffen.",
+  "plugins.machineServices.text.certificate": "Zertifikat",
+  "plugins.machineServices.text.heartbeat": "Heartbeat",
+  "plugins.machineServices.text.machineServices": "Rechnerdienste",
+  "plugins.machineServices.text.savedHealthChecksAndServiceEventsOn": "Gespeicherte Zustandsprüfungen und Dienstereignisse auf diesem Rechner."
 }

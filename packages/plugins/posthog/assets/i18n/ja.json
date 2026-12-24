@@ -307,5 +307,7 @@
   "plugins.posthog.text.openPersonalApiKeysInTheAccount": "接続する PostHog デプロイのアカウント設定で Personal API keys を開いてください。",
   "plugins.posthog.text.createAPersonalApiKeyWithThe": "使いたいプロジェクトと操作に必要なスコープを持つ個人用 API キーを作成してください。",
   "plugins.posthog.text.copyTheKeyAndEnterTheMatching": "キーをコピーし、対応するデプロイの URL をここに入力してください。",
-  "plugins.posthog.text.readPosthogApiKeyInstructions": "PostHog の API キー手順を読む"
+  "plugins.posthog.text.readPosthogApiKeyInstructions": "PostHog の API キー手順を読む",
+  "plugins.posthog.text.suppressIssue": "問題を抑制",
+  "plugins.posthog.text.unsuppressIssue": "問題の抑制を解除"
 }

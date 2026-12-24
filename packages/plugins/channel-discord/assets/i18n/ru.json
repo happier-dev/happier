@@ -36,5 +36,7 @@
   "plugins.channelDiscord.text.createOrSelectAnApplicationInThe": "Создайте или выберите приложение в [Discord Developer Portal] и откройте его настройки Bot.",
   "plugins.channelDiscord.text.copyItsBotTokenIfItIs": "Скопируйте токен бота; если он больше не виден, Reset Token создаст новый и сделает старый недействительным.",
   "plugins.channelDiscord.text.pasteTheBotTokenHere": "Вставьте токен бота сюда.",
-  "plugins.channelDiscord.text.openDiscordApplications": "Открыть приложения Discord"
+  "plugins.channelDiscord.text.openDiscordApplications": "Открыть приложения Discord",
+  "plugins.channelDiscord.text.discordChannels": "Каналы Discord",
+  "plugins.channelDiscord.text.discordGatewayIngressOnThisMachine": "Приём сообщений из шлюза Discord на этой машине."
 }

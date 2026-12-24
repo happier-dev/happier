@@ -47,6 +47,7 @@ export const WORDS_SHARED_WITH_ENGLISH: Readonly<Record<string, ReadonlySet<stri
         'selector', 'sessions', 'simple', 'stashes', 'store', 'subagent', 'subagents', 'terminal', 'terminals', 'text',
         'tint', 'token', 'tokens', 'totals', 'traces', 'transport', 'upstream', 'urgent', 'variable', 'variables',
         'variant', 'versions', 'via', 'webview', 'workers', 'zoom',
+        'prefix', 'trivial',
     ]),
     de: new Set([
         'admin', 'admins', 'agent', 'agents', 'analytics', 'api', 'app', 'apps', 'args', 'argument', 'audio', 'aurora',
@@ -80,6 +81,7 @@ export const WORDS_SHARED_WITH_ENGLISH: Readonly<Record<string, ReadonlySet<stri
         'workspace', 'workspaces', 'worktree', 'worktrees', 'yolo', 'zellij', 'zone', 'zoom',
         'deployment',
         'labels',
+        'builds', 'trivial',
     ]),
     es: new Set([
         'app', 'audio', 'aurora', 'auto', 'avatar', 'backend', 'bio', 'bot', 'bots', 'bucket', 'bytes', 'chat',
@@ -92,6 +94,7 @@ export const WORDS_SHARED_WITH_ENGLISH: Readonly<Record<string, ReadonlySet<stri
         'scripts', 'selector', 'simple', 'skyline', 'sockets', 'software', 'sticker', 'stickers', 'store', 'terminal',
         'token', 'tokens', 'upstream', 'variable', 'variables', 'widget', 'widgets', 'workers', 'worktree',
         'worktrees', 'zoom',
+        'trivial',
     ]),
     fr: new Set([
         'absent', 'accent', 'action', 'actions', 'active', 'admin', 'admins', 'agent', 'agents', 'animations', 'app',
@@ -126,6 +129,7 @@ export const WORDS_SHARED_WITH_ENGLISH: Readonly<Record<string, ReadonlySet<stri
         'workers', 'workflow', 'workflows', 'workspace', 'worktree', 'worktrees', 'yolo', 'zone', 'zoom',
         'parent',
         'verdict',
+        'builds',
     ]),
     it: new Set([
         'account', 'app', 'audio', 'aurora', 'auto', 'avatar', 'backend', 'backup', 'badge', 'bio', 'bot', 'branch',
@@ -153,6 +157,7 @@ export const WORDS_SHARED_WITH_ENGLISH: Readonly<Record<string, ReadonlySet<stri
         'min', 'minimum', 'model', 'narrator', 'offline', 'online', 'panel', 'plan', 'port', 'prompt', 'pull', 'push',
         'radar', 'reasoner', 'rebase', 'region', 'replay', 'request', 'restart', 'robot', 'status', 'steal', 'swap',
         'system', 'tablet', 'tag', 'terminal', 'token', 'transport', 'trend', 'upstream', 'worktree',
+        'bucket',
     ]),
     pt: new Set([
         'app', 'aurora', 'auto', 'avatar', 'backend', 'backup', 'backups', 'bio', 'bot', 'bots', 'branch', 'branches',
@@ -169,6 +174,7 @@ export const WORDS_SHARED_WITH_ENGLISH: Readonly<Record<string, ReadonlySet<stri
         'via', 'volume', 'volumes', 'webview', 'widget', 'widgets', 'workers', 'worktree', 'worktrees', 'zoom',
         'issue',
         'upload',
+        'builds', 'host', 'trivial',
     ]),
     ru: new Set([
         'auth', 'basic', 'pull', 'push', 'rebase', 'replay', 'request', 'steal', 'upstream',

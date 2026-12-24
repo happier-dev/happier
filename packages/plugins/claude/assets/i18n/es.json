@@ -85,5 +85,8 @@
   "plugins.claude.text.readClaudeSetupTokenInstructions": "Leer las instrucciones de claude setup-token",
   "plugins.claude.text.onTheComputerYouWillImportFrom": "En el ordenador desde el que vas a importar, ejecuta claude auth login e inicia sesión con tu suscripción de Claude.",
   "plugins.claude.text.chooseThatComputerInHappierToImport": "Elige ese ordenador en Happier para importar su inicio de sesión guardado de Claude Code.",
-  "plugins.claude.text.readClaudeCodeLoginInstructions": "Leer las instrucciones de inicio de sesión de Claude Code"
+  "plugins.claude.text.readClaudeCodeLoginInstructions": "Leer las instrucciones de inicio de sesión de Claude Code",
+  "plugins.claude.text.fast": "Rápida",
+  "plugins.claude.text.default": "Predeterminado",
+  "plugins.claude.text.strongest": "Más potente"
 }

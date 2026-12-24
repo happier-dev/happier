@@ -14,7 +14,7 @@ const networkAccess = 'coder-native-http';
 const processAccess = 'coder-native-process';
 const defaults = { scopes: ['machine'], surfaces: ['plugin'], execution: { target: 'daemon' },
   hostAccess: [ACCOUNT_PURPOSE, networkAccess, processAccess] } as const;
-const confirmation = { title: 'Manage this Coder workspace?', body: 'Coder templates control compute, storage and billing. Delete requests native destruction of this workspace.' };
+const confirmation = { title: { key: 'plugins.machineCoder.text.manageThisCoderWorkspaceQuestion', fallback: 'Manage this Coder workspace?' }, body: { key: 'plugins.machineCoder.text.coderTemplatesControlComputeStorageAndBilling', fallback: 'Coder templates control compute, storage and billing. Delete requests native destruction of this workspace.' } };
 const runtime = async (context: PluginInvocationContext) => (await import('./machine/runtime.js')).coderRuntime(context);
 const failure = <const T>(error: unknown, fallback: T) => projectMachineProvisionerActionFailure(error, () => fallback);
 
@@ -94,7 +94,7 @@ export const PLUGIN = definePlugin({
   connectedAccountDescriptors: { [ACCOUNT_SERVICE.localId]: {
     declaration: { title: { key: 'plugins.machineCoder.text.coderAccount', fallback: 'Coder account' }, ui: { category: 'cloud-machines', shortName: 'Coder' }, authentication: {
       account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
-      defaultModeId: 'token', modes: [{ id: 'token', title: 'User token', kind: 'manual', apiKey: true,
+      defaultModeId: 'token', modes: [{ id: 'token', title: { key: 'plugins.machineCoder.text.userToken', fallback: 'User token' }, kind: 'manual', apiKey: true,
         outcomeReconciliation: 'none', credentialOrigin: 'authentication',
         setup: { url: 'https://coder.com/docs/user-guides/workspace-access/cli', createKeyTitle: { key: 'plugins.machineCoder.text.readCoderCliAuthenticationInstructions', fallback: 'Read Coder CLI authentication instructions' },
           checklist: [{ key: 'plugins.machineCoder.text.openYourCoderDeploymentAndCreateA', fallback: 'Open your Coder deployment and create a token for the user who will own these workspaces.' }, { key: 'plugins.machineCoder.text.enterTheDeploymentUrlAndPasteThe', fallback: 'Enter the deployment URL and paste the user token.' }] },

@@ -23,6 +23,8 @@ import {
     TriageActionLabelV1Schema as triageActionLabelSchema,
     TRIAGE_DEFAULT_FIX_ACTION_ID_V1,
     TRIAGE_DEFAULT_INVESTIGATE_ACTION_ID_V1,
+    DEPLOYMENT_FIX_DEPLOY_ACTION_ID_V1,
+    DEPLOYMENT_SET_UP_ACTION_ID_V1,
     WORKFLOW_INVESTIGATE_RUN_ACTION_ID_V1,
     type TriageActionSubjectV1,
     type TriageSourceWorkflowSubjectV1,
@@ -706,6 +708,8 @@ const SEEDED_ACTION_TITLE_KEYS_V1: Readonly<Record<string, string>> = Object.fre
     'explain-pr': 'plugins.triage.surface.session.explainPr',
     'code-review': 'plugins.triage.surface.session.codeReview',
     investigate: 'plugins.triage.surface.session.investigate',
+    [DEPLOYMENT_FIX_DEPLOY_ACTION_ID_V1]: 'plugins.triage.surface.actions.fixDeploy',
+    [DEPLOYMENT_SET_UP_ACTION_ID_V1]: 'plugins.triage.surface.actions.setUpDeployment',
     [WORKFLOW_INVESTIGATE_RUN_ACTION_ID_V1]: 'plugins.triage.surface.actions.investigateRun',
 });
 

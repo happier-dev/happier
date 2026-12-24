@@ -29,5 +29,7 @@
   "plugins.elevenlabs.text.updateElevenlabsAgentQuestion": "ElevenLabsエージェントを更新しますか？",
   "plugins.elevenlabs.text.reconcilesTheConfiguredHappierVoiceAgentAnd": "選択したElevenLabsアカウントで、設定済みのHappier音声エージェントとそのクライアントツールを最新の状態に揃えます。",
   "plugins.elevenlabs.text.elevenlabsApiKey": "ElevenLabs APIキー",
-  "plugins.elevenlabs.text.usedOnlyForByoConversationAuthenticationVoice": "BYOの会話認証、音声カタログ、エージェント設定の明示的な操作にのみ使われます。"
+  "plugins.elevenlabs.text.usedOnlyForByoConversationAuthenticationVoice": "BYOの会話認証、音声カタログ、エージェント設定の明示的な操作にのみ使われます。",
+  "plugins.elevenlabs.text.createAgent": "エージェントを作成",
+  "plugins.elevenlabs.text.updateAgent": "エージェントを更新"
 }

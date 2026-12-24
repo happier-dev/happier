@@ -35,10 +35,10 @@ const networkAccess = 'crabbox-native-http';
 const processAccess = 'crabbox-native-process';
 const defaults = { scopes: ['machine'], surfaces: ['plugin'], execution: { target: 'daemon' },
   hostAccess: [CRABBOX_CONNECTION_PURPOSE, networkAccess, processAccess] } as const;
-const effectConfirmation = { confirmation: { title: 'Approve this Crabbox operation?',
-  body: 'Operate the reviewed native lease using its selected connection and host-owned SSH credential.', confirmLabel: 'Continue' } } as const;
-const destroyConfirmation = { confirmation: { title: 'Delete this Crabbox lease?',
-  body: 'Request native cleanup of this exact lease. Its compute and non-retained filesystem will be lost when deletion completes.', confirmLabel: 'Delete lease' } } as const;
+const effectConfirmation = { confirmation: { title: { key: 'plugins.machineCrabbox.text.approveThisCrabboxOperationQuestion', fallback: 'Approve this Crabbox operation?' },
+  body: { key: 'plugins.machineCrabbox.text.operateTheReviewedNativeLeaseUsingIts', fallback: 'Operate the reviewed native lease using its selected connection and host-owned SSH credential.' }, confirmLabel: { key: 'bundledPlugins.shared.continue', fallback: 'Continue' } } } as const;
+const destroyConfirmation = { confirmation: { title: { key: 'plugins.machineCrabbox.text.deleteThisCrabboxLeaseQuestion', fallback: 'Delete this Crabbox lease?' },
+  body: { key: 'plugins.machineCrabbox.text.requestNativeCleanupOfThisExactLease', fallback: 'Request native cleanup of this exact lease. Its compute and non-retained filesystem will be lost when deletion completes.' }, confirmLabel: { key: 'plugins.machineCrabbox.text.deleteLease', fallback: 'Delete lease' } } } as const;
 async function inspectedProvider(context: PluginInvocationContext) {
   return (await import('./machine/roles.js')).inspectedCrabboxProvider(context);
 }
@@ -177,7 +177,7 @@ export const CRABBOX_PLUGIN = definePlugin({
   actions: {
     ...CRABBOX_COORDINATOR_ACTIONS,
     'prepare-build': { ...defaults, title: 'Prepare Crabbox image', dangerLevel: 'writesRemote',
-      confirmation: { title: 'Build this prepared Crabbox image?', body: 'Run the reviewed CLI installation and Setup on a clean native builder. Cloud routes incur provider charges.' },
+      confirmation: { title: { key: 'plugins.machineCrabbox.text.buildThisPreparedCrabboxImageQuestion', fallback: 'Build this prepared Crabbox image?' }, body: { key: 'plugins.machineCrabbox.text.runTheReviewedCliInstallationAndSetup', fallback: 'Run the reviewed CLI installation and Setup on a clean native builder. Cloud routes incur provider charges.' } },
       inputSchema: CRABBOX_PREPARATION.buildInput, resultSchema: CRABBOX_PREPARATION.buildResult,
       async run(input, context) { return input.input.launch.choices.transport === 'coordinator'
         ? (await cloudPreparation(context, true)).build(input.operationId, input.input)
@@ -190,7 +190,7 @@ export const CRABBOX_PLUGIN = definePlugin({
           ? (await cloudPreparation(context, true)).inspect(operation) : createCrabboxPreparation(context).inspect(operation);
       } },
     'prepare-destroy': { ...defaults, title: 'Delete owned prepared Crabbox image', dangerLevel: 'destructive',
-      confirmation: { title: 'Delete this prepared Crabbox image?' },
+      confirmation: { title: { key: 'plugins.machineCrabbox.text.deleteThisPreparedCrabboxImageQuestion', fallback: 'Delete this prepared Crabbox image?' } },
       inputSchema: CRABBOX_PREPARATION.destroyInput, resultSchema: CRABBOX_PREPARATION.destroyResult,
       async run(input, context) {
         const operation = (input.artifact ?? input.nativeOperation!).value;
@@ -198,7 +198,7 @@ export const CRABBOX_PLUGIN = definePlugin({
           ? (await cloudPreparation(context, true)).destroy(operation) : createCrabboxPreparation(context).destroy(operation);
       } },
     'coordinator-prepare-build': { ...defaults, title: 'Prepare Crabbox cloud image', dangerLevel: 'writesRemote',
-      confirmation: { title: 'Build this prepared Crabbox cloud image?', body: 'Create a clean native builder and reusable image. Provider charges apply.' },
+      confirmation: { title: { key: 'plugins.machineCrabbox.text.buildThisPreparedCrabboxCloudImageQuestion', fallback: 'Build this prepared Crabbox cloud image?' }, body: { key: 'plugins.machineCrabbox.text.createACleanNativeBuilderAndReusable', fallback: 'Create a clean native builder and reusable image. Provider charges apply.' } },
       inputSchema: CRABBOX_CLOUD_PREPARATION.buildInput, resultSchema: CRABBOX_CLOUD_PREPARATION.buildResult,
       async run(input, context) { return (await cloudPreparation(context)).build(input.operationId, input.input); } },
     'coordinator-prepare-inspect': { ...defaults, title: 'Inspect prepared Crabbox cloud image', dangerLevel: 'safe',
@@ -206,11 +206,11 @@ export const CRABBOX_PLUGIN = definePlugin({
       async run(input, context) { return (await cloudPreparation(context)).inspect('nativeOperation' in input
         ? input.nativeOperation.value : { operationId: input.operationId, launch: input.launch }); } },
     'coordinator-prepare-destroy': { ...defaults, title: 'Delete owned prepared Crabbox cloud image', dangerLevel: 'destructive',
-      confirmation: { title: 'Delete this prepared Crabbox cloud image?' },
+      confirmation: { title: { key: 'plugins.machineCrabbox.text.deleteThisPreparedCrabboxCloudImageQuestion', fallback: 'Delete this prepared Crabbox cloud image?' } },
       inputSchema: CRABBOX_CLOUD_PREPARATION.destroyInput, resultSchema: CRABBOX_CLOUD_PREPARATION.destroyResult,
       async run(input, context) { return (await cloudPreparation(context)).destroy((input.artifact ?? input.nativeOperation!).value); } },
     install: { changesAccount: true, scopes: ['machine'], surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], execution: { target: 'daemon' }, title: { key: 'plugins.machine.crabbox.actions.install', fallback: 'Install Crabbox' }, dangerLevel: 'writesLocal',
-      confirmation: { title: { key: 'plugins.machineCrabbox.text.installCrabboxOnThisComputerQuestion', fallback: 'Install Crabbox on this computer?' }, body: { key: 'plugins.machineCrabbox.text.downloadTheCompleteVerifiedCrabboxDistributionFor', fallback: 'Download the complete verified Crabbox distribution for this computer.' }, confirmLabel: 'Install' },
+      confirmation: { title: { key: 'plugins.machineCrabbox.text.installCrabboxOnThisComputerQuestion', fallback: 'Install Crabbox on this computer?' }, body: { key: 'plugins.machineCrabbox.text.downloadTheCompleteVerifiedCrabboxDistributionFor', fallback: 'Download the complete verified Crabbox distribution for this computer.' }, confirmLabel: { key: 'bundledPlugins.shared.install', fallback: 'Install' } },
       inputSchema: CRABBOX_ROLE_SCHEMAS.checkInput, resultSchema: defineProtocolLiteral(null),
       async run(_input, context) {
         await context.services.managedServices.dependencies.ensure(CRABBOX_DEPENDENCY_ID, { signal: context.signal });

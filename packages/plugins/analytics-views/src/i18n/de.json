@@ -15,5 +15,8 @@
   "plugins.analyticsViews.text.createThisDataViewQuestion": "Diese Datenansicht erstellen?",
   "plugins.analyticsViews.text.updateThisDataViewQuestion": "Diese Datenansicht aktualisieren?",
   "plugins.analyticsViews.text.letHappierCloudReadThisDataViewsQuestion": "Darf Happier Cloud die Quelle dieser Datenansicht und jeden von dir freigegebenen Datenbankzugang lesen?",
-  "plugins.analyticsViews.text.addThisDataViewToTheBoardQuestion": "Diese Datenansicht zum Board hinzufügen?"
+  "plugins.analyticsViews.text.addThisDataViewToTheBoardQuestion": "Diese Datenansicht zum Board hinzufügen?",
+  "plugins.analyticsViews.text.dataView": "Datenansicht",
+  "plugins.analyticsViews.text.period": "Zeitraum",
+  "plugins.analyticsViews.text.queryParameters": "Abfrageparameter"
 }

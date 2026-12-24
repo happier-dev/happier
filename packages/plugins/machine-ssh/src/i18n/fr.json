@@ -4,5 +4,7 @@
   "plugin.machineSsh.name": "Espaces de travail SSH",
   "plugin.machineSsh.description": "Dossiers sur un hôte SSH existant",
   "plugins.machineSsh.text.remoteHost": "Hôte distant",
-  "plugins.machineSsh.text.opensshFileTransfer": "Transfert de fichiers OpenSSH"
+  "plugins.machineSsh.text.opensshFileTransfer": "Transfert de fichiers OpenSSH",
+  "plugins.machineSsh.text.useThisSshHostQuestion": "Utiliser cet hôte SSH ?",
+  "plugins.machineSsh.text.happierUsesTheSelectedRemoteHostTo": "Happier utilise l’hôte distant sélectionné pour accéder à cet espace de travail."
 }

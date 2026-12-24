@@ -79,7 +79,7 @@ export const PLUGIN = definePlugin({
   connectedAccountDescriptors: { [ACCOUNT_ID]: {
     declaration: { title: 'Freestyle', ui: { category: 'cloud-machines' }, authentication: {
       account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'token', modes: [{
-        id: 'token', title: 'API key', kind: 'manual', apiKey: true, outcomeReconciliation: 'none', credentialOrigin: 'authentication',
+        id: 'token', title: { key: 'bundledPlugins.shared.apiKey', fallback: 'API key' }, kind: 'manual', apiKey: true, outcomeReconciliation: 'none', credentialOrigin: 'authentication',
         browserReachability: 'unreachable',
         setup: { url: 'https://dash.freestyle.sh/', createKeyTitle: { key: 'plugins.machineFreestyle.text.openFreestyleDashboard', fallback: 'Open Freestyle dashboard' },
           checklist: [{ key: 'plugins.machineFreestyle.text.signInToFreestyleAndSelectThe', fallback: 'Sign in to [Freestyle] and select the team that will own your VMs.' }, { key: 'plugins.machineFreestyle.text.createAnApiKeyInTheDashboard', fallback: 'Create an API key in the dashboard, or use freestyle tokens create after signing in with freestyle login.' }, { key: 'plugins.machineFreestyle.text.copyTheApiKeyAndPasteIt', fallback: 'Copy the API key and paste it here.' }],

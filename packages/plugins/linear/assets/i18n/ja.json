@@ -204,5 +204,9 @@
   "plugins.linear.create.field.body": "説明",
   "plugins.linear.text.inLinearOpenSettingsAccountSecurityAccess": "[Linear] で Settings > Account > Security & Access を開き、個人用 API キーを作成してください。",
   "plugins.linear.text.giveItReadAccessTheTeamsYou": "Read アクセス、必要なチーム、使いたいイシューとコメントの操作に必要な書き込み権限を付与してください。",
-  "plugins.linear.text.openLinear": "Linear を開く"
+  "plugins.linear.text.openLinear": "Linear を開く",
+  "plugins.linear.text.createIssue": "課題を作成",
+  "plugins.linear.text.changeState": "状態を変更",
+  "plugins.linear.text.publishComment": "コメントを公開",
+  "plugins.linear.text.personalApiKey": "個人 API キー"
 }

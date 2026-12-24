@@ -4,5 +4,7 @@
   "plugin.machineSsh.name": "SSH 工作区",
   "plugin.machineSsh.description": "现有 SSH 主机上的文件夹",
   "plugins.machineSsh.text.remoteHost": "远程主机",
-  "plugins.machineSsh.text.opensshFileTransfer": "OpenSSH 文件传输"
+  "plugins.machineSsh.text.opensshFileTransfer": "OpenSSH 文件传输",
+  "plugins.machineSsh.text.useThisSshHostQuestion": "使用此 SSH 主机？",
+  "plugins.machineSsh.text.happierUsesTheSelectedRemoteHostTo": "Happier 使用所选的远程主机访问此工作区。"
 }

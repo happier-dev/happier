@@ -7,7 +7,7 @@ import { USAGE_SESSION_WIDGET_AREA, WidgetPublicSnapshotPresentationV1Schema, ty
 import { readWidgetInputTargetV1, WidgetConnectedAccountPurposeBindingV1Schema, WidgetSizeDeclarationV1Schema, type WidgetSizeDeclarationV1, type WidgetConnectedAccountPurposeBindingV1, type WidgetDefinitionAuthorV1, type WidgetDefinitionSummaryV1 } from '@happier-dev/protocol/widgets';
 import { buildQualifiedPluginContributionKey, PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PluginJsonSchemaV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
-import { InputHintsSchema, InputPathSchema, type InputHints } from '@happier-dev/protocol/inputs';
+import { InputPathSchema, LocalizedInputHintsSchema, normalizeInputHintsText, type InputHints } from '@happier-dev/protocol/inputs';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { PluginLocalizedStringV2Schema } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { BUILTIN_WIDGET_DESCRIPTORS_V1, readBuiltinWidgetDescriptorV1, readWidgetDefinitionResourcesV1, type BuiltinWidgetDescriptorV1, type WidgetDefinitionV1, type WidgetInstanceV1, type WidgetDefinitionRefV1, type WidgetCandidateIdentityV1 } from '@happier-dev/protocol/widgets';
@@ -342,8 +342,10 @@ function describeWidgetPlacements(
         // provenance to show; the person cannot tell what they are adding.
         if (!installed) continue;
         const pluginName = resolveInstalledPluginText(surface.pluginId, 'displayName', installed.displayName.trim());
-        const inputs = InputHintsSchema.safeParse(placement.inputs);
-        const localizedInputs = inputs.success ? { ...inputs.data, fields: inputs.data.fields.map(field => ({
+        const declaredInputs = LocalizedInputHintsSchema.safeParse(placement.inputs);
+        const inputs = declaredInputs.success
+            ? normalizeInputHintsText(declaredInputs.data, text => localize(surface.pluginId, text)) : undefined;
+        const localizedInputs = inputs ? { ...inputs, fields: inputs.fields.map(field => ({
             ...field,
             ...(field.options ? { options: field.options.map(option => ({ ...option,
                 ...(option.labelKey ? { label: localize(surface.pluginId, { key: option.labelKey, fallback: option.label }) } : {}),

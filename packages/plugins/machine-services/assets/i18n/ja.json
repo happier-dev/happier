@@ -178,5 +178,9 @@
   "machineServices.events.deploymentReceiptChanged.title": "デプロイまたはドメインが変更されました",
   "machineServices.events.deploymentReceiptChanged.description": "デプロイ、またはその配信ドメインが変更されました。",
   "machineServices.events.folderFileArrived.title": "フォルダーにファイルが届きました",
-  "machineServices.events.folderFileArrived.description": "監視中のフォルダーが、書き込みの完了したファイルを受け取りました。"
+  "machineServices.events.folderFileArrived.description": "監視中のフォルダーが、書き込みの完了したファイルを受け取りました。",
+  "plugins.machineServices.text.certificate": "証明書",
+  "plugins.machineServices.text.heartbeat": "ハートビート",
+  "plugins.machineServices.text.machineServices": "マシンサービス",
+  "plugins.machineServices.text.savedHealthChecksAndServiceEventsOn": "このマシンに保存されたヘルスチェックとサービスイベント。"
 }

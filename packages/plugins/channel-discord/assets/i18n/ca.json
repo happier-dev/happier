@@ -36,5 +36,7 @@
   "plugins.channelDiscord.text.createOrSelectAnApplicationInThe": "Crea o selecciona una aplicació al [Discord Developer Portal] i obre’n la configuració de Bot.",
   "plugins.channelDiscord.text.copyItsBotTokenIfItIs": "Copia el token del bot; si ja no és visible, Reset Token en crea un de nou i invalida l’antic.",
   "plugins.channelDiscord.text.pasteTheBotTokenHere": "Enganxa aquí el token del bot.",
-  "plugins.channelDiscord.text.openDiscordApplications": "Obre les aplicacions de Discord"
+  "plugins.channelDiscord.text.openDiscordApplications": "Obre les aplicacions de Discord",
+  "plugins.channelDiscord.text.discordChannels": "Canals de Discord",
+  "plugins.channelDiscord.text.discordGatewayIngressOnThisMachine": "Rep missatges de la passarel·la de Discord en aquesta màquina."
 }

@@ -331,5 +331,6 @@
   "plugins.sentry.text.openSentry": "打开 Sentry",
   "plugins.sentry.text.createAnInternalIntegrationOrPersonalAuth": "在你自己的 Sentry 部署中创建内部集成令牌或个人身份验证令牌。",
   "plugins.sentry.text.pasteTheTokenAndEnterTheUrl": "粘贴令牌，并输入同一部署的 URL。",
-  "plugins.sentry.text.readSentryAuthenticationInstructions": "阅读 Sentry 身份验证说明"
+  "plugins.sentry.text.readSentryAuthenticationInstructions": "阅读 Sentry 身份验证说明",
+  "plugins.sentry.text.archive": "归档"
 }

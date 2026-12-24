@@ -85,5 +85,8 @@
   "plugins.claude.text.readClaudeSetupTokenInstructions": "Прочитать инструкции по Claude setup-token",
   "plugins.claude.text.onTheComputerYouWillImportFrom": "На компьютере, с которого будете импортировать, запустите claude auth login и войдите с подпиской Claude.",
   "plugins.claude.text.chooseThatComputerInHappierToImport": "Выберите этот компьютер в Happier, чтобы импортировать сохранённый на нём вход Claude Code.",
-  "plugins.claude.text.readClaudeCodeLoginInstructions": "Прочитать инструкции по входу в Claude Code"
+  "plugins.claude.text.readClaudeCodeLoginInstructions": "Прочитать инструкции по входу в Claude Code",
+  "plugins.claude.text.fast": "Быстро",
+  "plugins.claude.text.default": "По умолчанию",
+  "plugins.claude.text.strongest": "Самая сильная"
 }

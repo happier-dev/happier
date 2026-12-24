@@ -178,5 +178,9 @@
   "machineServices.events.deploymentReceiptChanged.title": "Implantação ou domínio alterado",
   "machineServices.events.deploymentReceiptChanged.description": "A implantação ou o domínio que a atende mudou.",
   "machineServices.events.folderFileArrived.title": "Arquivo chegou à pasta",
-  "machineServices.events.folderFileArrived.description": "Uma pasta observada recebeu um arquivo cuja gravação terminou."
+  "machineServices.events.folderFileArrived.description": "Uma pasta observada recebeu um arquivo cuja gravação terminou.",
+  "plugins.machineServices.text.certificate": "Certificado",
+  "plugins.machineServices.text.heartbeat": "Sinal de atividade",
+  "plugins.machineServices.text.machineServices": "Serviços da máquina",
+  "plugins.machineServices.text.savedHealthChecksAndServiceEventsOn": "Verificações de saúde salvas e eventos de serviços nesta máquina."
 }

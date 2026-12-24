@@ -164,6 +164,8 @@
   "plugins.triage.surface.actions.subject.deploymentReceipt": "Deploys",
   "plugins.triage.surface.actions.subject.deploymentEnvironment": "Environments",
   "plugins.triage.surface.actions.subject.workflowRun": "Workflow Runs",
+  "plugins.triage.surface.actions.fixDeploy": "Fix this deploy",
+  "plugins.triage.surface.actions.setUpDeployment": "Set it up",
   "plugins.triage.surface.actions.investigateRun": "Investigate this Run",
   "plugins.triage.surface.actions.workspace.referenceOnly": "No working copy",
   "plugins.triage.surface.actions.workspace.repository": "The project I pick",
@@ -1213,5 +1215,14 @@
   "plugins.triage.text.readAReview": "Read a Review",
   "plugins.triage.approval.configured.sendTitle": "Send to this Session?",
   "plugins.triage.approval.configured.sendBody": "Sends this entry and the action’s instructions to the Session below. Its agent picks them up there; no new Session starts.",
-  "plugins.triage.approval.configured.sendConfirm": "Send"
+  "plugins.triage.approval.configured.sendConfirm": "Send",
+  "plugins.triage.text.changeStatus": "Change status",
+  "plugins.triage.text.deleteTask": "Delete task",
+  "plugins.triage.text.linkTask": "Link task",
+  "plugins.triage.text.applyChange": "Apply change",
+  "plugins.triage.text.prepareReview": "Prepare review",
+  "plugins.triage.text.startSession": "Start session",
+  "plugins.triage.text.startReview": "Start review",
+  "plugins.triage.text.createTask": "Create task",
+  "plugins.triage.text.view": "View"
 }

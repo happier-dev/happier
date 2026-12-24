@@ -9,5 +9,7 @@
   "managedPurpose.devin.title": "Devin 帐户或帐户池",
   "managedPurpose.unavailable.sdkRegistration": "网关暂时无法使用这些账号。请改用它们自己的智能体。",
   "plugin.cliproxyapi.description": "使用外部或本地检测到的 CLIProxyAPI 网关提供的模型。",
-  "managedPurpose.openrouter.title": "OpenRouter API 密钥账户"
+  "managedPurpose.openrouter.title": "OpenRouter API 密钥账户",
+  "plugins.cliproxyapi.text.cliproxyapiGateway": "CLIProxyAPI 网关",
+  "plugins.cliproxyapi.text.servesCliproxyapiModelsThroughTheCredentialBroker": "通过凭据代理提供 CLIProxyAPI 模型。"
 }

@@ -164,6 +164,8 @@
   "plugins.triage.surface.actions.subject.deploymentReceipt": "Развёртывания",
   "plugins.triage.surface.actions.subject.deploymentEnvironment": "Окружения",
   "plugins.triage.surface.actions.subject.workflowRun": "Запуски рабочих процессов",
+  "plugins.triage.surface.actions.fixDeploy": "Исправить это развёртывание",
+  "plugins.triage.surface.actions.setUpDeployment": "Настроить",
   "plugins.triage.surface.actions.investigateRun": "Исследовать этот запуск",
   "plugins.triage.surface.actions.workspace.referenceOnly": "Без рабочей копии",
   "plugins.triage.surface.actions.workspace.repository": "Проект, который я выберу",
@@ -1213,5 +1215,14 @@
   "plugins.triage.text.readAReview": "Читать ревью",
   "plugins.triage.approval.configured.sendTitle": "Отправить в эту сессию?",
   "plugins.triage.approval.configured.sendBody": "Отправляет эту запись и инструкции действия в сессию ниже. Её агент подхватит их там; новая сессия не запускается.",
-  "plugins.triage.approval.configured.sendConfirm": "Отправить"
+  "plugins.triage.approval.configured.sendConfirm": "Отправить",
+  "plugins.triage.text.changeStatus": "Изменить статус",
+  "plugins.triage.text.deleteTask": "Удалить задачу",
+  "plugins.triage.text.linkTask": "Связать задачу",
+  "plugins.triage.text.applyChange": "Применить изменение",
+  "plugins.triage.text.prepareReview": "Подготовить проверку",
+  "plugins.triage.text.startSession": "Начать сессию",
+  "plugins.triage.text.startReview": "Начать проверку",
+  "plugins.triage.text.createTask": "Создать задачу",
+  "plugins.triage.text.view": "Вид"
 }

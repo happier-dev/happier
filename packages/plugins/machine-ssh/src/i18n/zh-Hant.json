@@ -4,5 +4,7 @@
   "plugin.machineSsh.name": "SSH 工作區",
   "plugin.machineSsh.description": "現有 SSH 主機上的資料夾",
   "plugins.machineSsh.text.remoteHost": "遠端主機",
-  "plugins.machineSsh.text.opensshFileTransfer": "OpenSSH 檔案傳輸"
+  "plugins.machineSsh.text.opensshFileTransfer": "OpenSSH 檔案傳輸",
+  "plugins.machineSsh.text.useThisSshHostQuestion": "使用此 SSH 主機？",
+  "plugins.machineSsh.text.happierUsesTheSelectedRemoteHostTo": "Happier 使用所選的遠端主機存取此工作區。"
 }

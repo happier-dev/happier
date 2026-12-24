@@ -178,5 +178,9 @@
   "machineServices.events.deploymentReceiptChanged.title": "Deployment or domain changed",
   "machineServices.events.deploymentReceiptChanged.description": "The deployment or its serving domain changed.",
   "machineServices.events.folderFileArrived.title": "File arrived in folder",
-  "machineServices.events.folderFileArrived.description": "A watched folder received a file that finished writing."
+  "machineServices.events.folderFileArrived.description": "A watched folder received a file that finished writing.",
+  "plugins.machineServices.text.certificate": "Certificate",
+  "plugins.machineServices.text.heartbeat": "Heartbeat",
+  "plugins.machineServices.text.machineServices": "Machine services",
+  "plugins.machineServices.text.savedHealthChecksAndServiceEventsOn": "Saved health checks and service events on this Machine."
 }

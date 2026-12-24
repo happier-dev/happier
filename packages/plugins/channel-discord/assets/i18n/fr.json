@@ -36,5 +36,7 @@
   "plugins.channelDiscord.text.createOrSelectAnApplicationInThe": "Crée ou sélectionne une application dans le [Discord Developer Portal] et ouvre ses réglages Bot.",
   "plugins.channelDiscord.text.copyItsBotTokenIfItIs": "Copie le jeton du bot ; s’il n’est plus visible, Reset Token en crée un nouveau et invalide l’ancien.",
   "plugins.channelDiscord.text.pasteTheBotTokenHere": "Colle le jeton du bot ici.",
-  "plugins.channelDiscord.text.openDiscordApplications": "Ouvrir les applications Discord"
+  "plugins.channelDiscord.text.openDiscordApplications": "Ouvrir les applications Discord",
+  "plugins.channelDiscord.text.discordChannels": "Canaux Discord",
+  "plugins.channelDiscord.text.discordGatewayIngressOnThisMachine": "Reçoit les messages de la passerelle Discord sur cette machine."
 }

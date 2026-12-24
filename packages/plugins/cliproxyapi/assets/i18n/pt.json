@@ -9,5 +9,7 @@
   "managedPurpose.devin.title": "Conta ou grupo do Devin",
   "managedPurpose.unavailable.sdkRegistration": "O gateway ainda não pode usar estas contas. Usa-as com o próprio agente.",
   "plugin.cliproxyapi.description": "Usa modelos de um gateway CLIProxyAPI externo ou detetado localmente.",
-  "managedPurpose.openrouter.title": "Conta da chave de API do OpenRouter"
+  "managedPurpose.openrouter.title": "Conta da chave de API do OpenRouter",
+  "plugins.cliproxyapi.text.cliproxyapiGateway": "Gateway do CLIProxyAPI",
+  "plugins.cliproxyapi.text.servesCliproxyapiModelsThroughTheCredentialBroker": "Disponibiliza modelos do CLIProxyAPI por meio do intermediário de credenciais."
 }

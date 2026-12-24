@@ -171,7 +171,7 @@ export const DOCKER_SANDBOXES_PLUGIN = definePlugin({
         dimensions: { size: [], location: [], network: [], duration: [], image: [{ id: launch.imageRef,
           title: launch.imageRef, assignments: [], guestPlatform: 'linux' }] } }; } },
     'cloud-acquire': { ...actionDefaults, hostAccess: ['docker-cloud-api', DOCKER_ACCOUNT_PURPOSE], title: { key: 'plugins.machine.docker-sandboxes.actions.cloud-acquire', fallback: 'Create Docker cloud sandbox' }, dangerLevel: 'writesRemote', changesAccount: true,
-      confirmation: { title: { key: 'plugins.machineDockerSandboxes.text.createDockerCloudSandbox', fallback: 'Create Docker cloud sandbox' }, body: { key: 'plugins.machineDockerSandboxes.text.dockerMayBillRunningComputeAndRetained', fallback: 'Docker may bill running compute and retained storage.' }, confirmLabel: 'Create' },
+      confirmation: { title: { key: 'plugins.machineDockerSandboxes.text.createDockerCloudSandbox', fallback: 'Create Docker cloud sandbox' }, body: { key: 'plugins.machineDockerSandboxes.text.dockerMayBillRunningComputeAndRetained', fallback: 'Docker may bill running compute and retained storage.' }, confirmLabel: { key: 'bundledPlugins.shared.create', fallback: 'Create' } },
       inputSchema: CLOUD_ROLE.acquireInput, resultSchema: CLOUD_RECONCILIATION.result,
       async run(input, context) { if (!input.managedId) return { kind: 'rejected', code: 'invalid_request' }; return createCloudClient(context).acquire(input.launch, input.managedId); } },
     'cloud-reconcile': { ...actionDefaults, hostAccess: ['docker-cloud-api', DOCKER_ACCOUNT_PURPOSE], title: { key: 'plugins.machine.docker-sandboxes.actions.cloud-reconcile', fallback: 'Recover Docker cloud creation' }, dangerLevel: 'safe',
@@ -188,7 +188,7 @@ export const DOCKER_SANDBOXES_PLUGIN = definePlugin({
       inputSchema: CLOUD_ROLE.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) { try { return await createCloudClient(context).power(input.resource, input.intent); } catch (error) { return { kind: 'unknown', code: cloudCode(error) }; } } },
     'cloud-destroy': { ...actionDefaults, hostAccess: ['docker-cloud-api', DOCKER_ACCOUNT_PURPOSE], title: { key: 'plugins.machine.docker-sandboxes.actions.cloud-destroy', fallback: 'Delete Docker cloud sandbox' }, dangerLevel: 'destructive', changesAccount: true,
-      confirmation: { title: { key: 'plugins.machineDockerSandboxes.text.deleteDockerCloudSandbox', fallback: 'Delete Docker cloud sandbox' }, body: { key: 'plugins.machineDockerSandboxes.text.permanentlyDeletesItsRetainedFiles', fallback: 'Permanently deletes its retained files.' }, confirmLabel: 'Delete' },
+      confirmation: { title: { key: 'plugins.machineDockerSandboxes.text.deleteDockerCloudSandbox', fallback: 'Delete Docker cloud sandbox' }, body: { key: 'plugins.machineDockerSandboxes.text.permanentlyDeletesItsRetainedFiles', fallback: 'Permanently deletes its retained files.' }, confirmLabel: { key: 'bundledPlugins.shared.delete', fallback: 'Delete' } },
       inputSchema: CLOUD_RECONCILIATION.destroyInput, resultSchema: CLOUD_RECONCILIATION.destroyResult,
       async run(input, context) { const client = createCloudClient(context);
         if ('resource' in input) return client.destroy(input.resource);
@@ -204,7 +204,7 @@ export const DOCKER_SANDBOXES_PLUGIN = definePlugin({
         catch (error) { return { kind: 'unknown', code: cloudCode(error) }; } } },
     'sign-in': { ...actionDefaults, changesAccount: true, surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], title: { key: 'plugins.machine.docker-sandboxes.actions.sign-in', fallback: 'Sign in to Docker' }, dangerLevel: 'writesLocal',
       hostAccess: [processAccess, DOCKER_ACCOUNT_PURPOSE],
-      confirmation: { title: { key: 'plugins.machineDockerSandboxes.text.signInToDocker', fallback: 'Sign in to Docker' }, body: { key: 'plugins.machineDockerSandboxes.text.dockerStoresThisLoginInItsNative', fallback: 'Docker stores this login in its native credential store on this Machine. Use Sign out of Docker to remove the native login.' }, confirmLabel: 'Sign in' },
+      confirmation: { title: { key: 'plugins.machineDockerSandboxes.text.signInToDocker', fallback: 'Sign in to Docker' }, body: { key: 'plugins.machineDockerSandboxes.text.dockerStoresThisLoginInItsNative', fallback: 'Docker stores this login in its native credential store on this Machine. Use Sign out of Docker to remove the native login.' }, confirmLabel: { key: 'plugins.machineDockerSandboxes.text.signIn', fallback: 'Sign in' } },
       inputSchema: defineProtocolObject({}, { policy: 'closed' }), resultSchema: defineProtocolLiteral(null),
       async run(_input, context) {
         // Dependency resolution precedes secret acquisition. Only stdin carries
@@ -223,7 +223,7 @@ export const DOCKER_SANDBOXES_PLUGIN = definePlugin({
       },
     },
     'sign-out': { ...actionDefaults, changesAccount: true, surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], title: { key: 'plugins.machine.docker-sandboxes.actions.sign-out', fallback: 'Sign out of Docker' }, dangerLevel: 'writesLocal',
-      confirmation: { title: { key: 'plugins.machineDockerSandboxes.text.signOutOfDockerQuestion', fallback: 'Sign out of Docker?' }, body: { key: 'plugins.machineDockerSandboxes.text.thisStopsRunningLocalDockerSandboxesAnd', fallback: 'This stops running local Docker Sandboxes and removes the native login from this Machine.' }, confirmLabel: 'Sign out' },
+      confirmation: { title: { key: 'plugins.machineDockerSandboxes.text.signOutOfDockerQuestion', fallback: 'Sign out of Docker?' }, body: { key: 'plugins.machineDockerSandboxes.text.thisStopsRunningLocalDockerSandboxesAnd', fallback: 'This stops running local Docker Sandboxes and removes the native login from this Machine.' }, confirmLabel: { key: 'plugins.machineDockerSandboxes.text.signOut', fallback: 'Sign out' } },
       inputSchema: defineProtocolObject({}, { policy: 'closed' }), resultSchema: defineProtocolLiteral(null),
       async run(_input, context) {
         const executable = await nativeExecutable(context);
@@ -264,7 +264,7 @@ export const DOCKER_SANDBOXES_PLUGIN = definePlugin({
       },
     },
     acquire: { ...actionDefaults, title: { key: 'plugins.machine.docker-sandboxes.actions.acquire', fallback: 'Create Docker Sandbox' }, dangerLevel: 'writesLocal',
-      confirmation: { title: { key: 'plugins.machineDockerSandboxes.text.createDockerSandbox', fallback: 'Create Docker Sandbox' }, confirmLabel: 'Create' },
+      confirmation: { title: { key: 'plugins.machineDockerSandboxes.text.createDockerSandbox', fallback: 'Create Docker Sandbox' }, confirmLabel: { key: 'bundledPlugins.shared.create', fallback: 'Create' } },
       inputSchema: DOCKER_SANDBOXES_ROLE_SCHEMAS.acquireInput, resultSchema: DOCKER_SANDBOXES_RECONCILIATION_SCHEMAS.result,
       async run(input, context) {
         // Dependency refusal is pre-effect; native uncertainty is preserved by
@@ -301,7 +301,7 @@ export const DOCKER_SANDBOXES_PLUGIN = definePlugin({
       },
     },
     destroy: { ...actionDefaults, title: { key: 'plugins.machine.docker-sandboxes.actions.destroy', fallback: 'Delete exact Docker Sandbox' }, dangerLevel: 'destructive',
-      confirmation: { title: { key: 'plugins.machineDockerSandboxes.text.deleteDockerSandbox', fallback: 'Delete Docker Sandbox' }, body: { key: 'plugins.machineDockerSandboxes.text.deletesTheSandboxAndAllOfIts', fallback: 'Deletes the sandbox and all of its retained files.' }, confirmLabel: 'Delete' },
+      confirmation: { title: { key: 'plugins.machineDockerSandboxes.text.deleteDockerSandbox', fallback: 'Delete Docker Sandbox' }, body: { key: 'plugins.machineDockerSandboxes.text.deletesTheSandboxAndAllOfIts', fallback: 'Deletes the sandbox and all of its retained files.' }, confirmLabel: { key: 'bundledPlugins.shared.delete', fallback: 'Delete' } },
       inputSchema: DOCKER_SANDBOXES_RECONCILIATION_SCHEMAS.destroyInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) {
         try { return await (await provider(context)).destroy(input); }

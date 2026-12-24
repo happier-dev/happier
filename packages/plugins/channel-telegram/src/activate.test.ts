@@ -177,7 +177,7 @@ describe('Telegram Channel plugin activation', () => {
       dangerLevel: 'writesRemote',
       confirmation: {
         title: { fallback: 'Remove Telegram webhook?' },
-        confirmLabel: 'Remove webhook',
+        confirmLabel: { fallback: 'Remove webhook' },
       },
     });
   });

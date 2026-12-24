@@ -4,5 +4,7 @@
   "plugin.machineSsh.name": "Рабочие пространства SSH",
   "plugin.machineSsh.description": "Папки на существующем хосте SSH",
   "plugins.machineSsh.text.remoteHost": "Удалённый хост",
-  "plugins.machineSsh.text.opensshFileTransfer": "Передача файлов через OpenSSH"
+  "plugins.machineSsh.text.opensshFileTransfer": "Передача файлов через OpenSSH",
+  "plugins.machineSsh.text.useThisSshHostQuestion": "Использовать этот хост SSH?",
+  "plugins.machineSsh.text.happierUsesTheSelectedRemoteHostTo": "Happier использует выбранный удалённый хост для доступа к этому рабочему пространству."
 }

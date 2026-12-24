@@ -307,5 +307,7 @@
   "plugins.posthog.text.openPersonalApiKeysInTheAccount": "Obre Personal API keys a la configuració del compte del desplegament de PostHog que connectaràs.",
   "plugins.posthog.text.createAPersonalApiKeyWithThe": "Crea una clau API personal amb els àmbits necessaris per als projectes i les accions que vols fer servir.",
   "plugins.posthog.text.copyTheKeyAndEnterTheMatching": "Copia la clau i introdueix aquí l’URL del desplegament corresponent.",
-  "plugins.posthog.text.readPosthogApiKeyInstructions": "Llegeix les instruccions de claus API de PostHog"
+  "plugins.posthog.text.readPosthogApiKeyInstructions": "Llegeix les instruccions de claus API de PostHog",
+  "plugins.posthog.text.suppressIssue": "Silencia el problema",
+  "plugins.posthog.text.unsuppressIssue": "Deixa de silenciar el problema"
 }

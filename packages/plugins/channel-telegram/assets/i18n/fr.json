@@ -48,5 +48,6 @@
   "plugins.channelTelegram.text.aTelegramChatMessageObservedThroughThe": "Un message d’une discussion Telegram, reçu lors de l’interrogation régulière sélectionnée pour les canaux.",
   "plugins.channelTelegram.text.openTelegramBotfatherAndSendNewbotTo": "Ouvre [Telegram BotFather] et envoie /newbot pour créer un bot, ou sélectionne un bot existant.",
   "plugins.channelTelegram.text.copyTheBotApiTokenIssuedBy": "Copie le jeton d’API du bot fourni par BotFather et colle-le ici.",
-  "plugins.channelTelegram.text.openTelegramBotfather": "Ouvrir Telegram BotFather"
+  "plugins.channelTelegram.text.openTelegramBotfather": "Ouvrir Telegram BotFather",
+  "plugins.channelTelegram.text.removeWebhook": "Supprimer le webhook"
 }

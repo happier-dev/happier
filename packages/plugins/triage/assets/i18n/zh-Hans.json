@@ -164,6 +164,8 @@
   "plugins.triage.surface.actions.subject.deploymentReceipt": "部署",
   "plugins.triage.surface.actions.subject.deploymentEnvironment": "环境",
   "plugins.triage.surface.actions.subject.workflowRun": "工作流运行",
+  "plugins.triage.surface.actions.fixDeploy": "修复此次部署",
+  "plugins.triage.surface.actions.setUpDeployment": "进行设置",
   "plugins.triage.surface.actions.investigateRun": "调查此运行",
   "plugins.triage.surface.actions.workspace.referenceOnly": "无工作副本",
   "plugins.triage.surface.actions.workspace.repository": "我选择的项目",
@@ -1213,5 +1215,14 @@
   "plugins.triage.text.readAReview": "读取一项审查",
   "plugins.triage.approval.configured.sendTitle": "发送到此会话？",
   "plugins.triage.approval.configured.sendBody": "将此条目和该操作的指令发送到下方的会话。它的智能体会在那里接收，不会启动新的会话。",
-  "plugins.triage.approval.configured.sendConfirm": "发送"
+  "plugins.triage.approval.configured.sendConfirm": "发送",
+  "plugins.triage.text.changeStatus": "更改状态",
+  "plugins.triage.text.deleteTask": "删除任务",
+  "plugins.triage.text.linkTask": "关联任务",
+  "plugins.triage.text.applyChange": "应用更改",
+  "plugins.triage.text.prepareReview": "准备审查",
+  "plugins.triage.text.startSession": "开始会话",
+  "plugins.triage.text.startReview": "开始审查",
+  "plugins.triage.text.createTask": "创建任务",
+  "plugins.triage.text.view": "视图"
 }

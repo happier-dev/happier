@@ -40,5 +40,6 @@
   "plugins.machineModal.text.openModalApiTokens": "打开 Modal API 令牌",
   "plugins.machineModal.text.openYourWorkspaceSettingsInTheModal": "在 [Modal Dashboard] 中打开你的工作区设置。",
   "plugins.machineModal.text.createAnApiTokenThenPasteIts": "创建 API 令牌，然后将其令牌 ID 和令牌密钥粘贴到此处。",
-  "plugins.machineModal.text.useTheApiTokenIdAkAnd": "使用 API 令牌的 ID（ak-…）和密钥（as-…），而不是 Web Function 代理令牌。"
+  "plugins.machineModal.text.useTheApiTokenIdAkAnd": "使用 API 令牌的 ID（ak-…）和密钥（as-…），而不是 Web Function 代理令牌。",
+  "plugins.machineModal.text.endSandbox": "结束沙盒"
 }

@@ -164,6 +164,8 @@
   "plugins.triage.surface.actions.subject.deploymentReceipt": "Deploy",
   "plugins.triage.surface.actions.subject.deploymentEnvironment": "Ambienti",
   "plugins.triage.surface.actions.subject.workflowRun": "Esecuzioni dei flussi di lavoro",
+  "plugins.triage.surface.actions.fixDeploy": "Correggi questo deployment",
+  "plugins.triage.surface.actions.setUpDeployment": "Configura",
   "plugins.triage.surface.actions.investigateRun": "Analizza questa esecuzione",
   "plugins.triage.surface.actions.workspace.referenceOnly": "Nessuna copia di lavoro",
   "plugins.triage.surface.actions.workspace.repository": "Il progetto che scelgo",
@@ -1213,5 +1215,14 @@
   "plugins.triage.text.readAReview": "Leggi una revisione",
   "plugins.triage.approval.configured.sendTitle": "Inviare a questa sessione?",
   "plugins.triage.approval.configured.sendBody": "Invia questa voce e le istruzioni dell’azione alla sessione qui sotto. Il suo agente le prende in carico lì; non viene avviata una nuova sessione.",
-  "plugins.triage.approval.configured.sendConfirm": "Invia"
+  "plugins.triage.approval.configured.sendConfirm": "Invia",
+  "plugins.triage.text.changeStatus": "Cambia stato",
+  "plugins.triage.text.deleteTask": "Elimina attività",
+  "plugins.triage.text.linkTask": "Collega attività",
+  "plugins.triage.text.applyChange": "Applica modifica",
+  "plugins.triage.text.prepareReview": "Prepara revisione",
+  "plugins.triage.text.startSession": "Avvia sessione",
+  "plugins.triage.text.startReview": "Avvia revisione",
+  "plugins.triage.text.createTask": "Crea attività",
+  "plugins.triage.text.view": "Vista"
 }

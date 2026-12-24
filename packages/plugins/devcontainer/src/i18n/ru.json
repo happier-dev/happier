@@ -50,5 +50,6 @@
   "plugins.devcontainer.text.replacesThisContainerAndRunsTheReviewed": "Заменяет этот контейнер и выполняет проверенные хуки настройки хоста и дочернего окружения.",
   "plugins.devcontainer.text.executeDevcontainerEnrollment": "Выполнить регистрацию Devcontainer",
   "plugins.devcontainer.text.openADevcontainerChannel": "Открыть канал Devcontainer",
-  "plugins.devcontainer.text.writeDevcontainerEnrollmentPayload": "Записать данные регистрации Devcontainer"
+  "plugins.devcontainer.text.writeDevcontainerEnrollmentPayload": "Записать данные регистрации Devcontainer",
+  "plugins.devcontainer.text.rebuild": "Пересобрать"
 }

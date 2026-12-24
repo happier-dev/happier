@@ -204,5 +204,9 @@
   "plugins.linear.create.field.body": "描述",
   "plugins.linear.text.inLinearOpenSettingsAccountSecurityAccess": "在 [Linear] 中打开 Settings > Account > Security & Access，并创建个人 API 密钥。",
   "plugins.linear.text.giveItReadAccessTheTeamsYou": "为其授予 Read 访问权限、所需的团队，以及你要使用的议题和评论操作所需的写入权限。",
-  "plugins.linear.text.openLinear": "打开 Linear"
+  "plugins.linear.text.openLinear": "打开 Linear",
+  "plugins.linear.text.createIssue": "创建议题",
+  "plugins.linear.text.changeState": "更改状态",
+  "plugins.linear.text.publishComment": "发布评论",
+  "plugins.linear.text.personalApiKey": "个人 API 密钥"
 }

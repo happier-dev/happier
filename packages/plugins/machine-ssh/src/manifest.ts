@@ -17,7 +17,7 @@ const processAccess = 'ssh-process';
 const locales = ['en', 'de', 'ru', 'pl', 'es', 'fr', 'it', 'pt', 'ca', 'zh-Hans', 'zh-Hant', 'ja'] as const;
 const defaults = { scopes: ['machine'], surfaces: ['plugin'], execution: { target: 'daemon' } } as const;
 const transport = { ...defaults, hostAccess: [processAccess], dangerLevel: 'writesRemote',
-    confirmation: { title: 'Use this SSH host?', body: 'Happier uses the selected Remote Host to access this workspace.' } } as const;
+    confirmation: { title: { key: 'plugins.machineSsh.text.useThisSshHostQuestion', fallback: 'Use this SSH host?' }, body: { key: 'plugins.machineSsh.text.happierUsesTheSelectedRemoteHostTo', fallback: 'Happier uses the selected Remote Host to access this workspace.' } } } as const;
 
 export const binding = {
     title: 'SSH', icon: 'terminal', resourceKind: 'ssh-remote-host', schemaVersion: 1, enrollmentRole: 'server',

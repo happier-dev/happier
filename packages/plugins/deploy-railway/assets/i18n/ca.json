@@ -58,5 +58,11 @@
   "plugins.railway.logs.runtime": "Llegeix els registres d’execució seleccionats de Railway",
   "plugins.railway.picker.type.project": "Projecte de Railway",
   "plugins.railway.picker.type.environment": "Entorn de Railway",
-  "plugins.railway.picker.type.service": "Servei de Railway"
+  "plugins.railway.picker.type.service": "Servei de Railway",
+  "plugins.deployRailway.text.memoryLimit": "Límit de memòria",
+  "plugins.deployRailway.text.n05GbPerService": "0,5 GB per servei",
+  "plugins.deployRailway.text.forSmallAppsThatCanSleepWhen": "Per a aplicacions petites que es poden suspendre quan estan inactives",
+  "plugins.deployRailway.text.includedResourceUsage": "Ús de recursos inclòs",
+  "plugins.deployRailway.text.subscriptionFeeCountsTowardResourceUsage": "La quota de subscripció es descompta de l’ús de recursos",
+  "plugins.deployRailway.text.useAServiceNameOf32Characters": "Fes servir un nom de servei de 32 caràcters o menys."
 }

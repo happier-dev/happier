@@ -80,5 +80,8 @@
   "plugins.machineDockerSandboxes.text.writeDockerSandboxBootstrapFile": "Datei zur Ersteinrichtung der Docker-Sandbox schreiben",
   "plugins.machineDockerSandboxes.text.createDockerPersonalAccessToken": "Persönliches Docker-Zugriffstoken erstellen",
   "plugins.machineDockerSandboxes.text.useADockerPersonalAccessTokenWith": "Verwende ein persönliches Docker-Zugriffstoken mit der Berechtigung Read.",
-  "plugins.machineDockerSandboxes.text.selectAllowCloudSandboxesAccessToAlso": "Wähle Allow Cloud Sandboxes access, um auch die Docker-Cloud zu nutzen."
+  "plugins.machineDockerSandboxes.text.selectAllowCloudSandboxesAccessToAlso": "Wähle Allow Cloud Sandboxes access, um auch die Docker-Cloud zu nutzen.",
+  "plugins.machineDockerSandboxes.text.personalAccessToken": "Persönliches Zugriffstoken",
+  "plugins.machineDockerSandboxes.text.signIn": "Anmelden",
+  "plugins.machineDockerSandboxes.text.signOut": "Abmelden"
 }

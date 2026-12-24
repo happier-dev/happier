@@ -58,5 +58,11 @@
   "plugins.machineLume.text.thisInstallsTheControllerHeldPublicSsh": "This installs the controller-held public SSH key in the exact managed guest.",
   "plugins.machineLume.text.changeThisLumeGuestsPowerQuestion": "Change this Lume guest’s power?",
   "plugins.machineLume.text.deleteThisLumeGuestQuestion": "Delete this Lume guest?",
-  "plugins.machineLume.text.thisStopsTheExactManagedVmAnd": "This stops the exact managed VM and permanently removes its disk from the recorded storage."
+  "plugins.machineLume.text.thisStopsTheExactManagedVmAnd": "This stops the exact managed VM and permanently removes its disk from the recorded storage.",
+  "plugins.machineLume.text.prepareImage": "Prepare image",
+  "plugins.machineLume.text.deleteImage": "Delete image",
+  "plugins.machineLume.text.createGuest": "Create guest",
+  "plugins.machineLume.text.prepareGuest": "Prepare guest",
+  "plugins.machineLume.text.changePower": "Change power",
+  "plugins.machineLume.text.deleteGuest": "Delete guest"
 }

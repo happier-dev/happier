@@ -42,5 +42,7 @@
   "plugins.channelSlack.text.createOrSelectYourSlackAppAdd": "Utwórz lub wybierz swoją [aplikację Slack], dodaj potrzebne zakresy bota i subskrypcje zdarzeń, a następnie zainstaluj ją w swoim obszarze roboczym.",
   "plugins.channelSlack.text.copyItsBotUserOauthTokenFrom": "Skopiuj jej Bot User OAuth Token z OAuth & Permissions.",
   "plugins.channelSlack.text.enableSocketModeAndGenerateAnApp": "Włącz Socket Mode i wygeneruj dla tej samej aplikacji token poziomu aplikacji z connections:write, a następnie wklej tutaj oba tokeny.",
-  "plugins.channelSlack.text.openSlackApps": "Otwórz aplikacje Slack"
+  "plugins.channelSlack.text.openSlackApps": "Otwórz aplikacje Slack",
+  "plugins.channelSlack.text.slackChannels": "Kanały Slack",
+  "plugins.channelSlack.text.slackSocketModeIngressOnThisMachine": "Odbiera wiadomości ze Slacka przez Socket Mode na tej maszynie."
 }

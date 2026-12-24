@@ -219,7 +219,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         confirmation: {
           title: { key: 'plugins.triage.text.changeThisTasksStatusQuestion', fallback: 'Change this task’s status?' },
           body: { key: 'plugins.triage.text.thisAppliesTheSelectedStatusTransitionIn', fallback: 'This applies the selected status transition in its source.' },
-          confirmLabel: 'Change status',
+          confirmLabel: { key: 'plugins.triage.text.changeStatus', fallback: 'Change status' },
           inputFields: [
             { path: 'itemId', title: { key: 'bundledPlugins.shared.item', fallback: 'Item' } },
             { path: 'transitionId', title: { key: 'bundledPlugins.shared.newStatus', fallback: 'New status' } },
@@ -346,7 +346,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         confirmation: {
           title: { key: 'plugins.triage.text.deleteThisTaskQuestion', fallback: 'Delete this task?' },
           body: { key: 'plugins.triage.text.thisPermanentlyDeletesTheHappierTask', fallback: 'This permanently deletes the Happier task.' },
-          confirmLabel: 'Delete task',
+          confirmLabel: { key: 'plugins.triage.text.deleteTask', fallback: 'Delete task' },
           inputFields: [
             { path: 'taskId', title: { key: 'plugins.triage.text.task', fallback: 'Task' } },
             { path: 'ownerAccountId', title: { key: 'plugins.triage.text.taskOwner', fallback: 'Task owner' } },
@@ -373,7 +373,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         confirmation: {
           title: { key: 'plugins.triage.text.linkThisTaskToTheSessionQuestion', fallback: 'Link this task to the session?' },
           body: { key: 'plugins.triage.text.thisRecordsTheTaskAsWorkFor', fallback: 'This records the task as work for the selected session in this Happier Account.' },
-          confirmLabel: 'Link task',
+          confirmLabel: { key: 'plugins.triage.text.linkTask', fallback: 'Link task' },
           inputFields: [
             { path: 'entryRef.entryId', title: { key: 'bundledPlugins.shared.item', fallback: 'Item' } },
             { path: 'sessionId', title: { key: 'bundledPlugins.shared.session', fallback: 'Session' } },
@@ -556,7 +556,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         confirmation: {
           title: { key: 'plugins.triage.text.applyThisSourceChangeQuestion', fallback: 'Apply this source change?' },
           body: { key: 'plugins.triage.text.thisCreatesReconfiguresRemovesOrRestoresThe', fallback: 'This creates, reconfigures, removes, or restores the selected source in this Happier Account. Removing a source takes its entries out of the list; your pins and Session links stay.' },
-          confirmLabel: 'Apply change',
+          confirmLabel: { key: 'plugins.triage.text.applyChange', fallback: 'Apply change' },
         },
         inputSchema: TriageSourceAdministrationActionInputV1Schema,
         resultSchema: TriageSourceAdministrationActionResultV1Schema,
@@ -665,7 +665,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         confirmation: {
           title: { key: 'plugins.triage.text.applyThisSavedViewChangeQuestion', fallback: 'Apply this saved-view change?' },
           body: { key: 'plugins.triage.text.thisCreatesRenamesUpdatesOrRemovesA', fallback: 'This creates, renames, updates, or removes a saved PRs & Issues view in this Happier Account.' },
-          confirmLabel: 'Apply change',
+          confirmLabel: { key: 'plugins.triage.text.applyChange', fallback: 'Apply change' },
         },
         inputSchema: TriageAdministerSavedViewInputV1Schema,
         resultSchema: TriageAdministerSavedViewResultV1Schema,
@@ -699,7 +699,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         confirmation: {
           title: { key: 'plugins.triage.text.applyThisConfiguredActionChangeQuestion', fallback: 'Apply this configured-action change?' },
           body: { key: 'plugins.triage.text.thisAddsChangesRemovesEnablesDisablesReorders', fallback: 'This adds, changes, removes, enables, disables, reorders, or restores the default entry actions in this Happier Account.' },
-          confirmLabel: 'Apply change',
+          confirmLabel: { key: 'plugins.triage.text.applyChange', fallback: 'Apply change' },
         },
         inputSchema: TriageAdministerActionInputV1Schema,
         resultSchema: TriageAdministerActionResultV1Schema,

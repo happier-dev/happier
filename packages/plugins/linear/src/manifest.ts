@@ -103,7 +103,7 @@ export const LINEAR_PLUGIN = definePlugin({
       declaration: {
         title: { key: 'plugins.linear.text.linearAccount', fallback: 'Linear account' }, description: { key: 'plugins.linear.text.personalApiKeyForTheLinearTeams', fallback: 'Personal API key for the Linear teams you can access.' },
         authentication: { account: { artifactId: 'linear-account-runtime', exportName: 'activate' }, defaultModeId: LINEAR_PERSONAL_KEY, modes: [{
-          id: LINEAR_PERSONAL_KEY, kind: 'manual', title: 'Personal API key', apiKey: true,
+          id: LINEAR_PERSONAL_KEY, kind: 'manual', title: { key: 'plugins.linear.text.personalApiKey', fallback: 'Personal API key' }, apiKey: true,
           setup: {
             url: 'https://linear.app',
             checklist: [{ key: 'plugins.linear.text.inLinearOpenSettingsAccountSecurityAccess', fallback: 'In [Linear], open Settings > Account > Security & Access and create a personal API key.' }, { key: 'plugins.linear.text.giveItReadAccessTheTeamsYou', fallback: 'Give it Read access, the teams you need, and the write permissions for the issue and comment actions you want to use.' }, { key: 'bundledPlugins.shared.copyTheKeyAndPasteItHere', fallback: 'Copy the key and paste it here.' }],

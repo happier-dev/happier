@@ -15,7 +15,7 @@ import { resolveManagedPurposeBindingIntentsV1, resolveProviderManagedRuntimeFro
 import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
 import { retainIfEqual } from '@/sync/domains/state/structuralSharing';
 import { readAccountProviderDeclaration, readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
-import { createProviderGateway, readProviderGatewayModelRoles, readProviderGatewayFamilyAvailability, type ProviderGatewayDraftConfiguration } from '@/providers/connection/gatewayConfiguration';
+import { createProviderGateway, readProviderGatewayModelRoles, readProviderGatewayFamilyAvailability, type ProviderGatewayDraftConfiguration, type ProviderGatewayModelRole } from '@/providers/connection/gatewayConfiguration';
 
 import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
@@ -182,7 +182,7 @@ export type ProviderConnectionAuthoringScreenProps = Readonly<{
         deployment: ProviderManagedGatewayDraft;
         declarations: NonNullable<ReturnType<typeof readProviderGatewayContributionPurposesV1>>;
         families: NonNullable<ReturnType<typeof readProviderGatewayFamilyAvailability>>;
-        modelRoles: ReturnType<typeof readProviderGatewayModelRoles>;
+        modelRoles: readonly ProviderGatewayModelRole[];
         machines: readonly ProviderSettingsMachineRowV1[];
         onChange: (deployment: ProviderManagedGatewayDraft) => void;
         /** A choice made for the person: it joins the draft's starting state instead of counting as an edit. */
@@ -331,10 +331,10 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
     const managedPurposes = React.useMemo(() => managed && requestedContributionKey
         ? readProviderGatewayContributionPurposesV1(requestedContributionKey, readAccountProviderDeclarations(query.declarationContext)) ?? []
         : [], [managed, query.declarationContext, requestedContributionKey]);
-    const managedModelRoles = React.useMemo(() => managed
-        ? readProviderGatewayModelRoles(query.declarationContext) : [], [managed, query.declarationContext]);
     const contributionEndpointTemplates = contribution?.endpointTemplates ?? EMPTY_ENDPOINT_TEMPLATES;
     const localizePluginText = useProjectedPluginLocalizedTextResolver();
+    const managedModelRoles = React.useMemo(() => managed
+        ? readProviderGatewayModelRoles(query.declarationContext, localizePluginText) : [], [managed, query.declarationContext, localizePluginText]);
     const contributionPluginId = props.contributionKey
         ? parseProviderContributionIdentityV1(props.contributionKey)?.identity.pluginId ?? props.contributionKey
         : '';

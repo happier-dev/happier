@@ -69,7 +69,7 @@ export const INTERNAL_TASK_ACTIONS_V1 = {
     confirmation: {
       title: { key: 'plugins.triage.text.createThisTaskQuestion', fallback: 'Create this task?' },
       body: { key: 'plugins.triage.text.thisAddsATaskToThisHappier', fallback: 'This adds a task to this Happier Account.' },
-      confirmLabel: 'Create task',
+      confirmLabel: { key: 'plugins.triage.text.createTask', fallback: 'Create task' },
       inputFields: [
         { path: 'kindId', title: { key: 'bundledPlugins.shared.type', fallback: 'Type' } },
         { path: 'fields.title', title: { key: 'bundledPlugins.shared.title', fallback: 'Title' } },
@@ -88,7 +88,7 @@ export const INTERNAL_TASK_ACTIONS_V1 = {
     confirmation: {
       title: { key: 'plugins.triage.text.saveTheseTaskChangesQuestion', fallback: 'Save these task changes?' },
       body: { key: 'plugins.triage.text.thisUpdatesTheTaskInThisHappier', fallback: 'This updates the task in this Happier Account.' },
-      confirmLabel: 'Save changes',
+      confirmLabel: { key: 'bundledPlugins.shared.saveChanges', fallback: 'Save changes' },
       inputFields: [
         { path: 'lastKnownLocator.routingToken', title: { key: 'plugins.triage.text.location', fallback: 'Location' } },
         { path: 'localRef.entryId', title: { key: 'bundledPlugins.shared.item', fallback: 'Item' } },
@@ -107,7 +107,7 @@ export const INTERNAL_TASK_ACTIONS_V1 = {
     confirmation: {
       title: { key: 'plugins.triage.text.changeThisTasksStatusQuestion', fallback: 'Change this task’s status?' },
       body: { key: 'plugins.triage.text.thisUpdatesTheTaskStatusInThis', fallback: 'This updates the task status in this Happier Account.' },
-      confirmLabel: 'Change status',
+      confirmLabel: { key: 'plugins.triage.text.changeStatus', fallback: 'Change status' },
       inputFields: [
         { path: 'lastKnownLocator.routingToken', title: { key: 'plugins.triage.text.location', fallback: 'Location' } },
         { path: 'localRef.entryId', title: { key: 'bundledPlugins.shared.item', fallback: 'Item' } },
@@ -115,7 +115,7 @@ export const INTERNAL_TASK_ACTIONS_V1 = {
         { path: 'fieldValues', title: { key: 'bundledPlugins.shared.transitionFields', fallback: 'Transition fields' } },
         { path: 'claim.kind', title: { key: 'plugins.triage.text.claimOperation', fallback: 'Claim operation' } },
         { path: 'claim.attemptBinding.sessionId', title: { key: 'bundledPlugins.shared.session', fallback: 'Session' } },
-        { path: 'claim.attemptBinding.runId', title: 'Run' },
+        { path: 'claim.attemptBinding.runId', title: { key: 'bundledPlugins.shared.run', fallback: 'Run' } },
       ],
     },
     description: 'Apply a declared status transition to an exact Happier task through its existing task Action.',

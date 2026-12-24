@@ -3,6 +3,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { PluginContributionLocalIdSchema } from '../../plugins/contributionIdentity.js';
+import { PluginLocalizedStringV2Schema, resolvePluginLocalizedStringV2Text } from '../../plugins/contributions/publicTypes.js';
 import {
   getMachineMetadataFieldV1, mutateMachineMetadataFieldV1, readMachineMetadataFieldV1,
   type MachineMetadataFieldPortV1,
@@ -39,8 +40,8 @@ export const MachineRoleIdV1Schema = lazyZodSchema(() => z.string().check(z.maxL
  */
 export const MachineRoleDeclarationV1Schema = lazyZodSchema(() => z.strictObject({
   id: asProtocolZod(PluginContributionLocalIdSchema),
-  title: z.string().check(z.minLength(1)),
-  description: z.string().check(z.minLength(1)),
+  title: PluginLocalizedStringV2Schema,
+  description: PluginLocalizedStringV2Schema,
   requires: z.optional(z.array(MachineRoleIdV1Schema)),
   partOf: z.optional(CoreMachineRoleIdV1Schema),
   backgroundServices: z.optional(z.array(asProtocolZod(PluginContributionLocalIdSchema))),
@@ -48,7 +49,7 @@ export const MachineRoleDeclarationV1Schema = lazyZodSchema(() => z.strictObject
 }));
 export type MachineRoleDeclarationV1 = z.infer<typeof MachineRoleDeclarationV1Schema>;
 
-export const CORE_MACHINE_ROLE_DECLARATIONS_V1: readonly (MachineRoleDeclarationV1 & { id: CoreMachineRoleIdV1 })[] = [
+export const CORE_MACHINE_ROLE_DECLARATIONS_V1: readonly (MachineRoleDeclarationV1 & { id: CoreMachineRoleIdV1; title: string; description: string })[] = [
   { id: 'sessions', title: 'Sessions', description: 'Starts, resumes and hosts Sessions, workflows and delegated runs.' },
   { id: 'broker', title: 'Credential broker', description: 'Serves connected provider accounts and the provider gateway to other Machines.' },
   { id: 'intake', title: 'Work intake', description: 'Runs channel adapters, webhooks and automation triggers that start work on a chosen Machine.' },
@@ -250,12 +251,13 @@ export function readMachineRolesSnapshotFromMetadataV1(input: Readonly<{ metadat
   return result.status === 'ready' ? { ...result, metadataVersion: input.metadataVersion } : result;
 }
 
-/** The Roles catalog of one Machine: core roles, then plugin roles, each with its resolved state. */
+/** The Roles catalog of one Machine: core roles, then plugin roles, each with its resolved state. `text` gives a plugin role's reader's words. */
 export function projectMachineRolesListV1(input: Readonly<{ metadata: unknown; metadataVersion: number;
-  plugins?: readonly PluginMachineRoleDeclarationV1[] }>): MachineRolesListResultV1 {
+  plugins?: readonly PluginMachineRoleDeclarationV1[]; text?: (pluginId: string, value: unknown) => string }>): MachineRolesListResultV1 {
   const snapshot = readMachineRolesSnapshotFromMetadataV1(input);
   if (snapshot.status !== 'ready') return snapshot;
   const plugins = input.plugins ?? [];
+  const text = input.text ?? ((_pluginId: string, value: unknown) => resolvePluginLocalizedStringV2Text(value));
   const active = resolveActiveMachineRolesV1(input.metadata, machineRoleCatalogFromPluginsV1(plugins));
   const selected = (id: string, defaultActive: boolean) => snapshot.source === 'stored' ? snapshot.policy.active.includes(id) : defaultActive;
   const roles: MachineRoleListEntryV1[] = [
@@ -263,7 +265,7 @@ export function projectMachineRolesListV1(input: Readonly<{ metadata: unknown; m
       origin: 'core' as const, selected: selected(role.id, true), active: active.has(role.id) })),
     ...plugins.map(({ pluginId, declaration }) => {
       const id = `${pluginId}/${declaration.id}`;
-      return { id, title: declaration.title, description: declaration.description, origin: 'plugin' as const,
+      return { id, title: text(pluginId, declaration.title), description: text(pluginId, declaration.description), origin: 'plugin' as const,
         ...(declaration.requires ? { requires: [...declaration.requires] } : {}),
         ...(declaration.partOf ? { partOf: declaration.partOf } : {}),
         selected: declaration.partOf ? active.has(declaration.partOf) : selected(id, declaration.defaultActive === true),

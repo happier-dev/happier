@@ -29,5 +29,7 @@
   "plugins.machineCoder.text.readCoderCliAuthenticationInstructions": "Llegeix les instruccions d’autenticació de la CLI de Coder",
   "plugins.machineCoder.text.openYourCoderDeploymentAndCreateA": "Obre el teu desplegament de Coder i crea un token per a l’usuari que serà propietari d’aquests espais de treball.",
   "plugins.machineCoder.text.enterTheDeploymentUrlAndPasteThe": "Introdueix l’URL del desplegament i enganxa el token de l’usuari.",
-  "plugins.machineCoder.text.useThisAfterInstallingCoderOnYour": "Fes servir això després d’instal·lar Coder a la teva màquina. Happier crea el primer administrador, inicia la sessió i només conserva el token de sessió retornat a Serveis connectats. La teva contrasenya es queda a Coder."
+  "plugins.machineCoder.text.useThisAfterInstallingCoderOnYour": "Fes servir això després d’instal·lar Coder a la teva màquina. Happier crea el primer administrador, inicia la sessió i només conserva el token de sessió retornat a Serveis connectats. La teva contrasenya es queda a Coder.",
+  "plugins.machineCoder.text.manageThisCoderWorkspaceQuestion": "Vols gestionar aquest espai de treball de Coder?",
+  "plugins.machineCoder.text.coderTemplatesControlComputeStorageAndBilling": "Les plantilles de Coder determinen el càlcul, l’emmagatzematge i la facturació. Suprimir demana a Coder que destrueixi aquest espai de treball."
 }

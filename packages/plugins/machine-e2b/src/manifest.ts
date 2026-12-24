@@ -81,7 +81,7 @@ export const PLUGIN = definePlugin({
   connectedAccountDescriptors: { [ACCOUNT_ID]: {
     declaration: { title: 'E2B', ui: { category: 'cloud-machines' }, authentication: {
       account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'token', modes: [{
-        id: 'token', title: 'API key', kind: 'manual', apiKey: true, outcomeReconciliation: 'none', credentialOrigin: 'authentication',
+        id: 'token', title: { key: 'bundledPlugins.shared.apiKey', fallback: 'API key' }, kind: 'manual', apiKey: true, outcomeReconciliation: 'none', credentialOrigin: 'authentication',
         setup: { url: 'https://console.e2b.dev/?tab=keys', createKeyTitle: { key: 'plugins.machineE2b.text.openE2bApiKeys', fallback: 'Open E2B API keys' },
           checklist: [{ key: 'plugins.machineE2b.text.openTheApiKeysTabInThe', fallback: 'Open the [API keys tab in the E2B dashboard] for the team that will own your sandboxes.' }, { key: 'plugins.machineE2b.text.copyAnApiKeyAndPasteIt', fallback: 'Copy an API key and paste it here.' }],
           shapeHint: { key: 'plugins.machineE2b.text.e2bApiKeysStartWithE2b', fallback: 'E2B API keys start with e2b_.' } },

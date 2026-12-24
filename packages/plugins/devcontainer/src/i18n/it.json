@@ -50,5 +50,6 @@
   "plugins.devcontainer.text.replacesThisContainerAndRunsTheReviewed": "Sostituisce questo container ed esegue gli hook di configurazione verificati dell’host e del container.",
   "plugins.devcontainer.text.executeDevcontainerEnrollment": "Collega il Devcontainer a Happier",
   "plugins.devcontainer.text.openADevcontainerChannel": "Apri un canale verso il Devcontainer",
-  "plugins.devcontainer.text.writeDevcontainerEnrollmentPayload": "Scrivi i dati di collegamento del Devcontainer"
+  "plugins.devcontainer.text.writeDevcontainerEnrollmentPayload": "Scrivi i dati di collegamento del Devcontainer",
+  "plugins.devcontainer.text.rebuild": "Ricostruisci"
 }

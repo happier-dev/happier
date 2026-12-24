@@ -29,7 +29,7 @@ export const GITHUB_STAR_ACTIONS_V1 = {
     surfaces: ['ui'],
     personOnly: true,
     dangerLevel: 'writesRemote',
-    confirmation: { title: { key: 'plugins.scmGithub.text.starHappierOnGithubQuestion', fallback: 'Star Happier on GitHub?' }, body: { key: 'plugins.scmGithub.text.starTheHappierRepositoryWithTheSelected', fallback: 'Star the Happier repository with the selected GitHub account.' }, confirmLabel: 'Star Happier' },
+    confirmation: { title: { key: 'plugins.scmGithub.text.starHappierOnGithubQuestion', fallback: 'Star Happier on GitHub?' }, body: { key: 'plugins.scmGithub.text.starTheHappierRepositoryWithTheSelected', fallback: 'Star the Happier repository with the selected GitHub account.' }, confirmLabel: { key: 'plugins.scmGithub.text.starHappier', fallback: 'Star Happier' } },
     confirmationWhen: { presentUserUi: false },
     inputSchema: defineProtocolObject({ expectedLogin: defineProtocolString() }, { policy: 'closed' }),
     resultSchema: GithubStarResultProtocolSchema,

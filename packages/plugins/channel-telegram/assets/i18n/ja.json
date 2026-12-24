@@ -48,5 +48,6 @@
   "plugins.channelTelegram.text.aTelegramChatMessageObservedThroughThe": "選択したチャンネルのポーリングを通じて検出されたTelegramチャットのメッセージ。",
   "plugins.channelTelegram.text.openTelegramBotfatherAndSendNewbotTo": "[Telegram BotFather] を開き、/newbot を送信してボットを作成するか、既存のボットを選択してください。",
   "plugins.channelTelegram.text.copyTheBotApiTokenIssuedBy": "BotFather が発行したボット API トークンをコピーして、ここに貼り付けてください。",
-  "plugins.channelTelegram.text.openTelegramBotfather": "Telegram BotFather を開く"
+  "plugins.channelTelegram.text.openTelegramBotfather": "Telegram BotFather を開く",
+  "plugins.channelTelegram.text.removeWebhook": "Webhook を削除"
 }

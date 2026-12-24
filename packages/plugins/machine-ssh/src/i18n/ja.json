@@ -4,5 +4,7 @@
   "plugin.machineSsh.name": "SSH ワークスペース",
   "plugin.machineSsh.description": "既存の SSH ホスト上のフォルダー",
   "plugins.machineSsh.text.remoteHost": "リモートホスト",
-  "plugins.machineSsh.text.opensshFileTransfer": "OpenSSHファイル転送"
+  "plugins.machineSsh.text.opensshFileTransfer": "OpenSSHファイル転送",
+  "plugins.machineSsh.text.useThisSshHostQuestion": "この SSH ホストを使用しますか？",
+  "plugins.machineSsh.text.happierUsesTheSelectedRemoteHostTo": "Happier は選択したリモートホストを使ってこのワークスペースにアクセスします。"
 }
