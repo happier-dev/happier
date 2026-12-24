@@ -1354,7 +1354,6 @@ export const en = {
         workspaceUnavailable: 'The selected folder is missing or cannot be accessed on this machine. Choose an accessible folder.',
         workspaceConflict: 'The selected folder no longer matches this workspace. Choose the workspace again.',
         committedRevisionUnavailable: 'The required commit is unavailable in this repository. Make the commit available and try again.',
-        outsideReplayRequiresPerson: 'This Run was started by an outside event. A person has to run it again.',
         waitSelfDependency: 'This would leave the workflow waiting on the conversation that started it.',
         updateRequired: 'The machine running this needs a newer Happier before it can accept this step.',
         ineligible: 'This run has moved on, so that is no longer possible.',

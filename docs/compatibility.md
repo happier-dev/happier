@@ -13003,11 +13003,12 @@ approval, `executionOriginV1.approvalProfileSource` is `outside_start` and the
 existing Run cause supplies the originating event for display.
 
 Admission records the source kind in `origin.outsideStartSourceKind`. Run Again
-and Test Step copy that source when using an admitted Run. A present person can
-replay it under the applicable step, Workflow or trigger profile, or External /
-Restricted when no profile was chosen. An agent receives
-`workflow_outside_replay_requires_person` before a new Run is created. An
-unchanged Review round can continue through the existing round admission.
+and Test Step copy that source when using an admitted Run, whether a person or
+their Agent repeats it. The new Run works under the applicable step, Workflow or
+trigger profile, or External / Restricted when no profile was chosen. The
+profile of the Agent that repeats it doesn't replace that choice. Steps that an
+Agent changes for the repeat don't get the trigger's profile; they work under
+External / Restricted.
 App-hosted plugin writes that need Workflow approval are refused when the app
 cannot answer it.
 

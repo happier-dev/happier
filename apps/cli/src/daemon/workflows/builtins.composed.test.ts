@@ -238,7 +238,6 @@ function harness(fixtures: Fixtures = {}) {
     availability: { pause: true, resumeBoundary: false, restoreWorkspace: false, cancel: true, inspectExecution: false, disabledReasons: [] },
     createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' });
   const runOwner = createWorkflowAccountRunActionOwner({ resolveAccountId: async () => 'account',
-    readReviewPorts: (): Pick<ActionExecutorDeps, 'homeDomainAction' | 'reviewRecords'> => nativeDeps,
     resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
     normalizeAbsolutePath: path => path.startsWith('/') ? path : null,
     prepareWorkspace: fixtures.prepareWorkspace ?? (async ({ projectTarget }) => ({ ok: true, workspaceTarget: { project: { ...projectTarget, checkoutRootPath: projectTarget.directory } } })),

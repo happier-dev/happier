@@ -1279,7 +1279,7 @@ describe('workflow Session step executor', () => {
       review: 'approve', fromWebhook: true, replay: 'outside_start' },
     { name: 'GitHub webhook preserves its trigger choice in Run Again', approvalProfileId: undefined,
       review: 'approve', fromWebhook: true, replay: 'trigger' },
-    { name: 'GitHub webhook refuses agent replay even with a trigger choice that allows the Action', approvalProfileId: undefined,
+    { name: 'GitHub webhook lets an agent repeat a Run and its Review under a trigger choice that allows the Action', approvalProfileId: undefined,
       review: 'none', fromWebhook: true, replay: 'trigger', allowingTrigger: true },
     { name: 'manual Workflow repeats under its step profile', approvalProfileId: undefined,
       review: 'approve', fromWebhook: true, replay: 'step', startCause: 'manual',
@@ -1702,7 +1702,12 @@ describe('workflow Session step executor', () => {
             actionRequestId: requestId, externalActionTarget: target,
             actionCaller: agentStartContext.caller, defaultSessionId: 'origin-session', defaultSessionMachineId: machineId,
             agentStartContext, sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
-            approvalProfileId: 'builtin:full-trust',
+            // The Agent answers a message of the Account's person, whom a waiting step can then ask.
+            ...(allowingTrigger ? { actionRequestAttributionV1: { requestRef: 'person-message', requester: { serverId: 'server-1', accountId: 'account-1' },
+              persona: { serverId: 'server-1', sessionId: 'origin-session' }, origin: null } } : {}),
+            // This Account lets its Agent start Runs; the repeated Run keeps the outside start's own rules.
+            ...(allowingTrigger ? { actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
+              approvalWaivedSurfaces: { 'workflow.run.start': ['agent'] } }) } : { approvalProfileId: 'builtin:full-trust' }),
           };
           const before = { launches: launches.length, artifacts: artifacts.size };
           const execute = () => replayExecutor.execute(actionId, input, context);
@@ -1711,13 +1716,6 @@ describe('workflow Session step executor', () => {
             serverId: 'server-1', defaultSessionId: 'origin-session', surface: 'ui', agentAuthoredContent: true,
             externalActionExecutionAuthorization: undefined }) : await execute();
           const explanation = `${caller}, ${mode}, source ${sourceId}: ${result.ok ? 'ok' : result.errorCode}`;
-          if ((caller === 'agent' || caller === 'board') && !startCause) {
-            expect.soft(result, explanation).toMatchObject({ ok: false, errorCode: 'workflow_outside_replay_requires_person', effectAttempted: false });
-            expect.soft(next.acceptedEnvelope(), explanation).toBeNull();
-            expect.soft(artifacts.size, explanation).toBe(before.artifacts);
-            expect.soft(launches.length, explanation).toBe(before.launches);
-            return null;
-          }
           if (caller === 'cli' && !result.ok) {
             expect.soft(result, explanation).toMatchObject({ ok: true, result: { admission: 'created' } });
             return null;
@@ -1729,15 +1727,22 @@ describe('workflow Session step executor', () => {
           const selected = snapshot.materializedLeaves.find(leaf => leaf.blockId === 'spawn');
           if (selected?.kind !== 'action') throw new Error('Replay lost the changing Action');
           if (replaySource === 'trigger') {
-            expect.soft(selected, explanation).toMatchObject({ approvalProfileSource: 'trigger', selection: { approvalProfileId: triggerProfile } });
+            // The person chose the trigger's profile for their own steps, not for steps an Agent brings along.
+            if (edited && caller === 'agent') {
+              expect.soft(selected.selection, explanation).not.toHaveProperty('approvalProfileId');
+              expect.soft(snapshot.origin, explanation).toMatchObject({ newSessionApprovalProfileId: 'builtin:external_restricted' });
+            } else expect.soft(selected, explanation).toMatchObject({ approvalProfileSource: 'trigger', selection: { approvalProfileId: triggerProfile } });
           }
           return { nextId, next, title, before };
         };
 
         // The daemon must actually dispatch each person's replay so the next
         // seed references an attempt minted by the coordinator, not a fixture.
-        const finishReplay = async (replayed: NonNullable<Awaited<ReturnType<typeof replay>>>, mode: 'whole' | 'chosen' | 'test_step') => {
+        const finishReplay = async (replayed: NonNullable<Awaited<ReturnType<typeof replay>>>, mode: 'whole' | 'chosen' | 'test_step',
+          editedByAgent = false) => {
           const { nextId, next, before, title } = replayed;
+          // Artifacts of the Reviews started above aren't this Run's approval.
+          actionReviews.length = 0;
           const run = readRecord(await next.execute({ operation: 'get', runId: nextId })).run;
           const revision = readRecord(run).revision;
           if (typeof revision !== 'number') throw new Error('Storage did not project a Run revision');
@@ -1745,12 +1750,12 @@ describe('workflow Session step executor', () => {
             runId: nextId, attempt: 0, expectedRevision: revision, causeWorkDepth: 0,
             accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
           });
-          if (!allowingTrigger) {
+          if (!allowingTrigger || editedByAgent) {
             const held = await Promise.race([waitForActionReview(), pendingReplay]);
             if (typeof held !== 'string') throw new Error(`Replay did not wait for approval: ${JSON.stringify(held)}`);
             expect(launches).toHaveLength(before.launches);
             await expect(actionDeps.approvalsGet!({ artifactId: held, serverId: 'server-1' })).resolves.toMatchObject({
-              status: 'open', executionOriginV1: { approvalProfileSource: replaySource, caller: { kind: 'workflowRun', runId: nextId } },
+              status: 'open', executionOriginV1: { ...(editedByAgent ? {} : { approvalProfileSource: replaySource }), caller: { kind: 'workflowRun', runId: nextId } },
             });
             await expect(executor.execute('approval.request.decide', { artifactId: held, decision: 'approve' }, {
               surface: 'ui', authority: 'present_user', serverId: 'server-1', serverIdentityId: 'server-1', runtimeAccountId: 'account-1',
@@ -1797,9 +1802,9 @@ describe('workflow Session step executor', () => {
             } }),
           };
           const beforeRound = [...stores.values()].filter(store => store.acceptedEnvelope() !== null).length;
-          await expect.soft(replayExecutor.execute('review.new_round', { runId }, agentContext))
-            .resolves.toMatchObject({ ok: false, errorCode: 'workflow_outside_replay_requires_person', effectAttempted: false });
-          expect.soft([...stores.values()].filter(store => store.acceptedEnvelope() !== null)).toHaveLength(beforeRound);
+          const agentRound = await replayExecutor.execute('review.new_round', { runId }, agentContext);
+          expect.soft(agentRound, JSON.stringify(agentRound)).toMatchObject({ ok: true, result: { admission: 'created' } });
+          expect.soft([...stores.values()].filter(store => store.acceptedEnvelope() !== null)).toHaveLength(beforeRound + 1);
 
           const terminalReplay = await replay(runId, 'whole', 'cli');
           if (terminalReplay) {
@@ -1878,26 +1883,35 @@ describe('workflow Session step executor', () => {
             ...repeat, surface: 'agent', authority: 'account_automation',
             externalActionExecutionAuthorization: undefined, actionCaller: agentStartContext.caller, agentStartContext,
           });
-          expect(freeAgent, JSON.stringify(freeAgent)).toMatchObject({
-            ok: false, errorCode: 'workflow_outside_replay_requires_person', effectAttempted: false,
-          });
-          expect(admittedCount()).toBe(beforeRepeat);
-          const unrelatedWorkflow = await replayExecutor.execute('review.new_round', { runId: childId }, {
-            ...context,
-            ...await action.buildContext({ ...open(descendantId, stores.get(descendantId)!), runId: descendantId,
-              workspace: original.workspaceTarget.project }),
-            actionRequestId: 'outside-unrelated-workflow-new-round',
-          });
-          expect(unrelatedWorkflow, JSON.stringify(unrelatedWorkflow)).toMatchObject({
-            ok: false, errorCode: 'workflow_outside_replay_requires_person', effectAttempted: false,
-          });
-          expect(admittedCount()).toBe(beforeRepeat);
-          const nextRound = await replayExecutor.execute('review.new_round', { runId: childId }, repeat);
-          expect(nextRound, JSON.stringify(nextRound)).toMatchObject({ ok: true, result: { admission: 'created' } });
+          expect(freeAgent, JSON.stringify(freeAgent)).toMatchObject({ ok: true, result: { admission: 'created' } });
           expect(admittedCount()).toBe(beforeRepeat + 1);
+          const agentRoundId = freeAgent.ok ? readRecord(readRecord(freeAgent.result).run).id : undefined;
+          if (typeof agentRoundId !== 'string') throw new Error('Review round did not identify its admitted Run');
+          // The Agent's Session isn't the round's origin. Asking again after a lost answer finds the same Run.
+          const agentRepeatId = randomUUID();
+          const agentRepeat = createWorkflowRunStorageTestkit({ accountId: 'account-1', runId: agentRepeatId, machineId, origin: { kind: 'direct' } });
+          // An encrypted envelope differs each time it is sealed, so Home answers the second one with a conflict.
+          stores.set(agentRepeatId, { ...agentRepeat, execute: async (request, options) => {
+            if (readRecord(request).operation === 'admit' && agentRepeat.acceptedEnvelope() !== null) {
+              throw Object.assign(new Error('currentness_conflict'), { code: 'currentness_conflict' });
+            }
+            return agentRepeat.execute(request, options);
+          } });
+          for (const admission of ['created', 'existing']) {
+            const again = await replayExecutor.execute(actionId, WorkflowRunStartRequestV1Schema.parse({ runId: agentRepeatId,
+              source: { kind: 'inline', definition: acceptedChild.authoredDefinition, replay: { runId: childId } } }), {
+              ...repeat, surface: 'agent', authority: 'account_automation', actionRequestId: `start:${agentRepeatId}`,
+              externalActionExecutionAuthorization: undefined, defaultSessionId: 'origin-session', defaultSessionMachineId: machineId,
+              actionCaller: agentStartContext.caller, agentStartContext });
+            expect(again, JSON.stringify(again)).toMatchObject({ ok: true, result: { admission } });
+          }
+          // The Agent starts the round, and it still works under the outside start's rules.
+          expect(open(agentRoundId, stores.get(agentRoundId)!).origin).toMatchObject({ outsideStartSourceKind: 'plugin_event',
+            newSessionApprovalProfileId: 'builtin:external_restricted' });
         }
         for (const mode of ['whole', 'chosen', 'test_step'] as const) {
-          await replay(runId, mode, 'agent');
+          const byAgent = await replay(runId, mode, 'agent');
+          if (allowingTrigger && mode !== 'whole' && byAgent) await finishReplay(byAgent, mode, true);
           const first = await replay(runId, mode, 'person');
           if (!first) throw new Error('Present person could not replay');
           await finishReplay(first, mode);

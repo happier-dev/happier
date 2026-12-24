@@ -111,7 +111,6 @@ async function signTokenOriginSessionReads(
 
 export type CliWorkflowFamilyHost = Readonly<{
   readLocalActionSpec: ReadLocalWorkflowActionSpec;
-  readReviewPorts?: Parameters<typeof createWorkflowRunActionOwner>[0]['readReviewPorts'];
   listContributedActionDefinitions?: Parameters<typeof createCliWorkflowTriggerActions>[0]['listContributedActionDefinitions'];
   nativeAccount?: Parameters<typeof createCliWorkflowTriggerActions>[0]['nativeAccount'];
   deploymentAction: NonNullable<ActionExecutorDeps['deploymentAction']>;
@@ -684,7 +683,6 @@ export function createCliWorkflowFamily(
           const readSessionRequesterCustody = async (requester: NonNullable<typeof sessionRequester>) =>
             (await import('@/daemon/workflows/requesterCustody')).createWorkflowSessionRequesterCustody(configuration.happyHomeDir, requester);
           const owner = createWorkflowRunActionOwner({
-          readReviewPorts: host.readReviewPorts,
           ...(host.listContributedActionDefinitions ? { listContributedActionDefinitions: host.listContributedActionDefinitions } : {}),
           ...(combinedRun ? { readCombinedRunHost } : {}),
           approveRepositoryReview: async (review, context) => {

@@ -1140,7 +1140,6 @@ const WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1 = [
   'mcp_webhook_setup_failed',
   'history_not_readable', 'encryption_setup_required', 'waiting_for_keys', 'storage_unavailable',
   'native_goal_owner', 'role_policy_unenforceable', 'session_already_started', 'pull_request_link_required',
-  'workflow_outside_replay_requires_person',
 ] as const;
 
 export const WORKFLOW_OPERATION_ERROR_CODES_V1 = [
@@ -1188,8 +1187,6 @@ const workflowProblemCopy = {
   conversationUnavailable: { key: 'workflows.problem.conversationUnavailable', text: "That conversation cannot be continued." },
   workspaceRestore: { key: 'workflows.problem.workspaceRestore', text: "The workspace could not be restored. Nothing was changed." },
   stepPreparation: { key: 'workflows.problem.stepPreparation', text: "Happier couldn’t prepare this step. No input was sent to the agent." },
-  outsideReplayRequiresPerson: { key: 'workflows.problem.outsideReplayRequiresPerson',
-    text: 'This Run was started by an outside event. A person has to run it again.' },
   waitSelfDependency: { key: 'workflows.problem.waitSelfDependency', text: "This would leave the workflow waiting on the conversation that started it." },
   ineligible: { key: 'workflows.problem.ineligible', text: "This run has moved on, so that is no longer possible." },
   custodyPending: { key: 'workflows.problem.custodyPending', text: "Happier is still waiting for the machine to confirm." },
@@ -1271,7 +1268,6 @@ export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
   workflow_workspace_restore_failed: workflowProblemCopy.workspaceRestore,
   workflow_step_preparation_failed: workflowProblemCopy.stepPreparation,
   workflow_wait_self_dependency: workflowProblemCopy.waitSelfDependency,
-  workflow_outside_replay_requires_person: workflowProblemCopy.outsideReplayRequiresPerson,
   ineligible_state: workflowProblemCopy.ineligible,
   custody_pending: workflowProblemCopy.custodyPending,
   requester_custody_unavailable: workflowProblemCopy.requesterCustodyUnavailable,
