@@ -3856,6 +3856,14 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
       expect(f.delivered.flat()).not.toContain('bob');
     });
 
+    it.each([['ada', true], ['bob', false], [undefined, true]] as const)('makes private details only for the owner the item names itself (%s)', async (ownerAccountId, saves) => {
+      const f = await sharedWithBob('current', { title: 'Plan', sealedFor: { artifactId: 'item', ...(ownerAccountId ? { ownerAccountId } : {}) } });
+      const saved = f.save('second');
+      if (saves) await expect(saved).resolves.toMatchObject({ ok: true });
+      else await expect(saved).rejects.toMatchObject({ code: 'artifact_encryption_material_unavailable' });
+      expect(f.saves).toHaveLength(saves ? 1 : 0);
+    });
+
     it('refuses the save before anything is stored when the Home names another key for this Account', async () => {
       const f = await sharedWithBob('current', { title: 'Plan' }, randomBytes(32));
       await expect(f.save('second')).rejects.toMatchObject({ code: 'recipient_key_unavailable' });

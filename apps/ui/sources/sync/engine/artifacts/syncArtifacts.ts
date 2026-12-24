@@ -378,6 +378,8 @@ async function prepareArtifactProvenanceWrite(params: Readonly<{
     credentials: AuthCredentials; request?: ArtifactApiOptions['request']; signal?: AbortSignal; serverId?: string;
     accountRecipient?: Awaited<ReturnType<typeof readArtifactOwnerSealRecipient>>;
     existingArtifact?: Pick<DecryptedArtifact, 'access' | 'owner' | 'canManageGrants'>;
+    /** The encrypted header the item keeps with this write. */
+    storedHeader?: string;
     /** A new sealed Team item gets its managers' private metadata key even when it states no author. */
     initializeTeamKey?: true;
 }>): Promise<ArtifactProvenanceWrite> {
@@ -414,6 +416,11 @@ async function prepareArtifactProvenanceWrite(params: Readonly<{
         if (census.artifactId !== params.artifactId || census.callerDataEncryptionKey !== cached.envelope
             || census.provenanceDataEncryptionKey)
             throw Object.assign(new Error('Artifact data key changed'), { code: 'artifact_data_key_changed' });
+        // The item itself says whose it is; the key of its private details goes to nobody else the Home names.
+        const namedOwner = params.storedHeader ? (await openSealedArtifactHeader(new ArtifactEncryption(cached.dataKey), params.artifactId,
+            params.storedHeader))?.sealedFor?.ownerAccountId : undefined;
+        if (namedOwner && namedOwner !== census.ownerAccountId)
+            throw Object.assign(new Error('Artifact owner key is unavailable'), { code: 'artifact_content_unavailable' });
         const recipients = census.recipients.filter(recipient => recipient.recipientAccountId === census.ownerAccountId);
         const protectedOwner = (await sealResourceRecipientKeyEnvelopesV1({ dataKey, recipients, admits: accountId => accountId === census.ownerAccountId, purpose: 'artifact-provenance',
                 randomBytes: getRandomBytes, replaceExisting: true, homeId, actor }))[0];
@@ -1816,7 +1823,7 @@ export async function restoreArtifactBodyRevisionViaApi(params: ArtifactRevision
     const body = codec ? await codec.encryptBody(envelope) : encodePlainArtifactStoredContent(envelope);
     const provenance = preserveSkillCreatorV1({ header: rawHeader, isCreate: false, currentProvenance: current.provenance,
         provenance: artifactRevisionProvenance(params.credentials, params.savedBy, params.bodyVersion, selected.provenance?.source) });
-    const privateMetadata = await prepareArtifactProvenanceWrite({ ...params, mode, existingArtifact: current,
+    const privateMetadata = await prepareArtifactProvenanceWrite({ ...params, mode, existingArtifact: current, storedHeader: header,
         bodyVersion: params.expectedRevision.bodyVersion + 1, provenance });
     const kind = tryDeriveArtifactStoredKindV1(rawHeader);
     const { revision, persisted } = await restoreArtifactRevision(params.credentials, { artifactId: current.id,
@@ -2243,8 +2250,9 @@ export async function updateArtifactWithHeaderViaApi(params: {
             ? encodePlainArtifactStoredContent(envelope)
             : await artifactEncryption!.encryptBody(envelope);
         updateRequest.expectedBodyVersion = bodyVersion;
+        const storedHeader = updateRequest.header ?? recoveredArtifact?.header ?? currentArtifact.storageIdentity?.header;
         privateMetadata = await prepareArtifactProvenanceWrite({ ...params, mode: storageMode,
-            existingArtifact: currentArtifact, bodyVersion: bodyVersion! + 1, provenance });
+            existingArtifact: currentArtifact, storedHeader, bodyVersion: bodyVersion! + 1, provenance });
         Object.assign(updateRequest, privateMetadata.write);
         if (body !== null && typeof body === 'object') {
             updateRequest.blob = { blobId: body.blobId,

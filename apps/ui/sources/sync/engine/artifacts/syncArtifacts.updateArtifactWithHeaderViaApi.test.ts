@@ -208,6 +208,15 @@ describe('updateArtifactWithHeaderViaApi', () => {
     const save = (body = 'After') => updateArtifactWithHeaderViaApi({ credentials, serverId, artifactId,
       header: { title: 'Legacy' }, body, savedBy: { kind: 'person', accountId: callerId }, encryption,
       artifactDataKeys: cache, request, getArtifact: () => current, updateArtifact: row => { current = row; } });
+    const read = current!;
+    if (callerId === 'editor' && !withoutRoot) {
+      // The item names another owner than the Home does, so nothing is sent.
+      current = { ...read, storageIdentity: { ...read.storageIdentity!, header: await codec.encryptHeader({ title: 'Legacy',
+        sealedFor: { artifactId, ownerAccountId: 'editor' } }) } };
+      await expect(save()).rejects.toMatchObject({ code: 'artifact_content_unavailable' });
+      expect(stored.bodyVersion).toBe(1);
+      current = read;
+    }
     if (refuseFirst) {
       await expect(save()).rejects.toMatchObject({ code: 'version_mismatch' });
       expect(cache.get(artifactId)?.provenanceDataKey).toBeUndefined();
