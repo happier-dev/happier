@@ -1077,14 +1077,14 @@ export function formatQuietSkippedRunRowSubtitle(params: Readonly<{
 }>): string {
     let outcome: string;
     switch (params.skippedReason) {
-        case 'unchanged': outcome = 'Unchanged since last run'; break;
+        case 'unchanged': outcome = t('workflows.triggers.row.skippedUnchanged'); break;
         case 'overlap_coalesced': outcome = t('workflows.triggers.row.skippedForOpenRun'); break;
-        case 'stale': outcome = 'No longer waiting for an answer'; break;
-        case 'abstain': outcome = 'Abstained · left open for you'; break;
-        case 'source_unavailable': outcome = 'Source unavailable · check connection'; break;
+        case 'stale': outcome = t('workflows.triggers.row.skippedStale'); break;
+        case 'abstain': outcome = t('workflows.triggers.row.skippedAbstained'); break;
+        case 'source_unavailable': outcome = t('workflows.triggers.row.skippedSourceUnavailable'); break;
         case 'bot_paused': outcome = t('workflows.problem.botPaused'); break;
         case 'no_work':
-        default: outcome = params.skippedSummary?.trim() || 'Nothing to do';
+        default: outcome = params.skippedSummary?.trim() || t('workflows.triggers.row.skippedNothingToDo');
     }
     if (params.observedAgentTurns !== undefined) {
         outcome = [outcome.replace(/\.\s*$/u, ''),

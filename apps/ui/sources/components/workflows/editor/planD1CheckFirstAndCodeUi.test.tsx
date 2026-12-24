@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { buildCheckFirstSugar } from './checkFirstSugar';
@@ -9,7 +9,7 @@ import { isWorkflowSandboxSessionPlacement } from '@/sync/domains/workflows/work
 import { validateWorkflowEditorDraft } from '@/sync/domains/workflows/workflowAuthoring';
 import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { projectWorkflowStepRowPresentation } from './workflowActionRowPresentation';
-import { t } from '@/text';
+import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 
 describe('PLAN-D1 U3 UI (Check first sugar, Code step overlay helpers, Quiet run history)', () => {
     it('requires a fingerprint and summary from the generated Check output', () => {
@@ -93,7 +93,7 @@ describe('PLAN-D1 U3 UI (Check first sugar, Code step overlay helpers, Quiet run
 
         expect(formatQuietSkippedRunRowSubtitle({
             skippedReason: 'unchanged',
-        })).toBe('Unchanged since last run');
+        })).toBe(t('workflows.triggers.row.skippedUnchanged'));
 
         expect(formatQuietSkippedRunRowSubtitle({
             skippedReason: 'overlap_coalesced',
@@ -101,15 +101,24 @@ describe('PLAN-D1 U3 UI (Check first sugar, Code step overlay helpers, Quiet run
 
         expect(formatQuietSkippedRunRowSubtitle({
             skippedReason: 'stale',
-        })).toBe('No longer waiting for an answer');
+        })).toBe(t('workflows.triggers.row.skippedStale'));
 
         expect(formatQuietSkippedRunRowSubtitle({
             skippedReason: 'abstain',
-        })).toBe('Abstained · left open for you');
+        })).toBe(t('workflows.triggers.row.skippedAbstained'));
 
         expect(formatQuietSkippedRunRowSubtitle({
             skippedReason: 'source_unavailable',
-        })).toBe('Source unavailable · check connection');
+        })).toBe(t('workflows.triggers.row.skippedSourceUnavailable'));
+    });
+
+    it('names a quiet outcome in the language a person reads', async () => {
+        const previous = getPreferredLanguage();
+        await preloadTranslations('de');
+        setPreferredLanguageFromSettings('de');
+        onTestFinished(() => setPreferredLanguageFromSettings(previous ?? 'en'));
+        expect(formatQuietSkippedRunRowSubtitle({ skippedReason: 'unchanged' })).toBe('Unverändert seit dem letzten Lauf');
+        expect(formatQuietSkippedRunRowSubtitle({ skippedReason: 'no_work' })).toBe('Nichts zu tun');
     });
 
     it('derives honest sandbox vs machine placement from canonical workflow sessionPlacement (D1-C06)', () => {
