@@ -448,6 +448,7 @@ export const managedMachinesEn = {
             unreadTitle: ({ name }: { name: string }) => `Can’t check ${name} right now`,
             unreadCause: "Its state can’t be read right now. The computer may still exist and may bill while it runs.",
             homePreparesFiles: "Home is still preparing its install files. Try again in a few minutes.",
+            absentUnderCurrentKey: "The provider can’t find this machine, but its key may have changed since the machine was made. Put the earlier key back, or delete the machine.",
             earlierNotEnded: "The earlier try couldn’t be ended, so nothing new was sent. Try again.",
             stoppedTitle: ({ name }: { name: string }) => `You stopped starting ${name}`,
             stoppedCause: "The computer still exists.",

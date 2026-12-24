@@ -32,6 +32,7 @@ export function describeManagedCreationFailureCode(
     if (error.code === 'native_ssh_host_key_unavailable') return t('pluginSurfaces.state.unreachable.title');
     if (error.code === 'dedicated_identity_unsupported') return t('managedMachines.creation.serverImageUnsupported');
     if (error.code === 'guest_payload_missing') return t('managedMachines.creation.homePreparesFiles');
+    if (error.code === 'resource_absent_under_current_key') return t('managedMachines.creation.absentUnderCurrentKey');
     if (error.code === 'earlier_creation_not_ended') return t('managedMachines.creation.earlierNotEnded');
     return resolveSystemTaskFailureMessage(error);
 }

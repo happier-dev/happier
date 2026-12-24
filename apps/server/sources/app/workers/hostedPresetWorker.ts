@@ -18,7 +18,7 @@ import { prepareManagedOpaquePresetReportV1 } from '@happier-dev/cli-common/mach
 import { randomBytes } from 'node:crypto';
 import { reportManagedAcquire, submitManagedAcquire } from '@/app/machines/managed/managedMutations';
 import { invalidateManagedMachineInTx, ManagedMachineError, projectManagedMachine, readManagedAdmissionState, readStoredOpaquePresetLaunch, storeOpaquePresetLaunch, type StoredManagedMachine } from '@/app/machines/managed/managedRows';
-import { destroyHostedPresetMachine, reconcileMayExistHostedPresetOrphan, settleActiveHostedSandboxLeaseForMachineInTx, type HostedArchiveDeleter } from '@/app/machines/managed/hostedMachineCleanup';
+import { destroyHostedPresetMachine, HostedMachineGoneError, reconcileMayExistHostedPresetOrphan, settleGoneHostedMachine, settleActiveHostedSandboxLeaseForMachineInTx, type HostedArchiveDeleter } from '@/app/machines/managed/hostedMachineCleanup';
 import { readHomeStartWakeTargetsInTx } from '@/app/machines/managed/managedWake';
 import { markPendingActivationFailed } from '@/app/session/pending/pendingMessageService';
 import { emitPendingChanged } from '@/app/session/pending/publishPendingMutation';
@@ -86,6 +86,7 @@ import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { RetentionV1Schema } from '@happier-dev/protocol/machines/managed/retentionV1';
 import { DEFAULT_MACHINE_UNUSED_RETENTION_MS_V1, resolveMachineRetentionNativeIntentV1, resolveMachineWakeNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import {
+    MachineProvisionerObservationV1Schema,
     MachineProvisionerPowerResultV1Schema,
     MachineProvisionerRenewResultV1Schema,
 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
@@ -93,6 +94,7 @@ import { resolvePresenceTimeoutConfig } from '@/app/presence/timeout';
 import { MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
 import { decideHostedMachineLifecycle } from './hostedMachineLifecycleDecision';
 import { reportManagedStoppedObservationInTx, submitHomeManagedStopInTx, updateManagedHostedLifecycleInTx, withdrawHomeManagedStopInTx } from '@/app/machines/managed/managedMutations';
+import { isHostedWakeKeyUnchangedSinceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { warn } from '@/utils/logging/log';
 import { failAutomationRunWithoutContentInTx } from '@/app/automations/automationRunSucceeded';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -267,7 +269,7 @@ function isFundedHostedMachine(row: Pick<StoredManagedMachine, 'admittedInput' |
     return readManagedAdmissionState(row.admittedInput).privateProvisionBroker !== undefined || isHappierCreditsHostedLaunch(row.launch);
 }
 async function runHostedLifecycleNativeEffect(input: Readonly<{
-    row: Pick<StoredManagedMachine, 'id' | 'homeId' | 'custodianAccountId' | 'admittedActionRequestId' | 'admittedInput' | 'launch' | 'bootstrapCredentialRef'>;
+    row: Pick<StoredManagedMachine, 'id' | 'homeId' | 'custodianAccountId' | 'admittedActionRequestId' | 'admittedInput' | 'launch' | 'bootstrapCredentialRef' | 'createdAt'>;
     effect: 'renew' | 'stop' | 'start'; signal: AbortSignal; fetch: typeof fetch;
     overrideResource?: unknown;
 }>): Promise<number | 'stopped' | 'started' | undefined> {
@@ -305,13 +307,27 @@ async function runHostedLifecycleNativeEffect(input: Readonly<{
         bindMaterializer: context => createHostedMachineMaterializer(target, provider, credential, context, savedSecret),
     });
     const resource = input.overrideResource !== undefined ? input.overrideResource : nativeResult.resource.value;
+    // Providers word this failure differently, so the answer comes from the one question they all have: does it still exist?
+    const failed = async (error: unknown): Promise<never> => {
+        const inspect = provisioner.actions?.inspect;
+        if (inspect && !input.signal.aborted && readActionErrorCodeV1(error) !== 'credential_unavailable') {
+            const seen = await invoke(inspect, { resource }).then(MachineProvisionerObservationV1Schema.parse).catch(() => undefined);
+            if (seen?.availability === 'absent') {
+                // To another team's key every computer is absent, and this one may still be running.
+                const { id, createdAt } = input.row;
+                if (await inReadSnapshot(tx => isHostedWakeKeyUnchangedSinceInTx(tx, { ...savedSecret, since: createdAt }))) throw new HostedMachineGoneError(id, error);
+                throw new ManagedMachineNativeRefusal('resource_absent_under_current_key', undefined, undefined, undefined, error);
+            }
+        }
+        throw error;
+    };
     if (input.effect === 'renew') {
         const action = provisioner.actions?.renew;
         if (!action) return undefined;
-        const result = MachineProvisionerRenewResultV1Schema.parse(await invoke(action, { resource }));
+        const result = MachineProvisionerRenewResultV1Schema.parse(await invoke(action, { resource }).catch(failed));
         if (result.kind === 'renewed') return result.renewAt ?? result.nativeExpiry;
         if (result.kind === 'unnecessary') return undefined;
-        throw new ManagedMachineError('provider_unavailable');
+        return await failed(new ManagedMachineError('provider_unavailable'));
     }
     const action = provisioner.actions?.power;
     if (!action) throw new ManagedMachineNativeRefusal('provider_unavailable');
@@ -326,12 +342,12 @@ async function runHostedLifecycleNativeEffect(input: Readonly<{
     const result = MachineProvisionerPowerResultV1Schema.parse(await invoke(action, { resource, intent }).catch((error: unknown) => {
         if ((error as { code?: unknown } | null)?.code === 'credential_unavailable')
             throw new ManagedMachineNativeRefusal('credential_unavailable', undefined, undefined, undefined, error);
-        throw error;
+        return failed(error);
     }));
     // Some providers answer a key they don't take as unknown, and some throw; nothing changed there either way.
-    if (result.kind === 'refused') throw new ManagedMachineNativeRefusal(result.code);
+    if (result.kind === 'refused') return await failed(new ManagedMachineNativeRefusal(result.code));
     if (result.kind === 'unknown' && result.code === 'credential_unavailable') throw new ManagedMachineNativeRefusal(result.code);
-    if (result.kind !== 'confirmed') throw new ManagedMachineError('provider_unavailable');
+    if (result.kind !== 'confirmed') return await failed(new ManagedMachineError('provider_unavailable'));
     return input.effect === 'start' ? 'started' : 'stopped';
 }
 
@@ -540,6 +556,8 @@ async function runHostedLifecycleSweep(input: Readonly<{
     destroyHostedMachine?: (row: StoredManagedMachine, io: Readonly<{ signal: AbortSignal; fetch: typeof fetch; deleteHostedArchive?: HostedArchiveDeleter; now?: () => Date }>) => Promise<boolean>;
     /** Runs one computer's Start or Stop beside the sweep: a server takes as long as it needs, and nobody else waits for it. */
     changePower(enrolledMachineId: string, change: () => Promise<void>): void;
+    /** False for every failure except a computer that no longer exists. */
+    settleIfGone(error: unknown): Promise<boolean>;
     onMachineReady?: (row: Readonly<{
         managedId: string;
         runId: string;
@@ -883,8 +901,23 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 endedAt?: Date;
                 buildHostedLifecycle?: (endedAtMs: number) => ManagedHostedLifecycleV1;
                 queuedRunErrorCode?: 'lease_unavailable' | 'provider_unavailable';
+                /** The computer worked before, so a Run that waits for it gets another one when this one is gone. */
+                retryRunWhenGone?: boolean;
             }>,
         ): Promise<void> => {
+            const failQueuedRunInTx = async (tx: Tx, now: Date) => {
+                if (stopOptions.queuedRunErrorCode) await failAutomationRunWithoutContentInTx({
+                    tx,
+                    // The Run this stop was decided for; one that took the computer meanwhile starts it again.
+                    runId: row.admittedActionRequestId,
+                    accountId: row.custodianAccountId,
+                    previousState: 'queued',
+                    errorCode: stopOptions.queuedRunErrorCode,
+                    settleWorkflowCustody: true,
+                    where: { claimedByMachineId: null, assignments: { none: {} } },
+                    now,
+                });
+            };
             if (!await inTx(tx => submitHomeManagedStopInTx(tx, row.id, isFundedHostedMachine(row) ? undefined : row.intentRevision))) return;
             try {
                 if (input.stopHostedMachine && row.enrolledMachineId) {
@@ -903,7 +936,12 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     });
                 }
             } catch (error) {
-                await inTx(tx => withdrawHomeManagedStopInTx(tx, row.id)).catch(input.onError);
+                await inTx(async tx => {
+                    await withdrawHomeManagedStopInTx(tx, row.id);
+                    if (error instanceof HostedMachineGoneError && !stopOptions.retryRunWhenGone) {
+                        await failQueuedRunInTx(tx, (input.now ?? (() => new Date()))());
+                    }
+                }).catch(input.onError);
                 throw error;
             }
             await inTx(async tx => {
@@ -926,19 +964,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     endedAt,
                     activeStatus: 'hibernated',
                 });
-                if (stopOptions.queuedRunErrorCode) {
-                    await failAutomationRunWithoutContentInTx({
-                        tx,
-                        // The Run this stop was decided for; one that took the computer meanwhile starts it again.
-                        runId: row.admittedActionRequestId,
-                        accountId: current.custodianAccountId,
-                        previousState: 'queued',
-                        errorCode: stopOptions.queuedRunErrorCode,
-                        settleWorkflowCustody: true,
-                        where: { claimedByMachineId: null, assignments: { none: {} } },
-                        now: endedAt,
-                    });
-                }
+                await failQueuedRunInTx(tx, endedAt);
             });
         };
         const startFundedHostedMachine = async (row: HostedLifecycleRow, deadline: number): Promise<void> => {
@@ -1197,6 +1223,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                         // A Run that never reached this computer cannot start on it any more: say so instead of leaving it queued.
                         ...(stopReason === 'lease_expired' ? { queuedRunErrorCode: 'lease_unavailable' as const }
                             : stopReason === 'never_connected' || stopReason === 'silent' || stopReason === 'quiet' ? { queuedRunErrorCode: 'provider_unavailable' as const } : {}),
+                        retryRunWhenGone: stopReason === 'silent',
                     });
                     input.nextRenewAt.delete(row.id);
                     if (!isFunded) {
@@ -1245,6 +1272,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 }
             } catch (error) {
                 input.onError(error);
+                if (await input.settleIfGone(error)) return;
                 consider(Date.now() + input.retryDelayMs);
             }
         }));
@@ -1548,12 +1576,26 @@ export function startHostedPresetWorker(options: Readonly<{
 
     function changePower(enrolledMachineId: string, change: () => Promise<void>): void {
         if (powering.has(enrolledMachineId)) return;
-        powering.set(enrolledMachineId, change().then(() => true, (error: unknown) => { onError(error); return false; }).then(changed => {
+        powering.set(enrolledMachineId, change().then(() => true, (error: unknown) => { onError(error); return settleIfGone(error); }).then(changed => {
             powering.delete(enrolledMachineId);
             // What comes next for this computer is decided from its new state.
             if (changed) wake({ kind: 'machine', machineId: enrolledMachineId });
             else { retryPending = true; scheduleRecovery(); }
         }));
+    }
+
+    /** Every way to notice a missing computer ends here: it is recorded as deleted, and a Run that waited for it gets another. */
+    async function settleIfGone(error: unknown): Promise<boolean> {
+        if (!(error instanceof HostedMachineGoneError)) return false;
+        try {
+            const { settled, waitingRunId } = await settleGoneHostedMachine(error.managedId, { signal: controller.signal, fetch: options.fetch ?? fetch,
+                deleteHostedArchive: options.deleteHostedArchive, destroyHostedMachine: options.destroyHostedMachine, now: clockNow });
+            if (waitingRunId) wake({ kind: 'run', runId: waitingRunId });
+            return settled;
+        } catch (settlementError) {
+            onError(settlementError);
+            return false;
+        }
     }
 
     function scheduleRecovery(): void {
@@ -1753,6 +1795,7 @@ export function startHostedPresetWorker(options: Readonly<{
                         pendingBlockedCount: failed.pendingBlockedCount, pendingVersion: failed.pendingVersion,
                         recipientCursors: failed.recipientCursors });
                 }
+                await settleIfGone(error);
             } };
             if (isFundedHostedMachine(row)) await start();
             else changePower(row.enrolledMachineId!, start);
@@ -2279,8 +2322,11 @@ export function startHostedPresetWorker(options: Readonly<{
         } catch (error) {
             if (signal.aborted) return;
             onError(error);
+            // One computer less each time, so this ends at a free one or a new one.
+            if (await settleIfGone(error)) return await processJob(homeId, candidate, signal);
             const brokerRefusal = readActionErrorCodeV1(error);
-            let errorCode = brokerRefusal === 'broker_operation_unavailable' ? brokerRefusal
+            // Still being deleted at the provider: the Run was let go already and looks again after that.
+            let errorCode = error instanceof HostedMachineGoneError ? undefined : brokerRefusal === 'broker_operation_unavailable' ? brokerRefusal
                 : error instanceof HostedTermsOptInRequiredError ? 'terms_acceptance_required'
                 : error instanceof SandboxCreditError ? error.code
                 : error instanceof ManagedMachineNativeRefusal
@@ -2357,7 +2403,7 @@ export function startHostedPresetWorker(options: Readonly<{
             canArchiveHostedMachine,
             releaseArchivedMachineVm: options.releaseArchivedMachineVm,
             deleteHostedArchive: options.deleteHostedArchive,
-            destroyHostedMachine: options.destroyHostedMachine, changePower, onMachineReady, onError });
+            destroyHostedMachine: options.destroyHostedMachine, changePower, settleIfGone, onMachineReady, onError });
         const considerLifecycleAt = (nextAt: number | undefined) => {
             if (nextAt !== undefined && (lifecycleNextAt === undefined || nextAt < lifecycleNextAt)) lifecycleNextAt = nextAt;
         };

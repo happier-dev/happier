@@ -214,7 +214,8 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
   }
   async function renew(resource: E2bResource, deadlineAt?: number): Promise<MachineProvisionerRenewResultV1> {
     const current = await read(resource);
-    if (current?.state !== 'running') return { kind: 'unnecessary' };
+    if (!current) throw new E2bNativeError({ code: 'e2b_resource_absent' });
+    if (current.state !== 'running') return { kind: 'unnecessary' };
     const timeout = deadlineAt === undefined ? RUN_SECONDS
       : Math.max(1, Math.min(RUN_SECONDS, Math.ceil((deadlineAt - observedAt) / 1000)));
     requireSuccess(await http(pathOf(resource) + '/timeout', 'POST', { timeout }));

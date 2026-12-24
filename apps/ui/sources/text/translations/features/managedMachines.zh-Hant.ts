@@ -433,6 +433,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             unreadTitle: ({ name }: { name: string }) => `目前無法檢查 ${name}`,
             unreadCause: "目前無法讀取它的狀態。這台電腦可能仍然存在，執行期間可能會計費。",
             homePreparesFiles: "Home 仍在準備安裝檔案。請過幾分鐘再試。",
+            absentUnderCurrentKey: "供應商找不到這台機器，但自機器建立以來金鑰可能已變更。請換回先前的金鑰，或刪除這台機器。",
             earlierNotEnded: "無法結束先前的嘗試，因此沒有傳送新的請求。請再試一次。",
             stoppedTitle: ({ name }: { name: string }) => `你已停止啟動 ${name}`,
             stoppedCause: "這台電腦仍然存在。",

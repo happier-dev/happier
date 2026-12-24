@@ -107,6 +107,7 @@ describe('workflowProblemPresentation', () => {
         ['agent_isolation_unavailable', 'errors.agentIsolationUnavailable'],
         ['ssh_host_key_changed', 'settings.accessEndpoints.limitation.host-key-mismatch'],
         ['dedicated_identity_unsupported', 'managedMachines.creation.serverImageUnsupported'],
+        ['resource_absent_under_current_key', 'managedMachines.creation.absentUnderCurrentKey'],
         ['native_ssh_host_key_unavailable', 'pluginSurfaces.state.unreachable.title'],
         ['home_not_guest_reachable', 'managedMachines.creation.homeNotGuestReachable'],
         ['manager_forbidden', 'sessionWork.putUnder.errors.forbidden'],

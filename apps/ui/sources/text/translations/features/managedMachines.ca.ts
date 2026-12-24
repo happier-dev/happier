@@ -433,6 +433,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             unreadTitle: ({ name }: { name: string }) => `Ara mateix no es pot comprovar ${name}`,
             unreadCause: "Ara mateix no se’n pot llegir l’estat. L’ordinador encara pot existir i pot facturar mentre funcioni.",
             homePreparesFiles: "Home encara prepara els fitxers d’instal·lació. Torna-ho a provar d’aquí a uns minuts.",
+            absentUnderCurrentKey: "El proveïdor no troba aquesta màquina, però la clau pot haver canviat des que es va crear. Torna a posar la clau anterior o elimina la màquina.",
             earlierNotEnded: "No s’ha pogut acabar l’intent anterior, així que no s’ha enviat res de nou. Torna-ho a provar.",
             stoppedTitle: ({ name }: { name: string }) => `Has aturat l’inici de ${name}`,
             stoppedCause: "L’ordinador encara existeix.",

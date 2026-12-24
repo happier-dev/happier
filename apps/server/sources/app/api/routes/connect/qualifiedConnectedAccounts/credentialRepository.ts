@@ -970,6 +970,19 @@ export async function listQualifiedConnectedAccountRefsHoldingSavedSecretInTx(
     return bindings.filter(binding => binding.resourceIds.includes(resourceId)).map(binding => parseStoredQualifiedConnectedAccountRef(binding.row));
 }
 
+/**
+ * Whether this account certainly still has the key it had at `since`. Its record and the Saved Secrets it holds also
+ * change with health, settings or a refresh, so `false` means "maybe not", never "certainly another key".
+ */
+export async function isQualifiedConnectedAccountKeyUnchangedSinceInTx(tx: Tx, params: Readonly<{
+    accountId: string; ref: QualifiedConnectedAccountRef; since: Date;
+}>): Promise<boolean> {
+    const current = await readCurrentByQualifiedRef(tx, params.accountId, params.ref);
+    if (!current || current.updatedAt >= params.since) return false;
+    const { savedSecretResourceIds } = resolveQualifiedConnectedAccountStoredMetadata({ rowId: current.id, metadata: current.metadata });
+    return await tx.savedSecretResource.count({ where: { id: { in: [...savedSecretResourceIds] }, updatedAt: { gte: params.since } } }) === 0;
+}
+
 export async function readQualifiedConnectedServiceCredentialMutationBasisInTx(
     tx: Tx,
     params: Readonly<{

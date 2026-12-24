@@ -225,9 +225,14 @@ describe('E2B native REST leaf', () => {
       expect(await h.client.renew(resource, 45 * minute)).toEqual({ kind: 'renewed', nativeExpiry: 45 * minute });
       expect(h.timeouts).toEqual([900]);
     });
-    it.each([{ state: 'paused' as const }, { present: false }])('leaves a computer that is not running alone: %j', async condition => {
-      const h = running({ nowMinute: 30, planMinutes: 60, ...condition });
+    it('leaves a paused computer alone', async () => {
+      const h = running({ nowMinute: 30, planMinutes: 60, state: 'paused' });
       expect(await h.client.renew(resource)).toEqual({ kind: 'unnecessary' });
+      expect(h.timeouts).toEqual([]);
+    });
+    it('says that a computer which no longer exists is missing', async () => {
+      const h = running({ nowMinute: 30, planMinutes: 60, present: false });
+      await expect(h.client.renew(resource)).rejects.toMatchObject({ code: 'e2b_resource_absent' });
       expect(h.timeouts).toEqual([]);
     });
   });

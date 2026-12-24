@@ -433,6 +433,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             unreadTitle: ({ name }: { name: string }) => `Impossible de vérifier ${name} pour l’instant`,
             unreadCause: "Son état est illisible pour l’instant. L’ordinateur existe peut-être encore et peut être facturé tant qu’il tourne.",
             homePreparesFiles: "Home prépare encore ses fichiers d’installation. Réessaie dans quelques minutes.",
+            absentUnderCurrentKey: "Le fournisseur ne trouve pas cette machine, mais la clé a peut-être changé depuis sa création. Remets l’ancienne clé ou supprime la machine.",
             earlierNotEnded: "L’essai précédent n’a pas pu être arrêté, donc rien de nouveau n’a été envoyé. Réessaie.",
             stoppedTitle: ({ name }: { name: string }) => `Tu as arrêté le démarrage de ${name}`,
             stoppedCause: "L’ordinateur existe toujours.",

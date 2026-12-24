@@ -433,6 +433,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             unreadTitle: ({ name }: { name: string }) => `Al momento non è possibile controllare ${name}`,
             unreadCause: "Al momento non è possibile leggerne lo stato. Il computer potrebbe esistere ancora ed essere addebitato mentre è in esecuzione.",
             homePreparesFiles: "Home sta ancora preparando i file di installazione. Riprova tra qualche minuto.",
+            absentUnderCurrentKey: "Il provider non trova questa macchina, ma la chiave potrebbe essere cambiata da quando è stata creata. Reinserisci la chiave precedente o elimina la macchina.",
             earlierNotEnded: "Non è stato possibile chiudere il tentativo precedente, quindi non è stato inviato nulla di nuovo. Riprova.",
             stoppedTitle: ({ name }: { name: string }) => `Hai interrotto l’avvio di ${name}`,
             stoppedCause: "Il computer esiste ancora.",

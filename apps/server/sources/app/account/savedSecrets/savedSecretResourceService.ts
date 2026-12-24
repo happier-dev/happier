@@ -70,7 +70,7 @@ import { readMcpServerCatalogRowInTx, mutateMcpServerCatalogRowInTx } from '@/ap
 import { readConfiguredAgentCatalogRowInTx, mutateConfiguredAgentCatalogRowInTx, transferConfiguredAgentCatalogSourceInTx } from '@/app/account/agents/configuredAgentRows';
 import { readProviderConnectionsRowInTx, mutateProviderConnectionsRowInTx } from '@/app/account/providers/connectionRows';
 import { readConnectedAccountCatalogRowInTx, mutateConnectedAccountCatalogRowInTx } from '@/app/account/connectedAccounts/configurationRows';
-import { listQualifiedConnectedAccountCredentialSavedSecretResourceIdsInTx, listQualifiedConnectedAccountRefsHoldingSavedSecretInTx, mutateQualifiedConnectedServiceCredentialInTx, readQualifiedConnectedAccountSourceIdentityInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
+import { isQualifiedConnectedAccountKeyUnchangedSinceInTx, listQualifiedConnectedAccountCredentialSavedSecretResourceIdsInTx, listQualifiedConnectedAccountRefsHoldingSavedSecretInTx, mutateQualifiedConnectedServiceCredentialInTx, readQualifiedConnectedAccountSourceIdentityInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { recordConnectedServiceAccountProfileChange } from '@/app/api/routes/connect/connectedServicesAccountProfileChange';
 import type { SharedSavedSecretPromoteInputV1 as SharedSavedSecretPromoteWireInputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { AccountEncryptionMigrateSavedSecretResourcesDirectiveV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
@@ -1661,6 +1661,21 @@ async function readPlainWakeConnectedAccountInTx(
     if (!opened.ok) return { ok: false, error: opened.error === 'secret_requires_home_managed_storage'
         ? 'secret_requires_home_managed_storage' : 'cloud_credential_missing' };
     return { ok: true, value: { resourceId, revision, ownerAccountId, kind: 'token', ...opened.value } };
+}
+
+/**
+ * Whether a computer's key is certainly the one it was made with. A Saved Secret is held at its exact revision;
+ * a Connected Account is opened at its current key, which may since belong to another team at the provider.
+ */
+export async function isHostedWakeKeyUnchangedSinceInTx(tx: Tx, input: Readonly<{
+    resourceId: string; resourceRevision: number; since: Date;
+}>): Promise<boolean> {
+    const row = await tx.savedSecretResource.findUnique({ where: { id: input.resourceId, revision: input.resourceRevision } });
+    const content = row && readStoredContent(row.id, row.storedContent);
+    if (!row || content?.t !== 'plain') return false;
+    return content.v.v !== 3 || await isQualifiedConnectedAccountKeyUnchangedSinceInTx(tx, {
+        accountId: row.ownerAccountId, ref: content.v.source.ref, since: input.since,
+    });
 }
 
 /** Prove a present user's prospective Telegram binding before the endpoint exists. */

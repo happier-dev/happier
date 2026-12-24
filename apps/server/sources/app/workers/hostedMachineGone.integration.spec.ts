@@ -1,0 +1,310 @@
+import { randomUUID } from 'node:crypto';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { mutateQualifiedConnectedServiceCredential, mutateQualifiedConnectedServiceCredentialHealth } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
+import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
+import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
+import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
+import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
+import { admitManagedControl } from '@/app/machines/managed/managedMutations';
+import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
+import { enqueuePendingMessage } from '@/app/session/pending/pendingMessageService';
+import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
+import { restoreEnv, snapshotEnv } from '@/testkit/env';
+import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createHostedPlainGuest, withPreparedImage } from './hostedPlainGuest.testkit';
+import { startHostedPresetWorker } from './hostedPresetWorker';
+
+const homeId = `srv_${'b'.repeat(32)}`;
+const initialEnv = snapshotEnv();
+let harness: LightSqliteHarness | undefined;
+
+beforeEach(async () => {
+    harness = await createLightSqliteHarness({ tempDirPrefix: 'hosted-machine-gone-', initAuth: true, initEncrypt: true,
+        env: { HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_CANONICAL_SERVER_URL: 'https://home.example.test',
+            HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
+    delete process.env.HAPPIER_HOSTED_PRESET_PROVISIONER_URL;
+}, 120_000);
+afterEach(async () => {
+    try { await harness?.close(); } finally { restoreEnv(initialEnv); }
+});
+
+type Failure = 401 | 500 | 'unreachable';
+
+/** E2B's web address. Every sandbox runs its own guest; deleting one here is what a person does in the provider's console. */
+function createE2bWeb() {
+    const sandboxes = new Map<string, { managedId: string; state: 'running' | 'paused'; guest: ReturnType<typeof createHostedPlainGuest> }>();
+    const calls: string[] = [];
+    const state: { failure?: Failure; failsWhileDeleting: boolean; created: number } = { failsWhileDeleting: false, created: 0 };
+    const frame = (value: unknown, flags = 0) => {
+        const bytes = Buffer.from(JSON.stringify(value)), header = Buffer.alloc(5);
+        header[0] = flags;
+        header.writeUInt32BE(bytes.length, 1);
+        return Buffer.concat([header, bytes]);
+    };
+    const request: typeof fetch = async (url, init) => {
+        const { origin, pathname, hostname } = new URL(String(url));
+        calls.push(`${init?.method ?? 'GET'} ${pathname}`);
+        if (origin === 'https://api.e2b.app') {
+            if (state.failure === 'unreachable') throw new TypeError('fetch failed');
+            if (state.failure) return new Response(null, { status: state.failure });
+            if (state.failsWhileDeleting && await db.managedMachine.count({ where: { desired: 'delete' } })) return new Response(null, { status: 500 });
+            if (pathname === '/v2/sandboxes' && init?.method === 'POST') {
+                const sandboxID = `sandbox-${++state.created}`;
+                const { metadata } = JSON.parse(new TextDecoder().decode(init.body as Uint8Array));
+                sandboxes.set(sandboxID, { managedId: metadata['happier-managed-id'], state: 'running', guest: createHostedPlainGuest(homeId) });
+                return Response.json({ sandboxID });
+            }
+            if (pathname === '/v2/sandboxes') return Response.json([...sandboxes].map(([sandboxID, { managedId }]) =>
+                ({ sandboxID, metadata: { 'happier-managed-id': managedId } })));
+            const [, id = '', action] = /^(?:\/v2)?\/sandboxes\/([^/]+)(?:\/(\w+))?$/.exec(pathname) ?? [];
+            const sandbox = sandboxes.get(id);
+            if (!sandbox) return new Response(null, { status: 404 });
+            if (init?.method === 'DELETE') { sandboxes.delete(id); return new Response(null, { status: 204 }); }
+            if (action === 'pause') { sandbox.state = 'paused'; return new Response(null, { status: 204 }); }
+            if (action === 'timeout') return new Response(null, { status: 204 });
+            if (action === 'connect') { sandbox.state = 'running'; return Response.json({ sandboxID: id, envdAccessToken: 'guest-token' }); }
+            return Response.json({ sandboxID: id, state: sandbox.state, endAt: new Date(Date.now() + 300_000).toISOString(),
+                envdAccessToken: 'guest-token', metadata: { 'happier-managed-id': sandbox.managedId } });
+        }
+        const sandbox = sandboxes.get(/sandbox-\d+/.exec(hostname)?.[0] ?? '');
+        if (pathname !== '/process.Process/Start' || !sandbox) throw new Error(`Unexpected E2B request: ${String(url)}`);
+        const { process: command } = JSON.parse(new TextDecoder().decode((init?.body as Uint8Array).subarray(5)));
+        const stdout = await sandbox.guest.runE2b(command);
+        return new Response(Buffer.concat([frame({ event: { start: { pid: 1 } } }),
+            frame({ event: { data: { stdout: encodeBase64(new TextEncoder().encode(stdout), 'base64') } } }),
+            frame({ event: { end: { exited: true, exitCode: 0 } } }), frame({}, 2)]), { status: 200 });
+    };
+    return { request, sandboxes, calls, state };
+}
+
+const ref = { service: { pluginId: 'happier.machine.e2b', localId: 'e2b-account' }, accountId: 'my-e2b' };
+/** Connecting the same account again, for example with another team's key. */
+async function connectKey(accountId: string, token: string, expectedCredentialRevision: string | null) {
+    const written = await mutateQualifiedConnectedServiceCredential({ accountId, ref, expectedCredentialRevision, expectedConfigurationRevision: null, authenticationModeId: 'api-key',
+        content: { t: 'plain', v: { v: 1, values: { token } } }, metadata: { kind: 'token', scopes: [] } });
+    if (written.status !== 'written') throw new Error(`Connecting failed: ${written.status}`);
+    return written.credentialRevision;
+}
+
+/** A preset that allows one computer at a time, and the computer its first Run made and left behind. */
+async function createUsedComputer(connected = false) {
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const credentialRevision = connected ? await connectKey(account.id, 'provider-key', null) : null;
+    await db.serviceAccountToken.updateMany({ where: { accountId: account.id }, data: { updatedAt: new Date(Date.now() - 2 * 60 * 60_000) } });
+    const resourceId = randomUUID(), presetId = randomUUID();
+    await db.savedSecretResource.create({ data: { id: resourceId, ownerAccountId: account.id, displayName: 'E2B', kind: 'token', revision: 1,
+        encryptionMode: 'plain', storedContent: encodeSensitiveContentForAtRestStorage({ contentMode: 'plain',
+            keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'], contentSchema: SavedSecretResourceStoredContentV1Schema,
+            content: { t: 'plain', v: { ...(connected ? { v: 3, source: { kind: 'qualified-connected-account', ref } } : { v: 1, value: 'provider-key' }),
+                name: 'E2B', kind: 'token', hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_machine_wake' }] } } }) } });
+    const app = createAuthenticatedTestApp();
+    machinesRoutes(app);
+    await app.ready();
+    try {
+        const saved = await app.inject({ method: 'POST', url: '/v1/machines/presets/create', headers: { 'x-test-user-id': account.id }, payload: {
+            homeId, id: presetId, owner: { kind: 'account', accountId: account.id }, contentEncryptionMode: 'plain',
+            retention: { kind: 'unused', afterMs: 60_000, effect: 'stop' }, wakeOnAcceptedMessage: true, simultaneousLimit: { maximum: 1 },
+            content: { t: 'plain', v: { v: 1, name: 'E2B sandbox', hostedProviderSecretRef: { resourceId, resourceRevision: 1 },
+                ...withPreparedImage({ provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1, name: 'E2B sandbox',
+                    choices: { templateId: 'base', timeoutSeconds: 300 } }, { name: 'prepared', templateId: 'kept-image', buildId: 'build-1', launch: { templateId: 'kept-image', size: 'small' } }) } }, recipients: [] } });
+        expect(saved.statusCode, saved.body).toBe(200);
+    } finally { await app.close(); }
+    const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({ v: 2, templateVersion: 2, triggerEvidence: null,
+        workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+            inlineDefinition: { version: 1, blocks: [{ kind: 'action', id: 'notice', actionId: 'notifications.notify_me',
+                input: { message: { kind: 'literal', value: 'Run' } } }] } } }, presetTarget: { homeId, presetId } });
+    if (recipe.kind !== 'available') throw new Error('Recipe serialization failed');
+    const automation = await db.automation.create({ data: { accountId: account.id, name: 'E2B Run', enabled: true,
+        templateVersion: 2, templateCiphertext: recipe.serialized } });
+    const e2b = createE2bWeb();
+    const onError = vi.fn();
+    // A Home that has been listening for an hour may call a computer silent.
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() - 60 * 60_000 });
+    let worker: ReturnType<typeof startHostedPresetWorker>;
+    try { worker = startHostedPresetWorker({ redisEnabled: false, fetch: e2b.request, onError }); } finally { vi.useRealTimers(); }
+    const look = async () => { worker.wake(); await worker.settled(); };
+    const admitRun = async () => {
+        const now = new Date();
+        const admitted = await inTx(tx => admitAutomationRunTx({ tx, accountId: account.id, automationId: automation.id,
+            cause: { kind: 'manual', invokedAt: now.getTime() }, manualIdempotencyKey: randomUUID(), triggerEvidenceEnvelope: null, now }));
+        if (admitted.kind !== 'admitted') throw new Error('Run admission failed');
+        return admitted.run.id;
+    };
+    const runId = await admitRun();
+    await look();
+    if (onError.mock.calls.length) throw onError.mock.calls[0]![0];
+    const { machineId } = await db.automationRunAssignment.findFirstOrThrow({ where: { runId } });
+    await db.automationRun.update({ where: { id: runId }, data: { state: 'succeeded', workflowCustodyState: 'settled', finishedAt: new Date() } });
+    const { id: managedId } = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+    await db.managedMachine.update({ where: { id: managedId }, data: { createdAt: new Date(Date.now() - 60 * 60_000) } });
+    const read = () => db.managedMachine.findUniqueOrThrow({ where: { id: managedId } });
+    const setPower = async (intent: 'suspend' | 'resume') => {
+        await admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id, input: { action: 'machines.managed.power.set',
+            requestId: randomUUID(), input: { homeId, managedId, intent, when: 'now', expectedRevision: (await read()).intentRevision } } });
+        await worker.settled();
+    };
+    return { account, credentialRevision, presetId, managedId, machineId, e2b, onError, worker, look, admitRun, read, setPower,
+        /** Off, as idle Stop leaves it. */
+        async stop() {
+            await setPower('suspend');
+            await db.machine.update({ where: { id: machineId }, data: { active: false } });
+            expect(await read()).toMatchObject({ desired: 'stop', allocation: 'bound', observation: { power: 'stopped' } });
+        },
+        async hearNothing() {
+            await db.machine.update({ where: { id: machineId }, data: { active: false, lastActiveAt: new Date(Date.now() - 24 * 60 * 60_000) } });
+            await db.managedMachine.update({ where: { id: managedId }, data: { observation: { ...(await read()).observation as object, observedAt: Date.now() - 60 * 60_000 } } });
+            await look();
+        },
+        async sendMessage() {
+            await db.machine.update({ where: { id: machineId }, data: { operationProtocolCapabilitiesRevision: 1,
+                operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } } } });
+            const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain', active: false } });
+            expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId: account.id, sessionId: session.id, machineId, data: 'fixture-session-key' })))
+                .toMatchObject({ ok: true });
+            const sent = await enqueuePendingMessage({ actorUserId: account.id, authentication: createPresentUserSessionAccessAuthentication(),
+                sessionId: session.id, localId: randomUUID(), targetMachineId: machineId, requestedAction: { v: 1, kind: 'send_now' },
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Good morning' } } } });
+            expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true });
+            await worker.settled();
+            return session.id;
+        } };
+}
+
+it('gives a Run another computer when the provider no longer has the one it took', async () => {
+    const used = await createUsedComputer();
+    try {
+        await used.stop();
+        used.e2b.sandboxes.clear();
+        const runId = await used.admitRun();
+        await used.look();
+
+        expect(await used.read()).toMatchObject({ allocation: 'confirmed-absent', desired: 'delete' });
+        expect(await db.machine.findUniqueOrThrow({ where: { id: used.machineId } })).toMatchObject({ active: false });
+        // The preset allows one computer: the lost one no longer counts.
+        const next = await db.managedMachine.findFirstOrThrow({ where: { presetId: used.presetId, allocation: 'bound' } });
+        expect(next.id).not.toBe(used.managedId);
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId }, include: { assignments: true } }))
+            .toMatchObject({ errorCode: null, assignments: [{ machineId: next.enrolledMachineId }] });
+        expect([...used.e2b.sandboxes.keys()]).toEqual(['sandbox-2']);
+    } finally { await used.worker.stop(); }
+}, 120_000);
+
+it('gives a Run another computer when deleting the lost one first fails', async () => {
+    const used = await createUsedComputer();
+    try {
+        await used.stop();
+        used.e2b.sandboxes.clear();
+        used.e2b.state.failsWhileDeleting = true;
+        const runId = await used.admitRun();
+        await used.look();
+        expect(await used.read()).toMatchObject({ allocation: 'bound', desired: 'delete' });
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId } })).toMatchObject({ state: 'queued', errorCode: null });
+        used.e2b.state.failsWhileDeleting = false;
+        // The Home's next retry ends the deletion, the one after that makes the Run's new computer.
+        await used.look();
+        await used.look();
+        expect(await used.read()).toMatchObject({ allocation: 'confirmed-absent' });
+        const next = await db.managedMachine.findFirstOrThrow({ where: { presetId: used.presetId, allocation: 'bound' } });
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId }, include: { assignments: true } }))
+            .toMatchObject({ errorCode: null, assignments: [{ machineId: next.enrolledMachineId }] });
+    } finally { await used.worker.stop(); }
+}, 120_000);
+
+it.each(['same', 'another'] as const)('with a connected account, a missing computer counts as deleted only under the key it was made with: %s key', async key => {
+    const used = await createUsedComputer(true);
+    try {
+        await used.stop();
+        if (key === 'another') await connectKey(used.account.id, 'key-of-another-team', used.credentialRevision);
+        // Checking a working account, as ordinary use does, doesn't replace its key.
+        else expect(await mutateQualifiedConnectedServiceCredentialHealth({ accountId: used.account.id, ref, expectedCredentialRevision: used.credentialRevision!,
+            expectedConfigurationRevision: null, health: { v: 1, status: 'connected', reconnectRequired: false } })).toMatchObject({ status: 'written' });
+        used.e2b.sandboxes.clear();
+        const runId = await used.admitRun();
+        await used.look();
+        const run = await db.automationRun.findUniqueOrThrow({ where: { id: runId }, include: { assignments: true } });
+        if (key === 'same') {
+            expect(await used.read()).toMatchObject({ allocation: 'confirmed-absent' });
+            expect(run).toMatchObject({ errorCode: null, assignments: [{ machineId: expect.any(String) }] });
+        } else {
+            expect(await used.read()).toMatchObject({ allocation: 'bound', archivedAt: null });
+            expect((await used.read()).desired).not.toBe('delete');
+            expect(run).toMatchObject({ state: 'failed', errorCode: 'resource_absent_under_current_key', assignments: [] });
+            expect(used.e2b.state.created).toBe(1);
+            expect(used.e2b.calls.filter(call => call.startsWith('DELETE'))).toEqual([]);
+        }
+    } finally { await used.worker.stop(); }
+}, 120_000);
+
+it('gives a Run another computer when the one it waits for went silent because it is gone', async () => {
+    const used = await createUsedComputer();
+    try {
+        await db.machine.update({ where: { id: used.machineId }, data: { active: true, lastActiveAt: new Date(), managedActivityKind: 'idle', managedActivityIdleSince: new Date() } });
+        await used.look();
+        await db.machine.update({ where: { id: used.machineId }, data: { active: false } });
+        // The Run took it while it was on; then somebody deleted it.
+        const runId = await used.admitRun();
+        await db.managedMachine.update({ where: { id: used.managedId }, data: { admittedActionRequestId: runId, desired: 'start' } });
+        used.e2b.sandboxes.clear();
+        await used.hearNothing();
+        await used.look();
+        const next = await db.managedMachine.findFirstOrThrow({ where: { presetId: used.presetId, allocation: 'bound' } });
+        expect(await used.read()).toMatchObject({ allocation: 'confirmed-absent' });
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId }, include: { assignments: true } }))
+            .toMatchObject({ errorCode: null, assignments: [{ machineId: next.enrolledMachineId }] });
+    } finally { await used.worker.stop(); }
+}, 120_000);
+
+it.each(['start', 'stop', 'silence', 'message', 'renewal'] as const)('records a computer the provider no longer has as deleted at the next %s, and asks no more', async occasion => {
+    const used = await createUsedComputer();
+    try {
+        if (occasion === 'start' || occasion === 'message') await used.stop();
+        used.e2b.sandboxes.clear();
+        let sessionId: string | undefined;
+        if (occasion === 'start') await used.setPower('resume');
+        else if (occasion === 'stop') await used.setPower('suspend');
+        else if (occasion === 'silence') await used.hearNothing();
+        else if (occasion === 'message') sessionId = await used.sendMessage();
+        else {
+            // A Home that has just started renews every computer that is on.
+            await used.worker.stop();
+            const restarted = startHostedPresetWorker({ redisEnabled: false, fetch: used.e2b.request, onError: used.onError });
+            try { await restarted.settled(); } finally { await restarted.stop(); }
+        }
+        expect(await used.read()).toMatchObject({ allocation: 'confirmed-absent', desired: 'delete' });
+        expect(await db.machine.findUniqueOrThrow({ where: { id: used.machineId } })).toMatchObject({ active: false });
+        // The message says that its computer did not start.
+        if (sessionId) expect(await db.session.findUniqueOrThrow({ where: { id: sessionId } })).toMatchObject({ pendingActivationStatus: 'failed' });
+        const asked = used.e2b.calls.length;
+        if (occasion !== 'renewal') await used.look();
+        expect(used.e2b.calls).toHaveLength(asked);
+        expect(used.e2b.state.created).toBe(1);
+    } finally { await used.worker.stop(); }
+}, 120_000);
+
+it.each([401, 500, 'unreachable'] as const)('keeps a computer when the provider answers %s', async failure => {
+    const used = await createUsedComputer();
+    try {
+        await used.stop();
+        used.e2b.state.failure = failure;
+        const runId = await used.admitRun();
+        await used.look();
+        await db.automationRun.update({ where: { id: runId }, data: { state: 'cancelled', workflowCustodyState: 'settled', finishedAt: new Date() } });
+        await used.look();
+        await used.setPower('resume');
+        await used.look();
+        expect(await used.read()).toMatchObject({ allocation: 'bound', archivedAt: null });
+        expect((await used.read()).desired).not.toBe('delete');
+        expect(used.e2b.state.created).toBe(1);
+
+        used.e2b.state.failure = undefined;
+        await used.look();
+        await used.setPower('resume');
+        expect(await used.read()).toMatchObject({ allocation: 'bound', desired: 'start', observation: { power: 'running' } });
+        expect([...used.e2b.sandboxes.values()]).toMatchObject([{ state: 'running' }]);
+    } finally { await used.worker.stop(); }
+}, 120_000);

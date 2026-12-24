@@ -635,7 +635,7 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
         let createdForSeconds: number | undefined;
         const renewedForSeconds: number[] = [];
         let refuseResume = false;
-        let refusePower: 401 | 404 | undefined;
+        let refuseKey = false;
         let loseResumeAnswer = false;
         let duringPause: (() => Promise<void>) | undefined;
         let duringResume: (() => Promise<void>) | undefined;
@@ -643,8 +643,8 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
         const fakeE2bFetch = vi.fn<typeof fetch>(async (url, init) => {
             const location = new URL(String(url));
             calls.push(location.href);
-            if (refusePower && location.origin === 'https://api.e2b.app') return location.pathname === '/v2/sandboxes'
-                ? Response.json([]) : new Response(null, { status: refusePower });
+            if (refuseKey && location.origin === 'https://api.e2b.app') return location.pathname === '/v2/sandboxes'
+                ? Response.json([]) : new Response(null, { status: 401 });
             if (deleted && location.origin === 'https://api.e2b.app' && location.pathname === '/v2/sandboxes'
                 && init?.method === 'GET') return Response.json([]);
             if (recoverSubmitted && location.origin === 'https://api.e2b.app'
@@ -1075,14 +1075,6 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
                 worker.wake();
                 await worker.settled();
                 expect(await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({ desired: 'stop', archivedAt: null });
-                // Somebody deleted it at the provider: the Run says so, and the Home doesn't keep asking for it.
-                refusePower = 404;
-                const gone = await admitLater();
-                worker.wake();
-                await worker.settled();
-                expect(await db.automationRun.findUniqueOrThrow({ where: { id: gone.run.id } })).toMatchObject({ state: 'failed', errorCode: 'e2b_resource_absent' });
-                expect(await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({ desired: 'stop', observation: { power: 'stopped' } });
-                refusePower = undefined;
                 errorsBeforeStop = onError.mock.calls.length;
                 const next = await admitLater();
                 worker.wake();
@@ -1170,16 +1162,14 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
                 await worker.settled();
                 expect(sandboxState).toBe('paused');
                 loseResumeAnswer = false;
-                // Deleted at the provider, or the key no longer works: nothing was started, so nothing is asked again and again.
-                for (const status of [404, 401] as const) {
-                    refusePower = status;
-                    expect(await setPower('resume')).toMatchObject({ desired: 'stop', observation: { power: 'stopped' } });
-                    const asked = calls.length;
-                    worker.wake();
-                    await worker.settled();
-                    expect(calls.length).toBe(asked);
-                }
-                refusePower = undefined;
+                // The key no longer works: nothing was started, so nothing is asked again and again.
+                refuseKey = true;
+                expect(await setPower('resume')).toMatchObject({ desired: 'stop', observation: { power: 'stopped' } });
+                const asked = calls.length;
+                worker.wake();
+                await worker.settled();
+                expect(calls.length).toBe(asked);
+                refuseKey = false;
                 await setPower('resume');
                 expect(sandboxState).toBe('running');
                 // Start pressed while it is being stopped, and Stop pressed while it is being started: the last one counts.

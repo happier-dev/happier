@@ -433,6 +433,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             unreadTitle: ({ name }: { name: string }) => `現在 ${name} を確認できません`,
             unreadCause: "現在、状態を読み取れません。コンピューターはまだ存在している可能性があり、実行中は課金される場合があります。",
             homePreparesFiles: "Home はまだインストール用ファイルを準備しています。数分後にもう一度お試しください。",
+            absentUnderCurrentKey: "プロバイダーでこのマシンが見つかりません。マシンの作成後にキーが変更された可能性があります。以前のキーに戻すか、マシンを削除してください。",
             earlierNotEnded: "前回の試行を終了できなかったため、新しい送信は行われていません。もう一度お試しください。",
             stoppedTitle: ({ name }: { name: string }) => `${name} の起動を停止しました`,
             stoppedCause: "コンピューターはまだ存在しています。",

@@ -1,5 +1,6 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { executeManagedMachineDeleteIntent } from '@happier-dev/cli-common/machines/managed';
+import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import { hydrateManagedOpaquePresetMachineV1, prepareManagedOpaquePresetReportV1 } from '@happier-dev/cli-common/machines/managed/presetAcquire';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { HOSTED_SANDBOX_DELETE_AFTER_MS, isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -331,6 +332,42 @@ export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: 
     }
     if (cleanupTerminalDue) return await retireUnreachableCleanup(cleanup.intentRevision);
     return false;
+}
+
+/** The provider itself said that this computer no longer exists. No answer, a refused key or a provider error is never this. */
+export class HostedMachineGoneError extends ManagedMachineNativeRefusal {
+    constructor(readonly managedId: string, cause?: unknown) { super('resource_absent', undefined, undefined, undefined, cause); }
+}
+
+/**
+ * Records a computer its provider no longer has the way a confirmed Delete does, so nothing asks for it again.
+ * A Run that still waited for it is let go first, to get another computer.
+ */
+export async function settleGoneHostedMachine(managedId: string, io: CleanupIO & Readonly<{
+    destroyHostedMachine?: (row: StoredManagedMachine, io: CleanupIO) => Promise<boolean>;
+}>): Promise<Readonly<{ settled: boolean; waitingRunId?: string }>> {
+    const released = await inTx(async tx => {
+        const row = await tx.managedMachine.findUnique({ where: { id: managedId } });
+        if (!row || row.archivedAt !== null) return null;
+        const waiting = await tx.automationRun.count({ where: { id: row.admittedActionRequestId, state: 'queued',
+            claimedByMachineId: null, assignments: { none: {} } } }) === 1;
+        return waiting ? { waitingRunId: row.admittedActionRequestId, row: await tx.managedMachine.update({ where: { id: managedId }, data: {
+            admittedActionRequestId: randomUUID(),
+            ...(row.desired === 'delete' ? {} : { desired: 'stop', desiredWhen: 'now', intentRevision: { increment: 1 } }),
+        } }) } : { row };
+    });
+    if (!released) return { settled: false };
+    const { row, waitingRunId } = released;
+    const run = waitingRunId === undefined ? {} : { waitingRunId };
+    if (row.allocation === 'confirmed-absent') return { settled: true, ...run };
+    try {
+        return { settled: await (io.destroyHostedMachine ?? destroyHostedPresetMachine)(row, io), ...run };
+    } catch (error) {
+        // Another Run took it in between: that one finds it gone as well and settles it.
+        const current = await db.managedMachine.findUnique({ where: { id: managedId }, select: { admittedActionRequestId: true } });
+        if (current?.admittedActionRequestId !== row.admittedActionRequestId) return { settled: true, ...run };
+        throw error;
+    }
 }
 
 /** Reconcile an unresolved acquisition after its Run ends without acquiring again. */

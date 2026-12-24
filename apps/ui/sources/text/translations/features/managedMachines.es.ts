@@ -433,6 +433,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             unreadTitle: ({ name }: { name: string }) => `Ahora no se puede comprobar ${name}`,
             unreadCause: "Ahora no se puede leer su estado. El equipo puede seguir existiendo y facturar mientras funcione.",
             homePreparesFiles: "Home todavía está preparando los archivos de instalación. Inténtalo de nuevo en unos minutos.",
+            absentUnderCurrentKey: "El proveedor no encuentra esta máquina, pero la clave puede haber cambiado desde que se creó. Vuelve a poner la clave anterior o elimina la máquina.",
             earlierNotEnded: "No se pudo terminar el intento anterior, así que no se envió nada nuevo. Inténtalo de nuevo.",
             stoppedTitle: ({ name }: { name: string }) => `Detuviste el inicio de ${name}`,
             stoppedCause: "El equipo sigue existiendo.",

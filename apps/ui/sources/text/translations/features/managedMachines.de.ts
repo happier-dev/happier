@@ -433,6 +433,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             unreadTitle: ({ name }: { name: string }) => `${name} lässt sich gerade nicht prüfen`,
             unreadCause: "Der Zustand ist gerade nicht lesbar. Der Computer existiert vielleicht noch und kann Kosten verursachen, solange er läuft.",
             homePreparesFiles: "Home bereitet die Installationsdateien noch vor. Versuch es in ein paar Minuten erneut.",
+            absentUnderCurrentKey: "Der Anbieter findet diesen Rechner nicht, aber der Schlüssel kann sich geändert haben, seit der Rechner erstellt wurde. Setze den früheren Schlüssel wieder ein oder lösche den Rechner.",
             earlierNotEnded: "Der vorige Versuch ließ sich nicht beenden, deshalb wurde nichts Neues gesendet. Versuch es erneut.",
             stoppedTitle: ({ name }: { name: string }) => `Du hast den Start von ${name} gestoppt`,
             stoppedCause: "Der Computer existiert noch.",
