@@ -26,7 +26,7 @@ import { SessionGuardNoticeStateV1Schema } from '@happier-dev/protocol/machines/
 import { SessionTerminalControlServiceabilityV1Schema } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
 import { ExternalAgentObservationSnapshotV1Schema } from '@happier-dev/protocol/sessions/external/externalAgentObservationV1';
 import { SessionUsageLimitRecoveryDisplayV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
-import { SessionOwnerDisplayV1Schema, SessionSharedDisplayV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
+import { HomeSessionLifecycleReasonSchema, SessionOwnerDisplayV1Schema, SessionSharedDisplayV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { PendingActivationAuthorizationV1Schema, PendingActivationFailureDetailsV1Schema } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { PluginUiTargetedContributionsV1Schema, type PluginUiTargetedContributionsV1 } from '@happier-dev/protocol/plugins/ui';
 import { z } from 'zod/mini';
@@ -428,6 +428,8 @@ export const SessionListCacheEntryV1Schema = z.object({
     pendingVersion: z.optional(z.number().check(z.int(), z.nonnegative())),
     pendingActivationAuthorization: zMini.optional(zMini.nullable(PendingActivationAuthorizationV1Schema)),
     pendingActivationFailureDetails: zMini.optional(zMini.nullable(PendingActivationFailureDetailsV1Schema)),
+    // Why the Home ended the Session. `updatedAt` orders it, so the two are saved together.
+    lifecycleStateReason: zMini.optional(HomeSessionLifecycleReasonSchema),
     latestTurnStatus: zMini.optional(zMini.nullable(PrimaryTurnStatusV1Schema)),
     latestTurnStatusObservedAt: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
     lastRuntimeIssue: zMini.optional(zMini.nullable(SessionRuntimeIssueV1Schema)),

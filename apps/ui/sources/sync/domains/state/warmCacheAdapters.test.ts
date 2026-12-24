@@ -22,6 +22,7 @@ import { SessionGuardStateV1StoredSchema } from '@happier-dev/protocol/machines/
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { SessionViewerProjectionV1Schema } from '@happier-dev/protocol/sessions/personal/viewer';
 import { createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { reconcileSessionLifecycleProjection } from '@/sync/domains/session/sessionLifecycleProjection';
 
 function makeWindowRenderable(id: string, meaningfulActivityAt: number): SessionListRenderableSession {
     return {
@@ -101,6 +102,21 @@ describe('warmCacheAdapters', () => {
             expect(restored && hasCurrentSessionListDisplayMetadata({ ...restored, metadataVersion: observedMetadataVersion })).toBe(false);
             expect(restored).not.toHaveProperty('agentState');
         }
+    });
+
+    it('still knows after a reload why the Home ended a Session', () => {
+        // The live update carries its own, later time than the row the Home reads back.
+        const live = createSessionListRenderableSessionFixture({ active: false, activeAt: 100, updatedAt: 200 });
+        const known = buildSessionListCacheEntriesFromRenderables({ [live.id]: live });
+        const ended = { ...live, lifecycleStateReason: 'machine_access_withdrawn' as const };
+        const saved = buildSessionListCacheEntriesFromRenderables({ [live.id]: ended }, known)[live.id];
+        const restored = buildSessionListRenderableFromCacheEntry(SessionListCacheEntryV1Schema.parse(JSON.parse(JSON.stringify(saved))));
+
+        expect(reconcileSessionLifecycleProjection(restored, { ...ended, updatedAt: 150 }).lifecycleStateReason)
+            .toBe('machine_access_withdrawn');
+        // Running again clears it, as in the open page.
+        expect(reconcileSessionLifecycleProjection(restored, { ...live, active: true, activeAt: 300, updatedAt: 300 })
+            .lifecycleStateReason).toBeUndefined();
     });
 
     it('restores admitted shared display with only a readable summary', () => {

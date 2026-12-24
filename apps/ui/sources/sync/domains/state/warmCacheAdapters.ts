@@ -142,6 +142,7 @@ function areSessionListCacheEntriesEqual(
         && nextEntry.pendingVersion === previousEntry.pendingVersion
         && areCacheJsonValuesEqual(nextEntry.pendingActivationAuthorization ?? null, previousEntry.pendingActivationAuthorization ?? null)
         && areCacheJsonValuesEqual(nextEntry.pendingActivationFailureDetails ?? null, previousEntry.pendingActivationFailureDetails ?? null)
+        && nextEntry.lifecycleStateReason === previousEntry.lifecycleStateReason
         && (nextEntry.latestTurnStatus ?? null) === (previousEntry.latestTurnStatus ?? null)
         && (nextEntry.latestTurnStatusObservedAt ?? null) === (previousEntry.latestTurnStatusObservedAt ?? null)
         && areCacheJsonValuesEqual(nextEntry.lastRuntimeIssue ?? null, previousEntry.lastRuntimeIssue ?? null)
@@ -284,6 +285,7 @@ export function buildSessionListRenderableFromCacheEntry(entry: SessionListCache
         } : null,
         thinking: false,
         thinkingAt: 0,
+        lifecycleStateReason: entry.lifecycleStateReason,
         latestTurnStatus: entry.latestTurnStatus ?? null,
         latestTurnStatusObservedAt: normalizeNonNegativeNumber(entry.latestTurnStatusObservedAt),
         lastRuntimeIssue: entry.lastRuntimeIssue ?? null,
@@ -432,6 +434,7 @@ export function buildSessionListCacheEntryFromRenderable(
         pendingVersion: session.pendingVersion,
         pendingActivationAuthorization: session.pendingActivationAuthorization ?? null,
         pendingActivationFailureDetails: session.pendingActivationFailureDetails ?? null,
+        ...(session.lifecycleStateReason ? { lifecycleStateReason: session.lifecycleStateReason } : {}),
         latestTurnStatus: session.latestTurnStatus ?? null,
         latestTurnStatusObservedAt: normalizeNonNegativeNumber(session.latestTurnStatusObservedAt),
         lastRuntimeIssue: session.lastRuntimeIssue ?? null,
