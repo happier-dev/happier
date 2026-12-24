@@ -668,6 +668,9 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     try {
       await observe({ ...written('from-the-app', 'Sent in the app'), promptSource: 'sdk' });
       await observe(typed('second', 'Second message'));
+      // Some rows of newer Claude versions leave out `origin`.
+      await observe({ ...written('third', 'Third message'), promptSource: 'typed', turnOrigin: 'human' });
+      await observe({ ...written('scheduled', 'Not typed'), promptSource: 'typed', turnOrigin: 'scheduled' });
       await observe({ ...typed('child', 'Not typed'), isSidechain: true });
       await observe(written('interruption', [{ type: 'text', text: '[Request interrupted by user]' }]));
       await observe({ type: 'attachment', uuid: 'queued', parentUuid: 'second', isSidechain: false, attachment: {
@@ -675,6 +678,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       expect(published).toEqual([
         expect.objectContaining({ kind: 'transcript-message-committed', role: 'user', text: 'Second message',
           messageId: 'claude-jsonl:main:user:second', emittedAtMs: Date.parse('2026-12-24T00:00:00.000Z') }),
+        expect.objectContaining({ kind: 'transcript-message-committed', role: 'user', text: 'Third message' }),
         expect.objectContaining({ kind: 'transcript-message-committed', role: 'user', text: 'Typed while Claude worked',
           messageId: 'claude-jsonl:main:attachment:queued' }),
       ]);

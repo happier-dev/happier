@@ -951,10 +951,10 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
         /** A task ends while Claude works: Claude reads the notice in the running turn, without a hook. */
         toldMeanwhile: (taskId: string, parentUuid: string) => row({ type: 'attachment', uuid: `told-${taskId}`, parentUuid,
           attachment: { type: 'queued_command', commandMode: 'task-notification', origin: { kind: 'task-notification' }, prompt: notice(taskId) } }),
-        /** Somebody types in Claude's terminal. Claude marks text the host pasted there the same way. */
+        /** Somebody types in Claude's terminal. Claude marks text the host pasted there the same way. Newer versions can leave out `origin`. */
         typedHook: (text: string, id = text) => hook({ hook_event_name: 'UserPromptSubmit', prompt_id: `typed-${id}`, prompt: text }),
         typedRow: (text: string, id = text, turnOrigin = 'human') => row({ type: 'user', uuid: `typed-${id}`, promptId: `typed-${id}`,
-          origin: { kind: 'human' }, promptSource: 'typed', turnOrigin, message: { role: 'user', content: text } }),
+          promptSource: 'typed', turnOrigin, message: { role: 'user', content: text } }),
         typed: () => events.flatMap(event => event.kind === 'turn-progress' && event.typedInTerminal ? [event.turnId] : []),
         failsToPaste: () => vi.mocked(ctx.agentRuntime.terminalHost.injectUserPrompt).mockResolvedValueOnce({ status: 'failed', reason: 'host_unavailable',
           phase: 'during_write', duplicateRisk: 'possible', recoverable: true } as never),

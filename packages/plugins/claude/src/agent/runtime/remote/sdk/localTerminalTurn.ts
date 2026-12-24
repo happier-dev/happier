@@ -14,13 +14,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** The message a person typed in Claude's own terminal. Claude marks only those rows as human. */
+/**
+ * The message a person typed in Claude's own terminal. Claude marks those rows with a human
+ * `origin`; some rows of newer versions leave it out and only name the prompt and turn source.
+ */
 export function readClaudeTypedPrompt(row: unknown, sessionId: string): Extract<ClaudeHistoricalSourceEvent, { kind: 'transcript-user-text' }> | null {
     if (!isRecord(row)) return null;
     const attachment = isRecord(row.attachment) ? row.attachment : null;
     const origin = row.origin ?? attachment?.origin;
     const classification = classifyClaudeNativeTranscriptRow(row);
-    if (!isRecord(origin) || origin.kind !== 'human' || classification.sidechain) return null;
+    const typed = isRecord(origin) ? origin.kind === 'human'
+        : origin === undefined && row.promptSource === 'typed' && row.turnOrigin === 'human';
+    if (!typed || classification.sidechain) return null;
     const { content } = classification;
     const text = attachment?.type === 'queued_command' ? attachment.prompt
         : content.kind === 'message' || content.kind === 'slash_command' ? content.text : null;
