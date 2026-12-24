@@ -168,8 +168,8 @@ describe('declared setting Action writer', () => {
             const { WorkspaceRouteBody } = await import('@/app/(app)/settings/connected-services/pools');
             const { AuthProvider } = await import('@/auth/context/AuthContext');
             const screen = await renderScreen(<AuthProvider initialCredentials={account.credentials}><WorkspaceRouteBody /></AuthProvider>);
-            expect(screen.findByTestId('multi-provider-pool:name')?.props.value).toBe('Work routes');
-            expect(screen.findByTestId('multi-provider-pool:default-picker')).not.toBeNull();
+            await waitForHomeGovernance(() => expect(screen.findByTestId('multi-provider-pool:name')?.props.value).toBe('Work routes'));
+            await waitForHomeGovernance(() => expect(screen.findByTestId('multi-provider-pool:default-switch'), screen.getTextContent()).not.toBeNull());
         } finally {
             await account.dispose();
         }
@@ -997,14 +997,14 @@ describe('declared setting Action writer', () => {
             expect(Modal.alert).not.toHaveBeenCalled();
         } finally { standardCleanup(); await account.dispose(); }
     });
-    it('admits Profiles and other direct Account preferences at the shared settings ingress', async () => {
+    it('admits direct Account preferences at the shared settings ingress', async () => {
         const account = await createSecretSettingsTestHarness({ settings: settingsParse({
-            useProfiles: false, useMachinePickerSearch: false, analyticsOptOut: false, sessionTmuxTmpDir: '/custom/tmp',
+            usePathPickerSearch: false, useMachinePickerSearch: false, analyticsOptOut: false, sessionTmuxTmpDir: '/custom/tmp',
             actionsSettingsV1: { v: 1, actions: { 'settings.set': { disabledSurfaces: ['ui'] } } },
         }) });
-        let profile: ReturnType<typeof useSettingMutable<'useProfiles'>> | undefined;
+        let profile: ReturnType<typeof useSettingMutable<'usePathPickerSearch'>> | undefined;
         let apply: ReturnType<typeof useApplySettings> | undefined;
-        function Probe() { profile = useSettingMutable('useProfiles'); apply = useApplySettings(); return null; }
+        function Probe() { profile = useSettingMutable('usePathPickerSearch'); apply = useApplySettings(); return null; }
         try {
             await renderScreen(<Probe />);
             await act(async () => {
@@ -1012,15 +1012,15 @@ describe('declared setting Action writer', () => {
                 await expect(apply!({ useMachinePickerSearch: true, analyticsOptOut: true }))
                     .rejects.toMatchObject({ code: 'action_disabled' });
             });
-            expect(storage.getState().settings).toMatchObject({ useProfiles: false, useMachinePickerSearch: false, analyticsOptOut: false });
+            expect(storage.getState().settings).toMatchObject({ usePathPickerSearch: false, useMachinePickerSearch: false, analyticsOptOut: false });
             expect(account.settingsWrites).toEqual([]);
             await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings,
                 actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
             })); });
             const retained = profile![1];
-            await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings, useProfiles: true })); });
+            await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings, usePathPickerSearch: true })); });
             await act(async () => { retained(current => !current); });
-            await act(async () => { await vi.waitFor(() => expect(account.persistedSettings.useProfiles).toBe(false)); });
+            await act(async () => { await vi.waitFor(() => expect(account.persistedSettings.usePathPickerSearch).toBe(false)); });
             await act(async () => { await apply!({ useMachinePickerSearch: true, analyticsOptOut: true, sessionTmuxTmpDir: null }); });
             await act(async () => { await vi.waitFor(() => expect(account.persistedSettings).toMatchObject({ useMachinePickerSearch: true, analyticsOptOut: true, sessionTmuxTmpDir: null })); });
             const writes = account.settingsWrites.length;
@@ -1029,51 +1029,51 @@ describe('declared setting Action writer', () => {
             await act(async () => {
                 // The Action consumer must reject malformed runtime values, rather than storage coercing them.
                 // @ts-expect-error Deliberate runtime boundary input with the wrong scalar type.
-                await expect(apply!({ useProfiles: 'true' })).rejects.toMatchObject({ code: 'invalid_setting_value' });
+                await expect(apply!({ usePathPickerSearch: 'true' })).rejects.toMatchObject({ code: 'invalid_setting_value' });
             });
-            expect(account.persistedSettings.useProfiles).toBe(false);
+            expect(account.persistedSettings.usePathPickerSearch).toBe(false);
             expect(account.settingsWrites).toHaveLength(writes);
             await act(async () => {
-                await expect(apply!({ useProfiles: undefined })).rejects.toMatchObject({ code: 'invalid_setting_value' });
+                await expect(apply!({ usePathPickerSearch: undefined })).rejects.toMatchObject({ code: 'invalid_setting_value' });
             });
-            expect(account.persistedSettings.useProfiles).toBe(false);
+            expect(account.persistedSettings.usePathPickerSearch).toBe(false);
             expect(account.settingsWrites).toHaveLength(writes);
             account.setRejectSettingsWrites(true);
             // A whole value that did not get through yet waits on this device instead of failing the press.
-            await act(async () => { await apply!({ useProfiles: true }); });
-            expect(account.persistedSettings.useProfiles).toBe(false);
-            expect(storage.getState().settings.useProfiles).toBe(true);
+            await act(async () => { await apply!({ usePathPickerSearch: true }); });
+            expect(account.persistedSettings.usePathPickerSearch).toBe(false);
+            expect(storage.getState().settings.usePathPickerSearch).toBe(true);
             account.setRejectSettingsWrites(false);
-            await act(async () => { await vi.waitFor(() => expect(account.persistedSettings.useProfiles).toBe(true)); });
+            await act(async () => { await vi.waitFor(() => expect(account.persistedSettings.usePathPickerSearch).toBe(true)); });
         } finally { standardCleanup(); await account.dispose(); }
     });
     it('preserves JSON values, equivalent aliases and incumbent sparse writes without reviving a retired ingress', async () => {
         const features = createRootLayoutFeaturesResponse();
         expect(tryWriteServerEnabledBitInPlace(features, 'connectedServices.quotas', true)).toBe(true);
         const account = await createSecretSettingsTestHarness({ features, settings: settingsParse({
-            useProfiles: false, sessionUsageGaugeLabels: false,
+            usePathPickerSearch: false, sessionUsageGaugeLabels: false,
             actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
         }) });
         let apply: ReturnType<typeof useApplySettings> | undefined;
         function Probe() { apply = useApplySettings(); return null; }
         try {
             const screen = await renderScreen(<Probe />);
-            await act(async () => { await apply!({ useProfiles: true, sessionListLayoutV1: 'recent_activity',
+            await act(async () => { await apply!({ usePathPickerSearch: true, sessionListLayoutV1: 'recent_activity',
                 usageCoachPreferencesV1: settingsParse({ usageCoachPreferencesV1: { modelSuggestion: 'off' } }).usageCoachPreferencesV1,
                 sessionUsageGaugeLabels: true }); });
             await act(async () => { await vi.waitFor(() => expect(account.persistedSettings).toMatchObject({
-                useProfiles: true, sessionListLayoutV1: 'recent_activity', usageCoachPreferencesV1: { modelSuggestion: 'off' }, sessionUsageGaugeLabels: true,
+                usePathPickerSearch: true, sessionListLayoutV1: 'recent_activity', usageCoachPreferencesV1: { modelSuggestion: 'off' }, sessionUsageGaugeLabels: true,
             })); });
             const retained = apply!;
             const writes = account.settingsWrites.length;
             await act(async () => { screen.tree.update(<></>); });
             await act(async () => {
-                await expect(retained({ useProfiles: false })).rejects.toMatchObject({ code: 'action_account_scope_changed' });
+                await expect(retained({ usePathPickerSearch: false })).rejects.toMatchObject({ code: 'action_account_scope_changed' });
             });
-            expect(account.persistedSettings.useProfiles).toBe(true);
-            expect(storage.getState().settings.useProfiles).toBe(true);
+            expect(account.persistedSettings.usePathPickerSearch).toBe(true);
+            expect(storage.getState().settings.usePathPickerSearch).toBe(true);
             expect(account.settingsWrites).toHaveLength(writes);
-            const updater = vi.fn(() => ({ useProfiles: false }));
+            const updater = vi.fn(() => ({ usePathPickerSearch: false }));
             await act(async () => { storage.setState({ settingsScope: { serverId: account.scope.serverId, accountId: 'another-account' } }); });
             await act(async () => {
                 await expect(retained(updater)).rejects.toMatchObject({ code: 'action_account_scope_changed' });

@@ -1,12 +1,12 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createDeferred, createMachineFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, type createMachineFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createServerScopedMachineRpcBoundaryMock } from '@/dev/testkit/mocks/serverScopedRpc';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
+import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
+import { createAnsweredMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
-import { ApprovalRequestSchema} from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { type DaemonTerminalEnsureResponse } from '@happier-dev/protocol/daemon/terminal';
 import type { TerminalStreamReadResponse } from '@happier-dev/protocol/terminal/stream';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -51,7 +51,8 @@ let serverId: string;
 describe('Agent sign-in terminal lifecycle on web', () => {
     beforeEach(async () => {
         await home.reset();
-        serverId = await home.addHome({ name: 'Sign-in terminal', serverUrl: 'https://fixture.invalid', accountId: 'fixture-account' });
+        serverId = await home.addHome({ name: 'Sign-in terminal', serverUrl: 'https://fixture.invalid', accountId: 'fixture-account',
+            terminalByteStreamEnabled: true });
         vi.useFakeTimers();
         boundary.rpc.mockReset();
         boundary.confirm.mockReset(); boundary.confirm.mockResolvedValue(true);
@@ -72,11 +73,15 @@ describe('Agent sign-in terminal lifecycle on web', () => {
         const laterStream = createDeferred<TerminalStreamReadResponse>();
         let streamRead = false;
         let acquiredTerminalId: string | null = null;
-        const machine = createMachineFixture({ id: machineId, activeAt: Date.now(), ...machineOverrides });
+        // The Home has answered for this Machine, so an inactive one is known to be off rather than not yet known.
+        const machine = createAnsweredMachineFixture({ id: machineId, activeAt: Date.now(), ...machineOverrides });
         getStorage().setState({ machines: { [machineId]: machine },
             machineListByServerId: { [serverId]: [machine] },
             machineListStatusByServerId: { [serverId]: 'idle' } });
-        observeMachinePresenceForTest({ serverId, accountId: 'fixture-account' }, [machineId]);
+        // The Home answers for this Machine when an Action asks whose it is.
+        const row = createPlainMachineRowFixture({ id: machineId, accountId: 'fixture-account', machine });
+        home.answer(serverId, `GET /v1/machines/${machineId}`, { body: { machine: row } });
+        if (machine.active) observeMachinePresenceForTest({ serverId, accountId: 'fixture-account' }, [machineId]);
         boundary.rpc.mockImplementation(async ({ method }: { method: string }) => {
             if (method === 'daemon.agents.signIn.prepare') return { method: 'native', launch: { kind: 'agent_login', agentId: 'codex' } };
             if (method === 'daemon.terminal.ensure') {
@@ -131,20 +136,12 @@ describe('Agent sign-in terminal lifecycle on web', () => {
         const onClose = vi.fn();
         const screen = await renderTerminal({ ...target, layout: 'pane', onClose });
         expect(screen.find((node) => Boolean(node.props.session)).props.session).toMatchObject({ phase: 'waiting', failure: null });
-        // Cancel is direct by default. An explicit Account policy owns the
-        // rejection path through its durable approval, rather than a leaf dialog.
+        // Cancel is direct by default. An explicit Account policy asks first, and the person answers right there.
         await home.requireUiApproval(serverId, 'machines.agents.signIn.cancel');
+        const confirmation = holdNativeConfirmation();
         await screen.pressByTestIdAsync('agent-sign-in-terminal-close');
-        const artifact = await waitForHomeGovernance(() => {
-            const pending = home.artifacts(serverId).list()[0];
-            expect(pending).toBeDefined();
-            return pending!;
-        });
-        expect(ApprovalRequestSchema.parse(JSON.parse(home.artifacts(serverId).readPlainBody(artifact.id) ?? 'null')))
-            .toMatchObject({ actionId: 'machines.agents.signIn.cancel', status: 'open',
-                actionArgs: { machineId: target.machineId, agentId: target.agentId, terminalId: 'fixture-terminal' } });
-        expect(await decideApprovalAsInbox(serverId, artifact.id, 'reject')).toMatchObject({ ok: true,
-            result: { status: 'rejected' } });
+        await waitForHomeGovernance(() => expect(confirmation.presented).toHaveLength(1));
+        await act(async () => { confirmation.settle(false); });
         expect(onClose).not.toHaveBeenCalled();
         expect(boundary.rpc.mock.calls.some(([request]) => request.method === 'daemon.terminal.close')).toBe(false);
         expect(screen.find((node) => Boolean(node.props.session)).props.session).toMatchObject({ phase: 'waiting', failure: null });
@@ -155,9 +152,9 @@ describe('Agent sign-in terminal lifecycle on web', () => {
         const { ensure, target } = fixture('unreachable-terminal', false, { active: false, activeAt: 0 });
         ensure.resolve({ ok: true, terminalId: 'unreachable-login', reused: false });
         const screen = await renderTerminal({ ...target, layout: 'pane', onClose: () => {} });
-        expect(screen.find((node) => Boolean(node.props.session)).props.session).toMatchObject({
+        await waitForHomeGovernance(() => expect(screen.find((node) => Boolean(node.props.session)).props.session).toMatchObject({
             phase: 'failed', failure: 'terminal_machine_unreachable',
-        });
+        }));
         await screen.unmount();
     });
 
@@ -169,6 +166,7 @@ describe('Agent sign-in terminal lifecycle on web', () => {
         await act(async () => { stream.resolve({ ok: true, terminalId: 'exit-terminal',
             frames: [{ t: 'exit', terminalId: 'exit-terminal', byteOffset: 0, exitCode: 0, signal: null }],
             nextByteOffset: 0, availableByteOffset: 0, droppedBeforeByteOffset: 0, nextControlCursor: 1, done: true }); });
+        await waitForHomeGovernance(() => expect(screen.find((node) => Boolean(node.props.session)).props.session.phase).toBe('signedIn'));
         const view = screen.find((node) => node.props.session?.phase === 'signedIn');
         expect(view.props.accountLabel).toBe('fixture@example.invalid');
         await screen.unmount();
@@ -193,14 +191,14 @@ describe('Agent sign-in terminal lifecycle on web', () => {
         await act(async () => { stream.resolve({ ok: true, terminalId: 'first-terminal',
             frames: [{ t: 'exit', terminalId: 'first-terminal', byteOffset: 0, exitCode: 1, signal: null }],
             nextByteOffset: 0, availableByteOffset: 0, droppedBeforeByteOffset: 0, nextControlCursor: 1, done: true }); });
-        expect(screen.find((node) => Boolean(node.props.session)).props.session.phase).toBe('failed');
+        await waitForHomeGovernance(() => expect(screen.find((node) => Boolean(node.props.session)).props.session.phase).toBe('failed'));
         await act(async () => { screen.find((node) => typeof node.props.controller?.requestRestart === 'function').props.controller.requestRestart(); });
-        expect(screen.find((node) => Boolean(node.props.session)).props.session.phase).toBe('waiting');
+        await waitForHomeGovernance(() => expect(screen.find((node) => Boolean(node.props.session)).props.session.phase).toBe('waiting'));
         expect(onTerminalExit).toHaveBeenCalledTimes(1);
         await act(async () => { secondStream.resolve({ ok: true, terminalId: 'second-terminal',
             frames: [{ t: 'exit', terminalId: 'second-terminal', byteOffset: 0, exitCode: 1, signal: null }],
             nextByteOffset: 0, availableByteOffset: 0, droppedBeforeByteOffset: 0, nextControlCursor: 1, done: true }); });
-        expect(screen.find((node) => Boolean(node.props.session)).props.session.phase).toBe('failed');
+        await waitForHomeGovernance(() => expect(screen.find((node) => Boolean(node.props.session)).props.session.phase).toBe('failed'));
         expect(onTerminalExit).toHaveBeenCalledTimes(2);
         await screen.unmount();
     });
@@ -214,7 +212,7 @@ describe('Agent sign-in terminal lifecycle on web', () => {
         expect(screen.findByTestId('agent-sign-in-terminal-xterm')).toBeNull();
         await waitForHomeGovernance(() => expect(boundary.rpc).toHaveBeenCalledWith(expect.objectContaining({ method: 'daemon.terminal.ensure' })));
         await waitForHomeGovernance(() => expect(screen.find((node) => Boolean(node.props.session)).props.session).toMatchObject({ phase: 'waiting', failure: null }));
-        expect(boundary.rpc).toHaveBeenCalledWith(expect.objectContaining({ method: RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES }));
+        await waitForHomeGovernance(() => expect(boundary.rpc).toHaveBeenCalledWith(expect.objectContaining({ method: RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES })));
         await act(async () => {
             stream.resolve({ ok: true, terminalId: 'phone-terminal', frames: [
                 { t: 'url', terminalId: 'phone-terminal', byteOffset: 0, kind: 'auth', url: 'https://fixture.invalid/auth' },
