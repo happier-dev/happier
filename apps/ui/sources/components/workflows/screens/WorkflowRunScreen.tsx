@@ -2530,11 +2530,11 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
             onRun: (inputs) => { void admitRunAgain(inputs); },
             onCancel: () => setRunAgainInputOpen(false),
             pending: runAgainPending,
-            pendingRunId: runNow.pendingRunId,
+            pendingComputerRequestId: runNow.pendingComputerRequestId,
             reconciling: runAgainState === 'reconciling',
             startProblem: runAgainRefusal,
         }),
-        [activeAccountScope?.serverId, admitRunAgain, runAgainOverrideShown, runAgainPending, runAgainRawTextValues, runAgainRefusal, runAgainRetained, runAgainState, runAgainTarget, runAgainValues, runMachineId, runMachineName, runMachineHomeDir, runNow.pendingRunId, sourceRef, visibleAcceptedContext, visibleDefinition],
+        [activeAccountScope?.serverId, admitRunAgain, runAgainOverrideShown, runAgainPending, runAgainRawTextValues, runAgainRefusal, runAgainRetained, runAgainState, runAgainTarget, runAgainValues, runMachineId, runMachineName, runMachineHomeDir, runNow.pendingComputerRequestId, sourceRef, visibleAcceptedContext, visibleDefinition],
     );
 
     // One host, one presentation for one composer: Run again anchors to its button on wide layouts and

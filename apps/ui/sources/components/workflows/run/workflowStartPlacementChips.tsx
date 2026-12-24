@@ -4,7 +4,7 @@ import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput
 import { createExecutionRunStartContentChip } from '@/components/sessions/runs/launcher/executionRunStartChips';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import type { WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
+import type { WorkflowAuthoringTarget, WorkflowPoolProject } from '@/sync/domains/workflows/workflowProjectTarget';
 import { t } from '@/text';
 import {
   getWorkflowStartFolderChipPlacement,
@@ -24,6 +24,8 @@ const WORKFLOW_START_FOLDER_CHIP_KEY = 'workflow-start-folder';
 export function createWorkflowStartPlacementChips(
   params: Readonly<{
     target: WorkflowAuthoringTarget | null | undefined;
+    /** The Machine Pool held for this start instead of `target`. */
+    pool?: WorkflowPoolProject | null;
     machineName: string | null;
     machineHomeDir?: string | null;
     /** What the chips say: a saved cloud computer names itself, not the own computer beside it. */
@@ -31,6 +33,8 @@ export function createWorkflowStartPlacementChips(
     machines?: readonly Machine[];
     accountLifetime?: ServerAccountScopeLifetime | null;
     onChange?: (target: WorkflowAuthoringTarget) => void;
+    /** The start can go to a Machine Pool, which picks the computer when the Run starts: the Machine chip offers them. */
+    onChangePool?: (target: WorkflowPoolProject) => void;
     ownedMachinesOnly?: boolean;
     /** What the Machine chip says before a Machine is known; defaults to "Choose". */
     fallbackLabel?: string;
@@ -49,17 +53,20 @@ export function createWorkflowStartPlacementChips(
       ? {}
       : { accountLifetime: params.accountLifetime }),
     ...(params.onChange === undefined ? {} : { onChange: params.onChange }),
+    ...(params.onChangePool === undefined ? {} : { onChangePool: params.onChangePool }),
+    ...(params.pool ? { pool: params.pool } : {}),
     testIDPrefix: params.testIDPrefix,
   };
   const revision = JSON.stringify([
     target,
+    params.pool ?? null,
     params.onChange !== undefined,
     params.machines?.length ?? null,
     params.ownedMachinesOnly === true,
   ]);
   // Until a Machine is set the folder chip waits in place, disabled, so nothing jumps (owner 2026-11-13).
   const folderLabel =
-    target === null
+    target === null && !params.pool
       ? t('newSession.folder.chooseMachineFirst')
       : params.placeLabels.folder ?? t('newSession.folder.noFolder');
   const machine: AgentInputExtraActionChip = {
@@ -97,7 +104,7 @@ export function createWorkflowStartPlacementChips(
       title: t('newSession.wizardSection.folder'),
       label: folderLabel,
       testID: `${params.testID}-folder`,
-      disabled: params.onChange === undefined || target === null,
+      disabled: params.onChange === undefined || target === null && !params.pool,
       revision,
       renderContent: (args) => (
         <WorkflowStartPlacementPicker {...shared} picker="folder" args={args} />

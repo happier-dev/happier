@@ -21,6 +21,7 @@ export function describeManagedAcquisitionRefusal(code: string): string | null {
         case 'preset_archived': return t('session.startFailure.cause.preset_unavailable');
         case 'account_mode_mismatch': return t('session.startFailure.cause.account_mode_mismatch');
         case 'no_trusted_machine_online': return t('session.startFailure.cause.no_trusted_machine_online');
+        case 'full_access_required': return t('managedMachines.creation.fullAccessRequired');
         case 'terms_acceptance_required': return t('session.startFailure.cause.terms_acceptance_required');
         case 'insufficient_credits': return t('session.startFailure.cause.insufficient_credits');
         case 'spend_limit_reached': return t('session.startFailure.cause.spend_limit_reached');

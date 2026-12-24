@@ -87,6 +87,8 @@ export type NewSessionMachineSelectionContentProps<TMachine extends MachineDispl
     presentManagedMachineConfiguration?: PresentManagedMachineConfiguration;
     onManagedMachineProjection?: (serverId: string, projection: ManagedMachineDestinationProjection) => void;
     poolSelectionStatus?: MachinePoolSelectionStatus;
+    /** The Pool a host holds itself (a Run's place), marked instead of a Machine. */
+    selectedPool?: Readonly<{ serverId: string; poolId: string }> | null;
     onRefreshMachines?: () => void;
     onRefreshPools?: (serverId: string) => void;
     onOpenPoolSettings?: (target: Readonly<{ serverId: string; poolId: string }>) => void;
@@ -161,7 +163,7 @@ export function NewSessionMachineSelectionContent<TMachine extends MachineDispla
     const listModel = useMachineSelectionListModel<TMachine>({
         purpose: 'session',
         groups: props.groups,
-        poolGroups: props.poolGroups,
+        poolGroups: props.onSelectPool ? props.poolGroups : undefined,
         selectedMachine: props.selectedMachine,
         selectedServerId: props.selectedServerId,
         recentMachines: props.recentMachines,
@@ -182,6 +184,7 @@ export function NewSessionMachineSelectionContent<TMachine extends MachineDispla
         onOpenManagedPresets: props.onOpenManagedPresets,
         onConnectMachine: props.onConnectMachine,
         poolSelectionStatus: props.poolSelectionStatus,
+        selectedPool: props.selectedPool,
         onRefreshMachines: props.onRefreshMachines,
         onRefreshPools: props.onRefreshPools,
         onOpenPoolSettings: props.onOpenPoolSettings,

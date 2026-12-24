@@ -10,6 +10,7 @@ import {
     type WorkflowRunSummaryV1,
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowDefinitionContentUnavailableReasonV1, WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { MachinePoolResolveResultV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 import type { ManagedWorkspaceTargetRequired } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { RoleEngineUnavailableDisplayV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 
@@ -28,6 +29,7 @@ import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/ext
 import { presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { isActionTurnedOffErrorCode, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
+import { describeMachinePoolUnavailable } from '@/components/machines/pools/machinePoolRowPresentation';
 import { describeManagedCreationFailureCode } from '@/components/settings/machines/managed/managedCreationPresentation';
 import { describeActionExecutionPrerequisite, presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
@@ -438,10 +440,17 @@ function resolveWorkflowProblemCopy(
         return present(code, { ...workflowProblemShape('content_unavailable'),
             messageKey: WORKFLOW_CONTENT_REASON_KEYS[failure.details.reason] });
     }
+    if (code === 'target_unavailable' && error instanceof WorkflowActionError) {
+        const pool = MachinePoolResolveResultV1Schema.safeParse(error.rawDetails).data;
+        if (pool?.kind === 'unavailable' && pool.reason !== 'managed_preset_unavailable') {
+            return { ...describeWorkflowOperationProblem(code), message: describeMachinePoolUnavailable({ reason: pool.reason, code: pool.code }) };
+        }
+    }
     if (code !== null) return describeWorkflowOperationProblem(code);
     // A cloud computer that couldn't be made for the Run keeps its own reason.
     const creation = error instanceof WorkflowActionError && error.rawCode !== null
-        ? presentSessionStartupFailureCause(error.rawCode) ?? describeManagedCreationFailureCode({ code: error.rawCode }) : undefined;
+        ? error.rawCode === 'pool_not_found' ? t('machinePools.poolNotFound')
+            : presentSessionStartupFailureCause(error.rawCode) ?? describeManagedCreationFailureCode({ code: error.rawCode }) : undefined;
     return { ...present(null, GENERIC_SHAPE), ...(creation ? { message: creation } : {}) };
 }
 

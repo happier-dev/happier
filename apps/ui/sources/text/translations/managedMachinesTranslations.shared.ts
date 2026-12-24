@@ -460,6 +460,8 @@ export const managedMachinesEn = {
             setupChanged: "The computer changed while Happier was setting it up, so setup stopped. Try again.",
             absentUnderCurrentKey: "The provider can’t find this machine, but its key may have changed since the machine was made. Put the earlier key back, or archive the machine if it no longer exists there.",
             earlierNotEnded: "The earlier try couldn’t be ended, so nothing new was sent. Try again.",
+            stillBeingMade: "This computer is still being made. Try again in a moment to go on with it.",
+            fullAccessRequired: "New cloud computers get restricted access to your Account, and a restricted one can’t do this work. Set “Account access for new cloud Machines” to Full, then try again.",
             stoppedTitle: ({ name }: { name: string }) => `You stopped starting ${name}`,
             stoppedCause: "The computer still exists.",
             interruptedTitle: "Setup interrupted",

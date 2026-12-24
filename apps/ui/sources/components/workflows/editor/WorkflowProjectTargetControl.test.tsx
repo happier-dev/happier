@@ -681,6 +681,30 @@ describe('workflow project target control', () => {
             sessionPlacement: { kind: 'preset', homeId: HOME_ID, presetId: 'cloud', ...files } });
     });
 
+    it('gives a start\'s Machine Pool a folder to copy, and keeps the own folder for going back', async () => {
+        const { WorkflowStartPlacementPicker } = await import('./WorkflowProjectTargetControl');
+        const source = { ...workspaceRef('ref-notes', '/Users/me/Notes'), label: 'Notes' };
+        const rows = storage.getState().projectAccountRows;
+        if (!rows) throw new Error('Expected opened Project census');
+        storage.setState({ projectAccountRows: { ...rows, workspaceRefs: [...rows.workspaceRefs, source] } });
+        const onChange = vi.fn();
+        const onChangePool = vi.fn();
+        const target = { machineId: 'machine-1', directory: '/repo/payments' };
+        const pool = { directory: '~' as const, sessionPlacement: { kind: 'pool' as const, homeId: HOME_ID, poolId: 'pool-1', projectFiles: { kind: 'none' as const } } };
+        const shared = { target, pool, onChange, onChangePool, machines: MACHINES, machineName: 'Mac Studio', machineHomeDir: null,
+            testIDPrefix: 'workflow-editor', args: { maxHeight: 600, requestClose: () => {} } as never };
+        const folder = await renderScreen(<WorkflowStartPlacementPicker {...shared} picker="folder" />, { wrapper: ModalHost });
+        await vi.waitFor(() => expect(folder.findByTestId('cloud-code-picker:cloud-code:option:folder:ref-notes')).not.toBeNull());
+        await folder.pressByTestIdAsync('cloud-code-picker:cloud-code:option:folder:ref-notes');
+        expect(onChangePool.mock.calls).toEqual([[{ directory: '~', sessionPlacement: { kind: 'pool', homeId: HOME_ID, poolId: 'pool-1',
+            projectFiles: { kind: 'copy_once' }, projectFilesSource: { target: { serverId: HOME_ID, machineId: 'machine-1' }, directory: '/Users/me/Notes' } } }]]);
+        expect(onChange).not.toHaveBeenCalled();
+        await folder.unmount();
+        const machine = await renderScreen(<WorkflowStartPlacementPicker {...shared} picker="machine" />, { wrapper: ModalHost });
+        await machine.pressByTestIdAsync('workflow-editor-machine-option:machine-1');
+        await vi.waitFor(() => expect(onChange).toHaveBeenCalledWith(target));
+    });
+
     it.each(['trigger', 'workflow'] as const)('keeps a saved cloud preset the moment it is chosen for a %s, without a computer and without a second dialog', async (purpose) => {
         presetRows.push(cloudPreset());
         await act(async () => { storage.getState().applyMachines([], true, { sourceServerId: account!.home.id }); });

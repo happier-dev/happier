@@ -39,6 +39,7 @@ export function describeManagedCreationFailureCode(
     if (error.code === 'plan_changed') return t('managedMachines.creation.setupChanged');
     if (error.code === 'resource_absent_under_current_key') return t('managedMachines.creation.absentUnderCurrentKey');
     if (error.code === 'earlier_creation_not_ended') return t('managedMachines.creation.earlierNotEnded');
+    if (error.code === 'computer_still_being_made') return t('managedMachines.creation.stillBeingMade');
     return resolveSystemTaskFailureMessage(error);
 }
 

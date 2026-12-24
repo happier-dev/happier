@@ -872,6 +872,16 @@ it('refuses another person, a full Preset and a press on it before anything is m
     } finally { await worker.stop(); await ssh.close(); }
 }, 90_000);
 
+it('makes no computer for a Run started by hand while the Account gives new ones restricted access', async () => {
+    const { web, ssh, preset, press, computers } = await openPress();
+    try {
+        await db.account.update({ where: { id: preset.account.id }, data: { cloudMachineDefaultAccess: 'restricted' } });
+        expect(await press({ start: false, reuse: true })).toMatchObject({ status: 409, body: { code: 'full_access_required' } });
+        expect(await computers()).toHaveLength(0);
+        expect(web.creates()).toBe(0);
+    } finally { await ssh.close(); }
+}, 90_000);
+
 it('gives a Run started by hand the preset\'s own free computer, and shares the one it makes with later Runs', async () => {
     const after = await openServerAfterItsRun();
     const { web, ssh, preset, worker, machineId, report, finish, placed, computers, row } = after;

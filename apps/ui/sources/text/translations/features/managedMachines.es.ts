@@ -445,6 +445,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             setupChanged: "El equipo cambió mientras Happier lo configuraba, así que la configuración se detuvo. Inténtalo de nuevo.",
             absentUnderCurrentKey: "El proveedor no encuentra esta máquina, pero la clave puede haber cambiado desde que se creó. Vuelve a poner la clave anterior o archiva la máquina si ya no existe allí.",
             earlierNotEnded: "No se pudo terminar el intento anterior, así que no se envió nada nuevo. Inténtalo de nuevo.",
+            stillBeingMade: "Esta máquina todavía se está creando. Inténtalo de nuevo en un momento para seguir con ella.",
+            fullAccessRequired: "Las máquinas nuevas en la nube reciben acceso restringido a tu cuenta, y una restringida no puede hacer este trabajo. Pon «Acceso a la cuenta para máquinas nuevas en la nube» en Completo e inténtalo de nuevo.",
             stoppedTitle: ({ name }: { name: string }) => `Detuviste el inicio de ${name}`,
             stoppedCause: "El equipo sigue existiendo.",
             interruptedTitle: "Configuración interrumpida",

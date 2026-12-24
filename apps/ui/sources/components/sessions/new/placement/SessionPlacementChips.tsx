@@ -108,6 +108,12 @@ export type SessionPlacementChoiceProps = Readonly<{
      */
     managedPlacementPreset?: SessionMachineChoiceParams['managedPlacementPreset'];
     onSelectManagedPreset?: SessionMachineChoiceParams['onSelectManagedPreset'];
+    /** The host can keep a Machine Pool as its place: the Machine picker then lists `groups`. */
+    machinePoolChoice?: Readonly<{
+      groups: NonNullable<SessionMachineChoiceParams['machinePoolGroups']>;
+      selected: SessionMachineChoiceParams['selectedMachinePool'];
+      onChoose: NonNullable<SessionMachineChoiceParams['onChooseMachinePool']>;
+    }>;
     /** The Project the work belongs to: its Team's cloud computer stands first. */
     project?: SessionMachineChoiceParams['project'];
     configuredSandboxChoice?: SessionMachineChoiceParams['configuredSandboxChoice'];
@@ -179,6 +185,8 @@ export function useSessionPlacementPopovers(props: SessionPlacementChoiceProps):
     useMachinePickerSearch: true,
     ...(props.onSelectManagedPreset ? { onSelectManagedPreset: props.onSelectManagedPreset,
       managedPlacementPreset: props.managedPlacementPreset ?? null, project: props.project } : {}),
+    ...(props.machinePoolChoice ? { machinePoolGroups: props.machinePoolChoice.groups, selectedMachinePool: props.machinePoolChoice.selected,
+      onChooseMachinePool: props.machinePoolChoice.onChoose } : {}),
     configuredSandboxChoice: props.configuredSandboxChoice,
     ...(props.testIDPrefix === undefined ? {} : { testIdPrefix: `${props.testIDPrefix}-machine` }),
     ...(props.currentUiContextCommandScope === undefined ? {} : { currentUiContextCommandScope: `${props.currentUiContextCommandScope}.machine` }),

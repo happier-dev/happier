@@ -1,6 +1,8 @@
+import type { MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import type { MachinePoolPresetMemberInputV1 } from '@happier-dev/protocol/machines/pools/v1';
 
+import { readSessionStartOnMachine } from '@/app/machines/machineAccess';
 import { isManagedMachineObservedAsleep, readManagedAdmissionState } from '@/app/machines/managed/managedMachineProjection';
 import { ManagedMachineError } from '@/app/machines/managed/managedRows';
 import { readManagedPresetPoolCandidatesInTx } from '@/app/machines/managed/machinePresetPool';
@@ -41,14 +43,22 @@ export async function countMachinePoolPresetMachinesInTx(tx: Tx, poolId: string,
     return await tx.managedMachine.count({ where: { machinePoolId: poolId, presetId, archivedAt: null, allocation: { not: 'confirmed-absent' } } });
 }
 
+/** A restricted computer serves only the Run it was made for, so a Pool offers, counts as connected and keeps ready only the others. */
+export function takesMachinePoolWork(accountId: string, machine: Readonly<{ accountId: string; accessClass: MachineAccessClassV1 | null }>): boolean {
+    return readSessionStartOnMachine({ requesterAccountId: accountId, custodianAccountId: machine.accountId,
+        effectiveAccessClass: null, installationAccessClass: machine.accessClass, postQuantumRequester: false }) !== 'run_only';
+}
+
 /** How many quiet computers of a Pool's setup may stop now: all of them, unless the Pool keeps some ready. */
 export async function readMachinePoolSpareComputers(poolId: string, presetId: string): Promise<number> {
     const member = await db.machinePoolPresetMember.findFirst({ where: { poolId, presetId, preset: { archivedAt: null } },
-        select: { enabled: true, keepReadyMachines: true } });
+        select: { enabled: true, keepReadyMachines: true, pool: { select: { accountId: true } } } });
     if (!member?.enabled || member.keepReadyMachines === 0) return Number.POSITIVE_INFINITY;
     const started = await db.managedMachine.findMany({ where: { machinePoolId: poolId, presetId, archivedAt: null, allocation: 'bound',
-        desired: 'start', enrolledMachine: { active: true } }, select: { observation: true, admittedInput: true } });
-    const ready = started.filter(row => !isManagedMachineObservedAsleep(row)
+        desired: 'start', enrolledMachine: { active: true } }, select: { observation: true, admittedInput: true,
+            enrolledMachine: { select: { accountId: true, accessClass: true } } } });
+    const ready = started.filter(row => row.enrolledMachine && takesMachinePoolWork(member.pool.accountId, row.enrolledMachine)
+        && !isManagedMachineObservedAsleep(row)
         && readManagedAdmissionState(row.admittedInput).submittedEffect?.intent !== 'stop');
     return ready.length - member.keepReadyMachines;
 }

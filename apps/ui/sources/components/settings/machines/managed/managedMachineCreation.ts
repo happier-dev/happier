@@ -141,6 +141,17 @@ export function isManagedMachineEnrollmentRequester(
 
 type ManagedMachineReadContext = NonNullable<Parameters<FrontDoorActionExecute>[2]> & Readonly<{ serverId: string; expectedAccountId: string }>;
 
+/**
+ * Why the Home's own creation left no computer to work on. One that never came online can't take a Start. One that did
+ * handed it back, and this app sends it, also after it went to sleep.
+ */
+function homeCreationFailure(machine: ManagedMachineReadSnapshotV1, serverId: string): string | undefined {
+    const errorCode = machine.homeCreation?.errorCode;
+    if (!errorCode || !machine.enrolledMachineId) return errorCode;
+    const joined = resolveServerScopedMachine(storage.getState(), serverId, machine.enrolledMachineId);
+    return joined && !joined.active && !readObservedMachineDaemonStateVersion(joined) ? errorCode : undefined;
+}
+
 export class ManagedMachineReadError extends Error {
     constructor(readonly code: string, readonly failure?: ActionExecuteFailure) { super(code); }
 }
@@ -171,7 +182,7 @@ export async function readManagedMachineCreation(
 
 /**
  * What an earlier try of one creation left, asked before every repeated Send or Retry.
- * 'none' and 'ended': no computer, so this is a new start. 'installation': the made computer is not joined and nothing
+ * 'none' and 'ended': no computer to go on with, so this is a new start. 'installation': the made computer is not joined and nothing
  * works on it, so it is installed again. 'start': the computer joined and its creation is over, so only the Session is
  * left to start; `refused` says that the earlier start certainly made none. 'continues': the same start goes on.
  * 'leftover': the creation is over, but its computer never joined or its removal did not finish, so it goes before a new start.
@@ -180,7 +191,7 @@ export async function readManagedMachineCreation(
  */
 export async function settleEarlierManagedCreation(
     execute: FrontDoorActionExecute,
-    acquisition: ManagedMachineAcquisitionDraft,
+    acquisition: Pick<ManagedMachineAcquisitionDraft, 'requestId' | 'managedId' | 'operation'> & Readonly<{ selection: Readonly<{ homeId: string }> }>,
     context: ManagedMachineReadContext,
 ): Promise<Readonly<{ kind: 'none' }> | Readonly<{ kind: 'ended' | 'leftover' | 'installation' | 'continues'; managedId: string }>
     | Readonly<{ kind: 'start'; managedId: string; refused: boolean }>> {
@@ -204,6 +215,11 @@ export async function settleEarlierManagedCreation(
     if (machine.homeCreation?.pending) return { kind: 'continues', managedId };
     const unsubmitted = machine.allocation === 'unsubmitted';
     const installs = !unsubmitted && canRetryManagedInstallation(machine);
+    // The Home gave this one up, so it never gets ready by waiting for it again. One that signed in stays: this app's list
+    // can be old, and somebody may use it from another device.
+    if (!unsubmitted && !installs && own && homeCreationFailure(machine, context.serverId)) {
+        return { kind: machine.enrolledMachineId ? 'ended' : 'leftover', managedId };
+    }
     const unjoined = machine.allocation === 'may-exist' && !machine.enrolledMachineId;
     if (!unsubmitted && !installs && !machine.enrolledMachineId
         && !(unjoined && own && machine.controller && acquisition.operation)) return { kind: 'continues', managedId };
@@ -593,11 +609,8 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
         if (!machine) return unread(readFailureCode, readFailure);
         if (isManagedMachineCreationEnded(machine)) return fail(machine.homeCreation?.errorCode ?? 'enrollment_retired');
     }
-    // One that never came online can't take the Start. One that did handed it back, and this app sends it, also after it went to sleep.
-    if (machine.homeCreation?.errorCode && !deletes) {
-        const joined = machine.enrolledMachineId ? resolveServerScopedMachine(storage.getState(), input.scope.serverId, machine.enrolledMachineId) : null;
-        if (!machine.enrolledMachineId || joined && !joined.active && !readObservedMachineDaemonStateVersion(joined)) return fail(machine.homeCreation.errorCode);
-    }
+    const unmade = deletes ? undefined : homeCreationFailure(machine, input.scope.serverId);
+    if (unmade) return fail(unmade);
     setupMachine = machine;
     const bootstrapFailure = isManagedMachineBootstrapIncomplete(machine) ? machine.observation : undefined;
     const bootstrapFailureCode = bootstrapFailure ? bootstrapFailure.reason?.slice('bootstrap.'.length) || 'installation_failed' : undefined;

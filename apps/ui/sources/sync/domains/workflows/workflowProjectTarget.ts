@@ -1,8 +1,8 @@
 import type { WorkflowProjectTargetV1, WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
-import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, type WorkflowPoolPlacementV1, type WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
-import type { SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
+import type { SessionProjectFilesSourceV1, SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import { isResolvedSessionProjectFilesV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 import { classifyMachineWorkspaceCheckout, type MachineWorkspaceRefV1, type ManagedWorkspaceTargetRequired } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
@@ -42,6 +42,13 @@ export type WorkflowAuthoringTarget = WorkflowTriggerProjectV1 | Readonly<{
     directory: Extract<SessionDirectoryIntentV1, { kind: 'managed' }>;
     workspaceRefId?: never;
 }>;
+
+/** A Machine Pool as a Run's place: the Pool picks the computer when the Run starts. */
+export type WorkflowPoolProject = Extract<WorkflowRunsOnTargetV1, { sessionPlacement: WorkflowPoolPlacementV1 }>;
+
+export function isWorkflowPoolProject(target: WorkflowAuthoringTarget | WorkflowPoolProject): target is WorkflowPoolProject {
+    return 'sessionPlacement' in target && target.sessionPlacement?.kind === 'pool';
+}
 
 export function isWorkflowProjectTarget(target: WorkflowAuthoringTarget): target is WorkflowProjectTargetV1 {
     return typeof target.directory === 'string' && target.machineId !== undefined;
@@ -210,6 +217,19 @@ function presetPlacementFiles(placement: WorkflowPresetPlacement): WorkflowPrese
     const { projectFiles, projectFilesSource, ...preset } = placement;
     if (needsNoFolder(projectFiles)) return { ...preset, projectFiles };
     return projectFilesSource ? placement : preset;
+}
+
+/**
+ * A Pool with the repository or folder chosen for it. Nobody knows yet which computer it will be, so a folder "on it"
+ * can't be named, and nothing chosen means no files on any of them, also where a setup brings files of its own.
+ */
+export function workflowPoolProject({ homeId, poolId }: Readonly<{ homeId: string; poolId: string }>,
+    files?: Readonly<{ projectFiles?: SessionProjectFilesV1; projectFilesSource?: SessionProjectFilesSourceV1 }>): WorkflowPoolProject {
+    const pool = { kind: 'pool' as const, homeId, poolId };
+    return { directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, sessionPlacement: needsNoFolder(files?.projectFiles)
+        ? { ...pool, projectFiles: files?.projectFiles }
+        : files?.projectFilesSource ? { ...pool, projectFiles: files.projectFiles ?? { kind: 'copy_once' }, projectFilesSource: files.projectFilesSource }
+            : { ...pool, projectFiles: { kind: 'none' } } };
 }
 
 /** A place on a saved cloud computer alone, with no computer of the person taking part. */

@@ -21,7 +21,7 @@ import { resolveServerScopedMachines } from '@/sync/domains/machines/resolveServ
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { selectVisibleMachineInventory } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { exportWorkflowDocumentViaAction } from '@/sync/domains/workflows/workflowInterchange';
-import { isWorkflowTriggerProject, withWorkflowRunDirectory, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
+import { isWorkflowPoolProject, isWorkflowTriggerProject, withWorkflowRunDirectory, type WorkflowAuthoringTarget, type WorkflowPoolProject } from '@/sync/domains/workflows/workflowProjectTarget';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { t, tLoose } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
@@ -124,6 +124,8 @@ function CatalogDefinition(props: Readonly<{ plugin: WorkflowPluginSourceV1 | Bu
         const seed = takeWorkflowReviewDirectory(plugin.definition, {});
         return target && seed.directory !== undefined ? { ...target, directory: seed.directory } : target;
     });
+    /** A Machine Pool held for the next Run instead of `target`. */
+    const [runPool, setRunPool] = React.useState<WorkflowPoolProject | null>(null);
     const chooseSession = builtin?.startSessionInput;
     const mounted = useMountedRef();
     const isCurrent = React.useCallback(() => mounted.current && lifetime?.isCurrent() === true, [lifetime, mounted]);
@@ -132,7 +134,8 @@ function CatalogDefinition(props: Readonly<{ plugin: WorkflowPluginSourceV1 | Bu
     const selectedWorkspace = selectedSession && props.serverId
         ? resolveWorkspaceTargetForSession({ sessionId: selectedSession.sessionId, serverId: props.serverId }) : null;
     const sessionProject = selectedWorkspace ? { machineId: selectedWorkspace.machineId, directory: selectedWorkspace.rootPath } : null;
-    const runTarget = chooseSession ? sessionProject : target;
+    const ownRunTarget = chooseSession ? sessionProject : target;
+    const runTarget = chooseSession ? sessionProject : runPool ?? (target && isWorkflowTriggerProject(target) && target.directory.trim().length > 0 ? target : null);
     const [rawTextValues, setRawTextValues] = React.useState<Readonly<Record<string, string>>>({});
     // Run now anchors its composer under itself, as in the editor (convo-N7).
     const runAnchorRef = React.useRef<View | null>(null);
@@ -171,9 +174,9 @@ function CatalogDefinition(props: Readonly<{ plugin: WorkflowPluginSourceV1 | Bu
             ...(accountLifetime ? { serverId: accountLifetime.scope.serverId } : {}) } } as never);
     };
     const admit = async (inputs: Readonly<Record<string, JsonValue>> | undefined, roleOverrides?: readonly RoleOverrideV1[], directory?: string) => {
-        if (!isCurrent() || sessionBound || runTarget === null || !isWorkflowTriggerProject(runTarget) || runTarget.directory.trim().length === 0) return;
-        const project = chooseSession || directory === undefined ? runTarget : withWorkflowRunDirectory(runTarget, directory);
-        if (!chooseSession && runNow.retainedRequest === null && project !== target) setTarget(project);
+        if (!isCurrent() || sessionBound || runTarget === null || runTarget.directory.trim().length === 0) return;
+        const project = chooseSession || directory === undefined || isWorkflowPoolProject(runTarget) ? runTarget : withWorkflowRunDirectory(runTarget, directory);
+        if (!chooseSession && runNow.retainedRequest === null && !isWorkflowPoolProject(project) && project !== target) setTarget(project);
         const accepted = await runNow.runNow({
             source: catalogSource,
             metadata: { title: plugin.title }, ...(inputs === undefined ? {} : { inputs: { ...inputs } }),
@@ -187,26 +190,28 @@ function CatalogDefinition(props: Readonly<{ plugin: WorkflowPluginSourceV1 | Bu
     };
     // While a start is unsettled, the review shows the Where it already sent, without a setter.
     const retained = runNow.retainedRequest;
-    const shownTarget = retained?.project ?? runTarget;
+    const shownTarget = retained?.project ?? ownRunTarget;
+    const shownPool = retained || chooseSession ? null : runPool;
     const shownMachineName = useServerScopedMachine(serverIdForMachines, shownTarget?.machineId ?? null, selectCatalogMachineName);
     const runComposer = useWorkflowRunComposerModal({ open, anchorRef: runAnchorRef, props: {
         inputs: plugin.definition.inputs, definition: plugin.definition, workflowName: plugin.title,
         optionsConsumer: { kind: 'workflow', workflow: catalogSource.workflow },
         preview: plugin.description ?? '', values, onChangeValues: changeValues, rawTextValues, onChangeRawTextValues: setRawTextValues,
-        machineId: shownTarget?.machineId ?? null, directory: shownTarget && isWorkflowTriggerProject(shownTarget) ? shownTarget.directory : null, serverId: props.serverId,
-        ...(retained || chooseSession ? {} : { onChangeDirectory: (directory: string) => setTarget(current => current && isWorkflowTriggerProject(current)
+        machineId: shownPool ? null : shownTarget?.machineId ?? null, directory: shownPool ? shownPool.directory : shownTarget && isWorkflowTriggerProject(shownTarget) ? shownTarget.directory : null, serverId: props.serverId,
+        ...(retained || chooseSession || shownPool ? {} : { onChangeDirectory: (directory: string) => setTarget(current => current && isWorkflowTriggerProject(current)
             ? withWorkflowRunDirectory(current, directory) : current) }),
         retainedRequest: retained,
         ...(chooseSession ? {} : { startPlacement: { target: shownTarget, machines, machineName: shownMachineName,
-            ...(retained?.project ? {} : { onChange: setTarget }),
+            pool: shownPool,
+            ...(retained?.project ? {} : { onChange: (next: WorkflowAuthoringTarget) => { setRunPool(null); setTarget(next); }, onChangePool: setRunPool }),
             testID: `${prefix}:run-where`, testIDPrefix: `${prefix}:run` } }),
         onStartPlacementRecovered: runNow.clearRefusal,
         onRun: (inputs, overrides, _visibleTeamId, directory) => { void admit(inputs, overrides, directory); }, onCancel: () => { runNow.clearRefusal(); setOpen(false); },
         pending: runNow.isPending(runNow.pendingRunId ?? ''),
-        pendingRunId: runNow.pendingRunId,
+        pendingComputerRequestId: runNow.pendingComputerRequestId,
         startProblem: runNow.refusal,
         reconciling: runNow.stateFor(runNow.pendingRunId ?? '') === 'reconciling',
-        startDisabled: runTarget === null || !isWorkflowTriggerProject(runTarget) || runTarget.directory.trim().length === 0,
+        startDisabled: runTarget === null || runTarget.directory.trim().length === 0,
     } });
     const exportSource = async () => {
         if (!isCurrent()) return;

@@ -1941,6 +1941,86 @@ describe('editor workflow composer', () => {
         await vi.waitFor(() => expect(runStart.mock.calls.map(([, project]) => project)).toEqual([{ machineId: 'machine-1', directory: '~' }]));
     });
 
+    async function seedBuildFarmPool() {
+        appliedHome.serverUrl = 'https://workflow.example';
+        appliedHome.serverId = (await addComposerHome('Workflow Home', appliedHome.serverUrl)).id;
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        const { serverId } = appliedHome;
+        getStorage().setState({ profileScope: { serverId: getActiveServerSnapshot().serverId, accountId: 'account-a' } });
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit');
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const features = createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true }, machines: { pools: { enabled: true } } } });
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        home.answer(serverId, '/v1/features', { body: features });
+        home.answer(serverId, '/v1/features/authenticated', { body: features });
+        home.answer(serverId, '/v3/automations', { body: { automations: [], nextCursor: null } });
+        const { createMachinePoolViewFixture, createMachinePoolPrivateViewFixture } = await import('@/dev/testkit/fixtures/machinePoolFixtures');
+        const pool = createMachinePoolViewFixture({ name: 'Build farm', memberMachineIds: ['machine-1'] });
+        const poolId = pool.pool.id;
+        home.answer(serverId, '/v1/machines/pools/list', { body: { pools: [createMachinePoolPrivateViewFixture(pool)] } });
+        home.answer(serverId, 'POST /v1/machines/pools/resolve', { body: { kind: 'resolved', poolId, machineId: 'machine-1', priorityTier: 0 } });
+        home.answer(serverId, '/v1/machines/managed/actions/get', { status: 404, body: { code: 'managed_not_found' } });
+        return { serverId, poolId };
+    }
+
+    it('runs on a Machine Pool chosen in the Run composer, without moving the Workflow itself', async () => {
+        const { serverId, poolId } = await seedBuildFarmPool();
+        const definitionId = '8fab3a81-5e64-4000-8000-000000000004';
+        await seedSavedDefinition(definitionId, createWorkflowDefinitionFixture({ inputs: [], blocks: [{ kind: 'wait', id: 'review',
+            document: { text: 'Saved contents', references: [], attachments: [] } }] }), 'Pool draft');
+        home.answer(serverId, `/v1/artifacts/${definitionId}/access/grants`, { body: { artifactId: definitionId,
+            ownerAccountId: 'account-a', access: 'owner', grants: [] } });
+        runStart.mockImplementation(async request => ({ admission: 'created', run: createWorkflowRunSummaryFixture({ id: request.runId,
+            sourceArtifactId: definitionId }) }));
+        const screen = await renderScreen(<AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} /></AppPaneProvider>, {
+            createNodeMock: () => ({ measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(600, 100, 160, 40) }),
+        });
+        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+        const place = { machineId: 'machine-1', directory: '/repo' };
+        await act(async () => { screen.root.findByType(WorkflowEditorBody).props.onChangeProjectTarget?.(place); });
+        await screen.pressByTestIdAsync('workflow-editor-run-now');
+        await screen.pressByTestIdAsync('workflow-start-where-chip');
+        const scopeServerId = captureActiveServerAccountScopeLifetime()!.scope.serverId;
+        const row = `workflow-start-where-machine-pool-option:${scopeServerId}:${poolId}`;
+        await vi.waitFor(() => expect(screen.findByTestId(row)?.props.disabled).not.toBe(true));
+        await screen.pressByTestIdAsync(row);
+        // Nobody asked the Pool for a computer yet: the Run does, when it starts.
+        expect(home.requestsFor('/v1/machines/pools/resolve')).toHaveLength(0);
+        expect(screen.getTextContent()).toContain('Build farm');
+        expect(screen.getTextContent()).toContain('newSession.folder.noFolder');
+        // The Workflow, its schedules and its triggers stay where they were.
+        expect(screen.root.findByType(WorkflowEditorBody).props.projectTarget).toEqual(place);
+        await screen.pressByTestIdAsync('workflow-run-inputs-run');
+        await vi.waitFor(() => expect(runStart.mock.calls.map(([, project]) => project)).toEqual([{ machineId: 'machine-1', directory: '~',
+            sessionPlacement: { kind: 'machine', target: { serverId: scopeServerId, machineId: 'machine-1' }, projectFiles: { kind: 'none' } } }]));
+        expect(screen.root.findByType(WorkflowEditorBody).props.projectTarget).toEqual(place);
+    });
+
+    it('runs a built-in Workflow on a Machine Pool chosen in its Run composer', async () => {
+        const { poolId } = await seedBuildFarmPool();
+        runStart.mockImplementation(async request => ({ admission: 'created', run: createWorkflowRunSummaryFixture({ id: request.runId }) }));
+        const screen = await renderScreen(<AppPaneProvider>
+            <WorkflowBuiltinEditorHostScreen workflow="builtin:plan-with-a-panel" intent="run" />
+        </AppPaneProvider>, {
+            createNodeMock: () => ({ measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(600, 100, 160, 40) }),
+        });
+        try {
+            await screen.pressByTestIdAsync('workflow-builtin:run-where');
+            const row = `workflow-builtin:run-machine-pool-option:${captureActiveServerAccountScopeLifetime()!.scope.serverId}:${poolId}`;
+            await vi.waitFor(() => expect(screen.findByTestId(row)?.props.disabled).not.toBe(true));
+            await screen.pressByTestIdAsync(row);
+            expect(screen.getTextContent()).toContain('Build farm');
+            const { WorkflowRunComposer } = await import('../run/WorkflowRunComposer');
+            expect(screen.root.findByType(WorkflowRunComposer).props.startDisabled).toBe(false);
+            await act(async () => { screen.root.findByType(WorkflowRunComposer).props.onRun({ request: 'Plan the next release' }); });
+            await vi.waitFor(() => expect(runStart.mock.calls.map(([, project]) => project)).toEqual([expect.objectContaining({
+                machineId: 'machine-1', directory: '~' })]));
+            expect(home.requestsFor('/v1/machines/pools/resolve')).toHaveLength(1);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('reviews an unresolved Run now as the draft and Where it sent, not the draft as edited since', async () => {
         appliedHome.serverUrl = 'https://workflow.example';
         appliedHome.serverId = (await addComposerHome('Workflow Home', appliedHome.serverUrl)).id;

@@ -13,7 +13,7 @@ export function readHostedPresetLaunchRefusalV1(mode: 'plain' | 'e2ee' | null) {
 export const ManagedRefusalCodeV1Schema = lazyDefinition(() => z.enum([
   'invalid_request', 'permission_denied', 'team_seat_required', 'account_mode_mismatch', MANAGED_POWER_REQUIRED, 'admission_unavailable', 'acquisition_disabled',
   'controller_unavailable', 'controller_retired', 'automation_rearm_required', 'automation_resource_consent_required',
-  'no_trusted_machine_online', 'credential_unavailable', 'provider_unavailable',
+  'no_trusted_machine_online', 'full_access_required', 'credential_unavailable', 'provider_unavailable',
   'request_conflict', 'intent_changed', 'managed_not_found', 'enrollment_retired', 'resource_mismatch',
   'preset_not_found', 'preset_archived', 'preset_limit_reached', 'pool_no_available_machine', HOSTED_LAUNCH_REQUIRES_PLAIN_PRESET,
   'enrollment_identity_review_required', 'enrollment_attendance_required', 'terms_acceptance_required', 'plan_lapsed',

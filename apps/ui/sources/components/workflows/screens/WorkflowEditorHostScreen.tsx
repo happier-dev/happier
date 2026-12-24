@@ -60,7 +60,7 @@ import type { ArtifactCallerAccessV1 } from '@happier-dev/protocol/artifacts/art
 import { projectNativeJsonValueForTransport, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowProjectTargetV1, WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
 import { WorkflowDefinitionV1Schema, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
-import { endsWorkflowWithoutFolder, isWorkflowProjectTarget, readWorkflowAuthoringTarget, startsWorkflowWithoutFolder, toWorkflowTriggerProject, withWorkflowRunDirectory, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
+import { endsWorkflowWithoutFolder, isWorkflowProjectTarget, readWorkflowAuthoringTarget, startsWorkflowWithoutFolder, toWorkflowTriggerProject, withWorkflowRunDirectory, type WorkflowAuthoringTarget, type WorkflowPoolProject } from '@/sync/domains/workflows/workflowProjectTarget';
 import { resolveWorkspaceTargetForSession } from '@/sync/domains/session/resolveWorkspaceTargetForSession';
 
 import {
@@ -752,8 +752,11 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     });
     const savedProjectTargetRef = React.useRef(projectTarget);
     const authoredProjectTargetRef = React.useRef(false);
+    // A Machine Pool is a place for the next Run only: the Workflow keeps its own, which its schedules and triggers use.
+    const [runPool, setRunPool] = React.useState<WorkflowPoolProject | null>(null);
     const setProjectTarget = React.useCallback((target: WorkflowTriggerProjectV1 | null) => {
         authoredProjectTargetRef.current = true;
+        setRunPool(null);
         setProjectTargetState(target);
     }, []);
     const seededContextualTargetRef = React.useRef(definitionDraftSeed?.project !== undefined || reviewedRunSeed?.project !== undefined || newSessionProject !== null
@@ -1193,9 +1196,10 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const retained = runNow.retainedRequest;
         const testingDraft = reviewIsTestRun || (retained === null
             ? testStep !== null : retained.input.source.kind === 'inline' && retained.input.source.testStep !== undefined);
-        const runProjectTarget = retained === null && projectTarget && directory !== undefined ? withWorkflowRunDirectory(projectTarget, directory) : projectTarget;
+        const ownRunTarget = retained === null && projectTarget && directory !== undefined ? withWorkflowRunDirectory(projectTarget, directory) : projectTarget;
+        const runProjectTarget = runPool ?? ownRunTarget;
         if (retained === null && (runProjectTarget === null || runProjectTarget.directory.trim().length === 0)) return;
-        if (retained === null && runProjectTarget !== projectTarget) setProjectTarget(runProjectTarget);
+        if (retained === null && runPool === null && ownRunTarget !== projectTarget) setProjectTarget(ownRunTarget);
         const validation = validateWorkflowEditorDraft(draft);
         // Authoring edits and runtime availability describe the next start. Recovery
         // belongs to the controller's already-reviewed snapshot, including Plan comparison.
@@ -1334,7 +1338,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const openRun = () => router.pushRetainingCurrent(createWorkflowRunRoute(admitted.run.id, lifetime.scope.serverId) as never);
         if (focusReturn) focusReturn.navigate(openRun);
         else openRun();
-    }, [accountLifetime, captureSourceGeneration, draftStore, executionTarget, pendingRunId, projectTarget, router, runAsTargets, runNow, planReview, reviewedRunSeed, ownedPlanOriginId, reportBack, reviewIsTestRun, saved?.definitionId, setProjectTarget, testDraft, testStep]);
+    }, [accountLifetime, captureSourceGeneration, draftStore, executionTarget, pendingRunId, projectTarget, router, runAsTargets, runNow, runPool, planReview, reviewedRunSeed, ownedPlanOriginId, reportBack, reviewIsTestRun, saved?.definitionId, setProjectTarget, testDraft, testStep]);
 
     const openDraftRunReview = React.useCallback((testingDraft: boolean) => {
         if (draftStore.get() === null || runNow.isPending(pendingRunId ?? '')) return;
@@ -1490,9 +1494,9 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         ...(reviewIsTestRun ? { notice: t('workflows.testRun.notice') } : {}),
         // A retained request is described by what it sent, not by how the draft compares now.
         includesUnsavedEdits: runRetained === null && (definitionDraftDirty || descriptionDraftDirty),
-        machineId: (runRetained?.project ?? projectTarget)?.machineId ?? null,
-        directory: (runRetained?.project ?? projectTarget)?.directory ?? null,
-        ...(runRetained ? {} : { onChangeDirectory: (directory: string) => {
+        machineId: (runRetained?.project ?? runPool ?? projectTarget)?.machineId ?? null,
+        directory: (runRetained?.project ?? runPool ?? projectTarget)?.directory ?? null,
+        ...(runRetained || runPool ? {} : { onChangeDirectory: (directory: string) => {
             if (projectTarget) changeReviewedProject(withWorkflowRunDirectory(projectTarget, directory));
         } }),
         machineName: whereMachineName,
@@ -1503,10 +1507,12 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             serverId: activeAccountScope.serverId, sessionId: ownedPlanOriginId,
         } } : {}),
         startPlacement: {
-            target: runRetained?.project ? readWorkflowAuthoringTarget(runRetained.project, retainedDefinition?.defaults.conversation) : shownTarget, machineName: whereMachineName, machineHomeDir: whereHomeDir,
+            target: runRetained?.project ? readWorkflowAuthoringTarget(runRetained.project, retainedDefinition?.defaults.conversation) : shownTarget, machineName: whereMachineName,
+            pool: runRetained?.project ? null : runPool, machineHomeDir: whereHomeDir,
             machines, accountLifetime: props.accountLifetime,
             // The sent Where is shown without a setter; only a new start chooses again.
-            ...(runRetained?.project ? {} : { onChange: (target: WorkflowAuthoringTarget) => changeReviewedProject(toWorkflowTriggerProject(target)) }),
+            ...(runRetained?.project ? {} : { onChange: (target: WorkflowAuthoringTarget) => changeReviewedProject(toWorkflowTriggerProject(target)),
+                onChangePool: setRunPool }),
             testID: 'workflow-start-where-chip', testIDPrefix: 'workflow-start-where',
         },
         onStartPlacementRecovered: clearRefusal,
@@ -1531,10 +1537,10 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         onRun: (inputs, roleOverrides, visibleTeamId, directory) => { void startRun(inputs, roleOverrides, visibleTeamId, directory); },
         onCancel: dismissInputSheet,
         pending: planPending || runNow.isPending(pendingRunId ?? ''),
-        pendingRunId: runNow.pendingRunId,
+        pendingComputerRequestId: runNow.pendingComputerRequestId,
         reconciling: runNow.stateFor(pendingRunId ?? '') === 'reconciling',
         startProblem: runNow.refusal,
-    }), [activeAccountScope?.serverId, clearRefusal, definitionDraftDirty, descriptionDraftDirty, description, dismissInputSheet, executionTarget, runReviewDraft, inputRawTextValues, inputValues, machineName, machines, pendingRunId, projectTarget, shownTarget, retainedDefinition, whereHomeDir, whereMachineName, runNow, runRetained, saved?.definitionId, startRun, planReview, ownedPlanOriginId, planOriginName, reportShown, planPending, reviewIsTestRun, testStep, canEditDefinition, bodyDraftStore, changeReviewedEngine, changeReviewedProject, authoringHost.authoringFacts]);
+    }), [activeAccountScope?.serverId, clearRefusal, definitionDraftDirty, descriptionDraftDirty, description, dismissInputSheet, executionTarget, runReviewDraft, inputRawTextValues, inputValues, machineName, machines, pendingRunId, projectTarget, runPool, shownTarget, retainedDefinition, whereHomeDir, whereMachineName, runNow, runRetained, saved?.definitionId, startRun, planReview, ownedPlanOriginId, planOriginName, reportShown, planPending, reviewIsTestRun, testStep, canEditDefinition, bodyDraftStore, changeReviewedEngine, changeReviewedProject, authoringHost.authoringFacts]);
 
     const runComposer = useWorkflowRunComposerModal({ open: inputSheetOpen, props: inputModalProps,
         anchorRef: reviewIsTestRun ? testRunAnchorRef : runNowAnchorRef,

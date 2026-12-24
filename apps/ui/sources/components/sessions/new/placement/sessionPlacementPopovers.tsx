@@ -162,6 +162,9 @@ export type SessionMachineChoiceParams = Readonly<{
   selectMachinePoolTarget?: (
     target: Readonly<{ serverId: string; poolId: string; machineId: string }>,
   ) => void;
+  /** Instead of resolving the Pool to a Machine now, for a host that keeps the Pool itself. `selectedMachinePool` marks its row. */
+  onChooseMachinePool?: (pool: Readonly<{ serverId: string; poolId: string }>) => void;
+  selectedMachinePool?: Readonly<{ serverId: string; poolId: string }> | null;
   /** Existing canonical Pool refresh, offered beside a failed or unavailable Pool row. */
   onRefreshMachinePools?: (serverId: string) => void;
   /** Existing Machine Pool settings route, offered when the activated Pool has no enabled member. */
@@ -227,6 +230,9 @@ type MachinePopoverRenderParams = Readonly<{
   machinePopoverGroups: ReadonlyArray<ServerScopedMachineGroup>;
   machinePoolGroups: ReadonlyArray<ServerScopedMachinePoolGroup>;
   machinePoolSelection: ReturnType<typeof useMachinePoolSelection>;
+  takesMachinePools: boolean;
+  onChooseMachinePool: SessionMachineChoiceParams['onChooseMachinePool'];
+  selectedMachinePool: SessionMachineChoiceParams['selectedMachinePool'];
   onRefreshMachines: SessionMachineChoiceParams['onRefreshMachines'];
   onRefreshMachinePools: SessionMachineChoiceParams['onRefreshMachinePools'];
   onOpenMachinePoolSettings: SessionMachineChoiceParams['onOpenMachinePoolSettings'];
@@ -330,6 +336,7 @@ function SubscribedMachineSelectionContent(props: Readonly<{
       groups={renderParams.machinePopoverGroups}
       poolGroups={renderParams.machinePoolGroups}
       poolSelectionStatus={renderParams.machinePoolSelection.status}
+      selectedPool={renderParams.selectedMachinePool}
       selectedMachine={renderParams.selectedMachine}
       selectedServerId={renderParams.selectedServerId}
       temporaryComputers={temporaryComputers}
@@ -389,10 +396,16 @@ function SubscribedMachineSelectionContent(props: Readonly<{
         renderParams.selectMachineTarget(machine, machine.serverId);
         requestClose();
       }}
-      onSelectPool={async (selection) => {
+      // Pools are listed only for a host that can start on one.
+      onSelectPool={renderParams.takesMachinePools ? async (selection) => {
+        if (renderParams.onChooseMachinePool) {
+          renderParams.onChooseMachinePool({ serverId: selection.serverId, poolId: selection.pool.pool.id });
+          requestClose();
+          return;
+        }
         if (await renderParams.machinePoolSelection.selectPool(selection))
           requestClose();
-      }}
+      } : undefined}
       onRefreshMachines={renderParams.onRefreshMachines}
       onRefreshPools={renderParams.onRefreshMachinePools}
       onOpenPoolSettings={
@@ -511,6 +524,9 @@ export function useSessionMachineChoicePopover(
     machinePopoverGroups,
     machinePoolGroups,
     machinePoolSelection,
+    takesMachinePools: params.onChooseMachinePool !== undefined || params.selectMachinePoolTarget !== undefined,
+    onChooseMachinePool: params.onChooseMachinePool,
+    selectedMachinePool: params.selectedMachinePool,
     onRefreshMachines: params.onRefreshMachines,
     onRefreshMachinePools: params.onRefreshMachinePools,
     onOpenMachinePoolSettings: params.onOpenMachinePoolSettings,

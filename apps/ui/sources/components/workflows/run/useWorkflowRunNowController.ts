@@ -28,12 +28,12 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { syncReliabilityTelemetry } from '@/sync/runtime/syncReliabilityTelemetry';
 import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
-import { resolveMachinePool } from '@/sync/ops/machinePools';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
+import { isWorkflowPoolProject } from '@/sync/domains/workflows/workflowProjectTarget';
 import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
 
 import { projectAcceptedWorkflowRunTarget } from './projectAcceptedWorkflowRunTarget';
-import { resolveWorkflowRunPresetMachine } from './resolveWorkflowRunPresetMachine';
+import { resolveWorkflowRunPoolMachine, resolveWorkflowRunPresetMachine, type WorkflowRunComputerRequest, type WorkflowRunComputers } from './resolveWorkflowRunPresetMachine';
 
 /**
  * Transient command state for one **Run now** press.
@@ -71,8 +71,8 @@ export type WorkflowRunNowRequest = Readonly<{
     /** Exact committed Discussion question; admission derives its frontier. */
     origin?: WorkflowRunStartRequestV1['origin'];
     /**
-     * Exact page-selected "Runs on", stamped as host context rather than Action input. A pool
-     * resolves to one Machine through the pool placement owner once, before admission.
+     * Exact page-selected "Runs on", stamped as host context rather than Action input. A Pool gives
+     * the Run one computer through the Pool placement owner once, before admission.
      */
     project?: WorkflowRunsOnTargetV1;
     /**
@@ -107,6 +107,8 @@ export type WorkflowRunNowPreparationRequest = Pick<WorkflowRunNowRequest, 'runI
 export type WorkflowRunNowController = Readonly<{
     /** This start surface's pending admission, not an admitted Run's lifecycle. */
     pendingRunId: string | null;
+    /** The creation request of the cloud computer that this admission waits for. */
+    pendingComputerRequestId: string | null;
     stateFor: (runId: string) => WorkflowRunNowState;
     isPending: (runId: string) => boolean;
     /** Active transport or retained uncertainty: a new press must keep this identity. */
@@ -137,22 +139,15 @@ export type WorkflowRunNowController = Readonly<{
     clearRefusal: () => void;
 }>;
 
-/** A pool or a saved cloud computer picks its Machine once per Run id; a retry re-sends the retained request. */
+/** A Pool or a saved cloud computer picks its computer once per start and place; a retry re-sends the retained request. */
 async function resolveWorkflowRunNowPlacement(request: WorkflowRunNowRequest & Readonly<{ runId: string }>,
-    lifetime: ActiveServerAccountScopeLifetime): Promise<WorkflowRunNowRequest & Readonly<{ runId: string; project?: WorkflowProjectTargetV1 }>> {
+    computer: Pick<WorkflowRunComputerRequest, 'computers' | 'onRequest'>, lifetime: ActiveServerAccountScopeLifetime): Promise<WorkflowRunNowRequest & Readonly<{ runId: string; project?: WorkflowProjectTargetV1 }>> {
     const project = request.project;
     if (project === undefined) return { ...request, project };
-    if (!('pool' in project)) return { ...request,
-        project: await resolveWorkflowRunPresetMachine(resolveWorkflowProjectTargetMachineV1(project), request.runId, lifetime) };
-    const resolved = await resolveMachinePool(lifetime.scope.serverId,
-        { poolId: project.pool.poolId, requestKey: request.runId, purpose: 'session' },
-        { expectedAccountId: lifetime.scope.accountId });
-    if (resolved.kind !== 'resolved') {
-        throw new WorkflowActionError({ message: 'target_unavailable', rawCode: 'target_unavailable', rawDetails: {
-            // A Run needs its Project folder, which a computer started now doesn't have.
-            reason: resolved.kind === 'start_preset' ? 'no_available_machine' : resolved.reason } });
-    }
-    return { ...request, project: { machineId: resolved.machineId, directory: project.directory } };
+    const run = { runId: request.runId, ...computer };
+    return { ...request, project: isWorkflowPoolProject(project)
+        ? await resolveWorkflowRunPoolMachine(project.sessionPlacement, run, lifetime)
+        : await resolveWorkflowRunPresetMachine(resolveWorkflowProjectTargetMachineV1(project), run, lifetime) };
 }
 
 function prepareWorkflowRunNowRequest(request: WorkflowRunNowRequest & Readonly<{ runId: string; project?: WorkflowProjectTargetV1 }>) {
@@ -211,6 +206,7 @@ type PendingAdmission = {
     runId: string;
     request: PreparedWorkflowRunNowRequest | null;
     unresolved: boolean;
+    computerRequestId?: string;
 };
 
 /** Data authored in Start; origin adapters and presentation lifetimes are acquired anew on mount. */
@@ -226,11 +222,13 @@ export type WorkflowReviewedSetup = Readonly<{
 type StartIntent = {
     admission?: PendingAdmission;
     reviewedSetup?: WorkflowReviewedSetup;
+    /** What this start already asked for, so that pressing again after a refusal never makes a second one. */
+    computers?: WorkflowRunComputers;
 };
 
 /**
  * Reviewed requests outlive a route, just as the shared transient-command guard
- * does. Reviewed setup and pending/unknown admission data stay here until acceptance
+ * does. Reviewed setup, asked-for computers and pending/unknown admission data stay here until acceptance
  * or the captured Account's retirement; this is neither a Run cache nor reload custody.
  */
 const admissionsByAccount = new Map<string, ReturnType<typeof createAdmissionState>>();
@@ -451,6 +449,7 @@ export function useWorkflowRunNowController(
     React.useSyncExternalStore(subscribe, snapshot, snapshot);
     const pendingAdmission = state.byIntent.get(key)?.admission;
     const pendingRunId = pendingAdmission?.runId ?? null;
+    const pendingComputerRequestId = pendingAdmission?.computerRequestId ?? null;
     const command = useTransientCommandAcknowledgement<WorkflowRunStartResultV1>('workflow.runNow', lifetime, pendingRunId);
     const clearRefusal = React.useCallback(() => {
         if (state.refusals.delete(key)) state.publish(key);
@@ -480,6 +479,7 @@ export function useWorkflowRunNowController(
 
     return React.useMemo(() => ({
         pendingRunId,
+        pendingComputerRequestId,
         retainedRequest,
         reviewedSetup: () => state.byIntent.get(key)?.reviewedSetup ?? null,
         retainReviewedSetup: (setup) => {
@@ -512,6 +512,7 @@ export function useWorkflowRunNowController(
                 ?? (request.runId === undefined ? undefined : requestState.byRunId.get(request.runId))
                 ?? { runId: request.runId ?? randomUUID(), request: null, unresolved: false };
             intent.admission = admission;
+            const computers = intent.computers ??= new Map();
             requestState.byIntent.set(key, intent);
             requestState.byRunId.set(admission.runId, admission);
             requestState.publish(key);
@@ -537,7 +538,10 @@ export function useWorkflowRunNowController(
                         namedMachineId = prepared.project && 'machineId' in prepared.project ? prepared.project.machineId : undefined;
                         submitted = prepareWorkflowRunNowRequest(await resolveWorkflowRunNowPlacement({
                             ...prepared, runId,
-                        }, requestLifetime));
+                        }, { computers, onRequest: (requestId) => {
+                            admission.computerRequestId = requestId;
+                            requestState.publish(key);
+                        } }, requestLifetime));
                     }
                     if (admission.request !== submitted) {
                         admission.request = submitted;
@@ -623,14 +627,15 @@ export function useWorkflowRunNowController(
                         delete pending.admission;
                         if (accepted) {
                             delete pending.reviewedSetup;
+                            delete pending.computers;
                             requestState.refusals.delete(intent);
                         }
-                        if (!pending.reviewedSetup) requestState.byIntent.delete(intent);
+                        if (!pending.reviewedSetup && !pending.computers?.size) requestState.byIntent.delete(intent);
                         requestState.publish(intent);
                     }
                 }
             }
             return result;
         },
-    }), [accountLifetime, clearRefusal, command, intentKey, key, lifetime, pendingRunId, refusal, retainedRequest, state]);
+    }), [accountLifetime, clearRefusal, command, intentKey, key, lifetime, pendingComputerRequestId, pendingRunId, refusal, retainedRequest, state]);
 }

@@ -123,6 +123,18 @@ describe('workflow composer accessibility', () => {
         await screen.pressByTestIdAsync('workflow-run-inputs-run');
         expect(onRun).toHaveBeenCalledWith(expect.objectContaining({ cwd: input.cwd, reviewers: input.reviewers, instructions: input.instructions }), [], undefined, input.cwd);
     });
+    it('gives a repository Hunt on a Machine Pool the folder of the computer it gets, instead of asking for a path', async () => {
+        const { definition } = resolveBuiltinWorkflowDefinitionV1('repository-review')!;
+        const onRun = vi.fn();
+        // A Pool has no folder to change before it says which computer the Run gets.
+        const screen = await renderScreen(<WorkflowRunComposer definition={definition} inputs={definition.inputs} machineId={null} directory="~"
+            startPlacement={{ target: null, machineName: null, pool: { directory: '~', sessionPlacement: { kind: 'pool', homeId: 'home-a',
+                poolId: '00000000-0000-4000-8000-0000000000aa' } }, onChange: () => {}, testID: 'hunt-where', testIDPrefix: 'hunt-where' }}
+            serverId="server-a" values={{ reviewers: [{ kind: 'engine', engineId: 'clawpatch' }], instructions: 'Find hidden defects' }}
+            onChangeValues={() => {}} onRun={onRun} onCancel={() => {}} />);
+        await screen.pressByTestIdAsync('workflow-run-inputs-run');
+        expect(onRun.mock.calls[0]?.[0]).toMatchObject({ cwd: '~', instructions: 'Find hidden defects' });
+    });
     it('renders a contributed Workflow’s declared input title, placeholder and choice label', async () => {
         const { definition } = normalizePluginWorkflowContributionV1({
             id: 'publish',

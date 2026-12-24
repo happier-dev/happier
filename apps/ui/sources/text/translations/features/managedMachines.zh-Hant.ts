@@ -445,6 +445,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             setupChanged: "Happier 設定這台電腦時，電腦發生了變更，因此設定已停止。請再試一次。",
             absentUnderCurrentKey: "供應商找不到這台機器，但自機器建立以來金鑰可能已變更。請換回先前的金鑰；如果機器在供應商處已不存在，請將其封存。",
             earlierNotEnded: "無法結束先前的嘗試，因此沒有傳送新的請求。請再試一次。",
+            stillBeingMade: "這台機器仍在建立中。請稍後再試，以繼續使用它。",
+            fullAccessRequired: "新雲端機器對你的帳戶只有受限的存取權限，而受限的機器無法執行此工作。請將「新雲端機器的帳戶存取權限」設為完整存取，然後再試一次。",
             stoppedTitle: ({ name }: { name: string }) => `你已停止啟動 ${name}`,
             stoppedCause: "這台電腦仍然存在。",
             interruptedTitle: "設定已中斷",

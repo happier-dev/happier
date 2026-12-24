@@ -445,6 +445,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             setupChanged: "Der Rechner hat sich geändert, während Happier ihn eingerichtet hat. Deshalb wurde die Einrichtung angehalten. Versuch es erneut.",
             absentUnderCurrentKey: "Der Anbieter findet diesen Rechner nicht, aber der Schlüssel kann sich geändert haben, seit der Rechner erstellt wurde. Setze den früheren Schlüssel wieder ein oder archiviere den Rechner, wenn es ihn dort nicht mehr gibt.",
             earlierNotEnded: "Der vorige Versuch ließ sich nicht beenden, deshalb wurde nichts Neues gesendet. Versuch es erneut.",
+            stillBeingMade: "Dieser Rechner wird noch erstellt. Versuche es gleich noch einmal, um mit ihm weiterzumachen.",
+            fullAccessRequired: "Neue Cloud-Rechner bekommen eingeschränkten Zugriff auf dein Konto, und ein eingeschränkter kann diese Arbeit nicht übernehmen. Stell „Kontozugriff für neue Cloud-Rechner“ auf Vollständig und versuche es noch einmal.",
             stoppedTitle: ({ name }: { name: string }) => `Du hast den Start von ${name} gestoppt`,
             stoppedCause: "Der Computer existiert noch.",
             interruptedTitle: "Einrichtung unterbrochen",

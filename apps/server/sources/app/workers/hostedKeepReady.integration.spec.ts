@@ -104,6 +104,16 @@ describe('a Machine Pool that keeps computers ready', () => {
         expect(await sweep()).toEqual(ids.filter(id => !stopped.includes(id)));
     });
 
+    it('does not keep a restricted computer ready, which no later work can use', async () => {
+        const { ids: [first, second, usable] } = await quietPool(1);
+        for (const id of [first!, second!]) {
+            const { enrolledMachineId } = await db.managedMachine.findUniqueOrThrow({ where: { id } });
+            await db.machine.update({ where: { id: enrolledMachineId! }, data: { accessClass: 'restricted' } });
+        }
+        expect((await sweep()).sort()).toEqual([first!, second!].sort());
+        expect(await db.managedMachine.findUnique({ where: { id: usable! }, select: { desired: true } })).toEqual({ desired: 'start' });
+    });
+
     it('stops all of them when nothing is kept ready', async () => {
         const { ids } = await quietPool();
         expect((await sweep()).sort()).toEqual([...ids].sort());

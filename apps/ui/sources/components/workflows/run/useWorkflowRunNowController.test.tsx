@@ -400,7 +400,7 @@ describe('useWorkflowRunNowController', () => {
     expect(executeMock.mock.calls.map(([call]) => call.target)).toEqual([
       { kind: 'machine', machineId: 'machine-1', project: { machineId: 'machine-1', directory: '~' } }]);
     // The Home picks the computer: this press never says which one, nor whether one has to be made.
-    expect(presses).toMatchObject([{ requestId: RUN_ID, input: { selection: { id: preset.id, revision: 3 }, reuse: true } }]);
+    expect(presses).toMatchObject([{ input: { selection: { id: preset.id, revision: 3 }, reuse: true } }]);
     // A person without any computer names only the Preset.
     await act(async () => {
       await hook.getCurrent().runNow({ source, refusal: 'inline',
@@ -417,8 +417,16 @@ describe('useWorkflowRunNowController', () => {
     });
     expect(hook.getCurrent().refusal?.machineLink).toEqual({
       label: 'runs.openMachine', target: { serverId: homeA, machineId: 'machine-1' } });
-    executeMock.mockClear();
     executeMock.mockResolvedValue(admitted('created'));
+    const asked = presses.length;
+    await act(async () => {
+      result = await hook.getCurrent().runNow({ source, refusal: 'inline',
+        project: { directory: '~', sessionPlacement: { kind: 'preset', homeId, presetId: preset.id } } });
+    });
+    // The same start goes on with that computer instead of asking for another one.
+    expect(result).toEqual(admitted('created'));
+    expect(presses).toHaveLength(asked);
+    executeMock.mockClear();
 
     homes.answer(homeA, '/v1/machines/managed/controller/admit', { status: 409, body: { code: 'preset_limit_reached' } });
     await act(async () => {
@@ -440,6 +448,7 @@ describe('useWorkflowRunNowController', () => {
   it('starts a pool-targeted Run on the Machine the pool placement owner resolves, once', async () => {
     const poolId = '00000000-0000-4000-8000-0000000000aa';
     await enableMachinePools();
+    homes.answer(homeA, '/v1/machines/managed/actions/get', { status: 404, body: { code: 'managed_not_found' } });
     const resolves: unknown[] = [];
     homes.answer(homeA, 'POST /v1/machines/pools/resolve', { select: (input) => {
       resolves.push(input);
@@ -450,26 +459,187 @@ describe('useWorkflowRunNowController', () => {
     const hook = await renderHook(() => useWorkflowRunNowController());
     await act(async () => {
       await hook.getCurrent().runNow({ runId: RUN_ID, source,
-        project: { pool: { kind: 'machine_pool', poolId }, directory: '/repo' } });
+        project: { directory: '~', sessionPlacement: { kind: 'pool', homeId: 'srv_workflow_a', poolId, projectFiles: { kind: 'none' } } } });
     });
-    expect(resolves).toEqual([expect.objectContaining({ poolId, requestKey: RUN_ID, purpose: 'session' })]);
+    expect(resolves).toEqual([expect.objectContaining({ poolId, purpose: 'session' })]);
     expect(executeMock).toHaveBeenCalledTimes(1);
-    expect(executeMock.mock.calls[0]?.[0].target).toMatchObject({ kind: 'machine', machineId: 'machine-1',
-      project: { machineId: 'machine-1', directory: '/repo' } });
+    expect(executeMock.mock.calls[0]?.[0].target).toEqual({ kind: 'machine', machineId: 'machine-1',
+      project: { machineId: 'machine-1', directory: '~', sessionPlacement: { kind: 'machine',
+        target: { serverId: homeA, machineId: 'machine-1' }, projectFiles: { kind: 'none' } } } });
+  });
+  it('starts a new computer from the setup the Pool names, and a retry of the same Run finds that computer again', async () => {
+    const poolId = '00000000-0000-4000-8000-0000000000ac';
+    const { createPlainManagedMachinePresetFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
+    const { ManagedMachineV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
+    const homeId = 'srv_workflow_a';
+    const preset = createPlainManagedMachinePresetFixture({ id: 'pool-setup', homeId, revision: 3, name: 'Pool setup',
+      launch: { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1, name: 'Pool setup', choices: {} },
+      owner: { kind: 'account', accountId: 'account-a' }, hostedProviderSecretRef: { resourceId: 'key', resourceRevision: 1 } });
+    const made = ManagedMachineV1Schema.parse({ id: 'made', homeId, custodianAccountId: 'account-a', enrolledMachineId: 'machine-1',
+      preset: { id: preset.id, revision: 3, contentEncryptionMode: 'plain' }, homePower: true, homeCreation: {}, allocation: 'bound', creationState: 'active',
+      desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true,
+      observation: { availability: 'present', power: 'running', storage: 'retained', observedAt: 1 } });
+    await enableMachinePools();
+    const answers: object[] = [{ kind: 'start_preset', poolId, priorityTier: 0, preset: { homeId, id: preset.id, revision: 3 } }];
+    homes.answer(homeA, 'POST /v1/machines/pools/resolve', { select: () => ({ body: answers[0] }) });
+    homes.answer(homeA, '/v1/machines/presets/get', { body: { kind: 'found', preset } });
+    const presses: unknown[] = [];
+    homes.answer(homeA, '/v1/machines/managed/controller/admit', { select: (input) => {
+      presses.push(input);
+      return { body: { machine: made, presetContent: { content: preset.content, recipients: [] }, replayed: false } };
+    } });
+    homes.answer(homeA, '/v1/machines/managed/actions/get', { select: (input) => 'creationRequestId' in (input as object) && presses.length === 0
+      ? { status: 404, body: { code: 'managed_not_found' } }
+      : { body: { machine: made, presetContent: { content: preset.content, recipientEnvelope: null } } } });
+    homes.answer(homeA, '/v1/machines/managed/actions/birth.get', { body: { source: null } });
+    executeMock.mockResolvedValueOnce({ ok: false, errorCode: 'target_unavailable', error: 'refused' });
+    const { useWorkflowRunNowController } = await import('./useWorkflowRunNowController');
+    const hook = await renderHook(() => useWorkflowRunNowController());
+    const press = async () => await act(async () => {
+      await hook.getCurrent().runNow({ runId: RUN_ID, source, refusal: 'inline',
+        project: { directory: '~', sessionPlacement: { kind: 'pool', homeId, poolId } } });
+    });
+    await press();
+    expect(executeMock.mock.calls.map(([call]) => call.target), JSON.stringify(hook.getCurrent().refusal)).toEqual([
+      { kind: 'machine', machineId: 'machine-1', project: { machineId: 'machine-1', directory: '~' } }]);
+    // The Pool's own maximum counts this computer, so the start names the Pool and takes no other free one.
+    expect(presses).toMatchObject([{ input: { selection: { id: preset.id, revision: 3, poolId } } }]);
+    expect(presses[0]).not.toHaveProperty('input.reuse');
+
+    // Its own computer now fills the Pool, which has no other place to offer.
+    answers[0] = { kind: 'unavailable', poolId, reason: 'maximum_reached' };
+    executeMock.mockResolvedValueOnce(admitted('created'));
+    await press();
+    expect(executeMock).toHaveBeenCalledTimes(2);
+    expect(executeMock.mock.calls[1]![0].target).toEqual(executeMock.mock.calls[0]![0].target);
+    expect(presses).toHaveLength(1);
+    await hook.unmount();
+  });
+  /** A Home that makes one computer per request from the setups its Pools name. */
+  async function openHomeThatMakesComputers() {
+    const { createPlainManagedMachinePresetFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
+    const { ManagedMachineV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
+    const homeId = 'srv_workflow_a';
+    const poolA = '00000000-0000-4000-8000-0000000000ad';
+    const poolB = '00000000-0000-4000-8000-0000000000ae';
+    const presets = ['setup-a', 'setup-b'].map(id => createPlainManagedMachinePresetFixture({ id, homeId, revision: 3, name: id,
+      launch: { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1, name: id, choices: {} },
+      owner: { kind: 'account', accountId: 'account-a' }, hostedProviderSecretRef: { resourceId: 'key', resourceRevision: 1 } }));
+    await enableMachinePools();
+    homes.answer(homeA, 'POST /v1/machines/pools/resolve', { select: (input) => {
+      const { poolId } = input as { poolId: string };
+      return { body: { kind: 'start_preset', poolId, priorityTier: 0, preset: { homeId, id: poolId === poolA ? 'setup-a' : 'setup-b', revision: 3 } } };
+    } });
+    homes.answer(homeA, '/v1/machines/presets/get', { select: (input) => ({ body: {
+      kind: 'found', preset: presets.find(preset => preset.id === (input as { id: string }).id) } }) });
+    type Row = Record<string, unknown> & { id: string; preset: { id: string } };
+    const made: { requestId: string; row: Row; answer: () => ReturnType<typeof answer> }[] = [];
+    const answer = (row: Row) => ({ body: { machine: ManagedMachineV1Schema.parse(row),
+      presetContent: { content: presets.find(preset => preset.id === row.preset.id)!.content, recipientEnvelope: null } } });
+    homes.answer(homeA, '/v1/machines/managed/controller/admit', { select: (value) => {
+      const { requestId, input } = value as { requestId: string; input: { selection: { id: string } } };
+      let entry = made.find(item => item.requestId === requestId);
+      if (!entry) {
+        const id = `made-${made.length + 1}`;
+        const row: Row = { id, homeId, custodianAccountId: 'account-a', enrolledMachineId: `machine-${made.length + 1}`,
+          preset: { id: input.selection.id, revision: 3, contentEncryptionMode: 'plain' }, homePower: true, homeCreation: {}, allocation: 'bound',
+          creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' },
+          wakeOnAcceptedMessage: true, observation: { availability: 'present', power: 'running', storage: 'retained', observedAt: 1 } };
+        entry = { requestId, row, answer: () => answer(row) };
+        made.push(entry);
+      }
+      const { machine, presetContent } = answer(entry.row).body;
+      return { body: { machine, presetContent: { content: presetContent.content, recipients: [] }, replayed: false } };
+    } });
+    homes.answer(homeA, '/v1/machines/managed/actions/get', { select: (value) => {
+      const target = value as { creationRequestId?: string; managedId?: string };
+      const entry = made.find(item => item.requestId === target.creationRequestId || item.row.id === target.managedId);
+      return entry ? answer(entry.row) : { status: 404, body: { code: 'managed_not_found' } };
+    } });
+    homes.answer(homeA, '/v1/machines/managed/actions/birth.get', { body: { source: null } });
+    const { useWorkflowRunNowController } = await import('./useWorkflowRunNowController');
+    const hook = await renderHook(() => useWorkflowRunNowController());
+    const poolPlace = (poolId: string) => ({ kind: 'pool' as const, homeId, poolId });
+    return { made, hook, poolA: poolPlace(poolA), poolB: poolPlace(poolB), setup: { kind: 'preset' as const, homeId, presetId: 'setup-a' },
+      /** One press and the computer it went to: the one that took the Run, or the one its refusal leads to. */
+      press: async (sessionPlacement: ReturnType<typeof poolPlace> | { kind: 'preset'; homeId: string; presetId: string }, ends: 'refused' | 'starts', runId?: string) => {
+        executeMock.mockReset();
+        executeMock.mockResolvedValueOnce(ends === 'starts' ? admitted('created') : { ok: false, errorCode: 'target_unavailable', error: 'refused' });
+        await act(async () => { await hook.getCurrent().runNow({ ...(runId ? { runId } : {}), source, refusal: 'inline', project: { directory: '~', sessionPlacement } }); });
+        const link = hook.getCurrent().refusal?.machineLink?.target.machineId;
+        return link ?? executeMock.mock.calls[0]?.[0].target.machineId ?? null;
+      } };
+  }
+  it.each([['of its own', undefined], ['that its screen keeps', RUN_ID]])('goes where the person chose last, and back to the computer it already had there, with a Run id %s', async (_, runId) => {
+    const { press, made, poolA, poolB, setup, hook } = await openHomeThatMakesComputers();
+    expect(await press(poolA, 'refused', runId), JSON.stringify(hook.getCurrent().refusal)).toBe('machine-1');
+    expect(await press(poolB, 'refused', runId)).toBe('machine-2');
+    expect(await press(setup, 'refused', runId)).toBe('machine-3');
+    expect(await press(poolA, 'refused', runId)).toBe('machine-1');
+    expect(await press(setup, 'refused', runId)).toBe('machine-3');
+    expect(await press(poolB, 'refused', runId)).toBe('machine-2');
+    expect(made).toHaveLength(3);
+    await hook.unmount();
+  });
+  const gone = { creationState: 'canceled', desired: 'delete', allocation: 'confirmed-absent', homeCreation: {}, enrolledMachineId: undefined, observation: undefined };
+  it.each([
+    ['is gone', gone, 0],
+    // What the Home could not finish goes first, so a new try never leaves two.
+    ['was given up by the Home', { homeCreation: { errorCode: 'machine_registration_unconfirmed' }, enrolledMachineId: undefined }, 1],
+    // It signed in, so somebody may use it from another device while this app's own list still shows it offline.
+    ['signed in before the Home gave it up', { homeCreation: { errorCode: 'machine_registration_unconfirmed' } }, 0],
+  ] as const)('gives the next try another computer once the earlier one %s', async (_, left, removals) => {
+    const { press, made, poolA, hook } = await openHomeThatMakesComputers();
+    homes.answer(homeA, '/v1/machines/managed/actions/references.get', { body: { homeId: 'srv_workflow_a', machineId: null, coverage: 'complete', references: [], unavailable: [] } });
+    const removed: unknown[] = [];
+    homes.answer(homeA, '/v1/machines/managed/controller/admit-control', { select: (input) => {
+      removed.push(input);
+      Object.assign(made[0]!.row, gone);
+      const { body } = made[0]!.answer();
+      return { body: { machine: body.machine, presetContent: { content: body.presetContent.content, recipients: [] }, replayed: false } };
+    } });
+    expect(await press(poolA, 'refused', RUN_ID)).toBe('machine-1');
+    Object.assign(made[0]!.row, left);
+    const unseen = createMachineFixture({ id: 'machine-1', active: false, daemonStateVersion: 0 });
+    storage.setState({ machines: { [unseen.id]: unseen }, machineListByServerId: { [homeA]: [unseen] } });
+    expect(await press(poolA, 'refused', RUN_ID), JSON.stringify(hook.getCurrent().refusal)).toBe('machine-2');
+    expect(removed).toHaveLength(removals);
+    await hook.unmount();
+  });
+  it('says that a computer is still being made, and goes on with it at the next press', async () => {
+    const { press, made, poolA, hook } = await openHomeThatMakesComputers();
+    expect(await press(poolA, 'refused')).toBe('machine-1');
+    const { enrolledMachineId } = made[0]!.row;
+    delete made[0]!.row.enrolledMachineId;
+    expect(await press(poolA, 'starts')).toBeNull();
+    expect(hook.getCurrent().refusal?.message).toBe('managedMachines.creation.stillBeingMade');
+    Object.assign(made[0]!.row, { enrolledMachineId });
+    expect(await press(poolA, 'starts')).toBe('machine-1');
+    expect(made).toHaveLength(1);
+    await hook.unmount();
+  });
+  it('names the reason when the Pool itself is gone', async () => {
+    const { press, made, poolA, hook } = await openHomeThatMakesComputers();
+    homes.answer(homeA, 'POST /v1/machines/pools/resolve', { status: 404, body: { code: 'pool_not_found' } });
+    expect(await press(poolA, 'starts')).toBeNull();
+    expect(hook.getCurrent().refusal?.message).toBe('machinePools.poolNotFound');
+    expect(made).toHaveLength(0);
+    await hook.unmount();
   });
   it('refuses a pool-targeted Run without starting it when the pool has no available Machine', async () => {
     const poolId = '00000000-0000-4000-8000-0000000000ab';
     await enableMachinePools();
+    homes.answer(homeA, '/v1/machines/managed/actions/get', { status: 404, body: { code: 'managed_not_found' } });
     homes.answer(homeA, 'POST /v1/machines/pools/resolve', {
-      body: { kind: 'unavailable', poolId, reason: 'no_available_machine' } });
+      body: { kind: 'unavailable', poolId, reason: 'maximum_reached' } });
     const { useWorkflowRunNowController } = await import('./useWorkflowRunNowController');
     const hook = await renderHook(() => useWorkflowRunNowController());
     await act(async () => {
       await hook.getCurrent().runNow({ runId: RUN_ID, source, refusal: 'inline',
-        project: { pool: { kind: 'machine_pool', poolId }, directory: '/repo' } });
+        project: { directory: '~', sessionPlacement: { kind: 'pool', homeId: 'srv_workflow_a', poolId } } });
     });
     expect(executeMock).not.toHaveBeenCalled();
-    expect(hook.getCurrent().refusal).not.toBeNull();
+    expect(hook.getCurrent().refusal?.message).toBe('machinePools.resolveMaximumReached');
   });
   it('admits the reviewed role overrides rather than silently using the Account roles', async () => {
     executeMock.mockResolvedValueOnce(admitted('created'));

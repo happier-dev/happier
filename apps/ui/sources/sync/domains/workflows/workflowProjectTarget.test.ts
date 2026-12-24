@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { WorkflowProjectTargetV1Schema } from '@happier-dev/protocol/workflows';
+import { WorkflowRunsOnTargetV1Schema } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 
@@ -11,6 +12,7 @@ import {
     setWorkflowProjectFiles,
     setWorkflowProjectFilesSource,
     setWorkflowProjectSessionPlacement,
+    workflowPoolProject,
     workflowProjectTargetFromCheckout,
 } from './workflowProjectTarget';
 
@@ -36,6 +38,18 @@ const context = {
 } as const;
 
 describe('workflow project target', () => {
+    it('brings to a Pool only the files chosen for it', () => {
+        const pool = { homeId: 'home', poolId: '00000000-0000-4000-8000-000000000001' };
+        const projectFilesSource = { target: { serverId: 'home', machineId: 'machine-1' }, directory: '/repo' };
+        const placed = (files?: Parameters<typeof workflowPoolProject>[1]) => workflowPoolProject(pool, files).sessionPlacement;
+        expect(WorkflowRunsOnTargetV1Schema.parse(workflowPoolProject(pool))).toEqual({ directory: '~',
+            sessionPlacement: { kind: 'pool', ...pool, projectFiles: { kind: 'none' } } });
+        expect(placed({ projectFilesSource })).toEqual({ kind: 'pool', ...pool, projectFiles: { kind: 'copy_once' }, projectFilesSource });
+        expect(placed({ projectFiles: { kind: 'none' }, projectFilesSource })).toEqual({ kind: 'pool', ...pool, projectFiles: { kind: 'none' } });
+        // A folder to copy that nobody named would be a different one on every computer.
+        expect(placed({ projectFiles: { kind: 'copy_once' } })).toEqual({ kind: 'pool', ...pool, projectFiles: { kind: 'none' } });
+    });
+
     it('can use an accepted Machine checkout for repository actions and never substitutes the controller for a managed checkout', () => {
         const machine = ref({ id: 'ws-repo', rootPath: '/repo' });
         const managed = { v: 2, kind: 'managed', id: 'ws-guest', serverId: 'server-1', managedId: 'guest',

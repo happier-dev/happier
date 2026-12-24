@@ -200,6 +200,40 @@ describe('a Machine Pool that starts computers from a saved setup', () => {
         expect((await start(poolId, first.preset)).status).toBe(200);
     });
 
+    it('passes over a computer that only serves the Run it was made for, and still counts it', async () => {
+        const presetId = await savePreset();
+        const { poolId } = await savePool([{ machineId: ownMachineId, priorityTier: 0, enabled: true }, presetMember(presetId, { maximumMachines: 2 })]);
+        online.add(ownMachineId);
+        await db.machine.update({ where: { id: ownMachineId }, data: { accessClass: 'restricted' } });
+        const first = await resolve(poolId);
+        if (first.kind !== 'start_preset') throw new Error('Expected a new computer');
+        const restricted = await enroll((await start(poolId, first.preset)).body.machine.id);
+        await db.machine.update({ where: { id: restricted.id }, data: { accessClass: 'restricted' } });
+        expect(await resolve(poolId)).toMatchObject({ kind: 'start_preset', preset: { id: presetId } });
+
+        const second = await enroll((await start(poolId, first.preset)).body.machine.id);
+        expect(await resolve(poolId)).toMatchObject({ kind: 'resolved', machineId: second.id });
+        const connected = async () => (await post('/v1/machines/pools/get', { poolId })).body.availability.connectedCount;
+        expect(await connected()).toBe(1);
+        await db.machine.update({ where: { id: second.id }, data: { accessClass: 'restricted' } });
+        expect(await resolve(poolId)).toMatchObject({ kind: 'unavailable', reason: 'maximum_reached' });
+        expect(await connected()).toBe(0);
+    });
+
+    it('makes no computer without a Session of its own while the Account gives new ones restricted access', async () => {
+        const presetId = await savePreset();
+        const { poolId } = await savePool([presetMember(presetId, { maximumMachines: 3 })]);
+        const first = await resolve(poolId);
+        if (first.kind !== 'start_preset') throw new Error('Expected a new computer');
+        await db.account.update({ where: { id: owner }, data: { cloudMachineDefaultAccess: 'restricted' } });
+        const refused = await start(poolId, first.preset);
+        expect(refused).toMatchObject({ status: 409, body: { code: 'full_access_required' } });
+        expect(await db.managedMachine.count({ where: { custodianAccountId: owner } })).toBe(0);
+        // A new Session comes with its own computer, which restricted access is for.
+        expect((await post('/v1/machines/managed/controller/admit', { requestId: randomUUID(), requestEnvelopeDigest: 'a'.repeat(43),
+            continuationPresent: true, input: { selection: { kind: 'preset', ...first.preset, poolId } } })).status).toBe(200);
+    });
+
     it('counts only the computers this Pool started, and still keeps the setup\'s own limit', async () => {
         const presetId = await savePreset(owner, 2);
         const left = await savePool([presetMember(presetId)]);

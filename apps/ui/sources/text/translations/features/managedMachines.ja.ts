@@ -445,6 +445,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             setupChanged: "Happier が設定している間にコンピューターが変更されたため、設定を停止しました。もう一度お試しください。",
             absentUnderCurrentKey: "プロバイダーでこのマシンが見つかりません。マシンの作成後にキーが変更された可能性があります。以前のキーに戻すか、プロバイダーにもう存在しない場合はマシンをアーカイブしてください。",
             earlierNotEnded: "前回の試行を終了できなかったため、新しい送信は行われていません。もう一度お試しください。",
+            stillBeingMade: "このマシンはまだ作成中です。しばらくしてからもう一度試すと、このマシンで続行します。",
+            fullAccessRequired: "新しいクラウドマシンにはアカウントへの制限付きアクセスが与えられ、制限付きのマシンではこの作業を実行できません。「新しいクラウドマシンのアカウントアクセス」をフルアクセスにしてから、もう一度お試しください。",
             stoppedTitle: ({ name }: { name: string }) => `${name} の起動を停止しました`,
             stoppedCause: "コンピューターはまだ存在しています。",
             interruptedTitle: "セットアップが中断されました",

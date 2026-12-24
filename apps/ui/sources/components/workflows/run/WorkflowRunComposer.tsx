@@ -240,8 +240,8 @@ export type WorkflowRunComposerProps = Readonly<{
   onChangeVisibleTeamId?: (teamId: string) => void;
   onCancel: () => void;
   pending?: boolean;
-  /** The Run id a pending start was sent under (`WorkflowRunNowController.pendingRunId`). */
-  pendingRunId?: string | null;
+  /** The cloud computer a pending start waits for (`WorkflowRunNowController.pendingComputerRequestId`). */
+  pendingComputerRequestId?: string | null;
   /** Admission is unresolved after a lost reply, rather than refused. */
   reconciling?: boolean;
   /**
@@ -403,7 +403,7 @@ export function WorkflowRunComposer(
   const scopedPlacementMachines = useMachineListForServer(startPlacement?.accountLifetime?.scope.serverId ?? props.serverId ?? '',
     hasWhereChip && startPlacement?.onChange !== undefined && startPlacement.machines === undefined, presented);
   const onStartPlacementRecovered = props.onStartPlacementRecovered;
-  const startPlace = useWorkflowPlace({ target: startPlacement?.target,
+  const startPlace = useWorkflowPlace({ target: startPlacement?.pool ?? startPlacement?.target,
     machineName: startPlacement?.machineName ?? scopedMachineName, machineHomeDir: startPlacement?.machineHomeDir });
   const placeMachineLabel = startPlace.machineName;
   const placeFolderLabel = startPlace.code?.label ?? null;
@@ -416,6 +416,8 @@ export function WorkflowRunComposer(
       machines: startPlacement.machines ?? scopedPlacementMachines ?? undefined,
       ...(canChooseOwnMachine ? {
         ownedMachinesOnly: true,
+        pool: null,
+        onChangePool: undefined,
         onChange: (target) => {
           if (target.machineId === startPlacement.target?.machineId) return;
           startPlacement.onChange?.(target);
@@ -481,7 +483,8 @@ export function WorkflowRunComposer(
   const [localRawTextValues, setLocalRawTextValues] = React.useState<
     Readonly<Record<string, string>>
   >({});
-  const directoryInput = retained === null && props.onChangeDirectory ? reviewCompositionInputs?.cwd : undefined;
+  // On a Pool the folder is that of the computer the Run gets, so there is nothing to change or ask for.
+  const directoryInput = retained === null && (props.onChangeDirectory || props.startPlacement?.pool) ? reviewCompositionInputs?.cwd : undefined;
   const rawTextValues = retained
     ? EMPTY_RAW_TEXT
     : (props.rawTextValues ?? localRawTextValues);
@@ -1258,7 +1261,7 @@ export function WorkflowRunComposer(
                 testID={`${prefix}-starting`}
                 style={styles.secondary}
                 serverId={props.serverId ?? null}
-                runId={props.pendingRunId ?? null}
+                computerRequestId={props.pendingComputerRequestId ?? null}
                 machineId={retained?.project?.machineId ?? null}
               />
             ) : null}

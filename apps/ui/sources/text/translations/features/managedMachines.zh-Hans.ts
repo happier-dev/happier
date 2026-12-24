@@ -445,6 +445,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             setupChanged: "Happier 设置这台电脑时，电脑发生了变化，因此设置已停止。请重试。",
             absentUnderCurrentKey: "提供商找不到这台机器，但自机器创建以来密钥可能已更改。请换回之前的密钥；如果机器在提供商处已不存在，请将其归档。",
             earlierNotEnded: "无法结束之前的尝试，因此没有发送新的请求。请重试。",
+            stillBeingMade: "这台机器仍在创建中。请稍后重试，以继续使用它。",
+            fullAccessRequired: "新云机器对你的账户只有受限访问权限，而受限的机器无法执行此工作。请将“新云机器的账户访问权限”设为完全访问，然后重试。",
             stoppedTitle: ({ name }: { name: string }) => `你已停止启动 ${name}`,
             stoppedCause: "这台电脑仍然存在。",
             interruptedTitle: "设置已中断",

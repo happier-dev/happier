@@ -445,6 +445,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             setupChanged: "L’ordinateur a changé pendant que Happier le configurait, donc la configuration s’est arrêtée. Réessaie.",
             absentUnderCurrentKey: "Le fournisseur ne trouve pas cette machine, mais la clé a peut-être changé depuis sa création. Remets l’ancienne clé ou archive la machine si elle n’y existe plus.",
             earlierNotEnded: "L’essai précédent n’a pas pu être arrêté, donc rien de nouveau n’a été envoyé. Réessaie.",
+            stillBeingMade: "Cette machine est encore en cours de création. Réessaie dans un instant pour continuer avec elle.",
+            fullAccessRequired: "Les nouvelles machines cloud reçoivent un accès restreint à ton compte, et une machine restreinte ne peut pas faire ce travail. Règle « Accès au compte pour les nouvelles machines cloud » sur Complet, puis réessaie.",
             stoppedTitle: ({ name }: { name: string }) => `Tu as arrêté le démarrage de ${name}`,
             stoppedCause: "L’ordinateur existe toujours.",
             interruptedTitle: "Configuration interrompue",

@@ -99,7 +99,7 @@ import {
 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { resolvePresenceTimeoutConfig } from '@/app/presence/timeout';
 import { MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
-import { readMachinePoolSpareComputers } from '@/app/machines/pools/machinePoolPresetMembers';
+import { readMachinePoolSpareComputers, takesMachinePoolWork } from '@/app/machines/pools/machinePoolPresetMembers';
 import { decideHostedMachineLifecycle } from './hostedMachineLifecycleDecision';
 import { reportManagedStoppedObservationInTx, submitHomeManagedStopInTx, updateManagedHostedLifecycleInTx, withdrawHomeManagedStopInTx } from '@/app/machines/managed/managedMutations';
 import { warn } from '@/utils/logging/log';
@@ -176,7 +176,7 @@ async function readHostedLifecyclePage(homeId: string, after?: string, machineId
                 admittedInput: true, observation: true,
                 presetId: true, machinePoolId: true, launch: true, bootstrapCredentialRef: true, retention: true, createdAt: true,
                 enrolledMachineId: true, desired: true, desiredWhen: true, intentRevision: true,
-                enrolledMachine: { select: { active: true, lastActiveAt: true, daemonStateVersion: true,
+                enrolledMachine: { select: { accountId: true, accessClass: true, active: true, lastActiveAt: true, daemonStateVersion: true,
                     managedActivityKind: true, managedActivityIdleSince: true,
                     automationClaimedRuns: { where: { replyHandoffState: 'ready' },
                         select: { replyHandoffState: true } } } } },
@@ -731,6 +731,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                         active: machine.active, lastActiveAt: machine.lastActiveAt?.getTime() ?? null,
                         activity, retention, presenceTimeoutMs, automationRuns: machine.automationClaimedRuns });
                     if (decision.kind !== 'retain' && decision.reason === 'quiet' && retention.kind === 'unused' && row.machinePoolId && row.presetId
+                        && takesMachinePoolWork(row.custodianAccountId, machine)
                         // One whose stop was cut off is finished, not kept.
                         && admission.submittedEffect?.intent !== 'stop') {
                         const kept = `${row.machinePoolId}:${row.presetId}`;

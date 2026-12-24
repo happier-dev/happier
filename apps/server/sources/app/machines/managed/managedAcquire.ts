@@ -45,6 +45,7 @@ import type { TeamOperationAuthenticationContext } from "@/app/teams/actorContex
 import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { canHomeCreateFromPresetContentV1 } from '@happier-dev/protocol/machines/managed/homeCreationV1';
+import { readManagedEnrollmentAccessInTx } from './restrictedControllerEnrollment';
 import type { ManagedAcquireAgentStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import type { ExternalActionRetainedWorkflowRootV1 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { readServerGuestCliIdentity } from '@/app/runtime/serverRelease';
@@ -457,6 +458,9 @@ Promise<ManagedAcquireAdmissionResult> {
                         ...(currentKey ? { resourceRevision: currentKey.revision } : {}) } } : {}),
                     retention, wakeOnAcceptedMessage,
                 } });
+                // Made for a Run or for a Pool's later work: a restricted one could take neither, and would still cost money.
+                if (!params.hostedPreset && (reuse || machinePoolId) && !request.continuationPresent && !homeCreation?.agentStart
+                    && (await readManagedEnrollmentAccessInTx(tx, row)).accessClass !== 'full') throw new ManagedMachineError('full_access_required');
                 if (homeProvider) await reserveHomeComputerInTx(tx, { accountId: params.requesterAccountId, managedMachineId: row.id,
                     provider: homeProvider.id, size: homeProvided!.size, now: new Date(),
                     ...(homeProvided!.teamId ? { teamId: homeProvided!.teamId } : {}) });

@@ -1,5 +1,6 @@
-import { isMachinePoolPresetMemberV1, type MachinePoolMemberStateV1, type MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1';
+import { isMachinePoolPresetMemberV1, type MachinePoolMemberStateV1, type MachinePoolResolveResultV1, type MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { getMachineDisplayName, resolveMachineDisplayNames, type MachineAbsence } from '@/utils/sessions/machineDisplayNames';
+import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcquisitionFailureCopy';
 import { t } from '@/text';
 
 /** Present the availability already decided by the Pool owner, without reading its private roster. */
@@ -13,6 +14,25 @@ export function describeMachinePoolAvailability(
     return availability.state === 'known'
         ? t('machinePools.availabilityKnown', { connected: availability.connectedCount, enabled: availability.enabledCount })
         : t('machinePools.availabilityUnknown');
+}
+
+/** `managed_preset_unavailable` answers only `purpose: 'managed-preset'`, which no picker of a place sends. */
+export type MachinePoolPlaceUnavailable = Readonly<{
+    reason: Exclude<Extract<MachinePoolResolveResultV1, { kind: 'unavailable' }>['reason'], 'managed_preset_unavailable'>;
+    /** Why the Pool's first setup can't start a computer. */
+    code?: string;
+}>;
+
+/** Why a Pool has no place now, wherever a person asked it for one. */
+export function describeMachinePoolUnavailable({ reason, code }: MachinePoolPlaceUnavailable): string {
+    switch (reason) {
+        case 'empty': return t('machinePools.resolveEmpty');
+        case 'no_available_machine': return (code ? describeManagedAcquisitionRefusal(code) : null) ?? t('machinePools.resolveNoAvailable');
+        case 'maximum_reached': return t('machinePools.resolveMaximumReached');
+        // A worker whose status cannot be read leaves the pool's availability just as unknown as presence does.
+        case 'presence_unavailable':
+        case 'worker_status_unavailable': return t('machinePools.resolvePresenceUnavailable');
+    }
 }
 
 /** The only Machine facts a Pool row needs: an identity plus whatever readable label exists. */

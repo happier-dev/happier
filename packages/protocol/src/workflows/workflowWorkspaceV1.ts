@@ -5,7 +5,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
 import { WorkflowAuthoredProducerRefSchema } from './workflowReferenceV1.js';
 import { MachinePoolSelectionOriginV1Schema } from '../machines/pools/v1.js';
-import { SessionPlacementSelectionV1Schema, SessionPresetPlacementV1Schema, SessionProjectFilesV1Schema } from '../sessions/creation/sessionPlacementSelectionV1.js';
+import { SessionPlacementSelectionV1Schema, SessionPresetPlacementV1Schema, SessionProjectFilesSourceV1Schema, SessionProjectFilesV1Schema } from '../sessions/creation/sessionPlacementSelectionV1.js';
 
 /**
  * Authored workspace **selection** for a workflow definition (SPACE §3.2).
@@ -106,14 +106,28 @@ export function resolveWorkflowProjectTargetMachineV1(project: WorkflowTriggerPr
   return { ...intent, machineId: selected.target.machineId };
 }
 
+/** A Machine Pool and the files its computer gets. The Pool picks a computer when the Run starts. */
+export const WorkflowPoolPlacementV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('pool'),
+  homeId: SessionPresetPlacementV1Schema.shape.homeId,
+  poolId: MachinePoolSelectionOriginV1Schema.shape.poolId,
+  projectFiles: z.optional(SessionProjectFilesV1Schema),
+  projectFilesSource: z.optional(SessionProjectFilesSourceV1Schema),
+}));
+export type WorkflowPoolPlacementV1 = z.infer<typeof WorkflowPoolPlacementV1Schema>;
+
 /**
- * What a person picks for "Runs on": a Machine, a saved cloud computer, or a Machine pool that the existing pool
- * placement owner (`machines.pools.resolve`) resolves to one Machine once, when the Run starts.
- * Every step then runs on that Run's Machine.
+ * What a person picks for "Runs on": a Machine, a saved cloud computer, or a Machine Pool that the existing Pool
+ * placement owner (`machines.pools.resolve`) resolves once, when the Run starts, to one computer or a new one.
+ * Every step then runs on that Run's computer.
  */
 export const WorkflowRunsOnTargetV1Schema = lazyZodSchema(() => z.union([
   WorkflowTriggerProjectV1Schema,
-  z.strictObject({ pool: MachinePoolSelectionOriginV1Schema, directory: WorkflowWorkspacePathSchema }),
+  z.strictObject({
+    machineId: z.optional(z.never()), workspaceRefId: z.optional(z.never()),
+    directory: z.literal(WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1),
+    sessionPlacement: WorkflowPoolPlacementV1Schema,
+  }),
 ]));
 export type WorkflowRunsOnTargetV1 = z.infer<typeof WorkflowRunsOnTargetV1Schema>;
 

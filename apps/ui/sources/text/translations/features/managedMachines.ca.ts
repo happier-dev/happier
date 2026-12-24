@@ -445,6 +445,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             setupChanged: "L’ordinador ha canviat mentre Happier el configurava, així que la configuració s’ha aturat. Torna-ho a provar.",
             absentUnderCurrentKey: "El proveïdor no troba aquesta màquina, però la clau pot haver canviat des que es va crear. Torna a posar la clau anterior o arxiva la màquina si ja no hi existeix.",
             earlierNotEnded: "No s’ha pogut acabar l’intent anterior, així que no s’ha enviat res de nou. Torna-ho a provar.",
+            stillBeingMade: "Aquesta màquina encara s’està creant. Torna-ho a provar d’aquí a un moment per continuar amb ella.",
+            fullAccessRequired: "Les màquines noves al núvol reben accés restringit al teu compte, i una de restringida no pot fer aquesta feina. Posa «Accés al compte per a màquines noves al núvol» a Complet i torna-ho a provar.",
             stoppedTitle: ({ name }: { name: string }) => `Has aturat l’inici de ${name}`,
             stoppedCause: "L’ordinador encara existeix.",
             interruptedTitle: "Configuració interrompuda",

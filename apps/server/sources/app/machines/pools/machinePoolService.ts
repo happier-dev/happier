@@ -25,7 +25,7 @@ import { machinePoolComputersV1 } from "@happier-dev/protocol/machines/pools";
 import { acquireTeamCredentialBrokerPoolAdmissionInTx, clearTeamCredentialBrokerPoolReferencesInTx, readTeamCredentialBrokerPoolReferenceSummaryInTx } from "@/app/teams/credentials/resourceBrokerPoolLifecycle";
 import { acquireMachinePoolMutationFenceInTx } from "./machinePoolMutationFence";
 import { validateMachinePoolMembersInTx } from './machinePoolMemberAdmission';
-import { validateMachinePoolPresetMembersInTx } from './machinePoolPresetMembers';
+import { takesMachinePoolWork, validateMachinePoolPresetMembersInTx } from './machinePoolPresetMembers';
 import { selectMachinePoolSessionComputerInTx } from './machinePoolSessionPlacement';
 import { canReadMachinePoolTeamInTx, canSetMachinePoolAudienceInTx, CUSTODIAN_POOL_ACCESS, TEAM_POOL_ACCESS, machinePoolAudience, readableMachinePoolTeamsInTx,
     readMachinePoolPublicationAudienceInTx, resolveMachinePoolAccessInTx, readScopedMachinePoolRelationInTx, type MachinePoolActor, type MachinePoolIdentity } from './machinePoolAccess';
@@ -42,6 +42,7 @@ const poolAggregate = {
                         kind: true,
                         revokedAt: true,
                         replacedByMachineId: true,
+                        accessClass: true,
                     },
                 },
             },
@@ -51,7 +52,7 @@ const poolAggregate = {
             where: { archivedAt: null, allocation: { not: 'confirmed-absent' }, enrolledMachineId: { not: null } },
             select: {
                 presetId: true, desired: true, desiredWhen: true,
-                enrolledMachine: { select: { id: true, accountId: true, kind: true, revokedAt: true, replacedByMachineId: true } },
+                enrolledMachine: { select: { id: true, accountId: true, kind: true, revokedAt: true, replacedByMachineId: true, accessClass: true } },
             },
         },
     },
@@ -154,20 +155,25 @@ function classifyPoolMemberState(member: PoolMachine, inventory: MachineDaemonPr
 
 function projectPool(stored: StoredPool, inventory: MachineDaemonPresenceInventory,
     access: MachinePoolAccessV1 = CUSTODIAN_POOL_ACCESS, recipientAccountId = stored.accountId): MachinePoolPrivateViewV1 {
+    // The count tells how many computers take new Sessions. A Pool for credentials or controllers uses the others too.
+    const stateOf = (member: PoolMachine) => {
+        const state = classifyPoolMemberState(member, inventory);
+        return state === 'connected' && !takesMachinePoolWork(stored.accountId, member.machine) ? 'offline' : state;
+    };
     const members = [...stored.members]
         .sort((left, right) => left.priorityTier - right.priorityTier || left.machineId.localeCompare(right.machineId))
         .map((member) => ({
             machineId: member.machineId,
             priorityTier: member.priorityTier,
             enabled: member.enabled,
-            state: classifyPoolMemberState(member, inventory),
+            state: stateOf(member),
         }));
     const presets = [...stored.presetMembers]
         .sort((left, right) => left.priorityTier - right.priorityTier || left.presetId.localeCompare(right.presetId))
         .map(({ poolId: _poolId, keepReadyMachines, ...member }) => ({ ...member,
             ...(keepReadyMachines > 0 ? { keepReadyMachines } : {}),
             machines: startedPoolMachines(stored, member.presetId).map(machine => ({
-                machineId: machine.machineId, state: classifyPoolMemberState(machine, inventory),
+                machineId: machine.machineId, state: stateOf(machine),
             })) }));
     const enabledComputers = machinePoolComputersV1([...members, ...presets]).filter(member => member.enabled);
     const availability = inventory.state !== "known"
@@ -770,7 +776,8 @@ export async function resolveMachinePool(params: Readonly<{
         ...machines.map(({ machineId, priorityTier, enabled, machine }) => ({ machineId, priorityTier, enabled, machine, presetId: undefined })),
         ...presets.flatMap(({ presetId, priorityTier, enabled }) => startedPoolMachines(stored, presetId)
             .map(started => ({ ...started, presetId, priorityTier, enabled }))),
-    ];
+        // One that serves only the Run it was made for takes no other work. Its place still counts toward the maximum.
+    ].filter(({ machine }) => takesMachinePoolWork(params.accountId, machine));
     const inventory: MachineDaemonPresenceInventory = computers.length === 0 ? { state: 'known', machineIds: new Set() }
         : await getMachineDaemonPresenceInventory({ accountId: params.accountId, io: params.io,
             machineIds: computers.map(member => member.machineId) });

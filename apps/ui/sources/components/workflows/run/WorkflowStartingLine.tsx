@@ -7,18 +7,18 @@ import { useWorkflowRunComputerStart } from '../presentation/useWorkflowRunCompu
 
 /**
  * The start panel's line while a sent start waits. A computer that is made or woken for it speaks in the same words
- * the Run itself uses later; the start's Run id is also the id of that computer's creation.
+ * the Run itself uses later.
  */
 export function WorkflowStartingLine(props: Readonly<{
     serverId: string | null;
-    runId: string | null;
+    computerRequestId: string | null;
     /** The computer the start was sent to, once it is known. */
     machineId: string | null;
     testID: string;
     style: StyleProp<TextStyle>;
 }>): React.ReactElement {
     const computerStart = useWorkflowRunComputerStart(props.serverId,
-        props.runId === null ? null : { id: props.runId, state: 'queued', machineId: props.machineId }, true);
+        props.computerRequestId === null && props.machineId === null ? null : { id: props.computerRequestId ?? '', state: 'queued', machineId: props.machineId }, true);
     return (
         <Text testID={props.testID} accessibilityLiveRegion="polite" style={props.style}>
             {computerStart ?? t('workflows.start.starting')}

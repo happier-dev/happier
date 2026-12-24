@@ -7,6 +7,7 @@ import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import {
     admitTeamCredentialBrokerPoolForBrokeredUseInTx,
     readTeamCredentialBrokerPresenceDemand,
+    resolveTeamCredentialBrokerPlacementInTx,
     resolveTeamCredentialBrokerPoolForSaveInTx,
 } from "./brokerPlacementResolver";
 
@@ -82,6 +83,16 @@ describe("Team credential broker Pool placement save", () => {
         const f = await fixture();
         await expect(f.save()).resolves.toEqual({ ok: true, poolId: f.pool.id });
         await expect(f.admit()).resolves.toEqual({ ok: true, poolId: f.pool.id });
+    });
+
+    // Restricted access limits which Sessions a Machine starts, not the credential source it serves.
+    it("finds the only computer of a Pool although it has restricted access", async () => {
+        const f = await fixture();
+        await db.machine.update({ where: { id: f.machine.id }, data: { accessClass: "restricted" } });
+        await expect(inTx(tx => resolveTeamCredentialBrokerPlacementInTx(tx, {
+            resource: { id: "credential", custodianAccountId: f.pool.accountId, brokerMachineId: null, brokerPoolId: f.pool.id },
+            presence: { state: "known", machineIds: new Set([f.machine.id]) }, requestKey: "open", requiredProtocolVersion: 1,
+        }))).resolves.toMatchObject({ ok: true, broker: { machineId: f.machine.id } });
     });
 
     // Saving a placement validates ownership, not that some member can run the

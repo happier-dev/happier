@@ -16,7 +16,6 @@ import type {
     SelectionListStep,
 } from '@/components/ui/selectionList';
 import { t } from '@/text';
-import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcquisitionFailureCopy';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { ManagedSessionPlacementV1 } from '@happier-dev/protocol/teams/managedDefaults';
@@ -73,6 +72,7 @@ import type { MachinePoolFeatureStatus } from '@/sync/engine/machines/useMachine
 import {
     buildMachinePoolRowPresentations,
     describeMachinePoolAvailability,
+    describeMachinePoolUnavailable,
     resolveMachinePoolEnabledMemberLabels,
 } from '@/components/machines/pools/machinePoolRowPresentation';
 import type { RunnerArtifactTarget } from '@happier-dev/protocol/ephemeralRunner/runnerArtifact';
@@ -226,6 +226,8 @@ export type BuildMachineSelectionListModelParams<TMachine extends MachineDisplay
     poolSelectionStatus?: MachinePoolSelectionStatus;
     /** Re-reads the canonical Machine/Home projection after that projection failed. */
     onRefreshMachines?: () => void;
+    /** The Pool a host holds itself (a Run's place), marked instead of a Machine. */
+    selectedPool?: Readonly<{ serverId: string; poolId: string }> | null;
     /** Re-reads this Home's Pool projection through the canonical refresh owner. */
     onRefreshPools?: (serverId: string) => void;
     /** Opens the existing Machine Pool settings route for the exact Pool the user activated. */
@@ -374,6 +376,10 @@ function buildReadinessTestID(testIdPrefix: string | undefined, machine: Machine
     return normalized ? `${normalized}-readiness:${machine.id}` : undefined;
 }
 
+function poolOptionId(serverId: string, poolId: string): string {
+    return `pool:${serverId}:${poolId}`;
+}
+
 function buildPoolOptionTestID(testIdPrefix: string | undefined, serverId: string, poolId: string): string | undefined {
     const normalized = typeof testIdPrefix === 'string' ? testIdPrefix.trim() : '';
     return normalized ? `${normalized}-pool-option:${serverId}:${poolId}` : undefined;
@@ -440,14 +446,7 @@ function poolSelectionFeedback(
     ) return null;
     if (status.kind === 'resolving' || status.kind === 'start_preset') return t('machinePools.resolvingTarget');
     if (status.kind === 'error') return t('machinePools.resolveFailed');
-    switch (status.reason) {
-        case 'empty': return t('machinePools.resolveEmpty');
-        case 'no_available_machine': return (status.code ? describeManagedAcquisitionRefusal(status.code) : null) ?? t('machinePools.resolveNoAvailable');
-        case 'maximum_reached': return t('machinePools.resolveMaximumReached');
-        // A worker whose status cannot be read leaves the pool's availability just as unknown as presence does.
-        case 'presence_unavailable':
-        case 'worker_status_unavailable': return t('machinePools.resolvePresenceUnavailable');
-    }
+    return describeMachinePoolUnavailable(status);
 }
 
 function bucketTitle(bucketId: MachineSelectionBucketId): string {
@@ -853,7 +852,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                     pool.pool.id,
                 );
                 return {
-                    id: `pool:${poolGroup.serverId}:${pool.pool.id}`,
+                    id: poolOptionId(poolGroup.serverId, pool.pool.id),
                     testID: buildPoolOptionTestID(params.testIdPrefix, poolGroup.serverId, pool.pool.id),
                     label: pool.pool.name,
                     subtitle: feedback ?? [summary, identityDetail].filter(Boolean).join(' · '),
@@ -956,6 +955,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                 ? managedMachines.find(offer => offer.homeId === managedPlacementPreset.homeId
                     && offer.presetId === managedPlacementPreset.presetId)?.id ?? null
                 : null;
+        const heldOptionId = params.selectedPool ? poolOptionId(params.selectedPool.serverId, params.selectedPool.poolId) : managedOptionId;
         // Provenance sits on the inherited preset's row only (owner ruling 2026-11-16), never on the chip.
         const inheritedPresetOptionId = !params.selectedManagedMachine && params.managedPlacementSourceLabel ? managedOptionId : null;
         // "Connect a computer…" closes the New machine group (lab m-pick): the other way to add a machine.
@@ -1282,7 +1282,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                 presentationOptionIds,
                 lazyFoldedBySectionId,
                 resolveDeferredSelectedOption: deferredSelectedOption.resolve,
-                selectedOptionId: managedOptionId ?? (temporaryComputer?.selected ? temporaryComputerOptionId : null),
+                selectedOptionId: heldOptionId ?? (temporaryComputer?.selected ? temporaryComputerOptionId : null),
                 rootStep: {
                     id: 'machine-root',
                     inputPlaceholder,
@@ -1451,7 +1451,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                 presentationOptionIds,
                 lazyFoldedBySectionId,
                 resolveDeferredSelectedOption: deferredSelectedOption.resolve,
-                selectedOptionId: managedOptionId ?? (temporaryComputer?.selected
+                selectedOptionId: heldOptionId ?? (temporaryComputer?.selected
                     ? temporaryComputerOptionId
                     : params.selectedMachine?.id ?? null),
                 rootStep: {
@@ -1602,7 +1602,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
         });
         for (const section of [...(presetsFirstClass ? [cloudComputerSection, managedMachineSection] : []), ...tailSections]) if (section) sections.push(section);
 
-        const selectedOptionId = managedOptionId ?? (temporaryComputer?.selected
+        const selectedOptionId = heldOptionId ?? (temporaryComputer?.selected
             ? temporaryComputerOptionId
             : params.selectedServerId && params.selectedMachine
                 ? `${params.selectedServerId}::${params.selectedMachine.id}`
@@ -1636,6 +1636,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
         params.groups,
         params.poolGroups,
         params.poolSelectionStatus,
+        params.selectedPool,
         poolStartBlocked,
         favoriteToggle,
         hasDismissPoolSelection,
@@ -1695,7 +1696,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
         ...(params.managedMachines ?? []).flatMap(offer => offer.kind === 'one-off' || offer.read ? []
             : [machinePickerKindFacts(`preset:${offer.id}`, offer.kind === 'cloud' ? ['cloud'] : readMachinePickerPresetKinds(offer.provisionerKind))]),
         ...(params.poolGroups ?? []).flatMap(poolGroup => poolGroup.featureStatus === 'disabled' ? []
-            : poolGroup.pools.map(pool => machinePickerKindFacts(`pool:${poolGroup.serverId}:${pool.pool.id}`, ['pool']))),
+            : poolGroup.pools.map(pool => machinePickerKindFacts(poolOptionId(poolGroup.serverId, pool.pool.id), ['pool']))),
     ], [params.groups, params.managedMachines, params.poolGroups, machinesByEnrolledMachineIdByServerId, purpose]);
     const selectedOption = React.useMemo(() => {
         if (model.selectedOptionId === null) return null;
