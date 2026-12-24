@@ -348,6 +348,43 @@ still gets `approvals_not_supported`. Both refusals occur before any Artifact is
 arrives in the same sealed request as the requester's sign-in, so the Home cannot
 exchange it.
 
+The sign-in in those credentials depends on whose Machine receives them. The
+person's own Machine gets the sign-in that started the work. For another person's
+Machine, the App and the CLI first ask the Home for one, at
+`POST /v1/account/sign-ins/other-computer`. The Home makes a `terminal` sign-in and
+signs the Machine's id into it (`otherComputer`). Every renewal keeps that claim, and
+`resolveEffectiveCredentialAuthority` (Protocol) leaves the sign-in at
+`account_automation` for HTTP routes, sockets and local Session calls. If the Home
+refuses, nothing starts and its reason is shown. The sender never sends its own
+sign-in instead.
+
+On that Machine, and on no other, the Home takes this sign-in for the person's own
+when it starts a Session or a Review: a step of the person's encrypted Workflow gets
+its Session this way, and the accounts the person lent the Workflow go to that
+Session with the start the Home signed.
+
+Used directly, this sign-in can't approve a device, create or revoke an API token,
+end another sign-in, change Machine access, erase the Account, link or disconnect an
+identity, register a Machine or a temporary computer, grant or dismiss a plugin
+permission, change who a saved secret is shared with, or ask for another such
+sign-in. The routes that only this mark closes use `requireOwnSignIn`.
+
+A signed Action request doesn't carry the mark. Work the person approved there can
+still share a saved secret, disconnect the Account certificate or revoke an API
+token. That computer signs these requests itself. The Home checks its signature, not
+the approval, so the computer's owner could send such a request without asking.
+
+It is still a sign-in to the Account. Whoever holds it can read and change the
+Account's content, share Sessions, make public links, act in the person's Teams
+with their role, create, change and delete saved secrets, and change Account
+settings. Give Full access only to a Machine whose custodian you trust with that.
+
+An Account has one such sign-in per Machine, listed with the method
+`other_computer`. It has no end date and stays until the person signs it out. The
+receiving daemon deletes its stored copy with the work it was kept for, but doesn't
+end the sign-in, because a moved Session or a running Action can still use it. Work
+that moves from there to a third Machine takes the same sign-in along.
+
 Session birth in 0.3 development preserves a failed currentness observation as
 `currentness_unavailable`, with a bounded timeout, network, HTTP-status or invalid-response
 cause. The same detail reaches daemon startup refusal and the public spawn Action;
