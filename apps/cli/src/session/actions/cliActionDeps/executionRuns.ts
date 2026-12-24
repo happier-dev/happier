@@ -27,6 +27,7 @@ import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { describeExecutionRunTransportNextStep } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { readExecutionRunMissingMethodRefusal } from '@happier-dev/protocol/execution/runs/protocolSupport';
 import { describeExecutionRunProtocolV2 } from './preflight';
+import { buildExecutionRunCallOptions } from '@happier-dev/protocol/actions/executor/executionRuns';
 import { readActionFailureEnvelope, readConfirmedRpcForbiddenFailure, readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { parseActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteResult, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
@@ -906,6 +907,12 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     executionRunPermissionRespond: async (request, context) => {
       if (!await isMachineActionServerScopeCurrent({ serverId: context.serverId, machineId: context.executionRunTargetMachineId, context, signal: context.signal })) {
         return { ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' };
+      }
+      // A token's answer goes the way of its other calls to a background Run, so the computer decides whose Run it is.
+      if (context.externalActionCredential) {
+        return await callDetachedExecutionRunRpc(null, RPC_METHODS.DAEMON_EXECUTION_RUN_PERMISSION_RESPOND, request,
+          buildExecutionRunCallOptions(context.authority, context.serverId ?? null, context.signal, context.defaultSessionId,
+            context.executionRunTargetMachineId, undefined, undefined, context));
       }
       const target = await resolveExecutionRunMachineTarget(null, {
         targetMachineId: context.executionRunTargetMachineId,

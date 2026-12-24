@@ -4413,6 +4413,7 @@ const apiTokenSettingsTranslations = { pl: translated({
                 approve: {
                     title: 'Zatwierdzanie próśb o uprawnienia',
                     on: 'Może zatwierdzać użycie narzędzi i prośby w powyższych sesjach — również te, które sam uruchomił. Nigdy nie może zmieniać tokenów, zabezpieczeń ani wtyczek.',
+                    onWithBackgroundRuns: 'Może zatwierdzać użycie narzędzi i prośby w powyższych sesjach i w Twoich uruchomieniach w tle — również te, które sam uruchomił. Nigdy nie może zmieniać tokenów, zabezpieczeń ani wtyczek.',
                     off: 'Prośby czekają na Ciebie w Happier.',
                 },
                 deployApproval: {

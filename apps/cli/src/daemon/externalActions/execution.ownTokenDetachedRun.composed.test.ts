@@ -71,13 +71,17 @@ async function fixture() {
         executionRunContext: { versions: [1] } } } }] } }),
     files: { 'daemon.mjs': `import { factory } from './agent.mjs'; export function activate(api) {
       api.agents.register('agent', factory, { sessionRunnerFactory: { module: './agent.mjs', export: 'factory', runtimeApiVersion: 1 } }); }`,
-      'agent.mjs': `async function open() { let listener; return {
+      'agent.mjs': `async function open(_request, context) { let listener; return {
         watch(next) { listener = next; return { dispose() { listener = undefined; } }; },
         async send(input) { const turnId = input.delivery.turnId;
           listener?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
           listener?.({ kind: 'turn-start', turnId, startedBy: 'host' });
-          listener?.({ kind: 'message-delta', turnId, channel: 'assistant', text: 'token run finished' });
-          listener?.({ kind: 'turn-complete', turnId }); return { status: 'admitted' }; },
+          const finish = text => { listener?.({ kind: 'message-delta', turnId, channel: 'assistant', text });
+            listener?.({ kind: 'turn-complete', turnId }); };
+          if (!JSON.stringify(input).includes('Ask before writing')) finish('token run finished');
+          else void context.services.interactions.requestApproval({ kind: 'approval', title: 'Allow write?',
+            subject: { kind: 'tool', name: 'Write', input: { path: 'a.txt' } } }).then(answer => finish(JSON.stringify(answer)), error => finish(String(error)));
+          return { status: 'admitted' }; },
         async cancel() { return { status: 'notRunning' }; }, async dispose() { listener = undefined; }
       }; }
       export function factory() { return { sessions: { open } }; }` },
@@ -221,15 +225,39 @@ it('reads, continues and stops the person\'s own background Run with a full API 
   expect(await call('execution.run.list')).toMatchObject({ runs: [{ runId }] });
   await call('execution.run.ensure', { runId });
   await call('execution.run.send', { runId, message: 'Once more' });
-  // A permission request is the person's to answer, also for a token that may decide approvals.
-  for (const approve of [false, true]) {
-    const answered = await f.call((await f.createToken('owner', { ...API_TOKEN_FULL_GRANT_V1, approve })).token,
-      'execution.run.permission.respond', { runId, requestId: 'any-request', approved: true });
-    expect(JSON.stringify(answered)).toContain('present_user_required');
-  }
   await call('execution.run.stop', { runId });
   await expect.poll(async () => (await readRetainedExecutionRunRecords()).map(({ state }) => state.status), { timeout: 60_000 })
     .toEqual(['cancelled']);
+}, 180_000);
+
+it('answers a permission request of the person\'s own background Run only with a full API token that may approve', async () => {
+  const f = await fixture();
+  const token = async (grant?: Partial<ApiTokenGrantV1>) => (await f.createToken('owner', { ...API_TOKEN_FULL_GRANT_V1, ...grant })).token;
+  const [plain, approving] = [await token(), await token({ approve: true })];
+  const started = await f.start(plain, { ...running, permissionMode: 'default', instructions: 'Ask before writing' });
+  const runId = readExecution(started)?.result?.runId;
+  expect(runId, JSON.stringify(started)).toEqual(expect.any(String));
+  const readRun = async () => readExecution(await f.call(plain, 'execution.run.get', { sessionId: null, runId }))?.result?.run as {
+    attention?: { requests?: Array<{ requestId: string }> }; inputTurns?: { last?: { state: string } } };
+  await expect.poll(async () => (await readRun()).attention?.requests?.length, { timeout: 60_000 }).toBe(1);
+  const { requestId } = (await readRun()).attention!.requests![0]!;
+  const answer = async (withToken: string) => await f.call(withToken, 'execution.run.permission.respond', { runId, requestId, approved: true });
+
+  for (const refused of [plain, await token({ approve: true, permissionModes: ['default'] })]) {
+    expect(JSON.stringify(await answer(refused))).toContain('present_user_required');
+  }
+  expect((await readRun()).attention?.requests).toMatchObject([{ requestId }]);
+  expect(readExecution(await answer(approving)), 'the token may approve').toMatchObject({ ok: true });
+  await expect.poll(async () => (await readRun()).inputTurns?.last?.state, { timeout: 60_000 }).toBe('completed');
+  expect((await readRun()).attention?.requests ?? []).toEqual([]);
+
+  // Somebody else's Run stays theirs.
+  const own = (await readRetainedExecutionRunRecords()).find(({ state }) => state.runId === runId)!.state;
+  const theirs = `run_${randomUUID()}`;
+  await retainExecutionRunState({ ...own, runId: theirs, admittedAccountId: 'guest', personStarterAccountId: undefined }, undefined,
+    { serverId: homeId, accountId: 'guest', machineId: 'machine', installationId: f.installationId });
+  expect((await f.call(approving, 'execution.run.permission.respond', { runId: theirs, requestId, approved: true })).body)
+    .toMatchObject({ execution: { ok: false, errorCode: 'execution_run_not_found' } });
 }, 180_000);
 
 it('refuses to read or stop a background Run with a token revoked after the start', async () => {

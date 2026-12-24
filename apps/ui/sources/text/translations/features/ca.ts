@@ -4400,6 +4400,7 @@ const apiTokenSettingsTranslations = { ca: translated({
                 approve: {
                     title: 'Aprova sol·licituds de permís',
                     on: 'Pot aprovar l’ús d’eines i les sol·licituds a les sessions anteriors, incloses les que ha iniciat ell mateix. Mai no pot canviar tokens, seguretat ni connectors.',
+                    onWithBackgroundRuns: 'Pot aprovar l’ús d’eines i les sol·licituds a les sessions anteriors i a les teves execucions en segon pla, incloses les que ha iniciat ell mateix. Mai no pot canviar tokens, seguretat ni connectors.',
                     off: 'Les sol·licituds t’esperen a Happier.',
                 },
                 deployApproval: {

@@ -4412,6 +4412,7 @@ const apiTokenSettingsTranslations = { de: translated({
                 approve: {
                     title: 'Berechtigungsanfragen freigeben',
                     on: 'Er kann Werkzeugnutzung und Anfragen in den oben genannten Sessions freigeben – auch Anfragen, die er selbst gestartet hat. Tokens, Sicherheit oder Plugins kann er nie ändern.',
+                    onWithBackgroundRuns: 'Er kann Werkzeugnutzung und Anfragen in den oben genannten Sessions und in deinen Hintergrundläufen freigeben – auch Anfragen, die er selbst gestartet hat. Tokens, Sicherheit oder Plugins kann er nie ändern.',
                     off: 'Anfragen warten in Happier auf dich.',
                 },
                 deployApproval: {

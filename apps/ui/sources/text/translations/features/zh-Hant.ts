@@ -4325,6 +4325,7 @@ const apiTokenSettingsTranslations = { 'zh-Hant': translated({
                 approve: {
                     title: '核准權限請求',
                     on: '它可以核准上述工作階段中的工具使用和請求——包括它自己發起的請求。它永遠無法變更權杖、安全性或外掛程式。',
+                    onWithBackgroundRuns: '它可以核准上述工作階段和你的背景執行中的工具使用和請求——包括它自己發起的請求。它永遠無法變更權杖、安全性或外掛程式。',
                     off: '請求會在 Happier 中等候你處理。',
                 },
                 deployApproval: {

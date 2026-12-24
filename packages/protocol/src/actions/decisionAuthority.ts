@@ -1,10 +1,10 @@
-import { API_TOKEN_FULL_GRANT_V1, evaluateApiTokenGrantV1, isApiTokenGrantImplicitActionV1, type ApiTokenGrantV1 } from '../auth/apiTokenGrant.js';
+import { API_TOKEN_FULL_GRANT_V1, evaluateApiTokenGrantV1, isApiTokenGrantImplicitActionV1, isApiTokenGrantRestrictedV1, type ApiTokenGrantV1 } from '../auth/apiTokenGrant.js';
 import type { ActionRequiredAuthority } from './metadata.js';
 import type { ActionSpec } from './actionSpecs.js';
 import type { ActionId } from './actionIds.js';
 import { computeActionInputApprovalDigestV1 } from './actionInputApprovalDigestV1.js';
 export { computeActionInputApprovalDigestV1 } from './actionInputApprovalDigestV1.js';
-import { DECISION_ACTION_IDS, PERSON_PROMPT_ANSWER_ACTION_IDS, SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
+import { DECISION_ACTION_IDS, EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, PERSON_PROMPT_ANSWER_ACTION_IDS, SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 import { DISCUSSION_REACTION_MUTATE_ACTION_ID_V1 } from '../discussions/idsV1.js';
 export { DECISION_ACTION_IDS } from './actionIds.js';
 import {
@@ -157,7 +157,7 @@ export function resolveCredentialActionAdmissionV1(input: Readonly<{
 }>): { ok: true } | { ok: false; errorCode: 'present_user_required' } {
   if ((input.nativeRealtimeInput || input.agentAuthoredContent) && (
     (DECISION_ACTION_IDS as readonly string[]).includes(input.spec.id)
-    || input.spec.id === 'execution.run.permission.respond'
+    || input.spec.id === EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1
     || input.spec.id === 'session.permission.remote.respond'
   )) return { ok: false, errorCode: 'present_user_required' };
   // A reaction is the person's own mark: only their own press in the app makes it, never automation or a credential.
@@ -184,6 +184,9 @@ export function resolveCredentialActionAdmissionV1(input: Readonly<{
   // Scoped external credentials (the API surface) are never a person.
   if (!input.hasExternalCredential && !input.grant && input.surface !== 'api') return { ok: true };
   if ((DECISION_ACTION_IDS as readonly string[]).includes(input.spec.id) && canCredentialDecideV1(input)) return { ok: true };
+  // The owner let this token approve, and set no limits: it answers their background Runs as it answers their Sessions.
+  if (input.spec.id === EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 && input.grant?.approve
+    && !isApiTokenGrantRestrictedV1(input.grant)) return { ok: true };
   if (input.grant && (TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS as readonly string[]).includes(input.spec.id)
     && evaluateApiTokenGrantV1({ grant: { ...input.grant, targets: null }, actionId: input.spec.id }).ok) return { ok: true };
   return { ok: false, errorCode: 'present_user_required' };

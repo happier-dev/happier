@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { ActionSettingsActionId, ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { isApiTokenDeploymentGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { isApiTokenDeploymentGrantV1, isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 
 import { AgentCatalogIdentityIcon } from '@/agents/presentation/AgentCatalogIdentityIcon';
 import { ActionPicker, ActionPickerFact } from '@/components/settings/actions/picker/ActionPicker';
@@ -410,11 +410,15 @@ export const ApiTokenGrantApproveRow = React.memo(function ApiTokenGrantApproveR
     /** `false` when the host restates the choice in its own announced line (the consent sheet's summary). */
     announceChange?: boolean;
 }>) {
+    // Only a token without limits answers background Runs (`resolveCredentialActionAdmissionV1`).
+    const onDescription = props.onDescription ?? (isApiTokenGrantRestrictedV1(props.value)
+        ? t('settingsApiTokens.grant.approve.on')
+        : t('settingsApiTokens.grant.approve.onWithBackgroundRuns'));
     return (
         <Item
             testID="api-token-grant-approve"
             title={t('settingsApiTokens.grant.approve.title')}
-            subtitle={props.value.approve ? props.onDescription ?? t('settingsApiTokens.grant.approve.on') : t('settingsApiTokens.grant.approve.off')}
+            subtitle={props.value.approve ? onDescription : t('settingsApiTokens.grant.approve.off')}
             subtitleLines={0}
             // The consequence changes with the switch; a screen reader hears it once, here or in the host's own line.
             accessibilityLiveRegion={props.announceChange === false ? undefined : 'polite'}

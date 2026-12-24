@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { resolveInvocationAuthority, resolveSocketRpcCallerAuthority } from './invocationAuthority.js';
-import { canCredentialDecideV1, resolveCredentialActionAdmissionV1 } from './decisionAuthority.js';
+import { canCredentialDecideV1, resolveCredentialActionAdmissionV1, resolveCredentialActionChoiceV1 } from './decisionAuthority.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../auth/apiTokenGrant.js';
 import { getActionSpec, listActionSpecs } from './actionSpecs.js';
 import { resolveSocketRpcSessionAuthorization } from '../rpc/index.js';
@@ -66,6 +66,17 @@ describe('verified invocation authority', () => {
       expect(resolveCredentialActionAdmissionV1({ spec, authority: 'account_automation',
         grant: { ...API_TOKEN_FULL_GRANT_V1, approve: true }, surface })).toEqual({ ok: true });
     }
+  });
+  it('lets only an unlimited token with the approve grant answer a background Run', () => {
+    const spec = getActionSpec('execution.run.permission.respond');
+    const approving = { ...API_TOKEN_FULL_GRANT_V1, approve: true };
+    for (const [grant, ok] of [[approving, true], [API_TOKEN_FULL_GRANT_V1, false],
+      [{ ...approving, permissionModes: ['default' as const] }, false], [{ ...approving, targets: { sessions: [], machines: ['machine'] } }, false]] as const) {
+      expect(resolveCredentialActionAdmissionV1({ spec, authority: 'account_automation', grant, surface: 'api', hasExternalCredential: true }))
+        .toEqual(ok ? { ok: true } : { ok: false, errorCode: 'present_user_required' });
+    }
+    // Nobody can pick this Action for a limited token: it would be refused there.
+    expect(resolveCredentialActionChoiceV1(spec)).toBe('person_only');
   });
   it('lets agent-authored content only refuse: it answers no approval and admits nothing the same call would not', () => {
     const decisions = new Set<string>(['approval.request.decide', 'session.permission.respond',

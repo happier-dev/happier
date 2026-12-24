@@ -57,6 +57,21 @@ async function mountChooser(start: ApiTokenGrantV1) {
     return { screen: await renderScreen(<Host />), grant: () => grant };
 }
 
+describe('what a key that may approve can answer', () => {
+    it('names the person’s background runs only for a key without limits', async () => {
+        const noop = () => {};
+        const approving = { ...API_TOKEN_FULL_GRANT_V1, approve: true };
+        const editor = (value: ApiTokenGrantV1) => (
+            <ModalProvider><ApiTokenGrantEditor value={value} picker={null} onPickerChange={noop} label="Zed" expiresAt={null} onChange={noop} /></ModalProvider>
+        );
+        const full = (await renderScreen(editor(approving))).getTextContent();
+        expect(full).toContain('settingsApiTokens.grant.approve.onWithBackgroundRuns');
+        const limited = (await renderScreen(editor({ ...approving, targets: { sessions: [], machines: ['devbox'] } }))).getTextContent();
+        expect(limited).toContain('settingsApiTokens.grant.approve.on');
+        expect(limited).not.toContain('settingsApiTokens.grant.approve.onWithBackgroundRuns');
+    });
+});
+
 describe('where a key’s Actions come from', () => {
     const machineOnly: ApiTokenGrantV1 = { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [], machines: ['devbox'] } };
 

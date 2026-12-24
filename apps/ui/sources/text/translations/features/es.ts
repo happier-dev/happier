@@ -4295,6 +4295,7 @@ const apiTokenSettingsTranslations = { es: translated({
                 approve: {
                     title: 'Aprobar solicitudes de permiso',
                     on: 'Puede aprobar el uso de herramientas y las solicitudes en las sesiones anteriores, incluidas las que haya iniciado él mismo. Nunca puede cambiar tokens, la seguridad ni los plugins.',
+                    onWithBackgroundRuns: 'Puede aprobar el uso de herramientas y las solicitudes en las sesiones anteriores y en tus ejecuciones en segundo plano, incluidas las que haya iniciado él mismo. Nunca puede cambiar tokens, la seguridad ni los plugins.',
                     off: 'Las solicitudes te esperan en Happier.',
                 },
                 deployApproval: {

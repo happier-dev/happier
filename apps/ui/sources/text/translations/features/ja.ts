@@ -4359,6 +4359,7 @@ const apiTokenSettingsTranslations = { ja: translated({
                 approve: {
                     title: '権限リクエストの承認',
                     on: '上記のセッションでのツール使用とリクエストを承認できます。自分で開始したリクエストも含まれます。トークン、セキュリティ、プラグインは変更できません。',
+                    onWithBackgroundRuns: '上記のセッションとあなたのバックグラウンド実行でのツール使用とリクエストを承認できます。自分で開始したリクエストも含まれます。トークン、セキュリティ、プラグインは変更できません。',
                     off: 'リクエストは Happier であなたの対応を待ちます。',
                 },
                 deployApproval: {

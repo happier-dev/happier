@@ -4304,6 +4304,7 @@ const apiTokenSettingsTranslations = { 'zh-Hans': translated({
                 approve: {
                     title: '批准权限请求',
                     on: '它可以批准上述会话中的工具使用和请求——包括它自己发起的请求。它永远无法更改令牌、安全设置或插件。',
+                    onWithBackgroundRuns: '它可以批准上述会话和你的后台运行中的工具使用和请求——包括它自己发起的请求。它永远无法更改令牌、安全设置或插件。',
                     off: '请求会在 Happier 中等待你处理。',
                 },
                 deployApproval: {

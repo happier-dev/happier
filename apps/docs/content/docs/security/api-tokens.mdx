@@ -173,7 +173,8 @@ approvals work as before.
 - Reviews and Embeds that start Sessions aren't included yet.
 
 Approvals are opt-in per token. Enabling them lets it decide tool-use prompts
-and requests in its granted targets, including requests it started itself.
+and requests in its granted targets, including requests it started itself. A token
+without limits can also answer permission requests of your own background Runs.
 It cannot change root tokens, security or plugin trust. A token answering an Agent's
 question needs conversational Send access; that is separate from approving a
 tool or Action.
