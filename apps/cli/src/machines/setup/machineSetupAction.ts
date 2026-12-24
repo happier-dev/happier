@@ -472,7 +472,7 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
       const acquireRecipes = async () => recipeLease ??= await (
         (await import('@/plugins/runtime/reload/runtimeLease')).acquireAuthoritativePluginRuntimeRegistryLease)();
       let reportedRunning = false;
-      let nativeStarted = false;
+      let nativeStarted = false, firewallTouched = false;
       let tailnetReconnect: Awaited<ReturnType<ApiMachineClient['admitTailnetMembershipReconnect']>>;
       let receiverHostKeys: readonly MachineSetupNativeSshHostKeyV1[] = [];
       const phase = mode === 'remove' ? 'machines.setup.remove' : 'machines.setup.apply';
@@ -699,6 +699,8 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
             installationId: params.installation.installationId, requesterAccountId, rootPath: homedir() } } satisfies Omit<Parameters<typeof applyMachineSetup>[0], 'setup' | 'recipePlans'>;
         const executeNative = (connectorSecretGrant?: NonNullable<Parameters<typeof applyMachineSetup>[0]['elevation']>['connectorSecretGrant']) => {
           nativeStarted = true;
+          firewallTouched = [...reviewedRecipePlans, ...(planned.removalPlans ?? [])]
+            .some(entry => entry.plan.steps.some(step => step.kind === 'firewall'));
           return mode === 'remove' ? removeMachineSetup({ ...nativeInput,
           plans: (planned.removalPlans ?? []).map(entry => entry.plan) })
           : applyMachineSetup({ ...nativeInput, ...(connectorSecretGrant && elevation ? {
@@ -794,6 +796,10 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
           try { await recipeLease?.release(); }
           finally {
             custody.dispose(); secrets?.dispose();
+            if (firewallTouched) {
+              try { await params.apiMachine.withdrawMachineFirewallObservation(); }
+              catch (error) { logger.warn('[Machine setup] Firewall observation withdrawal failed', error); }
+            }
             if (nativeStarted) {
               try { await params.apiMachine.refreshMachineSetupUpdates(); }
               catch (error) { logger.warn('[Machine setup] Updates observation refresh failed after settlement', error); }

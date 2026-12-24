@@ -87,6 +87,26 @@ describe('daemon state publication cost contract', () => {
     } finally { await boundary.client.shutdown(); }
   });
 
+  it('stops saying what the firewall lets through once Setup may have changed it', async () => {
+    const boundary = createPublicationBoundary(write => ({ result: 'success',
+      version: write.expectedVersion + 1, daemonState: write.daemonState }));
+    try {
+      await boundary.client.updateDaemonState(state => ({ ...(state ?? { status: 'running' as const }), reachability: {
+        revision: 4, privateNetworks: [], ingress: [], management: { daemon: 'ready', publicSsh: 'open', providers: [] },
+        nativeFirewall: { status: 'available', ownedTable: 'absent', externalInterfaces: ['ens3'], privateInterfaces: [], retainedSshEndpoints: [] },
+      } }));
+      await boundary.client.withdrawMachineFirewallObservation();
+      expect(boundary.machine.daemonState?.reachability).toMatchObject({ revision: 5, management: { publicSsh: 'unknown' } });
+      expect(boundary.machine.daemonState?.reachability).not.toHaveProperty('nativeFirewall');
+      expect(await boundary.client.withdrawMachineFirewallObservation()).toBe('unchanged');
+      // Closing SSH in Network publishes that alone, without the firewall reading.
+      await boundary.client.updateDaemonState(state => ({ ...state!, reachability: {
+        ...state!.reachability!, management: { ...state!.reachability!.management, publicSsh: 'closed' } } }));
+      await boundary.client.withdrawMachineFirewallObservation();
+      expect(boundary.machine.daemonState?.reachability).toMatchObject({ revision: 6, management: { publicSsh: 'unknown' } });
+    } finally { await boundary.client.shutdown(); }
+  });
+
   it('pushes the settled Apply revision when retained Setup includes an Agent item', async () => {
     const boundary = createPublicationBoundary(write => ({ result: 'success',
       version: write.expectedVersion + 1, daemonState: write.daemonState }));

@@ -6571,6 +6571,17 @@ export class ApiMachineClient {
         });
     }
 
+    /** Only a Network review reads the firewall. After Setup touched it, the last reading says nothing any more. */
+    async withdrawMachineFirewallObservation(): Promise<MachinePublicationOutcome> {
+        return this.updateDaemonState(state => {
+            if (!state) throw new Error('Machine daemon state is unavailable');
+            if (!state.reachability || !state.reachability.nativeFirewall && state.reachability.management.publicSsh === 'unknown') return state;
+            const { nativeFirewall: _nativeFirewall, ...reachability } = state.reachability;
+            return { ...state, reachability: { ...reachability, revision: reachability.revision + 1,
+                management: { ...reachability.management, publicSsh: 'unknown' } } };
+        });
+    }
+
     /** Setup-native observations are published through the Machine state owner. */
     async publishMachineSetupUpdates(
         updates: NonNullable<import('@happier-dev/protocol').MachineSetupObservationV1['updates']>,
