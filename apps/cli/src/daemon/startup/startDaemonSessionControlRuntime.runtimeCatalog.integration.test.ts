@@ -2911,9 +2911,14 @@ describe('startDaemonSessionControlRuntime', () => {
                     const operationId = result && typeof result === 'object' ? Reflect.get(result, 'operationId') : null;
                     if (typeof operationId !== 'string') throw new Error('Missing admitted finite wake operation');
                     if (finiteRpc === 'disconnect-after-admission') {
+                        const wakeMethod = `${machineId}:${MANAGED_FINITE_WAKE_RPC_METHOD}`;
+                        const registrations = () => machineSocket.emit.mock.calls.filter(([event, payload]) => event === SOCKET_RPC_EVENTS.REGISTER
+                            && (payload?.method === wakeMethod || payload?.batch?.remainingMethods?.includes(wakeMethod))).length;
+                        const registered = registrations();
                         machineSocket.connected = false;
                         machineSocket.trigger('disconnect', 'transport close');
-                        machineSocket.connect();
+                        // Home repeats the observation once this computer has registered on its new connection.
+                        await vi.waitFor(() => expect(registrations()).toBeGreaterThan(registered), { timeout: 10_000 });
                     }
                     return await new Promise<unknown>(resolve => machineSocket.trigger(SOCKET_RPC_EVENTS.REQUEST,
                         { method: `${machineId}:${MANAGED_FINITE_WAKE_RPC_METHOD}`, requestId, params: { target: wakeTarget, actionOrigin, observation: { operationId } },
@@ -3010,7 +3015,7 @@ describe('startDaemonSessionControlRuntime', () => {
                         return;
                     }
                     await vi.waitFor(() => expect(rpcResult, JSON.stringify({ transportPaths, nativeEffects,
-                        approvals, waiters: getSharedBlockingApprovalCoordinator().getLiveWaiterCount(first.artifactId) })).toBeDefined());
+                        approvals, waiters: getSharedBlockingApprovalCoordinator().getLiveWaiterCount(first.artifactId) })).toBeDefined(), { timeout: 10_000 });
                 }
                 const result = await execution;
                 if (finiteRpc === 'revoked' || finiteRpc === 'changed-root') {
@@ -3043,6 +3048,12 @@ describe('startDaemonSessionControlRuntime', () => {
                 settings = prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: bob, raw: {
                     actionsSettingsV1: { v: 1, actions: { 'machines.managed.power.set': { enabled: false } } },
                 }, envelopeKind: 'plain' });
+                // Home tells Bob's open connections about each saved change.
+                await vi.waitFor(() => expect([...requesterSockets].some(socket => socket.connected)).toBe(true));
+                for (const socket of requesterSockets) {
+                    socket.trigger('update', { id: 'bob-settings-2', seq: 2, createdAt: 2,
+                        body: { t: 'account-settings-changed', settingsVersion } });
+                }
             }
             const policyPurpose = { kind: 'accepted-input-start' as const, target: wakeTarget };
             const policyCorrelation = { homeId, managedId: enrolled.id, expectedIntentRevision: enrolled.intentRevision,
@@ -3238,7 +3249,9 @@ describe('startDaemonSessionControlRuntime', () => {
         } }));
         const publishPolicy = (settingsVersion: number, disabled: boolean) => {
             const settings = AccountSettingsSchema.parse({
-                actionsSettingsV1: { v: 1, actions: disabled ? { 'machines.managed.delete': { enabled: false } } : {},
+                actionsSettingsV1: { v: 1, actions: disabled ? { 'machines.managed.delete': { enabled: false } }
+                    // A typed command is the person's yes, so only their saved Ask holds this one.
+                    : policy === 'deferred-acquire' ? { 'machines.managed.acquire': { approvalRequiredSurfaces: ['cli'] } } : {},
                     ...(policy === 'explicit-delete-waiver' ? { approvalWaivedSurfaces: { 'machines.managed.delete': ['cli'] } } : {}) },
             });
             return setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKeyForToken(token), settingsVersion,
