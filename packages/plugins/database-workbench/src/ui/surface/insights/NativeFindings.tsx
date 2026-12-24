@@ -28,6 +28,7 @@ import { useResource } from '../../resourceHooks.js';
 import { ACTIVITY_READ } from './ActivityView.js';
 import { describeTableFigures, tableFigureFields } from './TablesView.js';
 import { useDetailIsPage } from './detailIsPage.js';
+import { InsightsSetup } from './InsightsSetup.js';
 import { MountedNativeFindingBrief, type FindingBriefMenuEntry } from './FindingBrief.js';
 import { formatCount, formatDuration, formatMoment } from './format.js';
 import { useCopyText } from './CopyText.js';
@@ -92,7 +93,13 @@ export function NativeFindings({ target, targetKey, onDetailIsPageChange }: Read
   ] as const;
   const choice = <Select presentation="segmented" label={t('plugins.database.insights.findingGroup', 'Evidence')} options={groups} value={group}
     onChange={value => { const selected = groups.find(option => option.value === value); if (selected) setGroup(selected.value); }} />;
+  const instance = useWorkbenchInstance();
   const shared = { target, shapes, choice, onDetailIsPageChange };
+  // Without the statistics there is nothing to find: say what turns them on, as the Statements tab does.
+  if (group === 'statements' && statements?.status === 'unavailable') return <Stack gap="medium" grow>
+    <FindingsLead choice={choice} refresh={refreshStatements} />
+    <InsightsSetup observation={statements} descriptor={instance.target(targetKey)} onRetry={refreshStatements} />
+  </Stack>;
   return group === 'tables' || group === 'indexes' ? (
     <InsightsSchemaSelection targetKey={targetKey}>
       {schema => <SchemaFindings key={JSON.stringify([group, schema])} {...shared} group={group} schema={schema} />}

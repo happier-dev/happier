@@ -167,6 +167,11 @@ it('retains opened pages across switches and only reads on new demand, Refresh o
         expect(page.get().data?.rows[0]?.cells).toEqual([{ type: 'integer', value: firstId }]);
         expect(calls.slice(beforeReturning)).toEqual(['rows.read']);
 
+        // The receipt belongs to this look at the table: leaving it takes the receipt away.
+        instance.adopt({ mode: 'overview', relation: undefined });
+        expect(instance.applyOutcomes.get(scopeKey)).toBeUndefined();
+        instance.adopt({ mode: 'data', relation });
+
         const access = instance.access(targetKey);
         off.push(access.subscribe(() => {}));
         await access.demand();

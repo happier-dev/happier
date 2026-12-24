@@ -451,27 +451,37 @@ export function DatabaseForget({ target, onForgot }: Readonly<{
     });
     return () => controller.abort();
   }, [host, ref, review, t]);
-  if (stillAccepted) return <Stack gap="small">
+  const close = () => {
+    setReview(false);
+    setSecret(undefined);
+    setTeamLogin(null);
+    setDeleteSecret(false);
+    setExecution({ status: 'idle' });
+  };
+  const title = t('plugins.database.connect.remove', 'Remove connection');
+  const content = stillAccepted ? <>
     <TeamLoginRetirement sharedSecretRef={stillAccepted} stillAccepted onFailure={setExecution} />
     <Action.Failure execution={execution} />
-    <Button title={t('plugins.database.done', 'Done')} variant="secondary" onPress={onForgot} />
-  </Stack>;
-  if (!review) return <Button title={t('plugins.database.connect.remove', 'Remove connection')}
-    variant="secondary" onPress={() => setReview(true)} />;
-  if (removed && privateSecret) return <Stack gap="small">
-    <Action.Control action="secrets.delete" title={t('plugins.database.connect.deleteSecret', 'Delete {name}', { name: privateSecret.name })}
-      variant="secondary" controller={{
-        prepare: () => ({ input: { secretId: privateSecret.secretId, expectedUpdatedAt: privateSecret.updatedAt } }),
-        onSettled: value => {
-          const result = projectPluginActionControlExecutionV1(value, t);
-          setExecution(result);
-          if (result.status === 'success' && !isPluginActionApprovalRequestCreated(result.result)) onForgot();
-        },
-      }} />
-    <Button title={t('plugins.database.connect.keepSecret', 'Keep Saved Secret')} variant="secondary" onPress={onForgot} />
+    <ModalCardFooterActions>
+      <Button title={t('plugins.database.done', 'Done')} variant="primary" onPress={onForgot} />
+    </ModalCardFooterActions>
+  </> : removed && privateSecret ? <>
     <Action.Failure execution={execution} />
-  </Stack>;
-  return <Stack gap="small">
+    <ModalCardFooterActions>
+      <Button title={t('plugins.database.connect.keepSecret', 'Keep Saved Secret')} variant="secondary" onPress={onForgot} />
+      <Action.Control action="secrets.delete" title={t('plugins.database.connect.deleteSecret', 'Delete {name}', { name: privateSecret.name })}
+        variant="primary" controller={{
+          prepare: () => ({ input: { secretId: privateSecret.secretId, expectedUpdatedAt: privateSecret.updatedAt } }),
+          onSettled: value => {
+            const result = projectPluginActionControlExecutionV1(value, t);
+            setExecution(result);
+            if (result.status === 'success' && !isPluginActionApprovalRequestCreated(result.result)) onForgot();
+          },
+        }} />
+    </ModalCardFooterActions>
+  </> : <>
+    <Text value={t('plugins.database.connect.removeDetail',
+      'Happier forgets how to reach this database. The database and its data stay as they are.')} />
     {privateSecret ? <Checkbox checked={deleteSecret} onChange={setDeleteSecret}
       label={t('plugins.database.connect.alsoDeleteSecret', 'Also delete saved secret {name}', { name: privateSecret.name })} /> : null}
     {secret && 'sharedSecretRef' in secret ? <Stack gap="small" align="flex-start">
@@ -484,26 +494,29 @@ export function DatabaseForget({ target, onForgot }: Readonly<{
     </Stack> : null}
     {teamLogin ? <TeamLoginRetirement sharedSecretRef={teamLogin} onFailure={setExecution} /> : null}
     <Action.Failure execution={execution} />
-    <Action.Control action={forgetAction} title={t('plugins.database.connect.remove', 'Remove connection')}
-      disabled={secret === undefined} variant="secondary" reviewedInput={input} controller={{ prepare: () => ({ input }), onSettled: value => {
-        const result = projectPluginActionControlExecutionV1(value, t);
-        setExecution(result);
-        const forgotten = result.status === 'success' ? DatabaseTargetsForgetResultV1Schema.safeParse(result.result) : undefined;
-        if (!forgotten?.success) return;
-        // A Team login the database still accepts keeps this panel open, so its retirement stays in reach.
-        if (forgotten.data.teamLogin?.status === 'not_disabled' && forgotten.data.sharedSecretRef) {
-          setStillAccepted(forgotten.data.sharedSecretRef);
-          return;
-        }
-        if (privateSecret && deleteSecret) setRemoved(true);
-        else onForgot();
-      } }} />
-    <Button title={t('plugins.database.cancel', 'Cancel')} variant="secondary" onPress={() => {
-      setReview(false);
-      setSecret(undefined);
-      setTeamLogin(null);
-      setDeleteSecret(false);
-      setExecution({ status: 'idle' });
-    }} />
-  </Stack>;
+    <ConnectActions onCancel={close}>
+      <Action.Control action={forgetAction} title={title}
+        disabled={secret === undefined} variant="primary" reviewedInput={input} controller={{ prepare: () => ({ input }), onSettled: value => {
+          const result = projectPluginActionControlExecutionV1(value, t);
+          setExecution(result);
+          const forgotten = result.status === 'success' ? DatabaseTargetsForgetResultV1Schema.safeParse(result.result) : undefined;
+          if (!forgotten?.success) return;
+          // A Team login the database still accepts keeps this sheet open, so its retirement stays in reach.
+          if (forgotten.data.teamLogin?.status === 'not_disabled' && forgotten.data.sharedSecretRef) {
+            setStillAccepted(forgotten.data.sharedSecretRef);
+            return;
+          }
+          if (privateSecret && deleteSecret) setRemoved(true);
+          else onForgot();
+        } }} />
+    </ConnectActions>
+  </>;
+  return <>
+    <Button title={title} variant="secondary" onPress={() => setReview(true)} />
+    {/* Once the connection is gone, closing the sheet leaves its page too. */}
+    <FlowSheet open={review} onOpenChange={next => { if (!next) (removed || stillAccepted ? onForgot : close)(); }}
+      testID="database-forget" title={title}>
+      {review ? <Stack gap="medium">{content}</Stack> : null}
+    </FlowSheet>
+  </>;
 }

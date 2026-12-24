@@ -355,6 +355,8 @@ function readContributedActionReview(deps: ActionExecutorDeps, input: unknown) {
   const confirmVerb = definition?.confirmVerb ?? bundledDatabase?.confirmation?.confirmLabel;
   const description = definition?.description;
   const declaredConfirmation = bundledDatabase?.confirmation;
+  // The facts the author chose for this question; a hidden operand stays out of it.
+  const confirmationFields = declaredConfirmation?.inputFields?.filter(field => !bundledDatabase?.secretInputPaths?.includes(field.path));
   const confirmationTitle = declaredConfirmation?.title === undefined ? '' : resolvePluginLocalizedStringV2Text(declaredConfirmation.title).trim();
   const confirmationBody = declaredConfirmation?.body === undefined ? '' : resolvePluginLocalizedStringV2Text(declaredConfirmation.body).trim();
   return {
@@ -367,7 +369,9 @@ function readContributedActionReview(deps: ActionExecutorDeps, input: unknown) {
         ...(confirmationBody ? { body: confirmationBody } : {}),
       } } : {}),
       ...(bundledDatabase?.dangerLevel === 'destructive' || definition?.irreversible === true ? { destructive: true as const } : {}),
-      fields: (definition?.inputHints?.fields ?? []).map(field => ({ path: field.path, title: field.title })),
+      fields: confirmationFields?.length ? confirmationFields.map(({ path, title, valueLabels }) => ({ path,
+        title: resolvePluginLocalizedStringV2Text(title), ...(valueLabels ? { valueLabels } : {}) }))
+        : (definition?.inputHints?.fields ?? []).map(field => ({ path: field.path, title: field.title })),
     },
     secretInputPaths: bundledDatabase?.secretInputPaths?.map(path => `input.${path}`) ?? [],
   };

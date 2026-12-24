@@ -192,6 +192,15 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
         const outcome = applyOutcomes.get(outcomeKey);
         return outcome?.kind === 'unknown' || outcome?.kind === 'conflict';
     }
+    /** A receipt belongs to one look at its table: going elsewhere takes it away. */
+    function moveTo(next: WorkbenchLocation) {
+        const { targetKey, relation, mode } = local.get('location');
+        if (relation && (next.targetKey !== targetKey || next.mode !== mode || !sameRelation(next.relation, relation))) {
+            const outcomeKey = reviewKey({ targetKey, relation });
+            if (applyOutcomes.get(outcomeKey)?.kind === 'applied') applyOutcomes.set(outcomeKey, undefined);
+        }
+        local.set('location', next);
+    }
     const instance = {
         scope: options.scope,
         local,
@@ -466,7 +475,7 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
             const next = mergeWorkbenchLocation(local.get('location'), intent);
             await client.navigate(next, signal);
             signal?.throwIfAborted();
-            local.set('location', next);
+            moveTo(next);
             return next;
         },
         /** Go to the database's root, where a link straight to a place reopens from, so Back reaches the rail. */
@@ -477,11 +486,11 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
         adopt(place: Pick<WorkbenchLocation, 'mode' | 'relation'>) {
             const current = local.get('location');
             if (current.mode === place.mode && sameRelation(current.relation, place.relation)) return;
-            local.set('location', mergeWorkbenchLocation(current, { mode: place.mode, relation: place.relation }));
+            moveTo(mergeWorkbenchLocation(current, { mode: place.mode, relation: place.relation }));
         },
         async back() {
             const previous = foreignKeyBack(local.get('location'));
-            if (previous) { await client.navigate(previous); local.set('location', previous); }
+            if (previous) { await client.navigate(previous); moveTo(previous); }
         },
         refreshTableStatistics(targetKey: string) {
             retryReadDemand(targetKey);

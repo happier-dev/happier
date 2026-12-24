@@ -420,6 +420,8 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
             /> : null}
             <RoundButton
                 testID="saved-secret-create-submit"
+                // Without a Cancel of its own this form stands inside another, which holds the one primary button.
+                display={props.onCancel ? undefined : 'secondary'}
                 title={submitTitle}
                 loading={busy}
                 disabled={submitDisabled}

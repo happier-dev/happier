@@ -441,8 +441,11 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
     nativeErrorCode === '25006' || nativeErrorCode === 'ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION' ||
     (descriptor.engine === 'sqlite' && (nativeErrorCode === 'SQLITE_READONLY' || (Number(nativeErrorCode) & 0xff) === 8))
   );
+  const access = useDatabaseAccess(props.targetKey, false);
   const errorMessage = readModeRefusal
-    ? translate('plugins.database.console.readModeRefusal', 'Read mode only runs statements that leave the database unchanged.')
+    ? access.canWrite
+      ? translate('plugins.database.console.readModeChooseWrite', 'This statement changes the database. Choose Write to run it.')
+      : translate('plugins.database.console.readModeRefusal', 'Read mode only runs statements that leave the database unchanged.')
     // The answer was lost: a read changed nothing, a write may have. The cause itself stays in the details.
     : error?.outcomeUnknown ? sql.mode === 'read'
       ? translate('plugins.database.console.answerLost', 'The connection dropped before the answer came back. Run it again.')
@@ -458,7 +461,6 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
   const readRecovery = useWorkbenchReadRecovery(descriptor.target, error, () => {
     if (error) sql.dismissError(error);
   });
-  const access = useDatabaseAccess(props.targetKey, false);
   const machineLabel = useDatabaseMachineDisplayName(props.targetKey);
   const writeUnavailableReason = access.canWrite ? undefined
     : databaseWriteAccessReason(translate, access.summary?.reason, access.environmentTarget !== null);

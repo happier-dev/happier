@@ -233,6 +233,20 @@ it('stops the exact host control signal and leaves the same console ready for an
     expect(await binding.controller.prepare({ signal: next })).toMatchObject({ input: { statement: { sql: 'select 1' } } });
 });
 
+it('leaves the Console as it was when the person cancels the question before a write', async () => {
+    const text = createConsoleState({ read: async () => null, write: async () => {} });
+    const console = createConsole({ consoleState: () => text, consoleSavedState: () => createConsoleSavedState(), target: () => descriptor,
+        statementRanges: sql => [{ start: 0, end: sql.length }],
+        client: { presentDeviceStorageError(error) { throw error; } } }, 'target');
+    await console.setText('update invoices set paid = true');
+    console.setMode('write');
+    const run = console.run();
+    await run.controller.prepare({ signal: new AbortController().signal });
+    run.controller.onSettled({ ok: false, errorCode: 'plugin_action_current_intent_rejected', error: 'plugin_action_current_intent_rejected' });
+    expect(console.execution.get('run')).toMatchObject({ running: false });
+    expect(console.execution.get('run')).not.toHaveProperty('error');
+});
+
 it('publishes typed parameter inputs locally and submits them without persisting values', async () => {
     const writes: unknown[] = [];
     const text = createConsoleState({ read: async () => null, write: async value => { writes.push(value); } });

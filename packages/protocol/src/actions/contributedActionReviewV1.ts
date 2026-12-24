@@ -24,6 +24,8 @@ export const ContributedActionReviewV1Schema = lazyZodSchema(() =>
       z.object({
         path: z.string().check(z.minLength(1)),
         title: z.string().check(z.minLength(1)),
+        /** The author's words for exact string values. */
+        valueLabels: z.optional(z.record(z.string(), PluginLocalizedStringV2Schema)),
       }),
     ),
   }),

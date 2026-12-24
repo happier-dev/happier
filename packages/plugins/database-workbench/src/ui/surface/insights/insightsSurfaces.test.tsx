@@ -1808,6 +1808,11 @@ describe('Database Insights surfaces', () => {
       expect(state?.textContent).toMatch(nextStep);
       expect(state?.textContent).not.toMatch(/pg_read_all_stats|pg_stat_statements/);
       expect(await page.queryByRole('button', { name: 'Enable statistics' })).toBeFalsy();
+      // Findings rest on the same statistics, so they say the same next step.
+      await page.press(await page.getByRole('tab', { name: 'Findings' }));
+      await settle();
+      expect(document.querySelector('[data-testid="database-insights-unavailable"]')?.textContent).toMatch(nextStep);
+      expect(await page.queryByText('Findings could not be read')).toBeUndefined();
     } finally {
       await page.dispose();
     }

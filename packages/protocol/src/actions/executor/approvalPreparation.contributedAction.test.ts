@@ -119,6 +119,22 @@ describe('approval preparation for a pressed contributed Action', () => {
     expect(technical).toEqual(expect.arrayContaining(['action.pluginId', 'action.localId']));
   });
 
+  it('shows the SQL a pressed database write runs, and leaves its parameter values out', async () => {
+    const input = { action: { pluginId: 'happier.database', localId: 'statement/run' }, input: {
+      operation: 'statement.run', target: { kind: 'connection', ownerAccountId: 'owner', connectionId: 'shop' },
+      mode: 'write', executionMode: 'transaction', statements: [
+        { sql: 'update customers set country = $1 where id = 5', parameters: [{ type: 'text', value: 'private country' }] }] } };
+    const hinted = { ...definition, id: 'happier.database/actions/statement/run', title: 'Run SQL', inputHints: { fields: [
+      { path: 'mode', title: 'Mode', widget: 'text' as const }, { path: 'executionMode', title: 'Execution mode', widget: 'text' as const },
+    ] } };
+    const prepared = await prepareApprovalRequest({ actionId: 'action.invoke', input, actionArgs: input,
+      context: { surface: 'ui' }, deps: { listContributedActionDefinitions: () => [ActionDefinitionSummaryV1Schema.parse(hinted)] } });
+    const preview = prepared && 'preview' in prepared ? prepared.preview : null;
+    const { rows } = describeApprovalActionFields({ actionId: 'action.invoke', actionArgs: input, preview });
+    expect(rows.flatMap(row => row.kind === 'value' && !row.technical ? [[row.title, row.value]] : []))
+      .toEqual([['SQL', 'update customers set country = $1 where id = 5']]);
+  });
+
   it('reads undeclared input by its own keys and identifies the Home when the contribution is unavailable', () => {
     const configPath = '/home/reviewer/.happier/workspaces/harbor-ledger/packages/deploy/environments/production/fly.toml';
     const input = { action: { pluginId: 'happier.deploy.fly', localId: 'deploy' },

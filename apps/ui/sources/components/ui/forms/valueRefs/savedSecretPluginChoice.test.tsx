@@ -71,6 +71,8 @@ describe('plugin saved-secret choice', () => {
         expect(screen.findAllByTestId('saved-secret-create-name').find(node => node.props.placeholder)).toBeUndefined();
         expect(screen.findByTestId('saved-secret-create-submit')).not.toBeNull();
         expect(screen.findByTestId('saved-secret-create-cancel')).toBeNull();
+        // The enclosing form has the one primary button.
+        expect(screen.findAllByTestId('saved-secret-create-submit').some(node => node.props.display === 'secondary')).toBe(true);
         await act(async () => {
             screen.changeTextByTestId('saved-secret-create-name', 'Billing database');
             screen.changeTextByTestId('saved-secret-create-value', 'postgresql://fixture@localhost/billing');

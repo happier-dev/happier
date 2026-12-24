@@ -13,6 +13,7 @@ import {
 } from '@happier-dev/plugin-sdk/database';
 import type { PluginUiActionControlController } from '@happier-dev/plugin-sdk/ui';
 import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
+import { isPluginActionConfirmationDeclined } from '@happier-dev/plugin-ui/actionSettlement';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { createConsoleState } from './consoleState.js';
 import type { WorkbenchClient, WorkbenchOptions, WorkbenchControlBinding } from './models.js';
@@ -196,7 +197,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                             ...(offset === undefined ? {} : { positionedIn: submittedSql,
                                 range: { start: offset, end: offset + (characters[(cause?.position ?? 1) - 1]?.length ?? 0) } }) } });
                     }
-                } else if (settled.status === 'error' || settled.status === 'outcomeUnknown') {
+                } else if (!isPluginActionConfirmationDeclined(settled) && (settled.status === 'error' || settled.status === 'outcomeUnknown')) {
                     const details = settled.details;
                     const detailPhase = details && typeof details === 'object' && 'phase' in details ? details.phase : undefined;
                     const phase = settled.failureCause?.phase ?? (typeof detailPhase === 'string' ? detailPhase : undefined);

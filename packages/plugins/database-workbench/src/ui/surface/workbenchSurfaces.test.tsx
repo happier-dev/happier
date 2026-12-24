@@ -3099,6 +3099,8 @@ describe('Database workbench surfaces', () => {
         return;
       }
       await fixture.press(await fixture.getByRole('button', { name: 'Remove connection' }));
+      // The question opens in a sheet of its own, not below the page's other buttons.
+      expect(document.querySelector('[data-testid="database-forget"]')?.textContent).toContain('Also delete saved secret Reporting');
       const option = await fixture.getByRole('checkbox', { name: 'Also delete saved secret Reporting' });
       expect(option.state?.checked).toBe(false);
       if (kind === 'private with secret deletion') await fixture.press(option);
@@ -5180,7 +5182,7 @@ describe('Database workbench surfaces', () => {
     let run: Control | undefined;
     let explain: Control | undefined;
     let analyze: Control | undefined;
-    const connected = { ...descriptor, origin: { label: 'Supabase' } };
+    const connected = { ...descriptor, origin: { label: 'Supabase' }, access: { canRead: true, canWrite: true } };
     const sql = 'SELECT id, customer_id, invoice_key, total FROM invoices';
     const mountId = 'console-run';
     const sharedScope = createMountedTestScope();
@@ -5238,7 +5240,7 @@ describe('Database workbench surfaces', () => {
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true, ephemeralSharedScope: sharedScope }),
       handlers: {
         ...connectionResourceHandlers(connected), executeAction: request => request.action === databaseActionLocalIdV1(DATABASE_ACCESS_READ_ACTION_ID_V1)
-          ? { setBy: 'machine', agentAccess: 'read', access: { canRead: true, canWrite: false } }
+          ? { setBy: 'machine', agentAccess: 'read', access: { canRead: true, canWrite: true } }
           : daemon(request),
         replacePageLocation: async ({ subPath }) => subPath,
         readMachineDisplayName: async () => ({ status: 'ready', displayName: 'Dev Machine' }),
@@ -5363,7 +5365,7 @@ describe('Database workbench surfaces', () => {
       await editDraft('INSERT INTO public.invoices SELECT NULL WHERE false');
       await act(async () => { run?.publish({ kind: 'prepare', requestId: 'run-read-refused' }); });
       await settle();
-      expect(await fixture.queryByText('Read mode only runs statements that leave the database unchanged.')).toBeTruthy();
+      expect(await fixture.queryByText('This statement changes the database. Choose Write to run it.')).toBeTruthy();
       if (!document.body.textContent?.includes('25006')) await fixture.press(await fixture.getByRole('button', { name: 'Details' }));
       expect(document.body.textContent).toContain('25006');
       await editDraft(sql);
