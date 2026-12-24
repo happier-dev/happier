@@ -78,9 +78,11 @@ Notes:
   - `groupsAny`: user must be in *at least one* group.
   - `groupsAll`: user must be in *all* groups.
 - `fetchUserInfo` (default `false`): if enabled, the server fetches `/userinfo` and merges it into the identity profile.
-- `storeRefreshToken` (default `false`): if enabled, the server stores an **encrypted refresh token** and uses refresh flows for periodic eligibility re-checks (offboarding) without requiring users to reconnect.
+- `storeRefreshToken` (default `false`): stores an **encrypted refresh token** when the provider issues one and uses it for periodic eligibility re-checks.
 - `tokenExchange` (default: absent, exchange off): lets machines trade an access token for a Happier token. See [Token exchange for headless machines](#token-exchange-for-headless-machines).
 - `ui` provides optional UI hints only (no security impact).
+
+In development server builds, `storeRefreshToken: true` for the Google issuer (`https://accounts.google.com`) requests offline access and shows the Google consent screen on each interactive authorization. Existing users who linked Google before offline access was requested need to connect Google again from their signed-in Happier account and grant consent. See [offboarding and eligibility checks](/self-hosting/auth#offboarding--eligibility-checks) for the allowlist settings.
 
 ## Client secret from an environment variable
 

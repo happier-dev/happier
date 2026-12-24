@@ -281,7 +281,7 @@ describe('deriveSubAgentSidechainSubagents — an async launch acknowledgement i
 describe('deriveSubAgentSidechainSubagents — model attribution', () => {
     it('names the model a finished subagent ran on when its result reports one', () => {
         const message = createSubAgentMessage({ state: 'completed' });
-        message.tool.result = { status: 'completed', content: 'Done.', model: 'child-model' };
+        message.tool.subagentModelId = 'child-model';
         expect(deriveSingle([message]).display.subtitle).toBe('child-model');
     });
 

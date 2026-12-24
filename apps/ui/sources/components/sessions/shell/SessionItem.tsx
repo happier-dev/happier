@@ -104,7 +104,6 @@ function preloadSessionForkStrategyFlowModule(): void {
     void loadSessionForkStrategyFlowModule().catch(() => undefined);
 }
 
-type SessionItemActivityTimeMode = 'meaningful' | 'updatedAt';
 type SessionItemActiveColorMode = 'activityAndAttention' | 'attentionOnly' | 'allActive';
 type SessionItemWorkingIndicatorMode = 'spinner' | 'pulse';
 
@@ -136,7 +135,6 @@ type SessionItemBaseProps = Readonly<{
     isSingle?: boolean;
     variant?: 'default' | 'no-path';
     secondaryLineMode?: SessionListSecondaryLineMode;
-    activityTimeMode?: SessionItemActivityTimeMode;
     compact?: boolean;
     compactMinimal?: boolean;
     reorderHandleGesture?: GestureType | ComposedGesture;
@@ -161,7 +159,7 @@ export type SessionItemProps = SessionItemBaseProps & Readonly<{
     hideInactiveSessions?: boolean;
 }>;
 
-type SessionItemRenderProps = Omit<SessionItemBaseProps, 'activityTimeMode' | 'subtitleOverride'> & Readonly<{
+type SessionItemRenderProps = Omit<SessionItemBaseProps, 'subtitleOverride'> & Readonly<{
     sessionStatus: SessionStatus;
     sessionNameResolved: string;
     sessionSubtitle: string;

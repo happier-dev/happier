@@ -115,6 +115,7 @@
  */
 
 import { Message, ToolCall, type PeerMessageSender } from "../domains/messages/messageTypes";
+import { isGenericSubAgentToolName } from '@happier-dev/protocol/tools/v2';
 import { AgentEvent, NormalizedMessage, UsageData } from "../typesRaw";
 import { createTracer, traceMessages, TracerState } from "./reducerTracer";
 import { AgentState } from "../domains/state/storageTypes";
@@ -827,11 +828,16 @@ function convertReducerMessageToMessage(
             toolId.length > 0
                 ? (!state.sidechains.has(toolId) && reducerMsg.realID ? reducerMsg.realID : toolId)
                 : reducerMsg.realID ?? null;
-        let children = sidechainKey ? state.sidechains.get(sidechainKey) || [] : [];
+        const children = sidechainKey ? state.sidechains.get(sidechainKey) || [] : [];
+        let subagentModelId = reducerMsg.tool.subagentModelId;
+        const isNativeSubagent = isGenericSubAgentToolName(reducerMsg.tool.name);
         if (children.length > 0) {
             const childAncestorMessageIds = new Set(ancestorMessageIds);
             childAncestorMessageIds.add(reducerMsg.id);
             for (let child of children) {
+                if (isNativeSubagent && !subagentModelId) {
+                    subagentModelId = firstString(child.meta?.sidechainAssistantModelId) ?? undefined;
+                }
                 let childMessage = convertReducerMessageToMessage(child, state, childAncestorMessageIds);
                 if (childMessage) {
                     childMessages.push(childMessage);
@@ -847,7 +853,7 @@ function convertReducerMessageToMessage(
             localId: reducerMsg.localId,
             createdAt: reducerMsg.createdAt,
             kind: 'tool-call',
-            tool: { ...reducerMsg.tool },
+            tool: { ...reducerMsg.tool, ...(subagentModelId ? { subagentModelId } : {}) },
             children: childMessages,
             meta: reducerMsg.meta,
             ...observationMetadata,

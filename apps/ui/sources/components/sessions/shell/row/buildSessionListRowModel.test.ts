@@ -413,27 +413,36 @@ describe('buildSessionListRowModel', () => {
         expect(model.attention.listState).toBe('pending');
     });
 
-    it('derives date-group row activity from the raw updated-at timestamp', () => {
+    it('keeps the last meaningful activity visible after a presence heartbeat in date groups', () => {
         const session = createRenderable('s1', {
+            active: true,
+            activeAt: NOW_MS - 240_000,
             createdAt: NOW_MS - 900_000,
             updatedAt: NOW_MS - 240_000,
             meaningfulActivityAt: NOW_MS - 600_000,
         });
-        const model = buildSessionListRowModel({
+        const row = {
             item: createSessionItem(session, { groupKind: 'date' }),
-            state: {
-                messages: createMessages([createMessage('m1', NOW_MS - 120_000)]),
-                pending: createPending([NOW_MS - 60_000]),
-            },
             isFirst: true,
             isLast: true,
             isSingle: true,
-            settings: createSettings({ relativeNowMs: NOW_MS }),
+            settings: createSettings(),
+        };
+        const idle = buildSessionListRowModel({
+            ...row,
+            state: { renderable: { ...session, activeAt: NOW_MS, updatedAt: NOW_MS } },
         });
+        expect(idle.activity.label).toBe('10m');
 
-        expect(model.activity.mode).toBe('updatedAt');
-        expect(model.activity.timestamp).toBe(NOW_MS - 240_000);
-        expect(model.activity.label).toBe('4m');
+        const withNewActivity = buildSessionListRowModel({
+            ...row,
+            state: {
+                renderable: { ...session, activeAt: NOW_MS, updatedAt: NOW_MS },
+                messages: createMessages([createMessage('m1', NOW_MS - 120_000)]),
+                pending: createPending([NOW_MS - 60_000]),
+            },
+        });
+        expect(withNewActivity.activity.label).toBe('1m');
     });
 
     it('keeps active attention status visible when the group would otherwise prefer a path subtitle', () => {

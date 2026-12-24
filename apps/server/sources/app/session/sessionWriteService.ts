@@ -52,7 +52,6 @@ import { buildPrimaryTurnProjectionWriteData, type PrimaryTurnMaterializedProjec
 import {
     parseStoredSessionTurnMutationReceipt,
     parseStoredSessionTurns,
-    type SessionTurnStoredRow,
 } from "./turns/parseSessionTurnState";
 import { readTrustedPublisherSession, type TrustedPublisherFence } from "@/app/presence/publisherWriteAuthority";
 import { loadSessionRollbackEligibleTurnStartsInTx } from "./turns/sessionRollbackEligibilityProjection";
@@ -736,13 +735,18 @@ export async function applySessionTurnMutationInTx(params: Readonly<{
         }
     }
 
-    const turnRows = await params.tx.sessionTurn.findMany({
-        where: { sessionId: params.sessionId },
-        orderBy: [{ updatedAt: "asc" }, { createdAt: "asc" }],
-    }) as SessionTurnStoredRow[];
+    // The reducer settles the requested turn and compares it with the current
+    // latest turn when deciding whether to update the session projection.
+    const currentLatestTurnId = params.session.latestTurnId ?? null;
+    const turnIds = [...new Set([params.mutation.turnId, currentLatestTurnId].filter(turnId => turnId != null))];
+    const turnRows = turnIds.length > 0
+        ? await params.tx.sessionTurn.findMany({
+            where: { sessionId: params.sessionId, turnId: { in: turnIds } },
+        })
+        : [];
     const turns = parseStoredSessionTurns(turnRows);
     const decision = applySessionTurnMutationToTurns({
-        currentLatestTurnId: params.session.latestTurnId ?? null,
+        currentLatestTurnId,
         mutation: params.mutation,
         turns,
         appliedAt: Date.now(),

@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { HAPPIER_DAEMON_INITIAL_TITLE_FILE_ENV_KEY } from '@/agent/runtime/sessionAttachPaths';
 import type { Metadata } from '@/api/types';
+import { createInitialSessionTitleFile } from '@/daemon/sessionAttachFile';
 
 import {
   HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY,
@@ -51,7 +53,7 @@ describe('pending first input handoff', () => {
     };
     const metadata = { path: '/repo', host: 'runner' } as Metadata;
     const enqueueSessionUserMessage = vi.fn(async () => {});
-    const committer = createPendingFirstInputCommitter(env);
+    const committer = await createPendingFirstInputCommitter(env);
     expect(committer.prepareNewSessionMetadata(metadata).summary?.text).toBe(title ?? undefined);
     await committer.commit({ enqueueSessionUserMessage });
     if (sends) {
@@ -63,11 +65,52 @@ describe('pending first input handoff', () => {
     }
   });
 
+  it('applies the explicit launch title before dispatching only the prompt body', async () => {
+    const title = 'A  multiline\ntitle';
+    const startupFile = await createInitialSessionTitleFile(title);
+    const env = {
+      [HAPPIER_DAEMON_INITIAL_TITLE_FILE_ENV_KEY]: startupFile.filePath,
+      [HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]: serializePendingFirstInputForEnv({
+        text: 'TITLE: Different title\nDo the work',
+        localId: 'spawn-first:title',
+      }),
+    };
+    const enqueueSessionUserMessage = vi.fn(async () => {});
+    try {
+      const committer = await createPendingFirstInputCommitter(env);
+      const metadata = { path: '/repo', host: 'runner' } as Metadata;
+
+      expect(committer.prepareNewSessionMetadata(metadata).summary?.text).toBe(title);
+      expect(env[HAPPIER_DAEMON_INITIAL_TITLE_FILE_ENV_KEY]).toBeUndefined();
+      await committer.commit({ enqueueSessionUserMessage });
+      expect(enqueueSessionUserMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: 'Do the work' }));
+    } finally {
+      await startupFile.cleanup();
+    }
+  });
+
+  it('still commits the first prompt if its optional title file disappears', async () => {
+    const startupFile = await createInitialSessionTitleFile('A title');
+    await startupFile.cleanup();
+    const input = { text: 'Keep this prompt unchanged', localId: 'spawn-first:missing-title' };
+    const env = {
+      [HAPPIER_DAEMON_INITIAL_TITLE_FILE_ENV_KEY]: startupFile.filePath,
+      [HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]: serializePendingFirstInputForEnv(input),
+    };
+    const enqueueSessionUserMessage = vi.fn(async () => {});
+
+    const committer = await createPendingFirstInputCommitter(env);
+    await committer.commit({ enqueueSessionUserMessage });
+
+    expect(env[HAPPIER_DAEMON_INITIAL_TITLE_FILE_ENV_KEY]).toBeUndefined();
+    expect(enqueueSessionUserMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(input));
+  });
+
   it('preserves input text and metadata on an existing Session', async () => {
     const input = { text: 'TITLE: Leave this intact', localId: 'spawn-first:attach' };
     const env = { [HAPPIER_DAEMON_PENDING_FIRST_INPUT_ENV_KEY]: serializePendingFirstInputForEnv(input) };
     const metadata = { path: '/repo', host: 'runner' } as Metadata;
-    const committer = createPendingFirstInputCommitter(env, { existingSession: true });
+    const committer = await createPendingFirstInputCommitter(env, { existingSession: true });
     const enqueueSessionUserMessage = vi.fn(async () => {});
 
     expect(committer.prepareNewSessionMetadata(metadata)).toBe(metadata);
@@ -85,7 +128,7 @@ describe('pending first input handoff', () => {
     let release!: () => void;
     const blocked = new Promise<void>((resolve) => { release = resolve; });
     const enqueueSessionUserMessage = vi.fn(async () => blocked);
-    const committer = createPendingFirstInputCommitter(env);
+    const committer = await createPendingFirstInputCommitter(env);
 
     const signal = new AbortController().signal;
     const first = committer.commit({ enqueueSessionUserMessage }, signal);

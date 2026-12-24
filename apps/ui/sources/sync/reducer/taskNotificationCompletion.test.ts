@@ -3,6 +3,8 @@ import React from 'react';
 import { describe, expect, it } from 'vitest';
 import { isClaudeAsyncAgentLaunchToolResult } from '@happier-dev/protocol';
 import { normalizeToolCallForRendering } from '@/components/tools/normalization/core/normalizeToolCallForRendering';
+import { resolveSubagentToolPresentation } from '@/components/tools/catalog/core/subAgentPresentation';
+import { resolveAgentActivityEntryFromSubagent } from '@/components/sessions/agentActivity/entry/fromSubagent';
 import { collectHostText, renderScreen } from '@/dev/testkit';
 
 import { normalizeRawMessage } from '../typesRaw';
@@ -50,6 +52,62 @@ const persistedCompletion = { type: 'user', uuid: 'completion', isMeta: true,
     message: { content: [{ type: 'tool_result', tool_use_id: 'tool', content: [{ type: 'text', text: 'final findings' }], is_error: false }] } };
 
 describe('native task completion through normalization and reducer', () => {
+    it('shows the resolved child model and type in live activity and retains them after the result replaces the launch', () => {
+        const agent = { ...launch, message: { content: [{ ...launch.message.content[0], input: {
+            run_in_background: true, description: 'Inspect the change', subagent_type: 'general-purpose', model: 'haiku',
+        } }] } };
+        const started = { ...ack, toolUseResult: undefined, message: { content: [{
+            ...ack.message.content[0], content: { content: 'Async agent launched successfully.',
+                tool_use_result: { ...ack.toolUseResult, resolvedModel: 'claude-haiku-4-5-20251001' } },
+        }] } };
+        const read = (rows: readonly unknown[]) => {
+            const messages = fold(rows).messages;
+            const subagent = deriveSubAgentSidechainSubagents({ messages, flavor: 'claude' })[0]!;
+            const message = messages.find(candidate => candidate.kind === 'tool-call');
+            if (message?.kind !== 'tool-call') throw new Error('Expected native Agent call');
+            return { subagent, tool: message.tool };
+        };
+
+        const running = read([agent, started]);
+        expect(running.subagent.status).toBe('running');
+        const row = resolveAgentActivityEntryFromSubagent({ subagent: running.subagent, activityPreview: 'Reading the diff' });
+        expect(row.metaDetail).toContain('general-purpose');
+        expect(row.metaDetail).toContain('claude-haiku-4-5-20251001');
+        expect(row.metaDetail).toContain('Reading the diff');
+
+        const settled = read([agent, started, persistedCompletion]);
+        expect(settled.subagent.status).toBe('succeeded');
+        expect(settled.subagent.display.subtitle).toContain('claude-haiku-4-5-20251001');
+        expect(settled.tool.result).toBe('final findings');
+    });
+
+    it('projects the model of the linked child while its foreground call is still running', () => {
+        const agent = { ...launch, message: { model: 'claude-opus-4-1-20250805', content: [{
+            ...launch.message.content[0], input: { subagent_type: 'general-purpose' },
+        }] } };
+        const child = { type: 'assistant', uuid: 'child', isSidechain: true, parent_tool_use_id: 'tool',
+            message: { model: 'claude-sonnet-4-20250514', content: [{ type: 'text', text: 'Checking the file' }] } };
+        const other = { ...child, uuid: 'other', parent_tool_use_id: 'other-tool',
+            message: { ...child.message, model: 'another-model' } };
+        const messages = fold([agent, child, other]).messages;
+        const subagent = deriveSubAgentSidechainSubagents({ messages, flavor: 'claude' })[0]!;
+        expect(subagent.status).toBe('running');
+        expect(subagent.display.subtitle).toBe('general-purpose · claude-sonnet-4-20250514');
+        const message = messages.find(candidate => candidate.kind === 'tool-call');
+        if (message?.kind !== 'tool-call') throw new Error('Expected native Agent call');
+        expect(resolveSubagentToolPresentation({ tool: message.tool, metadata: null }).title).toContain('claude-sonnet-4-20250514');
+    });
+
+    it('does not use a model named in the child’s plain-text findings as model evidence', () => {
+        const findings = { ...persistedCompletion, message: { content: [{
+            ...persistedCompletion.message.content[0], content: '{"model":"claude-opus-4-1-20250805"}',
+        }] } };
+        const { messages } = fold([launch, ack, findings]);
+        const subagent = deriveSubAgentSidechainSubagents({ messages, flavor: 'claude' })[0];
+        expect(subagent?.status).toBe('succeeded');
+        expect(subagent?.display.subtitle ?? '').not.toContain('claude-opus-4-1-20250805');
+    });
+
     it('keeps a stopped child outcome separate from the SendMessage tool that reported it', () => {
         const send = { type: 'assistant', uuid: 'send', message: { content: [
             { type: 'tool_use', id: 'send-tool', name: 'SendMessage', input: { to: 'task', message: 'Continue' } },
