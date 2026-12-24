@@ -46,7 +46,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
   voiceProviders: {
     [XAI_VOICE_PROVIDER_CONTRIBUTION_ID]: {
       declaration: {
-      title: 'xAI Grok Voice',
+      title: { key: 'plugins.xai.text.xaiGrokVoice', fallback: 'xAI Grok Voice' },
       description: { key: 'settingsVoice.realtimeProviders.xai.description', fallback: 'Uses your xAI API key' },
       mark: { kind: 'agent', agentId: 'grok' },
       kind: 'conversation',
@@ -68,7 +68,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
         fields: [
           {
             id: 'model',
-            title: 'Model',
+            title: { key: 'bundledPlugins.shared.model', fallback: 'Model' },
             schema: {
               type: 'object',
               oneOf: [{
@@ -94,7 +94,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
           },
           {
             id: 'voice',
-            title: 'Voice',
+            title: { key: 'bundledPlugins.shared.voice', fallback: 'Voice' },
             schema: {
               type: 'object',
               oneOf: [{
@@ -120,34 +120,34 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
           },
           {
             id: 'instructions',
-            title: 'Instructions',
+            title: { key: 'bundledPlugins.shared.instructions', fallback: 'Instructions' },
             schema: { type: 'string', minLength: 0, maxLength: 10_000 },
             default: '',
             presentation: { control: 'textarea' },
           },
           {
             id: 'reasoningEffort',
-            title: 'Reasoning effort',
+            title: { key: 'bundledPlugins.shared.reasoningEffort', fallback: 'Reasoning effort' },
             schema: { type: 'string', enum: ['high', 'none'] },
             default: 'high',
             presentation: {
               control: 'select',
               options: [
-                { value: 'high', title: 'High' },
-                { value: 'none', title: 'None' },
+                { value: 'high', title: { key: 'plugins.xai.text.high', fallback: 'High' } },
+                { value: 'none', title: { key: 'plugins.xai.text.none', fallback: 'None' } },
               ],
             },
           },
           {
             id: 'outputSpeed',
-            title: 'Output speed',
+            title: { key: 'plugins.xai.text.outputSpeed', fallback: 'Output speed' },
             schema: { type: 'number', minimum: 0.7, maximum: 1.5 },
             default: 1,
             presentation: { control: 'number', step: 0.05 },
           },
           {
             id: 'transcription',
-            title: 'Transcription',
+            title: { key: 'plugins.xai.text.transcription', fallback: 'Transcription' },
             schema: {
               type: 'object',
               properties: {
@@ -198,7 +198,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
           },
           {
             id: 'turnDetection',
-            title: 'Turn detection',
+            title: { key: 'bundledPlugins.shared.turnDetection', fallback: 'Turn detection' },
             schema: {
               type: 'object',
               properties: {
@@ -248,7 +248,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
           },
           {
             id: 'resumptionEnabled',
-            title: 'Resume recent xAI conversation',
+            title: { key: 'plugins.xai.text.resumeRecentXaiConversation', fallback: 'Resume recent xAI conversation' },
             schema: { type: 'boolean' },
             default: false,
             presentation: { control: 'switch' },
@@ -268,8 +268,8 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
         slot: {
           id: XAI_API_KEY_CREDENTIAL_SLOT_ID,
           purpose: 'voice.client-auth',
-          title: 'xAI API key',
-          description: 'Used only for short-lived client authentication and the xAI voice catalog.',
+          title: { key: 'bundledPlugins.shared.xaiApiKey', fallback: 'xAI API key' },
+          description: { key: 'plugins.xai.text.usedOnlyForShortLivedClientAuthentication', fallback: 'Used only for short-lived client authentication and the xAI voice catalog.' },
         },
         requirement: { kind: 'always' },
         sources: [{

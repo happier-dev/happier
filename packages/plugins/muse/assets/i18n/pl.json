@@ -1,5 +1,10 @@
 {
   "agentInput.agent.muse": "Muse",
   "profiles.aiBackend.museSubtitle": "Agent Meta do programowania",
-  "plugin.muse.description": "Agent programistyczny Muse."
+  "plugin.muse.description": "Agent programistyczny Muse.",
+  "plugins.muse.text.signInWithMeta": "Zaloguj się przez Meta",
+  "plugins.muse.text.metaApiKey": "Klucz API Meta",
+  "plugins.muse.text.museLogin": "Logowanie do Muse",
+  "plugins.muse.text.signInAtDevMetaAiAnd": "Zaloguj się na [dev.meta.ai] i utwórz klucz API.",
+  "plugins.muse.text.copyItNowMetaShowsItOnly": "Skopiuj go teraz, bo Meta pokazuje go tylko raz, i wklej go tutaj."
 }

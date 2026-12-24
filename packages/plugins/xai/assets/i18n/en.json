@@ -1,4 +1,11 @@
 {
   "settingsVoice.realtimeProviders.xai.description": "Uses your xAI API key",
-  "plugin.xai.name": "xAI Grok Voice"
+  "plugin.xai.name": "xAI Grok Voice",
+  "plugins.xai.text.xaiGrokVoice": "xAI Grok Voice",
+  "plugins.xai.text.high": "High",
+  "plugins.xai.text.none": "None",
+  "plugins.xai.text.outputSpeed": "Output speed",
+  "plugins.xai.text.transcription": "Transcription",
+  "plugins.xai.text.resumeRecentXaiConversation": "Resume recent xAI conversation",
+  "plugins.xai.text.usedOnlyForShortLivedClientAuthentication": "Used only for short-lived client authentication and the xAI voice catalog."
 }

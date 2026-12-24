@@ -1,4 +1,11 @@
 {
   "settingsVoice.realtimeProviders.xai.description": "使用你的 xAI API 密钥",
-  "plugin.xai.name": "xAI Grok 语音"
+  "plugin.xai.name": "xAI Grok 语音",
+  "plugins.xai.text.xaiGrokVoice": "xAI Grok 语音",
+  "plugins.xai.text.high": "高",
+  "plugins.xai.text.none": "无",
+  "plugins.xai.text.outputSpeed": "输出速度",
+  "plugins.xai.text.transcription": "转录",
+  "plugins.xai.text.resumeRecentXaiConversation": "恢复最近的 xAI 对话",
+  "plugins.xai.text.usedOnlyForShortLivedClientAuthentication": "仅用于短期有效的客户端认证和 xAI 语音目录。"
 }

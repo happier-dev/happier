@@ -1,5 +1,10 @@
 {
   "agentInput.agent.muse": "Muse",
   "profiles.aiBackend.museSubtitle": "Meta 程式設計代理",
-  "plugin.muse.description": "Muse 程式設計代理。"
+  "plugin.muse.description": "Muse 程式設計代理。",
+  "plugins.muse.text.signInWithMeta": "使用 Meta 登入",
+  "plugins.muse.text.metaApiKey": "Meta API 金鑰",
+  "plugins.muse.text.museLogin": "Muse 登入",
+  "plugins.muse.text.signInAtDevMetaAiAnd": "在 [dev.meta.ai] 登入並建立 API 金鑰。",
+  "plugins.muse.text.copyItNowMetaShowsItOnly": "請立即複製，Meta 只會顯示一次，然後貼到這裡。"
 }

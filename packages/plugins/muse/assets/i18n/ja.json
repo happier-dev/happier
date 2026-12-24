@@ -1,5 +1,10 @@
 {
   "agentInput.agent.muse": "Muse",
   "profiles.aiBackend.museSubtitle": "Meta のコーディングエージェント",
-  "plugin.muse.description": "コーディングエージェント Muse。"
+  "plugin.muse.description": "コーディングエージェント Muse。",
+  "plugins.muse.text.signInWithMeta": "Metaでサインイン",
+  "plugins.muse.text.metaApiKey": "Meta APIキー",
+  "plugins.muse.text.museLogin": "Museのログイン",
+  "plugins.muse.text.signInAtDevMetaAiAnd": "[dev.meta.ai] でサインインし、API キーを作成してください。",
+  "plugins.muse.text.copyItNowMetaShowsItOnly": "Meta では一度しか表示されないため、今すぐコピーして、ここに貼り付けてください。"
 }

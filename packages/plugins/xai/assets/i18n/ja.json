@@ -1,4 +1,11 @@
 {
   "settingsVoice.realtimeProviders.xai.description": "xAIのAPIキーを使用します",
-  "plugin.xai.name": "xAI Grok 音声"
+  "plugin.xai.name": "xAI Grok 音声",
+  "plugins.xai.text.xaiGrokVoice": "xAI Grok 音声",
+  "plugins.xai.text.high": "高",
+  "plugins.xai.text.none": "なし",
+  "plugins.xai.text.outputSpeed": "出力速度",
+  "plugins.xai.text.transcription": "文字起こし",
+  "plugins.xai.text.resumeRecentXaiConversation": "最近のxAIの会話を再開",
+  "plugins.xai.text.usedOnlyForShortLivedClientAuthentication": "短時間有効なクライアント認証と、xAIの音声カタログにのみ使われます。"
 }
