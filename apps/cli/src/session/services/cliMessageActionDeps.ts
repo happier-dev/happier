@@ -87,6 +87,12 @@ function projectSessionMessageSendActionResult(
   if (result.ok) return { status: 'accepted', localId: result.localId };
   return null;
 }
+/** A host without Account keys opens and seals with the key it holds for its one Session. */
+function readHostExactSessionMaterial(params: CliActionDepsParams, sessionId: string) {
+  const material = params.credentials.encryption ? null : params.resolveExactSessionEncryptionMaterial?.(sessionId);
+  return material ? { sessionId, material } : undefined;
+}
+
 export function createCliMessageActionDeps(
   params: CliActionDepsParams,
   { assertProjectRequesterCurrent, callSessionActionRpc, callSessionRpcForTransport, dispatchSessionLifecycleHookEvent, projectAccountAdmission, readServerFeaturesSnapshot, resolveServerRequestHeaders, resolveTransportForSession, resumeInactiveSessionTransport, withProjectHome }: Readonly<{
@@ -765,8 +771,12 @@ export function createCliMessageActionDeps(
           } : undefined;
       // A caller's Session key can support Ask. Write-only encrypted Send keeps its existing content refusal,
       // unless the owner's own computer proved the token and compared the key.
-      const exactSessionMaterial = reply === 'wait' || readProvenLimitedApiToken(context?.externalActionExecutionAuthorization)
-        ? readRequesterApiTokenExactSessionMaterial(context?.externalActionExecutionAuthorization, sessionId) : undefined;
+      const usesRequesterKey = reply === 'wait' || readProvenLimitedApiToken(context?.externalActionExecutionAuthorization);
+      const hostSessionMaterial = usesRequesterKey ? undefined : readHostExactSessionMaterial(params, sessionId);
+      const exactSessionMaterial = usesRequesterKey
+        ? readRequesterApiTokenExactSessionMaterial(context?.externalActionExecutionAuthorization, sessionId) : hostSessionMaterial;
+      // Such a host can't open the owner metadata that names this Session's Machine; it is that Machine.
+      const hostTargetMachine = hostSessionMaterial && params.explicitMachineId ? { targetMachineId: params.explicitMachineId } : {};
       const directTarget = params.machineActionDirectTargetTransport;
       const machineResumeTransport: Parameters<typeof sendSessionMessage>[0]['machineResumeTransport'] = directTarget
         ? (method, request, options) => directTarget.invoke(method, request, context?.authority === 'present_user'
@@ -795,6 +805,7 @@ export function createCliMessageActionDeps(
           serverId: context?.serverId ?? params.serverId ?? configuration.activeServerId,
           ...(context?.expectedSessionAddress ? { expectedSessionAddress: context.expectedSessionAddress } : {}),
           ...(exactSessionMaterial ? { exactSessionMaterial } : {}),
+          ...hostTargetMachine,
           message: admittedMessageText,
           ...(recipient ? { recipient } : {}),
           requestedAction,
@@ -881,6 +892,7 @@ export function createCliMessageActionDeps(
         serverId: context?.serverId ?? params.serverId ?? configuration.activeServerId,
         ...(context?.expectedSessionAddress ? { expectedSessionAddress: context.expectedSessionAddress } : {}),
         ...(exactSessionMaterial ? { exactSessionMaterial } : {}),
+        ...hostTargetMachine,
         message: admittedMessageText,
         ...(recipient ? { recipient } : {}),
         ...(sendMessageMeta ? { messageMeta: sendMessageMeta } : {}),

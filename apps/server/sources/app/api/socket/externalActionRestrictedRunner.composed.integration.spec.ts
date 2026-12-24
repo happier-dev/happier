@@ -1,35 +1,53 @@
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import Fastify, { type FastifyInstance } from "fastify";
+import rateLimit from "@fastify/rate-limit";
 import { randomUUID } from "node:crypto";
+import { join } from "node:path";
 
 import {
-    computeRunnerMachineContentKeyFingerprintV1,
+    SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1,
     encodeBase64,
+    encodePlainMachineStoredContent,
     normalizeActionsSettingsV1,
+    sealBoxBundle,
     sealEncryptedDataKeyEnvelopeV1,
-    sealRunnerMachineContentKeyVerifierFactV1,
-    signAccountContentKeyBindingV1,
-    signMachineInstallationProof,
-    signRunnerClaimV1,
-    signRunnerMachineContentKeyBindingV1,
-    wrapApiTokenEncryptionAccessV1,
     type ExternalActionExecutionAuthorizationV1,
-    type ExternalActionTargetV1,
 } from "@happier-dev/protocol";
 import {
     EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1,
 } from "@happier-dev/protocol/actions";
 import { formatAccountApiTokenCredentialV1 } from "@happier-dev/protocol/auth/accountApiTokens";
-import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from "@happier-dev/protocol/socketRpc";
+import { admitAccountWritePolicy } from "@happier-dev/protocol/crypto/accountScopedCipher";
+import { wrapApiTokenEncryptionAccessV2 } from "@happier-dev/protocol/crypto/apiTokenEncryptionAccess";
+import { decodeBase64 } from "@happier-dev/protocol/crypto/base64";
+import { deriveAccountContentRootV2 } from "@happier-dev/protocol/crypto/keyDerivation";
+import { RunnerRuntimeBootstrapV1Schema } from "@happier-dev/protocol/ephemeralRunner/bootstrap";
+import { signRunnerEndpointProjectionProofV1 } from "@happier-dev/protocol/ephemeralRunner/endpointProjection";
+import {
+    createPlainSessionOwnerMetadataEnvelopeV1,
+    createSessionOwnerMetadataV1,
+    projectSessionSharedMetadataV1,
+} from "@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1";
+import { sealSessionOwnerMetadataEnvelopeV1 } from "@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1";
+import { SOCKET_RPC_EVENTS } from "@happier-dev/protocol/socketRpc";
+import { projectVerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import { io as ioClient } from "socket.io-client";
 import tweetnacl from "tweetnacl";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
+import { type ZodTypeProvider } from "fastify-type-provider-zod";
 
 import { auth } from "@/app/auth/auth";
 import type { Fastify as AppFastify } from "@/app/api/types";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
-import { getOrCreateServerIdentityId, initializeServerIdentityCache } from "@/app/serverIdentity/serverIdentity";
+import { enableErrorHandlers } from "@/app/api/utils/enableErrorHandlers";
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
+import { registerEphemeralRunnerRoutes } from "@/app/ephemeralRunner/routes";
+import {
+    RUNNER_MACHINE_CONTENT_KEY,
+    materializationFixture,
+    materializationRequest,
+    protectedMaterializationRequest,
+} from "@/app/ephemeralRunner/runnerMaterialization.testkit";
+import { initializeServerIdentityCache } from "@/app/serverIdentity/serverIdentity";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createEnvPatcher } from "@/testkit/env";
@@ -38,24 +56,15 @@ import { registerExternalActionRoutes } from "../routes/actions/registerExternal
 import { registerAccountEncryptionRoutes } from "../routes/account/registerAccountEncryptionRoutes";
 import { registerAccountSettingsRoutes } from "../routes/account/registerAccountSettingsRoutes";
 import { registerAccountApiTokenManagementRoutes } from "../routes/auth/registerAccountApiTokenManagementRoutes";
+import { featuresRoutes } from "../routes/features/featuresRoutes";
 import { registerSessionListingRoutes } from "../routes/session/registerSessionListingRoutes";
 import { registerSessionMessageRoutes } from "../routes/session/registerSessionMessageRoutes";
 import { sessionPendingRoutes } from "../routes/session/pendingRoutes";
 import { machinesRoutes } from "../routes/machines/machinesRoutes";
+import { registerAutomationSessionSendSelectionRoute } from "../routes/automations/registerAutomationActionRoutes";
 import { startSocket } from "../socket";
-import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
-
-type TestRpcHandler = (
-    input: unknown,
-    context?: Readonly<{ signal: AbortSignal; authorization?: unknown }>,
-) => unknown | Promise<unknown>;
-
-type TestExecutionAuthorizationInput = Readonly<{
-    authorization: ExternalActionExecutionAuthorizationV1;
-    effectActionId: string;
-    target: ExternalActionTargetV1;
-    signal?: AbortSignal;
-}>;
+import { plainPrivateLabel, prepareCurrentE2eeAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
+import { enrollE2eeFixtureAccount } from "@/testkit/accountEncryption";
 
 type TestSdkClient = Readonly<{
     actions: Readonly<{
@@ -70,6 +79,20 @@ type TestSdkClient = Readonly<{
     }>;
     close: () => Promise<void>;
 }>;
+
+type TestSocket = ReturnType<typeof ioClient>;
+type TestPendingEnqueue = (
+    request: Readonly<Record<string, unknown>>,
+    options?: Readonly<{ callerInputAuthorization?: ExternalActionExecutionAuthorizationV1 }>,
+) => Promise<unknown>;
+type TestRunnerMachineClient = Readonly<{
+    connect: () => Promise<void>;
+    close: () => Promise<void>;
+    enqueueSessionPending: TestPendingEnqueue;
+}>;
+type TestRunnerBootstrap =
+    | Readonly<{ mode: "plain" }>
+    | Readonly<{ mode: "e2ee"; sessionDataEncryptionKey: Uint8Array; machineContentKey: Uint8Array }>;
 
 async function importTestModule<T>(specifier: string): Promise<T> {
     // This composition deliberately exercises current CLI and SDK source from
@@ -136,237 +159,123 @@ function waitForRpcRegistration(
     });
 }
 
+/** The bootstrap and metadata a creator App seals for its reviewed Runner; the Home relays the first and stores the rest. */
+async function createRunnerThroughHome(mode: "plain" | "e2ee", endpoint: string) {
+    const recoverySecret = tweetnacl.randomBytes(32);
+    const content = tweetnacl.box.keyPair();
+    const fixture = await materializationFixture(mode, false, false, mode === "plain" ? undefined
+        : { signingKey: tweetnacl.sign.keyPair.fromSeed(recoverySecret), content });
+    const { activation } = fixture.created;
+    const { launchManifestCommitment, machineContentKeyBinding } = fixture.review;
+    const metadata = { path: "/work/materialized-runner", host: "runner.example.test", version: "0.3.0",
+        os: "linux", machineId: activation.machineId, homeDir: "/runner/home", happyHomeDir: "/runner/home" };
+    const owner = createSessionOwnerMetadataV1({ metadata });
+    if (!owner.ok) throw new Error("Expected the creator's owner metadata");
+    const shared = projectSessionSharedMetadataV1({ metadata });
+    const sessionDataKey = tweetnacl.randomBytes(32);
+    const enrollment = mode === "plain" ? null : await enrollE2eeFixtureAccount(fixture.account.id, recoverySecret);
+    const contentRoot = deriveAccountContentRootV2(recoverySecret);
+    const { accountScopedWriteV2At } = await db.account.findUniqueOrThrow({ where: { id: fixture.account.id } });
+
+    const sealedBootstrap = encodeBase64(sealBoxBundle({
+        plaintext: new TextEncoder().encode(JSON.stringify(RunnerRuntimeBootstrapV1Schema.parse({
+            v: 1, purpose: "happier.ephemeral-session-runner.runtime",
+            homeServerIdentityId: activation.homeServerIdentityId, activationId: activation.activationId,
+            creatorAccountId: fixture.account.id, sessionId: activation.sessionId, machineId: activation.machineId,
+            installationId: fixture.claim.payload.installation.installationId, launchManifestCommitment,
+            ...(mode === "plain" ? { storedContent: { mode }, machineContent: { mode } } : {
+                storedContent: { mode, sessionDataEncryptionKey: encodeBase64(sessionDataKey, "base64url") },
+                machineContent: { mode, binding: machineContentKeyBinding,
+                    machineContentKeyBase64Url: encodeBase64(RUNNER_MACHINE_CONTENT_KEY, "base64url") },
+            }),
+        }))),
+        recipientPublicKey: decodeBase64(fixture.claim.payload.runnerBoxPublicKey, "base64url"),
+        randomBytes: tweetnacl.randomBytes,
+    }), "base64url");
+    const { encrypt } = await importTestModule<{
+        encrypt: (key: Uint8Array, variant: "dataKey", data: unknown) => Uint8Array;
+    }>("../../../../../cli/src/api/encryption.ts");
+    const base = enrollment
+        ? (await protectedMaterializationRequest(fixture, projectVerifiedOtherResourceRecipientV1(enrollment.binding), sessionDataKey)).request
+        : materializationRequest(fixture);
+    const accountToken = await auth.createToken(fixture.account.id, undefined,
+        { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+    const response = await fetch(`${endpoint}/v1/ephemeral-runners/activations/${activation.activationId}/session`, {
+        method: "PUT",
+        headers: { authorization: `Bearer ${accountToken}`, "content-type": "application/json" },
+        body: JSON.stringify({ ...base, sealedBootstrap,
+            session: { ...base.session, requestedStorageState: "machine_only",
+                metadata: mode === "plain" ? JSON.stringify(shared) : encodeBase64(encrypt(sessionDataKey, "dataKey", shared)),
+                ownerMetadata: mode === "plain" ? createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata)
+                    : sealSessionOwnerMetadataEnvelopeV1({
+                        material: accountScopedWriteV2At ? { type: "contentRoot", contentRoot } : { type: "dataKey", machineKey: content.secretKey },
+                        writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: accountScopedWriteV2At?.getTime() ?? null }),
+                        ownerMetadata: owner.ownerMetadata, randomBytes: tweetnacl.randomBytes }) },
+            machine: { ...base.machine, metadata: mode === "plain" ? encodePlainMachineStoredContent({ host: metadata.host })
+                : encodeBase64(encrypt(RUNNER_MACHINE_CONTENT_KEY, "dataKey", { host: metadata.host })) },
+        }),
+    });
+    const materialized = await response.json();
+    expect(materialized, JSON.stringify(materialized)).toMatchObject({ status: "materialized" });
+
+    // The person's API token, as their App creates it for this Account.
+    const tokenId = randomUUID();
+    if (!enrollment) {
+        const { token } = await auth.createApiToken({ accountId: fixture.account.id, tokenId, label: plainPrivateLabel("Restricted Runner composition") });
+        return { fixture, sessionDataKey, sealedBootstrap, accountToken, credential: token };
+    }
+    const wrappingSecret = tweetnacl.randomBytes(32);
+    const pins = { serverIdentityId: activation.homeServerIdentityId, accountId: fixture.account.id,
+        contentPublicKey: encodeBase64(content.publicKey), accountXWingPublicKey: enrollment.binding.xWingDraft11Pk };
+    const access = await wrapApiTokenEncryptionAccessV2({ context: { tokenId, ...pins }, wrappingSecret,
+        contentPrivateKey: content.secretKey, contentRoot, randomBytes: tweetnacl.randomBytes });
+    const { token } = await auth.createApiToken({ accountId: fixture.account.id, tokenId, encryption: { access },
+        label: await prepareCurrentE2eeAccountApiTokenLabel(fixture.account.id, tokenId, "Restricted Runner composition") });
+    return { fixture, sessionDataKey, sealedBootstrap, accountToken,
+        credential: formatAccountApiTokenCredentialV1({ bearer: token, wrappingSecret: encodeBase64(wrappingSecret, "base64url"), ...pins }) };
+}
+
 describe("protected SDK Session-targeted transport dispatch to a restricted Runner", () => {
     let harness: LightSqliteHarness | undefined;
     const openedServers: FastifyInstance[] = [];
-    const storagePolicyEnv = createEnvPatcher(["HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY"]);
+    const cliHomeEnv = createEnvPatcher(["HAPPIER_HOME_DIR"]);
 
     beforeAll(async () => {
-        storagePolicyEnv.set("HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "optional");
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-restricted-runner-action-composition-",
             initAuth: true,
             initEncrypt: true,
+            env: {
+                HAPPIER_SERVER_IDENTITY_ID: "srv_activation_service",
+                HAPPIER_FEATURE_SESSIONS_EPHEMERAL_RUNNER__ENABLED: "1",
+                HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: "1",
+                HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1",
+                HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            },
         });
+        // The CLI source reads its private home when it loads.
+        cliHomeEnv.set("HAPPIER_HOME_DIR", join(harness.baseDir, "runner-home"));
     }, 120_000);
 
     afterAll(async () => {
         await Promise.all(openedServers.map(async (server) => await server.close().catch(() => undefined)));
         process.exitCode = 0;
         await harness?.close();
-        storagePolicyEnv.restore();
+        cliHomeEnv.restore();
     });
 
-    it("uses the activation-signed Session claim, Session room, and Runner key for protected Action transport without an Account daemon", async () => {
-        const serverIdentityId = await getOrCreateServerIdentityId();
+    it.each(["plain", "e2ee"] as const)("uses the activation-signed Session claim, Session room, and Runner key for protected Action transport to a %s Account's Runner without an Account daemon", async (mode) => {
         await initializeServerIdentityCache();
 
-        const accountSigning = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(1));
-        const accountContent = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(2));
-        const account = await db.account.create({
-            data: {
-                publicKey: Buffer.from(accountSigning.publicKey).toString("hex"),
-                encryptionMode: "e2ee",
-                contentPublicKey: new Uint8Array(accountContent.publicKey),
-                contentPublicKeySig: new Uint8Array(signAccountContentKeyBindingV1({
-                    accountSigningSecretKey: accountSigning.secretKey,
-                    contentPublicKey: accountContent.publicKey,
-                })),
-            },
-            select: { id: true },
-        });
-
-        const tokenId = randomUUID();
-        const wrappingSecret = new Uint8Array(32).fill(3);
-        const contentPublicKey = encodeBase64(accountContent.publicKey);
-        const encryptionAccess = wrapApiTokenEncryptionAccessV1({
-            context: {
-                serverIdentityId,
-                accountId: account.id,
-                tokenId,
-                contentPublicKey,
-            },
-            wrappingSecret,
-            contentPrivateKey: accountContent.secretKey,
-            randomBytes: (length) => new Uint8Array(length).fill(4),
-        });
-        const apiToken = await auth.createApiToken({
-            accountId: account.id,
-            tokenId,
-            label: await preparePlainAccountApiTokenLabel(account.id, "Restricted Runner composition"),
-            encryption: { access: encryptionAccess },
-        });
-        const credential = formatAccountApiTokenCredentialV1({
-            bearer: apiToken.token,
-            serverIdentityId,
-            accountId: account.id,
-            contentPublicKey,
-            wrappingSecret: encodeBase64(wrappingSecret, "base64url"),
-        });
-
-        const machineId = `runner-${randomUUID()}`;
-        const sessionId = `session-${randomUUID()}`;
-        const activationId = randomUUID();
-        const installationId = `installation-${randomUUID()}`;
-        const activationSigning = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(5));
-        const installationSigning = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(6));
-        const runnerContentKey = new Uint8Array(32).fill(7);
-        const activationSigningPublicKey = encodeBase64(activationSigning.publicKey, "base64url");
-        const installationPublicKey = encodeBase64(installationSigning.publicKey, "base64url");
-        const artifact = {
-            product: "happier-runner",
-            version: "0.3.0",
-            target: "linux-x64",
-            sha256: "a".repeat(64),
-        } as const;
-        const activationBinding = {
-            activationId,
-            homeServerIdentityId: serverIdentityId,
-            creatorAccountId: account.id,
-            creatorTokenEpoch: 0,
-            activationExpiresAt: null,
-            workspace: { kind: "choose_on_endpoint" as const },
-            sessionId,
-            machineId,
-            activationSigningPublicKey,
-            authoringCommitment: encodeBase64(new Uint8Array(32).fill(8), "base64url"),
-            artifact,
-            endpointFactsRecipient: { mode: "plain" as const, creatorAccountId: account.id },
-        };
-        const claim = signRunnerClaimV1({
-            activationSecretKey: activationSigning.secretKey,
-            payload: {
-                v: 1,
-                purpose: "happier.ephemeral-session-runner.claim",
-                binding: activationBinding,
-                runnerBoxPublicKey: encodeBase64(
-                    tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(9)).publicKey,
-                    "base64url",
-                ),
-                installation: {
-                    installationId,
-                    publicKey: installationPublicKey,
-                    proof: signMachineInstallationProof({
-                        payload: { version: 1, installationId, machineId, accountId: account.id },
-                        privateKey: installationSigning.secretKey,
-                    }),
-                },
-                protocolEpoch: 1,
-            },
-        });
-        const runnerContentKeyBinding = signRunnerMachineContentKeyBindingV1({
-            payload: {
-                v: 1,
-                purpose: "happier.ephemeral-runner.machine-content-key",
-                homeServerIdentityId: serverIdentityId,
-                activationId,
-                creatorAccountId: account.id,
-                machineId,
-                installationId,
-                machineContentKeyFingerprint: computeRunnerMachineContentKeyFingerprintV1(runnerContentKey),
-            },
-            activationSigningSecretKey: activationSigning.secretKey,
-        });
-        const runnerVerifierFact = sealRunnerMachineContentKeyVerifierFactV1({
-            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-            payload: {
-                v: 1,
-                activationId,
-                machineId,
-                activationSigningPublicKey,
-            },
-            material: { type: "dataKey", machineKey: accountContent.secretKey },
-            randomBytes: (length) => new Uint8Array(length).fill(10),
-        });
-        const runnerDataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({
-            purpose: 'machine',
-            suite: 'legacy',
-            dataKey: runnerContentKey,
-            recipientPublicKey: accountContent.publicKey,
-            randomBytes: (length) => new Uint8Array(length).fill(11),
-        });
-
-        await db.machine.create({
-            data: {
-                id: machineId,
-                accountId: account.id,
-                metadata: "restricted-runner-metadata",
-                kind: "ephemeral_session_runner",
-                dataEncryptionKey: new Uint8Array(runnerDataEncryptionKey),
-                installationId,
-                installationPublicKey: new Uint8Array(installationSigning.publicKey),
-                runnerContentKeyBinding: {
-                    ...runnerContentKeyBinding,
-                    creatorVerifierFactCiphertext: runnerVerifierFact,
-                },
-                operationProtocolCapabilities: {
-                    externalActionExecutionAuthorization: { protocolVersions: [1] },
-                    sessionInputAdmission: { protocolVersions: [1, 2] },
-                },
-                operationProtocolCapabilitiesRevision: 1,
-            },
-        });
-        const session = await db.session.create({
-            data: {
-                id: sessionId,
-                accountId: account.id,
-                tag: sessionId,
-                metadata: "restricted-runner-session",
-                encryptionMode: "plain",
-                active: true,
-                lastActiveAt: new Date("2026-01-01T00:00:00.000Z"),
-                runtimeActivityState: "unknown",
-                runtimeActivityActiveCount: 0,
-                runtimeActivityRevision: 0n,
-            },
-            select: { id: true },
-        });
-        await db.accessKey.create({
-            data: { accountId: account.id, machineId, sessionId: session.id, data: "restricted-runner-access" },
-        });
-        await db.ephemeralRunnerActivation.create({
-            data: {
-                id: activationId,
-                creatorAccountId: account.id,
-                creatorTokenEpoch: 0,
-                draftId: `draft-${randomUUID()}`,
-                sessionId,
-                machineId,
-                state: "materialized",
-                workspacePolicy: "choose_on_endpoint",
-                activationExpiresAt: null,
-                homeServerIdentityId: serverIdentityId,
-                activationSigningPublicKey,
-                authoringCommitment: activationBinding.authoringCommitment,
-                artifact,
-                endpointFactsRecipient: activationBinding.endpointFactsRecipient,
-                claim,
-            },
-        });
-        const runnerToken = await auth.createToken(
-            account.id,
-            {
-                ephemeralSessionRunnerPrincipal: {
-                    kind: "ephemeral_session_runner",
-                    authority: "session_runtime",
-                    accountId: account.id,
-                    activationId,
-                    sessionId,
-                    machineId,
-                    installationId,
-                    installationPublicKey,
-                    creatorTokenEpoch: 0,
-                },
-            },
-            { signIn: { none: "readiness" }, kind: "ephemeral_session_runner", authority: "session_runtime" },
-        );
-
-        const home = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+        const home = Fastify({ logger: false });
         openedServers.push(home);
-        home.setValidatorCompiler(validatorCompiler);
-        home.setSerializerCompiler(serializerCompiler);
-        const app = home as unknown as AppFastify;
+        home.register(rateLimit, { global: false });
+        enableSchemaValidation(home);
+        const app = home.withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
         enableAuthentication(app);
+        enableErrorHandlers(app);
+        featuresRoutes(app);
+        registerEphemeralRunnerRoutes(app);
         registerAccountEncryptionRoutes(app);
         registerAccountSettingsRoutes(app);
         registerAccountApiTokenManagementRoutes(app);
@@ -374,6 +283,7 @@ describe("protected SDK Session-targeted transport dispatch to a restricted Runn
         registerSessionMessageRoutes(app);
         sessionPendingRoutes(app);
         machinesRoutes(app);
+        registerAutomationSessionSendSelectionRoute(app);
         startSocket(app);
         registerExternalActionRoutes(app);
         let actionDispatchHttpRequests = 0;
@@ -382,123 +292,142 @@ describe("protected SDK Session-targeted transport dispatch to a restricted Runn
         });
         const endpoint = await home.listen({ host: "127.0.0.1", port: 0 });
 
-        const { createCliActionExecutorFromCredentials } = await importTestModule<{
-            createCliActionExecutorFromCredentials: (options: unknown) => Readonly<{
-                execute: (...args: never[]) => Promise<unknown>;
+        const { fixture, sessionDataKey, sealedBootstrap, credential } = await createRunnerThroughHome(mode, endpoint);
+        const { activation } = fixture.created;
+        const { activationId, sessionId, machineId } = activation;
+        const { installationId, publicKey: installationPublicKey } = fixture.claim.payload.installation;
+        const { launchManifestCommitment } = fixture.review;
+        const installationPrivateKey = fixture.installationKey.secretKey;
+
+        const { createEphemeralRunnerHttpControlConnection } = await importTestModule<{
+            createEphemeralRunnerHttpControlConnection: (input: unknown) => Readonly<{
+                waitForMaterialization: (args: unknown) => Promise<Readonly<{ runtimeToken: string; sealedBootstrap: string }>>;
+                close: () => Promise<void>;
             }>;
-        }>("../../../../../cli/src/session/actions/createCliActionExecutorFromCredentials");
-        const { registerExternalActionRpcHandler } = await importTestModule<{
-            registerExternalActionRpcHandler: (
-                registrar: Readonly<{ registerHandler: (method: string, handler: TestRpcHandler) => void }>,
-                options: unknown,
-            ) => void;
-        }>("../../../../../cli/src/rpc/handlers/externalAction");
-        const { verifyExternalActionExecutionAuthorizationCurrent } = await importTestModule<{
-            verifyExternalActionExecutionAuthorizationCurrent: (
-                input: TestExecutionAuthorizationInput & Readonly<{
-                    privateKey: Uint8Array;
-                    installationId: string;
-                    serverHttpBaseUrl: string;
-                }>,
-            ) => Promise<boolean>;
-        }>("../../../../../cli/src/api/externalActionExecutionAuthorization");
+        }>("../../../../../cli/src/ephemeralRunner/controlClient");
+        const { openSealedRunnerRuntimeBootstrap } = await importTestModule<{
+            openSealedRunnerRuntimeBootstrap: (input: unknown) => TestRunnerBootstrap;
+        }>("../../../../../cli/src/ephemeralRunner/runtimeBootstrap");
+        const { fetchServerFeaturesSnapshot } = await importTestModule<{
+            fetchServerFeaturesSnapshot: (input: unknown) => Promise<Readonly<{ status: string; provenance?: string }>>;
+        }>("../../../../../cli/src/features/serverFeaturesClient");
+        const { registerRestrictedRunnerExternalActions } = await importTestModule<{
+            registerRestrictedRunnerExternalActions: (rpc: unknown, input: unknown) => void;
+        }>("../../../../../cli/src/ephemeralRunner/registerRestrictedRunnerExternalActions");
+        const { createScopedRuntimeActionSettingsProvider } = await importTestModule<{
+            createScopedRuntimeActionSettingsProvider: (settings: unknown) => unknown;
+        }>("../../../../../cli/src/settings/scopedRuntimeActionSettingsProvider");
+        const { createRestrictedMachineRpcClient } = await importTestModule<{
+            createRestrictedMachineRpcClient: (input: unknown) => TestRunnerMachineClient;
+        }>("../../../../../cli/src/ephemeralRunner/createRestrictedMachineRpcClient");
+        const { createMachineSocketTransport } = await importTestModule<{
+            createMachineSocketTransport: (input: unknown) => Readonly<{ socket: TestSocket; transport: unknown }>;
+        }>("../../../../../cli/src/api/machine/connection/createMachineSocketTransport");
+        const { createLoopbackHomeIdentityProbe } = await importTestModule<{ createLoopbackHomeIdentityProbe: unknown }>(
+            "../../../../../cli/src/api/connection/createLoopbackReadinessProbe");
+        const { createManagedConnectionSupervisor } = await importTestModule<{ createManagedConnectionSupervisor: unknown }>(
+            "../../../../../../packages/connection-supervisor/src/index");
+        const { enqueueSessionPendingByMachineOnSocket } = await importTestModule<{
+            enqueueSessionPendingByMachineOnSocket: (input: unknown) => Promise<unknown>;
+        }>("../../../../../cli/src/api/machine/enqueueSessionPendingByMachine");
+        const { decrypt } = await importTestModule<{
+            decrypt: (key: Uint8Array, variant: "dataKey", data: Uint8Array) => unknown;
+        }>("../../../../../cli/src/api/encryption.ts");
         const { connect } = await importTestModule<{
             connect: (options: Readonly<{ endpoint: string; token: string }>) => TestSdkClient;
         }>("../../../../../../packages/sdk/src/connect");
 
-        const canonicalExecutor = createCliActionExecutorFromCredentials({
-            credentials: { token: runnerToken, encryption: null },
-            serverId: serverIdentityId,
-            serverApiUrl: endpoint,
-            machineId,
-            serverIdentityId,
-            externalActionMachineRequestPrivateKey: installationSigning.secretKey,
-            externalActionMachineInstallationId: installationId,
-            actionsSettingsProvider: {
-                getActionsSettings: () => normalizeActionsSettingsV1({ v: 1, actions: {} }),
+        // The Runner collects its token, keys and feature list from this Home, as its process does.
+        const control = createEphemeralRunnerHttpControlConnection({
+            activationId,
+            request: async (path: string, init: RequestInit, signal: AbortSignal) => {
+                const response = await fetch(`${endpoint}${path}`, { ...init, signal });
+                expect(response.status).toBe(200);
+                return await response.json();
             },
-            pluginActionExecutionOwner: "current_process",
-        });
-        let executionCount = 0;
-        const handlers = new Map<string, TestRpcHandler>();
-        registerExternalActionRpcHandler({
-            registerHandler: (method, handler) => handlers.set(method, handler),
-        }, {
-            machineId,
-            sessionId,
-            currentServerId: serverIdentityId,
-            currentServerHttpBaseUrl: endpoint,
-            resolveAccountId: async () => account.id,
-            resolveInstallationId: () => installationId,
-            verifyExecutionAuthorization: (input: TestExecutionAuthorizationInput) =>
-                verifyExternalActionExecutionAuthorizationCurrent({
-                    ...input,
-                    privateKey: installationSigning.secretKey,
-                    installationId,
-                    serverHttpBaseUrl: endpoint,
-                }),
-            resolveTarget: async ({ target }: { target?: unknown }) => target ?? null,
-            resolveEncryption: async () => ({
-                serverIdentityId,
-                material: { type: "dataKey" as const, machineKey: runnerContentKey },
+            createProjectionProof: (commitment: string | null) => signRunnerEndpointProjectionProofV1({
+                payload: { v: 1, purpose: "happier.ephemeral-session-runner.endpoint-projection", activationId, sessionId, machineId,
+                    launchManifestCommitment: commitment, creatorTokenEpoch: activation.creatorTokenEpoch },
+                activationSecretKey: fixture.activationKey.secretKey,
+                installationSecretKey: installationPrivateKey,
             }),
-            executor: {
-                execute: async (...args: never[]) => {
-                    executionCount += 1;
-                    return await canonicalExecutor.execute(...args);
-                },
-            },
-            externalActionMachineRequestPrivateKey: installationSigning.secretKey,
         });
+        const projected = await control.waitForMaterialization({ launchManifestCommitment, signal: new AbortController().signal });
+        await control.close();
+        expect(projected.sealedBootstrap).toBe(sealedBootstrap);
+        const { runtimeToken } = projected;
+        const bootstrap = openSealedRunnerRuntimeBootstrap({
+            sealedBootstrap: projected.sealedBootstrap,
+            runnerBoxSecretKey: fixture.runnerBoxKey.secretKey,
+            binding: fixture.claim.payload.binding,
+            installationId,
+            launchManifestCommitment,
+            reviewedMachineContentKeyBinding: fixture.review.machineContentKeyBinding,
+        });
+        const serverFeaturesSnapshot = await fetchServerFeaturesSnapshot({ serverUrl: endpoint, token: runtimeToken });
+        expect(serverFeaturesSnapshot).toMatchObject({ status: "ready", provenance: "authenticated" });
 
+        const principal = {
+            kind: "ephemeral_session_runner",
+            authority: "session_runtime",
+            accountId: fixture.account.id,
+            activationId,
+            sessionId,
+            machineId,
+            installationId,
+            installationPublicKey,
+            creatorTokenEpoch: activation.creatorTokenEpoch,
+        } as const;
         const sessionSocket = ioClient(endpoint, {
             path: "/v1/updates",
             transports: ["websocket"],
             reconnection: false,
             autoConnect: false,
             auth: {
-                token: runnerToken,
+                token: runtimeToken,
                 clientType: "session-scoped",
                 sessionId,
                 machineId,
             },
         });
-        const daemonSocket = ioClient(endpoint, {
-            path: "/v1/updates",
-            transports: ["websocket"],
-            reconnection: false,
-            autoConnect: false,
-            auth: {
-                token: runnerToken,
-                clientType: "machine-scoped",
-                machineId,
-                runtimeId: activationId,
-                startupSource: "ephemeral-runner",
-                installationId,
-                installationPublicKey,
-                installationProof: signMachineInstallationProof({
-                    payload: { version: 1, installationId, machineId, accountId: account.id },
-                    privateKey: installationSigning.secretKey,
-                }),
+        let runnerSocket: TestSocket | undefined;
+        let sendAuthorization: ExternalActionExecutionAuthorizationV1 | undefined;
+        // The Runner's own production client; only its socket is observed here.
+        const runnerMachine: TestRunnerMachineClient = createRestrictedMachineRpcClient({
+            principal,
+            homeServerIdentityId: activation.homeServerIdentityId,
+            runtimeOrigin: endpoint,
+            runtimeToken,
+            serverFeaturesSnapshot,
+            transportEnvironment: {},
+            installationProof: fixture.claim.payload.installation.proof,
+            installationPrivateKey,
+            transport: bootstrap.mode === "plain" ? { encryptionMode: "plain" }
+                : { encryptionMode: "e2ee", encryptionKey: bootstrap.machineContentKey, encryptionVariant: "dataKey" },
+            registerHandlers: (rpc: unknown) => registerRestrictedRunnerExternalActions(rpc, {
+                binding: fixture.claim.payload.binding,
+                principal,
+                runtimeOrigin: endpoint,
+                runtimeToken,
+                bootstrap,
+                serverId: activation.homeServerIdentityId,
+                actionsSettingsProvider: createScopedRuntimeActionSettingsProvider(normalizeActionsSettingsV1({ v: 1, actions: {} })),
+                installationPrivateKey,
+                enqueueSessionPending: ((request, options) =>
+                    runnerMachine.enqueueSessionPending(request, options)) satisfies TestPendingEnqueue,
+            }),
+            dependencies: {
+                createSupervisor: createManagedConnectionSupervisor,
+                probeReadiness: createLoopbackHomeIdentityProbe,
+                createTransport: (params: unknown) => {
+                    const created = createMachineSocketTransport(params);
+                    runnerSocket = created.socket;
+                    created.socket.onAnyOutgoing((event: string, payload?: { externalAction?: { authorization: ExternalActionExecutionAuthorizationV1 } }) => {
+                        if (event === SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1) sendAuthorization ??= payload?.externalAction?.authorization;
+                    });
+                    return created;
+                },
             },
-        });
-        daemonSocket.on(SOCKET_RPC_EVENTS.REQUEST, (
-            rawRequest: unknown,
-            acknowledge: (response: unknown) => void,
-        ) => {
-            const request = rawRequest as SocketRpcRequestPayload;
-            const method = request.method.slice(`${machineId}:`.length);
-            const handler = handlers.get(method);
-            if (!handler) {
-                acknowledge({ error: "method_not_available" });
-                return;
-            }
-            void Promise.resolve(handler(request.params, {
-                signal: new AbortController().signal,
-                authorization: request.authorization,
-            })).then(acknowledge, (error: unknown) => acknowledge({
-                error: error instanceof Error ? error.message : String(error),
-            }));
         });
 
         const sessionConnected = waitForConnection(sessionSocket);
@@ -508,30 +437,92 @@ describe("protected SDK Session-targeted transport dispatch to a restricted Runn
             sessionSocket.emit("session-alive", { sid: sessionId, time: Date.now() });
             return (await db.session.findUniqueOrThrow({
                 where: { id: sessionId },
-                select: { publisherGeneration: true },
-            })).publisherGeneration;
-        }).toBeGreaterThan(0n);
+                select: { active: true },
+            })).active;
+        }).toBe(true);
 
-        const connected = waitForConnection(daemonSocket);
-        daemonSocket.connect();
-        await connected;
+        await runnerMachine.connect();
+        if (!runnerSocket) throw new Error("Expected the Runner's Machine socket");
+        const machineSocket = runnerSocket;
         const rpcMethod = `${machineId}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`;
-        await waitForRpcRegistration(daemonSocket, rpcMethod);
+        await waitForRpcRegistration(machineSocket, rpcMethod);
+        // The Runner itself publishes what it can receive; the Home requires both before it dispatches.
+        await expect.poll(async () => (await db.machine.findUniqueOrThrow({ where: { id: machineId } })).operationProtocolCapabilities)
+            .toMatchObject({ externalActionExecutionAuthorization: expect.anything(), sessionInputAdmission: expect.anything() });
+
+        // Another Session of this Account that names this same Machine: only the Runner's own Session binding can refuse it.
+        const otherSession = await db.session.create({
+            data: {
+                id: `session-${randomUUID()}`,
+                accountId: fixture.account.id,
+                tag: `other-${randomUUID()}`,
+                metadata: "other-session",
+                encryptionMode: mode,
+                active: true,
+                lastActiveAt: new Date(),
+                ...(mode === "e2ee" ? { dataKeyEnvelopes: { create: {
+                    recipientAccountId: fixture.account.id,
+                    encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+                        purpose: "session", suite: "legacy", dataKey: sessionDataKey,
+                        recipientPublicKey: fixture.contentPublicKey, randomBytes: tweetnacl.randomBytes,
+                    })),
+                } } } : {}),
+            },
+            select: { id: true },
+        });
+        await db.accessKey.create({
+            data: { accountId: fixture.account.id, machineId, sessionId: otherSession.id, data: "other-session-access" },
+        });
 
         const client = connect({ endpoint, token: credential });
         try {
             const localId = `runner-message-${randomUUID()}`;
+            const text = "Hello from the restricted Runner composition";
             const result = await client.actions.session.message.send(
-                { sessionId, message: "Hello from the restricted Runner composition", localId },
+                { sessionId, message: text, localId },
                 { target: { kind: "session", sessionId } },
             );
             expect(result).toEqual({ status: "accepted", localId });
             expect(actionDispatchHttpRequests).toBe(1);
-            expect(executionCount).toBe(1);
-            await expect(db.sessionPendingMessage.findUnique({
+            const { content } = await db.sessionPendingMessage.findUniqueOrThrow({
                 where: { sessionId_localId: { sessionId, localId } },
-                select: { localId: true },
-            })).resolves.toEqual({ localId });
+            });
+            const message = { role: "user", content: { type: "text", text } };
+            if (mode === "plain") {
+                expect(content).toMatchObject({ t: "plain", v: message });
+            } else {
+                // The message is sealed with this Session's key, not with the key of the Runner's Machine.
+                if (content.t !== "encrypted") throw new Error("Expected encrypted Pending content");
+                expect(decrypt(sessionDataKey, "dataKey", decodeBase64(content.c))).toMatchObject(message);
+                expect(decrypt(RUNNER_MACHINE_CONTENT_KEY, "dataKey", decodeBase64(content.c))).toBeNull();
+            }
+
+            // The Home itself bounds the Runner, whatever its process sends.
+            const sendFromRunner = async (targetSessionId: string, callerInputAuthorization?: ExternalActionExecutionAuthorizationV1) => {
+                return await enqueueSessionPendingByMachineOnSocket({
+                    socket: machineSocket,
+                    machineId,
+                    readInstallation: () => ({ installationId, privateKey: installationPrivateKey }),
+                    request: {
+                        v: 1, sessionId: targetSessionId, targetMachineId: machineId, localId: `runner-direct-${randomUUID()}`,
+                        content, requestedAction: { v: 1, kind: "enqueue" },
+                    },
+                    options: callerInputAuthorization ? { callerInputAuthorization } : {},
+                });
+            };
+            if (!sendAuthorization) throw new Error("Expected the Home-signed send authorization");
+            for (const refused of [
+                await sendFromRunner(otherSession.id, sendAuthorization),
+                await sendFromRunner(otherSession.id),
+                await sendFromRunner(sessionId),
+            ]) expect(refused).toMatchObject({ status: "rejected", code: "session_input_unauthorized" });
+            await expect(runnerMachine.enqueueSessionPending({
+                v: 1, sessionId: otherSession.id, targetMachineId: machineId, localId: `runner-other-${randomUUID()}`,
+                content, requestedAction: { v: 1, kind: "enqueue" },
+            }, { callerInputAuthorization: sendAuthorization })).resolves.toEqual({ status: "rejected", code: "session_input_unauthorized" });
+            await expect(db.sessionPendingMessage.count({
+                where: { sessionId: { in: [sessionId, otherSession.id] } },
+            })).resolves.toBe(1);
 
             // Re-registering on the already admitted production socket must
             // reread the materialized activation binding. A tampered binding
@@ -542,11 +533,10 @@ describe("protected SDK Session-targeted transport dispatch to a restricted Runn
                 where: { id: activationId },
                 data: { machineId: `${machineId}-tampered` },
             });
-            await expect(waitForRpcRegistration(daemonSocket, rpcMethod)).rejects.toThrow(/Forbidden/u);
-
+            await expect(waitForRpcRegistration(machineSocket, rpcMethod)).rejects.toThrow(/Forbidden/u);
         } finally {
             await client.close();
-            daemonSocket.close();
+            await runnerMachine.close();
             sessionSocket.close();
         }
     }, 120_000);

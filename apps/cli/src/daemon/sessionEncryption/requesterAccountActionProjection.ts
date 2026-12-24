@@ -259,6 +259,8 @@ export async function admitOwnApiTokenAccountRoot(input: Readonly<{
   opened?: Readonly<{ encryption: NonNullable<Awaited<ReturnType<ResolveExternalActionEncryption>>> }>;
   /** A limited token proved this call and gets no Account root. */
   limitedToken?: ProvenOwnLimitedToken;
+  /** A Runner opened the call into its one Session with its own key. It holds no Account root to give. */
+  openedByRunnerSession?: true;
   signal?: AbortSignal;
 }>): Promise<OpenedOwnApiTokenAccountRoot | null | undefined> {
   const { binding, installedAccountId, opened } = input;
@@ -275,6 +277,8 @@ export async function admitOwnApiTokenAccountRoot(input: Readonly<{
     return undefined;
   }
   if (input.limitedToken) return undefined;
+  // A Runner seals its key only to the Account, so a sender who has it holds the Account's keys: a full token.
+  if (input.openedByRunnerSession && binding.custodianAccountId === binding.accountId && !isApiTokenGrantRestrictedV1(binding.grant)) return undefined;
   if (binding.custodianAccountId !== binding.accountId || binding.accountEncryptionMode !== 'e2ee'
     || isApiTokenGrantRestrictedV1(binding.grant) || !opened?.encryption.accountContentEncryption
     || opened.encryption.serverIdentityId !== binding.serverIdentityId) return null;

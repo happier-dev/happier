@@ -618,6 +618,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   let tokenContentAccessSource: Parameters<typeof retainApiTokenDeploymentContentAccess>[2];
   let openedOwnTransport: Parameters<typeof admitOwnApiTokenAccountRoot>[0]['opened'];
   let limitedToken: ProvenOwnLimitedToken | undefined;
+  let openedByRunnerSession = false;
   let hasProtectedLogsOperands = false;
   let logsOperands: Pick<NonNullable<ReturnType<typeof openExternalActionRequestV2>>, 'resourceContinuation' | 'machineServiceLogsGeneration'> = {};
   let prepare = preparedResponse;
@@ -734,6 +735,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     if (!limitedToken && resolveEncryption === input.resolveEncryption && encryption.accountContentEncryption) {
       openedOwnTransport = { encryption };
     }
+    openedByRunnerSession = !limitedToken && resolveEncryption === input.resolveEncryption && request.target.kind === 'session'
+      && input.currentSessionId === request.target.sessionId;
     decodedInput = opened.input;
     decodedWorkflowPreparation = opened.workflowPreparation;
     registryThemeContent = opened.registryThemeContent;
@@ -785,6 +788,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     binding: executionAuthorization?.success ? executionAuthorization.data.binding : undefined,
     requesterAccountId: apiTokenPrincipal?.accountId,
     installedAccountId: input.currentAccountId, opened: openedOwnTransport, ...(limitedToken ? { limitedToken } : {}),
+    ...(openedByRunnerSession ? { openedByRunnerSession } : {}),
     admitPlainOwnAccount: input.admitPlainOwnAccount, signal: input.signal,
   }).catch((error: unknown) => {
     if (error instanceof CliAccountModeDowngradeUnverifiedError) return null;

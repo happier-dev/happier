@@ -1,3 +1,5 @@
+import type { VerifiedEphemeralSessionRunnerPrincipal } from "@happier-dev/protocol/ephemeralRunner/principal";
+import { verifyCurrentMaterializedRunnerPrincipal } from "@/app/ephemeralRunner/materializedRunnerPrincipalCurrentness";
 import { isDeepStrictEqual } from 'node:util';
 import { ManagedActivityPresenceV1Schema } from '@happier-dev/protocol/machines/managed/activityDecisionV1';
 import { decodeMachineStoredContent, encodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
@@ -178,6 +180,141 @@ async function isMachineAvailableForSocket(accountId: string, machineId: string)
     return await readMachineAvailabilityState({ accountId, machineId }) === "available";
 }
 
+/** Registers one version of the Pending enqueue that an authenticated Machine sends for a Session. */
+export function registerSessionPendingEnqueueHandler(
+    userId: string,
+    socket: Socket,
+    version: 1 | 2,
+    options: Readonly<{
+        restrictedInstallationOnly?: boolean;
+        /** A temporary Runner's socket: only a Home-signed Action, and only for the Session it runs. */
+        runnerPrincipal?: VerifiedEphemeralSessionRunnerPrincipal;
+        resolveCurrentSessionMachine?: (input: Readonly<{ accountId: string; sessionId: string }>) => Promise<string | null>;
+    }>,
+) {
+    const event = version === 2 ? SESSION_PENDING_EXECUTION_RUN_ENQUEUE_BY_MACHINE_EVENT_V2 : SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1;
+    socket.on(event, async (
+        request: unknown,
+        callback?: (response: unknown) => void,
+    ) => {
+        const parsed = (version === 2 ? SessionPendingExecutionRunEnqueueByMachineRequestV2Schema : SessionPendingEnqueueByMachineRequestV1Schema).safeParse(request);
+        const sourceMachineId = readAuthenticatedMachineId(socket);
+        if (!parsed.success) {
+            callback?.({
+                v: version,
+                result: { status: "rejected", code: "session_input_invalid" },
+            });
+            return;
+        }
+        try {
+            if (
+                !sourceMachineId
+                || !(await isMachineAvailableForSocket(userId, sourceMachineId))
+            ) {
+                callback?.({
+                    v: version,
+                    result: { status: "rejected", code: "session_input_unauthorized" },
+                });
+                return;
+            }
+            const { externalAction, ...unsignedRequest } = parsed.data;
+            if (options.runnerPrincipal && (!externalAction
+                || parsed.data.sessionId !== options.runnerPrincipal.sessionId
+                || parsed.data.targetMachineId !== options.runnerPrincipal.machineId
+                || !await verifyCurrentMaterializedRunnerPrincipal(options.runnerPrincipal))) {
+                callback?.({ v: version, result: { status: "rejected", code: "session_input_unauthorized" } });
+                return;
+            }
+            let refusalPhase: ExternalActionAuthorizationRefusalPhase | undefined;
+            const verifiedInvocation = externalAction
+                ? await verifyExternalActionMachineRpcExecution(externalAction, {
+                    event, method: event, requestId: externalAction.authorization.binding.requestId,
+                    params: unsignedRequest,
+                    resolveCurrentSessionMachine: options.resolveCurrentSessionMachine,
+                    onRefusal: phase => { refusalPhase ??= phase; },
+                }) : null;
+            // The custodian's socket carries its hosted requester's verified Action as
+            // it carries the unsigned hosted tuple; Pending admission owns the Session.
+            // A Restricted connection carries only the first message its guest signed with the Start.
+            const proofRefused = options.restrictedInstallationOnly === true
+                && verifiedInvocation?.verifiedPresentSessionSpawnFirstInput !== true
+                || externalAction !== undefined && (!verifiedInvocation
+                || verifiedInvocation.principal.accountId !== userId
+                    && (verifiedInvocation.binding.custodianAccountId !== userId
+                        || parsed.data.targetMachineId !== sourceMachineId)
+                || verifiedInvocation.binding.machineId !== sourceMachineId
+                || verifiedInvocation.effectActionId !== "session.message.send"
+                || verifiedInvocation.target.kind !== "session"
+                || verifiedInvocation.target.sessionId !== parsed.data.sessionId
+                || readVerifiedMachineSocketInstallationIdFromSocketData(socket.data) !== externalAction.installationId);
+            // A receiver hosted on another Machine needs a signed child purpose or the Agent root's own receiver.
+            if (!proofRefused && verifiedInvocation && parsed.data.targetMachineId !== sourceMachineId
+                && !verifiedInvocation.sessionMessageChildInput && !await hasCurrentAgentSessionMessageReceiver(verifiedInvocation)) {
+                refusalPhase = "original_target";
+            }
+            if (proofRefused || refusalPhase) {
+                // The owner's closed refusal location reaches the caller as it does over signed HTTP.
+                callback?.({ v: version, result: { status: "rejected", code: "session_input_unauthorized",
+                    ...(refusalPhase ? { failureCause: { phase: `${HOME_AUTHORIZATION_FAILURE_PHASE_PREFIX_V1}${refusalPhase}`,
+                        errorClass: "Error", errorCode: "action_forbidden", httpStatus: null } } : {}) } });
+                return;
+            }
+            const driveReach = verifiedInvocation
+                ? readVerifiedBindingDriveCaller(verifiedInvocation.binding) ?? null
+                : { callerMachineId: sourceMachineId };
+            const result = await enqueuePendingMessageByAuthenticatedMachine({
+                ...(verifiedInvocation
+                    && (verifiedInvocation.verifiedPresentSessionSpawnFirstInput === true
+                        || verifiedInvocation.binding.verifiedPresentSessionInput === true)
+                    ? { verifiedSignedSenderAccountId: verifiedInvocation.principal.accountId } : {}),
+                ...(verifiedInvocation && 'embedConfig' in verifiedInvocation.principal
+                    && isEmbedVisitorToken(verifiedInvocation.principal) ? { sentByEmbedVisitor: true } : {}),
+                followSourceApp: { forwardRpcForUser: createServerRpcForwarder({ io: socket.nsp.server }) },
+                sourceAuthentication: readSessionAccessAuthenticationFromSocket(socket),
+                driveReach,
+                ...(parsed.data.reply ? { reply: parsed.data.reply } : {}),
+                ...(parsed.data.v === 1 && parsed.data.recovery ? { recovery: parsed.data.recovery } : {}),
+                ...(parsed.data.followSources ? { followSources: parsed.data.followSources } : {}),
+                ...(parsed.data.followRelations ? { followRelations: parsed.data.followRelations } : {}),
+                ...(parsed.data.followDeliveryV1 ? { followDeliveryV1: parsed.data.followDeliveryV1 } : {}),
+                ...(parsed.data.nextTurnNote ? { nextTurnNote: parsed.data.nextTurnNote } : {}),
+                accountId: userId,
+                sourceMachineId,
+                targetMachineId: parsed.data.targetMachineId,
+                ...(parsed.data.v === 2 ? { targetExecutionRunId: parsed.data.recipient.runId } : {}),
+                sessionId: parsed.data.sessionId,
+                localId: parsed.data.localId,
+                content: parsed.data.content,
+                usageTimingV1: parsed.data.usageTimingV1,
+                requestedAction: parsed.data.requestedAction,
+                ...(verifiedInvocation && 'grant' in verifiedInvocation.binding ? { callerInputConstraints: {
+                    models: verifiedInvocation.binding.grant.models,
+                    permissionModes: verifiedInvocation.binding.grant.permissionModes,
+                } } : {}),
+                ...(parsed.data.requestEqualityEvidenceV1
+                    ? { requestEqualityEvidenceV1: parsed.data.requestEqualityEvidenceV1 }
+                    : {}),
+            });
+            callback?.({ v: version, result });
+        } catch {
+            log({
+                module: "websocket",
+                level: "error",
+                event,
+                errorCode: "internal_error",
+            }, "Machine Session Pending enqueue failed.");
+            callback?.({
+                v: version,
+                result: {
+                    status: "outcomeUnknown",
+                    localId: parsed.data.localId,
+                    code: "session_input_admission_acknowledgement_lost",
+                },
+            });
+        }
+    });
+}
+
 export function machineUpdateHandler(
     userId: string,
     socket: Socket,
@@ -212,10 +349,10 @@ export function machineUpdateHandler(
     socket.on('machine-alive', handleMachineAlive);
     socket.on(MACHINE_SESSION_TERMINAL_CAPTURE_EVENT_V1, captureMachineSessionTerminal);
     socket.on(MACHINE_SESSION_TERMINAL_FINALIZE_EVENT_V1, finalizeMachineSessionTerminal);
-    registerPendingEnqueueHandler(1);
+    registerSessionPendingEnqueueHandler(userId, socket, 1, options);
     registerMachineOperationCapabilitiesHandler(userId, socket, { isCurrent: options.isMachineSocketCurrent });
     if (options.restrictedInstallationOnly) return;
-    registerPendingEnqueueHandler(2);
+    registerSessionPendingEnqueueHandler(userId, socket, 2, options);
 
     socket.on(LOCAL_SERVICE_TEMPORARY_PREVIEW_STOPPED_EVENT_V1, async (data: unknown) => {
         try {
@@ -413,123 +550,6 @@ export function machineUpdateHandler(
             callback?.({ v: 1, ok: false, error: 'unavailable' });
         }
     });
-
-    function registerPendingEnqueueHandler(version: 1 | 2) {
-        const event = version === 2 ? SESSION_PENDING_EXECUTION_RUN_ENQUEUE_BY_MACHINE_EVENT_V2 : SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1;
-        socket.on(event, async (
-            request: unknown,
-            callback?: (response: unknown) => void,
-        ) => {
-            const parsed = (version === 2 ? SessionPendingExecutionRunEnqueueByMachineRequestV2Schema : SessionPendingEnqueueByMachineRequestV1Schema).safeParse(request);
-            const sourceMachineId = readAuthenticatedMachineId(socket);
-            if (!parsed.success) {
-                callback?.({
-                    v: version,
-                    result: { status: "rejected", code: "session_input_invalid" },
-                });
-                return;
-            }
-            try {
-                if (
-                    !sourceMachineId
-                    || !(await isMachineAvailableForSocket(userId, sourceMachineId))
-                ) {
-                    callback?.({
-                        v: version,
-                        result: { status: "rejected", code: "session_input_unauthorized" },
-                    });
-                    return;
-                }
-                const { externalAction, ...unsignedRequest } = parsed.data;
-                let refusalPhase: ExternalActionAuthorizationRefusalPhase | undefined;
-                const verifiedInvocation = externalAction
-                    ? await verifyExternalActionMachineRpcExecution(externalAction, {
-                        event, method: event, requestId: externalAction.authorization.binding.requestId,
-                        params: unsignedRequest,
-                        resolveCurrentSessionMachine: options.resolveCurrentSessionMachine,
-                        onRefusal: phase => { refusalPhase ??= phase; },
-                    }) : null;
-                // The custodian's socket carries its hosted requester's verified Action as
-                // it carries the unsigned hosted tuple; Pending admission owns the Session.
-                // A Restricted connection carries only the first message its guest signed with the Start.
-                const proofRefused = options.restrictedInstallationOnly === true
-                    && verifiedInvocation?.verifiedPresentSessionSpawnFirstInput !== true
-                    || externalAction !== undefined && (!verifiedInvocation
-                    || verifiedInvocation.principal.accountId !== userId
-                        && (verifiedInvocation.binding.custodianAccountId !== userId
-                            || parsed.data.targetMachineId !== sourceMachineId)
-                    || verifiedInvocation.binding.machineId !== sourceMachineId
-                    || verifiedInvocation.effectActionId !== "session.message.send"
-                    || verifiedInvocation.target.kind !== "session"
-                    || verifiedInvocation.target.sessionId !== parsed.data.sessionId
-                    || readVerifiedMachineSocketInstallationIdFromSocketData(socket.data) !== externalAction.installationId);
-                // A receiver hosted on another Machine needs a signed child purpose or the Agent root's own receiver.
-                if (!proofRefused && verifiedInvocation && parsed.data.targetMachineId !== sourceMachineId
-                    && !verifiedInvocation.sessionMessageChildInput && !await hasCurrentAgentSessionMessageReceiver(verifiedInvocation)) {
-                    refusalPhase = "original_target";
-                }
-                if (proofRefused || refusalPhase) {
-                    // The owner's closed refusal location reaches the caller as it does over signed HTTP.
-                    callback?.({ v: version, result: { status: "rejected", code: "session_input_unauthorized",
-                        ...(refusalPhase ? { failureCause: { phase: `${HOME_AUTHORIZATION_FAILURE_PHASE_PREFIX_V1}${refusalPhase}`,
-                            errorClass: "Error", errorCode: "action_forbidden", httpStatus: null } } : {}) } });
-                    return;
-                }
-                const driveReach = verifiedInvocation
-                    ? readVerifiedBindingDriveCaller(verifiedInvocation.binding) ?? null
-                    : { callerMachineId: sourceMachineId };
-                const result = await enqueuePendingMessageByAuthenticatedMachine({
-                    ...(verifiedInvocation
-                        && (verifiedInvocation.verifiedPresentSessionSpawnFirstInput === true
-                            || verifiedInvocation.binding.verifiedPresentSessionInput === true)
-                        ? { verifiedSignedSenderAccountId: verifiedInvocation.principal.accountId } : {}),
-                    ...(verifiedInvocation && 'embedConfig' in verifiedInvocation.principal
-                        && isEmbedVisitorToken(verifiedInvocation.principal) ? { sentByEmbedVisitor: true } : {}),
-                    followSourceApp: { forwardRpcForUser: createServerRpcForwarder({ io: socket.nsp.server }) },
-                    sourceAuthentication: readSessionAccessAuthenticationFromSocket(socket),
-                    driveReach,
-                    ...(parsed.data.reply ? { reply: parsed.data.reply } : {}),
-                    ...(parsed.data.v === 1 && parsed.data.recovery ? { recovery: parsed.data.recovery } : {}),
-                    ...(parsed.data.followSources ? { followSources: parsed.data.followSources } : {}),
-                    ...(parsed.data.followRelations ? { followRelations: parsed.data.followRelations } : {}),
-                    ...(parsed.data.followDeliveryV1 ? { followDeliveryV1: parsed.data.followDeliveryV1 } : {}),
-                    ...(parsed.data.nextTurnNote ? { nextTurnNote: parsed.data.nextTurnNote } : {}),
-                    accountId: userId,
-                    sourceMachineId,
-                    targetMachineId: parsed.data.targetMachineId,
-                    ...(parsed.data.v === 2 ? { targetExecutionRunId: parsed.data.recipient.runId } : {}),
-                    sessionId: parsed.data.sessionId,
-                    localId: parsed.data.localId,
-                    content: parsed.data.content,
-                    usageTimingV1: parsed.data.usageTimingV1,
-                    requestedAction: parsed.data.requestedAction,
-                    ...(verifiedInvocation && 'grant' in verifiedInvocation.binding ? { callerInputConstraints: {
-                        models: verifiedInvocation.binding.grant.models,
-                        permissionModes: verifiedInvocation.binding.grant.permissionModes,
-                    } } : {}),
-                    ...(parsed.data.requestEqualityEvidenceV1
-                        ? { requestEqualityEvidenceV1: parsed.data.requestEqualityEvidenceV1 }
-                        : {}),
-                });
-                callback?.({ v: version, result });
-            } catch {
-                log({
-                    module: "websocket",
-                    level: "error",
-                    event,
-                    errorCode: "internal_error",
-                }, "Machine Session Pending enqueue failed.");
-                callback?.({
-                    v: version,
-                    result: {
-                        status: "outcomeUnknown",
-                        localId: parsed.data.localId,
-                        code: "session_input_admission_acknowledgement_lost",
-                    },
-                });
-            }
-        });
-    }
 
     async function captureMachineSessionTerminal(
         request: unknown,

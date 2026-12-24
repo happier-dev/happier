@@ -4,7 +4,6 @@ import { resolvePlatformFromNodePlatform } from '@happier-dev/cli-common/agents'
 import { readHomeApplicationCarrierEligibilityFromEnv } from '@happier-dev/cli-common/homeEnrollment';
 import { readIrohRelayConfigFromEnv } from '@happier-dev/iroh-native/node';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { openBoxBundleWithSecretKey } from '@happier-dev/protocol/crypto/boxBundle';
 import { signRunnerEndpointProjectionProofV1 } from '@happier-dev/protocol/ephemeralRunner/endpointProjection';
 import { signRunnerActivationProgressUpdateV1 } from '@happier-dev/protocol/ephemeralRunner/progressProof';
 import type { RunnerLaunchManifestV1 } from '@happier-dev/protocol/ephemeralRunner/launchManifest';
@@ -22,10 +21,7 @@ import { createSessionFollowSourceMaterialResolver } from '@/agent/runtime/sessi
 import { publishSessionFollowWakeInvalidation } from '@/agent/runtime/session/follow/sessionFollowWakeSignal';
 import { runHostSessionRuntimePlan } from '@/agent/runtime/session/loop/plan';
 import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { prepareManagedAgentCliLaunch } from '@/packagedRuntime/managedTools/prepareManagedAgentCliLaunch';
-import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction';
-import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { bindAgentCliLaunchSpec } from '@/packagedRuntime/managedTools/agentCliLaunchSpec';
 import { createScopedRuntimeActionSettingsProvider } from '@/settings/scopedRuntimeActionSettingsProvider';
 import { createDaemonMachineIrohRuntime } from '@/daemon/peer/iroh/daemonMachineIrohRuntime';
@@ -59,7 +55,7 @@ import { createEphemeralRunnerTerminalUi } from './endpointTerminalUi';
 import { createEphemeralRunnerNativeShellUi } from './endpointNativeShellUi';
 import { createEphemeralRunnerNativeShellStdioTransport } from './nativeShellStdioTransport';
 import { readStrictEphemeralRunnerActivationDocument } from './activationFile';
-import { openVerifiedRunnerRuntimeBootstrap, type VerifiedRunnerRuntimeBootstrap } from './runtimeBootstrap';
+import { openSealedRunnerRuntimeBootstrap, type VerifiedRunnerRuntimeBootstrap } from './runtimeBootstrap';
 import { createRestrictedMachineRpcClient } from './createRestrictedMachineRpcClient';
 import { registerRestrictedSessionFollowSourceKeyReceiver } from './registerRestrictedSessionFollowSourceKeyReceiver';
 import {
@@ -75,6 +71,7 @@ import { createRunnerConnectedAccountsAuthorityV1 } from './runnerConnectedAccou
 import { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { materializeQualifiedConnectedAccountLaunchUses } from '@/daemon/connectedServices/materialize/materializeQualifiedConnectedAccountLaunchUses';
 import { resolveAgentContributionQualifiedId } from '@/plugins/projection/registry/agentRoutingIdentity';
+import { registerRestrictedRunnerExternalActions } from './registerRestrictedRunnerExternalActions';
 import { registerRestrictedRunnerMachineServices } from './registerRestrictedRunnerMachineServices';
 import { startRestrictedRunnerMachineIrohIngress } from './startRestrictedRunnerMachineIrohIngress';
 
@@ -427,39 +424,13 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
         signal,
         ...(retryTransportErrors === undefined ? {} : { retryTransportErrors }),
       });
-      const sealed = openBoxBundleWithSecretKey({
-        bundle: decodeBase64(projected.sealedBootstrap, 'base64url'),
-        recipientSecretKey: runnerBoxSecretKey,
-      });
-      if (!sealed) throw new Error('runner_runtime_bootstrap_invalid');
-      let bootstrapDocument: unknown;
-      try {
-        bootstrapDocument = JSON.parse(new TextDecoder().decode(sealed));
-      } catch {
-        throw new Error('runner_runtime_bootstrap_invalid');
-      } finally {
-        sealed.fill(0);
-      }
-      const bootstrap = openVerifiedRunnerRuntimeBootstrap({
-        bootstrap: bootstrapDocument,
-        expected: {
-          homeServerIdentityId: binding.homeServerIdentityId,
-          activationId: binding.activationId,
-          creatorAccountId: binding.creatorAccountId,
-          sessionId: binding.sessionId,
-          machineId: binding.machineId,
-          installationId: claim.payload.installation.installationId,
-          launchManifestCommitment,
-          reviewedMachineContentKeyBinding: manifest.machineContentKeyBinding,
-          // The verifier identity comes from this Runner's own activation
-          // package (`binding` is derived locally from it), never from the
-          // Home-relayed recipient facts. Written as an ordinary property, not
-          // a conditional spread, so a renamed field fails excess-property
-          // checking instead of silently arriving as `undefined`.
-          activationSigningPublicKeyBase64Url: binding.endpointFactsRecipient.mode === 'e2ee'
-            ? binding.activationSigningPublicKey
-            : undefined,
-        },
+      const bootstrap = openSealedRunnerRuntimeBootstrap({
+        sealedBootstrap: projected.sealedBootstrap,
+        runnerBoxSecretKey,
+        binding,
+        installationId: claim.payload.installation.installationId,
+        launchManifestCommitment,
+        reviewedMachineContentKeyBinding: manifest.machineContentKeyBinding,
       });
       const connectedAccountsAuthority = createRunnerConnectedAccountsAuthorityV1({
         sessionId: binding.sessionId,
@@ -526,13 +497,6 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
       // Once materialization has committed, cancellation is an ordinary
       // Session/process Stop. This controller cancels only construction work;
       // semantic Session end remains owned by the ordinary Session client.
-      const resolveExactRunnerSessionEncryptionMaterial = (requestedSessionId: string) => (
-        requestedSessionId === binding.sessionId
-          ? (materialized.bootstrap.mode === 'plain'
-            ? { mode: 'plain' as const }
-            : { mode: 'e2ee' as const, dataEncryptionKey: materialized.bootstrap.sessionDataEncryptionKey })
-          : null
-      );
       const postMaterializationStartupAbortController = new AbortController();
       const postMaterializationSignal = postMaterializationStartupAbortController.signal;
       const connectedAccountMaterializationAbortController = new AbortController();
@@ -689,6 +653,7 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
           transportEnvironment: localState.environment,
           irohEndpoint: providerMachineRuntime.endpoint,
           installationProof: materialized.installationProof,
+          ...(installationPrivateKey ? { installationPrivateKey } : {}),
           transport: materialized.bootstrap.mode === 'plain'
             ? { encryptionMode: 'plain' }
             : { encryptionMode: 'e2ee', encryptionKey: materialized.bootstrap.machineContentKey, encryptionVariant: 'dataKey' },
@@ -719,79 +684,17 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
               sourceMaterial,
               onSourceMaterialInstalled: publishSessionFollowWakeInvalidation,
             });
-            // The Home relays a protected public Action to this exact Machine.
-            // Installing the canonical daemon receiver here — and only when the
-            // installation key that proves execution is present — is what
-            // publishes the capability the Home requires before dispatching.
-            const runnerMachineContentKey = materialized.bootstrap.mode === 'e2ee'
-              ? materialized.bootstrap.machineContentKey
-              : null;
             if (installationPrivateKey) {
-              registerExternalActionRpcHandler(rpc, {
-                machineId: binding.machineId,
-                // This Runner executes inside exactly one Session, so a
-                // foreign Session target is refused before its envelope is
-                // opened, symmetric to the Machine arm.
-                sessionId: binding.sessionId,
-                currentServerId: runnerServerId,
-                resolveAccountId: async () => materialized.principal.accountId,
-                resolveInstallationId: () => materialized.principal.installationId,
-                verifyExecutionAuthorization: async (input) =>
-                  await verifyExternalActionExecutionAuthorizationCurrent({
-                    ...input,
-                    privateKey: installationPrivateKey,
-                    installationId: materialized.principal.installationId,
-                    serverHttpBaseUrl: materialized.runtimeOrigin,
-                  }),
-                // A Runner executes inside its own Session and nowhere else:
-                // its own outer Machine target resolves to that Session, and
-                // any other target is refused before the Action runs.
-                resolveTarget: async ({ target }) => {
-                  if (
-                    target === undefined
-                    || (target.kind === 'machine' && target.machineId === binding.machineId)
-                  ) return { kind: 'session', sessionId: binding.sessionId };
-                  return target.kind === 'session' && target.sessionId === binding.sessionId
-                    ? target
-                    : null;
-                },
-                executor: createCliActionExecutorFromCredentials({
-                  credentials: { token: materialized.runtimeToken, encryption: null },
-                  // A Runner's runtime token is Session-scoped, so these
-                  // credentials carry no Account encryption material at all and
-                  // the Session's own stored content — its Board and its
-                  // discussions — would be unreadable to it. The bootstrap key
-                  // this process already holds is the material that opens them,
-                  // offered for this one Session id and refused for any other.
-                  resolveExactSessionEncryptionMaterial: resolveExactRunnerSessionEncryptionMaterial,
-                  serverId: runnerServerId,
-                  serverApiUrl: materialized.runtimeOrigin,
-                  machineId: binding.machineId,
-                  actionsSettingsProvider,
-                  // A relayed Action's Home-bound effects are authorized by the
-                  // Home-minted invocation authority signed with this
-                  // installation's key, exactly as the ordinary daemon executor
-                  // does. Without this identity every such effect is
-                  // `not_authenticated`.
-                  serverIdentityId: binding.homeServerIdentityId,
-                  externalActionMachineRequestPrivateKey: installationPrivateKey,
-                  externalActionMachineInstallationId: materialized.principal.installationId,
-                  // The Runner hosts its own plugin runtime in this process and
-                  // has no daemon to route plugin and meta Actions to.
-                  pluginActionExecutionOwner: 'current_process',
-                }),
-                // The Runner holds no Account material by contract. Its own
-                // Machine content key is what the creator's SDK sealed the
-                // request against, so it is the only material that opens it.
-                ...(runnerMachineContentKey
-                  ? {
-                      resolveEncryption: async () => ({
-                        serverIdentityId: binding.homeServerIdentityId,
-                        material: { type: 'dataKey' as const, machineKey: runnerMachineContentKey },
-                      }),
-                    }
-                  : {}),
-                externalActionMachineRequestPrivateKey: installationPrivateKey,
+              registerRestrictedRunnerExternalActions(rpc, {
+                binding,
+                principal: materialized.principal,
+                runtimeOrigin: materialized.runtimeOrigin,
+                runtimeToken: materialized.runtimeToken,
+                bootstrap: materialized.bootstrap,
+                serverId: runnerServerId,
+                actionsSettingsProvider,
+                installationPrivateKey,
+                enqueueSessionPending: (request, options) => machineRpc.enqueueSessionPending(request, options),
               });
             }
           },

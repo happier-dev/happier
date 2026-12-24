@@ -16,6 +16,7 @@ import type { Socket } from 'socket.io-client';
 
 import { createLoopbackHomeIdentityProbe } from '@/api/connection/createLoopbackReadinessProbe';
 import { createMachineSocketTransport } from '@/api/machine/connection/createMachineSocketTransport';
+import { enqueueSessionPendingByMachineOnSocket, type MachinePendingEnqueueOptions, type MachinePendingEnqueueRequest } from '@/api/machine/enqueueSessionPendingByMachine';
 import {
   CURRENT_SESSION_RUNTIME_OPERATION_PROTOCOL_CAPABILITIES_V1,
   publishMachineOperationProtocolCapabilitiesOnSocket,
@@ -65,6 +66,8 @@ export function createRestrictedMachineRpcClient(input: Readonly<{
    */
   irohEndpoint?: IrohEndpointDescriptorV1;
   installationProof: MachineInstallationProofV1;
+  /** Signs the input this Runner admits for its own Session. */
+  installationPrivateKey?: string | Uint8Array;
   transport: RestrictedTransport;
   registerHandlers(rpc: RpcHandlerRegistrar): void;
   resolvePreviewApplication?: Parameters<typeof registerMachinePeerTcpTunnelRelayRuntime>[0]['resolvePreviewApplication'];
@@ -245,6 +248,21 @@ export function createRestrictedMachineRpcClient(input: Readonly<{
 
   return Object.freeze({
     rpc,
+    enqueueSessionPending: async (request: MachinePendingEnqueueRequest, options?: MachinePendingEnqueueOptions) => {
+      // This Runner's authority ends at its own Session; the Home enforces the same boundary.
+      if (request.sessionId !== input.principal.sessionId || request.targetMachineId !== input.principal.machineId) {
+        return { status: 'rejected' as const, code: 'session_input_unauthorized' as const };
+      }
+      const { installationPrivateKey } = input;
+      return await enqueueSessionPendingByMachineOnSocket({
+        socket: activeSocket,
+        machineId: input.principal.machineId,
+        readInstallation: () => installationPrivateKey
+          ? { installationId: input.principal.installationId, privateKey: installationPrivateKey } : null,
+        request,
+        ...(options ? { options } : {}),
+      });
+    },
     installSessionFollowWakeReceiver: () => {
       sessionFollowWakeReceiverCount += 1;
       queueCurrentCapabilitiesPublicationForActiveSocket();

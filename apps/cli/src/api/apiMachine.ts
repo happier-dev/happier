@@ -44,7 +44,7 @@ import { PluginDomainChangeEntrySchema } from '@happier-dev/protocol/changes/plu
 import { ManagedMachinePolicyChangeHintV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { ManagedWakeTargetV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { projectManagedActivityPresenceV1, type ActivityDecisionV1 } from '@happier-dev/protocol/machines/managed/activityDecisionV1';
-import { createActionExecuteFailureError, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { isProjectWorkspaceSyncOpenActionV1, isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { createDiscussionReplyReturnPublisher } from '@/discussions/discussionReplyReturnPublisher';
@@ -127,7 +127,6 @@ import { EXTERNAL_SESSION_SOURCE_UNAVAILABLE_OCCURRENCE_EVENT_V1 } from '@happie
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import type { FeaturesResponse, IrohEndpointDescriptorV1, ActionOperationRevisionEphemeralV1, ConnectedServiceExecutionAuthorityV1, ExternalSessionSourceUnavailableOccurrenceV1 } from '@happier-dev/protocol';
 import type { MachineSetupTargetUnavailableFailureV1 } from '@happier-dev/protocol/actions/operations/v1';
-import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { fetchAccountProfile } from './accountProfile';
 import { fetchAccountEncryptionCurrentness, AccountEncryptionCurrentnessUnavailableError } from './client/connectedServiceCredentialApi';
 import { acquireRequesterAccountEncryptionCurrentness, peekObservedAccountEncryptionCurrentness, waitForObservation } from './client/accountEncryptionCurrentnessObservation';
@@ -168,7 +167,7 @@ import { readPublishedMachineRow } from './machine/readPublishedMachineRow';
 import { createExternalActionMachineRpcExecution, readRecipientMachineExecutorKeyPin, verifyExternalActionExecutionAuthorizationCurrent } from './externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, externalActionTargetsEqualV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readEffectiveSystemJournalAccess, readRefreshedUserServiceGroups } from '@/daemon/service/userManagerGroups';
-import { rejectUnavailableSessionInputV1, PendingActivationRequestedEphemeralV1Schema, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { PendingActivationRequestedEphemeralV1Schema, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { RestrictedSessionBirthPublishedSchema } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1, SessionPendingRequesterBootstrapRequestV1Schema,
     SessionPendingRequesterBootstrapResponseV1Schema, type SessionPendingRequesterBootstrapV1, type WaitingRequesterStartV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
@@ -447,6 +446,7 @@ import {
     CURRENT_SESSION_RUNTIME_OPERATION_PROTOCOL_CAPABILITIES_V1,
     publishMachineOperationProtocolCapabilitiesOnSocket,
 } from '@/api/machine/publishMachineOperationProtocolCapabilities';
+import { enqueueSessionPendingByMachineOnSocket } from '@/api/machine/enqueueSessionPendingByMachine';
 import { publishSessionFollowWakeInvalidation, publishSessionWorkflowOriginInvalidation } from '@/agent/runtime/session/follow/sessionFollowWakeSignal';
 import { readSessionFollowReceiverChangeV1, SessionFollowReceiverWakeV1Schema } from '@happier-dev/protocol/sessions/follow/changes';
 import { readMachineOwnerConflictFromSocketError, type MachineOwnerConflictDetails } from '@/api/machine/machineOwnerConflict';
@@ -459,7 +459,7 @@ import {
     SocketAckAbortError,
     SocketAckError,
 } from '@/session/transport/shared/socketAck';
-import { resolveSessionControlSocketAckTimeoutMs, resolveSessionMessageAdmissionTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
+import { resolveSessionControlSocketAckTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
 import {
     createDaemonSessionClientDurableMutationOutbox,
     type DaemonSessionClientDurableMutationOutbox,
@@ -469,8 +469,6 @@ import {
 } from './session/client/transport/mutations/sessionClientDurableMutationPersistence';
 import { MACHINE_SESSION_TERMINAL_CAPTURE_EVENT_V1, MACHINE_SESSION_TERMINAL_FINALIZE_EVENT_V1, MachineSessionTerminalCaptureResponseV1Schema, MachineSessionTerminalFinalizeResponseV1Schema } from '@happier-dev/protocol/sessions/control/machineSessionTerminalV1';
 import { SESSION_SERVER_START_DAEMON_RPC_METHOD_V1, SESSION_SERVER_START_INGRESS_EVENT_V1, SessionServerStartDispatchResultV1Schema, SessionServerStartIngressRequestV1Schema, SessionServerStartIngressResponseV1Schema } from '@happier-dev/protocol/sessions/creation/sessionServerStartV1';
-import { SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingEnqueueByMachineRequestV1Schema, SessionPendingEnqueueByMachineResponseV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
-import { SESSION_PENDING_EXECUTION_RUN_ENQUEUE_BY_MACHINE_EVENT_V2, SessionPendingExecutionRunEnqueueByMachineRequestV2Schema, SessionPendingExecutionRunEnqueueByMachineResponseV2Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
 import type { SessionPendingExecutionRunEnqueueByMachineRequestV2, MachineOperationProtocolCapabilitiesV1, MachineSessionTerminalAuthorityV1, MachineSessionTerminalCaptureResponseV1, MachineSessionTerminalFinalizeResponseV1, SessionPendingEnqueueByMachineRequestV1, SessionServerStartDispatchResultV1, SessionServerStartIngressRequestV1 } from '@happier-dev/protocol';
 import type { SessionInputEnqueueResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { ACCOUNT_STORED_CONTENT_SESSION_SPAWN_PLACEMENT_ORIGIN_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
@@ -6057,85 +6055,13 @@ export class ApiMachineClient {
             callerInputAuthorization?: import('@happier-dev/protocol').ExternalActionExecutionAuthorizationV1;
         }>,
     ): Promise<SessionInputEnqueueResultV1> {
-        if (options?.signal?.aborted) {
-            return { status: 'rejected', code: 'session_input_cancelled' };
-        }
-        const socket = this.socket;
-        if (!socket) {
-            return rejectUnavailableSessionInputV1('session.message.machine_admission_socket');
-        }
-        const parsed = request.v === 2
-            ? SessionPendingExecutionRunEnqueueByMachineRequestV2Schema.parse(request)
-            : SessionPendingEnqueueByMachineRequestV1Schema.parse(request);
-        // Caller-authored network proof is never the producer's signing input.
-        const { externalAction: _incomingProof, ...unsignedPayload } = parsed;
-        const event = unsignedPayload.v === 2
-            ? SESSION_PENDING_EXECUTION_RUN_ENQUEUE_BY_MACHINE_EVENT_V2
-            : SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1;
-        const authorization = options?.callerInputAuthorization;
-        const installation = authorization ? readInstallationIdentityIfExistsSync() : null;
-        if (authorization && (!installation || authorization.binding.machineId !== this.machine.id)) {
-            // Two local causes share the published code; the phase names which one refused.
-            return { status: 'rejected', code: 'session_input_unauthorized', failureCause: projectActionFailureCauseV1(undefined,
-                installation ? 'session.message.machine_admission_root_machine' : 'session.message.machine_admission_installation') };
-        }
-        const target = { kind: 'session' as const, sessionId: unsignedPayload.sessionId };
-        const externalAction = authorization && installation ? {
-            v: 1 as const,
-            authorization,
-            effectActionId: 'session.message.send',
-            target,
-            installationId: installation.installationId,
-            machineSignature: signExternalActionMachineRpcRequestV1({
-                authorizationToken: authorization.token, effectActionId: 'session.message.send',
-                requesterAccountContext: authorization.requesterAccountContext,
-                target, installationId: installation.installationId, event, method: event,
-                requestId: authorization.binding.requestId, params: unsignedPayload,
-                privateKey: installation.privateKey,
-            }),
-        } : undefined;
-        const payload = { ...unsignedPayload, ...(externalAction ? { externalAction } : {}) };
-        const timeoutMs = options?.timeoutMs ?? resolveSessionMessageAdmissionTimeoutMs();
-        try {
-            // Keep the Socket.IO event and payload correlated for each protocol
-            // version. Passing their unions through the generic ACK helper loses
-            // that relationship and makes the real typed Machine socket invalid.
-            const raw = payload.v === 2
-                ? await emitSocketWithAck({
-                    socket,
-                    event: SESSION_PENDING_EXECUTION_RUN_ENQUEUE_BY_MACHINE_EVENT_V2,
-                    payload,
-                    timeoutMs,
-                    ...(options?.signal ? { signal: options.signal } : {}),
-                })
-                : await emitSocketWithAck({
-                    socket,
-                    event: SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1,
-                    payload,
-                    timeoutMs,
-                    ...(options?.signal ? { signal: options.signal } : {}),
-                });
-            const parsed = payload.v === 2
-                ? SessionPendingExecutionRunEnqueueByMachineResponseV2Schema.safeParse(raw)
-                : SessionPendingEnqueueByMachineResponseV1Schema.safeParse(raw);
-            return parsed.success
-                ? parsed.data.result
-                : {
-                    status: 'outcomeUnknown',
-                    localId: request.localId,
-                    code: 'machine_admission_response_invalid',
-                };
-        } catch (error) {
-            if (error instanceof SocketAckError && error.code === 'socket_not_connected') {
-                return rejectUnavailableSessionInputV1('session.message.machine_admission_disconnected', error);
-            }
-            const code = error instanceof SocketAckAbortError
-                ? 'machine_admission_cancelled_after_emit'
-                : error instanceof SocketAckError && error.code === 'socket_ack_timeout'
-                    ? 'machine_socket_ack_timeout'
-                    : 'machine_socket_disconnected';
-            return { status: 'outcomeUnknown', localId: request.localId, code };
-        }
+        return await enqueueSessionPendingByMachineOnSocket({
+            socket: this.socket,
+            machineId: this.machine.id,
+            readInstallation: readInstallationIdentityIfExistsSync,
+            request,
+            ...(options ? { options } : {}),
+        });
     }
 
     /**

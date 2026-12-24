@@ -110,6 +110,11 @@ export function isProtectedForeignApiTokenSessionSendV1(binding: ExternalActionE
     && binding.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && isOriginalSessionInputAccountActionCustody(binding);
 }
 
+/** A root the Account signed for one of its own Sessions, as a Runner of that Session receives it. */
+export function isOwnSessionTargetRootV1(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
+  return binding.accountId === binding.custodianAccountId && binding.target?.kind === 'session';
+}
+
 /** Project the signed root's authority floor without importing runtime owners. */
 export function readExternalActionBindingAuthority(
   binding: ExternalActionBindingAuthorityProjectionV1,

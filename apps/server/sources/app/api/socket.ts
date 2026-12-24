@@ -52,7 +52,7 @@ import { sessionUpdateHandler } from "./socket/sessionUpdateHandler";
 import { registerReleasedUiV021SessionEndSocketEvent } from "@/app/session/compatibility/registerReleasedUiV021SessionEndSocketEvent";
 import { createSessionHumanPresenceService } from "@/app/session/humanPresence/sessionHumanPresenceService";
 import { registerSessionHumanPresenceSocketHandlers, releaseSessionHumanPresenceHoldAfterFinalCurrentness } from "@/app/session/humanPresence/registerSessionHumanPresenceSocketHandlers";
-import { machineUpdateHandler, observeMachineAliveFromSocket } from "./socket/machineUpdateHandler";
+import { machineUpdateHandler, observeMachineAliveFromSocket, registerSessionPendingEnqueueHandler } from "./socket/machineUpdateHandler";
 import { registerMachineOperationCapabilitiesHandler, withdrawMachineConnectionCapabilitiesForSocketClaim } from './socket/machineOperationCapabilities';
 import { recordMachineDisconnect, schedulePresenceDeadline } from '@/app/presence/timeout';
 import { registerPresenceDeadlineNotifications } from '@/app/presence/presenceDeadlineNotification';
@@ -1337,9 +1337,12 @@ export function startSocket(app: Fastify, options: Readonly<{
                 sessionServerStartIngress: sessionServerStartAutomationIngress,
             });
         }
-        // A Runner publishes the capabilities of its own Machine before it starts the Session.
+        // A Runner publishes the capabilities of its own Machine before it starts the Session,
+        // and admits signed input for that one Session.
         if (ephemeralRunnerAdmission?.kind === "machine-runtime") {
             registerMachineOperationCapabilitiesHandler(userId, socket, { isCurrent: isMachineSocketCurrent });
+            for (const version of [1, 2] as const) registerSessionPendingEnqueueHandler(userId, socket, version, {
+                runnerPrincipal: ephemeralRunnerAdmission.principal, resolveCurrentSessionMachine });
         }
         if (!ephemeralRunnerAdmission) {
             if (connection.connectionType === "user-scoped") {

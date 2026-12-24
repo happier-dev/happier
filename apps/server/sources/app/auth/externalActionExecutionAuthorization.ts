@@ -62,7 +62,7 @@ import { isManagedCreationContinuationRootV1 } from '@happier-dev/protocol/machi
 import { isSessionOrganizationTagDisplayActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { isAccountEncryptionCurrentnessHttpRead } from './accountEncryptionCurrentnessHttpRead';
-import { isProtectedForeignApiTokenSessionSendV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { isOwnSessionTargetRootV1, isProtectedForeignApiTokenSessionSendV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusRequestV1Schema }
     from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
@@ -6514,7 +6514,8 @@ export async function verifyExternalActionDomainExecutionRequest(
     if (proof.path.split('?')[0] === AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1) {
         if (proof.path !== AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1 || proof.method.toUpperCase() !== 'GET'
             || proof.body !== undefined || proof.reviewedChild !== undefined || !verified.boundMachineSigned
-            || verified.effectActionId !== verified.binding.actionId || !isProtectedForeignApiTokenSessionSendV1(verified.binding)) {
+            || verified.effectActionId !== verified.binding.actionId
+            || !isProtectedForeignApiTokenSessionSendV1(verified.binding) && !isOwnSessionTargetRootV1(verified.binding)) {
             return refuse('verification_purpose');
         }
     } else if (isOwnSubtreeObservationHttpRead(verified, snapshotBatch)) {

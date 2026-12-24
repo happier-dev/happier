@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import axios from '@/api/client/credentialAxios';
 import { isNetworkConnectionErrorCode, readNormalizedConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
 import { readHttpStatus } from '@/api/client/httpStatusError';
-import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { fetchServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, bindWorkflowActionAutomationChecksV1, createActionAutomationHttpPortV1,
@@ -13,7 +13,8 @@ import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, bindWorkflowActionAutomationCheck
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { isProtectedForeignApiTokenSessionSendV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { isOwnSessionTargetRootV1, isProtectedForeignApiTokenSessionSendV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1, AutomationSessionSendSelectionV1Schema }
   from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { resolveExternalActionRequesterServerRequestHeaders } from './externalActionExecutionAuthorization';
@@ -44,12 +45,15 @@ export function createCliActionAutomationPortV1(input: HomeBinding & Readonly<{
   const { token, isCredentialCurrent, resolveServerFeaturesSnapshot } = input;
   const credential = { token, isCredentialCurrent, resolveServerFeaturesSnapshot };
   const { start, admitOccurrence, hasAfterActions } = port;
+  // The Home keeps the Account's index from a Runner, so it answers for the Runner's one Session.
+  const isRunner = readAuthTokenProvenance(decodeJwtPayload(token), { allowLegacyHome: false })?.provenance.kind === 'ephemeral_session_runner';
   return {
     ...port,
     select: args => {
       const binding = args.context.externalActionExecutionAuthorization?.binding;
-      return binding && args.actionId === binding.actionId && isProtectedForeignApiTokenSessionSendV1(binding)
-        ? selectProtectedSessionSendAutomations(input.serverHttpBaseUrl, args)
+      return binding && args.actionId === binding.actionId && (isProtectedForeignApiTokenSessionSendV1(binding)
+        || isRunner && args.context.authority === 'account_automation' && isOwnSessionTargetRootV1(binding))
+        ? selectSignedSessionAutomations(input.serverHttpBaseUrl, args)
         : requestCredential.run(credential, () => port.select(args));
     },
     settle: args => requestCredential.run(credential, () => port.settle(args)),
@@ -61,7 +65,7 @@ export function createCliActionAutomationPortV1(input: HomeBinding & Readonly<{
   };
 }
 
-async function selectProtectedSessionSendAutomations(serverHttpBaseUrl: string, args: ActionAutomationSelectArgsV1) {
+async function selectSignedSessionAutomations(serverHttpBaseUrl: string, args: ActionAutomationSelectArgsV1) {
   const path = AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1;
   const signal = args.signal ?? args.context.signal;
   const headers = await resolveExternalActionRequesterServerRequestHeaders({

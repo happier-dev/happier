@@ -707,6 +707,11 @@ through `verifyCurrentMaterializedRunnerPrincipalInTx`, so teardown, Machine rep
 AccessKey revocation takes effect without waiting for a reconnect. See
 [session-collaboration.md](session-collaboration.md) for the access half.
 
+A Runner admits input for its own Session over its Machine socket, as the daemon does. The Home
+accepts it only as an Action it signed for that Session and Machine; unsigned input and every
+other Session are refused. In an encrypted Session the Runner seals the message with the Session
+key it received at start, never with its Machine content key.
+
 ### 1.2 Direct-route preferences and stored credentials (0.3 development)
 
 `peerMediationPreferencesV1` is the existing Account Settings authority. Protocol exports
