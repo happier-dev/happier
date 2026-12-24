@@ -402,3 +402,145 @@ describe('alpha Discord join', () => {
         expect(outbound).not.toHaveBeenCalled();
     });
 });
+
+const githubEnv = { ALPHA_GITHUB_CLIENT_ID: 'fixture-client', ALPHA_GITHUB_CLIENT_SECRET: 'fixture-secret' };
+const githubPath = '/api/alpha/github';
+const githubCallbackPath = githubPath + '/callback';
+
+async function startGithub(env: ReturnType<typeof listEnv>) {
+    const response = await worker.fetch(new Request(origin + githubPath), { ...env, ...githubEnv });
+    expect(response.status).toBe(302);
+    const setCookie = response.headers.get('Set-Cookie');
+    expect(setCookie).toMatch(/^__Host-alpha-github=[^;]+; Path=\/; HttpOnly; Secure; SameSite=Lax; Max-Age=600$/);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(response.headers.get('Referrer-Policy')).toBe('no-referrer');
+    const authorize = new URL(response.headers.get('Location')!);
+    return { authorize, cookie: setCookie!.split(';', 1)[0], state: authorize.searchParams.get('state')! };
+}
+
+function githubCallback(env: ReturnType<typeof listEnv>, cookie: string, query: Record<string, string>) {
+    return worker.fetch(new Request(`${origin}${githubCallbackPath}?${new URLSearchParams(query)}`, {
+        headers: { Cookie: cookie },
+    }), { ...env, ...githubEnv });
+}
+
+function expectGithubResult(response: Response, result: string) {
+    expect(response.status).toBe(302);
+    expect(response.headers.get('Location')).toBe(`/?alpha=github-${result}#alpha`);
+    expect(response.headers.get('Set-Cookie')).toMatch(/^__Host-alpha-github=;.*Max-Age=0$/);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(response.headers.get('Referrer-Policy')).toBe('no-referrer');
+}
+
+const githubToken = () => Response.json({ access_token: 'fixture-github-token' });
+const githubEmail = (email: string, primary = false, verified = true) => ({ email, primary, verified });
+
+describe('alpha GitHub join', () => {
+    it('exchanges the PKCE code for email access and stores only the normalized verified primary as confirmed', async () => {
+        const env = listEnv();
+        const outbound = mockUpstream(githubToken(), Response.json([
+            githubEmail('secondary@example.test'), githubEmail(' Primary@Example.TEST ', true),
+        ]));
+        const { authorize, cookie, state } = await startGithub(env);
+        expect(authorize.origin + authorize.pathname).toBe('https://github.com/login/oauth/authorize');
+        expect(authorize.searchParams.get('scope')).toBe('user:email');
+        expect(authorize.searchParams.get('redirect_uri')).toBe(origin + githubCallbackPath);
+        expect(authorize.searchParams.get('code_challenge_method')).toBe('S256');
+        expect(state).toMatch(/^[A-Za-z0-9_-]{43}$/);
+        expectGithubResult(await githubCallback(env, cookie, { code: 'fixture-code', state }), 'joined');
+        expect(contact()).toMatchObject({ email: 'primary@example.test', status: 'confirmed', consent_source: 'github', confirmed_at: expect.any(String) });
+        expect(outbound).toHaveBeenCalledTimes(2);
+        const [[tokenUrl, tokenInit], [emailsUrl, emailsInit]] = outbound.mock.calls;
+        expect(tokenUrl).toBe('https://github.com/login/oauth/access_token');
+        expect(tokenInit).toMatchObject({ method: 'POST', redirect: 'manual' });
+        const form = new URLSearchParams(String(tokenInit?.body));
+        expect(form.get('code')).toBe('fixture-code');
+        expect(form.get('redirect_uri')).toBe(origin + githubCallbackPath);
+        const verifier = form.get('code_verifier')!;
+        expect(verifier).toMatch(/^[A-Za-z0-9_-]{43}$/);
+        expect(verifier).not.toBe(state);
+        expect(authorize.searchParams.get('code_challenge')).toBe(createHash('sha256').update(verifier).digest('base64url'));
+        expect(emailsUrl).toBe('https://api.github.com/user/emails');
+        expect(emailsInit?.redirect).toBe('manual');
+        expect(new Headers(emailsInit?.headers).get('Authorization')).toBe('Bearer fixture-github-token');
+    });
+
+    it.each([
+        githubEmail('unverified@example.test', true, false),
+        githubEmail('123+private@users.noreply.github.com', true),
+    ])('falls back to a real verified address when the primary is $email', async (primary) => {
+        const env = listEnv();
+        mockUpstream(githubToken(), Response.json([primary, githubEmail('fallback@example.test')]));
+        const { cookie, state } = await startGithub(env);
+        expectGithubResult(await githubCallback(env, cookie, { code: 'fixture-code', state }), 'joined');
+        expect(contact()?.email).toBe('fallback@example.test');
+    });
+
+    it('follows email pagination to prefer a verified primary on a later page', async () => {
+        const env = listEnv();
+        const outbound = mockUpstream(githubToken(), Response.json([githubEmail('secondary@example.test')], {
+            headers: { Link: '<https://api.github.com/user/emails?page=2>; rel="next"' },
+        }), Response.json([githubEmail('primary@example.test', true)]));
+        const { cookie, state } = await startGithub(env);
+        expectGithubResult(await githubCallback(env, cookie, { code: 'fixture-code', state }), 'joined');
+        expect(contact()?.email).toBe('primary@example.test');
+        expect(outbound).toHaveBeenCalledTimes(3);
+    });
+
+    it('leaves the list untouched when no verified real address is available', async () => {
+        const env = listEnv();
+        mockUpstream(githubToken(), Response.json([
+            githubEmail('unverified@example.test', true, false),
+            githubEmail('private@users.noreply.github.com'),
+        ]));
+        const { cookie, state } = await startGithub(env);
+        expectGithubResult(await githubCallback(env, cookie, { code: 'fixture-code', state }), 'no_verified_email');
+        expect(contact()).toBeUndefined();
+    });
+
+    it.each([
+        [{ code: 'fixture-code', state: 'wrong' }, 'invalid_state'],
+        [{ error: 'access_denied' }, 'access_denied'],
+    ] as const)('ends an unsuccessful callback before exchanging anything (%j)', async (query, result) => {
+        const env = listEnv();
+        const outbound = mockUpstream();
+        const { cookie, state } = await startGithub(env);
+        expectGithubResult(await githubCallback(env, cookie, { state, ...query }), result);
+        expect(outbound).not.toHaveBeenCalled();
+        expect(contact()).toBeUndefined();
+    });
+
+    it.each(['pending', 'unsubscribed', 'confirmed'])('joins an existing %s address without replacing its id', async (status) => {
+        const env = listEnv();
+        const outbound = mockUpstream(new Response(), githubToken(), Response.json([githubEmail('alpha@example.test', true)]));
+        await postEmail({ email: 'alpha@example.test' }, env);
+        const links = mailLinks(outbound.mock.calls[0][1]);
+        if (status === 'confirmed') await follow(links.confirm, env);
+        if (status === 'unsubscribed') await follow(links.unsubscribe, env, 'POST');
+        const before = contact();
+        const { cookie, state } = await startGithub(env);
+        expectGithubResult(await githubCallback(env, cookie, { code: 'fixture-code', state }), 'joined');
+        if (status === 'confirmed') expect(contact()).toEqual(before);
+        else expect(contact()).toMatchObject({ id: before?.id, status: 'confirmed', consent_source: 'github', confirmed_at: expect.any(String) });
+        expect(outbound).toHaveBeenCalledTimes(3);
+        expect((await follow(links.unsubscribe, env, 'POST')).status).toBe(200);
+        expect(contact()?.status).toBe('unsubscribed');
+    });
+
+    it('fails closed without OAuth config', async () => {
+        const outbound = mockUpstream();
+        expectGithubResult(await worker.fetch(new Request(origin + githubPath), listEnv()), 'unavailable');
+        expect(outbound).not.toHaveBeenCalled();
+    });
+
+    it('logs only the step and HTTP status when the email request fails', async () => {
+        const env = listEnv();
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const outbound = mockUpstream(githubToken(), new Response('private response body', { status: 403 }));
+        const { cookie, state } = await startGithub(env);
+        expectGithubResult(await githubCallback(env, cookie, { code: 'fixture-code', state }), 'unavailable');
+        expect(warn.mock.calls).toEqual([['alpha github emails failed', 403]]);
+        expect(outbound).toHaveBeenCalledTimes(2);
+        expect(contact()).toBeUndefined();
+    });
+});

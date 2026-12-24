@@ -50,6 +50,8 @@ html_handling = "auto-trailing-slash"
 # Shared by the top-level and next deployments. Static pages serve from assets.
 run_worker_first = ["/ingest/*", "/api/alpha/*", "/api/github/stars"]
 
+# GitHub Alpha sign-up needs the ALPHA_GITHUB_CLIENT_ID var and ALPHA_GITHUB_CLIENT_SECRET secret.
+# OAuth app callback URL: https://happier.dev/api/alpha/github/callback
 [vars]
 SES_REGION = "eu-north-1"
 ALPHA_FROM = "Happier <hello@happier.dev>"

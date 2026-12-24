@@ -29,6 +29,21 @@ export function admitAlphaContact(db: AlphaDatabase, email: string, source: stri
     `).bind(crypto.randomUUID(), email, source, now, now).first<{ id: string }>();
 }
 
+export function admitVerifiedAlphaContact(db: AlphaDatabase, email: string, source: string, now: string) {
+    // Verified opt-ins share the email list and preserve existing unsubscribe links.
+    return db.prepare(`
+        INSERT INTO alpha_contacts (id, email, status, consent_source, created_at, updated_at, confirmed_at)
+        VALUES (?, ?, 'confirmed', ?, ?, ?, ?)
+        ON CONFLICT(email) DO UPDATE SET
+            status = 'confirmed',
+            consent_source = excluded.consent_source,
+            confirmed_at = excluded.confirmed_at,
+            updated_at = excluded.updated_at
+        WHERE status <> 'confirmed'
+        RETURNING id
+    `).bind(crypto.randomUUID(), email, source, now, now, now).first<{ id: string }>();
+}
+
 export function confirmAlphaContact(db: AlphaDatabase, id: string, issuedAt: string, now: string) {
     // A link sent before the last unsubscribe cannot confirm a later opt-in.
     return db.prepare(`

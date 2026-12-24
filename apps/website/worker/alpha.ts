@@ -1,11 +1,12 @@
-import { admitAlphaContact, confirmAlphaContact, normalizeAlphaEmail, unsubscribeAlphaContact, type AlphaDatabase } from './email/contacts.ts';
+import { handleGithub, type AlphaGithubEnv } from './alphaGithub.ts';
+import { alphaOAuthRoutes, handleAlphaOAuth, oauthCallbackPath, oauthFailure } from './alphaOAuth.ts';
+import { admitAlphaContact, confirmAlphaContact, normalizeAlphaEmail, unsubscribeAlphaContact } from './email/contacts.ts';
 import { confirmTemplate } from './email/confirmTemplate.ts';
-import { base64url, importHmacKey, utf8 } from './email/encoding.ts';
+import { importHmacKey, utf8 } from './email/encoding.ts';
 import { CONFIRM_LIFETIME_MS, CONFIRM_PATH, makeListLink, UNSUBSCRIBE_PATH, verifyListToken, type EmailLinkResult } from './email/links.ts';
 import { sendListEmail } from './email/ses.ts';
 
-export interface AlphaEnv {
-    ALPHA_DB?: AlphaDatabase;
+export interface AlphaEnv extends AlphaGithubEnv {
     ALPHA_FROM?: string;
     ALPHA_LIST_SIGNING_KEY?: string;
     SES_REGION?: string;
@@ -21,29 +22,10 @@ export interface AlphaEnv {
 
 const DISCORD_API = 'https://discord.com/api/v10';
 const discordHttpHeaders = { 'User-Agent': 'DiscordBot (https://happier.dev, 1.0)' };
-const DISCORD_CALLBACK_PATH = '/api/alpha/discord/callback';
-const DISCORD_COOKIE = '__Host-alpha-discord';
-const DISCORD_COOKIE_ATTRIBUTES = 'Path=/; HttpOnly; Secure; SameSite=Lax';
-const DISCORD_COOKIE_LIFETIME_SECONDS = 600;
-
 const emailErrorStatus = { invalid_email: 400, rate_limited: 429, unavailable: 503 } as const;
 type EmailError = keyof typeof emailErrorStatus;
-type DiscordResult = 'joined' | 'invalid_state' | 'access_denied' | 'unavailable';
 
 const noStore = { 'Cache-Control': 'no-store' };
-
-// Upstream calls use redirect: 'manual' so credentials never follow a redirect; a 3xx is
-// not ok and is logged below. ('error' throws in Workers without fetch_redirect_error.)
-// Upstream failures surface to the visitor only as "unavailable"; log the step and
-// the provider's status and error text (never credentials) so Workers Logs show why.
-async function logUpstreamFailure(step: string, response: Response | { errorName: string }, includeDetail = true): Promise<void> {
-    if ('errorName' in response) {
-        console.warn(`alpha ${step} failed`, response.errorName);
-        return;
-    }
-    const detail = includeDetail ? (await response.text().catch(() => '')).slice(0, 300) : '';
-    console.warn(`alpha ${step} failed`, response.status, detail);
-}
 
 function emailResult(error?: EmailError): Response {
     return error
@@ -97,7 +79,8 @@ async function submitEmail(request: Request, url: URL, env: AlphaEnv): Promise<R
         }).catch((error: unknown) => ({ errorName: error instanceof Error ? error.name : 'unknown' }));
         if ('errorName' in response || !response.ok) {
             // SES errors can contain recipient data. Keep the provider status only.
-            await logUpstreamFailure('SES send', response, false);
+            if ('errorName' in response) console.warn('alpha SES send failed', response.errorName);
+            else console.warn('alpha SES send failed', response.status, '');
             return emailResult('unavailable');
         }
         return emailResult();
@@ -157,97 +140,58 @@ async function handleEmailLink(request: Request, url: URL, env: AlphaEnv, purpos
     }
 }
 
-function discordRedirect(location: string, cookie: string, maxAge: number): Response {
-    return new Response(null, {
-        status: 302,
-        headers: {
-            ...noStore,
-            Location: location,
-            'Referrer-Policy': 'no-referrer',
-            'Set-Cookie': `${DISCORD_COOKIE}=${cookie}; ${DISCORD_COOKIE_ATTRIBUTES}; Max-Age=${maxAge}`,
-        },
-    });
-}
-
-function discordResult(result: DiscordResult): Response {
-    return discordRedirect(`/?alpha=discord-${result}#alpha`, '', 0);
-}
-
 async function handleDiscord(request: Request, url: URL, env: AlphaEnv): Promise<Response> {
     const { DISCORD_CLIENT_ID: clientId, DISCORD_CLIENT_SECRET: clientSecret,
         DISCORD_GUILD_ID: guildId, DISCORD_ALPHA_ROLE_ID: roleId, DISCORD_BOT_TOKEN: botToken } = env;
-    if (!clientId || !guildId || !roleId || !clientSecret || !botToken ||
-        ![clientId, guildId, roleId].every(id => /^\d+$/.test(id))) {
-        return discordResult('unavailable');
-    }
-    const redirectUri = new URL(DISCORD_CALLBACK_PATH, url.origin).href;
+    const configured = clientId && guildId && roleId && clientSecret && botToken &&
+        [clientId, guildId, roleId].every(id => /^\d+$/.test(id));
+    return handleAlphaOAuth(request, url, 'discord', configured ? {
+        clientId,
+        authorizeUrl: 'https://discord.com/oauth2/authorize',
+        scope: 'identify guilds.join',
+        async complete({ code, verifier, redirectUri }) {
+            const tokenResponse = await fetch('https://discord.com/api/oauth2/token', {
+                method: 'POST', headers: discordHttpHeaders, redirect: 'manual',
+                body: new URLSearchParams({
+                    client_id: clientId, client_secret: clientSecret, grant_type: 'authorization_code',
+                    code, redirect_uri: redirectUri, code_verifier: verifier,
+                }),
+            });
+            if (!tokenResponse.ok) return oauthFailure('discord token', tokenResponse.status);
+            const token: unknown = await tokenResponse.json();
+            if (!token || typeof token !== 'object' || !('access_token' in token) ||
+                typeof token.access_token !== 'string' || !token.access_token) return 'unavailable';
 
-    try {
-        if (url.pathname !== DISCORD_CALLBACK_PATH) {
-            const state = base64url(crypto.getRandomValues(new Uint8Array(32)));
-            const verifier = base64url(crypto.getRandomValues(new Uint8Array(32)));
-            const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
-            const authorize = new URL('https://discord.com/oauth2/authorize');
-            authorize.search = new URLSearchParams({
-                client_id: clientId,
-                response_type: 'code',
-                scope: 'identify guilds.join',
-                redirect_uri: redirectUri,
-                state,
-                code_challenge_method: 'S256',
-                code_challenge: base64url(new Uint8Array(digest)),
-            }).toString();
-            return discordRedirect(authorize.href, `${state}.${verifier}`, DISCORD_COOKIE_LIFETIME_SECONDS);
-        }
+            const userResponse = await fetch(`${DISCORD_API}/users/@me`, {
+                headers: { ...discordHttpHeaders, Authorization: `Bearer ${token.access_token}` }, redirect: 'manual',
+            });
+            if (!userResponse.ok) return oauthFailure('discord user', userResponse.status);
+            const user: unknown = await userResponse.json();
+            if (!user || typeof user !== 'object' || !('id' in user) ||
+                typeof user.id !== 'string' || !/^\d+$/.test(user.id)) return 'unavailable';
 
-        const cookiePrefix = `${DISCORD_COOKIE}=`;
-        const cookieValue = request.headers.get('Cookie')?.split(';')
-            .map(entry => entry.trim()).find(entry => entry.startsWith(cookiePrefix))?.slice(cookiePrefix.length);
-        const cookie = cookieValue?.match(/^([\w-]{43})\.([\w-]{43})$/);
-        if (!cookie || url.searchParams.get('state') !== cookie[1]) return discordResult('invalid_state');
-        if (url.searchParams.get('error') === 'access_denied') return discordResult('access_denied');
-        const code = url.searchParams.get('code');
-        if (!code || url.searchParams.has('error')) return discordResult('unavailable');
+            const memberUrl = `${DISCORD_API}/guilds/${guildId}/members/${user.id}`;
+            const botHeaders = { ...discordHttpHeaders, Authorization: `Bot ${botToken}`, 'Content-Type': 'application/json' };
+            const member = await fetch(memberUrl, {
+                method: 'PUT', headers: botHeaders, redirect: 'manual',
+                body: JSON.stringify({ access_token: token.access_token, roles: [roleId] }),
+            });
+            if (member.status === 201) return 'joined';
+            if (member.status !== 204) return oauthFailure('discord member', member.status);
 
-        const tokenResponse = await fetch('https://discord.com/api/oauth2/token', {
-            method: 'POST', headers: discordHttpHeaders, redirect: 'manual',
-            body: new URLSearchParams({
-                client_id: clientId, client_secret: clientSecret, grant_type: 'authorization_code',
-                code, redirect_uri: redirectUri, code_verifier: cookie[2],
-            }),
-        });
-        if (!tokenResponse.ok) { await logUpstreamFailure('discord token', tokenResponse); return discordResult('unavailable'); }
-        const token: unknown = await tokenResponse.json();
-        if (!token || typeof token !== 'object' || !('access_token' in token) ||
-            typeof token.access_token !== 'string' || !token.access_token) return discordResult('unavailable');
-
-        const userResponse = await fetch(`${DISCORD_API}/users/@me`, {
-            headers: { ...discordHttpHeaders, Authorization: `Bearer ${token.access_token}` }, redirect: 'manual',
-        });
-        if (!userResponse.ok) { await logUpstreamFailure('discord user', userResponse); return discordResult('unavailable'); }
-        const user: unknown = await userResponse.json();
-        if (!user || typeof user !== 'object' || !('id' in user) ||
-            typeof user.id !== 'string' || !/^\d+$/.test(user.id)) return discordResult('unavailable');
-
-        const memberUrl = `${DISCORD_API}/guilds/${guildId}/members/${user.id}`;
-        const botHeaders = { ...discordHttpHeaders, Authorization: `Bot ${botToken}`, 'Content-Type': 'application/json' };
-        const member = await fetch(memberUrl, {
-            method: 'PUT', headers: botHeaders, redirect: 'manual',
-            body: JSON.stringify({ access_token: token.access_token, roles: [roleId] }),
-        });
-        if (member.status === 201) return discordResult('joined');
-        if (member.status !== 204) { await logUpstreamFailure('discord member', member); return discordResult('unavailable'); }
-
-        const role = await fetch(`${memberUrl}/roles/${roleId}`, {
-            method: 'PUT', headers: botHeaders, redirect: 'manual',
-        });
-        if (role.status !== 204) { await logUpstreamFailure('discord role', role); return discordResult('unavailable'); }
-        return discordResult('joined');
-    } catch (error) {
-        console.warn('alpha discord threw', error instanceof Error ? error.message : String(error));
-        return discordResult('unavailable');
-    }
+            const role = await fetch(`${memberUrl}/roles/${roleId}`, {
+                method: 'PUT', headers: botHeaders, redirect: 'manual',
+            });
+            if (role.status !== 204) return oauthFailure('discord role', role.status);
+            return 'joined';
+        },
+    } : undefined);
 }
+
+const alphaOAuthHandlers = [
+    ['discord', handleDiscord],
+    ['github', handleGithub],
+] as const;
 
 export function handleAlpha(request: Request, url: URL, env: AlphaEnv): Response | Promise<Response> | undefined {
     if (url.pathname === '/api/alpha/email') {
@@ -261,8 +205,9 @@ export function handleAlpha(request: Request, url: URL, env: AlphaEnv): Response
         }
         return new Response(null, { status: 405, headers: { ...noStore, Allow: confirmed ? 'GET' : 'GET, POST' } });
     }
-    if (url.pathname === '/api/alpha/discord' || url.pathname === DISCORD_CALLBACK_PATH) {
-        if (request.method === 'GET') return handleDiscord(request, url, env);
+    for (const [provider, handler] of alphaOAuthHandlers) {
+        if (url.pathname !== alphaOAuthRoutes[provider] && url.pathname !== oauthCallbackPath(provider)) continue;
+        if (request.method === 'GET') return handler(request, url, env);
         return new Response(null, { status: 405, headers: { ...noStore, Allow: 'GET' } });
     }
 }

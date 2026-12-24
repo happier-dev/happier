@@ -1,20 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
+import { alphaOAuthRoutes, type AlphaOAuthError } from '../../../worker/alphaOAuth';
 import { UNSUBSCRIBE_PATH, type EmailLinkResult } from '../../../worker/email/links';
 import { DISCORD_INVITE_URL } from '../../data/community';
+import { GitHubMark } from './GitHubMark';
 
 /*
  * The one "Join 0.3 Alpha" dialog. Every entry point opens it through R11Nav (the header CTA, the phone sheet and any
- * [data-open-waitlist] button). Two independent ways in, neither required:
+ * [data-open-waitlist] button). Three independent ways in:
  *   - email: POST /api/alpha/email on this origin; the Worker records the sign-up and sends a confirmation email.
+ *   - GitHub: /api/alpha/github starts GitHub's consent; the callback adds the verified email to the list.
  *   - Discord: /api/alpha/discord starts Discord's consent; the Worker's callback adds the alpha role and sends the
- *     person back to /?alpha=discord-<result>#alpha, which R11Nav reads once on load.
+ *     person back to the dialog. R11Nav reads each provider's /?alpha=<provider>-<result>#alpha once on load.
  * Email links return to the same dialog with their result. An unsubscribe link first opens a confirm step, so a
  * link scanner's GET never opts anyone out; its button posts the one-click form to the Worker.
- * The page itself talks only to happier.dev; nothing is kept in the browser.
+ * The Worker uses a short-lived sign-in cookie for each provider and clears it on return.
  */
 
 const EMAIL_ROUTE = '/api/alpha/email';
-export const ALPHA_DISCORD_ROUTE = '/api/alpha/discord';
 
 // The Worker's typed email refusals (worker/alpha.ts), plus `offline` when the request never reached it.
 type EmailError = 'invalid_email' | 'rate_limited' | 'unavailable' | 'offline';
@@ -27,13 +29,20 @@ const EMAIL_ERROR_COPY: Record<EmailError, string> = {
 };
 
 // The Worker's Discord callback results (worker/alpha.ts). Anything else it might send reads as `unavailable`.
-type DiscordError = 'access_denied' | 'invalid_state' | 'unavailable';
-type DiscordReturn = 'joined' | DiscordError;
-const DISCORD_ERROR_COPY: Record<DiscordError, string> = {
+type DiscordReturn = 'joined' | AlphaOAuthError;
+type GitHubReturn = DiscordReturn | 'no_verified_email';
+const DISCORD_ERROR_COPY: Record<AlphaOAuthError, string> = {
   access_denied: 'Discord sign-in was cancelled, so nothing changed.',
   invalid_state: 'That Discord sign-in expired. Start it again from here.',
   unavailable:
     'Joining through Discord isn’t working right now. Try again later, or join by email.',
+};
+
+const GITHUB_ERROR_COPY: Record<Exclude<GitHubReturn, 'joined'>, string> = {
+  access_denied: 'GitHub sign-in was cancelled, so nothing changed.',
+  invalid_state: 'That GitHub sign-in expired. Start it again from here.',
+  no_verified_email: 'Your GitHub account has no verified email address we can write to. Verify one on GitHub, or join by email.',
+  unavailable: 'Joining through GitHub isn’t working right now. Try again later, or join by email.',
 };
 
 const EMAIL_LINK_COPY = {
@@ -47,6 +56,7 @@ const EMAIL_LINK_COPY = {
 
 export type AlphaReturn =
   | { source: 'discord'; state: DiscordReturn }
+  | { source: 'github'; state: GitHubReturn }
   | { source: 'email'; state: EmailLinkResult }
   | { source: 'email'; state: 'unsubscribe'; token: string };
 
@@ -103,7 +113,7 @@ async function postUnsubscribe(token: string): Promise<EmailLinkResult | 'offlin
 export function takeAlphaReturn(): AlphaReturn | null {
   const url = new URL(window.location.href);
   const raw = url.searchParams.get('alpha');
-  const match = raw?.match(/^(discord|email)-(.*)$/);
+  const match = raw?.match(/^(discord|email|github)-(.*)$/);
   if (!match) return null;
   const [, source, result] = match;
   url.searchParams.delete('alpha');
@@ -123,13 +133,14 @@ export function takeAlphaReturn(): AlphaReturn | null {
   const state = result === 'joined' || result === 'access_denied' || result === 'invalid_state'
     ? result
     : 'unavailable';
+  if (source === 'github') return { source, state: result === 'no_verified_email' ? result : state };
   return { source: 'discord', state };
 }
 
 // Discord's mark (simple-icons, CC0), in the text colour.
 const DISCORD_SVG = (
   <svg
-    className="wl-discord__mark"
+    className="wl-provider-mark"
     viewBox="0 0 24 24"
     width="18"
     height="18"
@@ -182,11 +193,14 @@ export function R11AlphaDialog({
 
   const sent = emailState.kind === 'sent' ? emailState.email : null;
   const discord = result?.source === 'discord' ? result.state : null;
+  const github = result?.source === 'github' ? result.state : null;
   const unsubscribeToken = result?.source === 'email' && result.state === 'unsubscribe' ? result.token : null;
   const confirmingUnsubscribe = emailLink === 'unsubscribe';
   const emailDone = emailLink === 'confirmed' || emailLink === 'unsubscribed' || confirmingUnsubscribe;
   const emailLinkCopy = emailLink && !sent ? EMAIL_LINK_COPY[emailLink] : null;
-  const joined = discord === 'joined';
+  const discordJoined = discord === 'joined';
+  const githubJoined = github === 'joined';
+  const githubError = github && github !== 'joined' ? github : null;
   const discordError = discord && discord !== 'joined' ? discord : null;
   const emailError = emailState.kind === 'error' ? emailState.error : null;
   const sending = emailState.kind === 'sending';
@@ -195,15 +209,16 @@ export function R11AlphaDialog({
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null;
     const dialog = dialogRef.current;
-    dialog
-      ?.querySelector<HTMLElement>(
-        joined || confirmingUnsubscribe
-          ? '.wl-primary'
+    const focusTarget = githubJoined
+      ? '#wl-title'
+      : discordJoined || confirmingUnsubscribe
+        ? '.wl-primary'
+        : githubError
+          ? '.wl-github'
           : discordError
             ? '.wl-discord'
-            : 'input[type="email"]',
-      )
-      ?.focus();
+            : 'input[type="email"]';
+    dialog?.querySelector<HTMLElement>(focusTarget)?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Tab' || !dialog) return;
       const items = [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)];
@@ -261,17 +276,21 @@ export function R11AlphaDialog({
     headingRef.current?.focus();
   };
 
-  const heading = joined
-    ? 'You’re in.'
-    : sent
-      ? 'Check your inbox.'
-      : 'Be first to try 0.3.';
+  const heading = githubJoined
+    ? 'You’re on the list.'
+    : discordJoined
+      ? 'You’re in.'
+      : sent
+        ? 'Check your inbox.'
+        : 'Be first to try 0.3.';
   const confirmLine = sent ? (
     <>
       If you still need to confirm, open the link sent to <b>{sent}</b>.
     </>
   ) : null;
-  const sub = joined ? (
+  const sub = githubJoined ? (
+    'We’ll write to your GitHub email address when the alpha opens.'
+  ) : discordJoined ? (
     <>
       You have the 0.3 Alpha role on the Happier Discord.
       {confirmLine ? <> {confirmLine}</> : null}
@@ -282,7 +301,7 @@ export function R11AlphaDialog({
     'Get an email when the alpha opens, or join our Discord with the 0.3 Alpha role.'
   );
 
-  const emailForm = sent ? null : (
+  const emailForm = sent || githubJoined ? null : (
     <form className="wl-form" onSubmit={submit} noValidate aria-busy={sending}>
       <label className="sr" htmlFor="wl-email">
         Email address
@@ -331,17 +350,31 @@ export function R11AlphaDialog({
     </form>
   );
 
-  const discordJoin = joined ? null : (
+  const showGitHub = !sent && !githubJoined;
+  const providerJoin = (
     <div className="wl-path">
+      {showGitHub && githubError ? (
+        <p className="wl-err" role="alert">
+          {GITHUB_ERROR_COPY[githubError]}
+        </p>
+      ) : null}
       {discordError ? (
         <p className="wl-err" role="alert">
           {DISCORD_ERROR_COPY[discordError]}
         </p>
       ) : null}
-      <a className="btn btn--ghost wl-discord" href={ALPHA_DISCORD_ROUTE}>
-        {DISCORD_SVG}
-        {discordError ? 'Try Discord again' : 'Join with Discord'}
-      </a>
+      <div className={showGitHub ? 'wl-provider-buttons' : undefined}>
+        {showGitHub ? (
+          <a className="btn btn--ghost wl-github" href={alphaOAuthRoutes.github}>
+            <GitHubMark className="wl-provider-mark" size={18} />
+            Join with GitHub
+          </a>
+        ) : null}
+        <a className="btn btn--ghost wl-discord" href={alphaOAuthRoutes.discord}>
+          {DISCORD_SVG}
+          {discordError ? 'Try Discord again' : 'Join with Discord'}
+        </a>
+      </div>
     </div>
   );
 
@@ -406,7 +439,7 @@ export function R11AlphaDialog({
               </button>
             </div>
           </div>
-        ) : emailDone ? null : joined ? (
+        ) : emailDone ? null : discordJoined ? (
           <>
             <div className="wl-acts">
               <a
@@ -428,15 +461,15 @@ export function R11AlphaDialog({
               </>
             ) : null}
           </>
-        ) : sent ? (
-          <div className="wl-acts">{discordJoin}</div>
+        ) : sent || githubJoined ? (
+          <div className="wl-acts">{providerJoin}</div>
         ) : (
           <>
             {emailForm}
             <p className="wl-or">
               <span>or</span>
             </p>
-            {discordJoin}
+            {providerJoin}
           </>
         )}
 

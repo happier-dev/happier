@@ -156,9 +156,10 @@ describe('R11 navigation', () => {
     });
   }
 
-  it('offers email and Discord as two independent ways in', async () => {
+  it('offers email, GitHub and Discord', async () => {
     const dialog = await openDialog(await mountNav());
     expect(dialog.querySelector('input[type="email"]')).toBeTruthy();
+    expect(dialog.querySelector('a[href="/api/alpha/github"]')?.textContent).toMatch(/Join with GitHub/);
     expect(
       dialog.querySelector('a[href="/api/alpha/discord"]')?.textContent,
     ).toMatch(/Join with Discord/);
@@ -239,6 +240,19 @@ describe('R11 navigation', () => {
     expect(
       dialog?.querySelector(`a[href="${DISCORD_INVITE_URL}"]`)?.textContent,
     ).toMatch(/Open Discord/);
+    expect(window.location.search).toBe('?ref=x');
+    expect(window.location.hash).toBe('');
+  });
+
+  it('opens the GitHub success state with Discord as the next step', async () => {
+    window.history.replaceState(null, '', '/?alpha=github-joined&ref=x#alpha');
+    const container = await mountNav();
+    const dialog = container.querySelector('[role="dialog"]');
+
+    expect(dialog?.querySelector('#wl-title')?.textContent).toMatch(/You’re on the list/);
+    expect(dialog?.querySelector('input[type="email"]')).toBeNull();
+    expect(dialog?.querySelector('a[href="/api/alpha/github"]')).toBeNull();
+    expect(dialog?.querySelector('a[href="/api/alpha/discord"]')?.textContent).toMatch(/Join with Discord/);
     expect(window.location.search).toBe('?ref=x');
     expect(window.location.hash).toBe('');
   });

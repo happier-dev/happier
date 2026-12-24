@@ -58,7 +58,7 @@ html.wl-lock { overflow: hidden; }
 .wl-foot a:hover { color: var(--fg); }
 .wl-reset { font-size: 13.5px; color: var(--fg-2); }
 .wl-reset:hover { color: var(--fg); }
-/* Two equal ways in: the email row, an "or" rule, then Discord at the same height and full width. */
+/* Email first, then an “or” rule and the two provider buttons. */
 .wl-dialog h2:focus { outline: none; }
 .wl-form .btn[disabled] { opacity: .6; cursor: default; }
 .wl-swap { display: grid; }
@@ -69,8 +69,9 @@ html.wl-lock { overflow: hidden; }
 .wl-or::before, .wl-or::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 .wl-path { display: grid; gap: 8px; width: 100%; }
 .wl-path .wl-err { margin: 0; }
-.wl-discord { width: 100%; }
-.wl-discord__mark { flex: none; }
+.wl-provider-buttons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.wl-github, .wl-discord { width: 100%; }
+.wl-provider-mark { flex: none; }
 .wl-acts .wl-path { flex: 1 1 100%; }
 .wl-foot { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 16px; }
 .wl-foot > span { margin-left: auto; }
@@ -78,7 +79,7 @@ html.wl-lock { overflow: hidden; }
 .wl-hp { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }
 @media (max-width: 480px) {
   .wl-backdrop { align-items: end; padding: 12px; }
-  .wl-form { grid-template-columns: minmax(0, 1fr); }
+  .wl-form, .wl-provider-buttons { grid-template-columns: minmax(0, 1fr); }
   .wl-form .btn { width: 100%; }
 }
 
