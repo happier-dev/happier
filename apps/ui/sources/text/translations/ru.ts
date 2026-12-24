@@ -17641,9 +17641,6 @@ settingsSession: {
       selectAllAction: 'Выбрать весь вывод терминала',
       openLinkAction: 'Открыть выбранную ссылку',
     },
-    largePasteTitle: "Вставить большой ввод в терминал?",
-    largePasteDescription: "Этот вставляемый текст большой и может выполнить команды в терминале. Проверьте его перед продолжением.",
-    largePasteConfirm: "Вставить в терминал",
     settings: {
       rendererTitle: "Рендерер терминала",
       rendererAuto: "Автоматически",

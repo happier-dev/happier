@@ -17333,9 +17333,6 @@ settingsSession: {
       selectAllAction: '选择全部终端输出',
       openLinkAction: '打开所选链接',
     },
-    largePasteTitle: "要粘贴大量终端输入吗？",
-    largePasteDescription: "这段粘贴内容较大，可能会在终端中执行命令。继续前请先检查。",
-    largePasteConfirm: "粘贴到终端",
     settings: {
       rendererTitle: "终端渲染器",
       rendererAuto: "自动",

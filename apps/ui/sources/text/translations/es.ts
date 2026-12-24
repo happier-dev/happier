@@ -17816,9 +17816,6 @@ settingsSession: {
       selectAllAction: 'Seleccionar toda la salida del terminal',
       openLinkAction: 'Abrir enlace seleccionado',
     },
-    largePasteTitle: "¿Pegar una entrada grande en el terminal?",
-    largePasteDescription: "Este texto pegado es grande y puede ejecutar comandos en el terminal. Revísalo antes de continuar.",
-    largePasteConfirm: "Pegar en el terminal",
     settings: {
       rendererTitle: "Renderizador del terminal",
       rendererAuto: "Automático",

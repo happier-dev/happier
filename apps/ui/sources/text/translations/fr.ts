@@ -17692,9 +17692,6 @@ settingsSession: {
       selectAllAction: 'Sélectionner toute la sortie du terminal',
       openLinkAction: 'Ouvrir le lien sélectionné',
     },
-    largePasteTitle: "Coller une saisie terminal volumineuse ?",
-    largePasteDescription: "Ce collage est volumineux et peut exécuter des commandes dans le terminal. Relis-le avant de continuer.",
-    largePasteConfirm: "Coller dans le terminal",
     settings: {
       rendererTitle: "Moteur de rendu du terminal",
       rendererAuto: "Automatique",

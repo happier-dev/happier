@@ -20091,10 +20091,6 @@ const enTerminalEmbedded = {
     selectAllAction: 'Select all terminal output',
     openLinkAction: 'Open selected link',
   },
-  largePasteTitle: 'Paste large terminal input?',
-  largePasteDescription:
-    'This paste is large and may run commands in the terminal. Review it before continuing.',
-  largePasteConfirm: 'Paste into terminal',
   settings: {
     rendererTitle: 'Terminal renderer',
     rendererAuto: 'Automatic',

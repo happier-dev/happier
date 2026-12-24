@@ -17922,9 +17922,6 @@ settingsSession: {
       selectAllAction: 'Selecionar toda a saída do terminal',
       openLinkAction: 'Abrir link selecionado',
     },
-    largePasteTitle: "Colar uma entrada grande no terminal?",
-    largePasteDescription: "Esta colagem é grande e pode executar comandos no terminal. Revise antes de continuar.",
-    largePasteConfirm: "Colar no terminal",
     settings: {
       rendererTitle: "Renderizador do terminal",
       rendererAuto: "Automático",

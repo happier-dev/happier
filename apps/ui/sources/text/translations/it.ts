@@ -18041,9 +18041,6 @@ settingsSession: {
       selectAllAction: "Seleziona tutto l'output del terminale",
       openLinkAction: 'Apri il link selezionato',
     },
-    largePasteTitle: "Incollare un input grande nel terminale?",
-    largePasteDescription: "Questo testo incollato è grande e potrebbe eseguire comandi nel terminale. Controllalo prima di continuare.",
-    largePasteConfirm: "Incolla nel terminale",
     settings: {
       rendererTitle: "Renderer del terminale",
       rendererAuto: "Automatico",

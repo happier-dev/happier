@@ -14834,9 +14834,6 @@ settingsSession: {
             selectAllAction: '選取全部終端機輸出',
             openLinkAction: '開啟所選連結',
         },
-        largePasteTitle: '要貼上大量終端機輸入嗎？',
-        largePasteDescription: '這段貼上內容較大，可能會在終端機中執行指令。繼續前請先檢查。',
-        largePasteConfirm: '貼到終端機',
         settings: {
             rendererTitle: '終端機渲染器',
             rendererAuto: '自動',

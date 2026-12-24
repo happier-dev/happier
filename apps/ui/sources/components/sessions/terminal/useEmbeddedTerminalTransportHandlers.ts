@@ -3,10 +3,8 @@ import { TerminalInputEventSchema } from '@happier-dev/protocol/terminal/input';
 import { readRpcRequestDisposition } from '@happier-dev/sync-client';
 
 import { resolveTerminalPasteAction, type TerminalPasteAction } from '@/components/terminal/interaction/paste';
-import { Modal } from '@/modal';
 import { readTerminalStreamInputErrorCode } from '@/sync/domains/terminal/stream/carrier';
 import type { TerminalInputEvent, TerminalStreamCarrier } from '@/sync/domains/terminal/stream/model';
-import { t } from '@/text';
 
 import { safeTimeoutClear, safeTimeoutSet } from './terminalRpcRecovery';
 
@@ -175,25 +173,6 @@ export function useEmbeddedTerminalTransportHandlers(params: Readonly<{
         if (action.kind === 'send') {
             flushPendingInput();
             sendInputEvent({ t: 'paste', text: action.input, bracketed: action.bracketed });
-            return action;
-        }
-        if (action.kind === 'confirm') {
-            const confirmed = await Modal.confirm(
-                t('terminalEmbedded.largePasteTitle'),
-                t('terminalEmbedded.largePasteDescription'),
-                {
-                    cancelText: t('common.cancel'),
-                    confirmText: t('terminalEmbedded.largePasteConfirm'),
-                },
-            );
-            if (confirmed) {
-                flushPendingInput();
-                sendInputEvent({
-                    t: 'paste',
-                    text: action.afterConfirm.input,
-                    bracketed: action.afterConfirm.bracketed,
-                });
-            }
         }
         return action;
     }, [flushPendingInput, sendInputEvent]);

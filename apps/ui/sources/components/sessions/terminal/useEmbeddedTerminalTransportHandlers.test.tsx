@@ -745,7 +745,7 @@ describe('useEmbeddedTerminalTransportHandlers', () => {
         await hook.unmount();
     });
 
-    it('asks for host confirmation before sending large paste payloads', async () => {
+    it('sends a large paste without a question', async () => {
         const { useEmbeddedTerminalTransportHandlers } = await import('./useEmbeddedTerminalTransportHandlers');
 
         const terminalIdRef: TerminalIdRef = { current: 'term-1' };
@@ -765,38 +765,12 @@ describe('useEmbeddedTerminalTransportHandlers', () => {
         await hook.getCurrent().onPaste('x'.repeat(40_000));
         await flushHookEffects({ cycles: 1, turns: 0, runOnlyPendingTimers: true });
 
-        expect(modalConfirmSpy).toHaveBeenCalledTimes(1);
+        expect(modalConfirmSpy).not.toHaveBeenCalled();
         expect(carrierSendInputSpy).toHaveBeenCalledWith('term-1', {
             t: 'paste',
             text: 'x'.repeat(40_000),
             bracketed: true,
         });
-
-        await hook.unmount();
-    });
-
-    it('does not send a large paste when host confirmation is rejected', async () => {
-        modalConfirmSpy.mockResolvedValueOnce(false);
-        const { useEmbeddedTerminalTransportHandlers } = await import('./useEmbeddedTerminalTransportHandlers');
-
-        const terminalIdRef: TerminalIdRef = { current: 'term-1' };
-        const terminalStreamCarrierRef = createTerminalStreamCarrierRef();
-        const hook = await renderHook(
-            (props: Readonly<{ machineId: string | null; terminalIdRef: TerminalIdRef; terminalStreamCarrierRef: TerminalStreamCarrierRef }>) =>
-                useEmbeddedTerminalTransportHandlers(props),
-            {
-                initialProps: {
-                    machineId: 'machine-1',
-                    terminalIdRef,
-                    terminalStreamCarrierRef,
-                },
-            },
-        );
-
-        await hook.getCurrent().onPaste('x'.repeat(40_000));
-        await flushHookEffects({ cycles: 1, turns: 0, runOnlyPendingTimers: true });
-
-        expect(carrierSendInputSpy).not.toHaveBeenCalled();
 
         await hook.unmount();
     });

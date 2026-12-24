@@ -160,7 +160,7 @@ Agents can type into it  <span class="c-sun">no</span>
 Programs can write to your clipboard  <span class="c-sun">no</span>
 
 <span class="c-dim"># Paste safety</span>
-Large pastes             ask first
+Large pastes             sent whole
 Links                    web links only`,
 };
 
@@ -307,7 +307,7 @@ export default {
         {
           icon: 'key',
           title: 'Safe paste, clipboard and links',
-          text: 'Programs cannot write to your clipboard, large pastes ask first, and only web links open.',
+          text: 'Programs cannot write to your clipboard, pasted text cannot run on its own, and only web links open.',
           href: '#under-the-hood',
         },
       ],
@@ -490,7 +490,7 @@ export default {
         },
         {
           title: 'Safe paste and clipboard',
-          text: 'Programs in the terminal can’t write to your clipboard, large pastes ask first, and only web links open when you click them.',
+          text: 'Programs in the terminal can’t write to your clipboard, pasted text can’t run on its own, and only web links open when you click them.',
         },
         {
           title: 'Never closed to save memory',
@@ -595,7 +595,7 @@ export default {
           specs: [
             ['Access', 'Only the person at the keyboard'],
             ['Clipboard', 'Terminal programs cannot write to it'],
-            ['Paste', 'Large pastes ask first; pasted text cannot run on its own'],
+            ['Paste', 'Pasted text cannot run on its own, however long it is'],
             ['Per-Machine access', 'Restricted terminal grants and org disablement (<a href="/features/secrets">Secrets &amp; access</a>)'],
           ],
           code: POLICY_CODE,

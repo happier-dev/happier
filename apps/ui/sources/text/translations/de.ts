@@ -17930,9 +17930,6 @@ settingsSession: {
             selectAllAction: 'Gesamte Terminalausgabe auswählen',
             openLinkAction: 'Ausgewählten Link öffnen',
         },
-        largePasteTitle: 'Große Eingabe ins Terminal einfügen?',
-        largePasteDescription: 'Diese Eingabe ist groß und führt im Terminal womöglich Befehle aus. Prüfe sie, bevor du weitermachst.',
-        largePasteConfirm: 'Ins Terminal einfügen',
         settings: {
             rendererTitle: 'Terminal-Renderer',
             rendererAuto: 'Automatisch',

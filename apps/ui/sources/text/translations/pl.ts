@@ -17647,9 +17647,6 @@ settingsSession: {
       selectAllAction: 'Zaznacz całe wyjście terminala',
       openLinkAction: 'Otwórz wybrany link',
     },
-    largePasteTitle: "Wkleić dużą zawartość do terminala?",
-    largePasteDescription: "Ta wklejana zawartość jest duża i może uruchomić polecenia w terminalu. Sprawdź ją przed kontynuowaniem.",
-    largePasteConfirm: "Wklej do terminala",
     settings: {
       rendererTitle: "Renderer terminala",
       rendererAuto: "Automatycznie",

@@ -18102,9 +18102,6 @@ settingsSession: {
       selectAllAction: 'ターミナル出力をすべて選択',
       openLinkAction: '選択したリンクを開く',
     },
-    largePasteTitle: "大きなターミナル入力を貼り付けますか？",
-    largePasteDescription: "この貼り付け内容は大きく、ターミナルでコマンドを実行する可能性があります。続行する前に確認してください。",
-    largePasteConfirm: "ターミナルに貼り付け",
     settings: {
       rendererTitle: "ターミナルレンダラー",
       rendererAuto: "自動",

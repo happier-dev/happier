@@ -16908,9 +16908,6 @@ settingsSession: {
             selectAllAction: 'Selecciona tota la sortida del terminal',
             openLinkAction: "Obre l'enllaç seleccionat",
         },
-        largePasteTitle: 'Vols enganxar una entrada gran al terminal?',
-        largePasteDescription: "Aquest contingut enganxat és gran i pot executar ordres al terminal. Revisa'l abans de continuar.",
-        largePasteConfirm: 'Enganxa al terminal',
         settings: {
             rendererTitle: 'Renderitzador del terminal',
             rendererAuto: 'Automàtic',

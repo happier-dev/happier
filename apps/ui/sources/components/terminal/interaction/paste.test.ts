@@ -17,15 +17,9 @@ describe('terminal paste policy', () => {
         });
     });
 
-    it('requires confirmation for large paste payloads before terminal input', () => {
-        const action = resolveTerminalPasteAction('abcdef', {
-            ...DEFAULT_TERMINAL_INTERACTION_POLICY,
-            largePasteBytes: 5,
-        });
+    it('sends a large paste whole', () => {
+        const text = 'x'.repeat(100_000);
 
-        expect(action).toEqual(expect.objectContaining({
-            kind: 'confirm',
-            byteLength: 6,
-        }));
+        expect(resolveTerminalPasteAction(text)).toEqual({ kind: 'send', input: text, bracketed: true });
     });
 });
