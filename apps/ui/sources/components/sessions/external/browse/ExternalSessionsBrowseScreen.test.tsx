@@ -25,20 +25,12 @@ import {
     type ExternalSessionLinkEnsureResponse,
     type ExternalSessionsCandidatesListResponse} from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import { createCapturingLegendListMock, createDeferred, createMachineFixture, findTestInstanceByTypeContainingText, flushHookEffects, renderHook, renderScreen as renderScreenWithTestkit, standardCleanup } from '@/dev/testkit';
-import { createExpoRouterMock } from '@/dev/testkit/mocks/router';
-import { createReactNativeWebMock } from '@/dev/testkit/mocks/reactNative';
-import { createCapturingFlatListMock } from '@/dev/testkit/mocks/virtualizedList';
-import { createModalModuleMock } from '@/dev/testkit/mocks/modal';
-import { createTextModuleMock } from '@/dev/testkit/mocks/text';
-import { en } from '@/text/translations/en';
-import { createUnistylesMock } from '@/dev/testkit/mocks/unistyles';
 import { MachineMetadataSchema } from '@/sync/domains/state/storageTypes';
 import { CONNECTED_PRESENTATION_ROWS_ROUTE_V1, ConnectedPresentationRowReadResponseV1Schema } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import type {
     MergedBackendProjectionEntry,
     MergedProviderProjectionEntry,
 } from '@/agents/backendCatalog/mergedProjectionTypes';
-import { installNewSessionComponentsCommonModuleMocks } from '../../new/components/newSessionComponentsTestHelpers';
 import { clearMachineAdministrationTargetPreferenceFixture, machineAdministrationTargetPreferencesFixture, readMachineAdministrationTargetPreferencesFixture, setMachineAdministrationTargetPreferenceFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
@@ -70,12 +62,6 @@ const linkEnsureSpy = vi.hoisted(() => vi.fn(async (_input?: unknown, _options?:
 })));
 const memoryRpcSpy = vi.hoisted(() => vi.fn());
 const routerPushSpy = vi.hoisted(() => vi.fn());
-// Navigation may load through the destination host before the shared component
-// overrides are installed. Bind the real router boundary during module collection.
-vi.mock('expo-router', async () => {
-    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-    return createExpoRouterMock({ router: { push: routerPushSpy } }).module;
-});
 const modalAlertSpy = vi.hoisted(() => vi.fn());
 const accountSettingsState = vi.hoisted(() => ({
     current: {} as Record<string, unknown>,
@@ -278,43 +264,44 @@ function machineCensusRow(machineId: string, accountId: string) {
     })) } : { ...row, presenceProtocolVersion: 1 });
 }
 
-const expoRouterMock = createExpoRouterMock({
-    router: { push: routerPushSpy },
-});
-
-installNewSessionComponentsCommonModuleMocks({
-    // Browse results are a Collection table; its rows mount through the captured FlatList like a platform list.
-    reactNative: async () => ({
-        ...await createReactNativeWebMock({
-            View: 'View',
-            TextInput: 'TextInput',
-            ActivityIndicator: 'ActivityIndicator',
-            Pressable: 'Pressable',
-            ScrollView: 'ScrollView',
+// The shared component mocks take these before this file's own imports load the Collection, the router and the modal;
+// installed after the imports, those already hold the plain ones.
+await vi.hoisted(async () => {
+    const { installNewSessionComponentsCommonModuleMocks } = await import('../../new/components/newSessionComponentsTestHelpers');
+    installNewSessionComponentsCommonModuleMocks({
+        // Browse results are a Collection table; its rows mount through the captured FlatList like a platform list.
+        reactNative: async () => ({
+            ...await (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
+                View: 'View',
+                TextInput: 'TextInput',
+                ActivityIndicator: 'ActivityIndicator',
+                Pressable: 'Pressable',
+                ScrollView: 'ScrollView',
+            }),
+            ...(await import('@/dev/testkit/mocks/virtualizedList')).createCapturingFlatListMock({ renderItemLimit: 20 }).module,
         }),
-        ...createCapturingFlatListMock({ renderItemLimit: 20 }).module,
-    }),
-    unistyles: () => createUnistylesMock(),
-    router: () => expoRouterMock.module,
-    text: () => createTextModuleMock({
-        translate: (key: string, params?: Record<string, unknown>) => {
-            if (key === 'agentInput.agent.codex') return 'Codex';
-            if (key === 'externalSessions.browseSourceCodexUserHome') return 'My Codex home';
-            const age = Object.entries(en.time.compactAge).find(([unit]) => key === `time.compactAge.${unit}`)?.[1];
-            if (age && typeof params?.count === 'number') return age({ count: params.count });
-            if (key === 'time.nowShort') return 'now';
-            if (key === 'time.minutesAgoShort') return `${String(params?.count)}m ago`;
-            if (key === 'time.hoursAgoShort') return `${String(params?.count)}h ago`;
-            if (key === 'time.daysAgoShort') return `${String(params?.count)}d ago`;
-            return key;
+        unistyles: async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
+        router: async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: routerPushSpy } }).module,
+        text: async () => {
+            const { en } = await import('@/text/translations/en');
+            return (await import('@/dev/testkit/mocks/text')).createTextModuleMock({
+                translate: (key: string, params?: Record<string, unknown>) => {
+                    if (key === 'agentInput.agent.codex') return 'Codex';
+                    if (key === 'externalSessions.browseSourceCodexUserHome') return 'My Codex home';
+                    const age = Object.entries(en.time.compactAge).find(([unit]) => key === `time.compactAge.${unit}`)?.[1];
+                    if (age && typeof params?.count === 'number') return age({ count: params.count });
+                    if (key === 'time.nowShort') return 'now';
+                    if (key === 'time.minutesAgoShort') return `${String(params?.count)}m ago`;
+                    if (key === 'time.hoursAgoShort') return `${String(params?.count)}h ago`;
+                    if (key === 'time.daysAgoShort') return `${String(params?.count)}d ago`;
+                    return key;
+                },
+            });
         },
-    }),
-    modal: () => createModalModuleMock({
-        spies: {
-            alert: modalAlertSpy,
-            confirm: modalConfirmSpy,
-        },
-    }).module,
+        modal: async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
+            spies: { alert: modalAlertSpy, confirm: modalConfirmSpy },
+        }).module,
+    });
 });
 // The unified search owner consumes real store hooks; partial store mocks can
 // deadlock their dependency cycle and cannot characterize the content boundary.
