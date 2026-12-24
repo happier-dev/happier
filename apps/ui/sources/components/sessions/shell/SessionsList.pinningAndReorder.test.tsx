@@ -72,7 +72,14 @@ installSessionShellCommonModuleMocks({
     storage: async (importOriginal) => {
         const { createStorageModuleMock, createUseSettingMock, createUseSettingMutableMockFromReader } = await import('@/dev/testkit/mocks/storage');
         const { settingsDefaults } = await import('@/sync/domains/settings/settings');
-        return createStorageModuleMock({
+        // Sync signs in and writes to the App's own store, so the list reads that same store. The store's own import
+        // graph reaches this module, so the store is looked up when it is used, not while the graph still loads.
+        const original = await importOriginal<typeof import('@/sync/domains/state/storage')>();
+        const storage = new Proxy((() => undefined) as unknown as typeof original.storage, {
+            get: (_target, key) => (...args: unknown[]) => Reflect.get(original.storage, key)(...args),
+            apply: (_target, _self, args) => Reflect.apply(original.storage, undefined, args),
+        });
+        const module = await createStorageModuleMock({
             importOriginal,
             overrides: {
                 useWorkspaceRefs: () => workspaceRefsV1,
@@ -104,6 +111,7 @@ installSessionShellCommonModuleMocks({
                 }),
             },
         });
+        return { ...module, storage, getStorage: () => original.storage };
     },
 });
 

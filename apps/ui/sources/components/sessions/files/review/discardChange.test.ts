@@ -3,24 +3,23 @@ import * as React from 'react';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { renderHook, standardCleanup } from '@/dev/testkit';
 import { act } from 'react-test-renderer';
-import { createEncryptedTransferChunkEnvelope, startFiniteTransfer } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption';
+import { startFiniteTransfer } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption';
 import { createTransferManifestHasher } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferManifestHasher';
 import { createExternalActionAccountHttpBoundary, type ExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import type { DetailsTab } from '@/components/appShell/panes/model/appPaneReducer';
 import { V2SessionListResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import type { ScmWorkingEntry } from '@happier-dev/protocol/scm';
 import { applyInverseEdits } from '@happier-dev/protocol/diff/hunks';
-import { WorkspaceFilesReplaceActionInputSchema, WorkspaceFilesReplaceActionOutputSchema } from '@happier-dev/protocol/actions/actionSpecs';
+import { WorkspaceFilesReplaceActionInputSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
-import { decideApprovalAsInbox, installOwnMachineApprovalReplayBoundary } from '@/dev/testkit/harness/approvalInbox';
-import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { MachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { PreparedTransferRpcRequestV1Schema } from '@happier-dev/protocol/machines/transfer/preparedTransferRpcV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 
 const homes = createHomeGovernanceHarness();
@@ -58,7 +57,6 @@ const { useHunkDiscard } = await import('@/components/workspaces/scm/review/hunk
 const { useFileChangesReview } = await import('@/components/workspaces/files/file/changes/useFileChangesReview');
 const { useAskSelectionTargetContext } = await import('@/components/ui/code/selection/useAskSelection');
 const { readPresentationNotice, retirePresentationNotice, publishPresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
-const { PresentationNoticeHost } = await import('@/components/sessions/presentation/PresentationNoticeHost');
 
 const messages = { discarded: 'discarded', restored: 'restored', kept_edited: 'kept', undone: 'undone', undo_conflict: 'undo conflict',
   undo: 'undo', moved_on: 'moved on', update_required: 'update required', unsupported: 'unsupported', unavailable: 'unavailable', unknown: 'unknown', note_failed: 'file changed; note delivery failed', undo_unavailable: 'file changed; Undo unavailable' };
@@ -268,15 +266,8 @@ describe('comparison Discard and guarded Undo', () => {
     expect(rpc.responses).toHaveLength(0);
   });
 
-  it('keeps selected-hunk Undo pending for approval and confirms exact bytes after approval', async () => {
+  it('keeps selected-hunk Undo pending until the person confirms it, then restores the exact bytes', async () => {
     await homes.requireUiApproval(serverId, 'workspace.files.replace');
-    await installOwnMachineApprovalReplayBoundary({ harness: homes, serverId, accountId: 'review-account', machineId: 'm1',
-      machineFilesystemEffects: { workspaceFilesReplace: async (input, context) => {
-        const response = rpc.responses.shift();
-        if (typeof response !== 'function') throw new Error('Unexpected approved restore');
-        return WorkspaceFilesReplaceActionOutputSchema.parse(response(input, context.actionRequestId));
-      } } });
-    const screen = await renderScreen(React.createElement(PresentationNoticeHost));
     const original = '\uFEFFWelcome\r\nunchanged!\r\n';
     let disk = original;
     let requestId: string | undefined;
@@ -309,43 +300,36 @@ describe('comparison Discard and guarded Undo', () => {
       source: { kind: 'live', root: '/repo' }, unit }); });
     const undo = readPresentationNotice()?.undo;
     if (!undo) throw new Error('Undo must be available');
+    const ask = holdNativeConfirmation();
     let completion: unknown;
     await act(async () => { completion = undo.run(); });
-    await vi.waitFor(() => expect(homes.artifacts(serverId).list()).toHaveLength(1));
-    expect(readPresentationNotice()).toMatchObject({ message: t('approvals.waitingForYou'), severity: 'info',
-      approval: { artifactId: homes.artifacts(serverId).list()[0]!.id } });
-    await vi.waitFor(() => expect(screen.findByTestId('presentation-notice-approval')).not.toBeNull());
+    await vi.waitFor(() => expect(ask.presented).toHaveLength(1));
     expect(disk).toBe(original.replace('Welcome', 'Hello'));
     expect(homes.requestsFor('/v1/actions/workspace.files.replace')).toHaveLength(0);
-    const artifactId = homes.artifacts(serverId).list()[0]!.id;
-    expect(await decideApprovalAsInbox(serverId, artifactId, 'approve')).toMatchObject({ ok: true });
-    await act(async () => { publishHomeAccountChange(serverId, [artifactId]); });
+    ask.settle(true);
     await vi.waitFor(async () => expect(await completion).toEqual({ success: true }));
+    expect(homes.artifacts(serverId).list()).toEqual([]);
     expect(new TextEncoder().encode(disk)).toEqual(new TextEncoder().encode(original));
     expect(readPresentationNotice()).toMatchObject({ message: t('hunkReview.noticeUndone') });
   });
 
-  it('continues whole-file binary Undo after approval without changing the preimage', async () => {
+  it('continues whole-file binary Undo after the person confirms it without changing the preimage', async () => {
     await homes.requireUiApproval(serverId, 'daemon.filesystem.writeFile');
-    await installOwnMachineApprovalReplayBoundary({ harness: homes, serverId, accountId: 'review-account', machineId: 'm1' });
-    const screen = await renderScreen(React.createElement(PresentationNoticeHost));
     let disk = 'discarded';
     rpc.responses.push({ success: true, entries: [{ path: 'a.txt', status: 'restored', hashBefore: beforeHash,
       hashAfter: afterHash, previous: { inlineBase64: 'AP+ADQo=' } }] }, (request: unknown) => {
-      expect(request).toMatchObject({ payload: { content: 'AP+ADQo=', expectedHash: afterHash } });
+      expect(request).toMatchObject({ content: 'AP+ADQo=', expectedHash: afterHash });
       disk = 'AP+ADQo=';
       return { success: true, hash: beforeHash };
     });
     const result = await discardChange(input());
     if (!result.ok || !result.undo) throw new Error('Undo must be available');
+    const ask = holdNativeConfirmation();
     let completion: ReturnType<NonNullable<typeof result.undo>> | undefined;
     await act(async () => { completion = result.undo!(); });
-    await vi.waitFor(() => expect(readPresentationNotice()?.approval?.artifactId).toBeDefined());
-    expect(screen.findByTestId('presentation-notice-approval')).not.toBeNull();
+    await vi.waitFor(() => expect(ask.presented).toHaveLength(1));
     expect(disk).toBe('discarded');
-    const artifactId = readPresentationNotice()!.approval!.artifactId;
-    expect(await decideApprovalAsInbox(serverId, artifactId, 'approve')).toMatchObject({ ok: true });
-    await act(async () => { publishHomeAccountChange(serverId, [artifactId]); });
+    ask.settle(true);
     await vi.waitFor(async () => expect(await completion).toEqual({ success: true }));
     expect(disk).toBe('AP+ADQo=');
     expect(readPresentationNotice()).toMatchObject({ message: messages.undone });
@@ -534,35 +518,6 @@ describe('comparison Discard and guarded Undo', () => {
     expect(rpc.responses).toHaveLength(0);
   });
 
-  it('materializes exported Undo bytes before offering Undo and does not reopen the expiring descriptor later', async () => {
-    const bytes = new Uint8Array([0, 255, 128, 13, 10]);
-    const hasher = createTransferManifestHasher(); hasher.update(bytes);
-    const manifestHash = hasher.digestManifestHash();
-    const endpoint = 'http://127.0.0.1:46001/machine-transfers/direct/cHJldmlvdXM';
-    let envelope: Awaited<ReturnType<typeof createEncryptedTransferChunkEnvelope>>;
-    transfer.fetch.mockImplementation(async (input, init) => {
-      const url = String(input);
-      if (url.endsWith('/open')) {
-        envelope = await createEncryptedTransferChunkEnvelope({ transferId: 'previous', sequence: 0, payload: bytes,
-          recipientPublicKeyBase64: new Headers(init?.headers).get('x-happier-transfer-recipient-public-key')! });
-        return new Response(JSON.stringify({ transferId: 'previous', totalChunks: 1, sizeBytes: bytes.length, manifestHash }), { headers: { 'content-type': 'application/json' } });
-      }
-      if (url.endsWith('/chunks/0')) return new Response(JSON.stringify({ transferId: 'previous', kind: 'chunk', sequence: 0, ...envelope }), { headers: { 'content-type': 'application/json' } });
-      throw new Error('Unexpected transfer endpoint');
-    });
-    rpc.responses.push({ success: true, entries: [{ path: 'a.txt', status: 'restored', hashBefore: beforeHash, hashAfter: afterHash,
-      previous: { export: { transferId: 'previous', name: 'a.txt', sizeBytes: bytes.length, manifestHash, expiresAt: Date.now() + 60_000,
-        endpointCandidates: [{ kind: 'http', url: endpoint, expiresAt: Date.now() + 60_000 }] } } }] }, { success: true, hash: beforeHash });
-    const result = await discardChange(input());
-    expect(transfer.fetch).toHaveBeenCalled();
-    expect(rpc.requests).toEqual(expect.arrayContaining([expect.objectContaining({ method: 'daemon.directTransfer.export.release' })]));
-    if (!result.ok || !result.undo) throw new Error('Materialized Undo must be available');
-    transfer.fetch.mockClear(); transfer.fetch.mockRejectedValue(new Error('Descriptor expired'));
-    expect(await result.undo()).toEqual({ success: true });
-    expect(transfer.fetch).not.toHaveBeenCalled();
-    expect(rpc.requests).toEqual(expect.arrayContaining([expect.objectContaining({ payload: expect.objectContaining({ content: 'AP+ADQo=', expectedHash: afterHash }) })]));
-  });
-
   it('reports unavailable Undo after a failed preimage download without replaying the completed mutation', async () => {
     rpc.responses.push({ success: true, entries: [{ path: 'a.txt', status: 'restored', hashBefore: beforeHash, hashAfter: afterHash,
       previous: { export: { transferId: 'previous', name: 'a.txt', sizeBytes: 1, manifestHash: `sha256:${'a'.repeat(64)}`,
@@ -574,11 +529,12 @@ describe('comparison Discard and guarded Undo', () => {
     expect(rpc.responses).toHaveLength(0);
   });
 
-  it('materializes a protected Undo export through the admitted Home carrier', async () => {
+  it('downloads exported Undo bytes once, before Undo is offered, through the admitted Home carrier', async () => {
 
-    homes.answer(serverId, '/v1/features', { body: FeaturesResponseSchema.parse({
+    const features = FeaturesResponseSchema.parse({
       features: { machines: { enabled: true, transfer: { enabled: true } } }, capabilities: {},
-    }) });
+    });
+    for (const path of ['/v1/features', '/v1/features/authenticated']) homes.answer(serverId, path, { body: features });
     const daemonState = MachinePublishedDaemonStateV1Schema.parse({ status: 'running', transfer: {
       supported: { import: true, export: true }, listenerClasses: {
         loopback_http: { enabled: false, configured: false, active: false },
@@ -591,7 +547,7 @@ describe('comparison Discard and guarded Undo', () => {
     homes.answer(serverId, '/v1/machines?includeRevoked=true', { body: [machine] });
     homes.answer(serverId, 'GET /v1/machines/m1', { body: { machine } });
     const { storage } = await import('@/sync/domains/state/storage');
-    storage.getState().applyMachines([createMachineFixture({
+    storage.getState().applyMachines([createAnsweredMachineFixture({
       id: 'm1', storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, daemonState,
     })]);
     const { getReadyServerFeatures } = await import('@/sync/api/capabilities/getReadyServerFeatures');
@@ -623,7 +579,10 @@ describe('comparison Discard and guarded Undo', () => {
 
     const result = await discardChange(input());
     if (!result.ok || !result.undo) throw new Error('Protected exported Undo must be available');
+    const opened = () => rpc.requests.filter(request => (request as { method?: string }).method === RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT);
+    expect(opened()).toHaveLength(1);
     expect(await result.undo()).toEqual({ success: true });
+    expect(opened()).toHaveLength(1);
     expect(transfer.fetch).not.toHaveBeenCalled();
     expect(rpc.requests).toEqual(expect.arrayContaining([
       expect.objectContaining({ method: RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_RELEASE }),

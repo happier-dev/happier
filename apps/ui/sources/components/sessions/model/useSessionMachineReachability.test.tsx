@@ -2,7 +2,7 @@ import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 
-import { createMachineFixture, createSessionFixture, renderHook, standardCleanup } from '@/dev/testkit';
+import { createAnsweredMachineFixture, createMachineFixture, createSessionFixture, renderHook, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { clearMachineRequestReachabilityForTest } from '@/sync/domains/machines/reachability/machineReachability';
 
@@ -99,7 +99,7 @@ describe('useSessionMachineReachability', () => {
         const hook = await renderHook(() => useSessionMachineReachability('s1', serverId));
         expect(hook.getCurrent()).toMatchObject({ machineReachability: 'unknown', machineOnline: false,
             machineReachable: false, machineRpcTargetAvailable: false, machineLastSeenAt: null });
-        await act(async () => store.getState().applyMachines([retained], false, { sourceServerId: serverId, sourceAccountId: 'account' }));
+        await act(async () => store.getState().applyMachines([createAnsweredMachineFixture({ ...retained })], false, { sourceServerId: serverId, sourceAccountId: 'account' }));
         expect(hook.getCurrent()).toMatchObject({ machineReachability: 'reachable', machineReachable: true });
     });
     it('normalizes session ids before resolving the reachable machine target', async () => {
