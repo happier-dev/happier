@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
-import { DEPLOYMENT_STATUS_WIDGET_ID_V1, MACHINE_BUILTIN_WIDGET_IDS_V1, PROJECT_BUILTIN_WIDGET_IDS_V1, SESSION_COMPANION_BUILTIN_ITEM_IDS, USAGE_BUILTIN_WIDGET_IDS_V1, WidgetAreaReadFailureDetailsV1Schema, isPublicProfileWidgetSurfaceV1, normalizeWidgetSizeForSurfaceV1, supportsWidgetGroupsV1, type WidgetLayoutFragmentSummaryV1, type WidgetProjectAreaV1, type WidgetInputBindingsV1, type WidgetInstanceV1, type WidgetSurfaceRefV1, type WidgetSizeV1 } from '@happier-dev/protocol/widgets';
+import { DEPLOYMENT_STATUS_WIDGET_ID_V1, WidgetAreaReadFailureDetailsV1Schema, isPublicProfileWidgetSurfaceV1, normalizeWidgetSizeForSurfaceV1, supportsWidgetGroupsV1, type WidgetLayoutFragmentSummaryV1, type WidgetProjectAreaV1, type WidgetInputBindingsV1, type WidgetInstanceV1, type WidgetSurfaceRefV1, type WidgetSizeV1 } from '@happier-dev/protocol/widgets';
 
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { prepareCurrentAppShellWidgetDeclarations } from '@/components/appShell/plugins/committedPluginUiProjection';
@@ -38,6 +38,7 @@ import { t } from '@/text';
 
 import type { SessionPluginRuntimeState } from '@/components/sessions/plugins/useSessionPluginRuntime';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { BUILTIN_WIDGET_FAMILIES, builtinWidgetFamilyOf, type BuiltinWidgetFamily } from './builtinWidgetFamilies';
 import type { WidgetAddEntry, WidgetAddSection } from './widgetAddModel';
 import type { WidgetSetupAdmissionResult, WidgetSetupDraft } from './widgetSetupModel';
 
@@ -83,24 +84,6 @@ export type AccountWidgetAddInput = Readonly<{
  * widget without inputs that is already here stays Added. Every add is the surface's one add intent,
  * the same operation `widgets.item.add` performs for an agent.
  */
-/**
- * Happier's built-in families that read as one group of their own (plan 60 AGW-14, lab `rw` AD; usage
- * lab `d2edit-G`): Machines, Usage, the Project widgets and the Session details widgets (Session summary,
- * Plan, Changes, Local services: each needs a chosen Session). The family matching the presenting
- * surface leads (Project, Machines or Usage); other families keep this order, including on Account Home.
- */
-const BUILTIN_WIDGET_FAMILIES = [
-    { id: 'machines', ids: new Set<string>(MACHINE_BUILTIN_WIDGET_IDS_V1), ownerKind: 'corePage', pageId: 'machines', title: () => t('machines.widgets.machine_fleet') },
-    { id: 'usage', ids: new Set<string>(USAGE_BUILTIN_WIDGET_IDS_V1), ownerKind: 'corePage', pageId: 'usage', title: () => t('usage.board.page.title') },
-    { id: 'projects', ids: new Set<string>(PROJECT_BUILTIN_WIDGET_IDS_V1), ownerKind: 'project', pageId: null, title: () => t('tabs.projects') },
-    { id: 'session', ids: new Set<string>(SESSION_COMPANION_BUILTIN_ITEM_IDS), ownerKind: null, pageId: null, title: () => t('widgetAdd.sessionDetails') },
-] as const;
-type BuiltinWidgetFamily = (typeof BUILTIN_WIDGET_FAMILIES)[number];
-function builtinWidgetFamilyOf(candidate: WidgetCandidate): BuiltinWidgetFamily | null {
-    const definition = candidate.definition;
-    return definition?.kind === 'builtin' ? BUILTIN_WIDGET_FAMILIES.find(family => family.ids.has(definition.id)) ?? null : null;
-}
-
 export function buildAccountWidgetAddSections(input: AccountWidgetAddInput): readonly WidgetAddSection[] {
     const context = input.context ?? NO_CONTEXT;
     const entry = (candidate: WidgetCandidate): WidgetAddEntry => {

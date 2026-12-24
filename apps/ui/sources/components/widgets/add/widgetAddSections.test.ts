@@ -9,6 +9,7 @@ import { projectSessionBoard } from '@/sync/domains/session/board';
 
 import { buildBoardWidgetAddContent, buildCompanionWidgetAddSections } from './widgetAddSections';
 import { buildAccountWidgetAddSections } from './accountWidgetAddSections';
+import { filterWidgetAddSections } from './widgetAddModel';
 import { selectHostableWidgetCandidates } from '../surface/widgetSurfaceSetup';
 import { requireLocalWidgetSetup } from '@/dev/testkit/fixtures/widgetSetupFixtures';
 
@@ -90,6 +91,21 @@ describe('buildBoardWidgetAddContent', () => {
         expect(entry).toBeDefined();
         entry!.onPick!();
         expect(run).toHaveBeenCalledWith({ kind: 'add', intent: 'walkthrough' });
+    });
+    it('lists what fits the Session and its Project; a person’s usage and computers only when searched for', () => {
+        const { sections } = buildBoardWidgetAddContent({ intents: ['walkthrough', 'note', 'interactiveView', 'fromPlugins'],
+            candidates: selectBuiltinWidgetCandidates(), snapshot: BOARD, run: vi.fn(), context: SESSION_A, openPlugins: vi.fn() });
+        const listed = filterWidgetAddSections(sections, '');
+        expect(listed.map(section => section.id)).toEqual(['make', 'builtins:session', 'builtins:projects', 'builtins']);
+        expect(ids(listed[0]!.entries).slice(0, 2)).toEqual(['note', 'interactiveView']);
+        const listedIds = ids(listed.flatMap(section => section.entries));
+        const personal = selectHostableWidgetCandidates(selectBuiltinWidgetCandidates(), 'sessionBoard').filter(({ definition }) =>
+            definition?.kind === 'builtin' && [...USAGE_BUILTIN_WIDGET_IDS_V1, ...MACHINE_BUILTIN_WIDGET_IDS_V1].some(id => id === definition.id));
+        expect(personal.length).toBeGreaterThan(0);
+        for (const item of personal) {
+            expect(listedIds).not.toContain(`plugin-${item.key}`);
+            expect(ids(filterWidgetAddSections(sections, item.title).flatMap(section => section.entries))).toContain(`plugin-${item.key}`);
+        }
     });
     it('offers only the sources this Board has a producer for', () => {
         const content = buildBoardWidgetAddContent({
@@ -323,7 +339,7 @@ describe('configurable widgets in the Add popovers', () => {
         }
     });
 
-    it('offers Happier’s own widgets in a Built in section, apart from plugin widgets', () => {
+    it('offers Happier’s own widgets in sections of their own, apart from plugin widgets', () => {
         const content = buildBoardWidgetAddContent({
             intents: ['fromPlugins'],
             candidates: [...selectBuiltinWidgetCandidates(), configurable('summary', 'Summary')],
@@ -332,9 +348,9 @@ describe('configurable widgets in the Add popovers', () => {
             context: SESSION_A,
             openPlugins: vi.fn(),
         });
-        expect(ids(content.sections.find((section) => section.id === 'builtins')!.entries)).toEqual([
-            ...BuiltinWidgetIdV1Schema.options.filter(id => !isProjectSurfaceBuiltinWidgetIdV1(id)).map(id => `plugin-builtin:${id}`),
-        ]);
+        expect(ids(content.sections.filter((section) => section.id.startsWith('builtins')).flatMap(section => section.entries)).sort()).toEqual(
+            BuiltinWidgetIdV1Schema.options.filter(id => !isProjectSurfaceBuiltinWidgetIdV1(id)).map(id => `plugin-builtin:${id}`).sort(),
+        );
         expect(ids(content.sections.find((section) => section.id === 'plugin:happier.channels')!.entries)).toEqual(['plugin-happier.channels/summary']);
     });
 

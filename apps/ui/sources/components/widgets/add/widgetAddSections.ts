@@ -29,8 +29,9 @@ import {
     type WidgetSurfaceContext,
     type WidgetSetupCommandResult,
 } from '@/components/widgets/surface/widgetSurfaceSetup';
-import { normalizeWidgetSizeForSurfaceV1, readBuiltinWidgetDescriptorV1, type WidgetInputBindingsV1, type WidgetInstanceV1, type WidgetSizeV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
+import { HOME_BUILTIN_WIDGET_IDS_V1, STORE_BUILTIN_WIDGET_IDS_V1, normalizeWidgetSizeForSurfaceV1, readBuiltinWidgetDescriptorV1, type WidgetInputBindingsV1, type WidgetInstanceV1, type WidgetSizeV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 
+import { BUILTIN_WIDGET_FAMILIES, builtinWidgetFamilyOf } from './builtinWidgetFamilies';
 import type { WidgetAddAsk, WidgetAddEntry, WidgetAddSection } from './widgetAddModel';
 import { proposeWidgetSetupDraft, type WidgetSetup, type WidgetSetupSubmitResult } from './widgetSetupModel';
 
@@ -51,6 +52,17 @@ function boardWidgetInstances(snapshot: SessionBoardSnapshot | null): WidgetInst
 /** The bindings a pick starts with when it needs no step (every input follows or none exist). */
 function startingBindings(candidate: WidgetCandidate, context: WidgetSurfaceContext, audience: 'personal' | 'shared'): WidgetInputBindingsV1 {
     return proposeWidgetSetupDraft(widgetSetupFieldsForCandidate(candidate, context, audience)).bindings;
+}
+
+/** A Session Board leads with its own Session and Project. */
+const SESSION_BOARD_FAMILY_ORDER = ['session', 'projects', 'machines', 'usage'] as const;
+const PERSONAL_BUILTIN_WIDGET_IDS: ReadonlySet<string> = new Set([...HOME_BUILTIN_WIDGET_IDS_V1, ...STORE_BUILTIN_WIDGET_IDS_V1]);
+
+/** A person's own usage, computers and Home: a search finds them, the Session Board's list does not lead with them. */
+function belongsElsewhere(candidate: WidgetCandidate): boolean {
+    const family = builtinWidgetFamilyOf(candidate)?.id;
+    return family === 'usage' || family === 'machines'
+        || (candidate.definition?.kind === 'builtin' && PERSONAL_BUILTIN_WIDGET_IDS.has(candidate.definition.id));
 }
 
 /**
@@ -107,18 +119,9 @@ export function buildBoardWidgetAddContent(input: Readonly<{
     };
     const widgets = partitionWidgetCandidatesBySource(selectHostableWidgetCandidates(input.candidates, 'sessionBoard'));
     const offered = intents.includes('fromPlugins');
+    const builtinEntry = (candidate: WidgetCandidate): WidgetAddEntry[] => widgetEntry(candidate)
+        .map(entry => belongsElsewhere(candidate) ? { ...entry, searchOnly: true } : entry);
     const make: WidgetAddEntry[] = [];
-    if (intents.includes('walkthrough')) {
-        make.push({
-            id: 'walkthrough',
-            title: t('walkthrough.eyebrow'),
-            subtitle: t('walkthrough.none.reason'),
-            icon: 'path',
-            closesOnPick: true,
-            added: input.snapshot ? [...input.snapshot.itemsById.values()].some((item) => item.state.kind === 'ready' && item.state.item.source.kind === 'walkthrough') : false,
-            onPick: () => { void run({ kind: 'add', intent: 'walkthrough' }); },
-        });
-    }
     if (intents.includes('note')) {
         make.push({
             id: 'note',
@@ -137,6 +140,17 @@ export function buildBoardWidgetAddContent(input: Readonly<{
             icon: 'code',
             closesOnPick: true,
             onPick: () => { void run({ kind: 'add', intent: 'interactiveView' }); },
+        });
+    }
+    if (intents.includes('walkthrough')) {
+        make.push({
+            id: 'walkthrough',
+            title: t('walkthrough.eyebrow'),
+            subtitle: t('walkthrough.none.reason'),
+            icon: 'path',
+            closesOnPick: true,
+            added: input.snapshot ? [...input.snapshot.itemsById.values()].some((item) => item.state.kind === 'ready' && item.state.item.source.kind === 'walkthrough') : false,
+            onPick: () => { void run({ kind: 'add', intent: 'walkthrough' }); },
         });
     }
     if (intents.includes('fromPlugins')) {
@@ -159,7 +173,11 @@ export function buildBoardWidgetAddContent(input: Readonly<{
         sections: [
             // What a person makes here comes first: under the ready widgets nobody would find it.
             { id: 'make', title: t('widgetAdd.makeOne'), entries: make },
-            { id: 'builtins', title: t('widgetAdd.builtIn'), entries: offered ? widgets.builtIn.flatMap(widgetEntry) : [] },
+            // Then what this Session and its Project show, then the other built-in widgets (a health check).
+            ...(offered ? [...SESSION_BOARD_FAMILY_ORDER.map(familyId => ({ id: `builtins:${familyId}`,
+                title: BUILTIN_WIDGET_FAMILIES.find(family => family.id === familyId)!.title(), hint: t('widgetAdd.builtIn').toLocaleLowerCase(),
+                entries: widgets.builtIn.filter(candidate => builtinWidgetFamilyOf(candidate)?.id === familyId).flatMap(builtinEntry) })),
+            { id: 'builtins', title: t('widgetAdd.builtIn'), entries: widgets.builtIn.filter(candidate => builtinWidgetFamilyOf(candidate) === null).flatMap(builtinEntry) }] : []),
             ...(offered ? groupWidgetCandidatesByPlugin(widgets.fromPlugins, widgets.builtIn).map((group) => ({
                 id: `plugin:${group.id}`, title: group.title, hint: t('widgetAdd.pluginTag'), pluginId: group.id, entries: group.candidates.flatMap(widgetEntry),
             })) : []),

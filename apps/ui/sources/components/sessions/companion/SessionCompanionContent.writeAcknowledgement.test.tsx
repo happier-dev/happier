@@ -291,7 +291,7 @@ describe('Companion widget write acknowledgement', () => {
         const candidate = { key: 'builtin:agent_plan', definition: { kind: 'builtin' as const, id: 'agent_plan' as const }, title: 'Plan', pluginName: 'Happier', sharedPluginName: false, icon: 'list-checks' as const, homeDefault: 'available' as const, target: 'session' as const,
             sizeDeclaration: WidgetSizeDeclarationV1Schema.parse(resolveWidgetSizeChoicesV1('sessionBoard')),
             inputs: { fields: [{ path: 'session', title: 'Session', widget: 'json' as const, required: true }] } };
-        const setup = buildCompanionWidgetAddSections({ ...binding, glanceCandidates: [candidate] })[0]!.entries[0]!.setup!();
+        const setup = buildCompanionWidgetAddSections({ ...binding, glanceCandidates: [candidate] }).find(section => section.id === 'builtins')!.entries[0]!.setup!();
         const draft = { bindings: { session: { kind: 'value' as const, value: { serverId, sessionId: session.id } } } };
         if (operation !== 'setup') {
             await act(async () => { companion!.addItem({ kind: 'instance', instance: { v: 1, id: 'existing', definition: candidate.definition, bindings: draft.bindings } }); });

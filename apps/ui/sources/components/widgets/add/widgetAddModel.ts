@@ -33,6 +33,8 @@ type WidgetAddEntryBase = Readonly<{
      * binding names (lab `dashboards` dbind G). Replaces Added for configurable widgets.
      */
     count?: string;
+    /** Belongs to another place (a person's own usage on a Session Board): listed only while a search finds it. */
+    searchOnly?: true;
     /** Management of this saved entry; separate from selecting or adding a placed copy. */
     actions?: ItemAction[];
 }>;
@@ -92,9 +94,8 @@ export function filterWidgetAddSections(
     query: string,
 ): readonly WidgetAddSection[] {
     const needle = query.trim().toLocaleLowerCase();
-    if (needle.length === 0) return sections.filter((section) => section.entries.length > 0);
     return sections.flatMap((section) => {
-        const entries = section.entries.filter((entry) => matches(needle, entry));
+        const entries = section.entries.filter((entry) => needle.length === 0 ? !entry.searchOnly : matches(needle, entry));
         return entries.length > 0 ? [{ ...section, entries }] : [];
     });
 }
