@@ -2019,6 +2019,9 @@ Applied Connected Account parent selection and Execution Run generation
 currentness reads likewise follow their containing Session or Run operation,
 without the generic control HTTP cutoff. Explicit caller deadlines and
 cancellation remain effective; delayed reads do not prove retired authority.
+Only a credential change that was read stops a message to a Run. When the daemon
+or the Home can't be asked, the message goes to the Agent, which reports a dead
+sign-in itself.
 
 Execution Run Connected Account materialization also waits for the canonical
 root writer and credential preparation without a default HTTP deadline.

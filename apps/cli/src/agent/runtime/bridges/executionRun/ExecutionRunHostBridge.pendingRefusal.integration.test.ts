@@ -264,8 +264,7 @@ describe('retained Run provider-effect refusal', () => {
         }));
       const harness = createHarness(false, async ({ signal }) => {
         generationSignals.push(signal);
-        if (!current) throw new Error('Generation transport unavailable');
-        return { current: true };
+        return { current };
       }, { engineRegistry, profileCatalog, readNativeOfferedModel });
       manager = harness.manager;
       const comparison = await inRequesterAccount(() => captureScmComparison({ cwd: directory, source: { kind: 'workingTree' }, sessionId: 'session-1' }));

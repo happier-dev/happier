@@ -3775,13 +3775,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     if (!registration) return { ok: true };
     const checker = this.checkConnectedServicesGenerationCurrent;
     if (checker) {
-      let generationCurrent = false;
+      let generationCurrent = true;
       try {
         generationCurrent = (await checker({ runId, registration,
           ...(controller?.kind === 'backend' ? { signal: controller.backend.getRuntimeLifetimeSignal() } : {}),
         })).current;
       } catch {
-        // Generation admission fails closed when daemon truth is unavailable.
+        // Only a known change refuses: a message is not lost because nobody could be asked.
       }
       const current = this.runs.get(runId);
       if (current === run && current.launch?.connectedServicesRegistration === registration

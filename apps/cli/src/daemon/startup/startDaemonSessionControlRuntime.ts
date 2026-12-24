@@ -17616,10 +17616,10 @@ export async function startDaemonSessionControlRuntime(
         try {
           return await executionRunAccountAccess.withContext(sessionId, async (accountContext) => {
             operationEntered = true;
-            let current: boolean;
+            let result: Awaited<ReturnType<typeof readExecutionRunConnectedServiceGenerationCurrent>>;
             try {
               await executionRunAccountAccess.assertCurrent(sessionId, accountContext);
-              current = await withSessionAccountHome(accountContext, () =>
+              result = await withSessionAccountHome(accountContext, () =>
                 readExecutionRunConnectedServiceGenerationCurrent({ runId, target: admittedTarget,
                   api: createSpawnBindingAccountApi({ token: accountContext?.bootstrap.credentials.token ?? params.credentials.token,
                     ...(accountContext ? { api: accountContext.qualifiedConnectedAccountApi } : {}) }) }));
@@ -17636,10 +17636,7 @@ export async function startDaemonSessionControlRuntime(
             ) {
               return { ok: true as const, current: false };
             }
-            return {
-              ok: true as const,
-              current,
-            };
+            return result;
           }, undefined, undefined, owner?.requesterSessionBootstrap);
         } catch (error) {
           if (operationEntered) throw error;

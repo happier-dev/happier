@@ -34,9 +34,11 @@ describe('isExecutionRunConnectedServiceGenerationCurrent', () => {
         materializationKey: 'guest-run', connectedServicesBindingsRaw: null, connectedServiceSelectionsEnv: {} }),
         activeBindings: [{ serviceId, groupId: null, groupGeneration: null, profileId: 'guest-profile', credentialRevision: revision }] };
       const input = { runId: 'guest-run', target, api: createSpawnBindingAccountApi({ token: 'guest-token' }) };
-      expect(await readExecutionRunConnectedServiceGenerationCurrent(input)).toBe(true);
+      expect(await readExecutionRunConnectedServiceGenerationCurrent(input)).toEqual({ ok: true, current: true });
       currentRevision = 'csr_1123456789ABCDEFGHJKMNPQRS';
-      expect(await readExecutionRunConnectedServiceGenerationCurrent(input)).toBe(false);
+      expect(await readExecutionRunConnectedServiceGenerationCurrent(input)).toEqual({ ok: true, current: false });
+      get.mockRejectedValue(Object.assign(new Error('Home unreachable'), { code: 'ECONNREFUSED' }));
+      expect(await readExecutionRunConnectedServiceGenerationCurrent(input)).toMatchObject({ ok: false, failureCause: { errorCode: 'ECONNREFUSED' } });
     } finally { get.mockRestore(); }
   });
   it('accepts only the exact materialized group generation and credential revision', () => {

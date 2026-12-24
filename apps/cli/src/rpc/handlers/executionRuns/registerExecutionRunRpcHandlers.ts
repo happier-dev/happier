@@ -282,7 +282,8 @@ export function registerExecutionRunRpcHandlers(
         runnerPid: process.pid,
         registration,
       }, { signal });
-      return { current: result.ok === true && result.current === true };
+      // Only a change that was read stops a message; without an answer the Agent decides itself.
+      return { current: result.ok !== true || result.current !== false };
     },
     ...profileCatalogOptions,
   });

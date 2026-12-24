@@ -2,15 +2,18 @@ import type { ConnectedServiceProjectionSnapshot } from '../accountGroups/genera
 import type { ConnectedServiceRuntimeTarget } from '../runtimeRegistry/target';
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { ConnectedServiceQualifiedAuthGroupApi } from '../spawnBindingAccountApi';
+import type { ConnectedServiceRunGenerationCurrentResult } from './materializeContract';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveQualifiedConnectedAccountServiceForIngressServiceId } from '@/plugins/projection/registry/connectedAccountPurposeCompatibility';
 
 /** Read the selected Account's qualified metadata; V2 profile projections omit
- * plugin services. The existing generation predicate remains the sole decision. */
+ * plugin services. The existing generation predicate remains the sole decision;
+ * a Home that cannot be read answers with that cause, never as a change. */
 export async function readExecutionRunConnectedServiceGenerationCurrent(input: Readonly<{
   runId: string;
   target: ConnectedServiceRuntimeTarget;
   api: ConnectedServiceQualifiedAuthGroupApi;
-}>): Promise<boolean> {
+}>): Promise<ConnectedServiceRunGenerationCurrentResult> {
   const serviceIds = [...new Set(input.target.activeBindings.map(binding => binding.serviceId))];
   const snapshots = await Promise.all(serviceIds.map(async serviceId => {
     const service = resolveQualifiedConnectedAccountServiceForIngressServiceId(serviceId);
@@ -22,7 +25,8 @@ export async function readExecutionRunConnectedServiceGenerationCurrent(input: R
       Promise.all(groupIds.map(groupId => input.api.readGroup({ service, groupId }))),
     ]);
     return { serviceId, accounts: accounts.accounts, groups };
-  }));
+  })).catch((error: unknown) => ({ failureCause: projectActionFailureCauseV1(error) }));
+  if ('failureCause' in snapshots) return { ok: false, failureCause: snapshots.failureCause };
   const projection = {
     groups: snapshots.flatMap(snapshot => snapshot?.groups.flatMap(group => group ? [{
       serviceId: snapshot.serviceId, groupId: group.ref.groupId,
@@ -34,7 +38,7 @@ export async function readExecutionRunConnectedServiceGenerationCurrent(input: R
       return account?.revisionSemantics === 'revisioned' ? account.credentialRevision : null;
     },
   };
-  return isExecutionRunConnectedServiceGenerationCurrent({ ...input, projection });
+  return { ok: true, current: isExecutionRunConnectedServiceGenerationCurrent({ ...input, projection }) };
 }
 
 export function isExecutionRunConnectedServiceGenerationCurrent(input: Readonly<{

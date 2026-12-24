@@ -5265,6 +5265,22 @@ describe('ExecutionRunManager connected-services exact currentness', () => {
     await harness.manager.dispose();
   });
 
+  it.each([
+    ['cannot be asked', async () => { throw new Error('daemon unreachable'); }, { ok: true }],
+    ['are current', async () => ({ current: true }), { ok: true }],
+    ['are known to have changed', async () => ({ current: false }),
+      { ok: false, errorCode: 'execution_run_connected_service_generation_refresh_required' }],
+  ] as const)('answers a new message for credentials that %s', async (_case, checkConnectedServicesGenerationCurrent, expected) => {
+    const harness = await createRunningHarness({ checkConnectedServicesGenerationCurrent });
+    await harness.onConnectedServicesRegistration({ ...CONNECTED_SERVICES_REGISTRATION,
+      runKey: harness.runId, materializationKey: harness.runId });
+    const authorization = await (harness.manager as unknown as {
+      authorizeRunProviderEffect(runId: string): Promise<{ ok: boolean; errorCode?: string }>;
+    }).authorizeRunProviderEffect(harness.runId);
+    expect(authorization).toMatchObject(expected);
+    await harness.manager.dispose();
+  });
+
   it.each(['replacement', 'exit', 'finalization'] as const)(
     'fails connected-services authorization when the exact run has a deferred %s',
     async (transition) => {

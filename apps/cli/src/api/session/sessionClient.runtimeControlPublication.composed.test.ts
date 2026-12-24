@@ -254,10 +254,16 @@ it('admits a brokered Team Run through the registered generation port without in
       materializationKey: 'team-run', connectedServicesBindingsRaw: bindings, connectedServiceSelectionsEnv: {} });
     expect(target.activeBindings).toEqual([]);
     const projection = parseConnectedServiceProjectionSnapshot({ connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [] });
+    let readable = true;
     const daemon = createServer((request, response) => {
       let body = '';
       request.on('data', data => { body += data; });
       request.on('end', () => {
+        if (!readable) {
+          response.setHeader('content-type', 'application/json');
+          response.end(JSON.stringify({ ok: false, failureCause: { phase: 'dispatch', errorClass: 'AxiosError', errorCode: 'ECONNREFUSED', httpStatus: null } }));
+          return;
+        }
         const input = ConnectedServiceRunGenerationCurrentRequestSchema.parse(JSON.parse(body));
         const current = registry.getRunTargetByRunKey(input.runId);
         response.setHeader('content-type', 'application/json');
@@ -282,6 +288,9 @@ it('admits a brokered Team Run through the registered generation port without in
       await expect(check()).resolves.toEqual({ current: true });
       registry.unregisterRunKey('team-run');
       await expect(check()).resolves.toEqual({ current: false });
+      // Only a change that was read stops a message; an answer nobody could give does not.
+      readable = false;
+      await expect(check()).resolves.toEqual({ current: true });
     } finally {
       await client.close();
       daemon.closeAllConnections();
