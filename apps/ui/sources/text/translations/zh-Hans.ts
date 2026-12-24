@@ -11877,6 +11877,7 @@ export const zhHans: TranslationStructure = {
       sourceHidden: '已隐藏',
       chooseSource: '选择运行来源',
       moreSources: '更多来源',
+      noMatchLookInMoreSources: '此处没有匹配项。请查看“更多来源”。',
       browseSource: ({ source }: { source: string }) => `浏览 ${source}`,
       hiddenFromMainPicker: '已从主选择器隐藏',
       allShownSources: '所有显示的来源',

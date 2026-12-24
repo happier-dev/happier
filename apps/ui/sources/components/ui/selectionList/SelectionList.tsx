@@ -433,7 +433,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
     const isInputControlled = props.inputValue !== undefined;
     const commandScope = props.currentUiContextCommandScope;
     const commandInvokeRef = React.useRef<SelectionListCommandInvoke | null>(null);
-    const [uncontrolledInputValue, setUncontrolledInputValue] = React.useState<string>('');
+    const [uncontrolledInputValue, setUncontrolledInputValue] = React.useState<string>(props.initialInputValue ?? '');
     const inputValue = isInputControlled ? (props.inputValue ?? '') : uncontrolledInputValue;
     const setInputValue = React.useCallback(
         (next: string) => {

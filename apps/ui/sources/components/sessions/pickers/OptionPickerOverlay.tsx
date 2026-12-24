@@ -227,6 +227,11 @@ export type OptionPickerOverlayProps<TValue = string> = Readonly<{
     customLabel?: string;
     customDescription?: string;
     searchPlaceholder?: string;
+    /** What the search starts with, and each change to it, for an owner that carries it to another list. */
+    initialSearch?: string;
+    onSearchChange?: (search: string) => void;
+    /** Replaces "No matches" when the owner knows where else the person can look. */
+    noMatchText?: string;
     optionTestIDPrefix?: string;
     refreshTestID?: string;
     favoriteOptions?: OptionPickerFavoriteOptions<TValue>;
@@ -592,8 +597,9 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
         // The list only renders with options, so its empty state is a search that matched none: the
         // list's own "No matches", never `emptyText`, which describes an empty catalog (DESIGN-9 N50).
         sections: selectionSections,
+        ...(props.noMatchText ? { emptyStateLabel: props.noMatchText } : {}),
         ...(props.footerHints ? { footerHints: props.footerHints } : {}),
-    }), [props.footerHints, props.searchPlaceholder, searchShown, selectionSections]);
+    }), [props.footerHints, props.noMatchText, props.searchPlaceholder, searchShown, selectionSections]);
 
     // Clear synchronously before the callback: the owner may unmount
     // this picker inside onSelect, before passive effects can refresh.
@@ -843,6 +849,8 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
                     {...(actionsInSearchRow && actionsNode ? { inputSuffix: actionsNode } : {})}
                     inputTestID="model-picker-overlay-search"
                     rootStep={selectionRootStep}
+                    initialInputValue={props.initialSearch}
+                    onChangeInputValue={props.onSearchChange}
                     listAccessibilityLabel={props.title}
                     selectedOptionId={customEditorVisible || props.nothingSelected === true ? null : selectedValueKey}
                     selection={selectedValueKeys === null

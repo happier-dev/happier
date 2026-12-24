@@ -324,6 +324,8 @@ export type SessionModelPickerProps = Readonly<{
 type SessionModelPickerRenderProps = Omit<SessionModelPickerProps, 'declarationContext' | 'selected'> & Readonly<{
     declarationContext: ProviderDeclarationContext;
     selected: SessionModelPickerValue;
+    /** The words being searched, kept while the person moves between the list and one source. */
+    searchRef?: React.MutableRefObject<string>;
 }>;
 
 export function SessionModelPicker(input: SessionModelPickerProps) {
@@ -454,7 +456,9 @@ function SessionAccountModelPickerContent({ picker, accountGroups, accountStatus
         probe={probe} />;
 }
 
-function SessionModelPickerContent(props: SessionModelPickerRenderProps) {
+function SessionModelPickerContent(input: SessionModelPickerRenderProps) {
+    const searchRef = React.useRef('');
+    const props: SessionModelPickerRenderProps = { ...input, searchRef };
     // "Runs through" can ask the pane to open on one source; the request names the Agent it was made for.
     const handoff = React.useContext(SessionModelSourceBrowseHandoffContext);
     const requested = handoff?.request?.agentTargetKey === props.agentTargetKey
@@ -466,6 +470,7 @@ function SessionModelPickerContent(props: SessionModelPickerRenderProps) {
     const requestKey = requested?.key ?? null;
     React.useEffect(() => {
         originConnectionId.current = null;
+        searchRef.current = '';
         setBrowseScope(requestedScopeRef.current);
     }, [requestKey, props.agentTargetKey]);
     const focusOriginId = originConnectionId.current;
@@ -595,6 +600,7 @@ function SessionModelSourceBrowse(props: Readonly<{
             modelOptionOverrides={picker.modelOptionOverrides}
             onSelectOptionControlValue={picker.onSelectOptionControlValue}
             gatewaySlotTitle={gatewaySlotTitle}
+            searchRef={picker.searchRef}
             scope={scope}
             sourceUsage={sourceUsage}
         />
@@ -1256,6 +1262,8 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         ? <SessionModelHiddenSources sources={props.onBrowseSource ? browseSources : []}
             onBrowse={scope => props.onBrowseSource?.(scope)} nativeSource={nativeSource} focusOrigin={props.focusOrigin} />
         : null;
+    const { searchRef } = props;
+    const rememberSearch = React.useCallback((search: string) => { if (searchRef) searchRef.current = search; }, [searchRef]);
     const emptyFailureContent = props.scope && !presentedSections.some(section => section.options.length > 0)
         && sourceFailureLines.length > 0 ? <>
             {sourceFailureLines.map(line => <ProviderErrorItems key={line.key} error={line.error}
@@ -1309,6 +1317,9 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             getValueKey={sessionModelSelectionKey}
             emptyText={t('settingsProviders.models.empty')}
             emptyContent={emptyFailureContent}
+            initialSearch={searchRef?.current}
+            onSearchChange={rememberSearch}
+            noMatchText={hiddenSourcesLine ? t('agentInput.model.noMatchLookInMoreSources') : undefined}
             headerAccessory={props.headerAccessory}
             footerContent={footerContent}
             {...(customTarget ? {

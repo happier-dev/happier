@@ -460,6 +460,8 @@ export type SelectionListProps = Readonly<{
     filters?: ReadonlyArray<SelectionListFilter>;
     /** Optional controlled input value. Library is uncontrolled when omitted. */
     inputValue?: string;
+    /** What the list's own (uncontrolled) search starts with, for a list opened to continue a search. */
+    initialInputValue?: string;
     /** Derive label highlight marks on mounted rows from the live filter query when an option does not specify `labelHighlightQuery`. */
     highlightLabelQueryMatches?: boolean;
     /** Optional visual truncation for the input value (useful for path-like values). */

@@ -12070,6 +12070,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
         sourceHidden: 'Скрыт',
         chooseSource: 'Выбрать, через что работает',
         moreSources: 'Другие источники',
+        noMatchLookInMoreSources: 'Здесь ничего не найдено. Посмотрите в разделе «Другие источники».',
         browseSource: ({ source }: { source: string }) => `Открыть ${source}`,
         hiddenFromMainPicker: 'Скрыто в основном списке',
         allShownSources: 'Все показанные источники',

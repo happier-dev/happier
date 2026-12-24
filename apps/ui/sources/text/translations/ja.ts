@@ -12525,6 +12525,7 @@ localTailscale: {
       sourceHidden: '非表示',
       chooseSource: '実行元を選択',
       moreSources: 'その他のソース',
+      noMatchLookInMoreSources: 'ここには一致するものがありません。「その他のソース」を確認してください。',
       browseSource: ({ source }: { source: string }) => `${source} を閲覧`,
       hiddenFromMainPicker: 'メインの選択肢では非表示',
       allShownSources: '表示中のすべてのソース',

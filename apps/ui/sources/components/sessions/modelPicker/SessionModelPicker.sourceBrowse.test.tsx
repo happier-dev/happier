@@ -765,6 +765,54 @@ describe('SessionModelPicker source browsing', () => {
     });
   });
 
+  it('says where else to look when a search matches nothing shown, and keeps the words in the opened source', async () => {
+    describeProviderModels.mockResolvedValue(
+      createProviderModelProjectionFixture({
+        agentTargetKey: AGENT,
+        groups: [
+          createProviderModelProjectionGroupFixture({
+            connectionId: 'pc_gateway',
+            providerName: 'Main gateway',
+            connectionName: 'Main gateway',
+            rows: Array.from({ length: 12 }, (_, index) => gatewayRow(`fable-${index}`, `Fable ${index}`)),
+          }),
+        ],
+      }),
+    );
+    const nativeModels = Array.from({ length: 12 }, (_, index) => ({ value: `native-${index}`, label: `Native ${index}` }));
+    const screen = await renderScreen(
+      <SessionModelPicker
+        multiColumn
+        agentTargetKey={AGENT}
+        nativeModels={nativeModels}
+        providerGroups={[]}
+        providerProjectionAuthoritative
+        selected={null}
+        hiddenSources={[
+          {
+            connectionId: GATEWAY,
+            providerName: 'Main gateway',
+            connectionName: 'Main gateway',
+            connectionRole: 'default',
+            connectionDisplayNameMode: 'automatic',
+            modelCount: 12,
+          },
+        ]}
+        sourceBrowse={{ machineId: 'machine-a', serverId }}
+        onSelect={() => {}}
+      />,
+    );
+    const search = () => screen.findByTestId('model-picker-overlay-search')!;
+    await act(async () => { search().props.onChangeText('Fable 7'); });
+    expect(screen.getTextContent()).toContain(t('agentInput.model.noMatchLookInMoreSources'));
+
+    await act(async () => { screen.findByTestId('model-picker-hidden-source:pc_gateway')!.props.onPress(); });
+    await flushHookEffects();
+    await waitForHomeGovernance(() => expect(search()?.props.value).toBe('Fable 7'));
+    expect(screen.getTextContent()).toContain('Fable 7');
+    expect(screen.getTextContent()).not.toContain('Fable 8');
+  });
+
   it('offers no hidden-source line where the host cannot browse', async () => {
     const screen = await renderScreen(
       <SessionModelPicker

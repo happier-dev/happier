@@ -10091,6 +10091,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               sourceHidden: '已隱藏',
               chooseSource: '選擇執行來源',
               moreSources: '更多來源',
+              noMatchLookInMoreSources: '此處沒有相符項目。請查看「更多來源」。',
               browseSource: ({ source }: { source: string }) => `瀏覽 ${source}`,
               hiddenFromMainPicker: '已從主選擇器隱藏',
               allShownSources: '所有顯示的來源',
