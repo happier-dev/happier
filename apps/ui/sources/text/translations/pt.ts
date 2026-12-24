@@ -14084,7 +14084,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
   },
 
   browserLaunchpad: {
-    closedAfterRestart: "A página foi fechada quando o daemon da máquina reiniciou.",
+    closedAfterRestart: "Esta página foi fechada. É possível reabri-la onde estava.",
     reopen: "Reabrir",
     pane: {
       previewsFrom: ({ machine }: { machine: string }) => `Pré-visualizações de ${machine}`,

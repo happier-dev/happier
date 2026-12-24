@@ -14277,7 +14277,7 @@ localTailscale: {
   },
 
   browserLaunchpad: {
-    closedAfterRestart: "マシンのデーモンが再起動したため、ページが閉じられました。",
+    closedAfterRestart: "このページは閉じられました。元の場所からもう一度開けます。",
     reopen: "もう一度開く",
     pane: {
       previewsFrom: ({ machine }: { machine: string }) => `${machine} からのプレビュー`,

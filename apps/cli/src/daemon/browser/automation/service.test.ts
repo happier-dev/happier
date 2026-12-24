@@ -114,6 +114,20 @@ describe('browser automation daemon service', () => {
     } finally { finishRelease(); service.dispose(); }
   });
 
+  it('counts somebody who only watches as looking at the Browser, never as its controller', async () => {
+    const service = createBrowserAutomationDaemonService({ adapter: readOnlyAdapter() });
+    const watcher = { ...view, viewerId: 'watcher' };
+    try {
+      service.registerViewer({ ...watcher, watchOnly: true });
+      expect(service.hasSessionViewer(view.browserSessionId)).toBe(true);
+      await service.recordHumanInput({ ...view, authority: 'present_user' });
+      expect(service.isViewerControlling(watcher)).toBe(false);
+      await service.releaseViewerInput(watcher);
+      expect(service.hasSessionViewer(view.browserSessionId)).toBe(false);
+      expect(service.getStatus(view).controller).toBe('human');
+    } finally { service.dispose(); }
+  });
+
   it.each([false, true])('keeps the sole presentation in control after the second closes (opened before takeover: %s)', async secondBeforeTakeover => {
     const service = createBrowserAutomationDaemonService({ adapter: readOnlyAdapter() });
     const first = { ...view, viewerId: 'first-presentation' };

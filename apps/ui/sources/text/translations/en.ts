@@ -14978,7 +14978,7 @@ const enBrowserSurface = {
 };
 
 const enBrowserLaunchpad = {
-    closedAfterRestart: "The page was closed when the Machine’s daemon restarted.",
+    closedAfterRestart: "This page was closed. It can be opened again where it was.",
     reopen: "Reopen",
   pane: {
     previewsFrom: ({ machine }: { machine: string }) =>

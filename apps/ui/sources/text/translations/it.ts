@@ -14203,7 +14203,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
   },
 
   browserLaunchpad: {
-    closedAfterRestart: "La pagina è stata chiusa al riavvio del daemon della macchina.",
+    closedAfterRestart: "Questa pagina è stata chiusa. Si può riaprire da dove era rimasta.",
     reopen: "Riapri",
     pane: {
       previewsFrom: ({ machine }: { machine: string }) => `Anteprime da ${machine}`,

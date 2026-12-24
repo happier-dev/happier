@@ -13871,7 +13871,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
     },
 
     browserLaunchpad: {
-    closedAfterRestart: "Die Seite wurde geschlossen, als der Daemon des Rechners neu gestartet wurde.",
+    closedAfterRestart: "Diese Seite wurde geschlossen. Sie lässt sich dort wieder öffnen, wo sie war.",
     reopen: "Erneut öffnen",
         pane: {
             previewsFrom: ({ machine }: { machine: string }) => `Vorschauen von ${machine}`,

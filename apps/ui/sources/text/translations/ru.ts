@@ -13827,7 +13827,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
   },
 
   browserLaunchpad: {
-    closedAfterRestart: "Страница закрылась при перезапуске демона машины.",
+    closedAfterRestart: "Эта страница была закрыта. Её можно открыть снова на том же месте.",
     reopen: "Открыть снова",
     pane: {
       previewsFrom: ({ machine }: { machine: string }) => `Предпросмотры с ${machine}`,

@@ -196,6 +196,19 @@ describe('browser sidecar product source owner', () => {
             expect(changed).toEqual(changesAfterClose);
             expect(await execute('session-b', 'clipboardRead')).toMatchObject({ status: 'succeeded',
                 interactionResult: { kind: 'clipboard', text: 'selected:session-b' } });
+            // Somebody followed a link, then the engine stopped: the page it showed last is offered again.
+            connections.get('session-b')?.emit({ method: 'Page.frameNavigated', sessionId: 'cdp',
+                params: { frame: { id: 'main', loaderId: 'document-2', url: 'https://example.test/followed' } } });
+            await runtime.readResourceTargets?.().find(target => target.ownerRef === 'session-b')?.root.stop?.();
+            const followed = { kind: 'openView', viewId: 'view', target: { kind: 'externalUrl', url: 'https://example.test/followed' } };
+            const left = runtime.adapter.listTerminalViews?.('session-b') ?? [];
+            expect(left).toMatchObject([{ closedAfterRestart: followed }]);
+            expect((await profileStore.readRetainedSessionPages()).filter(page => page.browserSessionId === 'session-b')).toMatchObject([followed]);
+            expect(await runtime.adapter.dispatchCommand({ ...left[0]!.closedAfterRestart!, commandId: 'reopen-b' })).toMatchObject({ status: 'dispatched' });
+            expect(runtime.adapter.listTerminalViews?.('session-b')).toEqual([]);
+            // A page the person closed is not.
+            await runtime.adapter.dispatchCommand({ kind: 'closeView', commandId: 'close-b', browserSessionId: 'session-b', viewId: 'view' });
+            expect(runtime.adapter.listTerminalViews?.('session-b')?.some(view => view.closedAfterRestart)).toBe(false);
         } finally {
             unsubscribe?.();
             service.dispose();

@@ -11620,7 +11620,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     },
 
     browserLaunchpad: {
-    closedAfterRestart: "機器的守護程式重新啟動時，頁面已關閉。",
+    closedAfterRestart: "此頁面已關閉。可以在原來的位置重新開啟。",
     reopen: "重新開啟",
         pane: {
             previewsFrom: ({ machine }: { machine: string }) => `來自 ${machine} 的預覽`,

@@ -13973,7 +13973,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
   },
 
   browserLaunchpad: {
-    closedAfterRestart: "La página se cerró cuando se reinició el daemon de la máquina.",
+    closedAfterRestart: "Esta página se cerró. Se puede volver a abrir donde estaba.",
     reopen: "Volver a abrir",
     pane: {
       previewsFrom: ({ machine }: { machine: string }) => `Vistas previas de ${machine}`,

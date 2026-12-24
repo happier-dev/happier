@@ -13616,7 +13616,7 @@ export const zhHans: TranslationStructure = {
   },
 
   browserLaunchpad: {
-    closedAfterRestart: "机器的守护进程重启时，页面已关闭。",
+    closedAfterRestart: "此页面已关闭。可以在原来的位置重新打开。",
     reopen: "重新打开",
     pane: {
       previewsFrom: ({ machine }: { machine: string }) => `来自 ${machine} 的预览`,

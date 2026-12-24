@@ -354,7 +354,8 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
         const result = await executeForPresentation('browser.view.open', {
             ...closedAfterRestart, commandId: randomUUID(),
         }, { defaultSessionId: sessionRpcSessionId ?? browserSessionId ?? undefined,
-            externalActionTarget: { kind: 'machine', machineId } });
+            // Somebody the Session is shared with reaches the Browser through the Session, as for every other command.
+            ...(requestedMachineId ? { externalActionTarget: { kind: 'machine' as const, machineId: requestedMachineId } } : {}) });
         if (!result) return;
         if (!result.ok) {
             const presentation = presentActionExecutionFailure(result);
@@ -367,6 +368,7 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
         retry();
     });
     const machineName = input.machineName ?? null;
+    const interactionEnabled = input.interactionEnabled !== false;
     const discoveryStatus = discovery.status;
     const failedDiscovery = discovery.status === 'failed' ? discovery.result
         : discovery.status === 'ready' ? discovery.failure ?? null : null;
@@ -385,7 +387,9 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
         // Before any view exists the empty Session Browser still explains what keeps the agent's
         // browser from opening: the typed first-use state of its open, or the one prerequisite
         // discovery names. Any other discovery failure stays quiet.
-        if (!discoveredView && closedAfterRestart) return { machineName, playerState: null, closedAfterRestart, onReopen: reopen };
+        if (!discoveredView && closedAfterRestart) return { machineName, playerState: null, closedAfterRestart,
+            // Whoever only watches is told the page is closed; opening it is not theirs.
+            ...(interactionEnabled ? { onReopen: reopen } : {}) };
         if (!view) return firstUse || unavailableReason === 'managed_package_missing'
             ? { machineName, playerState: null, ...(unavailableReason === 'managed_package_missing' ? { unavailableReason } : {}),
                 ...(firstUse ? { firstUse } : {}), ...(firstUseTargetUrl ? { firstUseTargetUrl } : {}),
@@ -408,5 +412,5 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
                     saveDownload, clipboardShortcut }
                 : null,
         };
-    }, [closedAfterRestart, discoveredView, reopen, clipboardShortcut, discoveryStatus, failedDiscovery, firstUse, firstUseFailure, firstUseTargetUrl, machineName, metadata, playerState, retry, saveDownload, sendControl, sendInput, socket, sourceId, streamId, unavailableReason, view, viewerKey]);
+    }, [closedAfterRestart, discoveredView, interactionEnabled, reopen, clipboardShortcut, discoveryStatus, failedDiscovery, firstUse, firstUseFailure, firstUseTargetUrl, machineName, metadata, playerState, retry, saveDownload, sendControl, sendInput, socket, sourceId, streamId, unavailableReason, view, viewerKey]);
 }

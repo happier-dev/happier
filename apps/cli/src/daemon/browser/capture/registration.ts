@@ -174,12 +174,12 @@ export function registerBrowserLiveCapture(input: Readonly<{
                             if (interactionState) emitMetadata({ events: [], interactionState });
                         }) : undefined;
                         recordingObservers.add(emitRecordingChange);
-                        if (humanViewer && canDrive) input.automation()?.registerViewer({ ...view, viewerId: startInput.streamId });
+                        if (humanViewer) input.automation()?.registerViewer({ ...view, viewerId: startInput.streamId, watchOnly: !canDrive });
                         emitSnapshot();
                         return {
                             stop: async () => {
                                 stopped = true; recordingObservers.delete(emitRecordingChange); unsubscribeEngine?.(); unsubscribeController?.(); unsubscribeInteractions?.(); unsubscribeViewport?.();
-                                if (humanViewer && canDrive) await input.automation()?.releaseViewerInput({ ...view, viewerId: startInput.streamId });
+                                if (humanViewer) await input.automation()?.releaseViewerInput({ ...view, viewerId: startInput.streamId });
                                 await subscription.stop();
                             },
                             pause: () => { paused = true; return { ok: true }; },

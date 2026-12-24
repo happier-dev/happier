@@ -78,7 +78,8 @@ export type BrowserAutomationDaemonService = Readonly<{
   /** `viewerId` names the live stream that asks; control then belongs to it, also when another person held it. */
   recordHumanInput(input: BrowserAutomationViewRef & BrowserControllerAuthority & Readonly<{ viewerId?: string }>): Promise<BrowserAutomationCancelResult>;
   claimViewerInput(input: BrowserAutomationViewRef & Readonly<{ viewerId: string; controlEpoch?: number }>): Readonly<{ ok: true } | { ok: false; reasonCode: 'stale_control' | 'viewer_not_controlling' }>;
-  registerViewer(input: BrowserAutomationViewRef & Readonly<{ viewerId: string }>): void;
+  /** `watchOnly`: somebody who sees the page and may not control it. They keep it open and never take control. */
+  registerViewer(input: BrowserAutomationViewRef & Readonly<{ viewerId: string; watchOnly?: boolean }>): void;
   /** Whether a person who may use the page has it open now. */
   hasSessionViewer(browserSessionId: string): boolean;
   releaseViewerInput(input: BrowserAutomationViewRef & Readonly<{ viewerId: string }>): Promise<void>;
@@ -114,6 +115,7 @@ type ViewRuntime = {
   confidentialPreparationActive: boolean;
   humanViewerId: string | null;
   humanViewers: Set<string>;
+  watchers: Set<string>;
 };
 
 export function createBrowserAutomationDaemonService(input: Readonly<{
@@ -162,6 +164,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
       confidentialPreparationActive: false,
       humanViewerId: null,
       humanViewers: new Set(),
+      watchers: new Set(),
     };
     runtimes.set(key, created);
     return created;
@@ -551,14 +554,15 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
     },
     registerViewer(view) {
       const runtime = runtimeFor(view);
+      if (view.watchOnly) { runtime.watchers.add(view.viewerId); return; }
       runtime.humanViewers.add(view.viewerId);
       if (adoptSoleHumanViewer(runtime)) emitController(view);
     },
     hasSessionViewer: browserSessionId => [...runtimes.values()]
-      .some(runtime => runtime.view.browserSessionId === browserSessionId && runtime.humanViewers.size > 0),
+      .some(runtime => runtime.view.browserSessionId === browserSessionId && runtime.humanViewers.size + runtime.watchers.size > 0),
     async releaseViewerInput(view) {
       const runtime = runtimes.get(browserViewKey(view));
-      if (!runtime) return;
+      if (!runtime || runtime.watchers.delete(view.viewerId)) return;
       const wasConnected = runtime.humanViewers.delete(view.viewerId);
       const wasControlling = runtime.humanViewerId === view.viewerId;
       if (!wasControlling && wasConnected && adoptSoleHumanViewer(runtime)) emitController(view);

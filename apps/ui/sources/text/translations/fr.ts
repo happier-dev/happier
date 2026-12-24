@@ -13811,7 +13811,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
   },
 
   browserLaunchpad: {
-    closedAfterRestart: "La page a été fermée lorsque le daemon de la Machine a redémarré.",
+    closedAfterRestart: "Cette page a été fermée. Elle peut être rouverte là où elle en était.",
     reopen: "Rouvrir",
     pane: {
       previewsFrom: ({ machine }: { machine: string }) => `Aperçus depuis ${machine}`,

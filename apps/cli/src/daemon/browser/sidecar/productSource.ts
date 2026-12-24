@@ -85,10 +85,11 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
         }
 
         const profileStore = params.profileStore ?? createConfiguredBrowserProfileStore();
+        type OpenViewCommand = NonNullable<BrowserDaemonViewV1['closedAfterRestart']>;
         type Launched = Extract<BrowserSidecarControlAdapterFactoryResult, { ok: true }>;
         type SessionLaunch = { promise?: Promise<BrowserSidecarControlAdapterFactoryResult>; result?: Launched;
             stop: () => Promise<void>; closing: boolean; pendingCommands: number;
-            terminalViews: readonly BrowserDaemonViewV1[];
+            terminalViews: readonly BrowserDaemonViewV1[]; retainedPage?: OpenViewCommand;
             profileId: string; extensionDirectories: readonly string[]; presentation: 'headless' | 'window' };
         const sessions = new Map<string, SessionLaunch>();
         const retainedPages = await profileStore.readRetainedSessionPages();
@@ -104,13 +105,7 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             else profileStore.register({ profileId, storageMode: 'ephemeral',
                 owner: { kind: 'session', id: command.browserSessionId }, cleanupOnSessionClose: true });
             sessions.set(command.browserSessionId, { profileId, closing: true, pendingCommands: 0,
-                extensionDirectories: [], presentation: 'headless', stop: async () => {}, terminalViews: [{
-                    browserSessionId: command.browserSessionId, viewId: command.viewId,
-                    sourceId: `restarted:${command.viewId}`, target: command.target, platform: command.platform,
-                    adapterKind: 'chromiumSidecar', closedAfterRestart: command,
-                    events: [{ kind: 'viewClosed', browserSessionId: command.browserSessionId, viewId: command.viewId,
-                        eventId: `restarted:${command.viewId}`, occurredAt: Date.now(), reasonCode: 'daemon_restarted' }],
-                }] });
+                extensionDirectories: [], presentation: 'headless', stop: async () => {}, terminalViews: [reopenableView(command)] });
         }
         // A profile restart replaces a physical page, not the selected workspace view.
         // Keep that view discoverable until the finite replacement operation settles.
@@ -120,6 +115,30 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
         const browserEventListeners = new Set<(event: BrowserEventV1) => void>();
         const interactionListeners = new Set<Parameters<BrowserSidecarInteractions['subscribe']>[0]>();
         let disposal: Promise<void> | null = null;
+
+        /** The page an ended engine leaves behind, offered again until something opens in its Session. */
+        function reopenableView(command: OpenViewCommand): BrowserDaemonViewV1 {
+            return { browserSessionId: command.browserSessionId, viewId: command.viewId,
+                sourceId: `restarted:${command.viewId}`, target: command.target, platform: command.platform,
+                adapterKind: 'chromiumSidecar', closedAfterRestart: command,
+                events: [{ kind: 'viewClosed', browserSessionId: command.browserSessionId, viewId: command.viewId,
+                    eventId: `restarted:${command.viewId}`, occurredAt: Date.now(), reasonCode: 'daemon_restarted' }] };
+        }
+        /** The Session's recoverable page at the address it shows now: the preferred view while it is open, else the last one. */
+        function readOpenPage(sessionId: string, commandId: string, preferredViewId?: string): OpenViewCommand | null {
+            const session = sessions.get(sessionId);
+            const adapter = session?.result?.adapter;
+            if (!session || !adapter) return null;
+            const pages = adapter.listViews?.(sessionId).filter(view => !adapter.isCaptureView?.(view)) ?? [];
+            const page = pages.find(page => page.viewId === preferredViewId) ?? pages.at(-1);
+            if (!page) return null;
+            const currentUrl = session.result?.contextCapture?.getNavigationState?.(page)?.currentUrl;
+            const profile = profileStore.getProfile(session.profileId);
+            const profileId = profile?.storageMode === 'user' || profile?.storageMode === 'plugin' ? profile.profileId : undefined;
+            return { kind: 'openView', commandId, browserSessionId: page.browserSessionId, viewId: page.viewId, platform: page.platform,
+                target: page.target.kind === 'externalUrl' && currentUrl ? { ...page.target, url: currentUrl } : page.target,
+                focus: true, ...(profileId ? { profileId } : {}) };
+        }
 
         function sessionCreatedEvent(browserSessionId: string) {
             const profileId = sessions.get(browserSessionId)?.profileId;
@@ -229,10 +248,12 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             if (scope?.signal?.aborted || (scope?.deadlineMs !== undefined && scope.deadlineMs <= Date.now())) cancelLaunch();
             else scope?.signal?.addEventListener('abort', cancelLaunch, { once: true });
             let stopping: Promise<void> | undefined;
+            let leftPage: OpenViewCommand | null = null;
             const retire = () => {
                 // Preserve only the binding owner's final facts and profile custody until
                 // this Session ends. Release the native engine, transport and launch promise.
-                session.terminalViews = terminalViewsForSession(sessionId);
+                session.terminalViews = [...terminalViewsForSession(sessionId).filter(view => view.viewId !== leftPage?.viewId),
+                    ...(leftPage ? [reopenableView(leftPage)] : [])];
                 session.result = undefined;
                 session.promise = undefined;
                 session.extensionDirectories = [];
@@ -245,6 +266,11 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                 if (!session.result) cancellation.abort();
                 stopping ??= (async () => {
                     const result = await session.promise?.catch(() => undefined);
+                    // A link followed since the last command moved the page: keep where it is now.
+                    leftPage = session.retainedPage
+                        ? readOpenPage(sessionId, session.retainedPage.commandId, session.retainedPage.viewId) : null;
+                    if (leftPage) await profileStore.retainSessionPage(leftPage)
+                        .catch(() => logger.warn('[browser] Restart recovery metadata could not be saved.'));
                     try {
                         const disposal = result?.ok ? result.dispose?.() : undefined;
                         await disposal;
@@ -454,20 +480,14 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                     // closed tab leaves another page alive. Never replace the native result
                     // with a metadata-write failure after the effect has already happened.
                     try {
-                        const session = sessions.get(command.browserSessionId);
-                        const pages = result.adapter.listViews?.(command.browserSessionId)
-                            .filter(view => !result.adapter.isCaptureView?.(view)) ?? [];
-                        const page = pages.find(page => page.viewId === command.viewId) ?? pages.at(-1);
-                        if (page && session) {
-                            const currentUrl = session.result?.contextCapture?.getNavigationState?.(page)?.currentUrl;
-                            const profile = profileStore.getProfile(session.profileId);
-                            const profileId = profile?.storageMode === 'user' || profile?.storageMode === 'plugin'
-                                ? profile.profileId : undefined;
-                            await profileStore.retainSessionPage({ kind: 'openView', commandId: command.commandId,
-                                browserSessionId: page.browserSessionId, viewId: page.viewId, platform: page.platform,
-                                target: page.target.kind === 'externalUrl' && currentUrl ? { ...page.target, url: currentUrl } : page.target,
-                                focus: true, ...(profileId ? { profileId } : {}) });
-                        } else if (command.kind === 'closeView') await profileStore.forgetSessionPage(command.browserSessionId);
+                        const page = readOpenPage(command.browserSessionId, command.commandId, command.viewId);
+                        if (page) {
+                            if (commandSession) commandSession.retainedPage = page;
+                            await profileStore.retainSessionPage(page);
+                        } else if (command.kind === 'closeView') {
+                            if (commandSession) commandSession.retainedPage = undefined;
+                            await profileStore.forgetSessionPage(command.browserSessionId);
+                        }
                     } catch {
                         logger.warn('[browser] Restart recovery metadata could not be saved.');
                     }

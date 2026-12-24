@@ -13195,7 +13195,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
     },
 
     browserLaunchpad: {
-    closedAfterRestart: "La pàgina es va tancar quan es va reiniciar el daemon de la màquina.",
+    closedAfterRestart: "Aquesta pàgina es va tancar. Es pot tornar a obrir on era.",
     reopen: "Torna a obrir",
         pane: {
             previewsFrom: ({ machine }: { machine: string }) => `Previsualitzacions de ${machine}`,

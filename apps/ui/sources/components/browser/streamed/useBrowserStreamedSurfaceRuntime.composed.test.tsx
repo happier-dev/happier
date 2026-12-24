@@ -301,13 +301,18 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
                 return { protocolVersion: 1, views: routes.listViews(view.browserSessionId) };
             };
             let retainedState = applyBrowserControlEvent(createBrowserControlState(), daemonView().events[0]);
-            const rendered = await renderHook(({ selectedView }) => useBrowserStreamedSurfaceRuntime({ view: selectedView,
-                browserSessionId: view.browserSessionId, machineId: 'machine_1', serverId,
+            const rendered = await renderHook(({ selectedView, interactionEnabled }: { selectedView: typeof view | null; interactionEnabled?: boolean }) => useBrowserStreamedSurfaceRuntime({ view: selectedView,
+                browserSessionId: view.browserSessionId, machineId: 'machine_1', serverId, interactionEnabled,
                 onBrowserEvent: event => { retainedState = applyBrowserControlEvent(retainedState, event); } }), { initialProps: { selectedView: view } });
             hook = rendered;
             await flushHookEffects();
             expect(rendered.getCurrent()).toMatchObject({ closedAfterRestart: command, playerState: null });
             expect(status.views).toMatchObject([{ closedAfterRestart: command }]);
+            // Somebody who may only watch sees that the page is closed, without a button that would be refused.
+            await rendered.rerender({ selectedView: view, interactionEnabled: false });
+            expect(rendered.getCurrent()).toMatchObject({ closedAfterRestart: command });
+            expect(rendered.getCurrent()?.onReopen).toBeUndefined();
+            await rendered.rerender({ selectedView: view });
             expect(rendered.getCurrent()?.input).toBeUndefined();
             expect(retainedState.viewsById[view.viewId]).toBeUndefined();
             const activeDaemon = restarted;
