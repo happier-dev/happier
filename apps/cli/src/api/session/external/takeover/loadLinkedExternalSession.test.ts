@@ -132,6 +132,11 @@ describe('loadLinkedExternalSession', () => {
         remoteSessionId: 'remote_1',
         source,
         linkedAtMs: 1,
+        qualifiedIdentity: {
+          v: 1,
+          agent: { pluginId: 'happier.agent.opencode', localId: 'opencode' },
+          source: { kind: 'opencodeServer', contractVersion: 1 },
+        },
       },
     });
   }

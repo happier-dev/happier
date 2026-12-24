@@ -1,6 +1,6 @@
 import { buildLinkedExternalSessionMetadataV1, normalizeLinkedExternalSessionMetadataV1, resolveExternalHistoryImportV1FromMetadata, readNonAuthoritativeLinkedExternalSessionV1FromMetadata, resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
-import type { RuntimeDescriptorV1, ExternalSessionsAgentId, ExternalSessionsSource, PluginAgentExternalSessionLinkData, PluginAgentExternalLinkedTakeoverWriterSafetyV1 } from '@happier-dev/protocol';
+import type { LinkedExternalSessionV1, RuntimeDescriptorV1, ExternalSessionsAgentId, ExternalSessionsSource, PluginAgentExternalSessionLinkData, PluginAgentExternalLinkedTakeoverWriterSafetyV1 } from '@happier-dev/protocol';
 import { PluginAgentExternalSessionLinkDataSchema } from '@happier-dev/protocol/plugins/contributions/agentExternalSessions';
 import { applyRuntimeDescriptorSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { deriveLinkFromHostedMetadata } from '@happier-dev/agents';
@@ -31,6 +31,9 @@ import {
 import type { ExternalSessionExecutionSurface } from '@/session/external/providerOps';
 import type { ExternalSessionSourceKeyOwner } from '@/plugins/projection/registry/externalSessionSources';
 import { preservesExternalSessionSourceIdentity } from '@/session/external/sourceIdentity';
+import { refreshExistingExternalSessionMetadataIfNeeded } from '@/api/session/external/linking/linkedMetadata';
+import { resolveLinkedExternalSessionQualifiedIdentity } from '@/api/session/external/linking/qualifiedLinkIdentity';
+import { resolveCurrentExternalSessionAgentIdentity } from '@/api/session/external/linking/qualifiedLinkIdentityRegistry';
 
 type LoadLinkedExternalSessionDeps = Readonly<{
   resolveExternalSessionProviderOps?: (
@@ -564,10 +567,66 @@ export async function loadLinkedExternalSessionFromRaw(params: Readonly<{
   return await loadInspectedLinkedExternalSession(rawSession, inspected, params, deps);
 }
 
+/**
+ * Links made in release 0.2 name neither the Agent's plugin nor every detail of the source, which reading,
+ * Take over, Import and Continue need. Opening such a link completes it exactly as linking it again from the
+ * list does. A link no installed Agent answers for stays as it is.
+ */
+async function completeReleasedLink(params: Readonly<{
+  credentials: StoredCredentials;
+  sessionId: string;
+  metadata: Record<string, unknown>;
+  link: LinkedExternalSessionV1;
+  source: ExternalSessionsSource;
+  signal?: AbortSignal;
+}>, deps: LoadLinkedExternalSessionDeps): Promise<Extract<Awaited<ReturnType<typeof authenticateOwnedExternalSessionRecord>>, { ok: true }> | null> {
+  const { credentials, link, sessionId, signal } = params;
+  const { agentId, machineId, remoteSessionId } = link;
+  const named = await resolveLinkedExternalSessionQualifiedIdentity(link, {
+    resolveCurrentAgent: resolveCurrentExternalSessionAgentIdentity,
+  });
+  if (!named.ok || !named.link.qualifiedIdentity) return null;
+  const runtimeDescriptor = readExternalAgentSurfaceRuntimeDescriptorV1(params.metadata);
+  const identity = await resolveExternalSessionLinkIdentity({
+    agentId, remoteSessionId, source: params.source, runtimeDescriptor, metadata: params.metadata,
+    ...(signal ? { signal } : {}),
+  }, deps.resolveExternalSessionProviderOps
+    ? { resolveExternalSessionProviderOps: deps.resolveExternalSessionProviderOps }
+    : {});
+  const sourceKeyOwner = await resolveExternalSessionSourceKeyOwner(agentId, identity.source);
+  if (!sourceKeyOwner) return null;
+  const accountEncryptionCurrentness = await readAccountEncryptionCurrentnessForRead({
+    credentials, token: credentials.token, ...(signal ? { signal } : {}),
+  });
+  await refreshExistingExternalSessionMetadataIfNeeded({
+    credentials,
+    accountEncryptionCurrentness,
+    sessionId,
+    tag: typeof params.metadata.tag === 'string' ? params.metadata.tag : '',
+    machineId,
+    agentId,
+    remoteSessionId,
+    source: identity.source,
+    qualifiedIdentity: named.link.qualifiedIdentity,
+    runtimeDescriptor: identity.runtimeDescriptor ?? runtimeDescriptor,
+    sessionStateUpdates: identity.sessionStateUpdates,
+    vendorMetadata: identity.vendorMetadata,
+    externalSessionMetadata: identity.externalSessionMetadata,
+    resolveSourceKey: sourceKeyOwner.resolveSourceKey,
+    expectedCurrentLink: link,
+    nowMs: Date.now(),
+    ...(signal ? { signal } : {}),
+  });
+  const completed = await authenticateOwnedExternalSessionRecord({
+    credentials, sessionId, accountEncryptionCurrentness, ...(signal ? { signal } : {}),
+  });
+  return completed.ok ? completed : null;
+}
+
 async function loadInspectedLinkedExternalSession(
   rawSession: RawSessionRecord,
   inspected: ReturnType<typeof inspectPersistedLinkedExternalSessionMetadata>,
-  params: Readonly<{ machineId?: string; expectedIdentity?: ExpectedCurrentExternalSessionLinkIdentity; signal?: AbortSignal }>,
+  params: Readonly<{ credentials: StoredCredentials; machineId?: string; expectedIdentity?: ExpectedCurrentExternalSessionLinkIdentity; signal?: AbortSignal }>,
   deps: LoadLinkedExternalSessionDeps,
 ): Promise<
   | Readonly<{ ok: true; session: LoadedLinkedExternalSession }>
@@ -708,6 +767,32 @@ async function loadInspectedLinkedExternalSession(
       error: 'linked_session_source_not_current',
     };
   }
+  let completionRefusal: unknown = null;
+  if (!direct.qualifiedIdentity) {
+    const completed = await completeReleasedLink({
+      credentials: params.credentials,
+      sessionId: rawSession.id,
+      metadata: parsedMetadata,
+      link: direct,
+      source: admitted?.source ?? direct.source,
+      ...(params.signal ? { signal: params.signal } : {}),
+    }, deps).catch((error: unknown) => {
+      // A link that is readable as it stands still opens; otherwise this is why it can't be opened.
+      completionRefusal = error;
+      return null;
+    });
+    const next = completed ? inspectPersistedLinkedExternalSessionMetadata(completed.ownerMetadata) : null;
+    if (completed && next?.ok && next.direct?.qualifiedIdentity) {
+      const expected = params.expectedIdentity;
+      // The caller still holds the link as it was before this opening completed it.
+      const expectsReleasedLink = expected
+        && typeof await resolveExpectedCurrentLinkSourceKey({ session: direct, expected }, deps) === 'object';
+      return await loadInspectedLinkedExternalSession(completed.rawSession, next, {
+        ...params,
+        ...(expectsReleasedLink ? { expectedIdentity: { ...expected, source: next.direct.source } } : {}),
+      }, deps);
+    }
+  }
   const canonicalized = await canonicalizeLinkedExternalSessionSource({
     agentId: direct.agentId,
     metadata: normalizedMetadata,
@@ -715,7 +800,7 @@ async function loadInspectedLinkedExternalSession(
     source: admitted?.source ?? direct.source,
   }, deps.resolveExternalSessionProviderOps
     ? { resolveExternalSessionProviderOps: deps.resolveExternalSessionProviderOps }
-    : {});
+    : {}).catch((error: unknown) => { throw completionRefusal ?? error; });
   const loadedSession: LoadedLinkedExternalSession = {
     rawSession,
     metadata: normalizedMetadata,

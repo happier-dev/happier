@@ -83,6 +83,11 @@ function makeRawLinkedSession(index: number) {
             remoteSessionId,
             source,
             linkedAtMs,
+            qualifiedIdentity: {
+                v: 1,
+                agent: { pluginId: 'happier.codex', localId: 'codex' },
+                source: { kind: 'codexHome', contractVersion: 1 },
+            },
             followPolicyV1: {
                 v: 1,
                 policy: 'background_follow',

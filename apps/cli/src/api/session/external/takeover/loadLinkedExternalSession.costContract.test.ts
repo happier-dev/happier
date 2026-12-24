@@ -36,6 +36,11 @@ describe('loadLinkedExternalSessionFromRaw persistedSession reuse cost contract 
           remoteSessionId: 'remote-1',
           linkedAtMs: 1_700_000_000_000,
           source: { kind: 'codexHome', home: 'user' },
+          qualifiedIdentity: {
+            v: 1,
+            agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+            source: { kind: 'codexHome', contractVersion: 1 },
+          },
         },
       }),
       dataEncryptionKey: null,

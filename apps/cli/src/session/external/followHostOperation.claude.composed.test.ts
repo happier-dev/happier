@@ -231,6 +231,7 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
         rawSession.metadata = JSON.stringify(buildLinkedExternalSessionMetadataV1(sessionMetadata, {
           v: 1, agentId: 'claude', machineId: 'machine', remoteSessionId, source: surface.source,
           linkedAtMs: 1, linkData: { projectId },
+          qualifiedIdentity: { v: 1, agent: { pluginId: 'happier.agent.claude', localId: 'claude' }, source: { kind: 'claudeConfig', contractVersion: 1 } },
         }));
       }
       const loaded = await loadLinkedExternalSession({ credentials, sessionId, machineId: 'machine',
