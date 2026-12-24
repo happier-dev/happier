@@ -1035,7 +1035,7 @@ preview origin/path and suppresses reserved Happier cookie names.
 
 `readMachineTunnelFeatureEnv` (`apps/server/sources/app/features/catalog/readFeatureEnv.ts`):
 
-- `HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED` defaults **false**.
+- `HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED` defaults **true**, like the relays for live streams and files.
 - `HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS` defaults **`[]`** — `parsePortList` returns an
   empty array for an unset value, denying arbitrary destination ports. In unreleased 0.3,
   a product-started declared service's owner-verified bound port is admitted independently.
@@ -1495,7 +1495,7 @@ The configuration table reflects the 0.3 development signer default as of 2026-1
 
 | Configuration | What runs |
 | --- | --- |
-| Defaults with the Home master secret | The derived signer enables the peer-mediation substrate and the loopback-direct half (`directPeerEnabled` is already true). Preview relay still needs its tunnel gate; arbitrary ports also need the operator allowlist. Observability is off (fail-closed). |
+| Defaults with the Home master secret | The derived signer enables the peer-mediation substrate and the loopback-direct half (`directPeerEnabled` is already true), and the preview relay, whose tunnel gate is on by default. Arbitrary ports still need the operator allowlist. Observability is off (fail-closed). |
 | Explicit signing override | A complete, valid override replaces the derived authority. Partial, invalid or expired configuration refuses signing, disables peer mediation and makes the mint route return 404. |
 | + `…PEER_MEDIATION_OBSERVABILITY__ENABLED` with a usable signer | PMS-9 observability, readable through the socket subscription and the daemon snapshot action. |
 | + `…TUNNEL_SERVER_ROUTED__ENABLED` and a non-empty `…TUNNEL_ALLOWED_PORTS` | Historical ~16,000 LOC inventory: voice tunnel, private preview, simulator relay, direct machine RPC. This is not the current speech enablement contract. |

@@ -17,7 +17,7 @@ internet — which is disabled by default and remains a development feature.
 | Capability | Status | Default |
 | --- | --- | --- |
 | Detecting local services and listing them in the launchpad | Current 0.3 development source | On |
-| Opening a private preview from the app | Current 0.3 development source, with a usable signer and relay tunnel | Feature on; relay tunnel needs configuration; arbitrary ports also need an allowlist |
+| Opening a private preview from the app | Current 0.3 development source, with a usable signer and relay tunnel | On; a preview address for other devices also needs a preview domain |
 | Sharing a running service with specific people, or through a secret link | Development only | Off |
 
 Private previews are the normal path and the rest of this page is mostly about them.
@@ -86,8 +86,6 @@ callbacks or frontend environment configuration.
   configured on the machine running the dev server.**
 - For an explicit override, the ability to generate and store a private key as an
   environment variable.
-- For services started outside Happier, the ports your people need to reach. The relay's
-  arbitrary-port allowlist starts empty. Happier-started declared services use their verified bound port.
 
 ## How a preview actually travels
 
@@ -302,15 +300,17 @@ reports preview relay readiness as unavailable. Configuring key bytes is not eno
 key must still be valid when a preview is admitted. This does not expire an already-open
 TCP tunnel.
 
-### 3. Enable relay access and allow arbitrary ports when needed
+### 3. Optional: turn the relay off, or allow arbitrary ports
 
 ```bash
-HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED=true
+HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED=false
 HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS=3000,4200,5173,8000,8080
 ```
 
-The relay-routed tunnel is **off** unless you turn it on. In current 0.3 development, a Home
-without it, or without the preview domain below, offers no private preview address. The app
+In current 0.3 development, the relay-routed tunnel is **on** unless you turn it off, like the
+relays for live streams and files. It carries a preview only for people who may use that
+service on that computer. A Home without it, or without the preview domain below, offers no
+private preview address. The app
 then opens the service in the managed Browser on the computer that runs it. If that isn't
 possible, the page says why and offers "Open in managed browser".
 
@@ -320,9 +320,9 @@ OS-assigned port. The Machine's existing service owner verifies the exact runnin
 and endpoint at preview admission. The viewer and service starter must retain their existing
 Machine access; knowing a port does not grant access.
 
-The allowlist starts **empty** and applies to every other port, including passively detected
-services and servers started outside Happier. Those ports must be listed before a route grant
-can be minted. Pick only the ports your people need: an arbitrary loopback listener could be
+Development servers that Happier detects on the computer open the same way for the person who
+started them. The allowlist starts **empty** and applies to every other port. Those ports must
+be listed before a route grant can be minted. Pick only the ports your people need: an arbitrary loopback listener could be
 a database admin console or another person's tool. An empty list leaves Happier-started
 declared-service previews available when the other relay prerequisites are met.
 
@@ -338,7 +338,7 @@ For an HTTPS Home at `home.example.com`, set the preview base to a domain such
 as `preview.example.net`. Point wildcard DNS for `*.preview.example.net` to
 your reverse proxy and serve a TLS certificate that covers that wildcard. Preserve
 the original `Host` header and forward WebSocket upgrades to the Home server.
-Keep the server-routed machine tunnel enabled as described above. For local
+Keep the server-routed machine tunnel on. For local
 development, an HTTP Home on `localhost` or `127.0.0.1` may use `localhost`
 as the preview base. Preview hostnames still receive a resource-specific prefix.
 
@@ -362,7 +362,7 @@ rather than in the logs. Each sentence maps to exactly one thing:
 | What the app says | What is missing |
 | --- | --- |
 | "The server relay for machine tunnels is turned off." | `HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED` |
-| A service started outside Happier reports a port refusal | Add its port to `HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS` |
+| A port Happier did not detect reports a port refusal | Add its port to `HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS` |
 | "Local service previews are turned off on the server." | `HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED` |
 | "Public previews are turned off on the server." | `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED` — expected, and correct |
 
@@ -430,7 +430,7 @@ A tailnet share follows the same maximum.
 Revoking or expiry ends a people share at the viewer's next request. To change who can open
 it, revoke it and share again.
 
-Once the server relay is on, that one switch is enough. The rest has defaults you can change:
+That one switch is enough while the server relay is on, which is the default. The rest has defaults you can change:
 
 - Both modes are allowed.
 - A link lasts at most 24 hours.

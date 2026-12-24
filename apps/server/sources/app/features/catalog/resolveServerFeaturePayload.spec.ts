@@ -536,22 +536,26 @@ describe("resolveServerFeaturePayload", () => {
         expect(readOptionalPath(payload, ["features", "sessions", "agentSwitching", "enabled"])).toBe(false);
     });
 
-    it("keeps relay disabled by default and advertises transport bounds without concurrency defaults", async () => {
+    it("relays machine tunnels by default, without concurrency defaults, until the operator turns them off", async () => {
         const mod = await loadMachineTunnelFeatureModule();
         expect(mod?.resolveMachineTunnelFeature).toBeTypeOf("function");
 
         const payload = resolveServerFeaturePayload({} as NodeJS.ProcessEnv, [mod!.resolveMachineTunnelFeature]);
 
         expect(payload.features.machines.tunnel.directPeer.enabled).toBe(true);
-        expect(payload.features.machines.tunnel.serverRouted.enabled).toBe(false);
+        expect(payload.features.machines.tunnel.serverRouted.enabled).toBe(true);
         expect(payload.capabilities.machines.tunnel.serverRouted).toMatchObject({
             maxFrameBytes: 64 * 1024,
             supportedEncodings: ["binary_frame_v2"],
             preferredEncoding: "binary_frame_v2",
             substreams: {},
-            disabledReason: "relay_disabled_by_server_policy",
         });
         expect(payload.capabilities.machines.tunnel.serverRouted.maxActiveTunnelsPerSocket).toBeUndefined();
+
+        const turnedOff = resolveServerFeaturePayload({
+            HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED: "0",
+        } as NodeJS.ProcessEnv, [mod!.resolveMachineTunnelFeature]);
+        expect(turnedOff.features.machines.tunnel.serverRouted.enabled).toBe(false);
     });
 
     it("does not emit retired channel bridge gates when historic env keys are set", () => {

@@ -103,6 +103,7 @@ describe("local services server feature resolver", () => {
         const disabledTunnelPayload = resolveServerFeaturePayload({
             ...grantSigningEnv(),
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: "1",
+            HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED: "0",
         } as NodeJS.ProcessEnv, serverFeatureRegistry);
         expect(disabledTunnelPayload.capabilities.localServices.preview).toMatchObject({
             pmsRelayReady: false,

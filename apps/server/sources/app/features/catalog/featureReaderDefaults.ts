@@ -217,7 +217,7 @@ export const FEATURE_READER_DEFAULTS = {
         description: 'Most server-routed transfers one socket may run at once.',
     },
     machinesTunnelDirectPeerEnabled: { ...ON, ...AT_STARTUP },
-    machinesTunnelServerRoutedEnabled: { ...OFF, ...AT_STARTUP },
+    machinesTunnelServerRoutedEnabled: { ...ON, ...AT_STARTUP },
     machinesTunnelServerRoutedMaxActiveTunnelsPerSocket: {
         type: 'int',
         bounds: { min: 1 },

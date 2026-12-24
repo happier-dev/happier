@@ -386,14 +386,14 @@ describe('readMachineLiveStreamFeatureEnv', () => {
 });
 
 describe('readMachineTunnelFeatureEnv', () => {
-  it('defaults direct peer enabled and relay disabled without inventing tunnel or substream counts', async () => {
+  it('defaults direct peer and relay enabled without inventing tunnel or substream counts', async () => {
     const mod = await loadFeatureEnvModule();
     expect(mod.readMachineTunnelFeatureEnv).toBeTypeOf('function');
 
     const res = mod.readMachineTunnelFeatureEnv({});
 
     expect(res.directPeerEnabled).toBe(true);
-    expect(res.serverRoutedEnabled).toBe(false);
+    expect(res.serverRoutedEnabled).toBe(true);
     expect(res.serverRoutedMaxActiveTunnelsPerSocket).toBeUndefined();
     expect(res.serverRoutedSubstreams.maxConcurrentSubstreams).toBeUndefined();
     expect(res.serverRoutedMaxFrameBytes).toBe(64 * 1024);
