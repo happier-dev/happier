@@ -2444,8 +2444,11 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     add: async (raw: WorkflowTriggerAddRequestV1, caller?: Caller) => {
       const input = WorkflowTriggerAddRequestV1Schema.parse(raw);
       if (!('lifetimeSession' in input) || input.lifetimeSession === undefined) return actions.add(input, caller);
-      const { lifetimeSession, workflow, target, ...fields } = input;
-      return sessionActions.sessionAdd({ ...fields,
+      const { lifetimeSession, workflow, target, project: selectedProject, ...fields } = input;
+      // A Session has its own Machine, so a place that names none is never its project.
+      const sessionProject = machineProject(selectedProject);
+      if (selectedProject && !sessionProject) refuseInput('session_trigger_project_mismatch');
+      return sessionActions.sessionAdd({ ...fields, ...(sessionProject ? { project: sessionProject } : {}),
         target: target ?? { kind: 'workflow', ref: workflow! },
         sessionId: lifetimeSession.sessionId,
         ...(lifetimeSession.onComplete === undefined ? {} : { onComplete: lifetimeSession.onComplete }) }, caller);

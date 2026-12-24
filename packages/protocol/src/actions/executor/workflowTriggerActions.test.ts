@@ -5225,6 +5225,10 @@ describe('workflow trigger Automation composition', () => {
       project: { machineId: 'elsewhere', directory: '/elsewhere' } };
     await expect(actions.add(unauthorizedPlacement)).rejects.toMatchObject({ code: 'invalid_input',
       details: { code: 'session_trigger_project_mismatch' } });
+    const cloudPlacement = { ...unauthorizedPlacement, project: { directory: '~' as const,
+      sessionPlacement: { kind: 'preset' as const, homeId: 'home', presetId: 'preset-one' } } };
+    await expect(actions.add(cloudPlacement)).rejects.toMatchObject({ code: 'invalid_input',
+      details: { code: 'session_trigger_project_mismatch' } });
     expect(rows.size).toBe(0);
   });
   it.each([
