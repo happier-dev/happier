@@ -122,6 +122,23 @@ describe('markdownReviewAnchors', () => {
         expect(article.textContent).toBe('First check before ship.Second check after rollback.');
     });
 
+    it('reopens a comment on the repeat it was written on when the text around every repeat is the same', () => {
+        const row = '<p>Status: approved by the whole team this week.</p>';
+        const article = createArticle(row.repeat(4));
+        const paragraphs = [...article.querySelectorAll('p')];
+        const anchors = createMarkdownReviewAnchorsV1(article);
+        const start = 'Status: '.length;
+        for (const chosen of [2, 1]) {
+            const text = paragraphs[chosen]!.firstChild!;
+            const { anchor } = captureMarkdownSelectionAnchor(article, selectText(text, start, text, start + 'approved'.length))!;
+            anchors.reveal(anchor);
+            expect(paragraphs.map(paragraph => paragraph.querySelectorAll('mark').length))
+                .toEqual(paragraphs.map((_, index) => index === chosen ? 1 : 0));
+            anchors.clearHighlight();
+        }
+        anchors.dispose();
+    });
+
     it('offers an interactive Comment on selection pick button when onPick is provided and cleans up on abort', () => {
         const article = createArticle('<p>Select any phrase to pin a guest comment.</p>');
         const controller = new AbortController();

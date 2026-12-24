@@ -187,6 +187,7 @@ function scoreOccurrence(fullText: string, index: number, exactLength: number, q
 function locateQuoteRangeInText(
     fullText: string,
     quote: MarkdownTextQuoteAnchorV1,
+    position = 0,
 ): Readonly<{ start: number; end: number }> | null {
     if (!quote.exact || !fullText) return null;
     const candidates: number[] = [];
@@ -198,7 +199,9 @@ function locateQuoteRangeInText(
     let bestScore = -1;
     for (const candidate of candidates) {
         const score = scoreOccurrence(fullText, candidate, quote.exact.length, quote);
-        if (score > bestScore) {
+        // Repeats with the same text around them differ only in where the person selected.
+        const nearer = Math.abs(candidate - position * fullText.length) < Math.abs(bestIndex - position * fullText.length);
+        if (score > bestScore || (score === bestScore && nearer)) {
             bestScore = score;
             bestIndex = candidate;
         }
@@ -209,9 +212,10 @@ function locateQuoteRangeInText(
 function locateQuoteInContainer(
     container: HTMLElement,
     quote: MarkdownTextQuoteAnchorV1,
+    position: number | undefined,
 ): Readonly<{ start: number; end: number; segments: readonly TextSegment[] }> | null {
     const { fullText, segments } = collectTextSegments(container);
-    const range = locateQuoteRangeInText(fullText, quote);
+    const range = locateQuoteRangeInText(fullText, quote, position);
     return range ? { ...range, segments } : null;
 }
 
@@ -342,7 +346,7 @@ export function createMarkdownReviewAnchorsV1(
             clearHighlight();
             const quote = decodeMarkdownTextQuoteAnchor(anchor);
             if (!quote) return;
-            const located = locateQuoteInContainer(container, quote);
+            const located = locateQuoteInContainer(container, quote, 'x' in anchor ? anchor.x : undefined);
             if (!located) return;
             const mark = applyHighlightInContainer(container, located);
             if (mark && typeof mark.scrollIntoView === 'function') {
