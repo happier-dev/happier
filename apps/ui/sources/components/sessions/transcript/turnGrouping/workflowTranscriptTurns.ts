@@ -78,7 +78,7 @@ export function groupWorkflowTranscriptTurns(
 export type WorkflowOriginRunMembership = Readonly<{
     byMessageId: ReadonlyMap<string, Readonly<{ runId: string; role: 'input' | 'turn' }>>;
     turnCountByRunId: ReadonlyMap<string, number>;
-    /** Runs that fired from a turn end here but wrote no turn: their fold follows this message (U9). */
+    /** Runs that wrote no turn here, fired from a turn end (U9) or composed by a Review this Session started: their fold follows this message. */
     zeroTurnRunIdsAfterMessageId: ReadonlyMap<string, readonly string[]>;
 }>;
 
@@ -170,6 +170,9 @@ function isSeqInMergedIntervals(merged: readonly Readonly<{ from: number; to: nu
     return idx >= 0 && seq <= merged[idx]!.to;
 }
 
+/** A composed Review this Session started: its Workflow Run and the Session position at round start. */
+export type SessionComposedReviewRun = Readonly<{ runId: string; sourceSessionSeq: number }>;
+
 export function readWorkflowOriginRunMembership(params: Readonly<{
     sessionId: string;
     sessionTurns: readonly SessionTurnV1[] | null | undefined;
@@ -179,14 +182,17 @@ export function readWorkflowOriginRunMembership(params: Readonly<{
     isOwnMessage?: (id: string) => boolean;
     /** This Session's origin Runs, read by the one Account Run row owner; only turn-end firings are placed. */
     triggerRuns?: readonly WorkflowRunSummaryV1[];
+    /** Composed Reviews this Session started, from the Review owner's source-Session association. */
+    reviewRuns?: readonly SessionComposedReviewRun[];
 }>): WorkflowOriginRunMembership | null {
-    const turns = params.sessionTurns;
-    if (!turns) return null;
+    const reviewRuns = params.reviewRuns ?? [];
+    if (!params.sessionTurns && reviewRuns.length === 0) return null;
+    const turns = params.sessionTurns ?? [];
     const firings = (params.triggerRuns ?? []).flatMap((run) => {
         const turnId = readFiringTurnId(run, params.sessionId);
         return turnId === null ? [] : [{ runId: run.id, turnId, createdAt: run.createdAt }];
     });
-    if (!turns.some((turn) => turn.workflowInvocation) && firings.length === 0) return null;
+    if (!turns.some((turn) => turn.workflowInvocation) && firings.length === 0 && reviewRuns.length === 0) return null;
     const starts = turns.flatMap((turn) => turn.transcriptAnchors?.startSeqInclusive ?? []).sort((left, right) => left - right);
     const ranges: WorkflowTurnRange[] = [];
     const inputs = new Map<string, string>();
@@ -221,7 +227,7 @@ export function readWorkflowOriginRunMembership(params: Readonly<{
     }
     const candidates = new Map<string, Readonly<{ runId: string; role: 'input' | 'turn'; seq: number | undefined }>>();
     const promptDelivered = new Set<WorkflowTurnRange>();
-    const collectOwnSeqMessages = firings.length > 0;
+    const collectOwnSeqMessages = firings.length > 0 || reviewRuns.length > 0;
     const ownSeqMessages: Array<Readonly<{ id: string; seq: number }>> = [];
     let ownSeqMonotonic = true;
     let lastOwnSeq = Number.NEGATIVE_INFINITY;
@@ -256,8 +262,34 @@ export function readWorkflowOriginRunMembership(params: Readonly<{
     }
     const turnCountByRunId = new Map<string, number>();
     for (const [runId, ids] of invocationsByRun) turnCountByRunId.set(runId, ids.size);
-    // A firing whose Run wrote no turn of its own is placed after the last message of the turn end that fired it.
+    // The last loaded message of this Session whose seq lies in [from, to].
+    const lastOwnMessageIn = (from: number, to: number): string | undefined => {
+        if (ownSeqMonotonic) {
+            let low = 0;
+            let high = ownSeqMessages.length;
+            while (low < high) {
+                const mid = (low + high) >>> 1;
+                if (ownSeqMessages[mid]!.seq <= to) low = mid + 1;
+                else high = mid;
+            }
+            const idx = low - 1;
+            return idx >= 0 && ownSeqMessages[idx]!.seq >= from ? ownSeqMessages[idx]!.id : undefined;
+        }
+        for (let index = ownSeqMessages.length - 1; index >= 0; index -= 1) {
+            const entry = ownSeqMessages[index]!;
+            if (entry.seq >= from && entry.seq <= to) return entry.id;
+        }
+        return undefined;
+    };
     const zeroTurnRunIdsAfterMessageId = new Map<string, string[]>();
+    const placeZeroTurnRun = (runId: string, anchor: string | undefined) => {
+        if (anchor === undefined) return;
+        turnCountByRunId.set(runId, 0);
+        const existing = zeroTurnRunIdsAfterMessageId.get(anchor);
+        if (existing) existing.push(runId);
+        else zeroTurnRunIdsAfterMessageId.set(anchor, [runId]);
+    };
+    // A firing whose Run wrote no turn of its own is placed after the last message of the turn end that fired it.
     if (firings.length > 0 && turnById) {
         for (const firing of [...firings].sort((left, right) => left.createdAt.localeCompare(right.createdAt))) {
             if (invocationsByRun.has(firing.runId)) continue;
@@ -266,31 +298,15 @@ export function readWorkflowOriginRunMembership(params: Readonly<{
             if (from === undefined) continue;
             const next = upperBoundNumber(starts, from);
             const to = fired?.transcriptAnchors?.endSeqInclusive ?? (next === undefined ? Number.POSITIVE_INFINITY : next - 1);
-            let anchor: string | undefined;
-            if (ownSeqMonotonic) {
-                let low = 0;
-                let high = ownSeqMessages.length;
-                while (low < high) {
-                    const mid = (low + high) >>> 1;
-                    if (ownSeqMessages[mid]!.seq <= to) low = mid + 1;
-                    else high = mid;
-                }
-                const idx = low - 1;
-                if (idx >= 0 && ownSeqMessages[idx]!.seq >= from) {
-                    anchor = ownSeqMessages[idx]!.id;
-                }
-            } else {
-                for (let index = ownSeqMessages.length - 1; index >= 0 && anchor === undefined; index -= 1) {
-                    const entry = ownSeqMessages[index]!;
-                    if (entry.seq >= from && entry.seq <= to) anchor = entry.id;
-                }
-            }
-            if (anchor === undefined) continue;
-            turnCountByRunId.set(firing.runId, 0);
-            const existing = zeroTurnRunIdsAfterMessageId.get(anchor);
-            if (existing) existing.push(firing.runId);
-            else zeroTurnRunIdsAfterMessageId.set(anchor, [firing.runId]);
+            placeZeroTurnRun(firing.runId, lastOwnMessageIn(from, to));
         }
+    }
+    // A composed Review this Session started runs detached, so nothing reaches the transcript but its Run:
+    // place that Run after the Session's last message when the round started. A Run that wrote a turn here
+    // (this Session was one of its reviewers) already has its fold.
+    for (const review of [...reviewRuns].sort((left, right) => left.sourceSessionSeq - right.sourceSessionSeq)) {
+        if (invocationsByRun.has(review.runId) || turnCountByRunId.has(review.runId)) continue;
+        placeZeroTurnRun(review.runId, lastOwnMessageIn(Number.NEGATIVE_INFINITY, review.sourceSessionSeq));
     }
     if (byMessageId.size === 0 && zeroTurnRunIdsAfterMessageId.size === 0) return null;
     return { byMessageId, turnCountByRunId, zeroTurnRunIdsAfterMessageId };

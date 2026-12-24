@@ -11,6 +11,7 @@ import {
     groupWorkflowTranscriptTurns,
     readWorkflowOriginRunMembership,
     readWorkflowTurnProvenance,
+    type SessionComposedReviewRun,
 } from '@/components/sessions/transcript/turnGrouping/workflowTranscriptTurns';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { TranscriptWorkflowRunStarts } from '@/sync/store/latestWorkerUpdates';
@@ -68,6 +69,8 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
     sessionTurns: readonly SessionTurnV1[] | null;
     /** The Session's origin Runs; a turn-end firing that wrote no turn folds where it fired. */
     triggerRuns: readonly WorkflowRunSummaryV1[];
+    /** Composed Reviews this Session started; their detached Run folds at the round's Session position. */
+    reviewRuns?: readonly SessionComposedReviewRun[];
     workflowRunStarts?: TranscriptWorkflowRunStarts;
     toolCallsGroupStrategy: TranscriptTurnToolCallsGroupStrategy;
     /** The Session's started plan steps, grouped by `by_plan_step`. */
@@ -94,6 +97,7 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
         sessionId,
         sessionTurns,
         triggerRuns,
+        reviewRuns,
         workflowRunStarts,
         toolCallsGroupStrategy,
         planSteps,
@@ -164,12 +168,13 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
         sessionId,
         sessionTurns,
         triggerRuns,
+        reviewRuns,
         messageIdsOldestFirst,
         getMessageById: (id) => messagesById[id] ?? null,
         isOwnMessage: forkMetadataByMessageId
             ? (id) => (forkMetadataByMessageId[id]?.originSessionId ?? sessionId) === sessionId
             : undefined,
-    }), [forkMetadataByMessageId, messageIdsOldestFirst, messagesById, sessionId, sessionTurns, triggerRuns]);
+    }), [forkMetadataByMessageId, messageIdsOldestFirst, messagesById, reviewRuns, sessionId, sessionTurns, triggerRuns]);
 
     const linearCache = React.useMemo(() => {
         if (groupingMode === 'turns') return null;

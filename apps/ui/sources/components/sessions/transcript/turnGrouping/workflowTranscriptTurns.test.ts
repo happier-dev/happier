@@ -102,11 +102,12 @@ describe('origin-session workflow run folds', () => {
         ...(invocation ? { initiator: 'workflow' as const, workflowInvocation: invocation } : { initiator: 'user' as const }),
         transcriptAnchors: { startSeqInclusive: start, endSeqInclusive: end },
     });
-    const build = (messages: Message[], sessionTurns: ReturnType<typeof sessionTurn>[], triggerRuns: Parameters<typeof readWorkflowOriginRunMembership>[0]['triggerRuns'] = []) => {
+    const build = (messages: Message[], sessionTurns: ReturnType<typeof sessionTurn>[] | null, triggerRuns: Parameters<typeof readWorkflowOriginRunMembership>[0]['triggerRuns'] = [],
+        reviewRuns: Parameters<typeof readWorkflowOriginRunMembership>[0]['reviewRuns'] = []) => {
         const messagesById = Object.fromEntries(messages.map((message) => [message.id, message]));
         const getMessageById = (id: string) => messagesById[id] ?? null;
         const messageIdsOldestFirst = messages.map((message) => message.id);
-        const membership = readWorkflowOriginRunMembership({ sessionId: 'session-1', sessionTurns, messageIdsOldestFirst, getMessageById, triggerRuns });
+        const membership = readWorkflowOriginRunMembership({ sessionId: 'session-1', sessionTurns, messageIdsOldestFirst, getMessageById, triggerRuns, reviewRuns });
         const { turns } = buildTranscriptTurnsCached({ cache: null, messageIdsOldestFirst, messagesById,
             groupToolCalls: true, toolCallsGroupStrategy: 'consecutive_tools' });
         const turnItems = turns.map((turn) => ({ kind: 'turn' as const, id: turn.id, turn }));
@@ -202,6 +203,39 @@ describe('origin-session workflow run folds', () => {
                 [firedBy('run-other', 'u1', 'session-2'), firedBy('run-unknown-turn', 'turn-elsewhere')]);
             expect(membership).toBeNull();
             expect(foldWorkflowOriginRuns(turnItems, membership)).toEqual(turnItems);
+            expect(foldWorkflowOriginRuns(linear, membership)).toEqual(linear);
+        });
+    });
+    describe('a composed Review this Session started', () => {
+        const conversation = [user('ask', 1), agent('ask-reply', 2), user('later', 3), agent('later-reply', 4)];
+        const turnsOf = [sessionTurn('u1', 1, 2), sessionTurn('u2', 3, 4)];
+
+        it('folds its detached Run after the message the round started at, in either layout', () => {
+            const { membership, turnItems, linear } = build(conversation, turnsOf, [], [{ runId: 'run-r', sourceSessionSeq: 2 }]);
+            const fromTurns = foldWorkflowOriginRuns(turnItems, membership);
+            expect(fromTurns.map((item) => item.id)).toEqual([turnItems[0]!.id, 'workflow-run:run-r', turnItems[1]!.id]);
+            expect(fromTurns[1]).toMatchObject({ kind: 'turn', workflowRun: { runId: 'run-r', turnCount: 0 } });
+            expect(foldWorkflowOriginRuns(linear, membership).map((item) => item.id))
+                .toEqual(['msg:ask', 'msg:ask-reply', 'workflow-run:run-r', 'msg:later', 'msg:later-reply']);
+            // Turn facts are not needed to place it.
+            const withoutTurns = build(conversation, null, [], [{ runId: 'run-r', sourceSessionSeq: 2 }]);
+            expect(foldWorkflowOriginRuns(withoutTurns.linear, withoutTurns.membership).map((item) => item.id))
+                .toEqual(['msg:ask', 'msg:ask-reply', 'workflow-run:run-r', 'msg:later', 'msg:later-reply']);
+        });
+
+        it('keeps one fold when this Session is also one of its reviewers', () => {
+            const step = { runId: 'run-r', invocationRecordId: 'review-step' };
+            const { membership, turnItems } = build([user('ask', 1), agent('ask-reply', 2),
+                stepInput('input-r', 3, step.runId, step.invocationRecordId), agent('review-reply', 4)],
+            [sessionTurn('u1', 1, 2), sessionTurn('r', 4, 4, step)], [], [{ runId: 'run-r', sourceSessionSeq: 2 }]);
+            const folded = foldWorkflowOriginRuns(turnItems, membership);
+            expect(folded.map((item) => item.id)).toEqual([turnItems[0]!.id, 'workflow-run:run-r']);
+            expect(folded[1]).toMatchObject({ workflowRun: { runId: 'run-r', turnCount: 1 } });
+        });
+
+        it('places nothing before its round position is loaded', () => {
+            const { membership, linear } = build(conversation, turnsOf, [], [{ runId: 'run-r', sourceSessionSeq: 0 }]);
+            expect(membership).toBeNull();
             expect(foldWorkflowOriginRuns(linear, membership)).toEqual(linear);
         });
     });

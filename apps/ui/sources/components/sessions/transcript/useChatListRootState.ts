@@ -25,6 +25,7 @@ import { useTranscriptSessionCommon } from '@/components/sessions/transcript/tra
 import { useStableValueBySignature } from '@/components/sessions/transcript/items/stableValueBySignature';
 import { preloadEnrichedMarkdownRuntime } from '@/components/markdown/enriched/preloadEnrichedMarkdownRuntime';
 import { useSessionManagedWorkflowRuns } from '@/components/workflows/run/useContextManagedWorkflowRuns';
+import { useSessionComposedReviewRuns } from '@/components/reviews/useSessionComposedReviewRuns';
 import { useTranscriptRootDerivedItems } from '@/components/sessions/transcript/items/useTranscriptRootDerivedItems';
 import { normalizeTranscriptTurnToolCallsGroupStrategy } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurns';
 import { useTranscriptPlanSteps } from '@/components/sessions/transcript/planSteps/useTranscriptPlanSteps';
@@ -381,6 +382,12 @@ export function useChatListRootState(props: ChatListProps) {
         serverId: sessionServerId,
         enabled: transcriptSource.kind === 'app',
     });
+    // Reviews this Session started whose reviewers run detached reach it only through their Workflow Run's fold.
+    const reviewRuns = useSessionComposedReviewRuns({
+        sessionId: props.session.id,
+        serverId: sessionServerId,
+        enabled: transcriptSource.kind === 'app',
+    });
     // Message Actions share the exact Home's Account + Machine catalog. Live
     // transcript Activities above retain their Machine-owned Resource demand.
     const pluginMessageActionProjection = useScopedPluginUiProjection({
@@ -535,6 +542,7 @@ export function useChatListRootState(props: ChatListProps) {
         sessionId: props.session.id,
         sessionTurns: props.session.sessionTurns?.turns ?? null,
         triggerRuns: originRuns.runs,
+        reviewRuns,
         workflowRunStarts,
         toolCallsGroupStrategy,
         planSteps,
