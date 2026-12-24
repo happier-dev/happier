@@ -131,8 +131,8 @@ async function startedRunFixture(started: 'by this Account' | 'replaced by Home'
     wait: async () => await runWithServerHttpBaseUrl(home, async () => {
       const snapshot = await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force', honorAccountSettingsModeEnv: false });
       const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl: home,
-        isCurrent: async () => true, ...(plain ? { machineAdmission: { actorAccountId: accountId, custodianAccountId: 'computer-owner', machineId,
-          installationId: 'installation', role: 'use' as const, encryptionMode: 'plain' as const } } : {}) });
+        isCurrent: async () => true, ...(plain ? { machineAdmission: { actorAccountId: accountId, custodianAccountId: 'computer-owner',
+          role: 'use' as const } } : {}) });
       return await runtime.createCoordinatorForMachine({ machineId, serverIdentityId: serverId, savedSecretOperationContext, ...transport })({
         runId: parentId, attempt: 0, expectedRevision: parent.storage.run().revision, acceptedEnvelope: parent.acceptedEnvelope,
         accountCurrentness: encryption.witness, signal: new AbortController().signal });

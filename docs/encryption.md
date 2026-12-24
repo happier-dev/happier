@@ -65,6 +65,10 @@ details; this list is the overview.
   answer. The same is true for the current keys of a person who was named.
 - **An older genuine record or request can be repeated.** The content is
   authentic, but encryption alone does not prove that it is the newest one.
+- **A Session key from an older version does not prove its origin.** Sessions
+  from 0.2, and Sessions from before a key replacement, may have a key that
+  anybody with the Account's public key could have made. A message that a
+  person or their Agent sends into such a Session is still encrypted with it.
 - **A key that was handed out cannot be called back.** Removing a person stops
   new access. What they could already open may have been copied.
 - **Items from before a key replacement keep their authorship.** They stay

@@ -104,6 +104,7 @@ const ENVELOPE_REFUSAL_STEP = {
   response_seal_material_unusable: 'open',
   protected_operands_unsupported: 'unsupported',
   host_resource_watch_unsupported: 'unsupported',
+  invocation_content_unsupported: 'unsupported',
 } as const satisfies Record<string, ExternalActionEnvelopeRefusalStepV1>;
 
 export type ExternalActionEnvelopeRefusalReasonV1<ReviewedReason extends string> =

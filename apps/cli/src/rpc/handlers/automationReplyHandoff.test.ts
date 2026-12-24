@@ -850,7 +850,7 @@ describe('registerAutomationReplyHandoffRpcHandler', () => {
     });
     const encrypted = createEncryptedRequest(snapshot);
     const response = await handler({ ...encrypted, handoff: { ...encrypted.handoff, recipeKind: 'workflow-v2',
-      resultEnvelope: sealWorkflowFinalResultStoredEnvelopeV1({ ...key.runCrypto, randomBytes,
+      resultEnvelope: sealWorkflowFinalResultStoredEnvelopeV1({ ...(key.runCrypto.mode === 'plain' ? key.runCrypto : { ...key.runCrypto, randomBytes }),
         binding: { v: 1, purpose: 'final_result', accountId: 'account-1', runId: correspondence.runId },
         finalResult: { kind: 'happier.workflow-final-result.v1', result: { kind: 'text', value: 'Completed.' },
           producerInvocation: { recordId: 'producer' } } }) } });
