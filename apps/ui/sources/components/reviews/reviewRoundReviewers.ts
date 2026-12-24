@@ -10,6 +10,7 @@ import { ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/error
 
 import { normalizeAgentCatalogId, resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { resolveAgentIdFromFlavor, type AgentId } from '@/agents/catalog/catalog';
+import { resolveSessionAgentActivityAttention } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import { presentExecutionRunFailureSummary, presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
@@ -63,10 +64,18 @@ export function reviewRoundReviewerOutcomeLabel(outcome: ReviewRoundReviewerOutc
   return reviewStateLabel(outcome);
 }
 
-/** A failed reviewer's typed cause is its status; a partial result keeps its coverage label. */
-export function reviewRoundReviewerStateLabel(reviewer: Pick<ReviewRoundReviewer, 'outcome' | 'reason'>): string | null {
-  return reviewer.outcome === 'failed' && reviewer.reason ? reviewer.reason
-    : reviewer.outcome ? reviewRoundReviewerOutcomeLabel(reviewer.outcome) : null;
+/** What a running reviewer waits for a person to do ("Needs approval"), from its own Run; null while it works. */
+export function reviewRoundReviewerWaitingLabel(reviewer: Pick<ReviewRoundReviewer, 'outcome'> & Partial<Pick<ReviewRoundReviewer, 'run'>>): string | null {
+  const attention = reviewer.outcome === 'running' ? reviewer.run?.attention : undefined;
+  if (!attention) return null;
+  return resolveSessionAgentActivityAttention(attention.kind === 'user_action_required' ? ['user_action']
+    : attention.questionRequestIds ? ['permission', 'user_action'] : ['permission'])?.label ?? null;
+}
+
+/** A failed reviewer's typed cause is its status; a waiting one says what it needs; a partial result keeps its coverage label. */
+export function reviewRoundReviewerStateLabel(reviewer: Pick<ReviewRoundReviewer, 'outcome' | 'reason'> & Partial<Pick<ReviewRoundReviewer, 'run'>>): string | null {
+  return reviewRoundReviewerWaitingLabel(reviewer) ?? (reviewer.outcome === 'failed' && reviewer.reason ? reviewer.reason
+    : reviewer.outcome ? reviewRoundReviewerOutcomeLabel(reviewer.outcome) : null);
 }
 
 /** The same state where only a few words fit: a provider refusal's own title instead of its advice. */

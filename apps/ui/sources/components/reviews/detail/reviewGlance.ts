@@ -17,8 +17,11 @@ export function projectReviewGlance(round: ReviewArtifactV1['rounds'][number] | 
     /** The failed round's one recorded cause in words, from its reviewers' settled reasons: the verdict's one fact. */
     failureReason?: string | null; workflowTranscript?: boolean;
     /** A running round's reviewers so far, from the opened round's runs ("1 of 2 reviewers done"). */
-    reviewersDone?: Readonly<{ done: number; total: number }> }>): ReviewDetailGlance | null {
+    reviewersDone?: Readonly<{ done: number; total: number }>;
+    /** What a running round's reviewer waits for a person to do; it leads, because nothing else moves until then. */
+    waiting?: string | null }>): ReviewDetailGlance | null {
   const progress = options?.reviewersDone && options.reviewersDone.total > 1 ? options.reviewersDone : null;
+  if (round?.state === 'running' && options?.waiting) return { sentence: options.waiting, tone: 'attention', facts: [] };
   const glance = projectHappierReviewGlance(round, review ? { ...review, needsYou: options?.needsYou } : null, {
     running: progress ? t('reviewWalkthrough.detail.glanceRunningProgress', progress) : t('reviewWalkthrough.detail.glanceRunning'),
     // The sentence says what happened to the review; its one cause follows on the facts line (J5 N2, lab detail-failed).

@@ -117,3 +117,46 @@ it.each([
     }));
   } finally { await screen.unmount(); }
 });
+
+it('says a reviewer needs approval and opens its Run to answer', async () => {
+  const reviewId = 'waiting-review';
+  const runId = 'waiting-run';
+  fixture = await createSessionFilesViewFixture({
+    serverUrl: 'https://waiting-review-run.test', machineId: 'reviewer-machine',
+    request: async url => new URL(String(url)).pathname === '/v1/reviews/comments'
+      ? Response.json({ items: [], cursor: null }) : Response.json({}, { status: 404 }),
+    rpc: request => {
+      if (request.method === RPC_METHODS.CAPABILITIES_DESCRIBE) return EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE;
+      if (request.method !== SESSION_RPC_METHODS.EXECUTION_RUN_GET) return undefined;
+      return { run: ExecutionRunPublicStateSchema.parse({
+        runId, callId: 'call', sidechainId: 'side', intent: 'review',
+        backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'default',
+        retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'streaming', status: 'running', startedAtMs: 1,
+        attention: { kind: 'permission_required', requestIds: ['shell'] },
+      }) };
+    },
+  });
+  const { scope } = fixture;
+  const artifact: DecryptedArtifact = {
+    id: reviewId, sourceServerId: scope.serverId, title: 'Waiting', isDecrypted: true,
+    header: { kind: 'review.v1', v: 1, reviewId, title: 'Waiting' },
+    body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'running', startedAt: 1, finishedAt: null,
+      reviewerIds: ['reviewer'], runs: [{ kind: 'execution', machineId: scope.machineId, runId }] }] }),
+    ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+  };
+  fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
+  const { ReviewDetailHost } = await import('./ReviewDetailHost');
+  const { ReviewDetailView } = await import('./ReviewDetailView');
+  const { t } = await import('@/text');
+  const { ModalProvider } = modal.module;
+  const screen = await fixture.render(<ModalProvider><ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} /></ModalProvider>);
+  try {
+    const label = t('sessionAgentActivity.attention.permission');
+    await vi.waitFor(() => expect(screen.findByType(ReviewDetailView).props.rounds[0].groups[0].participants[0])
+      .toMatchObject({ state: label, tone: 'attention' }), { timeout: 5000 });
+    expect(screen.findByType(ReviewDetailView).props.glance).toMatchObject({ sentence: label, tone: 'attention' });
+    await screen.pressByTestIdAsync('review-detail:waiting-run');
+    await vi.waitFor(() => expect(modal.spies.show).toHaveBeenCalledWith(expect.objectContaining({
+      props: expect.objectContaining({ runId, serverId: scope.serverId, workspace: { machineId: scope.machineId } }) })));
+  } finally { await screen.unmount(); }
+});

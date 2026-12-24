@@ -143,7 +143,8 @@ export function resolveAgentActivityStatusPresentation(status: AgentActivityStat
     return { label, variant: WORK_STATUS_PILL_VARIANT[workStatus.tone], workStatus: { ...workStatus, word: label } };
 }
 
-function resolveAttention(
+/** What a waiting agent or Run asks of the person, in the words every surface shares. */
+export function resolveSessionAgentActivityAttention(
     attentionKinds: readonly SessionAgentActivityAttentionKind[],
 ): SessionAgentActivityAttentionPresentation | null {
     const wantsApproval = attentionKinds.includes('permission');
@@ -280,7 +281,7 @@ export function resolveSessionAgentActivityPresentation(params: Readonly<{
     const subagent = params.subagent ?? null;
     const title = resolveTitle(entry, subagent);
     const statusLabel = resolveAgentActivityStatusPresentation(entry.status, entry.isActive).label;
-    const attention = resolveAttention(entry.attentionKinds);
+    const attention = resolveSessionAgentActivityAttention(entry.attentionKinds);
     const phase = resolvePhase(entry.status, attention, entry.isActive);
     const startedAtMs = readFiniteMs(entry.startedAtMs) ?? readFiniteMs(subagent?.timestamps.startedAtMs);
     const endedAtMs = readFiniteMs(entry.endedAtMs) ?? readFiniteMs(subagent?.timestamps.finishedAtMs);

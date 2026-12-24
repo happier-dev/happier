@@ -57,7 +57,7 @@ import { formatElapsedDuration } from '@/components/machines/durationWords';
 import { resolveExecutionRunAgentMarkId } from '@/components/sessions/runs/resolveExecutionRunBackendLabel';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
-import { projectReviewRoundReviewers, reviewCommentEngineName, reviewRoundReviewerIdentity, reviewRoundReviewerOutcomeLabel, reviewRoundReviewerStateLabel,
+import { projectReviewRoundReviewers, reviewCommentEngineName, reviewRoundReviewerIdentity, reviewRoundReviewerOutcomeLabel, reviewRoundReviewerStateLabel, reviewRoundReviewerWaitingLabel,
   reviewRosterOf, reviewRoundReviewerRowCount, reviewRoundUnfinishedReviewers, type ReviewRoundReviewer, type ReviewRoundReviewerRead } from '../reviewRoundReviewers';
 import type { ReviewRetriedReviewer } from './useReviewNewRound';
 import { joinList } from '@/utils/text/joinList';
@@ -179,7 +179,7 @@ export function projectRound(
         : roundCause !== null && reviewer.outcome === 'failed' && reviewer.reason === roundCause
           ? reviewRoundReviewerOutcomeLabel('failed') : reviewRoundReviewerStateLabel(reviewer),
     tone: reviewer.outcome === 'failed' ? 'failed'
-      : reviewer.outcome === 'partial' || unfinished.has(reviewer.reviewerId) ? 'attention' : null,
+      : reviewRoundReviewerWaitingLabel(reviewer) !== null || reviewer.outcome === 'partial' || unfinished.has(reviewer.reviewerId) ? 'attention' : null,
   });
   // A round run in steps draws one row per step (lab detail-rounds), from the step each roster slot was admitted in.
   const steps = new Map<number, ReviewRoundReviewer[]>();
@@ -812,11 +812,14 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         ? t('artifacts.browser.facts.sharedWithTeam', { team: audience.team }) : t('artifacts.browser.facts.shared') }] : []),
     ];
   }, [audience?.shared, audience?.team, lastOrdinal, record, requesterByline, review]);
+  const waitingReviewer = round?.state === 'running'
+    ? selectedRoundProjection?.reviewers.find(reviewer => reviewRoundReviewerWaitingLabel(reviewer) !== null) : undefined;
   const glance = React.useMemo(
     () => (record ? projectReviewGlance(round, review, { countsOnChips: true, fixedCount, needsYou: human?.roundOrdinal === round?.ordinal ? human?.needsYou : undefined,
       failureReason: round?.state === 'failed' ? reviewRoundFailureReason(selectedRoundProjection?.reviewers) : null,
+      waiting: waitingReviewer ? reviewRoundReviewerWaitingLabel(waitingReviewer) : null,
       reviewersDone: round?.state === 'running' ? reviewersDoneOf(selectedRoundProjection?.reviewers) : undefined }) : null),
-    [fixedCount, human?.needsYou, human?.roundOrdinal, record, review, round, selectedRoundProjection?.reviewers],
+    [fixedCount, human?.needsYou, human?.roundOrdinal, record, review, round, selectedRoundProjection?.reviewers, waitingReviewer],
   );
 
   const listSelection = React.useMemo(
@@ -1120,8 +1123,10 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       menu={headerMenu}
       detailPending={personPending}
       glance={glance!}
-      glanceAction={round?.state === 'failed' ? <FailedReviewRunLink round={round} scope={scope}
-        workflowRunId={detail.data?.review.workflowRunId ?? null} /> : null}
+      glanceAction={round?.state === 'failed' ? <ReviewRunLink testID="review-detail:failed-run" run={round.runs.find(item => item.kind === 'execution')}
+        scope={scope} workflowRunId={reviewRoundWorkflowRunId(round, detail.data?.review.workflowRunId ?? null)} />
+        : waitingReviewer ? <ReviewRunLink testID="review-detail:waiting-run" run={round?.runs.find(item => item.runId === waitingReviewer.runId)}
+          scope={scope} workflowRunId={null} /> : null}
       quality={roundQuality.quality}
       qualityRange={round ? readReviewRoundRangeV1(round) : undefined}
       qualityUnavailableReason={roundQuality.unavailableReason}
@@ -1243,15 +1248,14 @@ function reviewRoundWorkflowRunId(round: ReviewArtifactV1['rounds'][number], ori
   return round.runs.find(run => run.kind === 'workflow')?.runId ?? (round.ordinal === 1 ? originalWorkflowRunId ?? null : null);
 }
 
-/** The way from a failed round's verdict to the run that failed: its Workflow run, else its reviewer's own run. */
-function FailedReviewRunLink(props: Readonly<{ round: ReviewRecordRound; scope: ServerAccountScope | null; workflowRunId: string | null }>) {
+/** The way from the verdict to the run behind it (the one that failed or waits): its Workflow run, else its reviewer's own. */
+function ReviewRunLink(props: Readonly<{ testID: string; run: ReviewRecordRound['runs'][number] | undefined;
+  scope: ServerAccountScope | null; workflowRunId: string | null }>) {
   const router = useRouter();
   const openRunDetails = useOpenExecutionRunDetails();
-  const { round, scope } = props;
-  const workflowRunId = reviewRoundWorkflowRunId(round, props.workflowRunId);
-  const run = round.runs.find(item => item.kind === 'execution');
+  const { run, scope, workflowRunId } = props;
   if (!scope || (!workflowRunId && run?.kind !== 'execution')) return null;
-  return <TextLinkButton size="meta" testID="review-detail:failed-run" label={t('runs.openRun')} onPress={() => {
+  return <TextLinkButton size="meta" testID={props.testID} label={t('runs.openRun')} onPress={() => {
     if (workflowRunId) router.push(createWorkflowRunRoute(workflowRunId, scope.serverId));
     else if (run?.kind === 'execution') void openRunDetails({ sessionId: run.sessionId ?? null, serverId: scope.serverId,
       machineId: run.machineId, runId: run.runId });
