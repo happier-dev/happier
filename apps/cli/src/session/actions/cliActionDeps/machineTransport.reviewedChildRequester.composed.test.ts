@@ -420,3 +420,69 @@ it.each([
       }
     }),
 );
+
+// Triage's "Start a session on an entry": Home signed the person's action.invoke, and the plugin's Action starts the Session.
+it.each(['reviewed', 'unreviewed', 'other-method'] as const)(
+  'starts the Session of a signed plugin Action only as its admitted child (%s)',
+  async (source) => {
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+        mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+      if (path === '/v1/account/profile') return { status: 200, data: { id: 'owner' } };
+      return { status: 404, data: {} };
+    });
+    try {
+      const starts: unknown[] = [];
+      const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain', logger: () => {},
+        authorizeRequest: request => authorizeMachineRpcRequest(request, { machineId: 'machine',
+          resolveHomeServerIdentityId: async () => 'home', resolveCustodianAccountId: async () => 'owner',
+          resolveInstallationId: () => 'installation', verifyMachineAdmission: async () => false }) });
+      // The Machine's Session launch is the boundary.
+      const launch = async (request: unknown) => { starts.push(request); return { type: 'success', sessionId: 'child' }; };
+      rpc.registerHandler(RPC_METHODS.SPAWN_HAPPY_SESSION, launch);
+      rpc.registerHandler(RPC_METHODS.SCM_STATUS_SNAPSHOT, launch);
+      const target = { kind: 'machine', machineId: 'machine' } as const;
+      const action = { pluginId: 'happier.triage', localId: 'sessions/start-entry-v1' };
+      const admitted = await projectRequesterAccountActionAuthorization({
+        authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-entry-start', binding: {
+          accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 },
+          accountEncryptionMode: 'plain', serverIdentityId: 'home', machineId: 'machine', installationId: 'installation',
+          actionId: 'action.invoke', requestId: 'entry-start', requestEnvelopeDigest: 'a'.repeat(43), target } }),
+        serverIdentityId: 'home',
+        bootstrap: { credentials: { token, encryption: null },
+          attribution: { accountId: 'owner', serverId: 'home', machineId: 'machine', installationId: 'installation' },
+          serverHttpBaseUrl: 'https://home.test', isCurrent: async () => true },
+      });
+      if (!admitted) throw new Error('Fixture requester Account custody was unavailable');
+      const privateKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17)).secretKey;
+      const projected = await projectExternalActionRequesterHttpAuthorization({ authorization: admitted,
+        serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'https://home.test', target,
+        installationId: 'installation', privateKey, rootAdmitted: true });
+      if (!projected) throw new Error('Fixture requester HTTP custody was unavailable');
+      const root: ActionExecutorContext = { surface: 'plugin', authority: 'present_user', runtimeAccountId: 'owner',
+        actionRequestId: 'entry-start', externalActionTarget: target,
+        externalActionExecutionAuthorization: retainVerifiedExternalActionRequester({
+          authorization: projected, isCurrent: async () => true }) };
+      const transport = createCliMachineActionTransport({ credentials: { token, encryption: null },
+        externalActionMachineInstallationId: 'installation', externalActionMachineRequestPrivateKey: privateKey,
+        machineActionDirectTargetTransport: { machineId: 'machine', invoke: rpc.invokeLocal.bind(rpc) } });
+      const start = (context: ActionExecutorContext) => transport.callMachineAction({ machineId: 'machine', exactMachine: true,
+        method: source === 'other-method' ? RPC_METHODS.SCM_STATUS_SNAPSHOT : RPC_METHODS.SPAWN_HAPPY_SESSION,
+        effectActionId: 'session.spawn_new', context, request: { directory: '/workspace' } });
+      const started = source === 'unreviewed' ? start(root) : invokeHostReviewedChildV1({
+        parent: { actionId: 'action.invoke', input: { action, input: {} } }, context: root,
+        child: { action: 'session.spawn_new', role: 'actions.execute', input: { directory: '/workspace' } },
+        admittedReview: { action: 'session.spawn_new', role: 'actions.execute', surface: 'plugin' },
+        execute: async (_input, context) => start(context),
+      });
+      if (source === 'reviewed') {
+        await expect(started).resolves.toMatchObject({ type: 'success', sessionId: 'child' });
+        expect(starts).toHaveLength(1);
+      } else {
+        await expect(started).rejects.toMatchObject({ code: 'machine_target_not_current', reason: 'child_not_derived' });
+        expect(starts).toEqual([]);
+      }
+    } finally { vi.restoreAllMocks(); }
+  },
+);
