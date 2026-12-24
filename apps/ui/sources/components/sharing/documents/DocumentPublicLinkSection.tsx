@@ -26,7 +26,7 @@ import { describePublicLinkNetworkConsequence, PublicLinkNetworkConfirmation } f
 import { type DesignPreviewPhotoDeliveryV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { UNSPLASH_PHOTO_IMAGE_ORIGIN_V1 } from '@happier-dev/protocol/plugins/contributions/mediaSource';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { DEFAULT_PUBLIC_SHARE_COMMENT_VISIBILITY_V1, type PublicShareCommentSettingsV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { Item } from '@/components/ui/lists/Item';
 import { Icon } from '@/components/ui/icons/Icon';

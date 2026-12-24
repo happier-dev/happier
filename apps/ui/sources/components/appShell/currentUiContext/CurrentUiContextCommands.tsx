@@ -1,4 +1,4 @@
-import { presentActionExecutionResult } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { presentActionExecutionResult } from '@/sync/ops/actions/alertActionExecutionFailure';
 import * as React from 'react';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { canActivateCurrentUiContextMount, type CurrentUiContextMountedEnrichment, type CurrentUiContextMountedCommand, type CurrentUiContextHostCommand } from './currentUiContextModel';

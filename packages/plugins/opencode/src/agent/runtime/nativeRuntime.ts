@@ -205,10 +205,6 @@ async function openOpenCodeConversation(
     if (!('sessionId' in launch) || 'executionRun' in context) {
       throw new Error('OpenCode conversation request must match the admitted host scope');
     }
-    if (openAcp && launch.kind !== 'fork' && launch.startupInstructions) {
-      throw new PluginError({ code: 'agent_session_startup_instructions_unsupported',
-        message: 'OpenCode over ACP cannot take the instructions of Happier apart from the prompt.' });
-    }
     const runtime = openAcp
       ? withOpenCodeProviderRequestBodySupport(await openAcp(launch, context), providerConfig, false)
       : await openOpenCodeServerConversation(launch, context, bindActiveSkillsReader, prepared.catalogConfidence);

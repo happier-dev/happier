@@ -5,7 +5,8 @@ import { registerFocusedSessionActionTargets } from '@/components/sessions/actio
 import type { SessionActionTarget } from '@/components/sessions/actions/sessionActionTypes';
 import { executeSessionTriage, readSessionTriageAgentStateVersion, requestSessionSnooze, type SessionTriageIntent, type SessionTriageVerb } from '@/components/sessions/actions/sessionTriage';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import { presentActionExecutionFailure, presentActionExecutionResult } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { presentActionExecutionResult } from '@/sync/ops/actions/alertActionExecutionFailure';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';

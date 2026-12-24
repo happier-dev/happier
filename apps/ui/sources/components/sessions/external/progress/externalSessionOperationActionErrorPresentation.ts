@@ -1,7 +1,7 @@
 import { parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ExternalSessionOperationActionErrorCodeV1 } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
 
-import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
 

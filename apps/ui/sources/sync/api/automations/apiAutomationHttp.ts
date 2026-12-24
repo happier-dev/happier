@@ -1,6 +1,6 @@
 import { ActionFailureCauseV1Schema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { HappyError } from '@/utils/errors/errors';
+import { AutomationApiError } from './automationApiError';
 import { createServerFetchForActiveServer, StaleServerGenerationError, type ServerFetch, type ServerFetchOptions } from '@/sync/http/client';
 import { createCapturedServerReadTransport, type CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -9,6 +9,8 @@ import { apiSocket } from '@/sync/api/session/apiSocket';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+
+export { AutomationApiError, isAutomationApiErrorCode, type AutomationApiErrorPayload } from './automationApiError';
 
 export type AutomationRequestContext = Readonly<{
     request: ServerFetch;
@@ -78,34 +80,6 @@ export function invalidateAutomationReadAcquisitions(context?: AutomationRequest
     const transport = context?.readTransport;
     if (transport) automationReads.invalidate(transport.scope ?? transport.key);
     else if (context?.request) automationReads.invalidate([context.request, context.serverId]);
-}
-
-export type AutomationApiErrorPayload = Readonly<{
-    code: string;
-    status: number;
-    message?: string;
-    failureCause?: ActionFailureCauseV1;
-}>;
-
-export class AutomationApiError extends HappyError {
-    constructor(payload: AutomationApiErrorPayload) {
-        super(
-            payload.message ?? payload.code,
-            payload.status === 408 || payload.status === 429 || payload.status >= 500,
-            {
-                code: payload.code,
-                status: payload.status,
-                kind: 'server',
-                ...(payload.failureCause === undefined ? {} : { failureCause: payload.failureCause }),
-            },
-        );
-        this.name = 'AutomationApiError';
-        Object.setPrototypeOf(this, AutomationApiError.prototype);
-    }
-}
-
-export function isAutomationApiErrorCode(error: unknown, code: string): error is AutomationApiError {
-    return error instanceof AutomationApiError && error.code === code;
 }
 
 export async function readAutomationJsonOrThrow(response: Response): Promise<unknown> {

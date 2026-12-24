@@ -1,0 +1,43 @@
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isDeferredApprovalResult } from '@happier-dev/protocol/actions/executor/resultProjection';
+import type { PluginUiActionFailureV1 } from '@happier-dev/protocol/plugins/ui/client';
+import { presentDemoUnavailableNotice } from '@/components/ui/surfaces/demoUnavailablePresentation';
+import { Modal } from '@/modal';
+import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
+import { t } from '@/text';
+import { alertActionFailure } from '@/utils/errors/alertActionFailure';
+import { readSafeFailureDetails } from '@/utils/errors/actionFailureDetails';
+import { presentActionExecutionFailure, type FailurePresentationOptions } from './resolveActionExecutionFailureMessage';
+
+/** UI callbacks preserve typed refusals and distinguish pending approval from completion. */
+export function presentActionExecutionResult(result: ActionExecuteResult): void {
+    if (!result.ok) {
+        alertActionExecutionFailure(result);
+    } else if (isDeferredApprovalResult(result)) {
+        Modal.alert(t('toolView.approvalRequested.title'), t('toolView.approvalRequested.description'));
+    }
+}
+
+export function alertActionExecutionFailure(failure: PluginUiActionFailureV1, options?: FailurePresentationOptions & Readonly<{
+    fallbackMessage?: string;
+    title?: string;
+    recovery?: Parameters<typeof alertActionFailure>[0]['recovery'];
+    alert?: Parameters<typeof alertActionFailure>[1];
+}>): void {
+    if (isDemoUnavailable(failure)) {
+        presentDemoUnavailableNotice();
+        return;
+    }
+    alertActionFailure({
+        title: options?.title,
+        reason: presentActionExecutionFailure(failure, options?.fallbackMessage, options).reason,
+        code: failure.errorCode,
+        requestId: failure.requestId,
+        context: {
+            ...readSafeFailureDetails(failure.details),
+            ...(failure.effectAttempted === undefined ? {} : { effectAttempted: failure.effectAttempted }),
+        },
+        failureCause: failure.failureCause,
+        recovery: options?.recovery,
+    }, options?.alert);
+}

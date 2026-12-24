@@ -15,7 +15,7 @@ import { SetupSteps, type SetupStep } from '@/components/ui/setupBlocks/SetupSte
 import { useClipboardWriteResult } from '@/hooks/ui/useClipboardWrite';
 import { openExternalUrlWithFeedback } from '@/hooks/ui/useOpenExternalUrl';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { presentActionExecutionResult } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { presentActionExecutionResult } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { t } from '@/text';
 import { isClipboardWriteCopied } from '@/utils/ui/clipboard';
 

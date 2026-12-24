@@ -88,6 +88,7 @@ import {
 import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from '../readSessionOwnerMetadataView';
 import { decideSessionImageInputAvailability, type SessionImageInputAvailability } from '../media/sessionImageInputAvailability';
 import { readSessionDisplayTitleField } from '@/sync/state/selectors';
+import { presentAutomaticCheckReason } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { selectOldestPendingRequest } from '@happier-dev/session-core/pending';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { createCollectionSessionRequestIdentity, areCollectionSessionRequestIdentitiesEqual,
@@ -809,6 +810,7 @@ export function buildSessionListRenderableFromSession(
     const fallbackTitle = titleRemoved ? null : readPreviousSessionListTitle(previous, session);
     const displayTitle = readSessionDisplayTitleField({ metadata: nextMetadata }, {
         messages: titleFallbackMessages,
+        presentDeclineReason: presentAutomaticCheckReason,
         // A metadata-only hydration can precede the transcript. Keep the
         // already projected readable title without reviving a retired locked title.
         fallbackTitle,

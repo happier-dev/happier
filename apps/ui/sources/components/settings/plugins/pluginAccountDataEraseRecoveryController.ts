@@ -8,7 +8,7 @@ import {
     type ActiveServerAccountScopeLifetime,
 } from '@/sync/domains/scope/activeServerAccountScope';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { t } from '@/text';
 
 export type PluginAccountDataEraseRecoveryExecute = ReturnType<typeof createFrontDoorActionExecute>;

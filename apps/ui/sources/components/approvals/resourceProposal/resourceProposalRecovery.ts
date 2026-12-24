@@ -13,7 +13,8 @@ import type { LocalServiceEffectReview } from '@/components/sessions/localServic
 import { describeStorageFailure } from '@/components/machines/storage/storageViewModel';
 import { executeMachineProcessesActionV1, executeMachineProcessesStartAgainV1 } from '@/sync/domains/machines/processes/machineProcessesActions';
 import { createFrontDoorRuntimeActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import { alertActionExecutionFailure, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
 import { machineStorageStore } from '@/sync/domains/machines/storage/machineStorageStore';
 import { deleteMachineStorageNowViaAction } from '@/sync/domains/machines/storage/machineRpc';

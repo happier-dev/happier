@@ -5,7 +5,7 @@ import {
     type SessionReminderPresetV1,
 } from '@/sync/domains/session/organization/sessionReminderPreset';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
 
 import { resolveSessionAttentionReminderSelection, SESSION_ATTENTION_REMINDER_MENU_ID } from './sessionAttentionReminderAction';
 import { showSessionReminderDateTimeModal, showSessionReminderPresetManagerModal } from './sessionReminderModals';

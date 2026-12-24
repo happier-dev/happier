@@ -100,7 +100,7 @@ import { useOptionalCurrentUiContextReader } from '@/components/appShell/current
 import { t } from '@/text';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { isBrowserCloseUnanswered } from '@/sync/domains/browser/control/closeOutcome';
-import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { Modal } from '@/modal';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { getSessionName } from '@/utils/sessions/sessionUtils';

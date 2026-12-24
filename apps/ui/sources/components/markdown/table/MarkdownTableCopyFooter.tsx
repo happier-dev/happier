@@ -9,7 +9,7 @@ import { COPY_ICON_BUTTON_SIZE } from '@/components/ui/copy/CopyIconButton';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
 import { useClipboardWriteResult } from '@/hooks/ui/useClipboardWrite';
-import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { t } from '@/text';
 import { isClipboardWriteCopied, type ClipboardStringInput } from '@/utils/ui/clipboard';
 

@@ -12,8 +12,9 @@ export async function executeCatalogActionTargets(targets: readonly Readonly<{
     label: string;
     execute: () => Promise<ActionExecuteResult | null>;
 }>[]): Promise<void> {
-    const [{ presentActionExecutionFailure, presentActionExecutionResult }, { alertActionFailures, readSafeFailureDetails }] = await Promise.all([
-        import('@/sync/ops/actions/resolveActionExecutionFailureMessage'), import('@/utils/errors/alertActionFailure'),
+    const [{ presentActionExecutionFailure }, { presentActionExecutionResult }, { alertActionFailures, readSafeFailureDetails }] = await Promise.all([
+        import('@/sync/ops/actions/resolveActionExecutionFailureMessage'), import('@/sync/ops/actions/alertActionExecutionFailure'),
+        import('@/utils/errors/alertActionFailure'),
     ]);
     const failures: Parameters<typeof alertActionFailures>[0][number][] = [];
     for (const target of targets) {
@@ -72,7 +73,7 @@ export async function openCatalogAction(params: Readonly<{
     if (parsed.success && params.targetMode !== 'ask') {
         const result = await executeInput(parsed.data as Record<string, unknown>);
         if (result === null) return;
-        const { presentActionExecutionResult } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+        const { presentActionExecutionResult } = await import('@/sync/ops/actions/alertActionExecutionFailure');
         presentActionExecutionResult(result);
         return;
     }
@@ -98,7 +99,7 @@ export async function openCatalogAction(params: Readonly<{
             const result = await executeInput(candidate);
             if (result === null) return { ok: true };
             if (result.ok) {
-                const { presentActionExecutionResult } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+                const { presentActionExecutionResult } = await import('@/sync/ops/actions/alertActionExecutionFailure');
                 presentActionExecutionResult(result);
             }
             return result.ok ? { ok: true } : { ...result, code: result.errorCode, message: result.error };

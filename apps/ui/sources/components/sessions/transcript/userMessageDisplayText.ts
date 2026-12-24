@@ -71,7 +71,7 @@ function readHostOnboardingDisplayText(meta: unknown): string | null {
  * Pure user-text body preprocessing for session-title selectors and, through
  * `prepareUserTextMessageBody` in `messageDisplayText`, for everything a person reads. Kept separate
  * from failure presentation so store/state selectors do not pull presentation or modal graphs into
- * `storageStore`; a title leaves out why a check declined an Action.
+ * `storageStore`; the caller supplies the words for why a check declined an Action.
  */
 export function prepareUserTextMessageTitleBody(
     message: UserTextMessage,

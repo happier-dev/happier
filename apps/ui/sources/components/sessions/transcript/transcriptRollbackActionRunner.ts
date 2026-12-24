@@ -4,7 +4,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { readStoredSessionMessagesForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
 import { writeExistingSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
-import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { t } from '@/text';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import {

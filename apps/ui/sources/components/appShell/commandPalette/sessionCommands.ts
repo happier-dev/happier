@@ -1,7 +1,7 @@
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { CurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import { executeMountedCurrentUiContextCommand } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
-import { presentActionExecutionResult } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { presentActionExecutionResult } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { getSessionActionMetadata, resolveSessionActionTitle } from '@/components/sessions/actions/sessionActionMetadata';
 import type { InputTypePickerHostContext } from '@/components/sessions/actions/InputTypePickerHostProvider';
 import { openSessionCommandTarget } from '@/components/sessions/actions/openSessionCommandTarget';

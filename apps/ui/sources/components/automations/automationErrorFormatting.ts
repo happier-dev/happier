@@ -1,4 +1,4 @@
-import { AutomationApiError, isAutomationApiErrorCode } from '../../sync/api/automations/apiAutomationHttp';
+import { AutomationApiError, isAutomationApiErrorCode } from '../../sync/api/automations/automationApiError';
 import { t } from '@/text';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 

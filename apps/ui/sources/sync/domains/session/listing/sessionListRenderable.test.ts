@@ -1,3 +1,4 @@
+import { t } from '@/text';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -942,6 +943,17 @@ describe('buildSessionListRenderableFromSession', () => {
         }]);
 
         expect(renderable.metadata?.summaryText).toBe('QA detail/title/tool/turn-state audit 2026-07-01. Reply exactly QA_DETAIL_AUDIT_OK.');
+    });
+
+    it('says in words why a check declined an Action when that is the first message', () => {
+        const title = (message: string) => buildSessionListRenderableFromSession(createSessionFixture({ metadata: { path: '/repo', host: 'machine' } }), null, [{
+            kind: 'user-text', id: 'declined', localId: 'approval-result:artifact-1', createdAt: 1,
+            text: JSON.stringify({ actionId: 'browser.workspace.open', status: 'rejected',
+                execution: { executedAtMs: 2, ok: false, errorCode: 'action_interception_rejected', details: { message } } }),
+            meta: { happierProvenanceV1: { v: 1, kind: 'host', producer: 'sessionAction' } },
+        }]).metadata?.summaryText;
+        expect(title('command_failed')).toContain(t('workflows.problem.commandFailed'));
+        expect(title('The kitchen is closed.')).toContain('The kitchen is closed.');
     });
 
     it('treats terminal turn projection as authoritative over legacy thinking in renderable state', () => {

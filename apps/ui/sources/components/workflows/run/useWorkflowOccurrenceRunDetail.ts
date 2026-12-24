@@ -13,7 +13,7 @@ import { formatAutomationErrorMessage } from '@/components/automations/automatio
 import { readAutomationRunDetailConversationTrigger, type AutomationRunDetailRouteInspection } from '@/sync/domains/automations/automationRunDetailInspection';
 import type { WorkflowRunRouteTarget } from '@/sync/domains/workflows/workflowRunRoute';
 import { subscribeVisibleWorkflowRunListInvalidation } from '@/sync/domains/workflows/workflowRunListInvalidation';
-import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { executeOccurrenceRunAction } from './occurrenceRunActions';
 import { resolveWorkflowRunProblemPresentation } from '../presentation/workflowProblemPresentation';
 

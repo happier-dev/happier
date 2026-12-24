@@ -6,7 +6,7 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import { usePendingRows } from '@/components/artifacts/useArtifactRowActivity';
 import { confirmRemoveDiscussionFile } from '@/components/storage/storageConfirmations';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { readRegisteredDiscussionRepository } from '@/sync/ops/discussions/discussionRepositoryRegistry';
 import { t } from '@/text';
 

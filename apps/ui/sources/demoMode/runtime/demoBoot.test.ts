@@ -420,10 +420,10 @@ it('keeps recorded Machine vitals readable without a live watch', async () => {
     const connect = vi.spyOn(relay, 'resolveServerScopedMachineLiveStreamRelaySocket');
     const release = machineResourceStore.demand(machine);
     try {
-        // The Demo refuses the live watch, so the mounted reader settles from its one recorded read.
-        await vi.waitFor(() => expect(machineResourceStore.getState(machine)).toMatchObject({
+        await machineResourceStore.read(machine);
+        expect(machineResourceStore.getState(machine)).toMatchObject({
             status: 'ready', snapshot: { state: 'unavailable', sample: story.vitals.sample },
-        }));
+        });
         expect(connect).not.toHaveBeenCalled();
         expect(await watchMachineVitalsViaMachineRpc(machine)).toMatchObject({ ok: false, errorCode: 'demo_unavailable' });
     } finally {
@@ -514,11 +514,7 @@ it('serves F7 Action reads with their protocol results through the credential-fr
     const { readMachineAgentsForScope, refreshMachineAgents } = await import('@/agents/machineAgents/useMachineAgents');
     await refreshMachineAgents({ ...scope, machineId, accountLifetime: lifetime, agentId: 'claude' });
     expect(readMachineAgentsForScope(lifetime, machineId)).toMatchObject({
-        status: 'ready', agents: [
-            { agentId: 'claude', installed: true, state: 'ready' },
-            // The Demo's own ACP definition, listed beside the installed Agent.
-            { definitionId: 'northstar-review', installed: false },
-        ],
+        status: 'ready', agents: [{ agentId: 'claude', installed: true, state: 'ready' }],
     });
     const { renderHook } = await import('@/dev/testkit/hooks/renderHook');
     const { usePluginsAdministrationTarget } = await import('@/components/settings/plugins/model/usePluginsAdministrationTarget');
@@ -655,10 +651,8 @@ it('applies F8 preferences, Board positions and a plain Session only in the demo
     const space = readCollectionSpaceDefaultV1('sessionWork', storage.getState().settings);
     const spaceMembership = { spaceId: space.id, spaceSettingsTarget: scope };
     const placement = { folderId: null, tagIds: [] };
-    // A Session started in the default Space names no membership, so the Demo starts it as it stands.
-    expect(await prepareNewSessionSpaceMembership({ spaceMembership: null, organizationPlacement: placement, scope })).toEqual(placement);
-    await expect(prepareNewSessionSpaceMembership({ spaceMembership, organizationPlacement: placement, scope }))
-        .rejects.toThrow('demo_unavailable');
+    const organizationPlacement = await prepareNewSessionSpaceMembership({ spaceMembership, organizationPlacement: placement, scope });
+    expect(organizationPlacement).toEqual(placement);
     await expect(prepareNewSessionSpaceMembership({ spaceMembership: { ...spaceMembership, spaceId: 'unsupported' },
         organizationPlacement: placement, scope })).rejects.toThrow('demo_unavailable');
     await expect(prepareNewSessionSpaceMembership({ spaceMembership: { ...spaceMembership,
@@ -667,7 +661,7 @@ it('applies F8 preferences, Board positions and a plain Session only in the demo
     const result = await call('session.spawn_new', {
         executionTarget: { serverId: scope.serverId, machineId: story.plugins.machineId },
         directory: { kind: 'path', path: story.checkout.root }, title: 'Demo session',
-        organizationPlacement: { sectionId: placement.folderId, tagIds: placement.tagIds },
+        organizationPlacement: { sectionId: organizationPlacement.folderId, tagIds: organizationPlacement.tagIds },
         initialInput: { text: 'Start a new demo change' },
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
     });

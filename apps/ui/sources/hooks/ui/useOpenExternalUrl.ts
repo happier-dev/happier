@@ -7,11 +7,11 @@ export async function openExternalUrlWithFeedback(url: string, options?: Paramet
     if (!result.ok) {
         const { presentActionTurnedOffNoticeIfOff } = await import('@/sync/ops/actions/actionTurnedOffNotice');
         if (presentActionTurnedOffNoticeIfOff(result, 'links.openExternal')) return;
-        const { alertActionExecutionFailure } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+        const { alertActionExecutionFailure } = await import('@/sync/ops/actions/alertActionExecutionFailure');
         alertActionExecutionFailure(result, { fallbackMessage: t('connectedServices.oauthPaste.alerts.failedToOpenUrl') });
         return;
     }
-    const { presentActionExecutionResult } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+    const { presentActionExecutionResult } = await import('@/sync/ops/actions/alertActionExecutionFailure');
     presentActionExecutionResult(result);
 }
 

@@ -63,7 +63,7 @@ import type { SessionRowSectionMove, SessionRowSpaceMembership } from '../../use
 import { Icon } from '@/components/ui/icons/Icon';
 import { executeSessionTriage, readSessionTriageAgentStateVersion, type SessionTriageIntent, type SessionTriageTarget } from '@/components/sessions/actions/sessionTriage';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import { presentActionExecutionResult } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { presentActionExecutionResult } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { SESSION_ATTENTION_REMINDER_MENU_ID } from './sessionAttentionReminderAction';
 
 const executeRowAction = createFrontDoorActionExecute();

@@ -79,7 +79,7 @@ import { createActionExecuteFailureError, type ActionExecuteResult } from '@happ
 
 import type { InboxPluginSessionControlInvoker } from './useInboxPluginSessionControls';
 import { executeSessionTriage, type SessionTriageTarget } from '@/components/sessions/actions/sessionTriage';
-import { presentActionExecutionResult } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { presentActionExecutionResult } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { useInboxDiscussionSource } from './useInboxDiscussionSource';
 import { InboxExecutionRunSourceBoundary, useInboxExecutionRunSource } from './useInboxExecutionRunSource';
 import { InboxArtifactSourceBoundary, useInboxArtifactItems, type InboxArtifactSource } from './useInboxArtifactSource';

@@ -36,7 +36,8 @@ import { useActiveServerAccountScope, useStorage } from '@/sync/domains/state/st
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { UsagePooledValueDetails } from './plans/UsagePooledValueDetails';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { alertActionExecutionFailure, presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';

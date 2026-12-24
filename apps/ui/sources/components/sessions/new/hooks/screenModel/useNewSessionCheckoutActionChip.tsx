@@ -130,7 +130,7 @@ function buildPullRequestReviewStep(
                             });
                         if (!outcome.ok || isDeferredApprovalResult(outcome)) {
                             if (outcome.ok || !isActionApprovalDeclinedErrorCode(outcome.errorCode)) {
-                                const { presentActionExecutionResult } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+                                const { presentActionExecutionResult } = await import('@/sync/ops/actions/alertActionExecutionFailure');
                                 presentActionExecutionResult(outcome);
                             }
                             return;

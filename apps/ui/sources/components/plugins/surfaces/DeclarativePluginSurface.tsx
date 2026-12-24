@@ -918,7 +918,7 @@ export function DeclarativePluginSurface(props: Readonly<{
             const failure = readPluginSurfaceActionFailure(result);
             // The person's own No needs no notice; every other refusal of their press does.
             if (failure && !failure.diagnostics?.includes(PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE)) {
-                void import('@/sync/ops/actions/resolveActionExecutionFailureMessage')
+                void import('@/sync/ops/actions/alertActionExecutionFailure')
                     .then(({ alertActionExecutionFailure }) => alertActionExecutionFailure(failure));
             }
             pendingActionIdsRef.current.delete(pendingKey);

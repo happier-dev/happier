@@ -6,7 +6,7 @@ import { executeMountedCurrentUiContextCommand } from '@/components/appShell/cur
 import type { InputTypePickerHostContext } from './InputTypePickerHostProvider';
 import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areSessionAddressesEqual, sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
-import { presentActionExecutionResult } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { presentActionExecutionResult } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { t } from '@/text';
 import { readSessionActionCommandIdentity } from './sessionMenuCommands';
 import type { useNavigateToSession } from '@/hooks/session/useNavigateToSession';

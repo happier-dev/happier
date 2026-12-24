@@ -2,15 +2,12 @@ import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client'
 import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { describeAccountRoleSettingsStartRefusalV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
-import { presentDemoUnavailableNotice } from '@/components/ui/surfaces/demoUnavailablePresentation';
 import { VENDOR_HANDOFF_UNSUPPORTED } from '@happier-dev/agents';
-import type { ActionExecuteResult, ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { isDeferredApprovalResult } from '@happier-dev/protocol/actions/executor/resultProjection';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { INPUT_STOPPED_BEFORE_READ, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { SessionModelTransitionResultV1Schema } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
-import { Modal } from '@/modal';
 import { readPluginUiOpenSurfaceFailureReasonV1, type PluginUiActionFailureV1, type PluginUiActionFailurePresentationV1 } from '@happier-dev/protocol/plugins/ui/client';
-import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
+import { readSafeFailureDetails } from '@/utils/errors/actionFailureDetails';
 import { formatApprovalDecisionFailureLabel } from '@/components/approvals/approvalStatusLabel';
 import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import { readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
@@ -724,37 +721,4 @@ export function presentActionExecutionFailure(failure: PluginUiActionFailureV1, 
     return { reason: resolveActionExecutionFailureMessage(failure, fallbackMessage, options) ?? fallbackMessage,
         // The presenter currently owns one combined message; never infer a second instruction from code.
         nextStep: null, technicalDetails };
-}
-
-/** UI callbacks preserve typed refusals and distinguish pending approval from completion. */
-export function presentActionExecutionResult(result: ActionExecuteResult): void {
-    if (!result.ok) {
-        alertActionExecutionFailure(result);
-    } else if (isDeferredApprovalResult(result)) {
-        Modal.alert(t('toolView.approvalRequested.title'), t('toolView.approvalRequested.description'));
-    }
-}
-
-export function alertActionExecutionFailure(failure: PluginUiActionFailureV1, options?: FailurePresentationOptions & Readonly<{
-    fallbackMessage?: string;
-    title?: string;
-    recovery?: Parameters<typeof alertActionFailure>[0]['recovery'];
-    alert?: Parameters<typeof alertActionFailure>[1];
-}>): void {
-    if (isDemoUnavailable(failure)) {
-        presentDemoUnavailableNotice();
-        return;
-    }
-    alertActionFailure({
-        title: options?.title,
-        reason: presentActionExecutionFailure(failure, options?.fallbackMessage, options).reason,
-        code: failure.errorCode,
-        requestId: failure.requestId,
-        context: {
-            ...readSafeFailureDetails(failure.details),
-            ...(failure.effectAttempted === undefined ? {} : { effectAttempted: failure.effectAttempted }),
-        },
-        failureCause: failure.failureCause,
-        recovery: options?.recovery,
-    }, options?.alert);
 }

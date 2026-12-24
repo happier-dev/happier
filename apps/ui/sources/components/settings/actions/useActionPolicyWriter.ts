@@ -7,7 +7,7 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import { getStorage, useStorage } from '@/sync/domains/state/storageStore';
 import { getApprovalProfileCatalogRows } from '@/sync/engine/settings/approvalProfileCatalog';
 import { holdApprovalProfileDraft, readApprovalProfileDraft } from './profile/approvalProfileDrafts';
-import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { t } from '@/text';
 
 import { ACCOUNT_ACTION_SETTINGS_TARGET, resolveActionSettingsTargetWrite,

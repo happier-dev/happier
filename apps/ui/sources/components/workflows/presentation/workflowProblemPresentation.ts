@@ -16,7 +16,7 @@ import type { RoleEngineUnavailableDisplayV1 } from '@happier-dev/protocol/promp
 
 import type { PluginUiActionFailurePresentationV1, PluginUiActionFailureV1 } from '@happier-dev/protocol/plugins/ui/client';
 import type { TranslationKeyNoParams } from '@/text/i18n';
-import { isAutomationApiErrorCode } from '@/sync/api/automations/apiAutomationHttp';
+import { isAutomationApiErrorCode } from '@/sync/api/automations/automationApiError';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { isWorkflowOperationErrorCode, WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';

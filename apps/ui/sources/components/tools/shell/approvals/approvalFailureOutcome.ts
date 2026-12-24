@@ -23,7 +23,7 @@ import { FiniteCommandFailureDetailsV1Schema, MachineSetupFailureDetailsV1Schema
 import { OpenProjectRefusalV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { describeMachineSetupStoppedCommand } from '@/components/machines/setup/machineSetupReasonText';
 import { t } from '@/text';
-import { readRejectedInputFields } from '@/utils/errors/alertActionFailure';
+import { readRejectedInputFields } from '@/utils/errors/actionFailureDetails';
 import { resolveActionTitle } from '@/text/actionTitles';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { isWorkflowOperationErrorCode, WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
@@ -31,7 +31,7 @@ import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { resolveActionExecutionFailureMessage, resolveTeardownPreviewUnavailableMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { readSessionSpawnNewFailure, resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { resolveLocalServiceOutput, type LocalServiceOutputRecovery } from '@/sync/domains/local/services/serviceFailure';
-import { isApprovalDecisionStale, presentApprovalFailure, presentRecordedApprovalFailure } from './useApprovalDecisionHandler';
+import { isApprovalDecisionStale, presentApprovalFailure, presentRecordedApprovalFailure } from './approvalFailurePresentation';
 import { readConfidentialFillSettlement, resolveConfidentialFillOutcome } from '@/components/approvals/confidentialSecretApprovalModel';
 import type { TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 

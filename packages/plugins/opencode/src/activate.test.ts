@@ -312,15 +312,6 @@ describe('activate', () => {
     );
 
     expect(opened).toMatchObject({ send: session.send });
-    // OpenCode's ACP mode has no place of its own for them, so the host adds them to the prompt.
-    if (request.kind !== 'fork') await expect(runtime.sessions.open(
-      { ...request, startupInstructions: { v: 1, id: 'happier.coding_session_plan', revision: 1, instructions: 'Happier plan' } },
-      {
-        protocols: { acp: { open } },
-        services: { connectedAccounts: createUnboundConnectedAccounts() },
-      } as unknown as AgentSessionRuntimeContext,
-    )).rejects.toMatchObject({ code: 'agent_session_startup_instructions_unsupported' });
-    expect(open).toHaveBeenCalledOnce();
     await activation.dispose();
   });
 

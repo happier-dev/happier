@@ -4,7 +4,7 @@ import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExec
 import { BrowserBridgeInstallHostResultV1Schema, BrowserBridgeStatusResultV1Schema } from '@happier-dev/protocol/actions/browserBridgeActions';
 import { watchBrowserBridgeStatusViaMachineRpc } from '@/sync/domains/browser/control/machineRpc';
 import { subscribeMachineRpcRecovery } from '@/sync/runtime/orchestration/serverScopedRpc/subscribeMachineRpcRecovery';
-import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
 
 export type BrowserBridgeActionExecutor = (
     actionId: ActionId,

@@ -24,7 +24,7 @@ import { usePluginSurfaceDestinationNavigationBinding } from '@/components/plugi
 import type { Command } from '@/components/appShell/commandPalette/types';
 import { readCommandPaletteOptionCommand, type CommandPaletteOptionActions } from '@/components/appShell/commandPalette/buildCommandPaletteSelectionListSections';
 import { Modal } from '@/modal';
-import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { readSessionRecordingVisibility } from '@/sync/store/sessionRecordingVisibility';

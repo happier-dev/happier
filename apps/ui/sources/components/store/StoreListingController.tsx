@@ -62,7 +62,7 @@ import { presentBrowserExtensionInstallForm } from './submitBrowserExtensionMuta
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
-import { presentActionExecutionResult } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { presentActionExecutionResult } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { Modal } from '@/modal';
 import { StoreThemeListingController } from './StoreThemeListingController';
 import type { StoreThemeListingViewProps } from './storeThemeViewTypes';

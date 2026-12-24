@@ -181,8 +181,6 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   dialect?: OpenCodeServerDialect;
   providerModelId?: string;
   pinNativeAgent?: boolean;
-  /** Happier's own instructions for a Session, or null when it has none. A Run leaves them out. */
-  startupInstructions?: string | null;
   readManagedServiceSnapshot?: () => ManagedServiceSnapshot | null | undefined;
   mcpRegistration: Promise<OpenCodeMcpRegistrationResult>;
   mcpProjection: OpenCodeSessionMcpProjection;
@@ -2775,10 +2773,6 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       if (!state.providerSessionId) {
         throw new Error('OpenCode session open did not produce a provider session id');
       }
-      // A resumed conversation can still hold the ones of an earlier start.
-      if (params.startupInstructions || (params.startupInstructions === null && request.kind === 'resume')) {
-        await client.sessionSetInstructions({ sessionId: state.providerSessionId, instructions: params.startupInstructions });
-      }
       await publishOpenCodeProviderSessionId({
         ctx: params.ctx,
         providerSessionId: state.providerSessionId,
@@ -3020,7 +3014,6 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           sessionId: providerSessionId,
           text: prompt,
           ...(meta?.promptParts ? { parts: meta.promptParts } : {}),
-          ...(params.startupInstructions ? { system: params.startupInstructions } : {}),
           ...(modelForPrompt ? { model: modelForPrompt } : {}),
           ...(agentForPrompt ? { agent: agentForPrompt } : {}),
           ...(variantForPrompt ? { variant: variantForPrompt } : {}),
