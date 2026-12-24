@@ -2,7 +2,7 @@ import { createMcpCatalogPermissionChoiceV1 } from '@happier-dev/plugin-sdk/inte
 import { createOpenCodeChildTranscriptText } from './childTranscriptText.js';
 import { readOpenCodeNativeChildOutcome, type OpenCodeNativeChildStatus } from './nativeChildOutcome.js';
 import { isSessionModeSelectionUnavailable, readDistinctNativeForkChildSessionId, resolvePromptCacheLastUseAtMs, resolveUsageTokenCategories } from '@happier-dev/plugin-sdk/agents/runtime';
-import { isPluginError, parseTimestampMs, PluginError } from '@happier-dev/plugin-sdk';
+import { parseTimestampMs, PluginError } from '@happier-dev/plugin-sdk';
 import { randomUUID } from 'node:crypto';
 import { normalizeOpenCodePaidUsage } from '../../usage/paidUsage.js';
 import { isOpenCodeModelSelectable } from '../../models/eligibility.js';
@@ -10,7 +10,7 @@ import { buildOpenCodeModelCatalogFromProviders } from '../../preflight/models.j
 import { buildOpenCodeModesFromAgents } from '../../preflight/modes.js';
 import type { OpenCodeModelCatalogSnapshot, OpenCodeModeCatalogSnapshot, OpenCodePromptSendMeta } from './operations.js';
 import { publishOpenCodeNativeTodosWorkState } from '../workState.js';
-import type { ManagedServiceErrorCode, ManagedServiceSnapshot } from '@happier-dev/plugin-sdk/managed-services';
+import type { ManagedServiceSnapshot } from '@happier-dev/plugin-sdk/managed-services';
 import type { OpenCodeRuntimeTurnOperations } from './operations.js';
 import { readOpenCodeTurnCheckpoint } from './turnCheckpoint.js';
 import {
@@ -48,7 +48,7 @@ import {
   readOpenCodePermissionRequestId,
 } from './permissionBridge.js';
 import type { OpenCodePromptModel } from './promptConfig.js';
-import { OpenCodePromptIdentityUnresolvedError } from './promptSubmissionError.js';
+import { isOpenCodeInputRefusal, OpenCodePromptIdentityUnresolvedError } from './promptSubmissionError.js';
 import { normalizeOpenCodePromptConfigUpdate } from './promptConfig.js';
 import { maybeFailOnOpenCodeRetryStatus } from './retryFailure.js';
 import { createOpenCodeRetryProgress } from './retryProgress.js';
@@ -94,8 +94,7 @@ function readOpenCodeProviderErrorMessage(error: unknown): string {
 function isPromptRejectedBeforeProviderEffect(error: unknown): boolean {
   // OpenCode can persist the input before a server error interrupts the response.
   return (error instanceof OpenCodeServerHttpError && error.status >= 400 && error.status < 500)
-    // The host refuses an oversized request before it leaves this computer.
-    || (isPluginError(error) && error.code === ('plugin_managed_service_request_too_large' satisfies ManagedServiceErrorCode))
+    || isOpenCodeInputRefusal(error)
     || error instanceof OpenCodeMcpRegistrationError
     || error instanceof OpenCodeSkillIdentityError
     || error instanceof OpenCodeServerUnsupportedOperationError;
@@ -2857,6 +2856,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
             turnId: failedTurnId,
             emittedAtMs,
             unresolvedInputIds: custodyUnknown ? dispatchedInputIds : undefined,
+            inputRefused: isOpenCodeInputRefusal(error),
             issue: buildOpenCodeProviderErrorIssue({
               code: custodyUnknown ? 'opencode_prompt_submission_failed' : 'opencode_prompt_rejected',
               error,

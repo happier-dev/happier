@@ -435,18 +435,20 @@ it.each([['session', 'session'], ['executionRun', 'session'], ['session', 'raw']
   } finally { subscription.dispose(); await runtime.dispose(); }
 });
 
-it('sends the next message after one that was too large to leave this computer', async () => {
+it.each([
+  ['OpenCode refuses', new OpenCodeServerHttpError({ message: 'Attachment exceeds the limit', operation: 'server_request', status: 400 }), false],
+  ['is too large to leave this computer', new PluginError({ code: 'plugin_managed_service_request_too_large', message: 'too large' }), false],
+  ['meets a server that is not ready', new OpenCodeServerHttpError({ message: 'Too many requests', operation: 'server_request', status: 429 }), true],
+] as const)('sends the next message after one that %s', async (_case, failure, retryable) => {
   const client = createClientFixture();
-  client.sessionPromptImplementation.mockRejectedValueOnce(new PluginError({
-    code: 'plugin_managed_service_request_too_large', message: 'request body exceeds the limit',
-  }));
+  client.sessionPromptImplementation.mockRejectedValueOnce(failure);
   const runtime = createNativeSessionRuntimeForTest(await createStartedRuntime({ client }));
   const events: unknown[] = [];
   const subscription = runtime.watch(event => events.push(event));
   const send = (id: string) => runtime.send({ inputIds: [id], input: { text: id }, delivery: { kind: 'newTurn', turnId: `turn-${id}` } });
   try {
-    await expect(send('large')).resolves.toMatchObject({ status: 'rejected' });
-    expect(events).toContainEqual(expect.objectContaining({ kind: 'input-rejected' }));
+    await expect(send('refused')).resolves.toMatchObject({ status: 'rejected', retryable });
+    expect(events).toContainEqual(expect.objectContaining({ kind: 'input-rejected', retryable }));
     expect(events).not.toContainEqual(expect.objectContaining({ kind: 'input-custody-unknown' }));
     await expect(send('next')).resolves.toMatchObject({ status: 'admitted' });
   } finally { subscription.dispose(); await runtime.dispose(); }

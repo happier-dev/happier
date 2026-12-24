@@ -27,7 +27,7 @@ import {
   OpenCodePromptProjectionError,
 } from './promptParts.js';
 import { projectOpenCodeSessionConfiguration } from './promptConfig.js';
-import { OpenCodePromptIdentityUnresolvedError } from './promptSubmissionError.js';
+import { isOpenCodeInputRefusal, OpenCodePromptIdentityUnresolvedError } from './promptSubmissionError.js';
 import { createOpenCodeRuntimeDiagnostic as diagnostic, projectOpenCodeTurnCancellationCause, projectOpenCodeRuntimeIssueDiagnostic } from './openCodeRuntimeEvents.js';
 import type { OpenCodeActiveSkillsReaderRegistrar } from '../controls.js';
 import { OPEN_CODE_TURN_COMPLETION_FALLBACK_INTERVAL_MS } from './timeoutPolicy.js';
@@ -283,6 +283,8 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
     request: AgentSessionSendRequest;
     custody: 'pending' | 'accepted' | 'unknown' | 'rejected';
     providerInvocationStarted: boolean;
+    /** False once the message itself was refused, so it isn't shown as a passing outage. */
+    retryable: boolean;
     deferredRuntimeEvents: AgentSessionPreAdmissionBuffer<Readonly<{
       input: NativeEventInput;
       emittedAtMs: number;
@@ -322,7 +324,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
     pending.custody = custody;
     const outcome = custody === 'accepted' ? { kind: custody } as const
       : custody === 'unknown' ? { kind: custody, diagnostic: diagnostic(code, message, error) } as const
-        : { kind: custody, diagnostic: diagnostic(code, message, error), retryable: true } as const;
+        : { kind: custody, diagnostic: diagnostic(code, message, error), retryable: pending.retryable } as const;
     const replay = prepareReplay(pending.deferredRuntimeEvents, ({ input, emittedAtMs }) => publish(input, emittedAtMs));
     publishAgentSessionInputCustody(pending.request, outcome, publish, replay);
   };
@@ -332,6 +334,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
       request,
       custody: 'pending',
       providerInvocationStarted: false,
+      retryable: true,
       deferredRuntimeEvents: createAgentSessionPreAdmissionBuffer({
         turnId: request.delivery.turnId,
         readEvent: value => value.input,
@@ -377,6 +380,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
         }
       } else if (event.issue.code === 'opencode_runtime_startup_failed' || event.issue.code === 'opencode_prompt_rejected') {
         if (deferUntilCustody) {
+          deferUntilCustody.retryable = !event.inputRefused;
           publishInputCustody(
             deferUntilCustody,
             'rejected',
@@ -567,6 +571,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
       // The host releases a pre-start wait when a lost submission response already emitted its custody receipt.
       if (ownedPendingSend?.custody === 'unknown' && !identityUnproven) return { status: 'admitted' as const };
       if (ownedPendingSend) {
+        if (isOpenCodeInputRefusal(error)) ownedPendingSend.retryable = false;
         publishInputCustody(
           ownedPendingSend,
           identityUnproven ? 'unknown' : 'rejected',
@@ -587,7 +592,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
           error instanceof Error ? error.message : String(error),
           error,
         ),
-        retryable: error instanceof OpenCodePromptProjectionError ? false : custody !== 'unknown',
+        retryable: error instanceof OpenCodePromptProjectionError ? false : custody !== 'unknown' && ownedPendingSend?.retryable !== false,
       };
     } finally {
       if (ownedPendingSend) {

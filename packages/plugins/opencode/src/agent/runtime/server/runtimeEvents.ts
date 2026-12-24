@@ -51,6 +51,7 @@ export type OpenCodeRuntimeEvent =
       kind: 'turn-failed';
       issue: OpenCodeRuntimeIssue;
       unresolvedInputIds?: AgentSessionSendRequest['inputIds'];
+      inputRefused?: true;
       /** OpenCode's own record of the message this turn failed on: the message arrived. */
       providerUserMessageId?: string;
     }>)
