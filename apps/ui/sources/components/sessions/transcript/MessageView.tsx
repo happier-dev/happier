@@ -1,5 +1,6 @@
 import { TRANSCRIPT_STREAMING_SETTLE_DELAY_MS } from './transcriptSessionCommon';
 import { useOptionalSessionTranscriptSource, useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
+import { useTranscriptWorkflowRunAnswer } from '@/components/sessions/transcript/source/TranscriptWorkflowRunAnswer';
 import { sync } from '@/sync/sync';
 import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import * as React from "react";
@@ -350,6 +351,7 @@ function AppWorkflowMessageProvenanceAttribution(props: WorkflowMessageProvenanc
     useShallow(React.useCallback((state: StorageState) => {
       const run = runKey ? state.workflowRunsById[runKey] : undefined;
       return {
+        known: run !== undefined,
         title: run?.metadata?.kind === 'available' ? run.metadata.value.title : null,
         stepOrdinal: props.stepOrdinal ?? (runKey
           ? state.workflowRunInvocationsByRunId[runKey]?.factsById[props.invocationRecordId]?.stepOrdinal : undefined),
@@ -357,6 +359,7 @@ function AppWorkflowMessageProvenanceAttribution(props: WorkflowMessageProvenanc
     }, [props.invocationRecordId, props.stepOrdinal, runKey])),
     runScope,
   );
+  const { canOpen } = useTranscriptWorkflowRunAnswer(inScope ? props.runId : null, display.known);
   const source = display.title ?? t('message.provenanceWorkflow');
   const label = display.stepOrdinal === undefined
     ? t('message.provenanceFrom', { source })
@@ -366,7 +369,7 @@ function AppWorkflowMessageProvenanceAttribution(props: WorkflowMessageProvenanc
     return <MessageProvenanceAttributionLabel testID={testID} label={label} />;
   }
   return <WorkflowMessageProvenanceChip {...props} label={label}
-    onPress={() => transcriptSource.navigate?.(createWorkflowInvocationRoute(props.runId, props.invocationRecordId, serverId))} />;
+    onPress={canOpen ? () => transcriptSource.navigate?.(createWorkflowInvocationRoute(props.runId, props.invocationRecordId, serverId)) : undefined} />;
 }
 
 function WorkflowMessageProvenanceChip(props: WorkflowMessageProvenanceProps & Readonly<{ label: string; onPress?: () => void }>) {

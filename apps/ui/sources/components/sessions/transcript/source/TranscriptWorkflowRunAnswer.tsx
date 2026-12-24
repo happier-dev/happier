@@ -1,8 +1,9 @@
 import * as React from 'react';
 
 import { useWorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
-import { useStorage } from '@/sync/domains/state/storage';
+import { storage, useStorage } from '@/sync/domains/state/storage';
 import { readStoredSessionTranscriptForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
+import { readWorkflowTurnProvenance } from '@/sync/domains/session/input/readWorkflowTurnProvenance';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { exactWorkflowRunWindowId, filterValidWorkflowRunIds } from '@/sync/domains/workflows/workflowRunListActions';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
@@ -19,7 +20,8 @@ const TranscriptWorkflowRunAnswerContext = React.createContext<TranscriptWorkflo
 /**
  * A Run started from a shared Session belongs to the Session's owner, so another reader may not be able to open
  * it. In somebody else's Session this asks the Home once, through the exact Run window, for all Runs the
- * transcript names. Cards consume the answer; they never read or compare owners themselves.
+ * transcript names: started, finished, or behind its Workflow messages and turns. Cards, folds and chips
+ * consume the answer; they never read or compare owners themselves.
  */
 export function TranscriptWorkflowRunAnswerProvider(props: Readonly<{ children: React.ReactNode }>) {
     const source = useSessionTranscriptSource();
@@ -34,8 +36,19 @@ export function TranscriptWorkflowRunAnswerProvider(props: Readonly<{ children: 
     const address = asks ? normalizeSessionAddress(serverId, sessionId) : null;
     const notices = useStorage((state) => readStoredSessionTranscriptForAddress(state, address)?.latestWorkerUpdates?.workflow_run,
         { sessionMessages: address ? [address.sessionId] : [] });
-    const windowId = exactWorkflowRunWindowId([...(starts?.keys() ?? []), ...Object.keys(notices ?? {})]);
-    const runIds = React.useMemo(() => filterValidWorkflowRunIds([...(starts?.keys() ?? []), ...Object.keys(notices ?? {})]),
+    const prompts = useStorage((state) => readStoredSessionTranscriptForAddress(state, address)?.workflowPromptMessageIds,
+        { sessionMessages: address ? [address.sessionId] : [] });
+    const turns = source.useSessionTurns?.();
+    // A message keeps its Workflow for good, so only a changed membership is read again.
+    const injectedRunIds = React.useMemo(() => {
+        if (!asks) return [];
+        const messages = readStoredSessionTranscriptForAddress(storage.getState(), normalizeSessionAddress(serverId, sessionId))?.messagesById;
+        return [...[...(prompts ?? [])].map(id => readWorkflowTurnProvenance(messages?.[id])?.runId),
+            ...(turns ?? []).map(turn => turn.workflowInvocation?.runId)].filter(runId => runId !== undefined);
+    }, [asks, prompts, serverId, sessionId, turns]);
+    const named = [...(starts?.keys() ?? []), ...Object.keys(notices ?? {}), ...injectedRunIds];
+    const windowId = exactWorkflowRunWindowId(named);
+    const runIds = React.useMemo(() => filterValidWorkflowRunIds(named),
         // The window id is the sorted, deduplicated set: another notice about the same Runs changes nothing.
         // eslint-disable-next-line react-hooks/exhaustive-deps
         [windowId]);

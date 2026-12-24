@@ -296,7 +296,14 @@ afterEach(async () => {
 
 describe('a finished Workflow Run in the mounted transcript', () => {
     const runId = '0f2cf13d-4ad7-4f4b-b5e0-cc3b7dce7f11';
+    const foldedRunId = '1b1f7f2e-6c55-4a43-9a3e-0b6d5a1f2c22';
+    const messageRunId = '2c2f7f2e-6c55-4a43-9a3e-0b6d5a1f2c33';
     const storageRoute = '/v3/automations/runs/workflow-storage';
+
+    function stepMessage(id: string, seq: number, stepRunId: string): Message {
+        return { kind: 'user-text', id, seq, localId: null, createdAt: seq, text: `Prompt of ${id}`, meta: { happierProvenanceV1: { v: 2,
+            kind: 'workflow_invocation', runId: stepRunId, invocationRecordId: `${id}-record`, retired: true, stepOrdinal: '1' } } };
+    }
 
     async function openTranscript(reader: 'owner' | 'edit') {
         const serverId = await homes.addHome({ name: 'Shared Session', serverUrl: 'https://shared-run.test', accountId: 'reader' });
@@ -312,15 +319,20 @@ describe('a finished Workflow Run in the mounted transcript', () => {
             { kind: 'agent-event', id: 'finished', seq: 2, localId: null, createdAt: 2, event: { type: 'worker-update', update: {
                 v: 1, workerKind: 'workflow_run', workerId: runId, ownerState: 'succeeded', wake: 'finished', headline: 'Workflow succeeded',
                 result: 'The release is ready.', canInspect: true, transcriptPointer: { kind: 'workflow_run', runId } } } },
+            { kind: 'agent-text', id: 'folded-answer', seq: 3, localId: null, createdAt: 3, text: 'Step done.' },
+            stepMessage('named-step', 4, messageRunId),
         ];
-        const session = createSessionFixture({ id: 'shared-run', serverId, access: createSessionAccessFixture(reader) });
+        const session = createSessionFixture({ id: 'shared-run', serverId, access: createSessionAccessFixture(reader),
+            sessionTurns: { v: 1, sessionId: 'shared-run', updatedAt: 3, turns: [{ turnId: 'folded-turn', status: 'completed', startedAt: 3,
+                updatedAt: 3, terminalAt: 3, workflowInvocation: { runId: foldedRunId, invocationRecordId: 'folded-record' },
+                transcriptAnchors: { startUserMessageSeq: null, userMessageSeqs: [], startSeqInclusive: 3, endSeqInclusive: 3 } }] } });
         storage.setState({
             sessions: { [session.id]: session },
             sessionMessages: { [session.id]: { ...createSessionMessagesFixture({ messageIdsOldestFirst: messages.map(message => message.id),
                 messagesById: Object.fromEntries(messages.map(message => [message.id, message])), isLoaded: true }),
-                latestWorkerUpdates: buildLatestWorkerUpdates(messages) } },
+                latestWorkerUpdates: buildLatestWorkerUpdates(messages), workflowPromptMessageIds: new Set(['named-step']) } },
             profileScope: { serverId, accountId: 'reader' },
-            settings: { ...storage.getState().settings, experiments: true, featureToggles: { automations: true } },
+            settings: { ...storage.getState().settings, experiments: true, featureToggles: { automations: true }, transcriptGroupingMode: 'turns' },
         });
         const transcript = document.createElement('div');
         container = transcript;
@@ -335,11 +347,32 @@ describe('a finished Workflow Run in the mounted transcript', () => {
             await act(async () => { flushResizeObservers(); await vi.runOnlyPendingTimersAsync(); });
         }
         expect(transcript.textContent).toContain('The release is ready.');
-        return { opens: () => transcript.querySelectorAll('[data-testid="worker-update-inspect"]').length };
+        const chip = transcript.querySelector<HTMLElement>('[data-testid="transcript-provenance-attribution:named-step"]');
+        return {
+            opens: () => transcript.querySelectorAll('[data-testid="worker-update-inspect"]').length,
+            foldOpens: () => transcript.querySelectorAll(`[data-testid="workflow-run-fold-open:${foldedRunId}"]`).length,
+            folds: () => transcript.querySelectorAll(`[data-testid^="workflow-run-fold:${foldedRunId}"]`).length,
+            chip: { text: chip?.textContent, isLink: chip?.getAttribute('role') === 'link' },
+        };
     }
 
     it('shows the result without a way into a Run the Home does not list for this reader', async () => {
         expect((await openTranscript('edit')).opens()).toBe(0);
+        resetServerFeaturesClientForTests();
+    });
+
+    it('keeps the fold and the chip readable without a way into their Runs', async () => {
+        const reader = await openTranscript('edit');
+        expect(reader.folds()).toBeGreaterThan(0);
+        expect({ foldOpens: reader.foldOpens(), chip: reader.chip })
+            .toEqual({ foldOpens: 0, chip: { text: expect.stringMatching(/\S/u), isLink: false } });
+        resetServerFeaturesClientForTests();
+    });
+
+    it('keeps the fold\'s and the chip\'s way in for the Session\'s owner', async () => {
+        const reader = await openTranscript('owner');
+        expect(reader.foldOpens()).toBe(1);
+        expect(reader.chip.isLink).toBe(true);
         resetServerFeaturesClientForTests();
     });
 

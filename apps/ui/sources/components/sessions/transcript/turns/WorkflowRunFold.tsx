@@ -57,6 +57,7 @@ import { navigateWithBlurOnWeb } from '@/utils/platform/navigateWithBlurOnWeb';
 
 import { useTranscriptRowLayoutMutation } from '../measurement/TranscriptRowLayoutMutationContext';
 import { useSessionTranscriptSource } from '../source/SessionTranscriptSourceContext';
+import { useTranscriptWorkflowRunAnswer } from '../source/TranscriptWorkflowRunAnswer';
 import type { WorkflowOriginRunFold } from '../turnGrouping/workflowTranscriptTurns';
 
 type RunRow = ReturnType<typeof useWorkflowRun>;
@@ -156,9 +157,10 @@ export const WorkflowRunFold = React.memo(function WorkflowRunFold(
 
   const source = useSessionTranscriptSource();
   const runId = props.run.runId;
-  const open = React.useMemo(() => source.navigate === null ? null : () => {
+  const { canOpen } = useTranscriptWorkflowRunAnswer(runId, row !== null);
+  const open = React.useMemo(() => source.navigate === null || !canOpen ? null : () => {
     navigateWithBlurOnWeb(() => source.navigate?.(createWorkflowRunRoute(runId, props.serverId ?? source.serverId)));
-  }, [props.serverId, runId, source.navigate, source.serverId]);
+  }, [canOpen, props.serverId, runId, source.navigate, source.serverId]);
   const detail = row?.detail;
   const acceptedSource = detail?.acceptedContext.source;
   const catalogRef =
