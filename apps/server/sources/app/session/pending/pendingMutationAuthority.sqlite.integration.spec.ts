@@ -7,7 +7,7 @@ import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { registerSessionArchiveRoutes } from "@/app/api/routes/session/registerSessionArchiveRoutes";
 import { registerPublicShareOwnerRoutes } from "@/app/api/routes/share/registerPublicShareOwnerRoutes";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
-import { blockPendingDelivery, enqueuePendingMessage, markPendingActivationFailed } from "./pendingMessageService";
+import { blockPendingDelivery, discardPendingMessage, enqueuePendingMessage, markPendingActivationFailed } from "./pendingMessageService";
 
 const authentication = createPresentUserSessionAccessAuthentication();
 
@@ -68,11 +68,29 @@ describe("Session mutation transaction authority (SQLite)", () => {
             .toBe(operation === "unarchive");
     });
 
-    it("denies pending enqueue after the editor grant is revoked before transaction entry", async () => {
+    it("finishes an admitted pending enqueue after the editor grant is withdrawn and refuses the next one", async () => {
         const { editor, session, share } = await fixture();
+        const enqueue = () => enqueuePendingMessage({ actorUserId: editor.id, sessionId: session.id, localId: randomUUID(),
+            ciphertext: "cipher", requestedAction: { v: 1, kind: "enqueue" }, authentication });
         beforeNextTransaction(() => db.sessionGrant.delete({ where: { principalKind: 'account', id: share.id } }));
-        expect(await enqueuePendingMessage({ actorUserId: editor.id, sessionId: session.id, localId: randomUUID(), ciphertext: "cipher", requestedAction: { v: 1, kind: "enqueue" }, authentication })).toEqual({ ok: false, error: "session-not-found" });
-        expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id } })).toBe(0);
+        expect(await enqueue()).toMatchObject({ ok: true, didWrite: true });
+        expect(await enqueue()).toEqual({ ok: false, error: "session-not-found" });
+        expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id } })).toBe(1);
+    });
+
+    it("finishes an admitted pending discard after the editor grant is withdrawn and refuses the next one", async () => {
+        const { owner, editor, session, share } = await fixture();
+        const localIds = [randomUUID(), randomUUID()] as const;
+        for (const localId of localIds) {
+            expect(await enqueuePendingMessage({ actorUserId: owner.id, sessionId: session.id, localId,
+                ciphertext: "cipher", requestedAction: { v: 1, kind: "enqueue" }, authentication })).toMatchObject({ ok: true });
+        }
+        const discard = (localId: string) => discardPendingMessage({ actorUserId: editor.id, sessionId: session.id, localId, authentication });
+        beforeNextTransaction(() => db.sessionGrant.delete({ where: { principalKind: 'account', id: share.id } }));
+        expect(await discard(localIds[0])).toMatchObject({ ok: true });
+        expect(await discard(localIds[1])).toEqual({ ok: false, error: "session-not-found" });
+        expect((await db.sessionPendingMessage.findMany({ where: { sessionId: session.id }, orderBy: { position: "asc" } }))
+            .map(row => row.status)).toEqual(["discarded", "queued"]);
     });
 
     it("returns unavailable when owner activation settlement loses its Session before transaction entry", async () => {
@@ -100,7 +118,7 @@ describe("Session mutation transaction authority (SQLite)", () => {
         }
     });
 
-    it.each(["create", "update", "delete"] as const)("denies public-link %s when the owner Session disappears before transaction entry", async (operation) => {
+    it.each(["create", "update", "delete"] as const)("writes no public link on %s when the owner Session disappears before transaction entry", async (operation) => {
         const { owner, session } = await fixture();
         if (operation !== "create") {
             await db.publicSessionShare.create({
@@ -119,8 +137,8 @@ describe("Session mutation transaction authority (SQLite)", () => {
                     encryptedDataKey: Buffer.from([0, ...new Array(80).fill(1)]).toString("base64"),
                 } }),
             });
-            expect(response.statusCode, response.body).toBe(403);
-            expect(response.json()).toEqual({ error: "session_access_forbidden" });
+            expect(response.statusCode, response.body).toBe(operation === "delete" ? 404 : 400);
+            expect(response.json()).toEqual({ error: operation === "delete" ? "Share not found" : "session not found" });
         });
         expect(await db.session.count({ where: { id: session.id } })).toBe(0);
         expect(await db.publicSessionShare.count({ where: { sessionId: session.id } })).toBe(0);

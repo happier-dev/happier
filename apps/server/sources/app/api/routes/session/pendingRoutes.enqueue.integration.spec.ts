@@ -1,3 +1,4 @@
+import { posePortableDbProvider } from "@/app/api/testkit/dbMocks";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SESSION_AGENT_TRANSITION_DIVIDER_LOCAL_ID_PREFIX } from "@happier-dev/protocol";
@@ -29,13 +30,19 @@ vi.mock("@/app/session/pending/pendingMessageService", () => ({
     enqueuePendingMessage,
 }));
 vi.mock("@/app/events/eventRouter", () => ({
-    eventRouter: { emitUpdate },
+    eventRouter: { emitUpdate, announceSessionInputReplyChange: vi.fn() },
     buildPendingChangedUpdate,
 }));
-vi.mock("@/storage/db", () => ({
-    db: { session: { findUnique: sessionFindUnique }, sessionPendingMessage: { findMany: vi.fn(async () => []) } },
-}));
+vi.mock("@/storage/db", async () => {
+    const { createDbTransactionMock, createPortableTransactionFixture } = await import("@/app/api/testkit/dbMocks");
+    const reader = createPortableTransactionFixture({
+        session: { findUnique: sessionFindUnique, findMany: async () => [{ id: "inactive-session", ...await sessionFindUnique() }] },
+    });
+    return { db: createPortableTransactionFixture({ session: reader.session, $transaction: createDbTransactionMock(() => reader).transaction }) };
+});
 vi.mock("@/utils/keys/randomKeyNaked", () => ({ randomKeyNaked: () => "update-id" }));
+
+posePortableDbProvider();
 
 describe("sessionPendingRoutes (enqueue)", () => {
     beforeEach(() => {
@@ -513,7 +520,7 @@ describe("sessionPendingRoutes (enqueue)", () => {
             pendingVersion: 2,
             meaningfulActivityAt: createdAt,
             badgeAttentionChanged: false,
-            recipientCursors: [],
+            recipientCursors: [{ accountId: "owner", cursor: 1 }],
         });
         sessionFindUnique.mockRejectedValueOnce(new Error("publication projection unavailable"));
 

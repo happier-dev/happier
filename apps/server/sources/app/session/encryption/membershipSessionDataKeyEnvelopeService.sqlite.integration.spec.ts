@@ -29,6 +29,7 @@ import {
     type MembershipSessionDataKeyEnvelopeSubject,
 } from "./membershipSessionDataKeyEnvelopeService";
 
+import { createEnrolledE2eeFixtureAccount, sealSessionGrantEnvelopeFixture } from "@/testkit/accountEncryption";
 import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
 import { readCurrentAccountResourceRecipientsInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { applySessionDataKeyEnvelopes, readSessionDataKeyEnvelopePage } from "./sessionDataKeyEnvelopeService";
@@ -93,6 +94,24 @@ describe("Membership session data-key envelope history (SQLite)", () => {
         return { ...account, keys };
     }
 
+    /** An Account whose device published the signed recipient the Home hands out. */
+    async function enrolledAccount() {
+        const { id, openDataKey, content } = await createEnrolledE2eeFixtureAccount();
+        return { id, openDataKey, keys: { contentPublicKey: content.publicKey, contentSecretKey: content.secretKey } };
+    }
+
+    /** Seal a Session key for the page's recipient as the App does. */
+    async function sealFor(recipientAccountId: string, dataKey: Uint8Array) {
+        const { v: _version, ...envelope } = await sealSessionGrantEnvelopeFixture(recipientAccountId, dataKey);
+        return envelope;
+    }
+
+    /** The same sealed copy as the Home stores it. */
+    async function storedFor(recipientAccountId: string, dataKey: Uint8Array) {
+        const sealed = await sealFor(recipientAccountId, dataKey);
+        return { ...sealed, encryptedDataKey: Buffer.from(decodeBase64(sealed.encryptedDataKey)) };
+    }
+
     async function setupPendingAccount() {
         // An e2ee Account that has not finished publishing its content binding:
         // key presence is never inferred, so this is a whole-page stable state.
@@ -132,8 +151,11 @@ describe("Membership session data-key envelope history (SQLite)", () => {
      * `target` has just joined with the whole existing history.
      */
     async function history() {
+        return await historyFor(await enrolledAccount());
+    }
+
+    async function historyFor<Target extends Readonly<{ id: string }>>(target: Target) {
         const manager = await e2eeAccount();
-        const target = await e2eeAccount();
         const team = await db.team.create({ data: { name: crypto.randomUUID() } });
         const admitted = await inTx(async (tx) => ({
             manager: await admitTeamMemberInTx(tx, {
@@ -229,9 +251,7 @@ describe("Membership session data-key envelope history (SQLite)", () => {
                 recipientAccountId: target.id,
                 entries: [{
                     sessionId: granted.sessionId,
-                    encryptedDataKey: encodeBase64(seal(openedByCaller!, decodeBase64(
-                        page.contentKey.status === "available" ? page.contentKey.contentPublicKey : "",
-                    ))),
+                    ...await sealFor(page.recipientAccountId, openedByCaller!),
                 }],
             },
         });
@@ -240,10 +260,7 @@ describe("Membership session data-key envelope history (SQLite)", () => {
         const stored = await db.sessionDataKeyEnvelope.findUnique({ where: {
             sessionId_recipientAccountId: { sessionId: granted.sessionId, recipientAccountId: target.id },
         } });
-        const openedByTarget = openEncryptedDataKeyEnvelopeV1({
-            envelope: new Uint8Array(stored!.encryptedDataKey),
-            recipientSecretKeyOrSeed: target.keys.contentSecretKey,
-        });
+        const openedByTarget = await target.openDataKey(new Uint8Array(stored!.encryptedDataKey), "session");
         // The recipient recovers the same Session DEK; no transcript was re-encrypted.
         expect(openedByTarget).toEqual(granted.dataKey);
 
@@ -253,7 +270,7 @@ describe("Membership session data-key envelope history (SQLite)", () => {
 
     it("prepares an independently-horizoned Group Session through the same real crypto path", async () => {
         const manager = await e2eeAccount();
-        const target = await e2eeAccount();
+        const target = await enrolledAccount();
         const team = await db.team.create({ data: { name: crypto.randomUUID() } });
         const admitted = await inTx(async (tx) => ({
             manager: await admitTeamMemberInTx(tx, {
@@ -310,21 +327,18 @@ describe("Membership session data-key envelope history (SQLite)", () => {
                 recipientAccountId: target.id,
                 entries: [{
                     sessionId: session.id,
-                    encryptedDataKey: encodeBase64(seal(openedByManager!, target.keys.contentPublicKey)),
+                    ...await sealFor(target.id, openedByManager!),
                 }],
             },
         })).toEqual({ ok: true, appliedCount: 1 });
         const stored = await db.sessionDataKeyEnvelope.findUniqueOrThrow({ where: {
             sessionId_recipientAccountId: { sessionId: session.id, recipientAccountId: target.id },
         } });
-        expect(openEncryptedDataKeyEnvelopeV1({
-            envelope: new Uint8Array(stored.encryptedDataKey),
-            recipientSecretKeyOrSeed: target.keys.contentSecretKey,
-        })).toEqual(dataKey);
+        expect(await target.openDataKey(new Uint8Array(stored.encryptedDataKey), "session")).toEqual(dataKey);
     });
 
     it("wakes Session fanout for a rotated Account and repairs both fanout pages with the admitted fingerprint", async () => {
-        const { manager, target, team, subject } = await history();
+        const { manager, target, team, subject } = await historyFor(await e2eeAccount());
         const direct = await grantedSession(team, manager);
         const historical = await grantedSession(team, manager);
 
@@ -403,7 +417,7 @@ describe("Membership session data-key envelope history (SQLite)", () => {
         }
     });
 
-    it("atomically refuses a predecessor history page that would replace a protected OTHER tuple", async () => {
+    it("refuses a whole page of classical envelopes and keeps the protected tuple", async () => {
         const { manager, target, team, subject } = await history();
         const fresh = await grantedSession(team, manager);
         const protectedSession = await grantedSession(team, manager);
@@ -423,13 +437,13 @@ describe("Membership session data-key envelope history (SQLite)", () => {
                     sessionId, encryptedDataKey: encodeBase64(seal(dataKey, target.keys.contentPublicKey)),
                 })),
             },
-        })).toEqual({ ok: false, error: "recipient_changed" });
+        })).toEqual({ ok: false, error: "invalid_request" });
         expect(await db.sessionDataKeyEnvelope.count({ where: { sessionId: fresh.sessionId, recipientAccountId: target.id } })).toBe(0);
         const stored = await db.sessionDataKeyEnvelope.findUniqueOrThrow({ where: { sessionId_recipientAccountId: protectedTuple } });
         expect(new Uint8Array(stored.encryptedDataKey)).toEqual(protectedEnvelope);
     });
 
-    it("refuses a predecessor history page with a missing recipient tuple on a SELF-protected Session", async () => {
+    it("refuses a classical history page with a missing recipient tuple on a SELF-protected Session", async () => {
         const { manager, target, team, subject } = await history();
         const predecessor = await grantedSession(team, manager);
         const owner = await e2eeAccount();
@@ -456,7 +470,7 @@ describe("Membership session data-key envelope history (SQLite)", () => {
             request: { recipientAccountId: target.id, entries: [predecessor, protectedSession].map(({ sessionId, dataKey }) => ({
                 sessionId, encryptedDataKey: encodeBase64(seal(dataKey, target.keys.contentPublicKey)),
             })) },
-        })).toEqual({ ok: false, error: "recipient_changed" });
+        })).toEqual({ ok: false, error: "invalid_request" });
         expect(await db.sessionDataKeyEnvelope.count({ where: {
             recipientAccountId: target.id, sessionId: { in: [predecessor.sessionId, protectedSession.sessionId] },
         } })).toBe(0);
@@ -489,7 +503,7 @@ describe("Membership session data-key envelope history (SQLite)", () => {
             subject,
             request: { recipientAccountId: page.recipientAccountId, entries: [{
                 sessionId: hidden.id,
-                encryptedDataKey: encodeBase64(seal(tweetnacl.randomBytes(32), stranger.keys.contentPublicKey)),
+                ...await sealFor(page.recipientAccountId, tweetnacl.randomBytes(32)),
             }] },
         })).toEqual({ ok: false, error: "forbidden" });
     });
@@ -553,7 +567,7 @@ describe("Membership session data-key envelope history (SQLite)", () => {
         await db.sessionDataKeyEnvelope.create({ data: {
             sessionId: callerOwned.sessionId,
             recipientAccountId: target.id,
-            encryptedDataKey: Buffer.from(seal(callerOwned.dataKey, target.keys.contentPublicKey)),
+            ...await storedFor(target.id, callerOwned.dataKey),
         } });
 
         const peer = await e2eeAccount();
@@ -573,7 +587,7 @@ describe("Membership session data-key envelope history (SQLite)", () => {
             {
                 sessionId: peerOwned.id,
                 recipientAccountId: target.id,
-                encryptedDataKey: Buffer.from(seal(tweetnacl.randomBytes(32), target.keys.contentPublicKey)),
+                ...await storedFor(target.id, tweetnacl.randomBytes(32)),
             },
         ] });
 
@@ -618,7 +632,7 @@ describe("Membership session data-key envelope history (SQLite)", () => {
             subject,
             request: { recipientAccountId: pending.id, entries: [{
                 sessionId: granted.sessionId,
-                encryptedDataKey: encodeBase64(seal(tweetnacl.randomBytes(32), tweetnacl.box.keyPair().publicKey)),
+                ...await sealFor((await enrolledAccount()).id, tweetnacl.randomBytes(32)),
             }] },
         })).toEqual({ ok: false, error: "recipient_key_unavailable" });
         expect(await db.sessionDataKeyEnvelope.count({ where: { recipientAccountId: pending.id } })).toBe(0);
@@ -628,7 +642,7 @@ describe("Membership session data-key envelope history (SQLite)", () => {
         const { manager, target, team, subject, targetMembershipId } = await history();
         const first = await grantedSession(team, manager);
         const second = await grantedSession(team, manager);
-        const sealedFor = (dataKey: Uint8Array) => encodeBase64(seal(dataKey, target.keys.contentPublicKey));
+        const sealedFor = (dataKey: Uint8Array) => sealFor(target.id, dataKey);
         const patch = (request: unknown) => applyMembershipSessionDataKeyEnvelopes({
             actorAccountId: manager.id, subject, request, authentication,
         });
@@ -636,22 +650,22 @@ describe("Membership session data-key envelope history (SQLite)", () => {
 
         // Duplicate Session ids: the bounded page is rejected by its own contract.
         expect(await patch({ recipientAccountId: target.id, entries: [
-            { sessionId: first.sessionId, encryptedDataKey: sealedFor(first.dataKey) },
-            { sessionId: first.sessionId, encryptedDataKey: sealedFor(first.dataKey) },
+            { sessionId: first.sessionId, ...await sealedFor(first.dataKey) },
+            { sessionId: first.sessionId, ...await sealedFor(first.dataKey) },
         ] })).toEqual({ ok: false, error: "invalid_request" });
         expect(await targetTuples()).toBe(0);
 
         // One malformed entry cannot leave the page half prepared.
         expect(await patch({ recipientAccountId: target.id, entries: [
-            { sessionId: first.sessionId, encryptedDataKey: sealedFor(first.dataKey) },
-            { sessionId: second.sessionId, encryptedDataKey: encodeBase64(malformedEnvelope()) },
+            { sessionId: first.sessionId, ...await sealedFor(first.dataKey) },
+            { sessionId: second.sessionId, ...await sealedFor(second.dataKey), encryptedDataKey: encodeBase64(malformedEnvelope()) },
         ] })).toEqual({ ok: false, error: "invalid_request" });
         expect(await targetTuples()).toBe(0);
 
         // A valid page commits both.
         expect(await patch({ recipientAccountId: target.id, entries: [
-            { sessionId: first.sessionId, encryptedDataKey: sealedFor(first.dataKey) },
-            { sessionId: second.sessionId, encryptedDataKey: sealedFor(second.dataKey) },
+            { sessionId: first.sessionId, ...await sealedFor(first.dataKey) },
+            { sessionId: second.sessionId, ...await sealedFor(second.dataKey) },
         ] })).toEqual({ ok: true, appliedCount: 2 });
         const beforeRepair = await db.sessionDataKeyEnvelope.findUnique({ where: {
             sessionId_recipientAccountId: { sessionId: first.sessionId, recipientAccountId: target.id },
@@ -660,23 +674,20 @@ describe("Membership session data-key envelope history (SQLite)", () => {
         // `Prepare again` legitimately replaces a structurally valid tuple: the
         // ciphertext is randomized, so last valid write wins with no revision.
         expect(await patch({ recipientAccountId: target.id, entries: [
-            { sessionId: first.sessionId, encryptedDataKey: sealedFor(first.dataKey) },
+            { sessionId: first.sessionId, ...await sealedFor(first.dataKey) },
         ] })).toEqual({ ok: true, appliedCount: 1 });
         const afterRepair = await db.sessionDataKeyEnvelope.findUnique({ where: {
             sessionId_recipientAccountId: { sessionId: first.sessionId, recipientAccountId: target.id },
         } });
         expect(new Uint8Array(afterRepair!.encryptedDataKey))
             .not.toEqual(new Uint8Array(beforeRepair!.encryptedDataKey));
-        expect(openEncryptedDataKeyEnvelopeV1({
-            envelope: new Uint8Array(afterRepair!.encryptedDataKey),
-            recipientSecretKeyOrSeed: target.keys.contentSecretKey,
-        })).toEqual(first.dataKey);
+        expect(await target.openDataKey(new Uint8Array(afterRepair!.encryptedDataKey), "session")).toEqual(first.dataKey);
 
         // A provider reset keeps the membership id while replacing its Account.
         const replacement = await e2eeAccount();
         await db.teamMembership.update({ where: { id: targetMembershipId }, data: { accountId: replacement.id } });
         expect(await patch({ recipientAccountId: target.id, entries: [
-            { sessionId: second.sessionId, encryptedDataKey: sealedFor(second.dataKey) },
+            { sessionId: second.sessionId, ...await sealedFor(second.dataKey) },
         ] })).toEqual({ ok: false, error: "recipient_changed" });
         expect(await db.sessionDataKeyEnvelope.count({ where: { recipientAccountId: replacement.id } })).toBe(0);
 
@@ -684,7 +695,7 @@ describe("Membership session data-key envelope history (SQLite)", () => {
         await db.teamMembership.update({ where: { id: targetMembershipId }, data: { accountId: target.id } });
         await db.sessionGrant.deleteMany({ where: { principalKind: 'team', sessionId: second.sessionId } });
         expect(await patch({ recipientAccountId: target.id, entries: [
-            { sessionId: second.sessionId, encryptedDataKey: sealedFor(second.dataKey) },
+            { sessionId: second.sessionId, ...await sealedFor(second.dataKey) },
         ] })).toEqual({ ok: false, error: "forbidden" });
     });
 
@@ -766,9 +777,7 @@ describe("Membership session data-key envelope history (SQLite)", () => {
         });
         const entries = [{
             sessionId: granted.sessionId,
-            encryptedDataKey: encodeBase64(seal(openedByCaller!, decodeBase64(
-                page.contentKey.status === "available" ? page.contentKey.contentPublicKey : "",
-            ))),
+            ...await sealFor(page.recipientAccountId, openedByCaller!),
         }];
         expect(await applyMembershipSessionDataKeyEnvelopes({
             actorAccountId: manager.id, authentication: unqualified, subject,
@@ -812,9 +821,7 @@ describe("Membership session data-key envelope history (SQLite)", () => {
         expect(openedByCaller).toEqual(granted.dataKey);
         const entries = [{
             sessionId: granted.sessionId,
-            encryptedDataKey: encodeBase64(seal(openedByCaller!, decodeBase64(
-                page.contentKey.status === "available" ? page.contentKey.contentPublicKey : "",
-            ))),
+            ...await sealFor(page.recipientAccountId, openedByCaller!),
         }];
 
         // Only the subject membership disappears after the caller read its work.

@@ -10,6 +10,7 @@ import { createPresentUserSessionAccessAuthentication } from "@/app/session/acce
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { pauseSqliteRequest } from "@/testkit/observeSqliteRequests";
 import { holdSqliteWriteLock } from "@/testkit/sqliteWriteLock";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 
@@ -49,7 +50,6 @@ describe("Session SystemRecords read snapshots on SQLite", () => {
     });
 
     it('finishes the admitted SystemRecord read and refuses the next read after share revocation', async () => {
-        const { withSqliteReadSnapshot } = await import('@/storage/prisma');
         const owner = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'plain' } });
         const collaborator = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'plain' } });
         const session = await db.session.create({ data: { accountId: owner.id, tag: 'record-revocation', encryptionMode: 'plain', metadata: '{}' } });
@@ -64,20 +64,8 @@ describe("Session SystemRecords read snapshots on SQLite", () => {
         const params = { actorUserId: collaborator.id, sessionId: session.id, authentication, address };
         expect(await readSessionSystemRecordV1(params)).toMatchObject({ ok: true,
             record: { content: { t: 'plain', v: { synopsis: 'private record' } } } });
-        const reader = await withSqliteReadSnapshot(async tx => tx);
-        const delegate = reader.sessionSystemRecord;
-        const original = delegate.findFirst.bind(delegate);
-        let enter!: () => void;
-        let resume!: () => void;
-        const reached = new Promise<void>(resolve => { enter = resolve; });
-        const release = new Promise<void>(resolve => { resume = resolve; });
-        let paused = false;
-        // Instrument only the real storage boundary, after the policy's admission reads.
-        Object.defineProperty(delegate, 'findFirst', { configurable: true, writable: true,
-            value: async (...args: Parameters<typeof original>) => {
-                if (!paused) { paused = true; enter(); await release; }
-                return await original(...args);
-            } });
+        const { reached, release: resume, restore } = pauseSqliteRequest(request =>
+            request.model === 'SessionSystemRecord' && request.action === 'findFirst');
         const response = readSessionSystemRecordV1(params);
         try {
             expect(await Promise.race([reached.then(() => 'barrier'), response.then(() => 'response')])).toBe('barrier');
@@ -88,30 +76,18 @@ describe("Session SystemRecords read snapshots on SQLite", () => {
             expect(result).toMatchObject({ ok: true, record: { content: { t: 'plain', v: { synopsis: 'private record' } } } });
         } finally {
             resume(); await response;
-            Object.defineProperty(delegate, 'findFirst', { configurable: true, writable: true, value: original });
+            restore();
         }
     });
 
     it('retains the admitted V1 record mode and rejects a mismatched mode on the next read', async () => {
-        const { withSqliteReadSnapshot } = await import('@/storage/prisma');
         const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'plain' } });
         const session = await db.session.create({ data: { accountId: account.id, tag: 'record-mode-currentness', encryptionMode: 'plain', metadata: '{}' } });
         const address = { owner: 'host', namespace: 'memory', kind: 'synopsis.v1', localId: 'mode-currentness' } satisfies SessionSystemRecordAddress;
         const params = { actorUserId: account.id, sessionId: session.id, authentication: createPresentUserSessionAccessAuthentication(), address };
         expect((await upsertSessionSystemRecordV1({ ...params, content: { t: 'plain', v: { v: 1, seqTo: 1, updatedAtMs: 1, synopsis: 'private plain bytes' } }, expectedRevision: null })).ok).toBe(true);
-        const reader = await withSqliteReadSnapshot(async tx => tx);
-        const delegate = reader.sessionSystemRecord;
-        const original = delegate.findFirst.bind(delegate);
-        let enter!: () => void;
-        let resume!: () => void;
-        const reached = new Promise<void>(resolve => { enter = resolve; });
-        const release = new Promise<void>(resolve => { resume = resolve; });
-        let paused = false;
-        Object.defineProperty(delegate, 'findFirst', { configurable: true, writable: true,
-            value: async (...args: Parameters<typeof original>) => {
-                if (!paused) { paused = true; enter(); await release; }
-                return await original(...args);
-            } });
+        const { reached, release: resume, restore } = pauseSqliteRequest(request =>
+            request.model === 'SessionSystemRecord' && request.action === 'findFirst');
         const response = readSessionSystemRecordV1(params);
         try {
             expect(await Promise.race([reached.then(() => 'barrier'), response.then(() => 'response')])).toBe('barrier');
@@ -122,12 +98,11 @@ describe("Session SystemRecords read snapshots on SQLite", () => {
             expect(result).toMatchObject({ ok: true, record: { content: { t: 'plain', v: { synopsis: 'private plain bytes' } } } });
         } finally {
             resume(); await response;
-            Object.defineProperty(delegate, 'findFirst', { configurable: true, writable: true, value: original });
+            restore();
         }
     });
 
     it('finishes the admitted runtime-principal record and refuses the next read after its binding changes', async () => {
-        const { withSqliteReadSnapshot } = await import('@/storage/prisma');
         const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'plain' } });
         const session = await db.session.create({ data: { accountId: account.id, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
         const machineId = crypto.randomUUID();
@@ -152,19 +127,8 @@ describe("Session SystemRecords read snapshots on SQLite", () => {
                     accountId: account.id, activationId: activation.id, sessionId: session.id, machineId,
                     installationId, installationPublicKey, creatorTokenEpoch: account.tokenEpoch } } };
         expect(await readSessionSystemRecordV1(params)).toMatchObject({ ok: true, record: { content: { t: 'plain', v: { synopsis: 'runtime private record' } } } });
-        const reader = await withSqliteReadSnapshot(async tx => tx);
-        const delegate = reader.sessionSystemRecord;
-        const original = delegate.findFirst.bind(delegate);
-        let enter!: () => void;
-        let resume!: () => void;
-        const reached = new Promise<void>(resolve => { enter = resolve; });
-        const release = new Promise<void>(resolve => { resume = resolve; });
-        let paused = false;
-        Object.defineProperty(delegate, 'findFirst', { configurable: true, writable: true,
-            value: async (...args: Parameters<typeof original>) => {
-                if (!paused) { paused = true; enter(); await release; }
-                return await original(...args);
-            } });
+        const { reached, release: resume, restore } = pauseSqliteRequest(request =>
+            request.model === 'SessionSystemRecord' && request.action === 'findFirst');
         const response = readSessionSystemRecordV1(params);
         try {
             expect(await Promise.race([reached.then(() => 'barrier'), response.then(() => 'response')])).toBe('barrier');
@@ -175,7 +139,7 @@ describe("Session SystemRecords read snapshots on SQLite", () => {
             expect(result).toMatchObject({ ok: true, record: { content: { t: 'plain', v: { synopsis: 'runtime private record' } } } });
         } finally {
             resume(); await response;
-            Object.defineProperty(delegate, 'findFirst', { configurable: true, writable: true, value: original });
+            restore();
         }
     });
 

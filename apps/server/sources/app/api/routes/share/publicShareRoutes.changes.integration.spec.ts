@@ -58,7 +58,7 @@ describe("publicShareRoutes (AccountChange integration)", () => {
             initFiles: false,
             env: {
                 HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test',
-                HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.example.test',
+                HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.other.test',
                 HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOW_TEST_RATE_LIMIT_CHECKER: '1',
             },
         });

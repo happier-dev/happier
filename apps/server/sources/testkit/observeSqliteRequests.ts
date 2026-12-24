@@ -22,6 +22,35 @@ export function observeSqliteRequests(observer: RequestObserver): () => void {
     return observePrismaRequests(db, observer);
 }
 
+/** Whether a request's own arguments select this column or relation. */
+export function selectsField(request: ObservedPrismaRequest, field: string): boolean {
+    const select = (request.args as Readonly<{ select?: Readonly<Record<string, unknown>> }> | undefined)?.select;
+    return Boolean(select?.[field]);
+}
+
+/**
+ * Hold the first matching database request of a running operation, so a test can commit a change
+ * at that exact point. Every read snapshot owns its own delegates, so this waits at the request
+ * boundary they share. `after` holds once the rows were read.
+ */
+export function pauseSqliteRequest(
+    matches: (request: ObservedPrismaRequest) => boolean,
+    when: "before" | "after" = "before",
+): Readonly<{ reached: Promise<void>; release: () => void; restore: () => void }> {
+    let enter!: () => void;
+    let release!: () => void;
+    const reached = new Promise<void>(resolve => { enter = resolve; });
+    const released = new Promise<void>(resolve => { release = resolve; });
+    let paused = false;
+    const stop = observeSqliteRequests({ [when]: async (request: ObservedPrismaRequest) => {
+        if (paused || !matches(request)) return;
+        paused = true;
+        enter();
+        await released;
+    } });
+    return { reached, release, restore: () => { release(); stop(); } };
+}
+
 function observeRequestHandler(handler: unknown, observer: RequestObserver): () => void {
     if (!handler || typeof handler !== "object") throw new Error("Missing Prisma request handler");
     const prototype: object = Object.getPrototypeOf(handler);

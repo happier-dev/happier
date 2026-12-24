@@ -19,7 +19,7 @@ import { listSessionsForAccount } from "./service";
 import { createV2SessionListServerTiming } from "./timing";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { registerSessionListingRoutes } from "@/app/api/routes/session/registerSessionListingRoutes";
-import { withSqliteReadSnapshot } from "@/storage/prisma";
+import { pauseSqliteRequest, selectsField } from "@/testkit/observeSqliteRequests";
 import { setAccountFollowRule, removeAccountFollowRule } from '@/app/session/follow/accountFollowRuleService';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { applySessionTurnMutation } from '@/app/session/sessionWriteService';
@@ -272,22 +272,9 @@ describe("Manager listing (SQLite)", () => {
             rowRepresentabilityWhere: {}, timing: createV2SessionListServerTiming({}),
         });
         expect((await read())?.sessions.map(row => row.id)).toEqual([lead.id]);
-        const reader = await withSqliteReadSnapshot(async tx => tx);
-        const delegate = reader.session;
-        const original = delegate.findMany.bind(delegate);
-        let enter!: () => void;
-        let resume!: () => void;
-        const reached = new Promise<void>(resolve => { enter = resolve; });
-        const release = new Promise<void>(resolve => { resume = resolve; });
-        let reportReads = 0;
-        Object.defineProperty(delegate, 'findMany', { configurable: true, writable: true,
-            value: async (...args: Parameters<typeof original>) => {
-                const rows = await original(...args);
-                if (args[0]?.select?.runtimeActivityState && !args[0]?.select?.metadataVersion && ++reportReads === 1) {
-                    enter(); await release;
-                }
-                return rows;
-            } });
+        const { reached, release: resume, restore } = pauseSqliteRequest(request =>
+            request.model === 'Session' && request.action === 'findMany' && selectsField(request, 'runtimeActivityState')
+            && !selectsField(request, 'metadataVersion'), 'after');
         const response = read();
         try {
             expect(await Promise.race([reached.then(() => 'barrier'), response.then(() => 'response')])).toBe('barrier');
@@ -298,7 +285,7 @@ describe("Manager listing (SQLite)", () => {
             expect((await read())?.sessions).toEqual([]);
         } finally {
             resume(); await response;
-            Object.defineProperty(delegate, 'findMany', { configurable: true, writable: true, value: original });
+            restore();
         }
     });
 
@@ -308,20 +295,8 @@ describe("Manager listing (SQLite)", () => {
         const share = await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: lead.id, createdByAccountId: owner.id,
             accountId: viewer.id, accessLevel: 'admin', canApprovePermissions: true } });
         expect((await list(viewer.id, lead.id))?.sessions[0]?.effectiveAccess).toMatchObject({ level: 'admin' });
-        const reader = await withSqliteReadSnapshot(async tx => tx);
-        const delegate = reader.session;
-        const original = delegate.findMany.bind(delegate);
-        let enter!: () => void;
-        let resume!: () => void;
-        const reached = new Promise<void>(resolve => { enter = resolve; });
-        const release = new Promise<void>(resolve => { resume = resolve; });
-        let paused = false;
-        Object.defineProperty(delegate, 'findMany', { configurable: true, writable: true,
-            value: async (...args: Parameters<typeof original>) => {
-                const rows = await original(...args);
-                if (!paused && args[0]?.select?.metadataVersion) { paused = true; enter(); await release; }
-                return rows;
-            } });
+        const { reached, release: resume, restore } = pauseSqliteRequest(request =>
+            request.model === 'Session' && request.action === 'findMany' && selectsField(request, 'metadataVersion'), 'after');
         const response = list(viewer.id, lead.id);
         try {
             expect(await Promise.race([reached.then(() => 'barrier'), response.then(() => 'response')])).toBe('barrier');
@@ -335,7 +310,7 @@ describe("Manager listing (SQLite)", () => {
             expect(captured?.sessions[0]?.share).toEqual({ accessLevel: 'admin', canApprovePermissions: true });
         } finally {
             resume(); await response;
-            Object.defineProperty(delegate, 'findMany', { configurable: true, writable: true, value: original });
+            restore();
         }
     });
 
@@ -356,22 +331,9 @@ describe("Manager listing (SQLite)", () => {
             const warm = await app.inject(request);
             expect(warm.statusCode, warm.body).toBe(200);
             expect(warm.json().session).toMatchObject({ managedSessions: { total: 1, needsYou: 1 } });
-            const reader = await withSqliteReadSnapshot(async tx => tx);
-            const delegate = reader.session;
-            const original = delegate.findMany.bind(delegate);
-            let enter!: () => void;
-            let resume!: () => void;
-            const reached = new Promise<void>(resolve => { enter = resolve; });
-            const release = new Promise<void>(resolve => { resume = resolve; });
-            let paused = false;
-            Object.defineProperty(delegate, 'findMany', { configurable: true, writable: true,
-                value: async (...args: Parameters<typeof original>) => {
-                    const rows = await original(...args);
-                    if (!paused && args[0]?.select?.runtimeActivityState && !args[0]?.select?.metadataVersion) {
-                        paused = true; enter(); await release;
-                    }
-                    return rows;
-                } });
+            const { reached, release: resume, restore } = pauseSqliteRequest(request =>
+                request.model === 'Session' && request.action === 'findMany' && selectsField(request, 'runtimeActivityState')
+                && !selectsField(request, 'metadataVersion'), 'after');
             const response = app.inject(request);
             try {
                 expect(await Promise.race([reached.then(() => 'barrier'), response.then(() => 'response')])).toBe('barrier');
@@ -386,7 +348,7 @@ describe("Manager listing (SQLite)", () => {
                 expect(captured.json().session).toMatchObject({ id: lead.id, managedSessions: { total: 1, needsYou: 1 } });
             } finally {
                 resume(); await response;
-                Object.defineProperty(delegate, 'findMany', { configurable: true, writable: true, value: original });
+                restore();
             }
         });
     });
