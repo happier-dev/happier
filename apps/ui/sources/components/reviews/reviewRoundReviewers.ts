@@ -1,6 +1,8 @@
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import type { ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import type { ReviewArtifactV1, ReviewRoundReviewerOutcomeV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { collectReviewRoundOutcomes } from '@happier-dev/protocol/actions/executor/review/settlement';
+import { projectReviewRoundReviewerOutcomeV1, type ReviewArtifactV1, type ReviewRoundReviewerOutcomeV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { isTerminalWorkflowInvocationLifecycleV1, type WorkflowInvocationDetailV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readReviewReviewerSlotV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -325,6 +327,45 @@ export function reviewCommentEngineName(engineId: string, index: number): string
 }
 
 /**
+ * The reviewers of a running round that already ended. A running round stores only its Workflow run, so this reads that
+ * run's own steps: the composed Review names each reviewer's step by its reviewer id (`buildReviewStepsWorkflowV1`), and
+ * the step's receipts say how it ended through the owners the round settles with. A reviewer without an ended step is absent.
+ */
+export function projectEndedRoundReviewers(
+  reviewId: string, round: ReviewRound, invocations: readonly WorkflowInvocationDetailV1[],
+): ReadonlyMap<string, ReviewRoundReviewerOutcomeV1> {
+  const ended = new Map<string, ReviewRoundReviewerOutcomeV1>();
+  for (const reviewerId of round.reviewerIds) {
+    // A retried step leaves its earlier attempts superseded; the remaining one speaks for the reviewer.
+    const step = invocations.find(invocation => invocation.progress.invocationPath.blockId === reviewerId
+      && invocation.index.lifecycle !== 'superseded');
+    if (!step || step.index.lifecycle === 'skipped' || !isTerminalWorkflowInvocationLifecycleV1(step.index.lifecycle)) continue;
+    const { result, execution } = step.progress;
+    ended.set(reviewerId, projectReviewRoundReviewerOutcomeV1(reviewerId, round, {
+      outcome: step.index.lifecycle === 'cancelled' ? 'cancelled' : 'completed',
+      reviewerOutcomes: collectReviewRoundOutcomes({ reviewRound: { reviewId, roundOrdinal: round.ordinal },
+        reviewerResults: [result ?? (execution?.kind === 'action' ? execution.output : undefined)] }) }));
+  }
+  return ended;
+}
+
+/** One reviewer's recorded result as the page reads it. */
+function endedReviewer(reviewer: ReviewRoundReviewerOutcomeV1, identity: ReturnType<typeof reviewRoundReviewerIdentity>): ReviewRoundReviewer {
+  return {
+    reviewerId: reviewer.reviewerId, ...identity,
+    // A stopped reviewer's outcome already says so; it has no further cause and no failure.
+    outcome: reviewer.outcome, reason: reviewer.outcome === 'cancelled' ? null : reviewRoundReviewerReasonWords(reviewer.reason),
+    // The outer refusal keeps the Agent's own typed cause beside it, for the row's Details, unless it names the same code.
+    ...(reviewer.reason?.errorCode && reviewer.reason.run !== 'cancelled' ? { failure: readActionFailureEnvelope({ ...reviewer.reason, ok: false,
+      ...(reviewer.reason.runtimeIssue && reviewer.reason.runtimeIssue.code !== reviewer.reason.errorCode ? { details: {
+        ...(typeof reviewer.reason.details === 'object' && reviewer.reason.details !== null ? reviewer.reason.details : {}),
+        errorCode: reviewer.reason.runtimeIssue.code } } : {}) }) ?? undefined } : {}),
+    runId: reviewer.runId, startedAt: reviewer.startedAt, finishedAt: reviewer.finishedAt,
+    findingsCount: null, run: null,
+  };
+}
+
+/**
  * Settlement owns individual results and timing. Continued executions can outlive a round, so their current state
  * supplies progress only while the round is open. Older settled rounds keep names without inventing individual facts.
  */
@@ -333,6 +374,8 @@ export function projectReviewRoundReviewers(
   reads: ReadonlyMap<string, ReviewRoundReviewerRead> | undefined,
   /** The whole Review's roster (`reviewRosterOf`), so names stay the same across rounds; this round alone otherwise. */
   roster?: NamedRound,
+  /** The running round's reviewers that already ended, from its Workflow run (`projectEndedRoundReviewers`). */
+  ended?: ReadonlyMap<string, ReviewRoundReviewerOutcomeV1>,
 ): readonly ReviewRoundReviewer[] {
   if (round.state !== 'running') {
     if (round.reviewerOutcomes === undefined) return round.reviewerIds.map(reviewerId => ({
@@ -342,28 +385,20 @@ export function projectReviewRoundReviewers(
     const named = reviewRosterOf([{ reviewerIds: round.reviewerOutcomes.map(reviewer => reviewer.reviewerId),
       reviewerDisplayNames: round.reviewerDisplayNames, reviewerAgentIds: round.reviewerAgentIds,
       reviewerEngineIds: round.reviewerEngineIds, reviewerOutcomes: round.reviewerOutcomes }]);
-    return round.reviewerOutcomes.map(reviewer => ({
-      reviewerId: reviewer.reviewerId, ...reviewRoundReviewerIdentity(named, reviewer.reviewerId, roster ?? named),
-      // A stopped reviewer's outcome already says so; it has no further cause and no failure.
-      outcome: reviewer.outcome, reason: reviewer.outcome === 'cancelled' ? null : reviewRoundReviewerReasonWords(reviewer.reason),
-      // The outer refusal keeps the Agent's own typed cause beside it, for the row's Details, unless it names the same code.
-      ...(reviewer.reason?.errorCode && reviewer.reason.run !== 'cancelled' ? { failure: readActionFailureEnvelope({ ...reviewer.reason, ok: false,
-        ...(reviewer.reason.runtimeIssue && reviewer.reason.runtimeIssue.code !== reviewer.reason.errorCode ? { details: {
-          ...(typeof reviewer.reason.details === 'object' && reviewer.reason.details !== null ? reviewer.reason.details : {}),
-          errorCode: reviewer.reason.runtimeIssue.code } } : {}) }) ?? undefined } : {}),
-      runId: reviewer.runId, startedAt: reviewer.startedAt, finishedAt: reviewer.finishedAt,
-      findingsCount: null, run: null,
-    }));
+    return round.reviewerOutcomes.map(reviewer =>
+      endedReviewer(reviewer, reviewRoundReviewerIdentity(named, reviewer.reviewerId, roster ?? named)));
   }
   // Reviewer runs only: a running round may also carry its Workflow run, which is no reviewer's.
   const executions = round.runs.filter(run => run.kind === 'execution');
   return round.reviewerIds.map((reviewerId, index) => {
+    const own = ended?.get(reviewerId);
+    if (own) return endedReviewer(own, reviewRoundReviewerIdentity(round, reviewerId, roster));
     const reference = executions[index];
     const read = reference?.kind === 'execution' ? reads?.get(reference.runId) ?? null : null;
     const status = read?.run?.status ?? null;
-    const ended: ReviewRoundReviewerOutcome | null = status === null || status === 'running' ? null
+    const settled: ReviewRoundReviewerOutcome | null = status === null || status === 'running' ? null
       : status === 'succeeded' ? 'completed' : status === 'cancelled' ? 'cancelled' : 'failed';
-    return { reviewerId, ...reviewRoundReviewerIdentity(round, reviewerId, roster), outcome: ended ?? 'running', reason: null,
+    return { reviewerId, ...reviewRoundReviewerIdentity(round, reviewerId, roster), outcome: settled ?? 'running', reason: null,
       runId: reference?.runId, startedAt: read?.run?.startedAtMs, finishedAt: read?.run?.finishedAtMs,
       findingsCount: read?.findingsCount ?? null, run: read?.run ?? null };
   });
