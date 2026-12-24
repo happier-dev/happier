@@ -56,7 +56,7 @@ import {
 } from './nativeSessionInput.js';
 import { projectNativeSkillCatalog } from './nativeSkillCatalog.js';
 import { projectNativeVendorPluginCatalog } from './nativeVendorPluginCatalog.js';
-import type { NativeSessionOperations, PluginRuntimePromptDeliveryOutcome } from './nativeSessionOperationTypes.js';
+import type { NativeSessionOperations, PluginRuntimePromptDeliveryOutcome, SelfStartedTurnLimit } from './nativeSessionOperationTypes.js';
 import type { RuntimeExactProviderInputOutcome } from './providerInputOutcome.js';
 import { isForegroundTurnRuntimeTranscriptEvent } from './runtimeTranscriptScope.js';
 import { createRuntimeTurnFailureAlreadySurfacedError, nativePendingVerifiedPresentOwner, RuntimeInputRejectionError, type RuntimeConfigUpdateOutcomeV1, type RuntimeRollbackBoundaryObservation, type RuntimeSteerCandidate, type RuntimeTurnCompletionOptions, type RuntimeTurnPromptMeta } from './runtimeTurnOperations.js';
@@ -362,6 +362,9 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     const toolExecutionKey = (turnId: string, callId: string): string =>
         `${turnId.length}:${turnId}${callId}`;
     let activeTurnAuthority: NativeTurnAuthority | null = null;
+    /** Kept apart: a message sent meanwhile already holds the authority of its own later turn. */
+    let continuationTurnAuthority: NativeTurnAuthority | null = null;
+    let limitSelfStartedTurn: SelfStartedTurnLimit | null = null;
     let nativeRealtimeInput: Readonly<{
         admission: NonNullable<NativeAgentNewTurnAdmissionWitness['nativeRealtimeAdmission']>;
         agentStartCaller: AgentStartSessionCallerV1;
@@ -417,7 +420,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     const pendingRollbackJoinByLocalId = new Map<string, Readonly<{ turnId: string }>>();
     const readActiveTurnAuthority = (): NativeTurnAuthority | null => {
         const turnId = invariant.read().activeTurnId ?? readPendingNewTurnId();
-        const record = activeTurnAuthority;
+        const record = continuationTurnAuthority?.admitted.turnId === turnId ? continuationTurnAuthority : activeTurnAuthority;
         if (!record || record.admitted.turnId !== turnId
             || rejectedInputIds.has(record.admitted.inputId)
             || uncertainInputIds.has(record.admitted.inputId)
@@ -721,7 +724,9 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         } else if (event.kind === 'input-accepted' && correlation.deliveryKind === 'steer') {
             const authority = readActiveTurnAuthority();
             if (authority?.admitted.turnId === correlation.turnId) {
-                activeTurnAuthority = { ...authority, source: correlation };
+                const steered = { ...authority, source: correlation };
+                if (authority === continuationTurnAuthority) continuationTurnAuthority = steered;
+                else activeTurnAuthority = steered;
             }
             inputCorrelations.delete(correlation.inputId);
             acceptedInputIds.delete(correlation.inputId);
@@ -793,9 +798,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 || input.kind === 'turn-failed'
                 || input.kind === 'turn-cancelled'
             )
-            && activeTurnAuthority?.admitted.turnId
-                === input.turnId
-                ? activeTurnAuthority.admitted
+                ? [continuationTurnAuthority, activeTurnAuthority].find(record => record?.admitted.turnId === input.turnId)?.admitted ?? null
                 : null;
         if (
             input.sessionId === expectedSessionId
@@ -880,10 +883,15 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 }
             }
             if (observation.providerContinuationContext) {
-                activeTurnAuthority = { admitted: Object.freeze({
-                    ...observation.providerContinuationContext.witness,
+                const { witness, authorityInputId } = observation.providerContinuationContext;
+                const { actionRequestAttributionV1: startedBy, ...started } = witness;
+                // Nobody typed this turn. Without an answer to whose limits apply it gets nobody's rights.
+                const limit = limitSelfStartedTurn?.(startedBy) ?? null;
+                continuationTurnAuthority = limit && { admitted: Object.freeze({
+                    ...started,
                     turnId: event.turnId,
-                }), admittedAuthorityInputId: observation.providerContinuationContext.authorityInputId };
+                    ...(limit.person ? { actionRequestAttributionV1: limit.person } : {}),
+                }), admittedAuthorityInputId: authorityInputId };
             }
         }
         if (event.kind === 'provider-session-id') {
@@ -1011,6 +1019,8 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         ) {
             activeTurnAuthority = null;
         }
+        if ((event.kind === 'turn-complete' || event.kind === 'turn-failed' || event.kind === 'turn-cancelled')
+            && continuationTurnAuthority?.admitted.turnId === event.turnId) continuationTurnAuthority = null;
         if (
             event.kind === 'turn-start' || event.kind === 'turn-complete' || event.kind === 'turn-failed'
             || event.kind === 'turn-cancelled' || event.kind === 'runtime-ended'
@@ -2275,6 +2285,9 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         },
         setOnPromptDeliveryOutcome(handler) {
             deliveryOutcomeHandler = handler;
+        },
+        setSelfStartedTurnLimit(limit) {
+            limitSelfStartedTurn = limit;
         },
         async updateSessionRuntimeConfig(update) {
             const reportOutcome = (

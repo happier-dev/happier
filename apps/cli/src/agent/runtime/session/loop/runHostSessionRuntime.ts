@@ -541,6 +541,7 @@ export type HostSessionRuntimeHookRuntime = SessionProviderInputOutcomePort & Re
   admitAgentSessionRealtimeInput?: import('@/plugins/runtime/runtimeCore/plugin/sessionRuntimeHooks').PluginRuntimeHookOperations['admitAgentSessionRealtimeInput'];
   readAppliedTeamCredentialModel?: () => import('@happier-dev/protocol').TeamCredentialProviderModelSelectionV1 | null | undefined;
   openedWithoutConnectedServices?: () => boolean;
+  setSelfStartedTurnLimit?: import('@/plugins/runtime/runtimeCore/plugin/sessionRuntimeHooks').PluginRuntimeHookOperations['setSelfStartedTurnLimit'];
   prepareRunTeamCredentialProviderBinding?: SessionRuntimeControls['prepareRunTeamCredentialProviderBinding'];
   managedProviderRunServices?: SessionRuntimeControls['managedProviderRunServices'];
   setRuntimeReplacementLifecycle?: (lifecycle: HostRuntimeReplacementLifecycle) => void;
@@ -3729,6 +3730,7 @@ async function runHostedSessionRuntime(
       'An admitted host Session runtime must provide the canonical provider delivery outcome port',
     );
   }
+  hookRuntime.setSelfStartedTurnLimit?.(permissionModeState.turnRequester.limit);
   connectedServiceApplicationSettledHandler =
     typeof hookRuntime.connectedServiceApplicationSettled === 'function'
       ? hookRuntime.connectedServiceApplicationSettled.bind(hookRuntime)

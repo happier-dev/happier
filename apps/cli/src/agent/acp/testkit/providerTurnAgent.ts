@@ -106,6 +106,9 @@ export function writeProviderTurnAgent(directory: string, options: Readonly<{
                     } else if (message.method === 'test/finish-nested') {
                         notify({ sessionUpdate: 'tool_call_update', toolCallId: 'nested', status: 'completed', rawOutput: 'nested finished' });
                         ok(message.id, {});
+                    } else if (message.method === 'test/update') {
+                        notify(message.params.update);
+                        ok(message.id, {});
                     } else if (message.method === 'test/late') {
                         notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'LATE_FOREGROUND' } });
                         ok(message.id, {});

@@ -28,6 +28,7 @@ import { createCliPersonalSavedSecretActionExecute } from '@/settings/secrets/pe
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { bindRequesterSessionCredentialScope } from '@/persistence';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { createDeferred } from '@/testkit/async/deferred';
 import { createFxConfigOptionsFixture } from '@/agent/acp/testkit/fxConfigOptionsFixture';
 import { applyRegisteredSessionStateFieldMutationToMetadata } from '@/api/session/client/transport/mutations/applyRegisteredSessionStateFieldMutation';
 import { resolveAgentSessionMcpLaunchConfigs, toAgentSessionMcpLaunchConfigs } from './nativeAgentSession';
@@ -11967,6 +11968,8 @@ describe('native Agent session host adapter', () => {
             session, 'continuation-session', undefined, undefined, undefined, undefined, undefined,
             undefined, undefined, [], undefined, undefined, undefined, reader => { readWitness = reader; },
         );
+        // Nobody but the Session's own Account typed here.
+        runtime.setSelfStartedTurnLimit!(startedBy => ({ person: startedBy }));
         const mutations: SessionTurnMutationV1[] = [];
         const lifecycle = createSessionTurnLifecycle({
             session: { sessionId: 'continuation-session', enqueueSessionTurnMutation: mutation => { mutations.push(mutation); },
@@ -12052,6 +12055,8 @@ describe('native Agent session host adapter', () => {
             },
             reader => { readWitness = reader; },
         );
+        // Nobody but the Session's own Account typed here.
+        runtime.setSelfStartedTurnLimit!(startedBy => ({ person: startedBy }));
         const outcomes: unknown[] = [];
         runtime.setOnPromptDeliveryOutcome(outcome => { outcomes.push(outcome); });
         try {
@@ -12089,6 +12094,57 @@ describe('native Agent session host adapter', () => {
             releaseAuthorization();
             await runtime.resetOrDisposeRuntime('session_closed');
         }
+    });
+
+    it('lets a turn the Agent starts itself leave the authority of a waiting message alone', async () => {
+        const listeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
+        let readWitness: () => NativeAgentNewTurnAdmissionWitness | null = () => null;
+        let sequence = 0;
+        const emit = (event: Record<string, unknown>) => {
+            for (const listener of listeners) listener({ sessionId: 'waiting-session', emittedAtMs: 1, sequence: ++sequence, ...event } as AgentSessionRuntimeEvent);
+        };
+        const begin = (request: Parameters<AgentSessionRuntime['send']>[0]) => {
+            emit({ kind: 'input-accepted', inputIds: request.inputIds, delivery: request.delivery });
+            emit({ kind: 'turn-start', turnId: request.delivery.turnId, startedBy: 'host' });
+        };
+        const waiting = createDeferred<void>();
+        const sent = createDeferred<void>();
+        const runtime = createNativeAgentSessionOperations({
+            runtimeCapabilities: { providerContinuations: { supported: true } },
+            async send(request) {
+                if (request.delivery.turnId === 'waiting') { sent.resolve(); await waiting.promise; }
+                begin(request);
+                return { status: 'admitted' };
+            },
+            watch(listener) { listeners.add(listener); return { dispose: () => { listeners.delete(listener); } }; },
+            dispose() {},
+        }, 'waiting-session', undefined, undefined, undefined, undefined, undefined,
+        undefined, undefined, [], undefined, undefined, undefined, reader => { readWitness = reader; });
+        const person = (accountId: string) => ({ requestRef: accountId, requester: { serverId: 'home', accountId }, persona: { serverId: 'home', sessionId: 'waiting-session' }, origin: null });
+        const limits: unknown[] = [];
+        runtime.setSelfStartedTurnLimit!(startedBy => { limits.push(startedBy); return limits.length === 1 ? { person: person('guest') } : null; });
+        try {
+            await runtime.sendTurnPrompt('original', { localId: 'input-original', turnId: 'original', actionRequestAttributionV1: person('owner') });
+            for (const toolCallId of ['one', 'two']) {
+                emit({ kind: 'tool-call', turnId: 'original', toolCallId, toolName: 'Bash', input: {} });
+                emit({ kind: 'provider-continuation-registered', continuationId: toolCallId, parentTurnId: 'original', parentToolCallId: toolCallId });
+            }
+            emit({ kind: 'turn-complete', turnId: 'original' });
+            const sending = runtime.sendTurnPrompt('waiting', { localId: 'input-waiting', turnId: 'waiting', actionRequestAttributionV1: person('owner') });
+            await sent.promise;
+            emit({ kind: 'turn-start', turnId: 'own', startedBy: 'provider', causedByTurnId: 'original', continuationId: 'one' });
+            expect(readWitness()).toMatchObject({ turnId: 'own', inputId: 'input-original', actionRequestAttributionV1: person('guest') });
+            emit({ kind: 'turn-complete', turnId: 'own' });
+            waiting.resolve();
+            await sending;
+            expect(readWitness()).toMatchObject({ turnId: 'waiting', inputId: 'input-waiting', actionRequestAttributionV1: person('owner') });
+            emit({ kind: 'turn-complete', turnId: 'waiting' });
+
+            // Whose limits apply can't be told: the turn runs without anybody's rights.
+            emit({ kind: 'turn-start', turnId: 'unknown', startedBy: 'provider', causedByTurnId: 'original', continuationId: 'two' });
+            expect(readWitness()).toBeNull();
+            expect(limits).toEqual([person('owner'), person('owner')]);
+        } finally { waiting.resolve(); await runtime.resetOrDisposeRuntime('session_closed'); }
     });
 
     it('keeps the host active-turn authority independent when a native plugin mutates its send payload', async () => {

@@ -5,6 +5,7 @@ import type { ScmCommandRunner } from '@/scm/runtime';
 export type {
     PluginRuntimePromptAcceptedHandler,
     PluginRuntimePromptDeliveryOutcome,
+    SelfStartedTurnLimit,
     PluginRuntimeClearTerminalComposer,
     PluginRuntimeInterruptPendingInputAndRun,
     PluginRuntimeInFlightConfigApplyOutcome,

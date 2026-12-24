@@ -107,6 +107,10 @@ export function createNativeAgentRunConversation(params: Readonly<{
             ? { ...evidence, diagnostic: refused.diagnostic } : evidence,
         evidence.kind === 'runtime-ended' && runtimeEndedDuringTurn);
     });
+    let lastSender: string | undefined;
+    // A Run works for one person. Input of anybody else leaves its self-started turns without anybody's rights.
+    operations.setSelfStartedTurnLimit?.(startedBy =>
+        startedBy?.requester?.accountId === lastSender ? { person: startedBy } : null);
     operations.setOnPromptDeliveryOutcome(evidence => {
         if (!dispatch) return;
         const outcome = normalizeHostProviderInputOutcome(evidence);
@@ -125,6 +129,7 @@ export function createNativeAgentRunConversation(params: Readonly<{
             };
             const attempt: InputDispatch = { options: meta.localId ? { ...options, localInputId: meta.localId } : options };
             dispatch = attempt;
+            lastSender = meta.actionRequestAttributionV1?.requester?.accountId;
             try {
                 const promptMeta = {
                     ...meta,

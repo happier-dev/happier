@@ -9,6 +9,7 @@ import type {
 } from './providerInputOutcome.js';
 import type { AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { SessionRollbackRpcParams, SessionRollbackRpcResult } from '@happier-dev/protocol';
+import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionSchemaV1';
 import type { ManagedSessionHookRequestV1, ManagedSessionHookResultV1 } from '@happier-dev/protocol/sessions/external/hookManagementV1';
 import type { SessionCloudTranscriptObservationResultV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import type { SessionUsageLimitRecoveryResumePromptModeV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
@@ -42,6 +43,13 @@ export type PluginRuntimeApplyConfigDeltaInFlight = (
     delta: Readonly<{ permissionMode: string }>,
 ) => Promise<PluginRuntimeInFlightConfigApplyOutcome>;
 
+/**
+ * Whose limits apply to a turn the Agent starts by itself, given the person who started the work behind it.
+ * Without a `person` it is the Session's own Account. `null` can't be told, and such a turn gets nobody's rights.
+ */
+export type SelfStartedTurnLimit = (startedBy: ActionRequestAttributionV1 | undefined) =>
+    Readonly<{ person: ActionRequestAttributionV1 | undefined }> | null;
+
 export type NativeSessionOperations = RuntimeTurnOperations & Readonly<{
     runtimeAuth?: AgentSessionRuntimeAuthControl;
     /** The admitted native facet, withdrawn when this Session incarnation retires. */
@@ -72,6 +80,7 @@ export type NativeSessionOperations = RuntimeTurnOperations & Readonly<{
     setOnPromptDeliveryOutcome: (
         handler: ((outcome: PluginRuntimePromptDeliveryOutcome) => void) | null,
     ) => void;
+    setSelfStartedTurnLimit?: (limit: SelfStartedTurnLimit | null) => void;
     setOnPromptTerminallyRejectedBeforeProvider?: (handler: PluginRuntimePromptAcceptedHandler | null) => void;
     clearTerminalComposer?: PluginRuntimeClearTerminalComposer;
     interruptPendingInputAndRun?: PluginRuntimeInterruptPendingInputAndRun;

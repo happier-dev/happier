@@ -2,6 +2,9 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { AgentSessionRuntimeEventV1Schema } from '@happier-dev/protocol';
 import type { RuntimeTurnMessageHandler } from '@happier-dev/agent-session-host/runtimeTurnOperations';
+import type { AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
+import { createTurnRequester } from '@/agent/runtime/session/turn/turnRequester';
 import { createSessionHolderAdoptedTurnReader } from '@/subprocess/supervision/sessionHolder';
 import { createLifecycleParams } from './lifecycle.testkit';
 import { runSessionLoopLifecycle, type SessionLoopLifecycleParams } from './lifecycle';
@@ -84,4 +87,52 @@ it.each(['throughout', 'only when the row is written', 'only before the turn fai
   expect(await readFailedTurnRequester([{ turnId: 'taken-over' }, { turnId: 'goes-on' }], true, homeKnown)).toEqual(nobodyKnownIn('goes-on'));
   takeOver('taken-over');
   expect(await readFailedTurnRequester([{ turnId: 'taken-over' }, { turnId: 'own-message', inputs: [owner] }], true, homeKnown)).toEqual(owner);
+});
+
+it('names the guest who typed last on the row that closes a turn the Agent started itself for the owner\u2019s work', async () => {
+  const base = createLifecycleParams({ policyAgentId: 'codex' });
+  Object.assign(base.session, { requiresDurableTurnCompletionMarker: true, getServerIdentityId: () => 'srv_turn_requester' });
+  let listener: (event: AgentSessionRuntimeEvent) => void = () => {};
+  let sequence = 0;
+  const emit = (event: Readonly<Record<string, unknown>>) => listener(AgentSessionRuntimeEventV1Schema.parse({
+    sequence: ++sequence, sessionId: 'session-1', emittedAtMs: sequence, ...event }));
+  const agent: AgentSessionRuntime = {
+    runtimeCapabilities: { providerContinuations: { supported: true } },
+    async send({ inputIds, delivery }) {
+      emit({ kind: 'input-accepted', inputIds, delivery });
+      emit({ kind: 'turn-start', turnId: delivery.turnId, startedBy: 'host' });
+      return { status: 'admitted' };
+    },
+    watch(next) { listener = next; return { dispose() {} }; },
+    dispose() {},
+  };
+  const native = createNativeAgentSessionOperations(agent, 'session-1', undefined, undefined, undefined, undefined, undefined, {
+    context: { signal: new AbortController().signal } as AgentSessionRuntimeContext, cwd: '/tmp', connectedAccounts: [],
+    capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
+    cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
+  });
+  const turnRequester = createTurnRequester({ sessionId: 'session-1', ownAccountId: 'owner', createdHere: true, readLastTypedSender: async () => null });
+  native.setSelfStartedTurnLimit!(turnRequester.limit);
+  const token = `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.sig`;
+  const runtime = { ...base.runtime, sendTurnPrompt: native.sendTurnPrompt, subscribeRuntimeEvents: native.subscribeRuntimeEvents,
+    readActiveTurnAdmissionWitness: native.readActiveTurnAdmissionWitness } as unknown as SessionLoopLifecycleParams['runtime'];
+  await runSessionLoopLifecycle({ ...base, opts: { ...base.opts, credentials: { ...base.opts.credentials!, token } }, runtime, hookRuntime: runtime, deps: { ...base.deps,
+    runPermissionModePromptLoopFn: vi.fn(async ({ runtime: turns }) => {
+      for (const [turnId, person] of [['owner-turn', owner], ['guest-turn', guest]] as const) {
+        const accountId = person.requester!.accountId;
+        turnRequester.observe({ role: 'user', localId: turnId, content: { type: 'text', text: turnId }, meta: {}, actionRequestAttributionV1: person,
+          inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: accountId, sessionRelationship: person === owner ? 'owner' : 'sharedEditor' } });
+        await turns.sendTurnPrompt(turnId, { localId: turnId, turnId, actionRequestAttributionV1: person });
+        if (person === owner) {
+          emit({ kind: 'tool-call', turnId, toolCallId: 'background', toolName: 'Bash', input: {} });
+          emit({ kind: 'provider-continuation-registered', continuationId: 'task', parentTurnId: turnId, parentToolCallId: 'background' });
+        }
+        emit({ kind: 'turn-complete', turnId });
+      }
+      emit({ kind: 'turn-start', turnId: 'own-turn', startedBy: 'provider', causedByTurnId: 'owner-turn', continuationId: 'task' });
+      emit({ kind: 'turn-failed', turnId: 'own-turn', diagnostic: { code: 'usage_limit', severity: 'error', message: 'Usage limit reached' } });
+    }) } });
+  const row = vi.mocked(base.session.enqueueAgentMessageCommitted).mock.calls.find(([, , options]) => options?.localId === 'own-turn:turn_failed');
+  expect(row?.[2]?.meta?.actionRequestAttributionV1).toMatchObject({ requester: { accountId: 'guest' } });
+  await native.resetOrDisposeRuntime('session_closed');
 });

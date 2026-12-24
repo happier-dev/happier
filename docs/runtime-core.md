@@ -3778,6 +3778,14 @@ context, even after another foreground input has completed. Unknown, released,
 sidechain, and unadvertised origins cannot acquire that context. Ordinary
 provider starts keep their existing admission path.
 
+Nobody typed such a turn, so the retained person is only its upper limit. The host
+asks the Session's turn requester (`setSelfStartedTurnLimit`) when the turn starts:
+it never has more rights than the last person who typed in the Session. When that
+can't be told, the turn runs, but its Happier Actions are refused with
+`turn_witness_absent`. A message accepted meanwhile keeps its own authority for its
+own later turn. This capability is a fact between an Agent and its host; it is not
+published with the Session's other runtime capabilities.
+
 `provider-continuation-released` retires a registration;
 `provider-tool-contexts-released` retires parent tool contexts after the native
 observer has crossed their registration boundary. Session disposal retires

@@ -75,6 +75,7 @@ import type {
     PluginRuntimeInFlightConfigApplyOutcome,
     PluginRuntimePromptAcceptedHandler,
     PluginRuntimePromptDeliveryOutcome,
+    SelfStartedTurnLimit,
 } from './sessionRuntimeHooks';
 import {
     buildPluginHostSessionRuntimeOptions,
@@ -201,6 +202,7 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
     let promptTerminallyRejectedHandler: PluginRuntimePromptAcceptedHandler | null = null;
     let rollbackBoundaryHandler: ((input: RuntimeRollbackBoundaryObservation) => void) | null = null;
     let beforeToolExecutionHandler: ((toolName: string) => Promise<void>) | null = null;
+    let selfStartedTurnLimit: SelfStartedTurnLimit | null = null;
     // Both native catalogs follow the existing runtime replacement lifetime.
     // Keep their sources stable for host publishers and fence retired callbacks.
     const bindCatalog = <Snapshot,>(readSource: () => Readonly<{
@@ -282,6 +284,7 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
     const bindProviderInputHandlersToCurrentRuntime = (): void => {
         const bindingEpoch = runtimeBindingEpoch;
         currentOperations.setBeforeToolExecution?.(beforeToolExecutionHandler);
+        currentOperations.setSelfStartedTurnLimit?.(selfStartedTurnLimit);
         currentOperations.setOnRollbackBoundary?.(rollbackBoundaryHandler
             ? (input) => {
                 if (runtimeClosed || bindingEpoch !== runtimeBindingEpoch) return;
@@ -468,6 +471,10 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
         },
         setOnPromptDeliveryOutcome(handler: ((outcome: PluginRuntimePromptDeliveryOutcome) => void) | null) {
             promptDeliveryOutcomeHandler = handler;
+            bindProviderInputHandlersToCurrentRuntime();
+        },
+        setSelfStartedTurnLimit(limit: SelfStartedTurnLimit | null) {
+            selfStartedTurnLimit = limit;
             bindProviderInputHandlersToCurrentRuntime();
         },
         setOnRollbackBoundary(handler: ((input: RuntimeRollbackBoundaryObservation) => void) | null) {

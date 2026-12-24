@@ -6,10 +6,12 @@ import { createKimiWireSource } from '../../../../../../../packages/plugins/kimi
 import { kimiExternalSessionsContribution } from '../../../../../../../packages/plugins/kimi/src/agent/externalSessions/contribution';
 import { writeKimiFixture } from '../../../../../../../packages/plugins/kimi/src/agent/externalSessions/__fixtures__/kimiCode.test-support';
 import { projectKimiChildTasks, resolveKimiAgentToolName } from '../../../../../../../packages/plugins/kimi/src/agent/acp/childTasks';
-import type { AgentAcpProviderTurnSourceFactory, AgentAcpProviderTurnSourceHost, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentAcpProviderTurnSourceFactory, AgentAcpProviderTurnSourceHost, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { TestInteractions, type TestInteractionRequester } from '@/agent/acp/testkit/interactionsFixture';
 import { writeProviderTurnAgent } from '../../testkit/providerTurnAgent';
 import { createExternalSessionsInvocationFixture } from '@/testkit/backends/externalSessionFixtures';
+import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
+import { createTurnRequester } from '@/agent/runtime/session/turn/turnRequester';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createMemberTranscriptFilesystemEffect } from '@/rpc/handlers/fileSystem/filesystemEffectOperation';
 import type { MemberTranscriptFilesystemWithNativeHome } from '@/plugins/runtime/context/transcripts/fileFollowGrants';
@@ -175,6 +177,70 @@ it.skipIf(process.platform === 'win32').each([
         if (kind === 'unmatched-child') expect(openedPaths).not.toContain(childJournal);
       }
     } finally { subscription.dispose(); await runtime.dispose(); }
+  });
+});
+
+it.each((['kimi', 'antigravity'] as const).flatMap(agent => [
+  { agent, starter: 'owner', between: 'guest', rights: 'guest' },
+  { agent, starter: 'guest', between: 'owner', rights: 'guest' },
+  { agent, starter: 'owner', between: 'owner', rights: 'owner' },
+] as const))('gives a turn $agent starts itself after work of the $starter and a message of the $between the $rights\'s rights', async ({ agent, starter, between, rights }) => {
+  await withTempDir('own-turn-person-', async directory => {
+    const cwd = await realpath(directory);
+    const home = join(cwd, 'kimi-home');
+    const sessionDir = join(home, 'sessions', 'workspace', 'owned');
+    const wire = join(sessionDir, 'agents', 'main', 'wire.jsonl');
+    const journal = async (...rows: readonly Readonly<Record<string, unknown>>[]) =>
+      await appendFile(wire, rows.map(row => JSON.stringify({ agentId: 'main', ...row }) + '\n').join(''));
+    await mkdir(dirname(wire), { recursive: true });
+    await writeFile(wire, JSON.stringify({ type: 'metadata', protocol_version: '1.5' }) + '\n');
+    await writeFile(join(home, 'session_index.jsonl'), JSON.stringify({ sessionId: 'owned', sessionDir, workDir: cwd }) + '\n');
+    const signal = new AbortController().signal;
+    const script = writeProviderTurnAgent(directory, { settleToolDuringPrompt: agent === 'kimi' });
+    const runtime = await createPublicAcpSession({ kind: 'create', sessionId: 'public', cwd }, {
+      transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'fixture' }, env: { KIMI_CODE_HOME: home } },
+      definition: { mcp: { policy: 'pass_through' } },
+      providerTurnSource: agent === 'kimi' ? createKimiWireSource() : createAntigravityBackgroundContinuation(),
+    }, {
+      pluginId: `happier.agent.${agent}`, agentId: agent, signal, isCurrent: () => true,
+      systemTools: { resolve: async () => ({ toolId: 'fixture', launch: { kind: 'binary', executablePath: process.execPath, args: [script] } }) },
+      interactions: new TestInteractions(async () => { throw new Error('Unexpected interaction'); }),
+      media: { async registerSourceRoot() { throw new Error('Unexpected media'); } },
+      models: { bind: () => ({ dispose() {} }) }, modes: { bind: () => ({ dispose() {} }) },
+    });
+    const events: AgentSessionRuntimeEvent[] = [];
+    const native = createNativeAgentSessionOperations(runtime, 'public', undefined, undefined, undefined, undefined, undefined, {
+      context: { signal } as AgentSessionRuntimeContext, cwd, connectedAccounts: [], capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
+      cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
+    });
+    const unsubscribe = native.subscribeRuntimeEvents(event => { events.push(event as AgentSessionRuntimeEvent); });
+    const turnRequester = createTurnRequester({ sessionId: 'public', ownAccountId: 'owner', createdHere: true, readLastTypedSender: async () => null });
+    native.setSelfStartedTurnLimit!(turnRequester.limit);
+    const ask = async (turnId: string, accountId: 'owner' | 'guest', seq: number) => {
+      const actionRequestAttributionV1 = { requestRef: turnId, requester: { serverId: 'home', accountId }, persona: { serverId: 'home', sessionId: 'public' }, origin: null };
+      turnRequester.observe({ role: 'user', localId: turnId, content: { type: 'text', text: turnId }, meta: {}, actionRequestAttributionV1,
+        inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: accountId, sessionRelationship: accountId === 'owner' ? 'owner' : 'sharedEditor' } });
+      await native.sendTurnPrompt(turnId, { localId: turnId, turnId, userMessageSeq: seq, userMessageSeqs: [seq], actionRequestAttributionV1,
+        agentStartCaller: { kind: 'session', sessionId: 'public', starterDepth: 0, turnDepth: 0 },
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' } });
+      await expect.poll(() => events.some(event => event.kind === 'turn-complete' && event.turnId === turnId)).toBe(true);
+    };
+    const prompted = (turnId: number, origin: Readonly<Record<string, unknown>>) => ({ type: 'turn.prompt', turnId, origin });
+    try {
+      await ask('starts-work', starter, 1);
+      if (agent === 'kimi') await journal(prompted(0, { kind: 'user' }),
+        { type: 'context.append_loop_event', event: { type: 'tool.call', turnId: 0, uuid: 'call', toolCallId: 'background', name: 'Bash', args: {} } },
+        { type: 'task.started', info: { taskId: 'task', parentToolCallId: 'background', detached: true } },
+        { type: 'turn.ended', turnId: 0, reason: 'completed' }, prompted(1, { kind: 'user' }), { type: 'turn.ended', turnId: 1, reason: 'completed' });
+      await ask('message-between', between, 2);
+      expect(native.readActiveTurnAdmissionWitness?.()).toBeNull();
+
+      if (agent === 'kimi') await journal(prompted(2, { kind: 'task', taskId: 'task' }));
+      else await runtime.requestExtension('test/update', { update: { sessionUpdate: 'tool_call_update', toolCallId: '0:background', status: 'completed', rawOutput: 'finished' } });
+      await expect.poll(() => events.find(event => event.kind === 'turn-start' && event.startedBy === 'provider'), { timeout: 5_000 })
+        .toMatchObject({ causedByTurnId: 'starts-work' });
+      expect(native.readActiveTurnAdmissionWitness?.()).toMatchObject({ actionRequestAttributionV1: { requester: { accountId: rights } } });
+    } finally { unsubscribe(); await native.resetOrDisposeRuntime('session_closed'); }
   });
 });
 
