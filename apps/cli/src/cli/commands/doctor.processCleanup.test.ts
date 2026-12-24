@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MachineProcessesAnswerV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 import type { DaemonRunningInspection } from '@/daemon/controlClient';
 
@@ -17,6 +17,10 @@ vi.mock('@/daemon/controlClient', () => ({
 vi.mock('@/terminal/prompts/promptConfirmYesNo', () => ({ promptConfirmYesNo: confirm }));
 vi.mock('@/terminal/prompts/promptInput', () => ({ isInteractiveTerminal: () => true }));
 
+import { reloadConfiguration } from '@/configuration';
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { handleDoctorCliCommand } from './doctor';
 
 const answer = {
@@ -27,7 +31,21 @@ const answer = {
 } satisfies MachineProcessesAnswerV1;
 
 describe('doctor confirmed process cleanup', () => {
-  afterEach(() => {
+  let home: string;
+  let env: ReturnType<typeof createEnvKeyScope>;
+
+  beforeEach(async () => {
+    home = await createTempDir('happier-doctor-clean-');
+    env = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+    env.patch({ HAPPIER_HOME_DIR: home });
+    reloadConfiguration();
+    await updateMachineRegistration(registration => ({ ...registration, machineId: 'machine-1' }));
+  });
+
+  afterEach(async () => {
+    env.restore();
+    reloadConfiguration();
+    await removeTempDir(home);
     vi.restoreAllMocks();
     execute.mockReset(); confirm.mockReset(); inspect.mockReset();
     process.exitCode = 0;
