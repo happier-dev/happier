@@ -951,7 +951,7 @@ export default {
       items: [
         [
           'Which databases can I open, deploy and back up?',
-          'The Workbench opens PostgreSQL (14–18), MySQL (8.0 and 8.4), MariaDB and SQLite, and plugins can add more engines. It lists dev databases in your worktrees and linked Neon, Supabase and Railway databases. Open a .sqlite, .db or .sqlite3 file read-only from a worktree’s Files list, or connect a supported database with its connection string. Deploy templates cover PostgreSQL 17 (with optional PgBouncer), MySQL 8.4, MariaDB 11.8, MongoDB 8.0 and Redis 7. Logical backups cover PostgreSQL (with two-phase restore) and MySQL or MariaDB (restored into a new private database), with volume backups for SQLite, MongoDB, Redis and any other data volume.',
+          'The Workbench opens PostgreSQL (14–18), MySQL (8.0 and 8.4), MariaDB and SQLite, and plugins can add more engines. Connect ClickHouse, BigQuery or DuckDB as optional data engines, see the applicable estimate before a paid query, and schedule refreshes where supported. It also lists dev databases in your worktrees and linked Neon, Supabase and Railway databases. Open a .sqlite, .db or .sqlite3 file read-only from a worktree’s Files list, or connect a supported database with its connection string. Deploy templates cover PostgreSQL 17 (with optional PgBouncer), MySQL 8.4, MariaDB 11.8, MongoDB 8.0 and Redis 7. Logical backups cover PostgreSQL (with two-phase restore) and MySQL or MariaDB (restored into a new private database), with volume backups for SQLite, MongoDB, Redis and any other data volume.',
         ],
         [
           'How does internal networking between servers work without exposing database ports?',
@@ -967,7 +967,7 @@ export default {
         ],
         [
           'How does index advice work without risking production?',
-          'On direct PostgreSQL 16+ connections with the hypopg extension installed, Happier tests hypothetical single-column B-tree indexes in memory for qualifying SELECT * statements with an integer filter or sort column, without touching disk. When the planner would use an index and its estimated cost at least halves, Happier shows the before and after planner costs and can brief your agent to write a migration you review.',
+          'Inspect growth and interval stats, enable missing coverage, explain a query, send a finding with evidence to an Agent, or trigger a Workflow on a database finding. On direct PostgreSQL 16+ connections with the hypopg extension installed, Happier tests hypothetical single-column B-tree indexes in memory for qualifying SELECT * statements with an integer filter or sort column, without touching disk. When the planner would use an index and its estimated cost at least halves, Happier shows the before and after planner costs and can brief your agent to write a migration you review.',
         ],
         [
           'How does my Account encryption mode affect database results?',

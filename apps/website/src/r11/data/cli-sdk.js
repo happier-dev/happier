@@ -67,8 +67,8 @@ const CONSOLE = [
       '<strong>One JSON envelope.</strong> <code>--json</code> for one record, <code>--follow --jsonl</code> for a stream.',
       '<strong>Exit codes you can trust.</strong> <code>0</code> success, <code>1</code> expected failure, <code>2</code> unexpected fault.',
       '<strong>Exact targets.</strong> <code>--machine-id</code> never falls back to another machine.',
-      '<strong>Readiness check in 0.3 development.</strong> <code>session preflight</code> reports Home sign-in, daemon health, Machine reachability, workspace access, and native Agent readiness before you spawn.',
-      '<strong>Per-session launch options in 0.3 development.</strong> Set standing instructions when you spawn a Session.',
+      '<strong>Readiness check.</strong> <code>session preflight</code> reports Home sign-in, daemon health, Machine reachability, workspace access, and native Agent readiness before you spawn.',
+      '<strong>Per-session launch options.</strong> Set standing instructions when you spawn a Session.',
     ],
     docs: `${DOCS}/apps/cli`,
     docsLabel: 'CLI reference',
@@ -146,7 +146,7 @@ happier workflow run wait \\
     text: 'Add Happier as an MCP server and your editor’s agent can list your sessions, message them and wait for the answer, start a review or a delegated run, decide approvals, or find and run any Action you’ve enabled.',
     points: [
       '<strong>Any stdio MCP client.</strong> Cursor, Claude Desktop, Claude Code, Codex, VS Code or your own agent.',
-      '<strong>Connect an assistant in 0.3 development.</strong> Use your Home’s MCP address with a client such as Claude or ChatGPT. You choose Read only, Limited or Full access before anything connects, and revoke it like a token.',
+      '<strong>Connect an assistant.</strong> Use your Home’s MCP address with Claude, ChatGPT or another MCP client through OAuth or an API token. Choose Read only, Limited or Full scope and approvals, add the Happier control Skill, edit or revoke the connection anytime, and opt into encrypted content through an eligible online Machine.',
       '<strong>You choose the tools.</strong> Expose an Action as a named tool, or keep it discoverable only.',
       '<strong>Same approvals.</strong> An Action set to Ask first still waits for you.',
       '<strong>Code Mode.</strong> Agents can run one short script across your MCP servers and Actions with <code>happier tools run</code>. <a class="ed-inline-link" href="/features/plugins#code-mode">How Code Mode works →</a>',
@@ -193,7 +193,7 @@ happier workflow run wait \\
 codex mcp add happier --url https://api.your-home.example/mcp
 # If adding the server didn't start sign-in
 codex mcp login happier`,
-        note: 'In 0.3 development. Approve an OAuth sign-in in Happier and choose what the assistant can do. Hosted assistants such as Claude and ChatGPT need a public HTTPS address.',
+        note: 'Approve an OAuth sign-in in Happier and choose what the assistant can do. Hosted assistants such as Claude and ChatGPT need a public HTTPS address.',
       },
       {
         id: 'send',
@@ -665,7 +665,7 @@ export default {
         {
           icon: 'agent',
           title: 'External MCP server',
-          text: 'Connect a local MCP client to your sessions and Actions. In 0.3 development, you can also connect remote assistants such as Claude or ChatGPT.',
+          text: 'Connect a local MCP client or a remote assistant such as Claude or ChatGPT to your sessions and Actions.',
           href: '#cs-tab-mcp',
         },
         {
@@ -780,11 +780,11 @@ export default {
       items: [
         [
           'Do I need the desktop app to use the CLI?',
-          'No. Install the CLI with one line and sign in with <code>happier auth login</code>. Sessions you start from the terminal still show up in the app on your phone and desktop, because they belong to the same account.',
+          'No. Install the CLI with one line and sign in with <code>happier auth login</code>, using a password or recovery key to work with eligible encrypted shared Machines (pairing grants terminal access, and upgrade prompts explain when to sign in again). Sessions you start from the terminal still show up in the app on your phone and desktop, because they belong to the same account.',
         ],
         [
           'Which MCP clients can connect?',
-          'Any client that can launch a stdio MCP server: Cursor, Claude Desktop, Claude Code, Codex, VS Code or your own agent. Point it at <code>happier mcp serve</code> on a computer that’s signed in to Happier. In 0.3 development, Clients such as Claude and ChatGPT can connect to your Home’s address. Remote MCP clients can sign in through Happier when they support compatible OAuth, or use an API token when they support bearer authentication.',
+          'Any client that can launch a stdio MCP server: Cursor, Claude Desktop, Claude Code, Codex, VS Code or your own agent. Point it at <code>happier mcp serve</code> on a computer that’s signed in to Happier. Clients such as Claude and ChatGPT can also connect to your Home’s address using OAuth or an API token, with the Happier control Skill and opt-in encrypted access through an eligible online Machine.',
         ],
         [
           'What can my editor do through MCP?',
@@ -792,7 +792,7 @@ export default {
         ],
         [
           'Which languages does the SDK support?',
-          'The typed SDK runs on Node.js 18.17 or newer as an ES module. From any other language, send JSON to <code>POST /v1/actions/:actionId</code> with your API key; it’s the same Action API the SDK uses.',
+          'The typed SDK publishes as a preview with the first 0.3 Alpha and runs on Node.js 18.17 or newer as an ES module. From any other language, send JSON to <code>POST /v1/actions/:actionId</code> with your API key; it’s the same Action API the SDK uses.',
         ],
         [
           'What can’t an API key do?',

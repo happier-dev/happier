@@ -341,7 +341,7 @@ const POOL_PROVIDERS = [
 ];
 
 const POOL_NOTES = [
-  'In 0.3 development, Claude Code subscription pools and Codex ChatGPT pools can switch mid-turn. Pi can switch its Claude subscription and ChatGPT pools between turns.',
+  'Claude Code subscription pools and Codex ChatGPT pools can switch mid-turn. Pi can switch its Claude subscription and ChatGPT pools between turns.',
   'Quota gauges sit in the composer and the sidebar Usage popover. A red badge only ever means an account needs you to sign in again, never that a limit is low.',
   'A pool is failover, not load balancing: Happier stays on one account until it runs low, so your usage never spreads thinly across every plan.',
 ];
@@ -1205,7 +1205,11 @@ export default {
         ],
         [
           'Will my session stop when an account hits its usage limit?',
-          'In 0.3 development, new pools can switch accounts at 15% quota remaining. Claude Code subscription pools and Codex ChatGPT pools can switch during the same turn. Pi can switch its Claude subscription and ChatGPT pools between turns. A switch requires another eligible account. Expiring first, the default, uses the account whose allowance resets or expires sooner, and provider credits are used only after included quota runs out.',
+          'New pools can switch accounts at 15% quota remaining. Claude Code subscription pools and Codex ChatGPT pools can switch during the same turn, and background Runs can also recover after a usage limit. Pi can switch its Claude subscription and ChatGPT pools between turns. A switch requires another eligible account. Expiring first, the default, uses the account whose allowance resets or expires sooner, and provider credits are used only after included quota runs out.',
+        ],
+        [
+          'Can I see how my agents, projects and outcomes connect?',
+          'Yes. On desktop, open the Agent–Project–outcome flow chart in Usage to trace work and cost across agents, projects, sessions, branches and PRs, and jump straight to any item.',
         ],
         [
           'Can a Team admin see my personal Claude or Codex usage?',

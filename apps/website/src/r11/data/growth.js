@@ -813,7 +813,7 @@ export default {
       id: 'search-console',
       eyebrow: 'SEARCH CONSOLE',
       title: 'Search Console history aligned with your releases',
-      lede: 'Connect Google Search Console with Google sign-in, or use a service account JSON key for a team or CI setup. Machine-placed sites sync final daily totals, top queries and pages into local SQLite; Cloud-placed sites keep syncing while your Machines are offline once you opt in. The 0.3 development version can notify you when clicks drop across finalized Search Console reporting windows. Reuse Account keyword lists with target URLs so authorized coding Sessions receive matched SEO context, track source-level referrals, and turn on the opt-in SEO deploy-impact learning workflow to save editable takeaways after releases. On Always-On Cloud the review runs while your Machines are offline.',
+      lede: 'Connect Google Search Console with Google sign-in, or use a service account JSON key for a team or CI setup. Machine-placed sites sync final daily totals, top queries and pages into local SQLite; Cloud-placed sites keep syncing while your Machines are offline once you opt in. Happier notifies you when clicks drop across finalized Search Console reporting windows. Inspect rendered page and structured-data issues, Open Graph previews, keyword maps and cannibalization, connect organic, AI, social and campaign attribution, and turn on the opt-in SEO deploy-impact learning workflow to save editable takeaways after releases.',
       html: SEARCH_HTML,
       mount: mountSearch,
     },
@@ -830,7 +830,7 @@ export default {
           'Inspect Chrome UX Report field history, first-party browser RUM from Happier Telemetry, and lab runs (a three-run local Lighthouse median on your Machine or PageSpeed Insights) on one route view, with each source clearly labelled.',
           'Compare speed readings next to your deploy markers so you can spot an LCP regression on a landing page and open a coding Session with the URL and release context attached.',
           'Run local Lighthouse and first-party RUM on your own Machine and collector, or use hosted Analytics allowances on Happier Cloud when you do not want to run a collector yourself.',
-          'In 0.3 development builds, move a site to Happier Cloud to reopen saved Speed history and request fresh PageSpeed Insights and CrUX measurements with the original Machine offline. Fresh measurements use the configured provider and your Account allowance.',
+          'Move a site to Happier Cloud to reopen saved Speed history and request fresh PageSpeed Insights and CrUX measurements with the original Machine offline. Fresh measurements use the configured provider and your Account allowance.',
         ],
         links: [['/features/insights', 'See Product Analytics']],
         fig: CWV_HTML,
@@ -870,7 +870,7 @@ export default {
         points: [
           'Review each account’s copy together and approve one scheduled time for the group',
           'Machine schedules show a missed post when their machine sleeps; Cloud schedules run on Home',
-          'Open Side Chat on any scheduled post to revise its copy in place; the updated post still waits for your confirmation before it goes out.',
+          'Open Side Chat on any scheduled post to revise its copy in place, or reuse evergreen posts; updated posts still wait for your confirmation before they go out.',
         ],
         fig: QUEUE_HTML,
       }),
@@ -884,7 +884,7 @@ export default {
       items: [
         [
           'Where is my SEO crawl and Search Console history stored?',
-          'Machine-placed sites keep history in local SQLite on the chosen machine with local export. Cloud-placed sites keep hosted crawl and consented Search Console history in Home’s encrypted Growth store, so crawls and Search Console reports keep running while your machines are offline, and you can export history back to a Machine when desired.',
+          'Machine-placed sites keep history in local SQLite on the chosen machine with import and export. Cloud-placed sites keep hosted crawl and consented Search Console history in Home’s encrypted Growth store, preserving history through moves so deploy-triggered crawls and Search Console sync keep running while your machines are offline, with remaining allowance and partial results shown clearly.',
         ],
         [
           'Which social platforms are supported and what credentials do they need?',

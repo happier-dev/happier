@@ -679,8 +679,8 @@ export default {
       title: 'Practical controls for solo builders and teams',
       items: [
         { icon: 'database', href: '/features/databases', title: 'Database Move', text: 'Split an inline Compose database into its own standalone Environment without rebuilding.' },
-        { icon: 'apps', title: 'Duplicate Environment', text: 'Copy an Environment\'s configuration and bind fresh secrets. In 0.3 development builds, you can choose a verified PostgreSQL backup to restore into the copy within the same Project.' },
-        { icon: 'cube', title: 'Built-in starters', text: 'Start from Static website, Expo blank, Coder Docker workspaces, or a clean-slate repo.' },
+        { icon: 'apps', title: 'Duplicate Environment', text: 'Copy an Environment\'s configuration and bind fresh secrets, or choose a verified PostgreSQL backup to restore into the copy within the same Project.' },
+        { icon: 'cube', title: 'Built-in starters & import', text: 'Pick a starter (Static website, Expo blank, Coder workspaces) or import an existing setup, see why a target is recommended and what is missing, and resume an interrupted publish.' },
         { icon: 'branch', title: 'Automatic forge matching', text: 'Automatically filters forges (GitHub, GitLab, Bitbucket, Azure DevOps) that pair with your target.' },
         { icon: 'agent', title: 'Clear runner diagnostics', text: 'If no Machine has a ready agent or hits a usage limit, switch Agent in place and Try again.' },
         { icon: 'workflow', href: '/features/workflows', title: 'After-Deploy Workflow triggers', text: 'Chain smoke tests, notifications, or cache clears automatically after any deploy.' },
@@ -777,11 +777,11 @@ export default {
         ],
         [
           'How do PR Previews work for external fork pull requests?',
-          'Fork PR previews are off by default. When enabled, each new commit needs your approval, and they never get your production secrets.',
+          'Manage per-PR environments under Environment Settings › Previews, including naming a database and role for managed preview data. External fork PR previews are off by default; when enabled, each new commit needs your approval and never receives production secrets.',
         ],
         [
-          'Which databases support automated backups and restore today?',
-          'Encrypted restic logical backup, verification, and two-phase restore (with an automatic safety backup) support self-hosted PostgreSQL with S3-compatible storage (Cloudflare R2, Backblaze B2, Wasabi, Hetzner Object Storage, MinIO), SFTP, another Machine, or local disk. Self-hosted MySQL and MariaDB support logical backup and verified restore into a new private database, and volume backups cover other services on your Machine. Unreleased 0.3 development also supports on-demand backups and in-place import on linked managed PostgreSQL. Check for objects created after the backup before resuming writes. Check with your provider for backup options for other managed databases.',
+          'Which databases support automated backups and restore?',
+          'Encrypted restic logical backup, verification, and two-phase restore (with an automatic safety backup) support self-hosted PostgreSQL with S3-compatible storage (Cloudflare R2, Backblaze B2, Wasabi, Hetzner Object Storage, MinIO), SFTP, another Machine, or local disk. Self-hosted MySQL and MariaDB support logical backup and verified restore into a new private database, and volume backups cover other services on your Machine. Linked managed PostgreSQL also supports on-demand backups and in-place import; check for objects created after the backup before resuming writes, and check your provider for backup options on other managed databases.',
         ],
         [
           'Can I expose an app on a home server or private VPS without opening firewall ports?',
@@ -789,7 +789,7 @@ export default {
         ],
         [
           'Does Production Telemetry auto-instrument my application?',
-          'No. Today, Production Telemetry runs an opt-in OpenTelemetry collector on Linux Docker hosts and receives standard OTLP traces, logs, metrics, and exceptions exported by your app (you can use the editable "Add telemetry to this app" Session brief to wire it up fast).',
+          'No. Production Telemetry runs an opt-in OpenTelemetry collector on Linux Docker hosts and receives standard OTLP traces, logs, metrics, and exceptions exported by your app (you can use the editable "Add telemetry to this app" Session brief to wire it up fast).',
         ],
         [
           'Does Duplicating an Environment copy my database rows?',
