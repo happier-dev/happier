@@ -6,10 +6,12 @@ import {
   installHomeGovernanceBoundaries,
   waitForHomeGovernance,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { subscribeAcknowledgedWorkspaceFileWrites } from '@/sync/domains/workspaces/files/workspaceFileAcknowledgements';
-import { decideApprovalAsInbox, installOwnMachineApprovalReplayBoundary } from '@/dev/testkit/harness/approvalInbox';
+import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
+import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
+import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -45,6 +47,7 @@ const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
 const { t } = await import('@/text');
 const { useBoundPluginSurfaceController } = await import('@/components/plugins/surfaces/boundPluginSurfaceController');
 const { createPluginActionInputSelectionFactsPublication } = await import('@/components/plugins/surfaces/pluginActionInputSelectionFacts');
+const { storage } = await import('@/sync/domains/state/storageStore');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { resetScopedHomeActionExecutorsForTests } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
 const { PluginUiJsonValueV1Schema } = await import('@happier-dev/protocol/plugins/ui');
@@ -92,6 +95,28 @@ const receipt = {
 let serverId: string;
 let admitted: unknown[];
 
+/** The Home's admission and the Machine that runs one Action; everything before them stays the App's own. */
+async function serveMachineAction(
+  actionId: Parameters<typeof createExternalActionAccountHttpBoundary>[0]['actionId'],
+  execute: Parameters<typeof createExternalActionAccountHttpBoundary>[0]['execute'],
+) {
+  const boundary = await createExternalActionAccountHttpBoundary({
+    serverUrl: 'https://rename-action.test', serverIdentityId: 'srv_rename_action', accountId: 'alice',
+    machineId: 'machine', actionId, tokenEpoch: 0, execute,
+  });
+  homes.answer(serverId, '/v1/machines', { body: [boundary.machine] });
+  for (const path of ['GET /v1/machines/machine', `/v1/actions/${actionId}/execution-authorization`, `/v1/actions/${actionId}`]) {
+    homes.answer(serverId, path, {
+      select: async (_body, http) => {
+        const response = await boundary.handle(new URL(http.url), http.init);
+        if (!response) throw new Error(`Unexpected ${actionId} request`);
+        return { status: response.status, body: await response.json() };
+      },
+    });
+  }
+  return boundary;
+}
+
 beforeEach(async () => {
   await homes.reset();
   rpc.call.mockReset();
@@ -104,37 +129,15 @@ beforeEach(async () => {
     currentAccount: true,
     active: false,
   });
-  const boundary = await createExternalActionAccountHttpBoundary({
-    serverUrl: 'https://rename-action.test',
-    serverIdentityId: 'srv_rename_action',
-    accountId: 'alice',
-    machineId: 'machine',
-    actionId: 'code.rename.apply',
-    tokenEpoch: 0,
-    execute: async (input, context) => {
-      expect(context.invocation).toMatchObject({
-        surface: 'ui',
-        authority: 'present_user',
-        caller: { kind: 'host' },
-      });
-      admitted.push(input);
-      return receipt;
-    },
-  });
-  homes.answer(serverId, '/v1/machines', { body: [boundary.machine] });
-  for (const path of [
-    'GET /v1/machines/machine',
-    '/v1/actions/code.rename.apply/execution-authorization',
-    '/v1/actions/code.rename.apply',
-  ]) {
-    homes.answer(serverId, path, {
-      select: async (_body, http) => {
-        const response = await boundary.handle(new URL(http.url), http.init);
-        if (!response) throw new Error('Unexpected rename request');
-        return { status: response.status, body: await response.json() };
-      },
+  await serveMachineAction('code.rename.apply', async (input, context) => {
+    expect(context.invocation).toMatchObject({
+      surface: 'ui',
+      authority: 'present_user',
+      caller: { kind: 'host' },
     });
-  }
+    admitted.push(input);
+    return receipt;
+  });
   // The Home refuses the raw mutation method without Action admission (route policy `actionSpecServerRequired`).
   rpc.call.mockImplementation(async () => ({
     error: 'action_admission_required',
@@ -191,6 +194,7 @@ describe('semantic rename apply from the File page', () => {
       range: { start: { line: 0, character: 11 }, end: { line: 0, character: 12 } }, text: ' = ',
     }] }];
     const restoreLoader = await installRealActionExecutorModuleLoader();
+    let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
     try {
       const boundary = await createExternalActionAccountHttpBoundary({
         serverUrl: 'https://rename-action.test', serverIdentityId: 'srv_rename_action', accountId: 'alice',
@@ -228,9 +232,8 @@ describe('semantic rename apply from the File page', () => {
         }
         throw new Error(`Unexpected Machine method ${method}`);
       });
-      await (await import('@/dev/testkit/harness/syncSingletonLoader')).loadSyncSingletonForTests();
-      const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
-      await restoreConnectionToActiveServer({ token: homes.findByServerUrl('https://rename-action.test')!.token! });
+      connection = await restoreServerAccountForTest({ serverUrl: 'https://rename-action.test', accountId: 'alice',
+        credentials: { token: homes.findByServerUrl('https://rename-action.test')!.token! }, request: homes.request });
       const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
       const { useFilePageCodeIntelligence } = await import('@/components/workspaces/files/intelligence/useFilePageCodeIntelligence');
       const { resolveFileMenuItems } = await import('@/components/workspaces/files/file/fileMenus');
@@ -268,6 +271,7 @@ describe('semantic rename apply from the File page', () => {
       expect(await readFile(path, 'utf8')).toBe('const value = 1;\n');
     } finally {
       await standardCleanup();
+      await connection?.dispose();
       restoreLoader();
       await rm(directory, { recursive: true, force: true });
     }
@@ -276,12 +280,8 @@ describe('semantic rename apply from the File page', () => {
   it('retains every reviewed target and reports a truncated semantic Apply through its existing failure state', async () => {
     const restoreModuleLoader = await installRealActionExecutorModuleLoader();
     await homes.requireUiApproval(serverId, ['code.file.rename.apply']);
-    await installOwnMachineApprovalReplayBoundary({ harness: homes, serverId, accountId: 'alice', machineId: 'machine',
-      machineFilesystemEffects: {
-        languageIntelligenceApply: async () => ({ ok: true, truncated: true,
-          results: [{ path: 'src/retry.ts', status: 'failed', reason: 'transport_ceiling' }] }),
-      },
-    });
+    await serveMachineAction('code.file.rename.apply', async () => ({ ok: true, truncated: true,
+      results: [{ path: 'src/retry.ts', status: 'failed', reason: 'transport_ceiling' }] }));
     const screen = await renderScreen(React.createElement(FileRenameEditSet, {
       request: { op: 'fileRename', newPath: 'src/renamed.ts', files: [
         { path: 'src/retry.ts', expectedHash: hash, edits: [], renameTo: 'src/renamed.ts' },
@@ -291,11 +291,10 @@ describe('semantic rename apply from the File page', () => {
       onRenameOnly() {}, onRequestClose() {},
     }));
     try {
+      const confirmation = holdNativeConfirmation();
       await act(async () => { screen.pressByTestId('code-edit-set-apply'); });
-      await waitForHomeGovernance(() => expect(homes.artifacts(serverId).list()).toHaveLength(1));
-      const artifactId = homes.artifacts(serverId).list()[0]!.id;
-      expect(await decideApprovalAsInbox(serverId, artifactId, 'approve')).toMatchObject({ ok: true, result: { status: 'executed' } });
-      await act(async () => { publishHomeAccountChange(serverId, [artifactId]); });
+      await waitForHomeGovernance(() => expect(confirmation.presented).toHaveLength(1));
+      await act(async () => { confirmation.settle(true); });
       await waitForHomeGovernance(() => expect(Boolean(screen.findByTestId('code-edit-set-result'))).toBe(true));
       expect(screen.tree.findAll(node => typeof node.type === 'string' && node.props.testID === 'code-edit-set-result-file')).toHaveLength(2);
       expect(screen.tree.findAll(node => typeof node.type === 'string' && node.children.includes(t('files.pane.intelligence.editFailed')))).not.toHaveLength(0);
@@ -303,7 +302,7 @@ describe('semantic rename apply from the File page', () => {
     } finally { restoreModuleLoader(); }
   });
 
-  it.each([false, true])('continues the shared file/import rename review through Inbox approval, per-file receipts and approved operation-based Undo (truncated=%s)', async truncated => {
+  it.each([false, true])('continues the shared file/import rename review through its confirmation, per-file receipts and a confirmed operation-based Undo (truncated=%s)', async truncated => {
     const restoreModuleLoader = await installRealActionExecutorModuleLoader();
     await homes.requireUiApproval(serverId, ['code.file.rename.apply', 'workspace.files.replace']);
     const movedReceipt = { ok: true as const, results: [
@@ -313,20 +312,15 @@ describe('semantic rename apply from the File page', () => {
     let effectCount = 0;
     let restoreInput: unknown;
     let restoreRequestId: string | undefined;
-    await installOwnMachineApprovalReplayBoundary({ harness: homes, serverId, accountId: 'alice', machineId: 'machine',
-      machineFilesystemEffects: {
-        languageIntelligenceApply: async ({ machineId, request, actionId }) => {
-          expect({ machineId, actionId, request }).toMatchObject({ machineId: 'machine', actionId: 'code.file.rename.apply',
-            request: { rootPath: '/repo', path: 'src/retry.ts', operation: { kind: 'fileRename' } } });
-          effectCount++;
-          return movedReceipt;
-        },
-        workspaceFilesReplace: async (input, context) => {
-          restoreInput = input;
-          restoreRequestId = context.actionRequestId ?? undefined;
-          return { operation: { operationId: 'approved-restore' } };
-        },
-      },
+    await serveMachineAction('code.file.rename.apply', async input => {
+      expect(input).toMatchObject({ machineId: 'machine', rootPath: '/repo', path: 'src/retry.ts' });
+      effectCount++;
+      return movedReceipt;
+    });
+    await serveMachineAction('workspace.files.replace', async (input, context) => {
+      restoreInput = input;
+      restoreRequestId = context.requestId;
+      return { operation: { operationId: 'approved-restore' } };
     });
     let releaseTerminal!: () => void;
     const terminalReady = new Promise<void>(resolve => { releaseTerminal = resolve; });
@@ -356,35 +350,28 @@ describe('semantic rename apply from the File page', () => {
       onRenameOnly() {}, onRequestClose() {},
     }));
     try {
+      const confirmation = holdNativeConfirmation();
       await act(async () => { screen.pressByTestId('code-edit-set-apply'); });
-      await waitForHomeGovernance(() => expect(homes.artifacts(serverId).list()).toHaveLength(1));
+      await waitForHomeGovernance(() => expect(confirmation.presented).toHaveLength(1));
+      // The review stays behind the confirmation, and nothing has reached the Machine.
       expect(Boolean(screen.findByTestId('code-edit-set-note'))).toBe(false);
       expect(Boolean(screen.findByTestId('code-edit-set-review'))).toBe(true);
-      // The review says it waits on the person and offers the way to the request.
-      await vi.waitFor(() => expect(Boolean(screen.findByTestId('code-edit-set-approval'))).toBe(true), { timeout: 15_000 });
       expect(effectCount).toBe(0);
-      const artifactId = homes.artifacts(serverId).list()[0]!.id;
-      const decision = await decideApprovalAsInbox(serverId, artifactId, 'approve');
-      if (!decision.ok) throw new Error(`Approval refused: ${decision.errorCode}: ${decision.error}; ${JSON.stringify(decision.details)}; status=${JSON.parse(homes.artifacts(serverId).readPlainBody(artifactId)!).status}; decisionRequests=${homes.requestsFor('/v1/actions/approval.request.decide').length}`);
-      expect(decision).toMatchObject({ ok: true, result: { status: 'executed' } });
-      await act(async () => { publishHomeAccountChange(serverId, [artifactId]); });
+      await act(async () => { confirmation.settle(true); });
       await waitForHomeGovernance(() => expect(Boolean(screen.findByTestId('code-edit-set-result'))).toBe(true));
       expect(screen.findAllByTestId('code-edit-set-result-file').length).toBeGreaterThanOrEqual(2);
       expect(Boolean(screen.findByTestId('code-edit-set-approval'))).toBe(false);
       expect(effectCount).toBe(1);
       expect(writes).toEqual([{ path: 'src/retry.ts', hash: null }, { path: 'src/renamed.ts', hash: nextHash }, { path: 'src/importer.ts', hash: nextHash }]);
+      const undoConfirmation = holdNativeConfirmation();
       await act(async () => { screen.pressByTestId('code-edit-set-undo'); });
-      await waitForHomeGovernance(() => expect(homes.artifacts(serverId).list()).toHaveLength(2));
-      const undoId = homes.artifacts(serverId).list().find(item => item.id !== artifactId)!.id;
-      await waitForHomeGovernance(() => expect(Boolean(screen.findByTestId('code-edit-set-approval'))).toBe(true));
-      const undoRequest = StoredApprovalRequestSchema.parse(JSON.parse(homes.artifacts(serverId).readPlainBody(undoId)!));
-      expect(undoRequest).toMatchObject({ status: 'open', actionId: 'workspace.files.replace',
-        actionArgs: { machineId: 'machine', rootPath: '/repo', operation: buildWorkspaceFileRestoreOperation(movedReceipt.results) } });
-      expect(await decideApprovalAsInbox(serverId, undoId, 'approve')).toMatchObject({ ok: true, result: { status: 'executed' } });
-      await act(async () => { publishHomeAccountChange(serverId, [undoId]); });
+      await waitForHomeGovernance(() => expect(undoConfirmation.presented).toHaveLength(1));
+      expect(restoreInput).toBeUndefined();
+      await act(async () => { undoConfirmation.settle(true); });
       await waitForHomeGovernance(() => expect(terminalReads).toBe(1));
       expect(restoreInput).toEqual({ machineId: 'machine', rootPath: '/repo', operation: buildWorkspaceFileRestoreOperation(movedReceipt.results) });
-      expect(restoreRequestId).toBe(undoRequest.v === 2 ? undoRequest.executionOriginV1.requestId : undefined);
+      expect(restoreRequestId).toEqual(expect.any(String));
+      expect(homes.artifacts(serverId).list()).toHaveLength(0);
       expect(Boolean(screen.findByTestId('code-edit-set-undo'))).toBe(true);
       expect(writes).toHaveLength(3);
       await act(async () => { releaseTerminal(); });
@@ -406,12 +393,7 @@ describe('semantic rename apply from the File page', () => {
     const restoreModuleLoader = await installRealActionExecutorModuleLoader();
     await homes.requireUiApproval(serverId, ['code.file.rename.apply']);
     let effectCount = 0;
-    await installOwnMachineApprovalReplayBoundary({ harness: homes, serverId, accountId: 'alice', machineId: 'machine',
-      machineFilesystemEffects: {
-        languageIntelligenceApply: async () => { effectCount++; return receipt; },
-        workspaceFilesReplace: async () => ({ operation: { operationId: 'unused' } }),
-      },
-    });
+    await serveMachineAction('code.file.rename.apply', async () => { effectCount++; return receipt; });
     const screen = await renderScreen(React.createElement(FileRenameEditSet, {
       request: { op: 'fileRename', newPath: 'src/renamed.ts', files: [
         { path: 'src/retry.ts', expectedHash: hash, edits: [], renameTo: 'src/renamed.ts' },
@@ -421,11 +403,10 @@ describe('semantic rename apply from the File page', () => {
       onRenameOnly() {}, onRequestClose() {},
     }));
     try {
+      const confirmation = holdNativeConfirmation();
       await act(async () => { screen.pressByTestId('code-edit-set-apply'); });
-      await waitForHomeGovernance(() => expect(homes.artifacts(serverId).list()).toHaveLength(1));
-      const artifactId = homes.artifacts(serverId).list()[0]!.id;
-      expect(await decideApprovalAsInbox(serverId, artifactId, 'reject')).toMatchObject({ ok: true });
-      await act(async () => { publishHomeAccountChange(serverId, [artifactId]); });
+      await waitForHomeGovernance(() => expect(confirmation.presented).toHaveLength(1));
+      await act(async () => { confirmation.settle(false); });
       await vi.waitFor(() => expect(Boolean(screen.findByTestId('code-edit-set-declined'))).toBe(true), { timeout: 15_000 });
       expect(Boolean(screen.findByTestId('code-edit-set-note'))).toBe(false);
       expect(Boolean(screen.findByTestId('code-edit-set-review'))).toBe(true);
@@ -479,19 +460,14 @@ describe('semantic rename apply from the File page', () => {
     expect(homes.requestsFor('/v1/actions/code.codeAction.apply')).toHaveLength(0);
   });
 
-  it.each(['dismiss', 'retire Account'] as const)('releases local approval interest on %s without deciding or replaying its durable request', async reason => {
+  it('applies nothing when the Account changes while the confirmation is open', async () => {
     await homes.requireUiApproval(serverId, 'code.rename.apply');
-    const interest = new AbortController();
-    let registered = false;
-    const pending = machineLanguageIntelligenceApplyAction('machine', request, { serverId, accountId: 'alice',
-      continuationSignal: interest.signal, onApprovalPending: () => { registered = true; } });
-    await waitForHomeGovernance(() => expect(registered).toBe(true));
-    const artifactId = homes.artifacts(serverId).list()[0]!.id;
-    if (reason === 'dismiss') interest.abort();
-    else await homes.switchAccount(serverId, 'bob', { currentAccount: true });
+    const confirmation = holdNativeConfirmation();
+    const pending = machineLanguageIntelligenceApplyAction('machine', request, { serverId, accountId: 'alice' });
+    await waitForHomeGovernance(() => expect(confirmation.presented).toHaveLength(1));
+    await homes.switchAccount(serverId, 'bob', { currentAccount: true });
+    confirmation.settle(true);
     expect(await pending).toMatchObject({ ok: false, errorCode: 'action_account_scope_changed' });
-    expect(StoredApprovalRequestSchema.parse(JSON.parse(homes.artifacts(serverId).readPlainBody(artifactId)!)))
-      .toMatchObject({ status: 'open', actionId: 'code.rename.apply' });
     expect(admitted).toEqual([]);
     expect(homes.requestsFor('/v1/actions/code.rename.apply')).toHaveLength(0);
   });
@@ -612,9 +588,10 @@ describe('ordinary mounted plugin Machine Actions', () => {
           ...(queryKind === 'codeActions' ? { actions: [] } : { files }) } : receipt;
         // Only the addressed daemon is scripted. Approval currentness consumes
         // its strict source projection, not a mocked internal origin predicate.
+        const queries: unknown[] = [];
         rpc.call.mockImplementation(async (request: { method: string; payload: unknown; serverId?: string; accountId?: string }) => {
           if (request.method === RPC_METHODS.DAEMON_LSP_QUERY) {
-            expect(request).toMatchObject({ machineId: 'machine', serverId, accountId: 'alice', payload: query });
+            queries.push(request);
             admitted.push(request.payload);
             return result;
           }
@@ -647,6 +624,10 @@ describe('ordinary mounted plugin Machine Actions', () => {
             return { status: response.status, body: await response.json() };
           } });
         }
+        // Only a person who manages this Machine may run a surface's Actions on it.
+        const managed = createAnsweredMachineFixture({ id: 'machine', isShared: false, access: { role: 'manage', resourceMode: 'plain',
+          accessState: 'ready', custodian: { accountId: 'alice', displayName: 'Alice' } } });
+        storage.setState({ machines: { [managed.id]: managed }, machineListByServerId: { [serverId]: [managed] } });
         account = await captureLazyActionAccountContext(serverId);
         const facts = {
           pluginId: 'qa.semantic', contributionId: 'review', surfaceId: 'semantic-review',
@@ -671,14 +652,12 @@ describe('ordinary mounted plugin Machine Actions', () => {
             .toMatchObject({ status: 'open', actionId, requestedSurface: 'plugin', executionOriginV1: {
               authority: 'account_automation', caller: { kind: 'plugin', pluginId: 'qa.semantic', sourceCustody },
             } });
-          // Machine approval replay remains daemon-owned. Declining proves the
-          // explicit Ask wins without inventing an app-owned replay fixture.
+          // The guest gets the request to show; Machine approval replay remains daemon-owned.
+          expect(await pending).toEqual({ kind: 'approval_request_created', artifactId, actionId });
           expect(await decideApprovalAsInbox(serverId, artifactId, 'reject')).toMatchObject({ ok: true });
           publishHomeAccountChange(serverId, [artifactId]);
-        }
-        expect(await pending).toEqual(ask
-          ? expect.objectContaining({ code: 'unavailable', diagnostics: ['approval_rejected'] })
-          : result);
+        } else expect(await pending).toEqual(result);
+        expect(queries).toEqual(query ? [expect.objectContaining({ machineId: 'machine', serverId: 'srv_rename_action', accountId: 'alice', payload: query })] : []);
         expect(admitted).toEqual(ask ? [] : [query ?? input]);
         expect(homes.artifacts(serverId).list()).toHaveLength(ask ? 1 : 0);
         // The real mounted owner retires its old controller on occurrence replacement.
