@@ -609,7 +609,7 @@ describe('automationWorker', () => {
     } finally { worker.stop(); }
   });
 
-  it.each(['empty', 'retry_after', 'parked'] as const)('selects the guest custody bearer and shares claim recovery with the worker (%s)', async failure => {
+  it.each(['empty', 'retry_after', 'unavailable', 'pushed'] as const)('selects the guest custody bearer and shares claim recovery with the worker (%s)', async failure => {
     mockPost.mockClear();
     const now = Date.now();
     process.env.HAPPIER_SERVER_URL = 'https://api.example.test';
@@ -650,14 +650,20 @@ describe('automationWorker', () => {
       if (failure !== 'empty') {
         await waitForCondition(() => mockWarn.mock.calls.some(([message]) => String(message).endsWith('Automation worker tick failed')));
         await settleRequestDispatch();
-        expect(vi.getTimerCount()).toBe(failure === 'retry_after' ? 1 : 0);
-        if (failure === 'retry_after') expect(deadlineTimers.mock.calls.at(-1)?.[1]).toBe(600_000);
+        expect(vi.getTimerCount()).toBe(1);
+        const retryDelayMs = Number(deadlineTimers.mock.calls.at(-1)?.[1]);
+        if (failure === 'retry_after') expect(retryDelayMs).toBe(600_000);
+        else {
+          expect(retryDelayMs).toBeGreaterThanOrEqual(5_000);
+          expect(retryDelayMs).toBeLessThanOrEqual(60_000);
+        }
         deadlineTimers.mockClear();
-        await vi.advanceTimersByTimeAsync(599_999);
+        // A new push claims at once; without one the claim's own next time brings it back.
+        await vi.advanceTimersByTimeAsync(failure === 'pushed' ? 1_000 : retryDelayMs - 1);
         expect(mockPost.mock.calls.filter(([url]) => String(url).endsWith('/runs/claim'))).toHaveLength(1);
         expect(deadlineTimers.mock.calls.filter(([, delay]) => delay === 0)).toHaveLength(0);
         failClaims = false;
-        if (failure === 'parked') worker.handleServerUpdate({ id: 'guest-recovery', seq: 2, createdAt: Date.now(), body: {
+        if (failure === 'pushed') worker.handleServerUpdate({ id: 'guest-recovery', seq: 2, createdAt: Date.now(), body: {
           t: 'automation-run-updated', runId: 'guest-run', automationId: 'automation', requesterScope: { kind: 'workflow_trigger', id: 'guest-trigger' },
           state: 'queued', scheduledAt: now, startedAt: null, finishedAt: null,
           updatedAt: Date.now(), machineId: null, targetMachineId: 'machine-1',
@@ -670,6 +676,79 @@ describe('automationWorker', () => {
       }
     } finally { worker.stop(); vi.unstubAllGlobals(); vi.useRealTimers(); }
   });
+
+  it.each(['answers', 'refuses', 'custodian work'] as const)(
+    "checks a guest's sign-in again after a failed check without another wake (%s)", async mode => {
+      mockPost.mockClear();
+      const now = Date.now();
+      process.env.HAPPIER_SERVER_URL = 'https://api.example.test';
+      process.env.HAPPIER_WEBAPP_URL = 'https://app.example.test';
+      process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-requester-check-${now}-${Math.random()}`);
+      reloadCapacityConfiguration();
+      const { configuration } = await import('@/configuration');
+      const attribution = { serverId: configuration.activeServerId, accountId: 'guest', machineId: 'machine-1', installationId: 'installation' };
+      await retainWorkflowRequesterCredentials({ happyHomeDir: configuration.happyHomeDir, scopeId: 'guest-run',
+        attribution, credentials: { token: 'guest-token', encryption: null }, homeServerIdentityId: 'srv_guest_home' });
+      let profileStatus = 503;
+      let profileReads = 0;
+      mockGet.mockImplementation(async (url: string) => {
+        if (url.endsWith('/profile')) {
+          profileReads++;
+          if (profileStatus !== 200) throw { response: { status: profileStatus } };
+          return { status: 200, data: { id: 'guest' } };
+        }
+        return { status: 200, data: url.endsWith('/currentness')
+          ? { mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null }
+          : { assignments: [], settings: DEFAULT_WORKER_SETTINGS } };
+      });
+      mockPost.mockImplementation(async (url: string) => ({ data: url.endsWith('/requester-custody-unavailable')
+        ? { recorded: true } : { run: null, automation: null, accountCurrentness: null } }));
+      // The worker's own start-up catch-up may claim for the custodian at any time; it says nothing about the guest.
+      const claims = (token: string) => mockPost.mock.calls.filter(([url, , options]) => String(url).endsWith('/runs/claim')
+        && options.headers.Authorization === `Bearer ${token}`).length;
+      const refusals = () => mockPost.mock.calls.filter(([url]) => String(url).endsWith('/guest-run/requester-custody-unavailable'));
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+      const worker = startCapacityAutomationWorker({ token: 'custodian-token', credentials: { token: 'custodian-token', encryption: null },
+        machineId: 'machine-1', requesterWorkAttributionV1: { ...attribution, accountId: 'custodian' }, requesterHomeServerIdentityId: 'srv_guest_home' });
+      const wake = (runId: string, seq: number, guest = false) => worker.handleServerUpdate({ id: runId, seq, createdAt: now, body: {
+        t: 'automation-run-updated', runId, automationId: null,
+        ...(guest ? { requesterScope: { kind: 'workflow_trigger', id: 'guest-run' } } : {}),
+        state: 'queued', scheduledAt: now, startedAt: null, finishedAt: null,
+        updatedAt: now, machineId: null, targetMachineId: 'machine-1',
+      } } satisfies Update);
+      try {
+        await worker.refreshAssignments();
+        wake('guest-run', 1, true);
+        await vi.advanceTimersByTimeAsync(0);
+        await waitForCondition(() => mockWarn.mock.calls.some(([message]) => String(message).endsWith('Automation worker tick failed')));
+        await settleRequestDispatch();
+        expect(claims('guest-token')).toBe(0);
+        // The Run still waits here, so this computer is not known to be idle.
+        expect(await worker.liveWorkProducer.read()).toMatchObject({ coverage: 'unknown' });
+        if (mode === 'custodian work') {
+          wake('custodian-run', 2);
+          await vi.advanceTimersByTimeAsync(0);
+          await waitForCondition(() => claims('custodian-token') > 0);
+          expect(claims('guest-token')).toBe(0);
+          return;
+        }
+        profileStatus = mode === 'answers' ? 200 : 401;
+        await vi.advanceTimersByTimeAsync(60_000);
+        if (mode === 'answers') {
+          await waitForCondition(() => claims('guest-token') > 0);
+          expect(refusals()).toEqual([]);
+        } else {
+          await waitForCondition(() => refusals().length > 0);
+          await settleRequestDispatch();
+          const settledReads = profileReads;
+          await vi.advanceTimersByTimeAsync(600_000);
+          expect(profileReads).toBe(settledReads);
+          expect(refusals()).toHaveLength(1);
+          expect(claims('guest-token')).toBe(0);
+        }
+      } finally { void worker.stop(); vi.useRealTimers(); }
+    },
+  );
 
   it.each(['queued before the guest claim', 'received after failed guest custody release'] as const)(
     'claims custodian work %s', async mode => {
@@ -1309,6 +1388,51 @@ describe('automationWorker', () => {
     } finally {
       worker?.stop();
       vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([503, 403] as const)('comes back to its own queued Run after claim status %i without another push only when Home was unavailable', async status => {
+    vi.useFakeTimers();
+    let worker: ReturnType<typeof startAutomationWorker> | undefined;
+    try {
+      const now = Date.now();
+      process.env.HAPPIER_SERVER_URL = 'https://api.example.test';
+      process.env.HAPPIER_WEBAPP_URL = 'https://app.example.test';
+      process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-claim-unavailable-${now}-${Math.random()}`);
+      reloadCapacityConfiguration();
+      mockGet.mockReset().mockResolvedValue({ data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } });
+      mockPost.mockReset().mockRejectedValue({ response: { status } });
+      worker = startCapacityAutomationWorker({ token: 'token-1', credentials: { token: 'token-1', encryption: null },
+        machineId: 'machine-1', env: { NODE_ENV: 'test' } });
+      await worker.refreshAssignments();
+      worker.handleServerUpdate({ id: 'unavailable-wake', seq: 1, createdAt: now, body: {
+        t: 'automation-run-updated', runId: 'unavailable-run', automationId: null, state: 'queued', scheduledAt: now,
+        startedAt: null, finishedAt: null, updatedAt: now, machineId: null, targetMachineId: 'machine-1',
+      } } satisfies Update);
+      await vi.advanceTimersByTimeAsync(0);
+      await settleRequestDispatch();
+      expect(mockPost).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(600_000);
+      await settleRequestDispatch();
+      const failedClaims = mockPost.mock.calls.length;
+      if (status === 403) {
+        expect(failedClaims).toBe(1);
+        return;
+      }
+      // Ten minutes at 5 to 60 seconds a try.
+      expect(failedClaims).toBeGreaterThanOrEqual(10);
+      expect(failedClaims).toBeLessThanOrEqual(121);
+      expect(await worker.liveWorkProducer.read()).toMatchObject({ coverage: 'unknown' });
+      mockPost.mockResolvedValue({ data: { run: null, automation: null, accountCurrentness: null } });
+      await vi.advanceTimersByTimeAsync(60_000);
+      await settleRequestDispatch();
+      expect(mockPost).toHaveBeenCalledTimes(failedClaims + 1);
+      expect(await worker.liveWorkProducer.read()).toMatchObject({ coverage: 'complete' });
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(mockPost).toHaveBeenCalledTimes(failedClaims + 1);
+    } finally {
+      worker?.stop();
       vi.useRealTimers();
     }
   });

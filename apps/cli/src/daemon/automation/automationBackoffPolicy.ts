@@ -1,3 +1,5 @@
+import { resolveOfflineReconnectionBackoffDelayMs } from '@/api/offline/serverConnectionErrors';
+import { readRequesterHomeActionFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { classifyDaemonServerWorkError } from '@/daemon/serverWork/classifyDaemonServerWorkError';
 
 export type AutomationWorkerErrorClass = 'transient' | 'permanent';
@@ -31,4 +33,17 @@ export function nextAutomationRetryDelayMs(params: {
   // the existing push, reconnect or explicit catch-up recovery edge.
   return classification.retryable && classification.retryAfterMs !== undefined && classification.retryAfterMs > 0
     ? classification.retryAfterMs : null;
+}
+
+/**
+ * A claim that failed without a server deadline. The Home pushes a queued Run
+ * once and not again when it recovers, so the claim itself comes back at the
+ * shared Home-unavailable pace. A refusal does not.
+ */
+export function nextAutomationClaimRetryDelayMs(params: {
+  error: unknown;
+  failedClaims: number;
+}): number | null {
+  return classifyDaemonServerWorkError(params.error).retryable || readRequesterHomeActionFailure(params.error)
+    ? resolveOfflineReconnectionBackoffDelayMs(params.failedClaims) : null;
 }

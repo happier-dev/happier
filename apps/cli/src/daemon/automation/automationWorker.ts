@@ -8,6 +8,7 @@ import { createAutomationAssignmentCache } from './automationAssignmentCache';
 import { createAutomationRunLifecycleObservers } from './automationRunLifecycleObservers';
 import {
   classifyAutomationWorkerError,
+  nextAutomationClaimRetryDelayMs,
   nextAutomationRetryDelayMs,
 } from './automationBackoffPolicy';
 import {
@@ -131,7 +132,7 @@ export function startAutomationWorker(params: {
   const attribution = params.requesterWorkAttributionV1
     ? Object.freeze(RequesterWorkAttributionV1Schema.parse(params.requesterWorkAttributionV1)) : { kind: 'unknown' as const };
   const claimClient = createAutomationClaimClient({ token: params.token });
-  const requesterWakes = new Map<string, { key: string; nextClaimAt: number } & (
+  const requesterWakes = new Map<string, { key: string; nextClaimAt: number; failedClaims?: number } & (
     { scope: RequesterScope; runId?: string; teamArmed?: never } | { teamArmed: true; runId: string }
   )>();
 
@@ -169,6 +170,8 @@ export function startAutomationWorker(params: {
   // must not race another claim's retry state.
   let claimReadFailed = false;
   let claimRetryAfter = 0;
+  // This Account's failed claim, due again without a push. Another person's failed claim waits on their own wake.
+  let installedClaimRetry: { nextClaimAt: number; failedClaims: number } | undefined;
   let pendingQueuedWake = false;
   const pendingKnownQueuedRunIds = new Set<string>();
   let hasUnknownQueueDepth = false;
@@ -216,7 +219,8 @@ export function startAutomationWorker(params: {
       }
       // An unreadable claim may have acquired a Run. The existing retry owner
       // clears this marker only after a valid authoritative claim response.
-      let coverage: 'complete' | 'unknown' = claimReadFailed || assignmentReadFailed ? 'unknown' : 'complete';
+      let coverage: 'complete' | 'unknown' = claimReadFailed || assignmentReadFailed
+        || installedClaimRetry || [...requesterWakes.values()].some(wake => wake.failedClaims) ? 'unknown' : 'complete';
       const activeEntries = [...activeExecutions.values()].filter(active => !active.materialWorkReleased);
       const results = await Promise.all(activeEntries.map(async (active) => {
         if (!active.coordinatorWork) {
@@ -389,6 +393,10 @@ export function startAutomationWorker(params: {
       if (futureOnly && wake.nextClaimAt <= Date.now()) continue;
       if (next === null || wake.nextClaimAt < next) next = wake.nextClaimAt;
     }
+    // Another person's failed check may have taken this retry's turn, so a past one stays due; only an
+    // unread assignment list holds it back.
+    if (installedClaimRetry && !(assignmentReadFailed && installedClaimRetry.nextClaimAt <= Date.now())
+      && (next === null || installedClaimRetry.nextClaimAt < next)) next = installedClaimRetry.nextClaimAt;
     return next;
   }
 
@@ -866,6 +874,8 @@ export function startAutomationWorker(params: {
       // of whether the server had a Run ready for this machine.
       claimReadFailed = false;
       claimRetryAfter = 0;
+      if (requesterWake) requesterWake.failedClaims = 0;
+      else installedClaimRetry = undefined;
 
       const claimed = toClaimableRunPayload(claimResult);
       if (!claimed) {
@@ -1088,9 +1098,17 @@ export function startAutomationWorker(params: {
       });
     } catch (error) {
       const errorClass = classifyAutomationWorkerError(error);
-      claimReadFailed = true;
       const retryAfterMs = nextAutomationRetryDelayMs({ error });
-      claimRetryAfter = retryAfterMs === null ? 0 : Date.now() + retryAfterMs;
+      const failedClaims = ((requesterWake ?? installedClaimRetry)?.failedClaims ?? 0) + 1;
+      const retryDelayMs = retryAfterMs === null ? nextAutomationClaimRetryDelayMs({ error, failedClaims }) : null;
+      const retry = retryDelayMs === null ? undefined : { nextClaimAt: Date.now() + retryDelayMs, failedClaims };
+      // One person's failed claim holds back neither this Account's claims nor another person's.
+      if (requesterWake && retry) Object.assign(requesterWake, retry);
+      else {
+        claimReadFailed = true;
+        claimRetryAfter = retryAfterMs === null ? 0 : Date.now() + retryAfterMs;
+        if (!requesterWake) installedClaimRetry = retry;
+      }
       logAutomationWarn('Automation worker tick failed', error, {
         machineId: params.machineId,
         errorClass,
