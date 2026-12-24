@@ -55,6 +55,8 @@ export async function resolveProjectRequesterSecretEnvironment(runtime: ProjectR
     const requester = readRequesterAccountActionContext(runtime.accountAuthorization);
     if (!requester) return runtime.resolveSecretEnvironment
         ? await runtime.resolveSecretEnvironment(environmentBindings, signal) : runtime.secretEnvironment;
+    // Another person's computer can't open an encrypted person's Settings. Without a bound secret it needs nothing from them.
+    if (!requester.accountSettingsContext && !environmentBindings) return undefined;
     if (!await requester.refreshAccountSettings(signal)) throw Object.assign(new Error('project_requester_credentials_unavailable'), { code: 'project_requester_credentials_unavailable' });
     const captured = requester.savedSecretOperationContext.readSnapshot();
     if (!captured?.scopeKey) throw Object.assign(new Error('project_requester_credentials_unavailable'), { code: 'project_requester_credentials_unavailable' });

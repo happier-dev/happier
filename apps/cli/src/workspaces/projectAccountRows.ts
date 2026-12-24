@@ -11,7 +11,7 @@ import {
   ProjectAccountRowInvalidParamsResponseV1Schema, ProjectAccountRowInternalErrorResponseV1Schema,
   ProjectAccountRowListResponseV1Schema, ProjectAccountRowReadResponseV1Schema, ProjectAccountRowMutationRequestV1Schema,
   ProjectAccountRowMutationResponseV1Schema,
-  assertProjectAccountRowPayloadBindingV1,
+  assertProjectAccountRowPayloadBindingV1, ProjectAccountWorkspaceRefV1Schema, type ProjectAccountWorkspaceRefV1,
   buildProjectAccountRowPhysicalKeyV1, isProjectAccountDemandOnlyRowKindV1,
   type ProjectAccountRowKeyV1, type ProjectAccountRowPayloadV1,
   type ProjectAccountOrganizationV1,
@@ -19,7 +19,7 @@ import {
   type ProjectAccountRowListRequestV1, type ProjectAccountRowV1,
 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import {
-  assertIndexedProjectAccountSnapshotTransition, parseIndexedProjectAccountSnapshotV1, parseProjectAccountSnapshotV1,
+  assertIndexedProjectAccountSnapshotTransition, assertProjectAccountSnapshotTransition, parseIndexedProjectAccountSnapshotV1, parseProjectAccountSnapshotV1,
   type ProjectAccountSnapshotV1,
 } from '@happier-dev/protocol/projects/projectAccountSnapshotV1';
 import { createProjectAccountRowCipherV1, createProjectAccountRowReaderV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
@@ -615,7 +615,41 @@ export type ProjectAccountRowsObservation = Readonly<{
   isCurrent(): Promise<boolean>;
 }>;
 
+/** The folders and saved setup an encrypted guest's own device sent for this request. Null: this computer can't open their rows, and none came. */
+function readProjectRequestRows(input: Pick<ReadInput, 'authorization'>) {
+  return input.authorization?.requesterAccountProjection?.projectRequestRows;
+}
+function projectRequestRowsSnapshot(input: ReadInput, rows: NonNullable<ReturnType<typeof readProjectRequestRows>>): ActiveProjectAccountRowsSnapshot {
+  return { workspaceRefs: rows.current, relationships: [], source: 'network', accountMode: 'e2ee',
+    organizations: (rows.sent.setups ?? []).map(setup => ({ ...setup, revision: 0 })), rows: [],
+    graphRevision: 'absent', loadedAtMs: Date.now(), scopeKey: scopeKey(input) };
+}
+/** Refuses before any work when nobody could save the folder in the person's Account afterwards. */
+export function assertProjectAccountRowsWritable(input: ReadInput): void {
+  if (readProjectRequestRows(input) === null) throw Object.assign(rowError('requester_account_material_unavailable'), { effectAttempted: false });
+}
+/** What this request changed, for the guest's device to save. */
+export function readChangedProjectRequestRows(input: ReadInput): { accountRows?: ProjectAccountWorkspaceRefV1[] } {
+  const rows = readProjectRequestRows(input);
+  const changed = rows?.current.filter(ref => !rows.sent.workspaceRefs.some(sent => isDeepStrictEqual(sent, ref)));
+  return changed?.length ? { accountRows: changed } : {};
+}
+
 export async function readProjectAccountRowsObservation(input: ProjectAccountRowsReadInput): Promise<ProjectAccountRowsObservation> {
+  const sent = readProjectRequestRows(input);
+  const { selection } = input;
+  if (sent && selection && ('key' in selection ? [selection.key.kind] : selection.kinds)
+    .every(kind => kind === 'workspace-ref' || kind === 'project-organization')) {
+    await assertRequesterCurrent(input);
+    const snapshot = projectRequestRowsSnapshot(input, sent);
+    const key = 'key' in selection ? selection.key : null;
+    const serverId = 'key' in selection ? selection.key.kind !== 'relationship-graph' && selection.key.serverId : selection.serverId;
+    return { snapshot: { ...snapshot,
+      workspaceRefs: snapshot.workspaceRefs.filter(ref => (!serverId || ref.serverId === serverId) && (key?.kind !== 'workspace-ref' || ref.id === key.id)),
+      organizations: snapshot.organizations.filter(row => (!serverId || row.key.serverId === serverId)
+        && (key?.kind !== 'project-organization' || row.key.projectKey === key.projectKey)) },
+      isCurrent: () => assertRequesterCurrent(input).then(() => true, () => false) };
+  }
   const bound = { ...input, serverId: input.serverId ?? input.authorization?.requesterAccountProjection?.serverId ?? configuration.activeServerId };
   if (bound.selection ? !('key' in bound.selection) && !bound.selection.kinds
     : bound.publication !== 'installed' || !canPublish(bound)) throw rowError('project_account_rows_selection_required');
@@ -914,6 +948,17 @@ export type ProjectAccountSnapshotMutation<T extends ProjectAccountSnapshotV1 = 
 
 /** The existing semantic owner re-admits on each fresh graph/ref census; the server commits its complete CAS atomically. */
 export function createProjectAccountSnapshotMutation(authority: StoredCredentials | ReadInput): ProjectAccountSnapshotMutation<ActiveProjectAccountRowsSnapshot> {
+  const sent = 'token' in authority ? undefined : readProjectRequestRows(authority);
+  if (sent && !('token' in authority)) return async (mutate, signal, options) => {
+    signal?.throwIfAborted();
+    const before = parseProjectAccountSnapshotV1({ workspaceRefs: sent.current, relationships: [] });
+    const next = parseProjectAccountSnapshotV1(await mutate(before));
+    assertProjectAccountSnapshotTransition(before, next);
+    sent.current = next.workspaceRefs.map(ref => ProjectAccountWorkspaceRefV1Schema.parse(ref));
+    return { status: 'applied', version: 0, snapshot: projectRequestRowsSnapshot(authority, sent),
+      // The person's own device lists the Project when it saves these folders.
+      ...(options?.ensureProjectListed ? { projectListed: true } : {}) };
+  };
   return async (mutate, signal, options) => runWithServerHttpBaseUrl(resolveServerHttpBaseUrl(), async () => {
     const input: ReadInput = { ...('token' in authority ? { credentials: authority } : authority),
       serverId: 'token' in authority ? configuration.activeServerId : authority.serverId

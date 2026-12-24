@@ -158,6 +158,7 @@ import { hasStoredSessionCredentialProvenance, isMachineCliSignIn, type StoredCr
 import { ExternalActionSignedAuthenticationV1Schema, type ExternalActionSignedAuthenticationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { AUTHORITY_CEILING_HEADER_V1, resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { z } from 'zod/mini';
+import { readsProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { ExternalActionMachineBootstrapV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { projectCarriedAskV1, type CarriedAskV1 } from '@happier-dev/protocol/approvals/carriedAskV1';
@@ -1929,6 +1930,9 @@ async function prepareOriginalAccountAction(
           mode: 'blocking', allowCacheFallback: false, expectedAccountEncryptionMode: mode.mode,
           honorAccountSettingsModeEnv: false, ...(input.signal ? { signal: input.signal } : {}) })));
       if (snapshot.source !== 'network') return fail('requester_account_material_unavailable');
+      const projectRows = transportMaterial && foreign && input.target.kind === 'machine' && readsProjectRequestRowsV1(approvedAsk?.actionId ?? actionId)
+        ? await (await import('@/workspaces/activation/projectRequestDevice')).readProjectRequestRowsOnDevice({ credentials: input.credentials,
+          serverId: input.serverIdentityId!, serverHttpBaseUrl: homeUrl, machineId: input.target.machineId, ...(input.signal ? { signal: input.signal } : {}) }) : undefined;
       if (!await isCurrent()) return fail('requester_account_material_unavailable');
       const projected = projectExternalActionRequesterInvocationV1({ actionId,
         account: { accountId, serverId: input.serverIdentityId! }, target: input.target, authentication: authentication.data,
@@ -1940,7 +1944,7 @@ async function prepareOriginalAccountAction(
         },
         requesterPolicy: { requestId: input.requestId, input: input.input,
           settings: snapshot.settings.actionsSettingsV1, settingsVersion: snapshot.settingsVersion,
-          settingsWithheld: transportMaterial !== undefined, invocation, ...(approvedAsk ? { approvedAsk } : {}) },
+          settingsWithheld: transportMaterial !== undefined, ...(projectRows ? { projectRows } : {}), invocation, ...(approvedAsk ? { approvedAsk } : {}) },
       });
       if (!projected) return fail('admission_unavailable', 'dispatch.requester_policy');
       return projected;
@@ -2518,7 +2522,11 @@ async function prepareOriginalAccountAction(
     if (pendingSessionResume) return prepareDelivery();
     const deliver = async (invocation = input.invocation, signal = input.signal): Promise<ActionExecuteResult> => {
       const prepared = await prepareDelivery(invocation, signal);
-      return 'deliver' in prepared ? await prepared.deliver() : prepared;
+      const result = 'deliver' in prepared ? await prepared.deliver() : prepared;
+      const askedActionId = approvedAsk?.actionId ?? actionId;
+      if (!result.ok || !foreign || input.target.kind !== 'machine' || !readsProjectRequestRowsV1(askedActionId)) return result;
+      return await (await import('@/workspaces/activation/projectRequestDevice')).saveProjectRequestRowsOnDevice(result, askedActionId, {
+        credentials: input.credentials, serverId: serverIdentityId, serverHttpBaseUrl: homeUrl, machineId: input.target.machineId });
     };
     if (managedAdmission?.actionId === MANAGED_EXEC_ACTION_ID_V1 && foreign && controllerMaterial
       && !input.invocation?.presentUserConfirmation && input.reviewManagedExecOnRequester) {

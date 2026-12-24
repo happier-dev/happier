@@ -799,9 +799,11 @@ async function projectAdmittedAccountCustody(
     const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
     const artifacts = createCredentialedAccountArtifactStore(bootstrap.credentials, { serverIdentityId: input.serverIdentityId });
     const { projectAccountArtifactToPromptLibraryStoredArtifact } = await import('@/session/actions/approvals/artifactStore');
+    const sentRows = input.invocation?.requesterPolicy?.projectRows;
     const projection: ExternalActionRequesterAccountProjectionV1 = {
       accountId: stamp.accountId, serverId: stamp.serverId,
       accountEncryptionMode: currentness.mode, projectAccountRowCipher: cipher, isCurrent,
+      ...(currentness.mode === 'e2ee' && !material ? { projectRequestRows: sentRows ? { sent: sentRows, current: sentRows.workspaceRefs } : null } : {}),
       resolveProjectTrustRowCipher: async () => {
         const { createProjectSetupTrustRowCipher } = await import('@/workspaces/projectSetup/projectSetupTrust');
         const { resolveCliAccountContentStorageForIdentity } = await import('@/api/client/accountKvJsonTransport');

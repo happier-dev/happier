@@ -2401,6 +2401,19 @@ the person's own Account sign-in, never from an Agent, a Workflow or a terminal'
 own sign-in. While no choices have arrived, the Agent can use only safe Actions
 that only read, and ask its person a question. The person who owns that Machine
 can see which Actions are Off or on Ask.
+
+That Machine can't open the person's Project rows either. When the person opens
+a Project, or lists, opens or restarts a terminal there, their own device sends
+what the request needs with it (`requesterPolicy.projectRows`): the folders they
+have on that Machine, and the setup choice, setup steps and secret references
+saved for those Projects. It sends no folder names, no folders on other
+computers and no secret values. The Machine writes nothing to the person's
+Account. It returns the opened folder (`accountRows`), and the person's device
+saves it, only for that Machine. Without these rows an Open is refused before
+anything is cloned or created. An Agent on that Machine sends none, so it can't
+open a Project for the person yet. The person who owns that Machine can see what
+was sent.
+
 Same-Account Actions continue to use the Account's current frame. The SDK reads currentness
 with its API token when it seals using Account custody. Machine, Runner and independent invocation keys keep their existing
 frame. The receiver opens historical Account requests when it holds the

@@ -7,7 +7,7 @@ import {
     type ProjectAccountRowPayloadV1, type ProjectAccountRowV1, type ProjectAccountRowKeyV1,
     type ProjectAccountOrganizationV1, type ProjectAccountAuthoringSessionV1,
 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
-import { assertProjectAccountSnapshotTransition, parseProjectAccountSnapshotV1 } from '@happier-dev/protocol/projects/projectAccountSnapshotV1';
+import { assertProjectAccountSnapshotTransition, parseProjectAccountSnapshotV1, type ProjectAccountSnapshotV1 } from '@happier-dev/protocol/projects/projectAccountSnapshotV1';
 import type { ProjectAccountRowCipherV1, ProjectAccountRowReaderV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { isManagedWorkspaceRefV2, type WorkspaceAddressV1, type WorkspaceAddressV2, type WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { ProjectRepositoryObservationV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
@@ -590,6 +590,42 @@ export function createProjectAccountRowsSync(options: (Readonly<{
         }
     }
 
+    /** Folders and links change together in one Account mutation; a concurrent edit re-runs the change on fresh rows. */
+    async function mutateSnapshot(change: (snapshot: ProjectAccountSnapshotV1) => ProjectAccountSnapshotV1, signal?: AbortSignal): Promise<void> {
+        const structural = ({ lastOpenedAtMs: _recency, ...ref }: WorkspaceRefV1) => ProjectAccountWorkspaceRefV1Schema.parse(ref);
+        const keyFor = (ref: WorkspaceRefV1) => ({ kind: 'workspace-ref' as const, serverId: ref.serverId, id: ref.id });
+        const byKey = (refs: readonly WorkspaceRefV1[]) => new Map(refs.map(ref => [buildProjectAccountRowPhysicalKeyV1(keyFor(ref)), ref]));
+        while (true) {
+            const current = await refresh(signal);
+            const before = { workspaceRefs: current.workspaceRefs.map(structural), relationships: current.relationships };
+            const next = change(before);
+            assertProjectAccountSnapshotTransition(before, next);
+            const request: OpenedRequest = { mutations: [], expectedRefs: [],
+                topologyChange: !areAccountSettingsJsonValuesEqual(before.relationships, next.relationships) };
+            const priorRefs = byKey(before.workspaceRefs);
+            const nextRefs = byKey(next.workspaceRefs);
+            for (const [identity, ref] of new Map([...priorRefs, ...nextRefs])) {
+                const key = keyFor(ref);
+                const prior = priorRefs.get(identity);
+                const value = nextRefs.get(identity);
+                if (prior && value && areAccountSettingsJsonValuesEqual(prior, value)) {
+                    if (request.topologyChange && next.relationships.some(link => !before.relationships.includes(link)
+                        && (link.alphaWorkspaceRefId === ref.id || link.betaWorkspaceRefId === ref.id))) {
+                        request.expectedRefs.push({ key, expectedRevision: rowFor(key)?.row.revision ?? 'absent' });
+                    }
+                    continue;
+                }
+                request.mutations.push(mutation(value ? { key, value: structural(value) } : null, key));
+                if (!prior || !value) request.topologyChange = true;
+            }
+            if (request.topologyChange) {
+                const key = { kind: 'relationship-graph' as const };
+                request.mutations.push(mutation({ key, value: { relationships: [...next.relationships] } }, key));
+            }
+            if (request.mutations.length === 0 || await commit(request, signal) === 'updated') return;
+        }
+    }
+
     async function mutateRef(intent: WorkspaceRefAccountMutation, signal?: AbortSignal): Promise<WorkspaceRefAccountMutationResult> {
         const home = intent.kind === 'upsert' || intent.kind === 'migrate_label' ? intent.scope.serverId : intent.serverId;
         if (!areServerProfileIdentifiersEquivalent(home, options.scope.serverId)) throw failure('project_account_scope_mismatch');
@@ -643,7 +679,7 @@ export function createProjectAccountRowsSync(options: (Readonly<{
             return { ok: true, workspaceRefId: ref.id };
         }
     }
-    return { read, refresh, refreshKeys, readWorkspaceRef, readSessionDefaults, mutateSessionDefaults, readKeywordLists, mutateKeywordLists, waitForWorkspaceRef, mutateRef, commitHandoffWorkspaceEndpoints, mutateWorkspaceMetadata, forgetManagedAttachment,
+    return { read, refresh, refreshKeys, readWorkspaceRef, readSessionDefaults, mutateSessionDefaults, readKeywordLists, mutateKeywordLists, waitForWorkspaceRef, mutateRef, mutateSnapshot, commitHandoffWorkspaceEndpoints, mutateWorkspaceMetadata, forgetManagedAttachment,
         recordWorkspaceSource: (address: WorkspaceAddressV2, source: NonNullable<WorkspaceRefV1['source']>, signal?: AbortSignal) =>
             recordWorkspaceFacts(address, { source }, signal),
         recordWorkspaceRepositoryIdentity: (address: WorkspaceAddressV2, repositoryIdentity: NonNullable<WorkspaceRefV1['repositoryIdentity']>, signal?: AbortSignal) =>

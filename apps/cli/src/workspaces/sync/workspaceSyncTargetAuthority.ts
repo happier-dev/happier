@@ -382,6 +382,8 @@ export async function readWorkspaceSyncChildMachineFacts(input: Readonly<{
   relationshipId?: string;
   /** Namespace acceptance never borrows parent storage or requires parent reachability. */
   purpose?: 'physical_sync' | 'child_namespace' | 'admitted_mapping';
+  /** This computer's own sign-in, for its own row when the requester's sign-in can't open it here. */
+  localMachine?: Readonly<{ machineId: string; credentials: StoredCredentials }>;
   /** Admitted physical receiving Machine for a forwarded reviewed child namespace read. */
   receivingMachineId?: string;
   signal?: AbortSignal;
@@ -415,7 +417,10 @@ export async function readWorkspaceSyncChildMachineFacts(input: Readonly<{
     // Native physical preparation holds the admitted requester's credentials.
     // Its unchanged original Action is not a generic requester HTTP grant.
     const api = !input.authorization || input.purpose === 'physical_sync' ? await ApiClient.create(input.credentials!) : null;
-    const readMachine = (machineId: string) => api
+    const local = input.localMachine;
+    const readMachine = async (machineId: string) => local?.machineId === machineId
+      ? (await ApiClient.create(local.credentials)).getMachine(machineId, { signal: input.signal })
+      : api
       ? api.getMachine(machineId, { signal: input.signal })
       : ApiClient.getRequesterMachine(machineId, { authorization: input.authorization!,
         effectActionId: input.effectActionId, signal: input.signal });

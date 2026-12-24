@@ -81,6 +81,13 @@ export const ProjectAccountWorkspaceRefV1Schema = lazyDefinition(() => {
     return z.union([z.strictObject({ ...machineFields, label }), z.strictObject({ ...managedFields, label })]);
 });
 export type ProjectAccountWorkspaceRefV1 = z.infer<typeof ProjectAccountWorkspaceRefV1Schema>;
+/** What an encrypted person's own device sends to a computer that can't open their rows: their folders there, and the setup they saved for those Projects. */
+export const ProjectRequestRowsV1Schema = lazyDefinition(() => z.strictObject({
+    workspaceRefs: z.array(ProjectAccountWorkspaceRefV1Schema),
+    setups: z.optional(z.array(z.strictObject({ key: ProjectAccountOrganizationKeyV1Schema,
+        value: z.pick(ProjectAccountOrganizationV1Schema, { setupSelection: true, setupContent: true, environmentBindings: true }) }))),
+}));
+export type ProjectRequestRowsV1 = z.infer<typeof ProjectRequestRowsV1Schema>;
 export const ProjectAccountRowPayloadV1Schema = lazyDefinition(() => z.union([
     z.strictObject({ key: ProjectAccountWorkspaceRefKeyV1Schema, value: ProjectAccountWorkspaceRefV1Schema })
         .check(z.refine(payload => payload.key.id === payload.value.id && payload.key.serverId === payload.value.serverId, 'Workspace row identity mismatch')),

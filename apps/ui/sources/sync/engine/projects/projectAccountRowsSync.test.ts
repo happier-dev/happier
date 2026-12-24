@@ -407,6 +407,33 @@ describe('Project Account row sync owner', () => {
             .rejects.toMatchObject({ code: 'workspace_ref_not_ready' });
         expect(h.requests).toHaveLength(1);
     });
+    it('changes folders and links in one mutation and repeats the change on a concurrent edit', async () => {
+        const h = harness('e2ee');
+        const key = { kind: 'relationship-graph' as const };
+        const contentPolicy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+        const link = (relationshipId: string) => WorkspaceSyncRelationshipV1Schema.parse({ v: 1, relationshipId, controllerMachineId: 'machine',
+            alphaWorkspaceRefId: 'ref', betaWorkspaceRefId: 'copy', mode: 'keep_both_in_sync', enabled: true, createdAtMs: 1, updatedAtMs: 1,
+            contentPolicy: { ...contentPolicy, policyDigest: computeWorkspaceSyncPolicyDigest(contentPolicy) } });
+        const copy = { id: 'copy', serverId: 'home', machineId: 'other', rootPath: '/copy', createdAtMs: 1 };
+        const mutate = h.transport.mutate;
+        h.transport.mutate = async input => {
+            h.transport.mutate = mutate;
+            // Another device changed the folder in between.
+            const refKey = { kind: 'workspace-ref' as const, serverId: 'home', id: 'ref' };
+            const row = h.rows.get(buildProjectAccountRowPhysicalKeyV1(refKey))!;
+            h.rows.set(buildProjectAccountRowPhysicalKeyV1(refKey), { ...row, revision: 1 });
+            return mutate(input);
+        };
+        await h.owner.mutateSnapshot(snapshot => ({ workspaceRefs: [...snapshot.workspaceRefs, copy], relationships: [link('created')] }));
+        expect(h.requests).toHaveLength(2);
+        expect(h.requests[1]!.mutations.map(item => item.key.kind)).toEqual(['workspace-ref', 'relationship-graph']);
+        expect(h.requests[1]!.expectedRefs).toEqual([{ key: { kind: 'workspace-ref', serverId: 'home', id: 'ref' }, expectedRevision: 1 }]);
+        expect(h.projection()?.relationships).toEqual([link('created')]);
+        expect(h.rows.get(buildProjectAccountRowPhysicalKeyV1(key))?.content?.t).toBe('encrypted');
+
+        await h.owner.mutateSnapshot(snapshot => snapshot);
+        expect(h.requests).toHaveLength(2);
+    });
     it('returns explicit ambiguity before any mutation when two accepted refs share an exact scope', async () => {
         const h = harness();
         const key = { kind: 'workspace-ref' as const, serverId: 'home', id: 'other-ref' };

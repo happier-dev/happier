@@ -30,7 +30,8 @@ import { inspectWorkspaceLocationOutcome } from '@/scm/workspace/workspaceLocati
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { readProjectAccountRows, createProjectAccountSnapshotMutation, mutateProjectAccountOrganization, type ProjectAccountRowsInput } from '@/workspaces/projectAccountRows';
+import { readProjectAccountRows, createProjectAccountSnapshotMutation, mutateProjectAccountOrganization,
+  assertProjectAccountRowsWritable, readChangedProjectRequestRows, type ProjectAccountRowsInput } from '@/workspaces/projectAccountRows';
 import { materializeWorkspaceRefForMachineRoot, materializeWorkspaceRefForManagedRoot, resolveWorkspaceRefForMachineRoot } from '@/workspaces/workspaceRefsV1';
 import { resolveProjectAccountWorkspaceRefRemovalV1 } from '@happier-dev/protocol/projects/projectAccountSnapshotV1';
 import { readAcceptedManagedWorkspaceRefFromRows } from '@/workspaces/acceptedManagedWorkspace';
@@ -280,6 +281,7 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
       return await runtime.materializeManagedProjectTarget({ ...input, serverId: homeId }, context);
     }
     const requester = await resolveProjectRequester(authorityRuntime, context);
+    assertProjectAccountRowsWritable(requester.rows);
     const listProject = shouldListOpenedProject(requester, input);
     const sourceAddress = input.materialization.kind === 'attach' && input.source.kind === 'workspace'
       && input.source.checkout && isManagedWorkspaceRefV2(input.source.checkout)
@@ -324,7 +326,7 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
                 requesterAccountId: admission.actorAccountId, target, initialChannel: { channel, holder } });
               channelHandedOff = managedTargetRetained;
               await listOpenedProject(requester, ref, signal, listProject);
-              return { kind: 'opened', workspace: sourceAddress, directory, setup: 'notRequired',
+              return { kind: 'opened', workspace: sourceAddress, directory, setup: 'notRequired', ...readChangedProjectRequestRows(requester.rows),
                 facts: { projectKey: ref.projectKey ?? ref.id,
                   ...(ref.repositoryIdentity ? { repositoryIdentity: ref.repositoryIdentity } : {}),
                   ...(ref.source ? { source: ref.source } : {}) } };
@@ -353,7 +355,7 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
               target, initialChannel: { channel, holder } });
             channelHandedOff = managedTargetRetained;
             if (!accepted.projectListed) await listOpenedProject(requester, ref, signal, listProject);
-            return { kind: 'opened', workspace, directory, setup: 'notRequired', facts: { projectKey: ref.projectKey ?? ref.id } };
+            return { kind: 'opened', workspace, directory, setup: 'notRequired', ...readChangedProjectRequestRows(requester.rows), facts: { projectKey: ref.projectKey ?? ref.id } };
           });
         } finally {
           context.signal.removeEventListener('abort', abortOpen);
@@ -494,7 +496,9 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
       const needsSyncMapping = input.materialization.kind === 'sync' && !managedCopySource
         && (input.materialization.workspaceAction.kind === 'copy_once' || input.materialization.workspaceAction.kind === 'create_relationship');
       const combinedPhysicalRead = !requester.rows.authorization && needsSyncMapping && Boolean(sourceRootPath);
+      const localCredentials = requester.rows.authorization?.requesterAccountProjection?.projectRequestRows ? await runtime.readCredentials() : null;
       const children = await readWorkspaceSyncChildMachineFacts({ serverId: runtime.serverId,
+        ...(localCredentials ? { localMachine: { machineId: runtime.machineId, credentials: localCredentials } } : {}),
         relationshipId: requester.rows.authorization?.binding.workspaceSyncAdmission?.relationshipId,
         serverHttpBaseUrl: runtime.serverHttpBaseUrl, ...(credentials ? { credentials } : {}),
         machineIds: combinedPhysicalRead ? [runtime.machineId, sourceMachineId] : [runtime.machineId],
@@ -839,7 +843,7 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
         setup = 'failed';
       }
       context.signal.throwIfAborted();
-      return { kind: 'opened', workspace, directory: checkout.directory, setup,
+      return { kind: 'opened', workspace, directory: checkout.directory, setup, ...readChangedProjectRequestRows(requester.rows),
         ...(cloneSource ? { cloneSource } : {}),
         ...(noRepository && input.materialization.kind === 'attach' ? { noRepository: true as const } : {}),
         ...((copyOnceBaseline ?? checkout.copyOnceBaseline) ? { copyOnceBaseline: copyOnceBaseline ?? checkout.copyOnceBaseline } : {}),

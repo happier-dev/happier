@@ -55,7 +55,8 @@ import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.
 import { WorkspaceSyncPrepareBetweenRequestV1Schema, SessionHandoffWorkspaceCaptureRequestV3Schema, type WorkspaceSyncPrepareBetweenRequestV1 } from '../control/handoff/workspaceSyncSchemas.js';
 import { doesWorkspaceSyncCopyRetirementRequestMatchV1, WorkspaceSyncCommittedCopyTargetV1Schema, type WorkspaceSyncCommittedCopyTargetV1 } from '../control/handoff/workspaceSyncCommittedCopyV1.js';
 import { WorkspaceSyncSourceWriterTargetRoutingV1Schema, type WorkspaceSyncSourceWriterTargetRoutingV1 } from '../../rpc/socket.js';
-import { ProjectAccountOrganizationKeyV1Schema, ProjectAccountOrganizationV1Schema } from '../../projects/projectAccountRowsV1.js';
+import { ProjectAccountOrganizationKeyV1Schema, ProjectAccountOrganizationV1Schema,
+  ProjectRequestRowsV1Schema, type ProjectRequestRowsV1 } from '../../projects/projectAccountRowsV1.js';
 import { ProjectSetupContentV1Schema } from '../../projects/projectSetupV1.js';
 import { ProjectTrustValueV1Schema, QualifiedProjectTrustProjectV1Schema } from '../../workspaces/projectSetup/projectTrustRowV1.js';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '../../actions/projectActionIdsV1.js';
@@ -204,6 +205,7 @@ type ExternalActionRequesterInvocationV1Shape = {
     requestId: z.ZodMiniString;
     approvalRequired: z.ZodMiniBoolean;
     actionChoices: z.ZodMiniOptional<typeof RequesterActionChoicesV1Schema>;
+    projectRows: z.ZodMiniOptional<typeof ProjectRequestRowsV1Schema>;
     sessionApproval: z.ZodMiniOptional<typeof RequesterSessionApprovalV1Schema>;
     approvedAsk: z.ZodMiniOptional<z.ZodMiniObject<{ artifactId: z.ZodMiniString; actionId: typeof ActionIdSchema }, z.core.$strict>>;
     providerDescribe: z.ZodMiniOptional<typeof ProviderDescribeProjectionV1Schema>;
@@ -273,6 +275,8 @@ export const ExternalActionRequesterInvocationV1Schema: ReturnType<typeof z.exte
     providerDescribe: z.optional(ProviderDescribeProjectionV1Schema),
     /** The saved choices behind this decision. The person's Sessions on that Machine follow them from here on. */
     actionChoices: z.optional(RequesterActionChoicesV1Schema),
+    /** The person's folders on that computer, which can't open their Project rows itself. */
+    projectRows: z.optional(ProjectRequestRowsV1Schema),
     /** Present only when a Session made the call and its host read every fact. */
     sessionApproval: z.optional(RequesterSessionApprovalV1Schema),
     /** The one Ask this decide call approves, whose Action these Settings still allow. */
@@ -356,6 +360,7 @@ type RequesterPolicyProjection = Readonly<{
   settingsVersion?: number;
   /** The receiver can't open these Settings, so the choices travel with the decision. */
   settingsWithheld?: boolean;
+  projectRows?: ProjectRequestRowsV1;
   invocation?: ExternalActionRequesterInvocationV1;
   /** The Ask a decide call approves, and the surface its Action was asked from. */
   approvedAsk?: Readonly<{ artifactId: string; actionId: ActionId; surface: NonNullable<ActionExecutorContext['surface']> }>;
@@ -407,7 +412,7 @@ export function projectExternalActionRequesterInvocationV1(args: RequesterInvoca
     ? { ...args, context: { ...args.context, actionCaller: { kind: 'host' } } }
     : args);
   if (!projection || !args.requesterPolicy) return projection;
-  const { requestId, input, settings, settingsVersion, settingsWithheld, invocation = projection, approvedAsk } = args.requesterPolicy;
+  const { requestId, input, settings, settingsVersion, settingsWithheld, projectRows, invocation = projection, approvedAsk } = args.requesterPolicy;
   const actionId = ActionIdSchema.safeParse(args.actionId);
   if (!actionId.success) return null;
   const spec = getActionSpec(actionId.data);
@@ -435,7 +440,8 @@ export function projectExternalActionRequesterInvocationV1(args: RequesterInvoca
     ...(sessionApproval ? { sessionApproval } : {}),
     ...(approvedAsk ? { approvedAsk: { artifactId: approvedAsk.artifactId, actionId: approvedAsk.actionId } } : {}),
     approvalRequired: approval.required || approval.uiConfirmationRequired === true,
-    ...(settingsWithheld && settingsVersion !== undefined ? { actionChoices: { settings: sentSettings, settingsVersion } } : {}) } };
+    ...(settingsWithheld && settingsVersion !== undefined ? { actionChoices: { settings: sentSettings, settingsVersion } } : {}),
+    ...(projectRows ? { projectRows } : {}) } };
 }
 
 function projectRequesterInvocation(args: RequesterInvocationProjection): ExternalActionRequesterInvocationV1 | null {

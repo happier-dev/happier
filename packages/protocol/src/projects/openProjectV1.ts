@@ -15,6 +15,7 @@ import type { WorkspaceRefV1 } from '../workspaces/workspaceRefV1.js';
 import { ProjectSourceRepositorySelectorV1Schema } from './sources/projectSourceV1.js';
 import { WorkspaceManifestSchema, WorkspaceManifestRelativePathSchema } from '../workspaces/manifestSchema.js';
 import { OpenProjectRefusalV1Schema } from './openProjectRefusalV1.js';
+import { ProjectAccountWorkspaceRefV1Schema } from './projectAccountRowsV1.js';
 
 export { OpenProjectRefusalV1Schema } from './openProjectRefusalV1.js';
 
@@ -127,6 +128,8 @@ export const OpenProjectResultV1Schema = lazyZodSchema(() => z.discriminatedUnio
     noRepository: z.optional(z.literal(true)),
     copyOnceBaseline: z.optional(WorkspaceManifestSchema),
     copyOnceExcludedPaths: z.optional(z.readonly(z.array(WorkspaceManifestRelativePathSchema))),
+    /** What this Open changed in the Projects of an encrypted guest, for their own device to save. */
+    accountRows: z.optional(z.array(ProjectAccountWorkspaceRefV1Schema)),
   }),
   z.strictObject({ kind: z.literal('ambiguous'), candidates: z.array(WorkspaceRefV1WriteSchema) }),
   OpenProjectRefusalV1Schema,

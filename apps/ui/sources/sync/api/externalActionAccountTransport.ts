@@ -82,6 +82,8 @@ import { readAcpCatalogInContext } from '@/sync/api/account/apiAcpCatalog';
 import { readSelectedProfileCatalogProfileInContext } from '@/sync/api/account/apiProfileCatalog';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { randomUUID } from '@/platform/randomUUID';
+import { readsProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
+import { readProjectRequestRowsOnDevice, saveProjectRequestRowsOnDevice } from '@/sync/api/projects/projectRequestDevice';
 import { executeRequesterActionOperationV1, readRequesterOperationRequestV1 } from '@happier-dev/protocol/actions/operations/requesterReadV1';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { MachinePublishedRowV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
@@ -622,7 +624,12 @@ type OriginalAccountActionTransportParams = DeploymentReviewTransport & Readonly
 
 /** Reuses the external Action codecs; caller admission and result schemas stay with their owners. */
 export async function executeOriginalAccountActionTransport(params: OriginalAccountActionTransportParams): Promise<ActionExecuteResult> {
-    return await executeOriginalAccountActionTransportWithAdmission(params);
+    return await saveOpenedProjects(params, await executeOriginalAccountActionTransportWithAdmission(params));
+}
+
+async function saveOpenedProjects({ account, binding, approvedAsk }: Pick<OriginalAccountActionTransportParams, 'account' | 'binding' | 'approvedAsk'>, result: ActionExecuteResult) {
+    return result.ok && binding.target.kind === 'machine'
+        ? await saveProjectRequestRowsOnDevice(account, binding.target.machineId, approvedAsk?.actionId ?? binding.actionId, result) : result;
 }
 
 /** The Account's own material, sealed under its admitted write policy. */
@@ -991,6 +998,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             const snapshot = snapshotOutcome.value;
             requesterSettings = settingsParse(snapshot.raw);
             const settings = resolveExecutorActionsSettingsV1(requesterSettings);
+            const projectRows = recipientTransport && foreignGuest && binding.target.kind === 'machine'
+                && readsProjectRequestRowsV1(params.approvedAsk?.actionId ?? binding.actionId)
+                ? await readProjectRequestRowsOnDevice(account, binding.target.machineId, params.signal) : undefined;
             account.assertCurrent();
             const invocation = projectExternalActionRequesterInvocationV1({ actionId: binding.actionId, account, target: binding.target,
                 authentication: binding.authentication, context: params.requesterContext ?? {
@@ -1000,6 +1010,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 },
                 requesterPolicy: { requestId: binding.requestId, input, settings, settingsVersion: snapshot.version,
                     settingsWithheld: recipientTransport !== undefined,
+                    ...(projectRows ? { projectRows } : {}),
                     invocation: params.invocation, ...(params.approvedAsk ? { approvedAsk: params.approvedAsk } : {}) },
             });
             if (!invocation) return failure('admission_unavailable');
@@ -1884,6 +1895,6 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         ...(params.signal ? { signal: params.signal } : {}),
     };
     // Managed placement can change the invocation's target and request identity.
-    return await executeOriginalAccountActionTransportWithAdmission(transport, workflowPlacement ? undefined
-        : { spawnInput: params.invocation?.surface === 'ui' ? preparedSpawnInput : undefined });
+    return await saveOpenedProjects(transport, await executeOriginalAccountActionTransportWithAdmission(transport, workflowPlacement ? undefined
+        : { spawnInput: params.invocation?.surface === 'ui' ? preparedSpawnInput : undefined }));
 }

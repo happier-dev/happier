@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ProjectAccountRowMutationRequestV1Schema, type ProjectAccountRowMutationRequestV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
-import { createProjectAccountSnapshotMutation, readProjectAccountRows, readProjectAccountRowsObservation, mutateProjectAccountOrganization,
+import { assertProjectAccountRowsWritable, createProjectAccountSnapshotMutation, readChangedProjectRequestRows, readProjectAccountRows, readProjectAccountRowsObservation, mutateProjectAccountOrganization,
   getActiveProjectAccountRowsSnapshot, holdSessionProjectAccountRows, subscribeActiveProjectAccountRowsSnapshot, withdrawActiveProjectAccountRowsSnapshot } from './projectAccountRows';
 import { updatePersonalProjectContextV1, ProjectContextUpdateInputV1Schema, type ProjectContextActionOwnerDepsV1 } from '@happier-dev/protocol/projects/projectContextV1';
 import { PromptStackEntryV1Schema } from '@happier-dev/protocol/prompts/library/promptStacksV1';
@@ -930,6 +930,36 @@ describe('Project Account row transport', () => {
     transport.mockClear();
     await expect(readProjectAccountRows({ ...input, selection: { kinds: ['workspace-ref', 'relationship-graph'] } })).rejects.toMatchObject({ code: 'project_requester_authority_unavailable' });
     expect(transport).not.toHaveBeenCalled();
+  });
+  it('uses the folders and saved setup that an encrypted guest\'s own device sent, and refuses before a change when none came', async () => {
+    const post = boundary([]);
+    const requester = { accountId: 'bob', serverId: 'home-a', accountEncryptionMode: 'e2ee' as const, isCurrent: async () => true };
+    const guest = (projectRequestRows: NonNullable<ExternalActionExecutionAuthorizationV1['requesterAccountProjection']>['projectRequestRows']) => ({
+      serverId: 'home-a', effectActionId: 'projects.open', authorization: { ...ExternalActionExecutionAuthorizationV1Schema.parse({
+        v: 1, token: 'guest-root', binding: { accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: 'home-identity',
+          machineId: 'machine-a', custodianAccountId: 'alice', installationId: 'installation-a', actionId: 'projects.open', requestId: 'guest-open',
+          requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine-a' }, accountEncryptionMode: 'e2ee' } }),
+      requesterAccountProjection: { ...requester, projectRequestRows, readArtifact: async () => null,
+        projectAccountRowCipher: { open: () => { throw new Error('closed on this computer'); } } },
+      requesterHttpProjection: { ...requester, serverIdentityId: 'home-identity', serverHttpBaseUrl: 'https://home.example',
+        createRequestHeaders: async () => ({}) } } satisfies ExternalActionExecutionAuthorizationV1 });
+    const project = { kind: 'project-organization' as const, serverId: 'home-a', projectKey: 'project-a' };
+    const setup = { key: project, value: { environmentBindings: { v: 1 as const, bindings: { TOKEN: { ref: 'saved-token' } } } } };
+    const sent = guest({ sent: { workspaceRefs: [ref], setups: [setup] }, current: [ref] });
+    // One read per name of the same Home must not find the folder twice.
+    const read = async (selection: Parameters<typeof readProjectAccountRows>[0]['selection'] & object) => await readProjectAccountRows({ ...sent, selection });
+    expect((await Promise.all(['home-a', 'other-name'].map(serverId => read({ kinds: ['workspace-ref'], serverId }))))
+      .flatMap(rows => rows.workspaceRefs)).toEqual([ref]);
+    expect((await read({ key: project })).organizations).toMatchObject([setup]);
+    expect((await read({ key: { ...project, projectKey: 'another' } })).organizations).toEqual([]);
+    expect(readChangedProjectRequestRows(sent)).toEqual({});
+    const added = { ...ref, id: 'ref-b', rootPath: '/work/b' };
+    await createProjectAccountSnapshotMutation(sent)(snapshot => ({ ...snapshot, workspaceRefs: [...snapshot.workspaceRefs, added] }));
+    expect(readChangedProjectRequestRows(sent)).toEqual({ accountRows: [added] });
+    expect(() => assertProjectAccountRowsWritable(sent)).not.toThrow();
+    expect(() => assertProjectAccountRowsWritable(guest(null)))
+      .toThrow(expect.objectContaining({ code: 'requester_account_material_unavailable', effectAttempted: false }));
+    expect(post).not.toHaveBeenCalled();
   });
   it('refuses an API-token root without requester content custody with the typed material cause, never as an unavailable target', async () => {
     boundary([]);

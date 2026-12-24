@@ -17,7 +17,7 @@ import type { ProjectAccountRowV1 } from '@happier-dev/protocol/projects/project
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { WorkspaceSyncSourceExecutionV1Schema, WorkspaceSyncSourceRoutingV1Schema, WorkspaceSyncSourceWriterTargetRoutingV1Schema } from '@happier-dev/protocol/socketRpc';
-import { access, copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -563,6 +563,34 @@ describe('openProject with a subfolder the repository lacks', () => {
     const repository = await invoke();
     expect(repository).toMatchObject({ kind: 'opened' });
     expect(repository).not.toHaveProperty('noRepository');
+  });
+
+  it('refuses an encrypted guest whose folders didn\'t come with the request before it clones anything', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-open-guest-'));
+    temporaryRoots.push(root);
+    vi.spyOn(axios, 'get').mockImplementation(plainAccountRead);
+    const post = vi.spyOn(axios, 'post').mockRejectedValue(new Error('No work may start'));
+    const target = { kind: 'machine' as const, machineId: 'machine' };
+    const person = { accountId: 'guest', serverId: 'srv_test_home', accountEncryptionMode: 'e2ee' as const, isCurrent: async () => true };
+    const authorization = { ...ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'guest-root', binding: {
+      accountId: 'guest', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee', serverIdentityId: 'srv_test_home',
+      actionId: 'projects.open', machineId: 'machine', installationId: 'installation', custodianAccountId: 'account', requestId: 'guest-open',
+      requestEnvelopeDigest: 'a'.repeat(43), target } }),
+    requesterAccountProjection: { ...person, projectRequestRows: null, readArtifact: async () => null,
+      projectAccountRowCipher: { open: () => { throw new Error('closed on this computer'); } } },
+    requesterHttpProjection: { ...person, serverIdentityId: 'srv_test_home', serverHttpBaseUrl: 'https://home.example',
+      createRequestHeaders: async () => ({}) } };
+    const opened = await openProject({ serverId: 'srv_test_home', machineId: 'machine',
+      source: { kind: 'repository', selector: { provider: 'github', repository: 'team/app', protocol: 'https' } },
+      materialization: { kind: 'clone', destinationParentPath: root } },
+    { serverId: 'srv_test_home', serverHttpBaseUrl: 'https://home.example', machineId: 'machine', accountId: 'account',
+      registry: createScmBackendRegistry([]), readCredentials: async () => { throw new Error('Never the owner\'s sign-in'); } },
+    { signal: new AbortController().signal, callerAuthority: 'present_user', callerInputAuthorization: authorization,
+      machineAdmission: { actorAccountId: 'guest', custodianAccountId: 'account', machineId: 'machine', installationId: 'installation',
+        role: 'use', encryptionMode: 'e2ee' }, verifyMachineAdmissionCurrent: async () => true });
+    expect(opened).toMatchObject({ kind: 'refused', code: 'requester_account_material_unavailable', effectAttempted: false });
+    expect(post).not.toHaveBeenCalled();
+    expect(await readdir(root)).toEqual([]);
   });
 
   it('projects already completed setup on Open only while its native inputs still match', async () => {

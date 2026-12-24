@@ -113,6 +113,7 @@ import { WorkflowProjectTargetV1Schema } from '../workflows/workflowWorkspaceV1.
 import { ExternalActionTargetIdV1Schema, ExternalActionTargetV1Schema, type ExternalActionTargetV1 } from './externalActionTargetV1.js';
 export { ExternalActionTargetV1Schema, type ExternalActionTargetV1 } from './externalActionTargetV1.js';
 import type { ProjectAccountRowCipherV1, ProjectAccountRowReaderV1 } from '../projects/projectAccountRowCipherV1.js';
+import type { ProjectAccountWorkspaceRefV1, ProjectRequestRowsV1 } from '../projects/projectAccountRowsV1.js';
 import type { SourceArtifactRefV1 } from '../projects/sources/projectSourceAttachmentAdmissionV1.js';
 import { SessionActionRpcOriginV1Schema } from '../rpc/socket.js';
 import { SessionInputSourceSessionV1Schema } from '../sessions/messages/sessionInputAdmission.js';
@@ -2486,6 +2487,8 @@ export type ExternalActionRequesterAccountProjectionV1 = Readonly<{
   serverId: string;
   accountEncryptionMode: 'plain' | 'e2ee';
   projectAccountRowCipher: ProjectAccountRowReaderV1 & Partial<Pick<ProjectAccountRowCipherV1, 'seal'>>;
+  /** Set when this computer can't open the person's rows: what their own device sent, or null. */
+  projectRequestRows?: { readonly sent: ProjectRequestRowsV1; current: readonly ProjectAccountWorkspaceRefV1[] } | null;
   resolveProjectTrustRowCipher?(): Promise<ExternalActionProjectTrustRowCipher>;
   authoringMemoryRowCipher?: Readonly<{
     openRows(rows: readonly Readonly<{ key: string; content: AuthoringMemoryContentV1 }>[]): Promise<readonly AuthoringMemoryValueV1[]>;
