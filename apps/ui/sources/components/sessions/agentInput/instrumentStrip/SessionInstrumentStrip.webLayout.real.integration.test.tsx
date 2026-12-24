@@ -296,6 +296,33 @@ describe('the status line band (owner 2026-11-11)', () => {
 });
 
 describe('work items on the status line (owner 2026-11-11, as 0.2)', () => {
+  it('keeps the mark of a work item inside its own place when a wrapping sentence takes the line', async () => {
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <View testID="frame" style={{ width: 358 }}>
+          <SessionInstrumentStrip
+            connectionStatus={{ text: 'Arbeitet im Hintergrund · Letzter Durchgang fehlgeschlagen', color: '#888', dotColor: '#888', wrapText: true }}
+            statusBadges={[
+              { key: 'work', label: '1 arbeitet', testID: 'work', placement: 'withStatus', emphasis: 'quiet',
+                icon: () => <View testID="mark" style={{ width: 14, height: 14 }} /> },
+              { key: 'note', label: 'Note', testID: 'note' },
+            ]}
+          />
+        </View>,
+      );
+    });
+    const layout = await measureWebLayout(host, {
+      viewport: { width: 390, height: 300 },
+      texts: ['Arbeitet im Hintergrund · Letzter Durchgang fehlgeschlagen', '1 arbeitet', 'Note'],
+      settle: (replay) => act(replay),
+    });
+    expect(layout.rect('mark').right).toBeLessThanOrEqual(layout.rect('work').right + 0.5);
+    expect(layout.rect('mark').right).toBeLessThanOrEqual(layout.rect('note').left + 0.5);
+  });
+
   it('stands a work item beside the status on the left, and leaves the instruments on the right', async () => {
     host = document.createElement('div');
     document.body.appendChild(host);

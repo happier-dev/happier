@@ -24167,7 +24167,7 @@ settingsSession: {
             moreOnHomeA11y: (params: { count: number }) => `${params.count} weitere Bots. Bots öffnen`,
             // The last cell of the Bots rail: it opens the one roster.
             all: 'Alle Bots',
-            working: (params: { count: number }) => `${params.count} arbeiten`,
+            working: (params: { count: number }) => params.count === 1 ? '1 arbeitet' : `${params.count} arbeiten`,
             rowNeedsYou: (params: { name: string }) => `${params.name}, braucht dich`,
             rowWorking: (params: { name: string }) => `${params.name}, arbeitet`,
             moonNeedsYou: (params: { name: string }) => `${params.name} · braucht dich`,

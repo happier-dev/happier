@@ -27,12 +27,12 @@ describe('same folder worktree hint', () => {
         const screen = await renderScreen(<SameFolderWorktreeHint serverId="home" machineId="m1" path="/w/app"
             machineHomeDir={null} machinePlatform="linux" snapshot={snapshot} checkoutCreationDraft={null}
             quickCreateWorktreeRef={quickCreateWorktreeRef} sameFolderSelectedRef={sameFolderSelectedRef} />);
-        const action = screen.findByTestId('same-folder-own-worktree');
+        const action = screen.findByTestId('same-folder-own-worktree.link');
         expect(action).toBeTruthy();
         await act(async () => action?.props.onPress());
         expect(quick).toHaveBeenCalledOnce();
         await act(async () => storage.setState({ sessions: { working: { ...working, thinking: false, active: false } } }));
-        expect(screen.findByTestId('same-folder-own-worktree')).toBeNull();
+        expect(screen.findByTestId('same-folder-own-worktree.link')).toBeNull();
         await screen.unmount();
     });
 });

@@ -1,6 +1,4 @@
 import * as React from 'react';
-import { Pressable, View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
 import { isFirstPartyGitScmBackendId } from '@/scm/registry/firstPartyScmBackendIdentity';
 import { useProjectSessionDefaults, useProjectSessionDefaultsEditor } from '@/hooks/projects/useProjectSessionDefaults';
 import { useProjectAccountWorkspaceRefs } from '@/sync/domains/workspaces/projectAccountRows';
@@ -11,17 +9,12 @@ import { pathsAreSameWorktree } from '@/components/sessions/new/modules/worktree
 import { hasWorkingSessionInSameFolder } from '@/components/sessions/new/hooks/screenModel/sameFolderWorkingSessions';
 import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import type { NewSessionCheckoutCreationDraft } from '@/sync/domains/state/newSessionCheckoutDraft';
-import { Text } from '@/components/ui/text/Text';
+import { OutcomeRow } from '@/components/sessions/new/placement/SessionIsolationOutcomeLine';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { getErrorMessage } from '@/utils/errors/getErrorMessage';
 
 const SAME_FOLDER_WORKTREE_SCOPE = Object.freeze({ isDataReady: true, sessions: true });
-
-const styles = StyleSheet.create(theme => ({
-    row: { paddingHorizontal: theme.space.s12, paddingVertical: theme.space.s8 },
-    action: { color: theme.colors.text.link },
-}));
 
 export function SameFolderWorktreeHint(props: Readonly<{
     serverId: string;
@@ -84,7 +77,7 @@ export function SameFolderWorktreeHint(props: Readonly<{
         props.quickCreateWorktreeRef.current();
     }, [available, editor.defaults.preferredLocalCheckout, key, props.checkoutCreationDraft, props.quickCreateWorktreeRef]);
     if (!available || props.checkoutCreationDraft) return null;
-    return <View style={styles.row}><Text>{t('newSession.checkout.otherSessionWorkingHere')} · </Text>
-        <Pressable accessibilityRole="button" testID="same-folder-own-worktree"
-        onPress={chooseOwn}><Text style={styles.action}>{t('newSession.checkout.useOwnWorktree')}</Text></Pressable></View>;
+    return <OutcomeRow testID="same-folder-own-worktree" glyph="git-branch"
+        text={t('newSession.checkout.otherSessionWorkingHere')}
+        link={{ label: t('newSession.checkout.useOwnWorktree'), onPress: chooseOwn }} />;
 }

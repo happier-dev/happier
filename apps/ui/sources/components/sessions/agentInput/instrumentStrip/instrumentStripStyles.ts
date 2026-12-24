@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { HappierHitReach } from '@happier-dev/plugin-ui/environment';
-import { HAPPIER_COMPOSER_STATUS_DISMISSIBLE_MIN_WIDTH } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_COMPOSER_STATUS_BADGE_METRICS, HAPPIER_COMPOSER_STATUS_DISMISSIBLE_MIN_WIDTH } from '@happier-dev/plugin-ui/presentation';
 
 import { Typography } from '@/constants/Typography';
 
@@ -90,7 +90,8 @@ export const instrumentStripStyles = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         alignItems: 'center',
         flexShrink: 10000,
-        minWidth: 0,
+        // Its mark stays; without this floor the mark is drawn over the gauge beside it.
+        minWidth: HAPPIER_COMPOSER_STATUS_BADGE_METRICS.iconSize,
     },
     /** A dismissible item's wrapper keeps the item's own floor, so its × slot never spills over its neighbour. */
     connectionWorkItemDismissible: {
