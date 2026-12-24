@@ -676,7 +676,7 @@ export function isCurrentMachineManagedEnrollment(
 export function managedWorkspaceSyncStorageSelect() {
     return {
         homeId: true, custodianAccountId: true, admittedInput: true,
-        creationState: true, allocation: true, archivedAt: true, resource: true,
+        creationState: true, allocation: true, archivedAt: true,
     } as const satisfies Prisma.ManagedMachineSelect;
 }
 
@@ -710,7 +710,7 @@ function hasCurrentMachineWorkspaceSyncStorage(machine: WorkspaceSyncStorageMach
     const enrollment = machine.managedResource;
     return enrollment === null
         ? classifyMachineAvailabilityState(machine) === 'available'
-        : isCurrentMachineManagedEnrollment(enrollment, machine, homeId) && readCurrentStoredManagedResource(enrollment) !== null;
+        : isCurrentMachineManagedEnrollment(enrollment, machine, homeId) && isManagedMachineInUse(enrollment);
 }
 
 export async function hasCurrentMachineWorkspaceSyncStorageInTx(tx: Tx,
@@ -763,10 +763,15 @@ export async function readMachineDevcontainerWorkspaceSyncRouteInTx(tx: Tx, inpu
     return null;
 }
 
+/** Whether the provider's machine exists and is kept. An encrypted preset seals the resource itself in its launch. */
+function isManagedMachineInUse(row: Pick<StoredManagedMachine, 'creationState' | 'allocation' | 'archivedAt'>): boolean {
+    return row.creationState === 'active' && row.allocation === 'bound' && row.archivedAt === null;
+}
+
 function readCurrentStoredManagedResource(
     row: Pick<StoredManagedMachine, 'creationState' | 'allocation' | 'archivedAt' | 'resource'>,
 ): ManagedResourceV1 | null {
-    if (row.creationState !== 'active' || row.allocation !== 'bound' || row.archivedAt !== null) return null;
+    if (!isManagedMachineInUse(row)) return null;
     const resource = createStoredReadSchema(ManagedResourceV1Schema).safeParse(row.resource);
     return resource.success ? resource.data : null;
 }

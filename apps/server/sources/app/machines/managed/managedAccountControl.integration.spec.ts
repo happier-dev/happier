@@ -198,7 +198,7 @@ describe('Account-owned managed control without a controller', () => {
             installationId: test.guest.installationId });
     });
 
-    it.each(['native', 'child', 'bind'] as const)('routes a member folder to the enrolled guest daemon (%s storage)', async storage => {
+    it.each(['native', 'child', 'bind', 'sealed'] as const)('routes a member folder to the enrolled guest daemon (%s storage)', async storage => {
         const test = await createRetainedGuestFixture(true);
         const provider = { pluginId: 'happier.devcontainer', localId: 'devcontainer' };
         await db.machine.update({ where: { id: test.guest.id }, data: {
@@ -208,7 +208,8 @@ describe('Account-owned managed control without a controller', () => {
         await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: test.owner.id, machineId: test.guest.id,
             principal: { kind: 'account', accountId: test.other.id }, level: 'view' }));
         await db.managedMachine.update({ where: { id: test.row.id }, data: { enrolledMachineId: test.guest.id,
-            ...(storage === 'native' ? {} : { launch: { provider, schemaVersion: 1, name: 'Guest', choices: {} },
+            // An encrypted preset keeps the resource inside its sealed launch.
+            ...(storage === 'sealed' ? { resource: getActivePrismaRuntime().DbNull } : storage === 'native' ? {} : { launch: { provider, schemaVersion: 1, name: 'Guest', choices: {} },
                 resource: { contributionRef: provider, schemaVersion: 1, value: {}, devcontainerObservation: {
                     nativeResourceId: 'native', user: 'coder', workspaceFolder: '/work',
                     storage: storage === 'bind' ? { kind: 'bind', hostPath: '/host/work', childPath: '/work' }
@@ -227,6 +228,12 @@ describe('Account-owned managed control without a controller', () => {
         expect(await inTx(tx => readMachineDevcontainerWorkspaceSyncEndpointInTx(tx, {
             accountServerId: 'another-home', machineId: test.guest.id, rootPath: '/home/member/workspaces/copy', operation,
         }))).toBeNull();
+        for (const gone of [{ allocation: 'may-exist' }, { allocation: 'bound', archivedAt: new Date() }] as const) {
+            await db.managedMachine.update({ where: { id: test.row.id }, data: gone });
+            expect(await inTx(tx => readMachineDevcontainerWorkspaceSyncEndpointInTx(tx, {
+                accountServerId: homeId, machineId: test.guest.id, rootPath: '/home/member/workspaces/copy', operation,
+            }))).toBeNull();
+        }
     });
 
     it.each([false, true])('admits exact installation custody with controller present=%s', async withController => {
