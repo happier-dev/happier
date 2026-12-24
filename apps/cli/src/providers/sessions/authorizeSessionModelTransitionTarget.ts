@@ -147,9 +147,12 @@ export async function authorizeDaemonSessionModelTransitionProviderTarget(
         >,
       ): Promise<SessionModelTransitionProviderTargetAuthorization>;
     }>,
-): Promise<SessionModelTransitionProviderTargetAuthorization> {
+): Promise<Omit<SessionModelTransitionProviderTargetAuthorization, 'managedSourceModelCatalogs'>> {
   const authority = resolveDaemonSessionModelTransitionAuthority(params);
-  return await params.authorizeProviderTarget(authority);
+  // What a gateway's sources listed serves the daemon's own launch; the runner's closed answer has no such field.
+  const { managedSourceModelCatalogs: _managedSourceModelCatalogs, ...authorization } =
+    await params.authorizeProviderTarget(authority);
+  return authorization;
 }
 
 export async function authorizeSessionModelTransitionProviderTargetWithLease(

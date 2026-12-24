@@ -17,6 +17,7 @@ import type {
   AuthorizedSessionModelTransitionTarget,
 } from './sessionModelTransitionCoordinator';
 import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
+import { AgentRuntimeDaemonModelTransitionAuthorizationResultV1Schema } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
@@ -427,6 +428,26 @@ describe('createSessionModelTransitionAuthorizer routing', () => {
       'session_model_transition_daemon_authority_mismatch',
     );
     expect(authorizeProviderTarget).not.toHaveBeenCalled();
+
+    // A gateway's authorization also carries what its sources listed; the runner's answer has no place for it.
+    const runnerAnswer = {
+      selection: { ...trackedSelection, modelId: activeModel.id }, policy: 'live' as const, model: activeModel,
+      sessionBindingMetadata: activeTarget.sessionBindingMetadata, runtimeBindingBasis,
+    };
+    expect(AgentRuntimeDaemonModelTransitionAuthorizationResultV1Schema.parse(
+      await authorizeDaemonSessionModelTransitionProviderTarget({
+        trackedAgentId: 'codex', trackedSelection: trackedModelRef,
+        trackedSessionBindingMetadata: activeTarget.sessionBindingMetadata,
+        requestAgentId: 'codex', requestedSelection: runnerAnswer.selection,
+        authorizeProviderTarget: async () => ({
+          ...runnerAnswer,
+          managedSourceModelCatalogs: [{
+            purpose: { consumer: { pluginId: 'provider.test', localId: 'gateway' }, purpose: 'upstream' },
+            sourceRevision: 'source-1', models: [{ id: activeModel.id }],
+          }],
+        }),
+      }),
+    )).toEqual(runnerAnswer);
 
     expect(() => resolveDaemonSessionModelTransitionAuthority({
       trackedAgentId: 'codex',
