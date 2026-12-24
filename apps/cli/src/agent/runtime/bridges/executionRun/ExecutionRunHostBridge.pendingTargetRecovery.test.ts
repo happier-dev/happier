@@ -40,6 +40,7 @@ import { buildReviewEngineInventoryItems } from '@/session/actions/inventory/bui
 import type { ExecutionRunAdmittedPendingInputV1, ExecutionRunPendingInputBinding } from '@/api/session/client/transport/sessionClientInteractionApi';
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import type { SessionProviderInputOutcome } from '@happier-dev/agent-session-host/providerInputOutcome';
+import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { ScmComparisonSchema, SessionInputAdmissionResultV1Schema, ScmDiffSummaryRefineInputSchema, ExecutionRunGetResponseSchema, readBackendTargetRefV2,
   type SessionInputAdmissionResultV1, type ScmActionExecute } from '@happier-dev/protocol';
 import { getAgentStaticModels } from '@happier-dev/agents';
@@ -1108,8 +1109,12 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       execute: Object.assign(async () => { throw new Error('Expected batched Review comment publication'); }, { createBatch: installedComments }),
     });
     // The daemon prepares another person's private Agent home; it is a separate process.
-    requestRunMaterialization.mockImplementation(async input => ({ ok: true, result: {
-      activationId: 'requester-home', env: {}, connectedServicesBindings: input.connectedServices } }));
+    requestRunMaterialization.mockImplementation(async input => {
+      const connectedServicesBindings = ConnectedServiceBindingsV2Schema.parse(input.connectedServices);
+      return { ok: true, result: { activationId: 'requester-home', env: {}, connectedServicesBindings, registration: {
+        v: 1, runKey: input.runId, agentId: input.agentId, materializationKey: input.runId, connectedServicesBindings,
+        connectedServiceSelectionsEnv: {}, sessionDirectory: null, materializedRoot: null } } };
+    });
     const harness = createHarness(false, true, undefined, sessionId, undefined, undefined, undefined, undefined, comments, installedAccountId);
     const backendTarget = { kind: 'builtInAgent', agentId: 'claude' } as const;
     const resolvedBackend = readBackendTargetRefV2(backendTarget);

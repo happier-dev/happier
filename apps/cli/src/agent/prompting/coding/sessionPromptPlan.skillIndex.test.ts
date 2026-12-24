@@ -14,6 +14,7 @@ import { PLUGIN_MANIFEST as ohmypi } from '../../../../../../packages/plugins/oh
 import { PLUGIN_MANIFEST as opencode } from '../../../../../../packages/plugins/opencode/src/manifest';
 import { PLUGIN_MANIFEST as pi } from '../../../../../../packages/plugins/pi/src/manifest';
 import { resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agents';
+import { readCatalogEntriesSnapshot } from '@/agent/catalog/registry';
 import { createSessionPromptPlanResolver } from './sessionPromptPlan';
 import { accountSettingsParse, PluginAgentContributionV2Schema } from '@happier-dev/protocol';
 import { resolveSessionSkillPlanV1 } from '@happier-dev/protocol/prompts/library/skills/resolveSessionSkillPlanV1';
@@ -48,7 +49,7 @@ async function readSessionInstructions(manifest: Manifest, options: Readonly<{
       accountSettingsContext: { source: 'network', settings: accountSettingsParse(options.settings ?? {}),
         settingsVersion: 0, loadedAtMs: 0, settingsSecretsReadKeys: [], whenRefreshed: null } },
     session: Object.assign(createApiSessionClientFixture(), { sessionId: 'session', getMetadataSnapshot: () => createTestMetadata(options.metadata) }),
-    agentId: resolveBundledAgentIdFromContributionIdentity({ pluginId: manifest.id, localId: agent.id }) ?? agent.id, ...(options.toolDelivery ? { agentCatalog: { id: agent.id, cliSubcommand: agent.id, toolDelivery: options.toolDelivery } } : {}),
+    agentId: resolveBundledAgentIdFromContributionIdentity({ pluginId: manifest.id, localId: agent.id }) ?? agent.id, ...(options.toolDelivery ? { agentCatalog: { ...readCatalogEntriesSnapshot().claude!, id: agent.id, toolDelivery: options.toolDelivery } } : {}),
     machineId: 'machine', directory: '/repo', memoryRecallGuidanceEnabled: false,
     readNativeSessionId: () => options.nativeSessionId ?? null,
     readSessionSkills: () => ({ plan, indexItems: plan.plan === 'index' ? items : [] }),

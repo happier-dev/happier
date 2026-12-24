@@ -27,7 +27,7 @@ import {
     BackendSurfaceOperationCatalogV1,
     buildProviderAccountUsageRecordId,
     type BackendSurfaceDeclarationV1,
-    type PluginAgentContributionV2,
+    type ParsedPluginAgentContributionV2,
     type PluginAgentExecutionRunCapabilitiesV2,
     type PluginAgentSessionCapabilitiesV2,
     type ProviderAccountUsageRecordKeyV1,
@@ -786,7 +786,7 @@ describe('resolveCliEngineRegistry runtimeCore', () => {
                 }
                 : {}),
         };
-        let richDefinition: PluginAgentContributionV2;
+        let richDefinition: ParsedPluginAgentContributionV2;
         if (params.sessions) {
             richDefinition = {
                 ...commonDefinition,

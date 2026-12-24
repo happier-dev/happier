@@ -52,7 +52,7 @@ export function createAvailableSessionSpawnMachineSnapshot(
         replacedByMachineId: null,
         dataEncryptionKey: options?.dataEncryptionKey ?? MACHINE_PLAIN_DATA_KEY_MARKER,
         operationProtocolCapabilities: {
-            sessionSpawn: { protocolVersions: [1] },
+            sessionSpawn: { protocolVersions: [1] as const },
         },
         operationProtocolCapabilitiesRevision: 1,
     };

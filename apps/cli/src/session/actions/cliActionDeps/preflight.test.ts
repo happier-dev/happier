@@ -93,6 +93,7 @@ describe('signed exact Execution Run preflight', () => {
       return homeRead(url, config);
     });
     const deps = createCliActionDeps({ ...params, machineActionDirectTargetTransport: { machineId: 'machine',
+      invoke: async () => { throw new Error('Delete must use the native Session transport'); },
       sessionDelete: async ({ deleteFromHome }) => deleteFromHome(async () =>
         ({ ok: false, errorCode: 'session_directory_unavailable', error: 'session_directory_unavailable' })),
     } });

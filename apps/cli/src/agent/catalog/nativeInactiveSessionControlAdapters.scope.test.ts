@@ -36,7 +36,7 @@ import { listQualifiedConnectedAccountsV4 } from '@/api/client/qualifiedConnecte
 import { createCodexNativeAppServerClient } from '../../../../../packages/plugins/codex/src/agent/runtime/appServer/client';
 import { OPENAI_CODEX_DEFAULT_RATE_LIMIT_RESET_CREDITS_URL, OPENAI_CODEX_DEFAULT_RATE_LIMIT_RESET_CREDIT_CONSUME_URL } from '../../../../../packages/plugins/codex/src/agent/auth/services/quota/rateLimitResetCreditsClient';
 import { routeSessionGoalControl } from '@/session/goalControls/sessionGoalControlRouter';
-import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
+import type { SessionCatalogControlAdapterParams } from '@/session/catalogControls/sessionCatalogControlTypes';
 import { createNativeInactiveGoalAdapter, createNativeInactiveCatalogAdapter, createNativeInactiveUsageAdapter } from './nativeInactiveSessionControlAdapters';
 import { rawSession, metadata, commonRouteParams } from './nativeInactiveSessionControlAdapters.testkit';
 
@@ -47,7 +47,7 @@ type ScopedInactiveFixture = Readonly<{
   goal: ReturnType<typeof createNativeInactiveGoalAdapter>;
   catalog: ReturnType<typeof createNativeInactiveCatalogAdapter>;
   usage: ReturnType<typeof createNativeInactiveUsageAdapter>;
-  inputFor(profile: string): import('@/session/goalControls/sessionGoalControlTypes').SessionGoalControlAdapterParams & Readonly<{ rawSession: RawSessionRecord }>;
+  inputFor(profile: string): SessionCatalogControlAdapterParams;
   consumeNativeResetCredit(options?: Readonly<{ retirePluginDuringRedeem: boolean }>): Promise<unknown>;
   quotaProbeCount(): Promise<number>;
   set(profile: string, reportScopeError?: boolean): Promise<unknown>;

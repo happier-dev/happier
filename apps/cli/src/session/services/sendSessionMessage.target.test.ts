@@ -756,7 +756,7 @@ describe('target Session input authoring through HTTP', () => {
       }) };
     });
     const senderCredentials = mode === 'plain' ? { token: credentials.token, encryption: null }
-      : { ...credentials, accountE2eeCustody: 'active' as const };
+      : { token: credentials.token, encryption: credentials.encryption };
     const machineAdmissionTransport = vi.fn(async (raw: unknown) => {
       const admitted = SessionPendingEnqueueByMachineRequestV1Schema.parse(raw);
       expect(admitted).toMatchObject({ sessionId, targetMachineId: 'machine-a', localId: input.localId });
