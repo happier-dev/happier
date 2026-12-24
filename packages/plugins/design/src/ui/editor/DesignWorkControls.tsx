@@ -828,7 +828,7 @@ export const DESIGN_WORK_CONTROLS_CSS = `
 .dce-framebar .dce-btn[aria-expanded=true]{background:var(--dce-row-sel)}
 .dce-socialmenu{width:${DESIGN_FORMATS_POPOVER_WIDTH}px;margin:8px -4px 0 0;padding:0;border-radius:16px}
 .dce-fmthead{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px;padding:14px 16px 8px}
-.dce-fmthead b{flex:1;font-size:var(--dce-body-size);line-height:var(--dce-label-line);font-weight:var(--dce-semi)}
+.dce-fmthead b{flex:1;font-size:var(--dce-label-size);line-height:var(--dce-label-line);font-weight:var(--dce-semi)}
 .dce-fmthead span{flex-basis:100%;color:var(--dce-text2);font-size:var(--dce-meta-size);line-height:var(--dce-meta-line)}
 .dce-fmtlist{display:flex;flex-direction:column}
 .dce-fmts .dce-fmtlist{padding:0 6px}
@@ -836,7 +836,7 @@ export const DESIGN_WORK_CONTROLS_CSS = `
 .dce-fmtrow:hover{background:var(--dce-row-sel)}
 .dce-fmtrow:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);outline-offset:-2px}
 .dce-fmtrow .x{display:flex;flex-direction:column;flex:1;min-width:0}
-.dce-fmtrow .x b{font-size:var(--dce-label-size);line-height:var(--dce-label-line);font-weight:var(--dce-semi)}
+.dce-fmtrow .x b{font-size:var(--dce-body-size);line-height:var(--dce-body-line);font-weight:var(--dce-semi)}
 .dce-fmtrow .x > span{color:var(--dce-text2);font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dce-fmtshape{width:24px;height:24px;display:grid;place-items:center;flex:none}
 .dce-fmtshape i{box-sizing:border-box;border:1.5px solid var(--dce-text3);border-radius:3px}
