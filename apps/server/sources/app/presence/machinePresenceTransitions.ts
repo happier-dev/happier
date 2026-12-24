@@ -9,6 +9,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { randomKeyNaked } from '@/utils/keys/randomKeyNaked';
 import { invalidateManagedWakeControllerInTx } from '@/app/machines/managed/managedWakeAvailability';
 import { automationSubjectKeyV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
+import { keepMachineKeyStep } from '@/app/changes/machineKeyStepChangeHint';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import type { MachinePresenceAutomationOccurrenceV1 } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
 import { AutomationEventAdmitDefinitionSelectorV1Schema } from '@happier-dev/protocol/automations/automationEventAdmissionSelectorV1';
@@ -208,7 +209,13 @@ export async function retainMachinePresenceTransitionInTx(tx: Tx, input: Readonl
                 for (const row of rows) cursorByAccountId.set(row.id, row.seq);
             }
 
+            const retainedHintByAccountId = new Map<string, unknown>();
             for (const chunk of portableQueryChunks({ values: hintedAccountIds, bindingsPerValue: 1, fixedBindings: 100 })) {
+                const rows = await transaction.accountChange.findMany({
+                    where: { kind: 'machine', entityId: input.machineId, accountId: { in: [...chunk] } },
+                    select: { accountId: true, hint: true },
+                });
+                for (const row of rows) retainedHintByAccountId.set(row.accountId, row.hint);
                 await transaction.accountChange.deleteMany({
                     where: { kind: 'machine', entityId: input.machineId, accountId: { in: [...chunk] } },
                 });
@@ -226,7 +233,7 @@ export async function retainMachinePresenceTransitionInTx(tx: Tx, input: Readonl
                     machineId: linkedMachineId,
                     cursor,
                     changedAt,
-                    hint,
+                    hint: keepMachineKeyStep(retainedHintByAccountId.get(accountId), hint),
                 };
             });
 

@@ -13,6 +13,7 @@ import { mergeReviewCommentChangesHintV1 } from '@happier-dev/protocol/reviews/c
 import { DISCUSSION_CHANGE_HINT_V1, readDiscussionChangeHintV1, type DiscussionChangeHintV1 } from '@happier-dev/protocol/discussions';
 import { readManagedMachineInventoryChangeV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { isSessionSystemRecordUnchangedHintV1, readSessionSystemRecordChangesV1, type SessionSystemRecordInvalidationV1 } from '@happier-dev/protocol/sessions/board/changeHint';
+import { keepMachineKeyStep, keepMachineKeyStepSql } from './machineKeyStepChangeHint';
 import { readSessionFollowReceiverChangeV1 } from '@happier-dev/protocol/sessions/follow/changes';
 import { coalesceSessionProjectionChangeHint, coalesceSessionProjectionChangeHintInTx, retainSessionSourceChangeHint, sessionChangeHint,
     mergeSessionCoalescedHint, sessionCoalescedHintSql, sessionPointCoalescedHintSql } from './sessionProjectionChangeHint';
@@ -983,6 +984,8 @@ async function publishAccountProjectionChanges(
                         : sessionCoalescedHintSql('"AccountChange"."hint"', 'EXCLUDED."hint"', 'EXCLUDED."cursor"', '"AccountChange"."cursor"')}
                     WHEN EXCLUDED."kind" = 'artifact' THEN
                         ${artifactMergedHintSql('"AccountChange"."hint"', 'EXCLUDED."hint"')}
+                    WHEN EXCLUDED."kind" = 'machine' THEN
+                        ${keepMachineKeyStepSql('"AccountChange"."hint"', 'EXCLUDED."hint"')}
                     WHEN NOT $5::boolean THEN
                         jsonb_set(EXCLUDED."hint", '{homeGovernance,sessionVisibilityChangedAtCursor}',
                             CASE WHEN "AccountChange"."hint" #> '{homeGovernance,v}' = EXCLUDED."hint" #> '{homeGovernance,v}'
@@ -1060,7 +1063,7 @@ async function publishAccountProjectionChanges(
     const upsertSqliteWorkflowRows = dialect === "sqlite" && workflowRunHint !== null;
     const retainedByIdentity = new Map<string, Pick<AccountChange, "hint" | "cursor">>();
     for (const identities of identityChunks) {
-        if (kind === "artifact" || kind === "session" || (kind === "machine" && hint === undefined)
+        if (kind === "artifact" || kind === "session" || kind === "machine"
             || workflowRunHint !== null || governanceVisibility === false || teamHint !== null) {
             const retained = await tx.accountChange.findMany({
                 where: { OR: [...identities] },
@@ -1117,7 +1120,8 @@ async function publishAccountProjectionChanges(
                         : mergeSessionCoalescedHint(retained,
                             hint === undefined ? { ...sessionChangeHint(retainSessionSourceChangeHint(retained?.hint)),
                                 followReceiverAvailabilityChanged: false } : hint, cursor)
-                    : hint === undefined ? retained?.hint ?? undefined : hint,
+                    : hint === undefined ? retained?.hint ?? undefined
+                    : keepMachineKeyStep(retained?.hint, hint),
             } : {}),
         };
     });
@@ -1363,6 +1367,8 @@ async function publishAccountChanged(
                         )}
                     WHEN EXCLUDED."kind" = 'artifact' THEN
                         ${artifactMergedHintSql('"AccountChange"."hint"', 'EXCLUDED."hint"')}
+                    WHEN EXCLUDED."kind" = 'machine' THEN
+                        ${keepMachineKeyStepSql('"AccountChange"."hint"', 'EXCLUDED."hint"')}
                     WHEN EXCLUDED."hint"->>'pluginDomain' = 'dataCollection'
                         AND jsonb_typeof(EXCLUDED."hint"->'indexChanges') = 'object'
                     THEN jsonb_set(EXCLUDED."hint", '{indexChanges,previousCursor}', to_jsonb("AccountChange"."cursor"))
@@ -1456,7 +1462,8 @@ async function publishAccountChanged(
     const collectionHint = pluginDomainHint?.success && pluginDomainHint.data.pluginDomain === 'dataCollection'
         ? pluginDomainHint.data : undefined;
     const organizationRow = isSessionOrganizationRowChangeEntity(kind, entityId);
-    const current = (collectionHint && !('full' in collectionHint)) || organizationRow
+    const hintedMachine = kind === 'machine' && hint !== undefined;
+    const current = (collectionHint && !('full' in collectionHint)) || organizationRow || hintedMachine
         ? await tx.accountChange.findUnique({
             where: {
                 accountId_kind_entityId: {
@@ -1465,7 +1472,7 @@ async function publishAccountChanged(
                     entityId,
                 },
             },
-            select: { cursor: true },
+            select: { cursor: true, hint: true },
         })
         : null;
     const preciseCollectionHint = collectionHint && 'rowIds' in collectionHint
@@ -1480,6 +1487,7 @@ async function publishAccountChanged(
         : kind === 'session' ? await coalesceSessionProjectionChangeHintInTx(tx, accountId, entityId, hint, cursor)
         : kind === 'kv' ? await coalesceAccountKvChangeHintInTx(tx, accountId, entityId, hint)
         : organizationRow ? stampSessionOrganizationRowHint(hint, current?.cursor)
+        : hintedMachine ? keepMachineKeyStep(current?.hint, hint)
         : preciseCollectionHint ?? hint;
 
     const stored = await tx.accountChange.upsert({

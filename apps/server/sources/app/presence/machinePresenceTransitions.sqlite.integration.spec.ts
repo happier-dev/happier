@@ -8,6 +8,7 @@ import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
+import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { retainMachinePresenceTransitionInTx } from "./machinePresenceTransitions";
 
 const SERVER_ID = "srv_presenceBatch";
@@ -110,6 +111,10 @@ describe("Machine presence recipient batches", () => {
             triggeredCount: 2,
         });
 
+        // The computer has a key on its way when it goes offline.
+        for (const accountId of [ownerId, recipientIds.at(-1)!]) await inTx(async tx => { await markAccountChanged(tx, {
+            accountId, kind: "machine", entityId: machineId, hint: { contentRootUpgradePhase: "delivered" } }); });
+
         const occurredAt = Date.now();
         await inTx(tx => retainMachinePresenceTransitionInTx(tx, {
             machineId,
@@ -123,6 +128,6 @@ describe("Machine presence recipient batches", () => {
             where: { accountId_kind_entityId: { accountId: recipientIds.at(-1)!, kind: "machine", entityId: machineId } },
             select: { hint: true },
         });
-        expect(triggered.hint).toMatchObject({ machinePresence: { transition: "offline", revision: 1 } });
+        expect(triggered.hint).toMatchObject({ contentRootUpgradePhase: "delivered", machinePresence: { transition: "offline", revision: 1 } });
     });
 });

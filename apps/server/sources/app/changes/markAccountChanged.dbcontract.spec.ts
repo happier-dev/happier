@@ -843,6 +843,37 @@ describe("AccountChange coalescing database contract", () => {
         }
     });
 
+    it.each(['pending', 'delivered'] as const)(`keeps a computer's key handover at "%s" visible under its later changes on ${provider}`, async phase => {
+        const owner = await db.account.create({ data: { publicKey: `${publicKeyPrefix}${randomUUID()}` } });
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}' } });
+        const where = { accountId_kind_entityId: { accountId: owner.id, kind: 'machine', entityId: machine.id } };
+        const change = { accountId: owner.id, kind: 'machine', entityId: machine.id } as const;
+        const audience = { accountIds: [owner.id], kind: 'machine', entityId: machine.id } as const;
+        const presence = { machinePresence: { transition: 'online', revision: 2 } };
+        // What a connected device or computer is shown without reading the feed itself.
+        const shown = vi.spyOn(eventRouter, 'emitUpdate');
+        const later = {
+            'registration': (tx: Tx) => markAccountChanged(tx, change),
+            'state for its audience': (tx: Tx) => markAccountsChanged(tx, audience),
+            'online': (tx: Tx) => markAccountChanged(tx, { ...change, hint: presence }),
+            'online for its audience': (tx: Tx) => markAccountsChanged(tx, { ...audience, hint: presence }),
+        };
+        try {
+            for (const [name, publish] of Object.entries(later)) {
+                await inTx(async tx => { await markAccountChanged(tx, { ...change, hint: { contentRootUpgradePhase: phase } }); });
+                const before = await db.accountChange.findUniqueOrThrow({ where });
+                await inTx(async tx => { await publish(tx); });
+                const after = await db.accountChange.findUniqueOrThrow({ where });
+                expect(after.cursor, name).toBe(before.cursor + 1);
+                expect(after.hint, name).toEqual({ contentRootUpgradePhase: phase, ...(name.startsWith('online') ? presence : {}) });
+                expect(shown.mock.calls.at(-1)?.[0].accountChangeRows, name).toMatchObject([{ cursor: after.cursor, hint: after.hint }]);
+            }
+            // The next step replaces the one before it.
+            await inTx(async tx => { await markAccountChanged(tx, { ...change, hint: { contentRootUpgradePhase: 'ready' } }); });
+            expect((await db.accountChange.findUniqueOrThrow({ where })).hint).toEqual({ contentRootUpgradePhase: 'ready' });
+        } finally { shown.mockRestore(); await db.machine.deleteMany({ where: { id: machine.id } }); }
+    });
+
     it.each([1, 18])(`publishes a hint-free Machine to %s recipients with durable cursors and nullable Machine identity on ${provider}`, async recipientCount => {
         const accounts = await Promise.all(Array.from({ length: recipientCount }, () => db.account.create({
             data: { publicKey: `${publicKeyPrefix}${randomUUID()}`, updatedAt: new Date(1_000) }, select: { id: true },
