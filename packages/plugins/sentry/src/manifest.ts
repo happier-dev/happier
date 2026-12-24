@@ -182,7 +182,7 @@ export const SENTRY_PLUGIN = definePlugin({
   composer: {
     references: {
       [SENTRY_EVIDENCE_REFERENCE_ID]: defineComposerReference({
-        title: 'Sentry occurrence',
+        title: { key: 'plugins.sentry.text.sentryOccurrence', fallback: 'Sentry occurrence' },
         icon: 'error',
         search: searchSentryEvidenceReferences,
         resolve: resolveSentryEvidenceReference,
@@ -190,11 +190,11 @@ export const SENTRY_PLUGIN = definePlugin({
     },
   },
   notifications: {
-    'issue-alerts': { kind: 'plugin', title: 'Issue alerts', eventIds: ['issue-transition'] },
+    'issue-alerts': { kind: 'plugin', title: { key: 'bundledPlugins.shared.issueAlerts', fallback: 'Issue alerts' }, eventIds: ['issue-transition'] },
   },
   events: {
     'issue-transition': { declaration: {
-      kind: 'event', title: 'Sentry issue changed', description: 'A watched issue opened, changed, or resolved.',
+      kind: 'event', title: { key: 'plugins.sentry.text.sentryIssueChanged', fallback: 'Sentry issue changed' }, description: { key: 'bundledPlugins.shared.aWatchedIssueOpenedChangedOrResolved', fallback: 'A watched issue opened, changed, or resolved.' },
       payloadSchema: TriageIssueTransitionV1Schema.jsonSchema,
       automation: { v: 1, eligible: true, source: {
         sourceContractVersion: 1, supportedObservationTransports: ['checkpointedPull'],
@@ -338,7 +338,7 @@ export const SENTRY_PLUGIN = definePlugin({
       run: resetSentryIssueHistoryGap,
     },
     [SENTRY_ACTION_IDS.setupIssueEvent]: {
-      title: 'Watch Sentry issues',
+      title: { key: 'plugins.sentry.text.watchSentryIssues', fallback: 'Watch Sentry issues' },
       description: 'Prepares an existing configured source for issue alerts without changing it.',
       surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'], dangerLevel: 'safe',
       inputSchema: TriageIssueEventSetupInputV1Schema.jsonSchema,
@@ -367,8 +367,8 @@ export const SENTRY_PLUGIN = definePlugin({
             kind: 'manual',
             setup: {
               url: 'https://sentry.io',
-              checklist: ['In your Sentry organization settings, create an internal integration and its auth token, or use a personal auth token.', 'Give the token org:read and event:read; issue updates also need event:write.', 'Copy the token and select the region that stores your organization data.'],
-              createKeyTitle: 'Open Sentry',
+              checklist: [{ key: 'plugins.sentry.text.inYourSentryOrganizationSettingsCreateAn', fallback: 'In your Sentry organization settings, create an internal integration and its auth token, or use a personal auth token.' }, { key: 'plugins.sentry.text.giveTheTokenOrgReadAndEvent', fallback: 'Give the token org:read and event:read; issue updates also need event:write.' }, { key: 'plugins.sentry.text.copyTheTokenAndSelectTheRegion', fallback: 'Copy the token and select the region that stores your organization data.' }],
+              createKeyTitle: { key: 'plugins.sentry.text.openSentry', fallback: 'Open Sentry' },
             },
             credentialOrigin: 'authentication',
             // Sentry rejects a browser Origin (HTTP 400), so confirmation runs on a Machine.
@@ -390,8 +390,8 @@ export const SENTRY_PLUGIN = definePlugin({
             kind: 'manual',
             setup: {
               url: 'https://docs.sentry.io/api/auth/',
-              checklist: ['Create an internal-integration or personal auth token on your own Sentry deployment.', 'Give the token org:read and event:read; issue updates also need event:write.', 'Paste the token and enter the URL of that same deployment.'],
-              createKeyTitle: 'Read Sentry authentication instructions',
+              checklist: [{ key: 'plugins.sentry.text.createAnInternalIntegrationOrPersonalAuth', fallback: 'Create an internal-integration or personal auth token on your own Sentry deployment.' }, { key: 'plugins.sentry.text.giveTheTokenOrgReadAndEvent', fallback: 'Give the token org:read and event:read; issue updates also need event:write.' }, { key: 'plugins.sentry.text.pasteTheTokenAndEnterTheUrl', fallback: 'Paste the token and enter the URL of that same deployment.' }],
+              createKeyTitle: { key: 'plugins.sentry.text.readSentryAuthenticationInstructions', fallback: 'Read Sentry authentication instructions' },
             },
             credentialOrigin: 'authentication',
             // Sentry rejects a browser Origin (HTTP 400), so confirmation runs on a Machine.

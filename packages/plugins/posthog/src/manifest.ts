@@ -169,7 +169,7 @@ export const POSTHOG_PLUGIN = definePlugin({
     composer: {
         references: {
             [POSTHOG_EVIDENCE_REFERENCE_ID]: defineComposerReference({
-                title: 'PostHog occurrence',
+                title: { key: 'plugins.posthog.text.posthogOccurrence', fallback: 'PostHog occurrence' },
                 icon: 'error',
                 search: searchPosthogEvidenceReferences,
                 resolve: resolvePosthogEvidenceReference,
@@ -177,11 +177,11 @@ export const POSTHOG_PLUGIN = definePlugin({
         },
     },
     notifications: {
-        'issue-alerts': { kind: 'plugin', title: 'Issue alerts', eventIds: ['issue-transition'] },
+        'issue-alerts': { kind: 'plugin', title: { key: 'bundledPlugins.shared.issueAlerts', fallback: 'Issue alerts' }, eventIds: ['issue-transition'] },
     },
     events: {
         'issue-transition': { declaration: {
-            kind: 'event', title: 'PostHog issue changed', description: 'A watched issue opened, changed, or resolved.',
+            kind: 'event', title: { key: 'plugins.posthog.text.posthogIssueChanged', fallback: 'PostHog issue changed' }, description: { key: 'bundledPlugins.shared.aWatchedIssueOpenedChangedOrResolved', fallback: 'A watched issue opened, changed, or resolved.' },
             payloadSchema: TriageIssueTransitionV1Schema.jsonSchema,
             automation: { v: 1, eligible: true, source: {
                 sourceContractVersion: 1, supportedObservationTransports: ['checkpointedPull'],
@@ -302,7 +302,7 @@ export const POSTHOG_PLUGIN = definePlugin({
             run: resetPosthogIssueHistoryGap,
         },
         [POSTHOG_ACTION_IDS.setupIssueEvent]: {
-            title: 'Watch PostHog issues',
+            title: { key: 'plugins.posthog.text.watchPosthogIssues', fallback: 'Watch PostHog issues' },
             description: 'Prepares an existing configured source for issue alerts without changing it.',
             surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'], dangerLevel: 'safe',
             inputSchema: TriageIssueEventSetupInputV1Schema.jsonSchema,
@@ -333,8 +333,8 @@ export const POSTHOG_PLUGIN = definePlugin({
                         apiKey: true,
                         setup: {
                             url: 'https://posthog.com/docs/api/personal-api-keys',
-                            checklist: ['Open Personal API keys in the account settings of the PostHog deployment you will connect.', 'Create a personal API key with the scopes needed for the projects and actions you want to use.', 'Copy the key and enter the matching deployment URL here.'],
-                            createKeyTitle: 'Read PostHog API key instructions',
+                            checklist: [{ key: 'plugins.posthog.text.openPersonalApiKeysInTheAccount', fallback: 'Open Personal API keys in the account settings of the PostHog deployment you will connect.' }, { key: 'plugins.posthog.text.createAPersonalApiKeyWithThe', fallback: 'Create a personal API key with the scopes needed for the projects and actions you want to use.' }, { key: 'plugins.posthog.text.copyTheKeyAndEnterTheMatching', fallback: 'Copy the key and enter the matching deployment URL here.' }],
+                            createKeyTitle: { key: 'plugins.posthog.text.readPosthogApiKeyInstructions', fallback: 'Read PostHog API key instructions' },
                         },
                         credentialOrigin: 'authentication',
                         directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },

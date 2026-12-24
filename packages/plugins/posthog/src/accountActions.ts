@@ -23,7 +23,7 @@ const INSTANCE_ACCOUNT_BINDINGS = [{
 export const POSTHOG_ACCOUNT_ACTIONS = {
     [POSTHOG_ACTION_IDS.listSavedInsights]: {
         execution: ACCOUNT_EXECUTION,
-        title: 'List saved PostHog trends',
+        title: { key: 'plugins.posthog.text.listSavedPosthogTrends', fallback: 'List saved PostHog trends' },
         readOnly: true, returnsContent: 'none',
         surfaces: ['ui', 'plugin'],
         personOnly: true,
@@ -36,7 +36,7 @@ export const POSTHOG_ACCOUNT_ACTIONS = {
     },
     [POSTHOG_ACTION_IDS.readSavedInsight]: {
         execution: ACCOUNT_EXECUTION,
-        title: 'Read a saved PostHog trend',
+        title: { key: 'plugins.posthog.text.readASavedPosthogTrend', fallback: 'Read a saved PostHog trend' },
         readOnly: true, returnsContent: 'none',
         surfaces: ['ui', 'plugin'],
         personOnly: true,
@@ -54,12 +54,12 @@ export const POSTHOG_ACCOUNT_ACTIONS = {
     },
     [POSTHOG_ACTION_IDS.resolve]: {
         execution: ACCOUNT_EXECUTION,
-        title: 'Resolve PostHog issue',
+        title: { key: 'plugins.posthog.text.resolvePosthogIssue', fallback: 'Resolve PostHog issue' },
         description: 'Resolves one exact PostHog issue and confirms its live CRUD state.',
         surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
         placementBindings: ['detailsPanel'],
         dangerLevel: 'writesRemote',
-        confirmation: { title: 'Resolve this PostHog issue?', body: 'Changes this issue to Resolved in PostHog. Requires error_tracking:write.', confirmLabel: 'Resolve' },
+        confirmation: { title: { key: 'plugins.posthog.text.resolveThisPosthogIssueQuestion', fallback: 'Resolve this PostHog issue?' }, body: { key: 'plugins.posthog.text.changesThisIssueToResolvedInPosthog', fallback: 'Changes this issue to Resolved in PostHog. Requires error_tracking:write.' }, confirmLabel: 'Resolve' },
         inputSchema: PosthogIssueWriteInputV1Schema.jsonSchema,
         resultSchema: TriageTaskWriteResultV1Schema.jsonSchema,
         hostAccess: READ_HOST_ACCESS,
@@ -68,12 +68,12 @@ export const POSTHOG_ACCOUNT_ACTIONS = {
     },
     [POSTHOG_ACTION_IDS.suppress]: {
         execution: ACCOUNT_EXECUTION,
-        title: 'Suppress PostHog issue',
+        title: { key: 'plugins.posthog.text.suppressPosthogIssue', fallback: 'Suppress PostHog issue' },
         description: 'Suppresses one exact PostHog issue. PostHog will drop future events for this issue.',
         surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
         placementBindings: ['detailsPanel'],
         dangerLevel: 'writesRemote',
-        confirmation: { title: 'Suppress this PostHog issue?', body: 'PostHog will drop future events for this issue. Unsuppress allows future events again but does not recover dropped events. Requires error_tracking:write.', confirmLabel: 'Suppress issue' },
+        confirmation: { title: { key: 'plugins.posthog.text.suppressThisPosthogIssueQuestion', fallback: 'Suppress this PostHog issue?' }, body: { key: 'plugins.posthog.text.posthogWillDropFutureEventsForThis', fallback: 'PostHog will drop future events for this issue. Unsuppress allows future events again but does not recover dropped events. Requires error_tracking:write.' }, confirmLabel: 'Suppress issue' },
         inputSchema: PosthogIssueWriteInputV1Schema.jsonSchema,
         resultSchema: TriageTaskWriteResultV1Schema.jsonSchema,
         hostAccess: READ_HOST_ACCESS,
@@ -82,12 +82,12 @@ export const POSTHOG_ACCOUNT_ACTIONS = {
     },
     [POSTHOG_ACTION_IDS.unsuppress]: {
         execution: ACCOUNT_EXECUTION,
-        title: 'Unsuppress PostHog issue',
+        title: { key: 'plugins.posthog.text.unsuppressPosthogIssue', fallback: 'Unsuppress PostHog issue' },
         description: 'Returns one exact PostHog issue to Active so PostHog can accept future events again.',
         surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
         placementBindings: ['detailsPanel'],
         dangerLevel: 'writesRemote',
-        confirmation: { title: 'Unsuppress this PostHog issue?', body: 'Returns this issue to Active in PostHog and allows future events again. Previously dropped events are not recovered. Requires error_tracking:write.', confirmLabel: 'Unsuppress issue' },
+        confirmation: { title: { key: 'plugins.posthog.text.unsuppressThisPosthogIssueQuestion', fallback: 'Unsuppress this PostHog issue?' }, body: { key: 'plugins.posthog.text.returnsThisIssueToActiveInPosthog', fallback: 'Returns this issue to Active in PostHog and allows future events again. Previously dropped events are not recovered. Requires error_tracking:write.' }, confirmLabel: 'Unsuppress issue' },
         inputSchema: PosthogIssueWriteInputV1Schema.jsonSchema,
         resultSchema: TriageTaskWriteResultV1Schema.jsonSchema,
         hostAccess: READ_HOST_ACCESS,
@@ -96,12 +96,12 @@ export const POSTHOG_ACCOUNT_ACTIONS = {
     },
     [POSTHOG_ACTION_IDS.assign]: {
         execution: ACCOUNT_EXECUTION,
-        title: 'Assign PostHog issue',
+        title: { key: 'plugins.posthog.text.assignPosthogIssue', fallback: 'Assign PostHog issue' },
         description: 'Assigns one exact PostHog issue to the selected native user or role id.',
         surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
         placementBindings: ['detailsPanel'],
         dangerLevel: 'writesRemote',
-        confirmation: { title: 'Assign this PostHog issue?', body: 'Changes the assignee in PostHog and may notify that user or role. Requires error_tracking:write.', confirmLabel: 'Assign' },
+        confirmation: { title: { key: 'plugins.posthog.text.assignThisPosthogIssueQuestion', fallback: 'Assign this PostHog issue?' }, body: { key: 'plugins.posthog.text.changesTheAssigneeInPosthogAndMay', fallback: 'Changes the assignee in PostHog and may notify that user or role. Requires error_tracking:write.' }, confirmLabel: 'Assign' },
         inputSchema: PosthogIssueAssignInputV1Schema.jsonSchema,
         resultSchema: TriageTaskWriteResultV1Schema.jsonSchema,
         hostAccess: READ_HOST_ACCESS,
@@ -110,7 +110,7 @@ export const POSTHOG_ACCOUNT_ACTIONS = {
     },
     [POSTHOG_ACTION_IDS.listScopeUnits]: {
         execution: ACCOUNT_EXECUTION,
-        title: 'List PostHog environments',
+        title: { key: 'plugins.posthog.text.listPosthogEnvironments', fallback: 'List PostHog environments' },
         description: 'Lists selectable environments or the retained configured selection.',
         surfaces: sources.operations.listScopeUnits.declaration.surfaces,
         dangerLevel: 'safe', placementBindings: [],
@@ -122,7 +122,7 @@ export const POSTHOG_ACCOUNT_ACTIONS = {
     },
     [POSTHOG_ACTION_IDS.configuration]: {
         execution: ACCOUNT_EXECUTION,
-        title: 'Configure PostHog error issues',
+        title: { key: 'plugins.posthog.text.configurePosthogErrorIssues', fallback: 'Configure PostHog error issues' },
         description: 'Reads one user-requested page of PostHog organizations or environments.',
         surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
         placementBindings: [],
@@ -137,7 +137,7 @@ export const POSTHOG_ACCOUNT_ACTIONS = {
     },
     [POSTHOG_ACTION_IDS.listInstances]: {
         execution: ACCOUNT_EXECUTION,
-        title: 'Discover PostHog organizations',
+        title: { key: 'plugins.posthog.text.discoverPosthogOrganizations', fallback: 'Discover PostHog organizations' },
         description: 'Lists the PostHog organizations each connected PostHog account can reach.',
         surfaces: sources.operations.listInstances.declaration.surfaces,
         // Mounted-only placement. `plugin` stays because the Triage daemon
@@ -167,7 +167,7 @@ export const POSTHOG_ACCOUNT_ACTIONS = {
     },
     [POSTHOG_ACTION_IDS.issueEvents]: {
         execution: ACCOUNT_EXECUTION,
-        title: 'Read sampled PostHog occurrences',
+        title: { key: 'plugins.posthog.text.readSampledPosthogOccurrences', fallback: 'Read sampled PostHog occurrences' },
         description: 'Reads one bounded page of sampled exception events for one PostHog issue.',
         // Native reads share the configured-account owner across UI and agent
         // surfaces; the empty list only removes global placement discovery.
@@ -181,7 +181,7 @@ export const POSTHOG_ACCOUNT_ACTIONS = {
     },
     [POSTHOG_ACTION_IDS.issueActivity]: {
         execution: ACCOUNT_EXECUTION,
-        title: 'Read PostHog issue activity',
+        title: { key: 'plugins.posthog.text.readPosthogIssueActivity', fallback: 'Read PostHog issue activity' },
         description: 'Reads one page of the recorded activity for one PostHog issue.',
         surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
         placementBindings: [],
@@ -193,7 +193,7 @@ export const POSTHOG_ACCOUNT_ACTIONS = {
     },
     [POSTHOG_ACTION_IDS.codeVariables]: {
         execution: ACCOUNT_EXECUTION,
-        title: 'Reveal captured PostHog code variables',
+        title: { key: 'plugins.posthog.text.revealCapturedPosthogCodeVariables', fallback: 'Reveal captured PostHog code variables' },
         description: 'Rereads one selected occurrence and returns its captured variables after confirmation.',
         dangerLevel: 'safe',
         confirmation: {
@@ -210,7 +210,7 @@ export const POSTHOG_ACCOUNT_ACTIONS = {
     },
     [POSTHOG_ACTION_IDS.nativeOverview]: {
         execution: ACCOUNT_EXECUTION,
-        title: 'Read a PostHog issue overview',
+        title: { key: 'plugins.posthog.text.readAPosthogIssueOverview', fallback: 'Read a PostHog issue overview' },
         description: 'Reads native overview facts and query-enrichment status through the canonical issue read.',
         surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
         placementBindings: [],
@@ -222,7 +222,7 @@ export const POSTHOG_ACCOUNT_ACTIONS = {
     },
     [POSTHOG_ACTION_IDS.get]: {
         execution: ACCOUNT_EXECUTION,
-        title: 'Read a PostHog error issue',
+        title: { key: 'plugins.posthog.text.readAPosthogErrorIssue', fallback: 'Read a PostHog error issue' },
         description: 'Reads one PostHog error issue authoritatively through its configured environment.',
         surfaces: sources.operations.get.declaration.surfaces,
         // Mounted-only placement. `plugin` stays because the Triage daemon

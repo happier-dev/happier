@@ -21,12 +21,12 @@ const INSTANCE_ACCOUNT_BINDINGS = [{
 export const SENTRY_ACCOUNT_ACTIONS = {
     [SENTRY_ACTION_IDS.resolve]: {
         execution: ACCOUNT_EXECUTION,
-        title: 'Resolve Sentry issue',
+        title: { key: 'plugins.sentry.text.resolveSentryIssue', fallback: 'Resolve Sentry issue' },
         description: 'Resolves one exact Sentry issue and confirms its live state.',
         surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
         placementBindings: ['detailsPanel'],
         dangerLevel: 'writesRemote',
-        confirmation: { title: 'Resolve this Sentry issue?', body: 'Changes this issue to Resolved in Sentry. Requires event:write.', confirmLabel: 'Resolve' },
+        confirmation: { title: { key: 'plugins.sentry.text.resolveThisSentryIssueQuestion', fallback: 'Resolve this Sentry issue?' }, body: { key: 'plugins.sentry.text.changesThisIssueToResolvedInSentry', fallback: 'Changes this issue to Resolved in Sentry. Requires event:write.' }, confirmLabel: 'Resolve' },
         inputSchema: SentryIssueWriteInputV1Schema.jsonSchema,
         resultSchema: TriageTaskWriteResultV1Schema.jsonSchema,
         hostAccess: READ_HOST_ACCESS,
@@ -35,12 +35,12 @@ export const SENTRY_ACCOUNT_ACTIONS = {
     },
     [SENTRY_ACTION_IDS.archive]: {
         execution: ACCOUNT_EXECUTION,
-        title: 'Archive Sentry issue',
+        title: { key: 'plugins.sentry.text.archiveSentryIssue', fallback: 'Archive Sentry issue' },
         description: 'Archives one exact Sentry issue forever and confirms its live state.',
         surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
         placementBindings: ['detailsPanel'],
         dangerLevel: 'writesRemote',
-        confirmation: { title: 'Archive this Sentry issue forever?', body: 'Sets this issue to Archived forever in Sentry. This does not discard incoming events. Requires event:write.', confirmLabel: 'Archive' },
+        confirmation: { title: { key: 'plugins.sentry.text.archiveThisSentryIssueForeverQuestion', fallback: 'Archive this Sentry issue forever?' }, body: { key: 'plugins.sentry.text.setsThisIssueToArchivedForeverIn', fallback: 'Sets this issue to Archived forever in Sentry. This does not discard incoming events. Requires event:write.' }, confirmLabel: 'Archive' },
         inputSchema: SentryIssueWriteInputV1Schema.jsonSchema,
         resultSchema: TriageTaskWriteResultV1Schema.jsonSchema,
         hostAccess: READ_HOST_ACCESS,
@@ -49,12 +49,12 @@ export const SENTRY_ACCOUNT_ACTIONS = {
     },
     [SENTRY_ACTION_IDS.assign]: {
         execution: ACCOUNT_EXECUTION,
-        title: 'Assign Sentry issue',
+        title: { key: 'plugins.sentry.text.assignSentryIssue', fallback: 'Assign Sentry issue' },
         description: 'Assigns one exact Sentry issue to the selected native user or team id.',
         surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
         placementBindings: ['detailsPanel'],
         dangerLevel: 'writesRemote',
-        confirmation: { title: 'Assign this Sentry issue?', body: 'Changes the assignee in Sentry and may notify that user or team. Requires event:write.', confirmLabel: 'Assign' },
+        confirmation: { title: { key: 'plugins.sentry.text.assignThisSentryIssueQuestion', fallback: 'Assign this Sentry issue?' }, body: { key: 'plugins.sentry.text.changesTheAssigneeInSentryAndMay', fallback: 'Changes the assignee in Sentry and may notify that user or team. Requires event:write.' }, confirmLabel: 'Assign' },
         inputSchema: SentryIssueAssignInputV1Schema.jsonSchema,
         resultSchema: TriageTaskWriteResultV1Schema.jsonSchema,
         hostAccess: READ_HOST_ACCESS,
@@ -63,7 +63,7 @@ export const SENTRY_ACCOUNT_ACTIONS = {
     },
     [SENTRY_ACTION_IDS.listInstances]: {
         execution: ACCOUNT_EXECUTION,
-        title: 'Discover Sentry organizations',
+        title: { key: 'plugins.sentry.text.discoverSentryOrganizations', fallback: 'Discover Sentry organizations' },
         description: 'Lists the Sentry organizations each connected Sentry account can reach.',
         surfaces: sources.operations.listInstances.declaration.surfaces,
         // Mounted-only placement. `plugin` stays because the Triage daemon
@@ -79,7 +79,7 @@ export const SENTRY_ACCOUNT_ACTIONS = {
     },
     [SENTRY_ACTION_IDS.listScopeUnits]: {
         execution: ACCOUNT_EXECUTION,
-        title: 'List Sentry projects',
+        title: { key: 'plugins.sentry.text.listSentryProjects', fallback: 'List Sentry projects' },
         description: 'Lists searchable projects in this organization, or reads its saved project selection.',
         surfaces: sources.operations.listScopeUnits.declaration.surfaces,
         placementBindings: [],
@@ -104,7 +104,7 @@ export const SENTRY_ACCOUNT_ACTIONS = {
     },
     [SENTRY_ACTION_IDS.readIssue]: {
         execution: ACCOUNT_EXECUTION,
-        title: 'Read one Sentry issue projection',
+        title: { key: 'plugins.sentry.text.readOneSentryIssueProjection', fallback: 'Read one Sentry issue projection' },
         description: 'Reads the live summary, assignment choices, the tag distribution, or the recorded activity of'
             + ' one Sentry issue.',
         // Native reads share the configured-account owner across UI and agent
@@ -119,7 +119,7 @@ export const SENTRY_ACCOUNT_ACTIONS = {
     },
     [SENTRY_ACTION_IDS.listIssueEvents]: {
         execution: ACCOUNT_EXECUTION,
-        title: 'Read retained Sentry occurrences',
+        title: { key: 'plugins.sentry.text.readRetainedSentryOccurrences', fallback: 'Read retained Sentry occurrences' },
         description: 'Reads one page of the events Sentry retained for one issue in the queried'
             + ' window.',
         surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
@@ -132,7 +132,7 @@ export const SENTRY_ACCOUNT_ACTIONS = {
     },
     [SENTRY_ACTION_IDS.readEvent]: {
         execution: ACCOUNT_EXECUTION,
-        title: 'Read one Sentry occurrence',
+        title: { key: 'plugins.sentry.text.readOneSentryOccurrence', fallback: 'Read one Sentry occurrence' },
         description: 'Reads the representative or one selected occurrence of a Sentry issue as a'
             + ' redacted projection.',
         surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
@@ -145,7 +145,7 @@ export const SENTRY_ACCOUNT_ACTIONS = {
     },
     [SENTRY_ACTION_IDS.listTagValues]: {
         execution: ACCOUNT_EXECUTION,
-        title: 'Read one Sentry tag distribution',
+        title: { key: 'plugins.sentry.text.readOneSentryTagDistribution', fallback: 'Read one Sentry tag distribution' },
         description: 'Reads one page of the value distribution of a single tag key on one issue.',
         surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
         placementBindings: [],
@@ -157,7 +157,7 @@ export const SENTRY_ACCOUNT_ACTIONS = {
     },
     [SENTRY_ACTION_IDS.get]: {
         execution: ACCOUNT_EXECUTION,
-        title: 'Read a Sentry issue',
+        title: { key: 'plugins.sentry.text.readASentryIssue', fallback: 'Read a Sentry issue' },
         description: 'Reads one Sentry issue authoritatively through its configured organization.',
         surfaces: sources.operations.get.declaration.surfaces,
         // Mounted-only placement. `plugin` stays because the Triage daemon

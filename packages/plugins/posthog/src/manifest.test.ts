@@ -131,7 +131,7 @@ describe('PostHog plugin manifest', () => {
         // of the exact draft transaction and the aggregate's whole-entry attachment.
         expect(contributes.composerReferences).toEqual([{
             id: 'posthog-evidence',
-            title: 'PostHog occurrence',
+            title: expect.objectContaining({ fallback: 'PostHog occurrence' }),
             icon: 'error',
         }]);
         expect(contributes.composerAttachments).toBeUndefined();

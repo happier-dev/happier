@@ -79,7 +79,7 @@ describe('Sentry plugin manifest', () => {
     const contributes = PLUGIN_MANIFEST.contributes as Readonly<Record<string, unknown>>;
     expect(contributes.composerReferences).toEqual([{
       id: 'sentry-evidence',
-      title: 'Sentry occurrence',
+      title: expect.objectContaining({ fallback: 'Sentry occurrence' }),
       icon: 'error',
     }]);
     for (const family of ['composerAttachments', 'composerControls', 'composerRegions']) {
