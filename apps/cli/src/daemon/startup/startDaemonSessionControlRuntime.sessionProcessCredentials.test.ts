@@ -1,8 +1,9 @@
 import { expect, it, vi } from 'vitest';
-import axios from 'axios';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { createAttachedManagedRunFixture } from './startDaemonSessionControlRuntime.accountManagedRun.testkit';
+// After the fixture: it replaces this Home read when it loads.
+import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveSystemToolLaunchPurposeDeclarations } from '@/daemon/connectedServices/requestAuth/agentPurposeDeclarations';
 
@@ -32,19 +33,22 @@ it('keeps an owned native Session terminal usable after its in-memory purpose sn
     f.tracked.spawnOptions.connectedServices = { v: 2, bindingsByServiceId: {} };
     await expect(f.runtime.materializeSessionProcessEnvironment(input)).resolves.toEqual({ environment: input.environment, secretValues: [] });
     // Untracked selections are read through the real mode-checked Session owner.
-    // Substitute only authenticated Home HTTP to distinguish unreadable/malformed data.
+    // Only the fixture's authenticated Home read is replaced, to distinguish unreadable/malformed data.
     const launch = f.tracked.spawnOptions;
+    const announced = f.tracked.happySessionMetadataFromLocalWebhook;
     f.tracked.spawnOptions = undefined;
-    const read = vi.mocked(axios.get).getMockImplementation();
-    if (!read) throw new Error('Expected requester Home HTTP boundary');
+    f.tracked.happySessionMetadataFromLocalWebhook = undefined;
+    const home = vi.mocked(fetchSessionByIdCompat);
+    const read = home.getMockImplementation();
+    if (!read) throw new Error('Expected the fixture Home read of a Session');
     let persisted: 'native' | 'invalid' | 'missing' = 'native';
-    const home = vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
-      if (new URL(String(url)).pathname !== '/v2/sessions/parent-session') return read(url, options);
-      if (persisted === 'missing') return { status: 404, data: { error: 'Session not found' } };
-      return { status: 200, data: { session: createSessionRecordFixture({
+    home.mockImplementation(async request => {
+      if (request.sessionId !== input.sessionId) return read(request);
+      if (persisted === 'missing') return null;
+      return createSessionRecordFixture({
         id: input.sessionId, encryptionMode: 'plain', dataEncryptionKey: null,
         metadata: JSON.stringify({ machineId: f.fixture.machineId, ...(persisted === 'invalid' ? { connectedServices: { invalid: true } } : {}) }),
-      }) } };
+      });
     });
     try {
       await expect(f.runtime.materializeSessionProcessEnvironment(input)).resolves.toEqual({ environment: input.environment, secretValues: [] });
@@ -52,7 +56,7 @@ it('keeps an owned native Session terminal usable after its in-memory purpose sn
       await expect(f.runtime.materializeSessionProcessEnvironment(input)).rejects.toMatchObject({ code: 'credential_unavailable' });
       persisted = 'missing';
       await expect(f.runtime.materializeSessionProcessEnvironment(input)).rejects.toMatchObject({ code: 'credential_unavailable' });
-    } finally { home.mockRestore(); f.tracked.spawnOptions = launch; }
+    } finally { home.mockImplementation(read); f.tracked.spawnOptions = launch; f.tracked.happySessionMetadataFromLocalWebhook = announced; }
     await f.requester.dispose();
     await expect(f.runtime.materializeSessionProcessEnvironment(input)).rejects.toThrow('requester_session_not_current');
   } finally { await f.cleanup(); }

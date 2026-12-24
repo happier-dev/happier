@@ -17,7 +17,10 @@ it('uses the current Machine Home binding without a full feature refresh for an 
   } });
   vi.stubEnv('HAPPIER_ACCOUNT_SETTINGS_MODE', 'never');
   try {
-    await writeStoredCredentialsForServerId('home', fixture.credentials);
+    // The person's own sign-in on this Machine: only one that names its kind may start an Action.
+    const claims = { sub: 'account', tokenEpoch: 1, provenance: { v: 1, kind: 'account', authority: 'present_user' } };
+    await writeStoredCredentialsForServerId('home', { ...fixture.credentials,
+      token: `e30.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.fixture` });
     const executor = fixture.control?.externalActionApi?.executor;
     if (!executor) throw new Error('Expected genuine daemon Action ingress');
     // The fixture replaces HTTP/OS boundaries; daemon composition, credentialed
