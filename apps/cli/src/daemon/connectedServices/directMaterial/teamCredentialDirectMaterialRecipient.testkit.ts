@@ -8,9 +8,10 @@ export async function createTeamCredentialDirectMaterialRecipientFixture({
   homeServerIdentityId,
   recipientAccountId,
   fixtureByte = 7,
-}: Readonly<{ homeServerIdentityId: string; recipientAccountId: string; fixtureByte?: number }>) {
+  recipientSeed = new Uint8Array(32).fill(fixtureByte),
+}: Readonly<{ homeServerIdentityId: string; recipientAccountId: string; fixtureByte?: number; recipientSeed?: Uint8Array }>) {
   const encode = (bytes: Uint8Array) => encodeBase64(bytes, 'base64url');
-  const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(fixtureByte));
+  const recipient = await createXWingDraft11Recipient(recipientSeed);
   const signingSeed = new Uint8Array(32).fill(fixtureByte + 1);
   const recipientEd25519Pk = encode(new Uint8Array(32).fill(fixtureByte + 2));
   const binding = {

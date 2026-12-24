@@ -7,8 +7,9 @@ import { createRequesterTeamCredentialDirectMaterialClient } from '@/daemon/conn
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import tweetnacl from 'tweetnacl';
-import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { withResourceContentRoot } from '@/api/encryption/resourceDataKey';
+import { createTeamCredentialDirectMaterialRecipientFixture } from '@/daemon/connectedServices/directMaterial/teamCredentialDirectMaterialRecipient.testkit';
 import { ApiClient } from '@/api/api';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -795,8 +796,14 @@ describe('Direct Team purpose selection through Agent preflight', () => {
         },
       }) });
     expect(launch.teamModelRow).toBeNull();
-    expect(launch.options.teamCredentialBindings).toEqual([expect.objectContaining({ teamId: resource.teamId,
-      slot: { kind: 'connected_service_purpose', purpose: scope.purpose }, deliveryMode: 'direct' })]);
+    // An account chosen for the Agent also signs in the machine tools that declare its service.
+    const admittedPurposes = declarations!.authorizedPurposes
+      .filter(candidate => candidate.serviceRefs.some(ref => ref.pluginId === pluginId && ref.localId === localId));
+    expect(admittedPurposes.map(candidate => candidate.purpose.purpose).includes('github.cli')).toBe(agentId === 'copilot');
+    expect(launch.options.teamCredentialBindings).toHaveLength(admittedPurposes.length);
+    expect(launch.options.teamCredentialBindings).toEqual(expect.arrayContaining(admittedPurposes.map(({ purpose }) =>
+      expect.objectContaining({ teamId: resource.teamId, resourceId: directResource.id,
+        slot: { kind: 'connected_service_purpose', purpose }, deliveryMode: 'direct' }))));
     const snapshot = resolveQualifiedPurposeBindingSnapshotForAgentSpawn({ agentId, contributions,
       bindings: ConnectedServiceBindingsV2IngressSchema.parse(launch.options.connectedServices), teamCredentialBindings: launch.options.teamCredentialBindings });
     const origin = snapshot?.directMaterialOrigins?.find(origin => origin.purpose.purpose === scope.purpose.purpose);
@@ -818,13 +825,15 @@ describe('Direct Team purpose selection through Agent preflight', () => {
         isCurrent: async () => true }, isPersistedSourceCurrent: () => true });
     if (!sourceSnapshot) throw new Error('Declared manual export required');
     const recoverySecret = new Uint8Array(32).fill(29);
-    const recipientContentPublicKey = tweetnacl.box.keyPair.fromSecretKey(
-      deriveAccountMachineKeyFromRecoverySecret(recoverySecret)).publicKey;
+    const { census } = await createTeamCredentialDirectMaterialRecipientFixture({ homeServerIdentityId: 'srv_team_direct',
+      recipientAccountId: 'recipient',
+      recipientSeed: withResourceContentRoot({ type: 'legacy', secret: recoverySecret }, deriveAccountXWingSeedV1) });
     const preparation = { sourceMember: sourceSnapshot.currentness.sourceMember, publishedSourceVersion: null,
       expectedResourceRevision: resource.resourceRevision, expectedStoredSourceVersion: null,
-      recipientMode: 'e2ee' as const, recipientContentPublicKeyFingerprint: 'recipient-content-key', recipientContentPublicKey };
+      recipientMode: census.recipientMode, recipientContentPublicKeyFingerprint: census.recipientContentPublicKeyFingerprint,
+      signedXWingRecipient: census.signedXWingRecipient, recipientEd25519Pk: census.recipientEd25519Pk };
     const publication = await prepareTeamCredentialDirectMaterial({ sourceSnapshot, expected: preparation,
-      homeServerIdentityId: 'home', teamId: resource.teamId,
+      homeServerIdentityId: 'srv_team_direct', teamId: resource.teamId,
       resourceId: directResource.id, recipientAccountId: 'recipient' });
     if (!publication.ok) throw new Error('Producer publication required');
     const published = publication.item;
@@ -835,7 +844,7 @@ describe('Direct Team purpose selection through Agent preflight', () => {
       return { status: 200, data: revoked ? { status: 'unavailable', reason: 'access_removed' } : {
         status: 'ready', recipientMode: 'e2ee', stored: published.stored,
         admittedResource: { teamId: directResource.teamId },
-        expected: { homeServerIdentityId: 'home', teamId: resource.teamId, resourceId: directResource.id,
+        expected: { homeServerIdentityId: 'srv_team_direct', teamId: resource.teamId, resourceId: directResource.id,
           resourceRevision: resource.resourceRevision, recipientAccountId: 'recipient',
           sourceVersion: published.sourceVersion, sourceMemberKey: published.sourceMemberKey },
       } };

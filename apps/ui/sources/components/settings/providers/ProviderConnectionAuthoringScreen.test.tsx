@@ -2104,7 +2104,10 @@ describe('ProviderConnectionAuthoringScreen', () => {
         await React.act(async () => { await retry!.props.onPress(); });
         await waitForHomeGovernance(() => expect(routerReplace).toHaveBeenCalledWith(expect.stringContaining('/settings/providers/pc_')));
         expect(writes()).toHaveLength(2);
-        expect(probeProviderDraft).toHaveBeenCalledTimes(1);
+        // Trying the save again does not test the draft again; the one further check is of the saved connection.
+        const probes = probeProviderDraft.mock.calls.map(([payload]) => payload);
+        expect(probes.filter(payload => 'draftConnectionId' in payload)).toHaveLength(1);
+        expect(probes.slice(1)).toEqual([expect.objectContaining({ connectionId: probes[0].draftConnectionId })]);
     });
 
     it.each(['page', 'add sheet'] as const)('reviews an unknown custom create through the %s destination without offering to save again', async (presentation) => {
