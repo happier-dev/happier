@@ -51,14 +51,12 @@ describe('public auth policy degradation', () => {
     });
 
     async function withUnavailablePolicyStore(run: () => Promise<void>): Promise<void> {
-        const originalTransaction = db.$transaction;
-        db.$transaction = (async () => {
-            throw new Error('database unavailable');
-        }) as typeof db.$transaction;
+        // The policy table is gone for reads and transactions alike, as in a damaged database.
+        await db.$executeRawUnsafe('ALTER TABLE "HomeGovernancePolicy" RENAME TO "HomeGovernancePolicyAway"');
         try {
             await run();
         } finally {
-            db.$transaction = originalTransaction;
+            await db.$executeRawUnsafe('ALTER TABLE "HomeGovernancePolicyAway" RENAME TO "HomeGovernancePolicy"');
         }
     }
 

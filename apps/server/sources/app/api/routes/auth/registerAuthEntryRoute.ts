@@ -41,7 +41,21 @@ export function registerAuthEntryRoute(app: Fastify, params: Readonly<{
             },
         },
         async (request, reply) => {
-            const requestHomeEnv = await readRequestHomeEnv(request);
+            const projectUnavailableHome = (error: unknown) => {
+                if (request.body.scope.kind !== 'home') throw error;
+                app.log.error({ err: error }, 'Failed to resolve the Home authentication policy for auth entry');
+                captureFastifyExceptionForSentry(error, request);
+                return projectUnavailableHomeAuthEntry('authentication_policy_unavailable');
+            };
+            let requestHomeEnv: Awaited<ReturnType<typeof readRequestHomeEnv>>;
+            try {
+                requestHomeEnv = await readRequestHomeEnv(request);
+            } catch (error) {
+                // The settings read carries the sign-in policy; without it the page still says so.
+                const projection = projectUnavailableHome(error);
+                reply.header('Cache-Control', 'no-store');
+                return reply.send(projection);
+            }
             const verification = await verifyRequestPrincipal({
                 authorizationHeader: request.headers?.authorization,
                 allowLegacyHomeToken: true,
@@ -84,12 +98,7 @@ export function registerAuthEntryRoute(app: Fastify, params: Readonly<{
                 ...(request.body.scope.kind === "home"
                     ? { homeGovernancePolicy: await readRequestHomeGovernancePolicy(request) }
                     : {}),
-            }).catch((error: unknown) => {
-                if (request.body.scope.kind !== 'home') throw error;
-                app.log.error({ err: error }, 'Failed to resolve the Home authentication policy for auth entry');
-                captureFastifyExceptionForSentry(error, request);
-                return projectUnavailableHomeAuthEntry('authentication_policy_unavailable');
-            });
+            }).catch(projectUnavailableHome);
             reply.header('Cache-Control', 'no-store');
             return reply.send(projection);
         },
