@@ -375,7 +375,7 @@ it('lets a running Review be stopped through its run, lists its running reviewer
   } finally { await screen.unmount(); }
 });
 
-it.each(['linked failure', 'unreachable', 'denied', 'settled'] as const)('reopens the direct Review with outcome %s', async mode => {
+it.each(['linked failure', 'finished', 'stopped', 'unreachable', 'denied', 'settled'] as const)('reopens the direct Review with outcome %s', async mode => {
   const reachable = mode !== 'unreachable';
   const storedState = mode === 'settled' ? 'completed' : 'running';
   const reviewId = 'attached-managed-service-refusal';
@@ -414,7 +414,8 @@ it.each(['linked failure', 'unreachable', 'denied', 'settled'] as const)('reopen
       return { run: ExecutionRunPublicStateSchema.parse({
         runId, callId: 'refused-review-call', sidechainId: 'refused-review-sidechain', intent: 'review',
         backendTarget: { kind: 'builtInAgent', agentId: 'opencode' }, permissionMode: 'read_only', retentionPolicy: 'resumable',
-        runClass: 'bounded', ioMode: 'streaming', status: 'failed', startedAtMs: 1, finishedAtMs: 2, error,
+        runClass: 'bounded', ioMode: 'streaming', startedAtMs: 1, finishedAtMs: 2,
+        ...(mode === 'finished' ? { status: 'succeeded', summary: 'Nothing to change.' } : mode === 'stopped' ? { status: 'cancelled' } : { status: 'failed', error }),
       }) };
     },
   });
@@ -449,6 +450,13 @@ it.each(['linked failure', 'unreachable', 'denied', 'settled'] as const)('reopen
       await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:questions-unavailable')).not.toBeNull(), { timeout: 5000 });
       expect(view().props.rounds[0].state).toBe('running');
       expect(view().props.primaryAction?.title).not.toBe(t('reviewWalkthrough.detail.newRound'));
+      return;
+    }
+    if (mode === 'finished' || mode === 'stopped') {
+      // Its record was never stored, so only the Run can say that it ended.
+      await vi.waitFor(() => expect(view().props.rounds[0].state).toBe(mode === 'finished' ? 'completed' : 'cancelled'), { timeout: 5000 });
+      await vi.waitFor(() => expect(view().props.primaryAction?.title).toBe(t('reviewWalkthrough.detail.newRound')), { timeout: 5000 });
+      expect(fixture.artifacts.readPlainBody(reviewId)).toBe(artifact.body);
       return;
     }
     await vi.waitFor(() => expect(view().props.glance?.tone).toBe('failed'), { timeout: 5000 });

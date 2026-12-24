@@ -49,7 +49,7 @@ import type { ReviewTriageStatus } from '@happier-dev/protocol/reviews/reviewTri
 import { SelectionActionBar, SELECTION_ACTION_BAR_RESERVE_PX } from '@/components/ui/selection/SelectionActionBar';
 import { useReviewFindingsModel, type ReviewFindingDecisionTarget } from '../finding/useReviewFindingsModel';
 import { ReviewQuestions, ReviewFollowUpDock } from '../finding/ReviewQuestions';
-import { projectDirectReviewRoundFailure, readRunningDirectReviewRun } from './projectDirectReviewRoundFailure';
+import { projectDirectReviewRoundEnd, readRunningDirectReviewRun } from './projectDirectReviewRoundEnd';
 import { useReviewQuestionRuns, type ReviewRoundRunRead } from './useReviewQuestionRuns';
 import { ReviewRunQuestionOffers } from './ReviewRunQuestionOffers';
 import { isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -606,7 +606,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   useSettledReport((!record || comments.status === 'loaded' || comments.status === 'failed')
     && !questionRunsLoading, props.onSettled);
   const round = React.useMemo(() => canRecoverFromDirectRun
-    ? projectDirectReviewRoundFailure(storedRound, questionRuns.runs) : storedRound,
+    ? projectDirectReviewRoundEnd(storedRound, questionRuns.runs) : storedRound,
   [canRecoverFromDirectRun, storedRound, questionRuns.runs]);
   const presentedRecord = React.useMemo(() => record && round && round !== storedRound
     ? { ...record, rounds: record.rounds.map(item => item === storedRound ? round : item) }
