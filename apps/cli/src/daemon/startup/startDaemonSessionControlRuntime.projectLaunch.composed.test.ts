@@ -441,13 +441,10 @@ it.each(['owner-policy-off', 'member-policy-off', 'unknown-requester', 'owner-po
       expect(reused.snapshot()).toMatchObject({ state: 'running' });
       expect(childStarts()).toBe(1);
     } else {
-      const withdrewCredentials = shape === 'withdrawn-after-admission';
-      expect(failure).toMatchObject({
-        code: withdrewCredentials ? 'plugin_managed_service_establishment_failed' : 'agent_isolation_unavailable',
-        retryable: false,
-      });
+      // An Account signed out after admission is observed before the native launch is authorized.
+      expect(failure).toMatchObject({ code: 'agent_isolation_unavailable', retryable: false });
       if (!unknown) expect(httpPhases).toContainEqual({ phase: 'returned', operation: 'plugin_exec.resolved_agent_launch.authorize_v1',
-        code: withdrewCredentials ? 'project_requester_credentials_unavailable' : 'agent_isolation_unavailable' });
+        code: 'agent_isolation_unavailable' });
       expect(childStarts()).toBe(0);
       expect(h.nativeEffects()).toBe(projectEffectsBefore);
       expect(handle).toBeUndefined();
@@ -971,7 +968,7 @@ it.each(['retained', 'associated retained', 'current', 'associated current', 're
     const { resolveAccountConfiguredAcpLaunch } = await import('@/agent/runtime/registry/engineRegistry/accountConfiguredAcp');
     const { bootstrapAccountSettingsContext } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');
     const { createInvocationSavedSecretOperationContextV1 } = await import('@/settings/secrets/savedSecretOperationContext');
-    const { AcpCatalogRecordV1Schema } = await import('@happier-dev/protocol/acp/catalog/catalogRowsV1');
+    const { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema } = await import('@happier-dev/protocol/acp/catalog/catalogRowsV1');
     const { issueAgentNativeLaunchQualifierForHost } = await import('@/plugins/runtime/invocation/services/exec');
     const credentials = await readStoredCredentialsForServerId('session-home');
     if (!credentials) throw new Error('Missing original owner Account');
@@ -991,7 +988,13 @@ it.each(['retained', 'associated retained', 'current', 'associated current', 're
     ` });
     const catalog = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{ id: 'owner-acp', name: 'owner-acp', title: 'Owner ACP',
       launch: { kind: 'command', command: process.execPath, args: [script] }, env: {}, createdAt: 1, updatedAt: 1 }] });
-    expect(await operation.commitAcpCatalog({ catalog: { status: 'ready', record: catalog, revision: 1 } })).toBe(true);
+    // Opening a configured Agent refreshes the saved catalog from Home.
+    const homeRead = vi.mocked(axios.get).getMockImplementation();
+    if (!homeRead) throw new Error('Missing canonical Home boundary');
+    vi.mocked(axios.get).mockImplementation(async (url, options) => new URL(String(url)).pathname === ACP_CATALOG_ROWS_ROUTE_V1
+      ? { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: catalog } } }
+      : await homeRead(url, options));
+    expect(await operation.commitAcpCatalog({ catalog: { status: 'ready', record: catalog, revision: 1 } })).toMatchObject({ status: 'ready', revision: 1 });
     const configured = await resolveAccountConfiguredAcpLaunch('owner-acp', operation);
     const protocols = createPublicAcpRuntimeProtocols({ pluginId: h.retainedAgent.pluginId, agentId: h.retainedAgent.agentId,
       signal: h.signal, isCurrent: () => !h.signal.aborted, services,
@@ -1093,7 +1096,7 @@ it.each(['member', 'member without isolation port', 'shared edit', 'shared view'
   // A foreign historical requester is rejected by the incumbent Account
   // custody guard before the isolation owner can authorize either operation.
   const expectedError = failure === 'foreign historical attribution'
-    ? { code: 'runner_plugin_services_unavailable', cause: { code: 'runner_plugin_services_unavailable', stage: 'dispatch' } }
+    ? { code: 'requester_session_not_current', cause: { code: 'requester_session_not_current', stage: 'dispatch' } }
     : { code: 'agent_isolation_unavailable' };
   for (const operation of [
     { kind: 'host_scm.run_v1' as const, ...h.operationBase('native-refused'), command: { bin: 'git', args: ['--version'], cwd: h.cwd } },
@@ -1268,7 +1271,7 @@ it.each(['preparation', 'mint', 'binding', 'requester_bootstrap'] as const)(
   });
   expect(mintAttempted).toBe(phase !== 'preparation');
   expect(response).toMatchObject({ ok: true, result: { kind: 'action.execution', outcome: {
-    ok: false, errorCode: 'action_forbidden', details: { reason: 'external_authorization_refused',
+    ok: false, errorCode: phase === 'mint' ? 'invalid_token' : 'action_forbidden', details: { reason: 'external_authorization_refused',
       phase: `session.authorization.${phase}`, requiredFact: expect.any(String), remedy: expect.any(String) },
     failureCause: { phase: `session.authorization.${phase}` },
   } } });
@@ -1383,7 +1386,7 @@ it.each(['ordinary owner', 'retained requester', 'incomplete retained source'] a
     return homeWrite(...args);
   });
   const response = await h.dispatch({ kind: 'action.execute', surface: 'agent', actionId: 'projects.list',
-    requestId: h.operationBase().requestId, input: {},
+    requestId: h.operationBase().requestId, input: { includeUnlisted: true },
     witness: { turnId: 'discovery-turn', inputId: 'discovery-input', userMessageSeq: 1, userMessageSeqs: [1], workDepth: 0,
       agentStartCaller: { kind: 'session', sessionId: h.sessionId, starterDepth: 0, turnDepth: 0 }, callerPermissionMode: 'default' },
   });
@@ -1878,7 +1881,8 @@ it('recovers the captured Session requester before Project preparation and proje
     message.includes('runner_plugin_services_dispatch_refused'));
   expect(diagnostic).toBeDefined();
   expect(JSON.parse(diagnostic!)).toEqual({ kind: 'runner_plugin_services_dispatch_refused',
-    operation: 'plugin_exec.resolved_agent_launch.authorize_v1', cause: { code: 'outside_root', stage: 'dispatch' } });
+    operation: 'plugin_exec.resolved_agent_launch.authorize_v1', cause: { code: 'outside_root', stage: 'dispatch' },
+    providerErrorCode: 'outside_root', providerErrorMessage: expect.any(String) });
   expect(diagnostic).not.toContain(h.f.directory);
   await dispatch({ kind: 'plugin_services.close_v1', ...operationBase() });
   expect(await dispatch({ kind: 'plugin_services.prepare_v1', ...operationBase('misbound-session'),
@@ -1905,9 +1909,12 @@ it('recovers the captured Session requester before Project preparation and proje
   // Only the HTTP boundary is substituted. The real retained runner source,
   // private requester, strict request parser and installed daemon stay composed.
   const homeFetch = globalThis.fetch;
+  // Each runner service lifetime prepares its own invocation identity under the admitted Run.
+  let preparedInvocationId = '';
   vi.stubGlobal('fetch', async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
     if (new URL(String(url)).pathname !== AGENT_RUNTIME_DAEMON_SERVICES_PATH) return await homeFetch(url, init);
     const request = AgentRuntimeDaemonServiceRequestV1Schema.parse(JSON.parse(String(init?.body)));
+    if (request.operation.kind === 'plugin_services.prepare_v1') preparedInvocationId = request.operation.invocationId;
     return Response.json(await h.dispatch(request.operation, request.context.executionRunSnapshotId));
   });
   for (const choice of ['thisTime', 'skip', 'untilChanged', 'changed', 'cancel', 'deny', 'stop', 'refused'] as const) {
@@ -1992,7 +1999,7 @@ it('recovers the captured Session requester before Project preparation and proje
       agentId: h.retainedAgent.agentId, occurrenceId: acquired.result.agent.descriptor.occurrenceId,
       correlationId: runId, processOwner: { kind: 'run', runId, sessionId: h.sessionId }, cwd: h.cwd,
       environment: {}, providerBindingActive: false, signal: controller.backend.getRuntimeLifetimeSignal(), isOccurrenceCurrent: () => true });
-    const launching = h.dispatch({ kind: 'plugin_exec.resolved_agent_launch.authorize_v1', agentLaunchKind: 'exec', ...h.operationBase(runId),
+    const launching = h.dispatch({ kind: 'plugin_exec.resolved_agent_launch.authorize_v1', agentLaunchKind: 'exec', ...h.operationBase(preparedInvocationId),
       launch: { command: '/installed/agent', args: ['--cold-run'], cwd: h.cwd, env: {} } }, snapshotId);
     let completed: Awaited<typeof launching> | undefined;
     void launching.then(result => { completed = result; }).catch(() => undefined);
@@ -2045,7 +2052,7 @@ it('recovers the captured Session requester before Project preparation and proje
         if (failed.kind !== 'found') throw new Error('Missing terminal controller projection');
         expect(failed.operation.setupReview).toBeUndefined();
         expect(await decide()).toMatchObject({ ok: false, errorCode: 'project_setup_review_unavailable' });
-        await h.dispatch({ kind: 'plugin_services.close_v1', ...h.operationBase(runId) }, snapshotId);
+        await h.dispatch({ kind: 'plugin_services.close_v1', ...h.operationBase(preparedInvocationId) }, snapshotId);
       }
       expect(await launching).toMatchObject({ ok: false });
       await vi.waitFor(() => expect(runs.get(runId)?.status).toBe(choice === 'refused' ? 'failed' : 'cancelled'));
@@ -2068,7 +2075,7 @@ it('recovers the captured Session requester before Project preparation and proje
       expect(h.admission.dependencies()).toMatchObject([{ operationId: runId, state: 'setup' }]);
     }
     if (choice === 'cancel' || choice === 'changed') {
-      await h.dispatch({ kind: 'plugin_services.close_v1', ...h.operationBase(runId) }, snapshotId);
+      await h.dispatch({ kind: 'plugin_services.close_v1', ...h.operationBase(preparedInvocationId) }, snapshotId);
       expect(await launching).toMatchObject({ ok: false });
       expect(await decide()).toMatchObject({ ok: false, errorCode: 'project_setup_review_unavailable' });
       expect(h.nativeEffects()).toBe(beforeNative);
@@ -2093,7 +2100,7 @@ it('recovers the captured Session requester before Project preparation and proje
       serverId: 'session-home', machineId: 'machine', workspaceRefId: 'workspace' });
     if (choice === 'skip') expect(completion?.reviewedEffectDigest).not.toBe(digest);
     else expect(completion?.reviewedEffectDigest).toBe(digest);
-    await h.dispatch({ kind: 'plugin_services.close_v1', ...h.operationBase(runId) }, snapshotId);
+    await h.dispatch({ kind: 'plugin_services.close_v1', ...h.operationBase(preparedInvocationId) }, snapshotId);
     expect(h.admission.dependencies()).toHaveLength(0);
     expect(await read()).toEqual({ kind: 'not_found' });
   }

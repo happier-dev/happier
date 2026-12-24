@@ -74,7 +74,8 @@ it.each([
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
     credentials: custodianCredentials, externalActionAccountId: custodianAccountId,
     accountActionCredentials: credentials, requesterCredentials: credentials,
-    ...(rootActionId === 'projects.inspect' ? { ordinaryAccountSession: true } : {}),
+    ...(rootActionId === 'projects.inspect' ? { ordinaryAccountSession: true,
+      agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' as const }, workspaceRoots: [] }) } } : {}),
     homeServerIdentityId: homeId, machineAccess: { custodianAccountId, role },
     machineRpcMethods: [RPC_METHODS.PROJECTS_OPEN, RPC_METHODS.PROJECTS_INSPECT, RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED],
     resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId: 'machine' }),
@@ -160,6 +161,13 @@ it.each([
   vi.spyOn(logger, 'warnLocalFile').mockImplementation((...args) => { phases.push(args); });
   let artifact: Record<string, unknown> | undefined;
   const rows: ProjectAccountRowV1[] = [];
+  if (rootActionId === 'projects.inspect') {
+    // Inspect answers for a folder the person already added to their Projects.
+    const key = { kind: 'workspace-ref' as const, serverId: homeId, id: 'project-inspection-workspace' };
+    rows.push({ key, revision: 0, content: { t: 'plain', v: { key, value: { id: key.id, serverId: homeId,
+      machineId: 'machine', rootPath: h.cwd, createdAtMs: 1 } } } });
+  }
+  const initialRows = [...rows];
   const installationPublicKey = Buffer.from(h.f.installation.publicKey, 'base64url').toString('base64');
   vi.mocked(axios.get).mockImplementation(async (...args) => {
     const path = new URL(String(args[0])).pathname;
@@ -297,7 +305,7 @@ it.each([
   if (rootActionId === 'projects.inspect') {
     expect(result).toMatchObject({ result: { outcome: { result: { definition: { basis: { kind: 'absent' } } } } } });
     expect(localRpc).not.toHaveBeenCalled();
-    expect(rows).toHaveLength(0);
+    expect(rows).toEqual(initialRows);
     expect(h.nativeEffects()).toBe(0);
     return;
   }
@@ -326,9 +334,9 @@ it.each([
   expect(ApprovalRequestV2Schema.parse(await store.approvalsGet({ artifactId: artifact.id })),
     JSON.stringify({ decided, receiverResults, roots, mintFailures, transportFailures, phases })).toMatchObject(actor === 'owner'
       ? { execution: { ok: true, result: { kind: 'opened', directory: h.cwd } } }
-      : { status: 'failed', execution: { ok: false, errorCode: 'workspace_private_checkout_required', effectAttempted: false,
-          details: { remediation: { kind: 'confirmation_required', action: 'projects.open', label: expect.any(String) } },
-          error: expect.stringContaining('private checkout') } });
+      // A guest works only inside their own protected execution, and this Machine has none set up.
+      : { status: 'failed', execution: { ok: false, errorCode: 'agent_isolation_unavailable', effectAttempted: false,
+          failureCause: { phase: 'projects.open' } } });
   expect(decided, JSON.stringify({ decided, receiverResults, roots, mintFailures, transportFailures, phases })).toMatchObject({ ok: true });
   expect(roots).toBe(1);
   expect(rows.filter(row => row.key.kind === 'workspace-ref')).toHaveLength(actor === 'owner' ? 1 : 0);

@@ -125,8 +125,8 @@ it.each(['explicit_stop', 'lifecycle_control'] as const)('settles one requester 
   let factoryEntries = 0;
   // Count the diagnosed boundary; abort only the test's operation on re-entry.
   // Production has no count cutoff, retry limit or replacement timer.
-  const log = logger.warnLocalFile.bind(logger);
-  vi.spyOn(logger, 'warnLocalFile').mockImplementation((message, ...args) => {
+  const log = logger.debugLocalFile.bind(logger);
+  vi.spyOn(logger, 'debugLocalFile').mockImplementation((message, ...args) => {
     const detail = args[0];
     if (message === '[external-action-stage]' && detail && typeof detail === 'object'
       && Reflect.get(detail, 'rootRequestId') === requestId) {

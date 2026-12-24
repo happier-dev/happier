@@ -97,7 +97,7 @@ it.each(['execution.run.get', 'execution.run.stop'] as const)(
       if (actionId === 'execution.run.stop') {
         // Observe recovery without replacing it. The real Get discovers the
         // installed bridge; seed already-admitted live work at that owner.
-        const recovery = vi.spyOn(ExecutionRunHostBridge.prototype, 'recoverRetainedRuns');
+        const recovery = vi.spyOn(ExecutionRunHostBridge.prototype, 'getForRequest');
         expect(await executor.execute('execution.run.get', { sessionId: null, runId: 'owner-run' },
           { surface: 'cli', authority: 'present_user' })).toMatchObject({ ok: true });
         const recovered = recovery.mock.contexts.find(context => context instanceof ExecutionRunHostBridge
@@ -105,6 +105,8 @@ it.each(['execution.run.get', 'execution.run.stop'] as const)(
         if (!(recovered instanceof ExecutionRunHostBridge)) throw new Error('Missing installed Run bridge');
         manager = recovered;
         for (const runId of ['owner-run', 'foreign-run']) {
+          // Recovery is per Run; load each one through its owner before reviving it.
+          await manager.getForRequest(runId, null, undefined);
           const live = manager.get(runId);
           if (!live) throw new Error('Missing recovered Run');
           live.status = 'running';
