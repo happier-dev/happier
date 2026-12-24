@@ -549,7 +549,7 @@ export type HomeGovernanceActionResultById = {
             profile: ActionDtoShape_ba7a0b171c41ad81;
             providerId: string;
             size: 'large' | 'small' | 'standard' | 'xlarge';
-            status: 'running' | 'starting' | 'stopping';
+            status: 'deleting' | 'running' | 'starting' | 'stopping';
             since: number;
         }[];
         nextCursor: null | string;

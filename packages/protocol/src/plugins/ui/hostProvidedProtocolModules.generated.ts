@@ -3387,6 +3387,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/teams/index': () => import('../../teams/index.js'),
     '@happier-dev/protocol/teams/invitation': () => import('../../teams/invitation.js'),
     '@happier-dev/protocol/teams/invitationToken': () => import('../../teams/invitationToken.js'),
+    '@happier-dev/protocol/teams/itemSharePressV1': () => import('../../teams/itemSharePressV1.js'),
     '@happier-dev/protocol/teams/itemShareRecordV1': () => import('../../teams/itemShareRecordV1.js'),
     '@happier-dev/protocol/teams/logo': () => import('../../teams/logo.js'),
     '@happier-dev/protocol/teams/managedDefaults': () => import('../../teams/managedDefaults.js'),

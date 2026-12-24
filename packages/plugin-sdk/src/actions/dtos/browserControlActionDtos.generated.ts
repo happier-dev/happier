@@ -67,6 +67,9 @@ export type BrowserControlActionInputById = {
         browsers?: string[] | undefined;
         extensionIds?: string[] | undefined;
     };
+    readonly "browser.bridge.removeHost": {
+        machineId?: string | undefined;
+    };
     readonly "browser.bridge.attachTab": {
         browserSessionId: string;
         tabId: number;
@@ -116,6 +119,7 @@ export type BrowserControlActionInputById = {
         browserSessionId: string;
         viewId: string;
         kind: 'takeControl';
+        viewerId?: string | undefined;
     };
     readonly "browser.control.handBack": {
         commandId: string;
@@ -266,6 +270,14 @@ export type BrowserControlActionResultById = {
     } | {
         status: 'unavailable';
         code: 'install_failed' | 'permission_denied' | 'platform_unsupported';
+        message?: string | undefined;
+    };
+    readonly "browser.bridge.removeHost": {
+        status: 'removed';
+        removedPaths: string[];
+    } | {
+        status: 'unavailable';
+        code: 'permission_denied' | 'remove_failed';
         message?: string | undefined;
     };
     readonly "browser.bridge.attachTab": {

@@ -3,7 +3,7 @@
 
 import type { ActionFailureCauseV1 } from '../../errors/index.js';
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_018437f8f05070dd, ActionDtoShape_0c507ec20728e89b, ActionDtoShape_11574700c7eb01af, ActionDtoShape_117d6137ce55c4ec, ActionDtoShape_12bbfd990caac010, ActionDtoShape_1eb71fe3d50135eb, ActionDtoShape_2671802692acc1d9, ActionDtoShape_2f56b1859feb169d, ActionDtoShape_2fe6006562f0c18f, ActionDtoShape_3325621bb5e693ff, ActionDtoShape_3e00d61ead5141ee, ActionDtoShape_42de19092ac4a391, ActionDtoShape_442ce1a90e0f3366, ActionDtoShape_679bc43f11196ece, ActionDtoShape_731723e8c29b7659, ActionDtoShape_775fcbb22d7ce295, ActionDtoShape_7d917989e67547d1, ActionDtoShape_8ff43e0e44977d01, ActionDtoShape_9460ef8b4ec81f44, ActionDtoShape_9bd52cb8774da89a, ActionDtoShape_9e12c9d411d9d8d5, ActionDtoShape_a72513205e583987, ActionDtoShape_cbfa97b8aa3d1361, ActionDtoShape_da872101393cd06a, ActionDtoShape_e9e9c992468c1793, ActionDtoShape_f34f01cf94ab096f } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_018437f8f05070dd, ActionDtoShape_11574700c7eb01af, ActionDtoShape_117d6137ce55c4ec, ActionDtoShape_12bbfd990caac010, ActionDtoShape_136060ae9eec9cc2, ActionDtoShape_1eb71fe3d50135eb, ActionDtoShape_2671802692acc1d9, ActionDtoShape_2fe6006562f0c18f, ActionDtoShape_3325621bb5e693ff, ActionDtoShape_384a4e82d03f0e44, ActionDtoShape_3e00d61ead5141ee, ActionDtoShape_42de19092ac4a391, ActionDtoShape_442ce1a90e0f3366, ActionDtoShape_591ef56a5300fd15, ActionDtoShape_679bc43f11196ece, ActionDtoShape_731723e8c29b7659, ActionDtoShape_7d917989e67547d1, ActionDtoShape_8ff43e0e44977d01, ActionDtoShape_9460ef8b4ec81f44, ActionDtoShape_9bd52cb8774da89a, ActionDtoShape_a72513205e583987, ActionDtoShape_cbfa97b8aa3d1361, ActionDtoShape_da872101393cd06a, ActionDtoShape_e371cb7d1b92602c, ActionDtoShape_e9e9c992468c1793, ActionDtoShape_f34f01cf94ab096f } from './pluginActionDtoShapes.generated.js';
 import type { SessionTargetV1 } from './pluginActionDtoSupport.generated.js';
 
 export type SessionTranscriptsActionInputById = {
@@ -102,7 +102,7 @@ export type SessionTranscriptsActionResultById = {
         reply: {
             v: 1;
             status: 'available';
-            progress: ActionDtoShape_0c507ec20728e89b;
+            progress: ActionDtoShape_591ef56a5300fd15;
             verifiedPersonQuestion?: true | undefined;
             recipient?: ActionDtoShape_731723e8c29b7659;
             returnRecipient?: ActionDtoShape_731723e8c29b7659;
@@ -214,7 +214,7 @@ export type SessionTranscriptsActionResultById = {
             followDeliveryProjection?: ActionDtoShape_cbfa97b8aa3d1361;
             messageActionReference?: ActionDtoShape_3e00d61ead5141ee;
             accountActor?: ActionDtoShape_9460ef8b4ec81f44;
-            inputAdmissionReceipt?: ActionDtoShape_9e12c9d411d9d8d5;
+            inputAdmissionReceipt?: ActionDtoShape_384a4e82d03f0e44;
             openFailure?: undefined;
         } | {
             id: string;
@@ -243,7 +243,7 @@ export type SessionTranscriptsActionResultById = {
             followDeliveryProjection?: ActionDtoShape_cbfa97b8aa3d1361;
             messageActionReference?: ActionDtoShape_3e00d61ead5141ee;
             accountActor?: ActionDtoShape_9460ef8b4ec81f44;
-            inputAdmissionReceipt?: ActionDtoShape_9e12c9d411d9d8d5;
+            inputAdmissionReceipt?: ActionDtoShape_384a4e82d03f0e44;
         })[];
         nextCursor: null | string;
         truncated: boolean;
@@ -288,11 +288,11 @@ export type SessionTranscriptsActionResultById = {
                     requests: Record<string, {
                         tool: 'Happier Action confirmation';
                         kind: 'user_action';
-                        arguments: ActionDtoShape_2f56b1859feb169d;
+                        arguments: ActionDtoShape_136060ae9eec9cc2;
                         createdAt: number;
                         turnId: string;
                         source: 'happier_action';
-                        responseTarget: ActionDtoShape_775fcbb22d7ce295;
+                        responseTarget: ActionDtoShape_e371cb7d1b92602c;
                         sidechainId?: string | undefined;
                         permissionResponseClaimV1?: undefined | {
                             version: 1;
@@ -306,14 +306,14 @@ export type SessionTranscriptsActionResultById = {
                     completedRequests: Record<string, {
                         tool: 'Happier Action confirmation';
                         kind: 'user_action';
-                        arguments: ActionDtoShape_2f56b1859feb169d;
+                        arguments: ActionDtoShape_136060ae9eec9cc2;
                         createdAt: number;
                         completedAt: number;
                         status: 'approved' | 'canceled' | 'denied';
                         decision: 'abort' | 'approved' | 'denied';
                         turnId: string;
                         source: 'happier_action';
-                        responseTarget: ActionDtoShape_775fcbb22d7ce295;
+                        responseTarget: ActionDtoShape_e371cb7d1b92602c;
                         reason?: string | undefined;
                         sidechainId?: string | undefined;
                         permissionDecisionActorV1?: undefined | ActionDtoShape_a72513205e583987;
@@ -366,8 +366,8 @@ export type SessionTranscriptsActionResultById = {
                 sessionTurnProgressV1?: undefined | {
                     turnId: string;
                     phase: 'retrying';
-                    attempt: number;
                     reason: 'connection_failed' | 'rate_limited' | 'server_error' | 'unknown';
+                    attempt?: number | undefined;
                 };
                 teamShareStatementV1?: undefined | {
                     v: 1;

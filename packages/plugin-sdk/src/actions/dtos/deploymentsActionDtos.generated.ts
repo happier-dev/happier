@@ -1000,16 +1000,7 @@ export type DeploymentsActionInputById = {
         includeRetainedTargetLinkCleanup?: true | undefined;
         linkCoordinatesForPlugin?: string | undefined;
         includeTelemetryFunnel?: true | undefined;
-        includeBackupTarget?: true | undefined;
-        backupPolicy?: undefined | {
-            config: unknown;
-            retention: ActionDtoShape_352fdb662af48132;
-            occurrenceId: string;
-            sources: (ActionDtoShape_df0192984e023e5d)[];
-            credentialBindings: ActionDtoShape_e4fa969b540d7f2a[];
-            destinationRef: ActionDtoShape_ced0351403049665;
-            ownership: ActionDtoShape_14c20dec2725a6e0;
-        };
+        includeBackupTarget?: 'required' | true | undefined;
     };
     readonly "deployments.targets.check": {
         serverId: string;

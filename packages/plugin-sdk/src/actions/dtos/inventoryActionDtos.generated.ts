@@ -351,6 +351,7 @@ export type InventoryActionResultById = {
             preparation?: 'member_not_prepared' | undefined;
             cloudSupport?: 'agent_cli_update_required' | 'supported' | undefined;
             cloudPayerScope?: 'organization' | 'personal' | undefined;
+            runsInSessionTarget?: boolean | undefined;
             managed?: boolean | undefined;
             fit?: undefined | ActionDtoShape_567deb7e537af90e | ActionDtoShape_c4cd5d3a340b05eb | ActionDtoShape_11256daa6a223ffe;
             definitionId?: string | undefined;

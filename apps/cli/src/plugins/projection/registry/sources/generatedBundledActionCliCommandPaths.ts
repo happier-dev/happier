@@ -308,6 +308,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_PATHS: readonly ActionCliCommandPathDecl
   {"actionId":"reviews.comments.bulkTransition","path":["reviews","comments","bulk-transition"],"visibility":"canonical","pattern":["reviews","comments","bulk-transition"]},
   {"actionId":"browser.bridge.status","path":["browser","bridge","status"],"visibility":"canonical","pattern":["browser","bridge","status"]},
   {"actionId":"browser.bridge.installHost","path":["browser","bridge","install"],"visibility":"canonical","pattern":["browser","bridge","install"]},
+  {"actionId":"browser.bridge.removeHost","path":["browser","bridge","remove"],"visibility":"canonical","pattern":["browser","bridge","remove"]},
   {"actionId":"browser.bridge.attachTab","path":["browser","bridge","attach"],"visibility":"canonical","pattern":["browser","bridge","attach"]},
   {"actionId":"browser.bridge.detachAll","path":["browser","bridge","detach-all"],"visibility":"canonical","pattern":["browser","bridge","detach-all"]},
   {"actionId":"browser.bridge.captureToTarget","path":["browser","bridge","capture"],"visibility":"canonical","pattern":["browser","bridge","capture"]},

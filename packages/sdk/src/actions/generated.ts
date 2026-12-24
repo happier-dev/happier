@@ -123,6 +123,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "browser.bridge.captureToTarget",
   "browser.bridge.detachAll",
   "browser.bridge.installHost",
+  "browser.bridge.removeHost",
   "browser.context.annotation.attachDraft",
   "browser.context.annotation.cancel",
   "browser.context.annotation.setDraftComment",
@@ -1584,6 +1585,7 @@ export type GeneratedActions = Readonly<{
       readonly captureToTarget: (input: PublicActionInputById["browser.bridge.captureToTarget"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.bridge.captureToTarget">>;
       readonly detachAll: (input: PublicActionInputById["browser.bridge.detachAll"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.bridge.detachAll">>;
       readonly installHost: (input: PublicActionInputById["browser.bridge.installHost"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.bridge.installHost">>;
+      readonly removeHost: (input: PublicActionInputById["browser.bridge.removeHost"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.bridge.removeHost">>;
       readonly status: (input: PublicActionInputById["browser.bridge.status"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.bridge.status">>;
     }> ;
     readonly context: Readonly<{
@@ -5234,6 +5236,7 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           captureToTarget: (input: PublicActionInputById["browser.bridge.captureToTarget"], options?: ActionExecutionOptions) => execute("browser.bridge.captureToTarget", input, options),
           detachAll: (input: PublicActionInputById["browser.bridge.detachAll"], options?: ActionExecutionOptions) => execute("browser.bridge.detachAll", input, options),
           installHost: (input: PublicActionInputById["browser.bridge.installHost"], options?: ActionExecutionOptions) => execute("browser.bridge.installHost", input, options),
+          removeHost: (input: PublicActionInputById["browser.bridge.removeHost"], options?: ActionExecutionOptions) => execute("browser.bridge.removeHost", input, options),
           status: (input: PublicActionInputById["browser.bridge.status"], options?: ActionExecutionOptions) => execute("browser.bridge.status", input, options),
         },
         context: {

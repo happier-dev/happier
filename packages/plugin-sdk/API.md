@@ -3484,6 +3484,7 @@
 | `./resources` | `CloudDesignPreviewDestinationV1` | type | any |
 | `./resources` | `CloudDesignPreviewDestinationV1ProtocolSchema` | value | any |
 | `./resources` | `CloudDesignPreviewDestinationV1Schema` | value | any |
+| `./resources` | `DESIGN_LAYER_EDIT_BATCH_LIMIT_V1` | value | any |
 | `./resources` | `DESIGN_MD_REGISTRY_CONTRIBUTIONS_V1` | value | any |
 | `./resources` | `DESIGN_PREVIEW_ARTIFACT_KIND_V1` | value | any |
 | `./resources` | `DESIGN_PREVIEW_PHOTO_DELIVERY_V1` | value | any |
@@ -3986,6 +3987,7 @@
 | `./scm/hosting` | `HostingProviderRuntimeServices` | type | daemon |
 | `./scm/hosting` | `HostingProviderRuntimeTokenMaterializationResult` | type | daemon |
 | `./scm/hosting` | `HostingProviderUnresolvedRemote` | type | daemon |
+| `./scm/hosting` | `SCM_HOSTING_ACCOUNT_CHOICE_PURPOSE_ID` | value | any |
 | `./scm/hosting` | `ScmHostingProviderKind` | type | daemon |
 | `./scm/hosting` | `ScmHostingProviderKindSchema` | value | any |
 | `./scm/hosting` | `ScmHostingProviderRef` | type | daemon |

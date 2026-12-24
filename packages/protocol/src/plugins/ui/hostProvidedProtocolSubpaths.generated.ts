@@ -3385,6 +3385,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/teams/index',
     '@happier-dev/protocol/teams/invitation',
     '@happier-dev/protocol/teams/invitationToken',
+    '@happier-dev/protocol/teams/itemSharePressV1',
     '@happier-dev/protocol/teams/itemShareRecordV1',
     '@happier-dev/protocol/teams/logo',
     '@happier-dev/protocol/teams/managedDefaults',
