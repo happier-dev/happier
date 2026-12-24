@@ -118,7 +118,6 @@ describe('browser-view details surface renderer — launchpad (new-tab) empty st
     });
 
     it('forwards browser product models through the reusable browser host', async () => {
-        const { LOCAL_BROWSER_PROFILE_ID } = await import('@/sync/domains/browser/profiles/localBrowserProfile');
         const browserContext = { state: { activeAnnotationByViewId: {} } } as unknown as NonNullable<BrowserSurfaceProductModels['browserContext']>;
         const productModels = {
             browserContext,
@@ -136,9 +135,6 @@ describe('browser-view details surface renderer — launchpad (new-tab) empty st
         // Non-profile product models are forwarded unchanged…
         expect(host?.props.productModels?.browserContext).toBe(browserContext);
         expect(host?.props.productModels?.browserDiagnostics).toBeNull();
-        // …and an absent (null) profile is backfilled with the host-local default so the in-app
-        // browser is never left profile-less (which would deny external-URL navigation).
-        expect(host?.props.productModels?.browserProfile?.profile?.profileId).toBe(LOCAL_BROWSER_PROFILE_ID);
     });
 
     it('threads browser action projection and machine scope into the live host', async () => {
@@ -323,6 +319,12 @@ describe('browser-view details surface renderer — single view', () => {
         expect(remountedView?.target).toEqual(externalTarget);
         expect(remountedView?.currentUrl).toBe('https://docs.happier.test/');
         expect(host?.props.initialBrowserState.viewsById['browser_view:external_docs']).toBeUndefined();
+    });
+
+    it('leaves naming the profile to the surface, which knows whether a managed browser holds the page', async () => {
+        const renderer = createBrowserViewDetailsSurfaceRenderer({ platform: 'web', browserFeatureDecision: enabledBrowserDecision });
+        const screen = await renderScreen(<>{renderer.render(browserViewInput())}</>);
+        expect(screen.findByTestId('browser-view-details-surface')?.props.productModels?.browserProfile?.profile).toBeUndefined();
     });
 
     it('requests a durable same-tab resource replacement when the active browser view retargets', async () => {

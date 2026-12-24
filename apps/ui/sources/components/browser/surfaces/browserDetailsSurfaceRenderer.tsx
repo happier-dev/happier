@@ -282,7 +282,7 @@ export function BrowserDetailsSurface(props: Readonly<{
         initialTarget: engineOverride === 'userBrowser' ? 'userBrowser' : 'managed',
     });
     const resolvedTargetSwitcher = props.targetSwitcher !== undefined ? props.targetSwitcher : liveTargetSwitcher;
-    const mergedProductModels = React.useMemo(() => mergeBrowserSurfaceProductModels(props.productModels, {
+    const productModels = React.useMemo(() => mergeBrowserSurfaceProductModels(props.productModels, {
         browserRecording: props.browserRecording,
         supplementalDiagnostics: props.supplementalDiagnostics,
     }), [props.browserRecording, props.productModels, props.supplementalDiagnostics]);
@@ -290,21 +290,7 @@ export function BrowserDetailsSurface(props: Readonly<{
     // daemon-backed and so carry no daemon-issued profile; fall back to the host-local default so
     // the target policy never fails closed with `profile_missing` (which would leave an opened
     // external URL stuck on the launchpad empty-state). An explicitly supplied profile still wins.
-    const browserProfile = resolveLocalBrowserProfile(mergedProductModels?.browserProfile?.profile ?? null);
-    // Project the resolved profile back into the product model the host mounts so the seeded record
-    // and the surface (profile status chip, ExternalUrlTarget profileId) agree on one identity.
-    const productModels = React.useMemo<typeof mergedProductModels>(() => {
-        if (mergedProductModels?.browserProfile?.profile === browserProfile) {
-            return mergedProductModels;
-        }
-        return {
-            ...(mergedProductModels ?? {}),
-            browserProfile: {
-                ...(mergedProductModels?.browserProfile ?? {}),
-                profile: browserProfile,
-            },
-        };
-    }, [browserProfile, mergedProductModels]);
+    const browserProfile = resolveLocalBrowserProfile(productModels?.browserProfile?.profile ?? null);
     const selectionContextKey = [
         browserFeatureDecision?.state ?? 'unknown',
         browserFeatureDecision?.blockerCode ?? 'none',
