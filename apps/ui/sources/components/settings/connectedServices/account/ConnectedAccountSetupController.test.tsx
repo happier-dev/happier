@@ -1353,6 +1353,8 @@ describe('ConnectedAccountSetupController real ownership', () => {
         // inventory. Serve and settle that boundary before seeding each draft.
         await (await import('@/sync/sync')).sync.awaitBootstrapForegroundAcquisition();
         const active = getActiveServerSnapshot();
+        // The Machine list answers after that acquisition; a late answer would put Machines back into a case that empties them.
+        await vi.waitFor(() => expect(storage.getState().machineListStatusByServerId[active.serverId]).toBe('idle'));
         storage.getState().activateProfileScope({ serverId: active.serverId, accountId: 'account-a' });
         await storage.getState().activateSettingsScope({ serverId: active.serverId, accountId: 'account-a' });
         expect(getActiveServerAccountScope()).toEqual({ serverId: active.serverId, accountId: 'account-a' });
