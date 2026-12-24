@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { followSignal, type LayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { isPrivateEntryOpen } from '@/components/ui/forms/privateEntry';
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import type { HappierFindBarProps } from '@happier-dev/plugin-ui/presentation';
 import { useFindSurfaceRegistrationWithHost, type FindSurfaceRegistrationHost } from '@happier-dev/plugin-ui/advanced';
@@ -699,6 +700,8 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
         // keydown and the default action stays, so the browser types this first character there.
         const focusComposerForTyping = (event: KeyboardEvent) => {
             if (!composerTypeToFocusEnabledRef.current) return;
+            // A secret's field can go away mid-word (the connection dropped); its rest never lands in a message.
+            if (isPrivateEntryOpen()) return;
             if (!isComposerTypeToFocusKey({
                 key: event.key,
                 ctrlKey: event.ctrlKey,

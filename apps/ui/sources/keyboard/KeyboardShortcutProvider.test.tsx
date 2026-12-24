@@ -21,6 +21,7 @@ import { buildDetailsWorkspaceStateView } from '@/components/appShell/panes/deta
 import { SessionCockpitSurfaceNavigationProvider } from '@/components/workspaceCockpit/session/SessionCockpitSurfaceNavigation';
 import { useReviewComposerHandoff } from '@/components/sessions/reviews/comments/useReviewComposerHandoff';
 import { ESCAPE_LAYER_PRIORITIES, registerEscapeLayer } from './escape';
+import { usePrivateEntry } from '@/components/ui/forms/privateEntry';
 import type { NativeHardwareKeyboardEvent } from '@/components/sessions/agentInput/subscribeToIosHardwareShiftEnter';
 import { useEditorChangeMarkers, type EditorChangeMarkersController } from '@/components/ui/code/editor/useEditorChangeMarkers';
 import { buildEditorChangeMarkers } from '@/components/ui/code/editor/editorChangeMarkers';
@@ -1049,6 +1050,24 @@ describe('KeyboardShortcutProvider', () => {
             storage.setState({ localSettings: initialLocalSettings });
             await screen.unmount();
         }
+    });
+
+    it('keeps the rest of a secret out of the composer when its field goes away while the request is still open', async () => {
+        const focus = vi.fn();
+        const handlers = { 'composer.focus': focus };
+        function SecretRequest({ open }: { open: boolean }) {
+            usePrivateEntry(open);
+            return <Child />;
+        }
+        const screen = await renderScreen(<KeyboardShortcutProvider handlers={handlers}><SecretRequest open /></KeyboardShortcutProvider>);
+        // The connection dropped and the field gave way to the cause: the browser now sends keys to the page.
+        const page = { tagName: 'BODY', closest: () => null } as unknown as EventTarget;
+        window.dispatchEvent(createKeyboardEvent({ key: 'a', target: page }));
+        expect(focus).not.toHaveBeenCalled();
+
+        await screen.update(<KeyboardShortcutProvider handlers={handlers}><SecretRequest open={false} /></KeyboardShortcutProvider>);
+        window.dispatchEvent(createKeyboardEvent({ key: 'a', target: page }));
+        expect(focus).toHaveBeenCalledTimes(1);
     });
 
     it('captures handled Find before terminal input, passes the second Find and never steps during composition', async () => {
