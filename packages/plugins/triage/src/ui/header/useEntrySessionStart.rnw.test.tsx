@@ -262,6 +262,8 @@ async function mountProbe(input: Readonly<{
     beforeStartSettlement?: () => Promise<void>;
     linkedSession?: Readonly<{ sessionId: string; serverId?: string; machineId: string; path: string }>;
     projects?: readonly TriageProjectCandidateV1[];
+    /** A folder or clone the reader opens inside the host's project picker. */
+    projectOpenedInPicker?: TriageProjectCandidateV1;
     cancelPlacement?: boolean;
     repositoryIdentificationFailures?: readonly Readonly<{
         providerKind: string;
@@ -366,7 +368,7 @@ async function mountProbe(input: Readonly<{
                     if ('projectQuery' in request) {
                         const query = request.projectQuery;
                         const project = projects.find(row => query.kind === 'saved'
-                            || JSON.stringify(row.forge) === JSON.stringify(query.repository));
+                            || JSON.stringify(row.forge) === JSON.stringify(query.repository)) ?? input.projectOpenedInPicker;
                         if (!project) {
                             if (query.kind === 'saved') throw new PluginError({ code: 'unavailable',
                                 diagnostics: [{ code: 'saved_projects_empty', severity: 'error' }] });
@@ -634,6 +636,21 @@ describe('Review New Session selection', () => {
 });
 
 describe('single-entry compose checkout handoff', () => {
+    it('starts a Review in the project the reader just opened for its repository', async () => {
+        const { fixture } = await mountProbe({
+            request: { ...PREPARED_REVIEW_START_REQUEST, action: { ...PREPARED_REVIEW_START_REQUEST.action, actionId: 'review',
+                target: { kind: 'reviewStart', promptInvocationId: null, seededFallbackInstruction: 'Review this change.' } } },
+            projects: [],
+            projectOpenedInPicker: { projectKey: { id: 'workspace-new' }, serverId: 'server-a', machineId: 'machine-a',
+                rootPath: '/workspaces/example', worktrees: [], reachable: true },
+            startResults: [REJOINED_RESULT],
+        });
+        await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Compose in worktree' })); });
+        await settle();
+        expect(startInputs[0]?.destination).toMatchObject({ materialization: { kind: 'reviewWorkspace', request: {
+            workspace: { serverId: 'server-a', machineId: 'machine-a', rootPath: '/workspaces/example' },
+        } } });
+    });
     it.each([PREPARED_REVIEW_START_REQUEST, PREPARED_REVIEW_SEND_REQUEST])(
         'withdraws its prepared-workspace selector on entry retirement ($action.actionId)', async (request) => {
             let pendingSignal!: AbortSignal;

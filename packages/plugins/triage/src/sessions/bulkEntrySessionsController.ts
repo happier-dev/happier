@@ -932,7 +932,7 @@ export function createTriageBulkEntrySessionsController(
                         ...(unit.entries[0]?.reviewWorkspace === undefined ? {} : {
                             reviewWorkspace: unit.entries[0].reviewWorkspace.preparation,
                         }),
-                        placementCandidates,
+                        placementCandidates: 'project' in draft && draft.project !== undefined ? [draft.project] : placementCandidates,
                     });
                     if (admitted.status === 'refused') {
                         setPhase(unavailable('newSessionUnavailable'));
