@@ -563,6 +563,12 @@ type SteerReplyBoundaryState = {
 };
 const steerReplyBoundaries = new WeakMap<object, SteerReplyBoundaryState>();
 
+/** This Agent's final message closes the row of the reply in progress, so a steer must not cut that row. */
+function endsRepliesWithFinalMessage(provider: ACPProvider | undefined): boolean {
+  return provider !== undefined
+    && getAgentRuntimeInputCapability(provider as AgentId)?.inFlightSteerReplyBoundary === 'final_message';
+}
+
 /**
  * An Agent whose steer reply starts after its usage report (`inFlightSteerReplyBoundary: usage_report`)
  * acknowledges the steered prompt at once but keeps streaming the reply in progress: that reply's
@@ -655,7 +661,7 @@ async function projectRuntimeTranscriptEventContent(
     const boundary = readSteerReplyBoundary(params.provider, params.session, event.delivery.turnId);
     // A reply that has not started yet also comes before the steer's reply.
     if (boundary && (boundary.replyStreamingSinceUsageReport || !boundary.replyStarted)) boundary.cutPending = true;
-    else {
+    else if (!endsRepliesWithFinalMessage(params.provider)) {
       const receipt = await closeUnnamedForegroundStreams(params.runtimeMessageDeltaBridge, event.delivery.turnId);
       if (receipt.finalAssistantMessageSeq !== undefined) return { projected: true, kind: event.kind, ...receipt };
     }

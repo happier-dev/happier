@@ -6,15 +6,23 @@ export type CommittedTranscriptLocalIdBaseline = Readonly<{
 }>;
 
 const committedLocalIdsBySession = new WeakMap<object, Set<string>>();
+const readCurrentSessionByStandIn = new WeakMap<object, () => object>();
 
 /** Live projection and follow retain the same custody identities for the Session lifetime. */
 export function getSessionCommittedTranscriptLocalIds(session: object): Set<string> {
+  const readCurrentSession = readCurrentSessionByStandIn.get(session);
+  if (readCurrentSession) return getSessionCommittedTranscriptLocalIds(readCurrentSession());
   let localIds = committedLocalIdsBySession.get(session);
   if (!localIds) {
     localIds = new Set<string>();
     committedLocalIdsBySession.set(session, localIds);
   }
   return localIds;
+}
+
+/** An object that stands in for the current Session keeps no identities of its own: that Session's client reads them from Home. */
+export function followCurrentSessionCommittedTranscriptLocalIds(standIn: object, readCurrentSession: () => object): void {
+  readCurrentSessionByStandIn.set(standIn, readCurrentSession);
 }
 
 /** A new Run transcript target writes through its parent Session's durable identity owner. */

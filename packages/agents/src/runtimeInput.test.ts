@@ -8,6 +8,7 @@ describe('agent runtime input capability', () => {
     expect(Reflect.get(AGENTS_CORE.claude, 'runtimeInput')).toEqual({
       inFlightSteerSupported: true,
       terminalPromptInjectionSupported: true,
+      inFlightSteerReplyBoundary: 'final_message',
     });
     expect(Reflect.get(AGENTS_CORE.pi, 'runtimeInput')).toEqual({
       inFlightSteerSupported: true,

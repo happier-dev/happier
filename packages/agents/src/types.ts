@@ -150,8 +150,9 @@ export type AgentRuntimeInputConfig = Readonly<{
      * Where the reply to an in-flight steer starts. Default (`steer`): as soon as the steer is accepted.
      * `usage_report`: the Agent answers the steered prompt at once but keeps streaming the reply in
      * progress, then reports that reply's usage; the steer's reply starts after that report.
+     * `final_message`: the reply in progress keeps streaming and ends with its own final message.
      */
-    inFlightSteerReplyBoundary?: 'steer' | 'usage_report';
+    inFlightSteerReplyBoundary?: 'steer' | 'usage_report' | 'final_message';
 }>;
 
 export type AgentToolsConfig = Readonly<{

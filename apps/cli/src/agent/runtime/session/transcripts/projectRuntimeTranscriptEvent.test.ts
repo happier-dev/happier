@@ -705,6 +705,35 @@ describe('projectRuntimeTranscriptEvent', () => {
     bridge.clear();
   });
 
+  it('writes a steered Claude reply once: the answer in progress ends with its own final message', async () => {
+    const { createKeyedStreamedTranscriptBridge } = await import('@/api/session/createKeyedStreamedTranscriptBridge');
+    const { projectRuntimeTranscriptEvent } = await import('./projectRuntimeTranscriptEvent');
+    const stored = new Map<string, CommittedAgentMessageBody>();
+    const session = { sessionId: 'session-1',
+      enqueueAgentMessageCommitted: async (_provider: unknown, body: CommittedAgentMessageBody, opts: { localId: string }) => {
+        stored.set(opts.localId, body);
+        return { persisted: true, delivered: false };
+      },
+    };
+    const bridge = createKeyedStreamedTranscriptBridge({ provider: 'claude', createSessionForStream: () => session });
+    const project = async (event: Record<string, unknown>) => projectRuntimeTranscriptEvent({ session, provider: 'claude',
+      runtimeMessageDeltaBridge: bridge, event: canonicalRuntimeEvent({ sessionId: session.sessionId, emittedAtMs: 1, ...event }) });
+    const delta = (text: string) => project({ kind: 'message-delta', turnId: 'turn-1', channel: 'assistant', text });
+    const final = (messageId: string, text: string) => project({ kind: 'transcript-message-committed', turnId: 'turn-1', messageId, role: 'assistant', text });
+    await delta('Measuring the counters. ');
+    await project({ kind: 'input-accepted', inputIds: ['steer-1'], delivery: { kind: 'steer', turnId: 'turn-1' } });
+    await delta('The plan is ready.');
+    await final('native-1', 'Measuring the counters. The plan is ready.');
+    await delta('Salt added.');
+    await final('native-2', 'Salt added.');
+    await project({ kind: 'turn-complete', turnId: 'turn-1' });
+    expect([...stored.values()]).toEqual([
+      { type: 'message', message: 'Measuring the counters. The plan is ready.' },
+      { type: 'message', message: 'Salt added.' },
+    ]);
+    bridge.clear();
+  });
+
   it('starts new unnamed rows when the agent reasons again after replying in one turn', async () => {
     const { createKeyedStreamedTranscriptBridge } = await import('@/api/session/createKeyedStreamedTranscriptBridge');
     const { projectRuntimeTranscriptEvent } = await import('./projectRuntimeTranscriptEvent');

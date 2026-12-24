@@ -1,3 +1,4 @@
+import { getSessionCommittedTranscriptLocalIds } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { AgentSessionRuntimeEventV1 } from '@happier-dev/protocol/runtime';
@@ -1140,9 +1141,11 @@ async function runTranscriptFollowTurn(harness: ReturnType<typeof createHarness>
   resume?: string;
   /** Supplied for a protected runner: the daemon boundary that records its Open and owner facts. */
   attestSessionOpen?: Parameters<typeof createNativeAgentRuntimeSessionPlanFixture>[0]['attestSessionOpen'];
+  /** The native transcript replays this answer when the follow binds. */
+  replayedAnswer?: Readonly<{ localId: string; text: string }>;
   turn: (agent: Readonly<{ announce(providerSessionId: string): void; follow(providerSessionId: string): Promise<unknown> }>) => Promise<void>;
 }>): Promise<string[]> {
-  harness.session.fetchCommittedTranscriptLocalIdBaseline = async () => ({ localIds: new Set<string>(), complete: true });
+  harness.session.fetchCommittedTranscriptLocalIdBaseline ??= async () => ({ localIds: new Set<string>(), complete: true });
   const abort = new AbortController();
   const agentId = 'acme-transcript-follow';
   const contributions = createExternalContributionFixtures(agentId);
@@ -1162,6 +1165,11 @@ async function runTranscriptFollowTurn(harness: ReturnType<typeof createHarness>
       executeFollow: async () => ({ status: 'unavailable' as const, code: 'not-configured' }),
       executeProviderSessionFollow: async request => {
         follows.push(request.providerSessionId);
+        if (input.replayedAnswer) {
+          await request.listener({ kind: 'data', phase: 'initial_replay', providerSessionId: request.providerSessionId,
+            nextCursor: 'tail', items: [{ id: input.replayedAnswer.localId, localId: input.replayedAnswer.localId, kind: 'agent',
+              data: { role: 'agent', content: { type: 'acp', agentId, data: { type: 'message', message: input.replayedAnswer.text } } } }] } as never);
+        }
         return { status: 'following', startingCursor: 'tail', failure: new Promise<Error>(() => undefined),
           subscription: { dispose: async () => undefined } };
       },
@@ -13003,6 +13011,29 @@ describe('runHostSessionRuntime', () => {
       expect(followFailure).toBeUndefined();
       expect(follows).toEqual(['native-saved']);
     }
+  });
+
+  it.each(['stored', 'new'] as const)('adds a replayed native answer to a reopened Session only when it is not there yet (%s)', async answer => {
+    const harness = createHarness();
+    const nativeId = 'native-transcript:answer-1';
+    await harness.session.updateMetadata((metadata: Metadata) => ({ ...metadata, claudeSessionId: 'native-saved' }));
+    harness.opts.existingSessionId = harness.session.sessionId;
+    harness.opts.resume = 'native-saved';
+    // As ApiSessionClient does: what Home already holds is remembered against the client that read it.
+    harness.session.fetchCommittedTranscriptLocalIdBaseline = async () => {
+      const localIds = getSessionCommittedTranscriptLocalIds(harness.session);
+      if (answer === 'stored') localIds.add(nativeId);
+      return { localIds, complete: true };
+    };
+    let followFailure: unknown;
+    await runTranscriptFollowTurn(harness, {
+      resume: 'native-saved', replayedAnswer: { localId: nativeId, text: 'The plan is ready.' },
+      turn: async agent => { await agent.follow('native-saved').catch((error: unknown) => { followFailure = error; }); },
+    });
+    expect(followFailure).toBeUndefined();
+    const written = harness.session.enqueueAgentMessageCommitted.mock.calls
+      .filter((call: readonly unknown[]) => JSON.stringify(call).includes('The plan is ready.'));
+    expect(written).toHaveLength(answer === 'stored' ? 0 : 1);
   });
 
   it('delivers a reply after dispatch-initiated replacement through the public host owner', async () => {

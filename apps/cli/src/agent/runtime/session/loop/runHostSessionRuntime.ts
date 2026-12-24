@@ -126,6 +126,7 @@ import { createPreparedDeferredStartupBootstrap } from '@/agent/runtime/startup/
 import { adaptAgentSessionRuntimeAuthControl } from './runtimeAuthControlAdapter';
 import type { DeferredStartupBootstrapResult } from '@/agent/runtime/startup/deferredStartupTypes';
 import type { RuntimeTurnPromptMeta } from '@happier-dev/agent-session-host/runtimeTurnOperations';
+import { followCurrentSessionCommittedTranscriptLocalIds } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
 import type { InFlightSteerController } from '@/agent/runtime/permissions/bindModeQueue';
 import {
   runPermissionModePromptLoop,
@@ -744,7 +745,7 @@ function createCurrentSessionClient(
   getSession: () => ApiSessionClient,
   rpcHandlerManager?: RpcHandlerManagerLike,
 ): ApiSessionClient {
-  return new Proxy({} as ApiSessionClient, {
+  const currentSession = new Proxy({} as ApiSessionClient, {
     get(_target, prop, receiver) {
       if (prop === 'rpcHandlerManager' && rpcHandlerManager) {
         return rpcHandlerManager;
@@ -757,6 +758,8 @@ function createCurrentSessionClient(
       return Reflect.set(getSession(), prop, value);
     },
   });
+  followCurrentSessionCommittedTranscriptLocalIds(currentSession, getSession);
+  return currentSession;
 }
 
 function createActiveSessionStateMetadataPort(

@@ -98,6 +98,7 @@ export const AGENT_DEFINITION = defineAgentWithPublicModelConfig({
     runtimeInput: {
       inFlightSteerSupported: true,
       terminalPromptInjectionSupported: true,
+      inFlightSteerReplyBoundary: 'final_message',
     },
     tools: { delivery: 'native_mcp', support: 'supported', noTools: true, nativeCodeMode: false, mcpToolControl: { off: 'hidden', approval: 'host' }, mcpToolCallIdMetaKey: 'claudecode/toolUseId' },
   },
