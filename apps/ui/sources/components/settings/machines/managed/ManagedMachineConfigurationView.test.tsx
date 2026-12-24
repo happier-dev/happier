@@ -2271,6 +2271,76 @@ describe('mounted managed configurator', () => {
     } finally { await screen.unmount(); }
   });
 
+  it.each(['home', 'computer'] as const)('reads each choice of a preset once and asks which computer manages it only where one does (%s)', async managedBy => {
+    if (managedBy === 'home') runtimeHost.current = 'native';
+    const { PLUGIN } = await import('../../../../../../../packages/plugins/machine-e2b/src/manifest');
+    const { ACCOUNT_ID } = await import('../../../../../../../packages/plugins/machine-e2b/src/account');
+    const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN.manifest);
+    const homeId = `srv_e2b_preset_once_${managedBy}`;
+    const serverId = await addPresetHome({ name: 'Compute', serverUrl: `https://e2b-preset-once-${managedBy}.example.test`,
+      serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
+    const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+    const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: homeId },
+      guestCli: { source: 'public-release', line: '0.3', channel: 'stable' } } });
+    harness.answer(serverId, '/v1/features', { body: features });
+    harness.answer(serverId, '/v1/features/authenticated', { body: features });
+    // A computer that could manage others: the preset names none.
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({ id: 'host', installationId: 'installation' })]);
+    await publishPresetEditorDeclaration(serverId, manifest);
+    const provider = { pluginId: manifest.id, localId: 'e2b' };
+    const account = { service: { pluginId: manifest.id, localId: ACCOUNT_ID }, accountId: 'work' };
+    harness.answer(serverId, '/v4/connect/qualified/accounts', { body: { service: account.service, accounts: [{
+      ref: account, status: 'connected', authenticationModeId: 'token', configurationReady: true, configurationRevision: 'selected-config',
+      revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', scopes: [] }] } });
+    const saved = createPlainManagedMachinePresetFixture({ id: 'home-cloud', homeId, revision: 3, name: 'Home cloud',
+      owner: { kind: 'account', accountId: 'owner' },
+      ...(managedBy === 'home' ? { hostedProviderSecretRef: { resourceId: 'allowed', resourceRevision: 1 } } : { controller: defaultController }),
+      launch: { provider, schemaVersion: 1, name: 'E2B', choices: { templateId: 'base', size: 'small' },
+        ...(managedBy === 'home' ? { credentials: [{ purpose: { consumer: provider, purpose: 'cloud-api' }, account }] } : {}) } });
+    harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: saved } });
+    const plugin = await createPluginTestkit({ manifest: PLUGIN.manifest, module: PLUGIN });
+    onTestFinished(() => plugin.dispose());
+    const descriptor = MachineProvisionerContributionV1Schema.parse(PLUGIN.manifest.contributes.machineProvisioners![0]);
+    const declared = PluginActionContributionV2Schema.parse(PLUGIN.manifest.contributes.actions!.find(action => action.id === descriptor.actions.options));
+    const action = PluginProjectedActionV2Schema.parse({ id: declared.id, title: declared.title, scopes: declared.scopes, surfaces: declared.surfaces,
+      execution: declared.execution, dangerLevel: declared.dangerLevel, pluginId: manifest.id, occurrenceId: 'e2b', available: true,
+      inputHints: normalizePluginActionInputHintsV2(declared.inputHints) });
+    const projection = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1, projection: {
+      ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE, agentsById: {}, diagnostics: [],
+      installedPackagesById: { [action.pluginId]: { ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE.installedPackagesById['acme.review'], id: action.pluginId } },
+      actionsById: { [buildQualifiedPluginContributionKey({ pluginId: action.pluginId, localId: action.id })]: action } } });
+    nativeBoundary.rpc.mockImplementation(async (request: { method: string }) =>
+      request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE ? projection
+        : request.method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ ? { ok: true, inputSchema: declared.inputSchema }
+          : { ok: false, code: 'unsupported' });
+    for (const [actionId, result] of [
+      ['machines.provisioners.list', { controller: defaultController, provisioners: [{ contribution: provider, occurrenceId: 'e2b',
+        credentialPurposes: [], acquireExecutionTarget: 'daemon', descriptor }] }],
+      ['machines.provisioners.check', { available: true }],
+    ] as const) await answerProvisionerAction(serverId, `/v1/actions/${actionId}`, { select: value => ({ body: { v: 1, actionId,
+      requestId: readProvisionerRequest(value).requestId, execution: { ok: true, result } } }) });
+    await answerProvisionerAction(serverId, '/v1/actions/machines.provisioners.options', { select: async value => {
+      const request = readProvisionerRequest(value);
+      const result = await plugin.invokeAction('options', ProvisionerOptionsInputV1Schema.parse(request.input).selectors, { surface: 'plugin' });
+      return { body: { v: 1, actionId: 'machines.provisioners.options', requestId: request.requestId, execution: { ok: true, result } } };
+    } });
+    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+    const { HappierField } = await import('@happier-dev/plugin-ui/presentation');
+    const { t } = await import('@/text');
+    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId} provisioner={buildQualifiedPluginContributionKey(provider)}
+      presetId="home-cloud" onUse={vi.fn()} startsSession sheetFooter={vi.fn()} flowHeading={() => undefined} onCancel={vi.fn()} />);
+    const labels = () => screen.tree.findAllByType(HappierField).map(field => field.props.label);
+    try {
+      if (managedBy === 'home') await waitForHomeGovernance(() => expect(labels(), screen.getTextContent()).toContain(t('managedMachines.config.account')));
+      else {
+        await waitForHomeGovernance(() => expect(labels(), screen.getTextContent()).toContain(t('managedMachines.config.image')));
+        expect(labels()).toContain(t('managedMachines.config.size'));
+      }
+      expect(labels()).toEqual([...new Set(labels())]);
+      expect(labels().includes(t('managedMachines.config.managedFrom'))).toBe(managedBy === 'computer');
+    } finally { await screen.unmount(); }
+  });
+
   it('retains the selected controller for browser-blocked Account options after the runtime host settles', async () => {
     const host = createDeferred<'browser' | 'native'>();
     runtimeHost.current = host.promise;

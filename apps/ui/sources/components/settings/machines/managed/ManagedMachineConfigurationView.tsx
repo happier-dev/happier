@@ -1522,13 +1522,13 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 return assignment?.path === field.path ? assignment.value : assignment
                     ? readInputPath(assignment.value, field.path.slice(assignment.path.length + 1)) : undefined;
             });
-            // A root assignment supplies only its own operands. Keep a declared variant selector when
-            // its alternatives include a representation these rows cannot choose (a prepared native image),
-            // and, while the launch is editable, a free-form field one row only echoes back (Vercel's image): the rows
+            // A root assignment supplies only its own operands. While the launch is editable, keep a declared variant
+            // selector when its alternatives include a representation these rows cannot choose (a prepared native image),
+            // and a free-form field one row only echoes back (Vercel's image): the rows
             // cannot choose its values. A preset's fixed launch reads as its chosen rows alone.
-            return values.every(value => value !== undefined) && !(field.widget === 'select'
+            return values.every(value => value !== undefined) && (presetLocked || !(field.widget === 'select'
                 && field.options?.some(option => !values.some(value => pluginJsonValuesEqual(value, option.value))))
-                && !(!presetLocked && echoesField(rows, field.path) && field.widget !== 'select' && field.widget !== 'multiselect');
+                && !(echoesField(rows, field.path) && field.widget !== 'select' && field.widget !== 'multiselect'));
         }))
         .map(field => launchRefusal?.fieldPath === field.path
             ? { ...field, description: localized(provisioner.contribution.pluginId, launchRefusal.status) } : field);
@@ -1723,8 +1723,9 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         // (REREVIEW-C-1207 #11, "vercel/sandbox/univer").
         const imageCells = showLaunchFields ? imageEcho.map(field => flowLaunchField(field, compact)) : [];
         const locationCells = showLaunchFields ? locationEcho.map(field => flowLaunchField(field)) : [];
-        // A provider that needs a machine to create and wake it names that machine; one this app creates needs none.
-        const after = scope.selection && !accountAcquire && !pooledDraft ? [<ManagedFlowManagedFrom key="managed-from" serverId={props.serverId}
+        // A provider that needs a machine to create and wake it names that machine; one this app creates needs none,
+        // and neither does a preset the Home manages.
+        const after = scope.selection && !accountAcquire && !pooledDraft && !(presetLocked && isHomeManagedPreset(preset)) ? [<ManagedFlowManagedFrom key="managed-from" serverId={props.serverId}
             selection={scope.selection} controllerMachineId={controller?.machineId}
             disabled={busy} />] : [];
         // Closed, it names what it holds in a few words (lab o-2 "name, network, start before Send"); the provider's

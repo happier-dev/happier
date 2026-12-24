@@ -35,12 +35,13 @@ export function resolveNewSessionAgentSettingsRequirement(input: Readonly<{
     return { ready: false, reason: readiness.settled || readiness.error ? input.unavailableReason : null };
 }
 
-type NewSessionTargetReasonKey = 'newSession.noMachineSelected' | 'newSession.machineUnavailableStatus';
+type NewSessionTargetReasonKey = 'newSession.noMachineSelected' | 'newSession.noPathSelected' | 'newSession.machineUnavailableStatus';
 
 /**
  * Where the session runs: a target (machine or cloud machine), then a folder, then a machine that can start it.
  * With no machine on the Home yet (58d AF1) the "Run on…" chip is the ask, so the status line stays empty. A missing
- * folder is the folder chip's own resolving state, so it stays empty too: loading must not read as an error.
+ * folder is the folder chip's own resolving state, so it stays empty too: loading must not read as an error. Nothing
+ * resolves one for a computer that is still to be made, so there the line asks for it.
  */
 export function resolveNewSessionTargetRequirement(input: Readonly<{
     ready: boolean;
@@ -48,13 +49,15 @@ export function resolveNewSessionTargetRequirement(input: Readonly<{
     /** The getting-started owner's "this Home has a machine" fact; `null` while unknown. */
     hasMachine: boolean | null;
     needsFolder: boolean;
+    /** The target is a computer that does not exist yet. */
+    newComputer?: boolean;
     /** A managed default placed a preset that still needs its review; the line names that step instead. */
     placedPresetReason?: string | null;
     translate: (key: NewSessionTargetReasonKey) => string;
 }>): NewSessionCreateRequirement {
     const reason = !input.hasTarget
         ? input.placedPresetReason ?? (input.hasMachine === false ? null : input.translate('newSession.noMachineSelected'))
-        : input.needsFolder ? null : input.translate('newSession.machineUnavailableStatus');
+        : input.needsFolder ? input.newComputer ? input.translate('newSession.noPathSelected') : null : input.translate('newSession.machineUnavailableStatus');
     const asksForMachine = !input.ready && !input.hasTarget && input.hasMachine === false && !input.placedPresetReason;
     return { ready: input.ready, reason, ...(asksForMachine ? { asksForMachine: true as const } : {}) };
 }

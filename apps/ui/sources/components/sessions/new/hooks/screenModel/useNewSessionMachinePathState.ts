@@ -503,9 +503,9 @@ export function useNewSessionMachinePathState(params: Readonly<{
     const selectedPathDraftRef = React.useRef<string>(selectedPath);
     /** The person chose this very folder. A default shown in the field is not a choice. */
     const [directoryChosen, setDirectoryChosen] = React.useState(false);
-    /** Chosen here, or named by the route or the reopened draft; a Machine's home folder is only where work starts. */
+    /** Chosen here, or named by the route or the reopened draft; a Machine's home folder is only where work starts, and none is no choice. */
     const isChosenDirectory = React.useCallback((directory: string): boolean => directoryChosen
-        || [params.pathParam, params.persistedPath].some(path => normalizePathParam(path) === directory)
+        || directory.trim() !== '' && [params.pathParam, params.persistedPath].some(path => normalizePathParam(path) === directory)
             && ![null, ...readMachines()].some(machine => isMachineHomeFolder(directory, machine?.metadata?.homeDir)),
     [directoryChosen, params.pathParam, params.persistedPath, readMachines]);
     /** A reopened draft may hold only the folder its Machine had last used: without a sign that it was chosen it isn't brought. */

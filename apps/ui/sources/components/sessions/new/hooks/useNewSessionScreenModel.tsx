@@ -5082,6 +5082,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             hasTarget: Boolean(selectedMachineId || managedMachineSelection),
             hasMachine,
             needsFolder: launchDirectoryKind !== 'managed' && !selectedPath.trim(),
+            newComputer: managedMachineSelection !== null,
             placedPresetReason: managedPlacementPreset && !managedMachineSelection
                 ? t('newSession.reviewPresetToStart', { name: managedPlacementPresetRecord.state.value?.name ?? t('managedMachines.picker.newMachine') })
                 : null,

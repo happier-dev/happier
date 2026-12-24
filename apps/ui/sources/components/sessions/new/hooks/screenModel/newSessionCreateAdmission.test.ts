@@ -72,6 +72,9 @@ describe('resolveNewSessionTargetRequirement', () => {
     it('lets the folder chip speak for a missing folder, since it is still resolving, then reports the machine as unavailable', () => {
         expect(resolveNewSessionTargetRequirement({ ready: false, hasTarget: true, hasMachine: true, needsFolder: true, translate }))
             .toEqual({ ready: false, reason: null });
+        // Nothing resolves a folder for a computer that is still to be made.
+        expect(resolveNewSessionTargetRequirement({ ready: false, hasTarget: true, hasMachine: false, needsFolder: true, newComputer: true, translate }))
+            .toEqual({ ready: false, reason: 'newSession.noPathSelected' });
         expect(resolveNewSessionTargetRequirement({ ready: false, hasTarget: true, hasMachine: true, needsFolder: false, translate }))
             .toEqual({ ready: false, reason: 'newSession.machineUnavailableStatus' });
         expect(resolveNewSessionTargetRequirement({ ready: true, hasTarget: true, hasMachine: true, needsFolder: false, translate }).ready)

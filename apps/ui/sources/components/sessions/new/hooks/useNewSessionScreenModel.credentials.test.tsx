@@ -1879,6 +1879,55 @@ describe('New Session ACP catalog authority and retained authoring', () => {
     });
 
     // The Home wakes a managed computer when it admits a start that demands its runtime (managedFiniteWake composed specs).
+    it('sends the first message to a new cloud computer for an Account that has no computer', async () => {
+        const { createManagedMachineSelectionDraft: createDraft, managedMachinePresetOrigin } = await import('@/sync/domains/state/newSessionManagedMachineDraft');
+        const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const { installRealActionExecutorModuleLoader } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+        onTestFinished(await installRealActionExecutorModuleLoader());
+        const launch = { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1, name: 'Box', choices: {} };
+        const presses: { originalActionEnvelope?: { input?: { agentStart?: unknown } } }[] = [];
+        const fixture = await restoreCatalogAuthoringFixture({ name: 'no-computer', target: bundledTarget, seedDraft: false, serverIdentityId: 'srv_no_computer',
+            credentials: { token: createAccountTokenForTests('catalog-authoring-no-computer', { currentAccount: true }) },
+            externalActionRequest: async (request, init) => {
+                if (request.pathname === '/v1/machines/presets/get') return Response.json({ kind: 'not_found' });
+                if (request.pathname !== '/v1/machines/managed/controller/admit') return null;
+                presses.push(JSON.parse(String(init?.body)));
+                return Response.json({ error: 'acquisition_disabled', code: 'acquisition_disabled' }, { status: 409 });
+            } });
+        await publishMachineInventoryForTest(fixture.scope, []);
+        storage.getState().applyMachines([], true, { sourceServerId: fixture.scope.serverId });
+        authoringRoute.prompt = undefined;
+        authoringRoute.machineId = undefined;
+        authoringRoute.directory = undefined;
+        const selection = { kind: 'preset' as const, homeId: fixture.scope.serverId, id: 'box', revision: 2 };
+        const managedMachineSelection = createDraft({ deferredAuthorPreset: true, selection,
+            presetContentOverride: { content: { t: 'plain', v: { v: 1, name: 'Box', launch } } },
+            presetOrigin: { ...managedMachinePresetOrigin({ id: 'box', homeId: selection.homeId, revision: 2,
+                owner: { kind: 'account', accountId: fixture.scope.accountId }, contentEncryptionMode: 'plain', launch,
+                hostedProviderSecretRef: { resourceId: 'key', resourceRevision: 1 } }), name: 'Box' } });
+        writeNewSessionDraftToRepository({ ...fixture, draft: { input: 'Reply once', targetServerId: fixture.scope.serverId,
+            selectedMachineId: null, selectedPath: '', agentType: 'claude', agentTarget: bundledTarget, acpSessionModeId: null,
+            selectedProfileId: null, selectedSecretId: null, permissionMode: 'default', updatedAt: 1, managedMachineSelection } });
+        const hook = await renderHook(() => useNewSessionScreenModel({ draftId: fixture.draftId }));
+        const composer = () => {
+            const current = hook.getCurrent();
+            if (current.variant !== 'simple') throw new Error('Expected simple composer');
+            return current.simpleProps;
+        };
+        try {
+            await vi.waitFor(() => expect(composer().canCreate, composer().connectionStatus?.text).toBe(true));
+            // The new computer has no Agent yet: the person allows its install.
+            vi.mocked(Modal.confirm).mockResolvedValue(true);
+            onTestFinished(() => { vi.mocked(Modal.confirm).mockReset(); });
+            act(() => { void composer().handleCreateSession(); });
+            await vi.waitFor(() => expect(presses, JSON.stringify({ progress: hook.getCurrent().managedMachineDraft?.progress, line: composer().connectionStatus?.text,
+                creating: composer().isCreating })).toHaveLength(1), { timeout: 10_000 });
+            expect(presses[0]?.originalActionEnvelope?.input).toMatchObject({ selection, agentStart: {
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+                directory: { kind: 'managed' }, initialInput: { text: 'Reply once' } } });
+        } finally { await hook.unmount(); }
+    });
+
     it('starts once on the sleeping computer an earlier try joined, however often Retry is pressed after a reload', async () => {
         const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { installRealActionExecutorModuleLoader, createServedHomeAccountToken } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
