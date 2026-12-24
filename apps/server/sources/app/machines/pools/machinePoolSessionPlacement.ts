@@ -74,7 +74,7 @@ export async function selectMachinePoolSessionComputerInTx(tx: Tx, params: Machi
         if (stopped) return { kind: 'resolved', poolId, ...stopped };
         for (const { presetId, maximumMachines } of tierPresets) {
             const start = await resolveMachinePoolPresetStartInTx(tx, params, { poolId, presetId, maximumMachines });
-            if (start === 'preset_limit_reached') maximumReached = true;
+            if (start === 'maximum_reached') maximumReached = true;
             else if (typeof start === 'string') refusal ??= start;
             else {
                 return { kind: 'start_preset', poolId, priorityTier,

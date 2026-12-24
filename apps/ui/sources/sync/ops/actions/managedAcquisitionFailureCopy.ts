@@ -34,6 +34,7 @@ export function describeManagedAcquisitionRefusal(code: string): string | null {
         case 'native_intent_unsupported': return t('managedMachines.creation.intentUnsupported');
         case 'managed_not_found': return t('session.startFailure.cause.managed_not_found');
         case 'enrollment_retired': return t('session.startFailure.cause.enrollment_retired');
+        case 'preset_limit_reached':
         case VERCEL_RESOURCE_STOPPED_CODE: return resolveSystemTaskFailureMessage({ code }) ?? null;
         default: return null;
     }

@@ -3184,7 +3184,9 @@ acquisition then checks once, under the requester's existing lock, that the pers
 owns the Pool, that the preset is an enabled member, and that `maximumMachines` isn't
 reached. Schedules, Triggers, Workflows and project jobs don't start a computer from
 a Pool. When every computer is full and no other may start, Resolve returns the least
-busy one with `overfull: true`; with none running it returns `maximum_reached`.
+busy one with `overfull: true`; with none running it returns `maximum_reached`, or
+`no_available_machine` with `code: 'preset_limit_reached'` when the preset's own
+limit is what is full.
 
 Success returns the exact
 `machineId` and selected tier. The caller binds the captured Home `serverId` to

@@ -28,7 +28,7 @@ import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReac
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { verifyRestrictedMachineProof } from '@/app/machines/installationProof';
-import { readSessionStartOnMachine } from '@/app/machines/machineAccess';
+import { takesMachinePoolWork } from '@/app/machines/pools/machinePoolPresetMembers';
 import { auth } from '@/app/auth/auth';
 import { createAccountSignInInTx } from '@/app/auth/accountSignIns';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
@@ -1110,8 +1110,7 @@ async function selectReusableHostedPresetCandidatesInTx(tx: Tx, input: Readonly<
         if (admitted.privateProvisionBroker !== undefined || admitted.homeCreation && !failedForRun && !readyInPool) return false;
         if (!candidate.enrolledMachineId || !candidate.enrolledMachine?.installationId) return false;
         // A restricted one serves only the Run it was made for.
-        if (readSessionStartOnMachine({ requesterAccountId: input.requesterAccountId, custodianAccountId: candidate.enrolledMachine.accountId,
-            effectiveAccessClass: null, installationAccessClass: candidate.enrolledMachine.accessClass, postQuantumRequester: false }) === 'run_only') return false;
+        if (!takesMachinePoolWork(input.requesterAccountId, candidate.enrolledMachine)) return false;
         // One that is already being stopped isn't free until it is recorded as stopped.
         if (candidate.desired === 'start' && admitted.submittedEffect?.intent === 'stop') return false;
         const previousState = runStateById.get(candidate.admittedActionRequestId);

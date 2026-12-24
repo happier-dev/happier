@@ -5,6 +5,7 @@ import { machinePoolComputersV1 } from '@happier-dev/protocol/machines/pools/mac
 
 import {
     buildMachinePoolRowPresentations,
+    describeMachinePoolUnavailable,
     resolveMachinePoolEnabledMemberLabels,
     resolveMachinePoolMemberLabel,
 } from './machinePoolRowPresentation';
@@ -42,6 +43,11 @@ const preview = (view: MachinePoolViewV1) => machinePoolComputersV1(view.pool.me
     .join(', ');
 
 describe('machine pool row presentation', () => {
+    it("tells the Pool's own maximum from the limit of the preset it starts machines from", () => {
+        expect(describeMachinePoolUnavailable({ reason: 'maximum_reached' })).toBe(t('machinePools.resolveMaximumReached'));
+        expect(describeMachinePoolUnavailable({ reason: 'no_available_machine', code: 'preset_limit_reached' })).toBe(t('machinePresets.limitWaits'));
+    });
+
     it('disambiguates the opened labels shown by a Team consumer', () => {
         const rows = buildMachinePoolRowPresentations([
             pool(POOL_A, 'Account label A', ['machine-a']),

@@ -63,13 +63,13 @@ export async function readMachinePoolSpareComputers(poolId: string, presetId: st
     return ready.length - member.keepReadyMachines;
 }
 
-/** The setup when a new computer can start from it now, else the refusal of the owner that decided against it. */
+/** The setup when a new computer can start from it now, else the refusal of the owner that decided against it: the Pool's own maximum or the setup's. */
 export async function resolveMachinePoolPresetStartInTx(tx: Tx, actor: MachinePoolActor, member: Readonly<{
     poolId: string; presetId: string; maximumMachines: number;
-}>): Promise<ManagedMachinePresetV1 | ManagedMachineError['code']> {
+}>): Promise<ManagedMachinePresetV1 | ManagedMachineError['code'] | 'maximum_reached'> {
     const preset = await readMachinePoolPresetInTx(tx, actor, member.presetId);
     if (!preset) return 'preset_not_found';
-    if (await countMachinePoolPresetMachinesInTx(tx, member.poolId, preset.id) >= member.maximumMachines) return 'preset_limit_reached';
+    if (await countMachinePoolPresetMachinesInTx(tx, member.poolId, preset.id) >= member.maximumMachines) return 'maximum_reached';
     try {
         const controllers = preset.controllerPoolId
             ? (await readManagedPresetPoolCandidatesInTx(tx, actor, preset)).candidates.map(({ controller }) => controller)

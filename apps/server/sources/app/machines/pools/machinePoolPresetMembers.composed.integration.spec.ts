@@ -244,7 +244,8 @@ describe('a Machine Pool that starts computers from a saved setup', () => {
         expect(await resolve(left.poolId)).toMatchObject({ reason: 'maximum_reached' });
         expect(await resolve(right.poolId)).toMatchObject({ kind: 'start_preset' });
         expect((await start(right.poolId, first.preset)).status).toBe(200);
-        expect(await resolve(right.poolId)).toMatchObject({ reason: 'maximum_reached' });
+        // This Pool may start more; the setup may not.
+        expect(await resolve(right.poolId)).toMatchObject({ reason: 'no_available_machine', code: 'preset_limit_reached' });
         expect((await start(right.poolId, first.preset)).body).toMatchObject({ code: 'preset_limit_reached' });
     });
 
