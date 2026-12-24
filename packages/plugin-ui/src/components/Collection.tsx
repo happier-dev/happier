@@ -3886,6 +3886,8 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
       const root = rootRef.current as unknown as { contains?: (node: Node) => boolean } | null;
       const active = document.activeElement;
       if (root === null || typeof root.contains !== 'function' || active === null || !root.contains(active)) return;
+      // Text being written keeps its own Escape; a web text input already holds its keys, a code editor lets them through.
+      if (active.closest('[role="textbox"]') !== null) return;
       event.preventDefault();
       close();
     };

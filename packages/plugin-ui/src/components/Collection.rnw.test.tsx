@@ -8419,6 +8419,26 @@ describe('grid', () => {
     view.unmount();
   });
 
+  it('leaves Escape to a text editor inside the open item', async () => {
+    // A code editor in the detail (the database Console) uses Escape for its own suggestions and find box.
+    const view = mount({ openKey: 'a' });
+    view.measure(1440);
+    const editor = document.createElement('div');
+    editor.setAttribute('role', 'textbox');
+    editor.tabIndex = 0;
+    view.query('detail:a')!.append(editor);
+    const escape = () => act(() => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    act(() => { editor.focus(); });
+    escape();
+    expect(view.openChanges).toEqual([]);
+    act(() => { view.query('row:a')!.focus(); });
+    escape();
+    expect(view.openChanges).toEqual([null]);
+    view.unmount();
+  });
+
   it('opens a card into the host details pane and returns focus to it when the pane closes', async () => {
     const pane = createPaneHost();
     const view = mount({
