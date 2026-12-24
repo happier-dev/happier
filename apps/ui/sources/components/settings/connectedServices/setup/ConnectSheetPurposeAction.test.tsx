@@ -263,6 +263,8 @@ it.each([gitlab, github])('opens and saves $id repository access on the selected
         '--conditions=happier-source', '--import', loader, fixture,
     ], {
         cwd: cli, encoding: 'utf8', input: JSON.stringify(manifest),
+        // A code host's projection is over execFileSync's own 1 MiB output limit (reported as ENOBUFS).
+        maxBuffer: Number.POSITIVE_INFINITY,
         env: { ...process.env, TSX_TSCONFIG_PATH: resolve(cli, 'tsconfig.runtime.json') },
     }));
     const admission = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1,

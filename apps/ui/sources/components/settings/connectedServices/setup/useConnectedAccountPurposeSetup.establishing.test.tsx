@@ -7,6 +7,7 @@ import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@hap
 import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { resolvePluginActionConnectedAccountUseRequestsV2 } from '@happier-dev/protocol/plugins/manifest/v2';
 import { qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contributionKey';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { projectConnectedAccountDescriptorV1 } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/machine-cua/src/manifest';
@@ -37,7 +38,7 @@ it('keeps a pending Cua purpose loading until its Machine declaration makes the 
             qualifyPluginContributionReferenceV1(reference, manifest.id)) }));
     const response = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1,
         projection: { v: 2, generation: 1,
-            installedPackagesById: { [manifest.id]: { id: manifest.id, displayName: manifest.displayName,
+            installedPackagesById: { [manifest.id]: { id: manifest.id, displayName: resolvePluginLocalizedStringV2Text(manifest.displayName),
                 version: manifest.version, enabled: true, source: { kind: 'bundled', locator: manifest.id } } },
             familiesById: {
                 machineProvisioners: { family: 'machineProvisioners', entriesById: {
