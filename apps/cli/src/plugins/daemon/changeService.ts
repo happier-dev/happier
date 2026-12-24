@@ -172,11 +172,9 @@ function organizationPolicyRefusal(
 ): Extract<PluginChangeApplyResult, { kind: 'failed' }> | null {
   const decision = evaluateOrganizationPolicyPluginChange(policy, pluginId, REMOVING_CHANGE_KINDS.has(kind) ? 'remove' : 'use');
   if (decision.ok) return null;
-  return { kind: 'failed', code: decision.code, message: decision.code === 'organization_policy_invalid'
-    ? "This computer's organization policy can't be read. Until it can, plugins can only be turned off or removed."
-    : decision.code === 'organization_policy_plugin_blocked'
-      ? `${decision.organization} blocks this plugin on this computer.`
-      : `${decision.organization} requires this plugin on this computer.` };
+  return { kind: 'failed', code: decision.code, message: decision.code === 'organization_policy_plugin_blocked'
+    ? `${decision.organization} blocks this plugin on this computer.`
+    : `${decision.organization} requires this plugin on this computer.` };
 }
 
 export function createDaemonPluginChangeService(params: Readonly<{

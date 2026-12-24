@@ -285,7 +285,6 @@ export function getOrganizationPolicyPluginRule(result: OrganizationPolicyLoadRe
 
 export type OrganizationPolicyPluginDecision =
   | Readonly<{ ok: true }>
-  | Readonly<{ ok: false; code: 'organization_policy_invalid' }>
   | (Readonly<{ ok: false; code: 'organization_policy_plugin_required' | 'organization_policy_plugin_blocked' }> & OrganizationPolicyLock);
 
 /** `use` brings a plugin in or keeps it going; `remove` switches it off or takes it away. */
@@ -294,7 +293,6 @@ export function evaluateOrganizationPolicyPluginChange(
   pluginId: string,
   change: 'use' | 'remove',
 ): OrganizationPolicyPluginDecision {
-  if (result.status === 'invalid') return change === 'remove' ? { ok: true } : { ok: false, code: 'organization_policy_invalid' };
   const managed = getOrganizationPolicyPluginRule(result, pluginId);
   if (!managed || (managed.rule === 'required') === (change === 'use')) return { ok: true };
   const { rule, ...lock } = managed;

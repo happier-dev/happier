@@ -98,7 +98,7 @@ The lock constrains selection. It does not stop or delete an existing Home, rewr
 `plugins.required` and `plugins.blocked` hold plugin ids; a plugin in neither is optional. `getOrganizationPolicyPluginRule` answers which rule applies, and two existing owners use it:
 
 - `resolveBundledPluginEnablement` joins the Account's, the Machine's and the organization's facts when declarations are admitted. A blocked plugin, bundled or installed, is withdrawn with `organization_policy_plugin_blocked`. A required one is on whatever the Account or Machine switch says; and a "Who can use it" limit to some Projects doesn't apply here; the Account's own values stay, because they speak for the person's other computers.
-- The daemon's plugin change service refuses a change once at admission, for the App, the CLI and Agents alike: `organization_policy_plugin_required` for turning off, uninstalling or removing trust, `organization_policy_plugin_blocked` for installing, updating or turning on. An invalid policy refuses the second kind with `organization_policy_invalid`, still allows removal and withdraws no plugin.
+- The daemon's plugin change service refuses a change once at admission, for the App, the CLI and Agents alike: `organization_policy_plugin_required` for turning off, uninstalling or removing trust, `organization_policy_plugin_blocked` for installing, updating or turning on. An invalid policy names no plugin, so it neither refuses a change nor withdraws a plugin.
 
 `requiredPlugins.ts` asks that same change service to install or turn on what is missing, at daemon start and at each Session start. The company's decision stands in for the person's trust review. A failure is a warning in the daemon log; it never stops the daemon or the Session.
 
