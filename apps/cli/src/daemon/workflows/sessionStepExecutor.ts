@@ -861,9 +861,6 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         case 'turn_cancel_unavailable': return { kind: 'needs_attention' as const, code: cancelled.code };
       }
     };
-    // Observation ended because this attempt was aborted. Only an abort with
-    // stop authority retires/cancels the exact accepted input; a bare claim
-    // interruption leaves the Session turn running for reclaim/reattach.
     /** Withdraws an earlier prompt that still waits in its Session. True when the Agent took it and has not finished it. */
     const agentHasEarlierInput = async (earlier: Readonly<{ sessionId: string; localInputId: string }>) => {
       const input = { token: deps.credentials.token, sessionId: earlier.sessionId, localId: earlier.localInputId,
@@ -880,6 +877,9 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       // Home still held it a moment ago, or its turn is still open.
       return taken && (outcome === 'delivery_unknown' || (observed.ok && observed.result.kind === 'pending'));
     };
+    // Observation ended because this attempt was aborted. Only an abort with
+    // stop authority retires/cancels the exact accepted input; a bare claim
+    // interruption leaves the Session turn running for reclaim/reattach.
     const settleAcceptedInputAfterAbort = async (sessionId: string, localId: string) => {
       if (classifyWorkflowAbort(params.signal) === 'interrupted') throw new WorkflowRuntimeInterruption();
       return await cancelAcceptedInput(sessionId, localId);
@@ -1133,7 +1133,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       await params.onInputAccepted(earlier, resumedAtMs);
       return await execute({ ...params, invocation: { ...params.invocation, execution: earlier,
         ...(params.invocation.observationDeadline || params.step.timeoutMs === undefined ? {}
-          : { observationDeadline: { kind: 'at', expiresAt: new Date(resumedAtMs + params.step.timeoutMs).toISOString() } }) } });
+          : { observationDeadline: { kind: 'at' as const, expiresAt: new Date(resumedAtMs + params.step.timeoutMs).toISOString() } }) } });
     }
     assertWorkflowAdmissionSignal(params.signal);
     const discussionDestination = params.input.discussionReplyTo ?? params.origin?.discussion;
