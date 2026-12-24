@@ -582,8 +582,8 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
           expect(started, JSON.stringify(started)).toMatchObject(retirement === 'reviewer_depth_exceeded'
             ? { ok: false, code: 'work_depth_exceeded', details: { executionRunStart: { runCreation: 'noRunCreated' } } }
             : retirement === 'reviewer_turn_changed'
-              ? { ok: false, code: 'execution_run_target_unavailable',
-                details: { executionRunStart: { runCreation: 'noRunCreated' } } } : { ok: true });
+              ? { ok: false, code: 'target_unavailable', details: { executionRunStart: { runCreation: 'noRunCreated',
+                refusal: { code: 'caller_depth_unavailable' } } } } : { ok: true });
         }
         const result = await reviewing;
         const runs = composition.manager.listPublic();
