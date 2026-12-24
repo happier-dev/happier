@@ -101,7 +101,7 @@ run_here() {
   command -v flock >/dev/null 2>&1 && [ -r /proc/meminfo ] || exec "$@"
   state=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)/direct-tests
   keep=$(git -C "$root" config --int happier.directTestFreeMemory) || keep=10
-  mkdir -p "$state/modules"
+  mkdir -p "$state/cache"
   # One after the other, in order of arrival: whoever holds the turn starts once 3 GB more than the reserve
   # and one CPU core are free.
   exec 8>"$state/turn"
@@ -130,17 +130,19 @@ run_here() {
   export MIMALLOC_ALLOW_THP="${MIMALLOC_ALLOW_THP:-0}" VITE_CONFIG_NATIVE_IGNORE_WARNING=true
   # All runs share the modules Vitest transformed, one folder per installed set of dependencies. The folder in
   # place of _metadata.json stops Vitest from emptying the cache when a test runs a Vitest of its own.
-  VITEST_FS_MODULE_CACHE_PATH="$state/modules/$(cksum <"$root/node_modules/.pnpm/lock.yaml" 2>/dev/null | tr ' ' -)"
+  VITEST_FS_MODULE_CACHE_PATH="$state/cache/$(cksum <"$root/node_modules/.pnpm/lock.yaml" 2>/dev/null | tr ' ' -)"
   export VITEST_FS_MODULE_CACHE_PATH
   mkdir -p "$VITEST_FS_MODULE_CACHE_PATH/_metadata.json"
-  if [ -z "$(find "$state/trimmed" -mmin -60 2>/dev/null)" ]; then
-    touch "$state/trimmed"
-    # Keeps the 6 GB that were used last.
-    (find "$state/modules" -type f -printf '%A@ %s %p\n' | sort -rn | awk '{ sum += $2 } sum > 6e9 { sub(/^[^ ]+ [^ ]+ /, ""); print }' \
-      | tr '\n' '\0' | nice xargs -0r rm -f) </dev/null >/dev/null 2>&1 &
+  if [ -z "$(find "$state/trimmed-cache" -mmin -10 2>/dev/null)" ]; then
+    touch "$state/trimmed-cache"
+    # Keeps the 6 GB that were used last. The disk records only the first time a file is read after a change; the
+    # change of mode, which changes nothing, makes the next time count again.
+    (find "$state/cache" -type f -printf '%A@ %s %p\n' | sort -rn | awk '{ sum += $2 } sum > 6e9 { sub(/^[^ ]+ [^ ]+ /, ""); print }' \
+      | tr '\n' '\0' | nice xargs -0r rm -f
+      nice find "$state/cache" -type f -exec chmod u+rw {} +) </dev/null >/dev/null 2>&1 &
   fi
   # Tests leave folders behind when they are stopped; they go with this one. Node's compile cache stays.
-  export NODE_COMPILE_CACHE="${NODE_COMPILE_CACHE:-$state/modules/node}"
+  export NODE_COMPILE_CACHE="${NODE_COMPILE_CACHE:-$state/cache/node}"
   temporary=''
   case "$*" in *vitest*|*--test*) temporary=$(mktemp -d /tmp/hs.XXXXXX) && export TMPDIR="$temporary" ;; esac
   run_scoped "$(git -C "$root" config happier.directTestMemory || echo 8G)" "$temporary" "$@"

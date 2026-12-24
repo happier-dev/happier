@@ -1,7 +1,7 @@
 // Runs the real launcher with real Git, rsync and pnpm. `ssh` leads to a second home directory on this host.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { freemem, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -177,4 +177,34 @@ test('a script goes to a worker from a checkout whose runs wait for memory, and 
   const here = run('--cwd=packages/b', '--local', '--local-reason=measures this host', '--script=greet', 'x');
   assert.equal(here.stdout.trim(), 'x', here.stderr);
   assert.doesNotMatch(here.stderr, /running on/);
+});
+
+test('the module cache keeps what was read last, also when that was not the first time', { skip }, async t => {
+  const { run, repo } = checkout(t);
+  for (const [name, value] of [['directTests', 'true'], ['directTestFreeMemory', '0']]) {
+    execFileSync('git', ['config', `happier.${name}`, value], { cwd: repo });
+  }
+  const state = join(repo, '.git/direct-tests');
+  const cache = join(state, 'cache');
+  mkdirSync(cache, { recursive: true });
+  // Empty files that claim 2.5 GB each; three of them are more than the limit.
+  const read = async name => { await sleep(50); execFileSync('head', ['-c', '1', join(cache, name)]); await sleep(50); };
+  const add = async name => {
+    writeFileSync(join(cache, name), '');
+    truncateSync(join(cache, name), 2.5e9);
+    await read(name);
+  };
+  const trim = async done => {
+    rmSync(join(state, 'trimmed-cache'), { force: true });
+    const before = Date.now();
+    run('--', 'true');
+    for (let tries = 0; !done(before) && tries < 50; tries += 1) await sleep(100);
+  };
+  await add('hot');
+  await add('cold');
+  await trim(before => ['hot', 'cold'].every(name => statSync(join(cache, name)).ctimeMs >= before));
+  await read('hot');
+  await add('new');
+  await trim(() => !existsSync(join(cache, 'cold')) || !existsSync(join(cache, 'hot')));
+  assert.deepEqual(readdirSync(cache).filter(name => name.length < 5).sort(), ['hot', 'new']);
 });
