@@ -1224,7 +1224,7 @@ describe('dispatchActivityNotificationAsync', () => {
     expect((await read(true)).some((channel) => channel.value !== 'builtin:expo_push' && !channel.disabled)).toBe(true);
   });
 
-  it('restricts Notify me channels, hides previews by default and suppresses request replays', async () => {
+  it('restricts Notify me channels, hides the text on push only and suppresses request replays', async () => {
     const sendToAllDevicesAsync = vi.fn(async () => { return true; });
     const settings = accountSettingsParse({ attentionDeliveryPolicyV1: { v: 1 }, notificationChannelsV1: [{
       id: 'notify-hook', kind: 'webhook', enabled: true, url: 'https://hooks.example.test/happier',
@@ -1246,7 +1246,7 @@ describe('dispatchActivityNotificationAsync', () => {
       .toEqual({ attemptedChannels: 2, deliveredChannels: 2 });
     const webhook = webhookRequestBody(webhookRequests[0]);
     expect(webhook.navigation).toEqual({ runId: 'run-1' });
-    expect(JSON.stringify(webhook)).not.toContain('Private summary');
+    expect(webhook.content).toEqual({ title: 'Digest', body: 'Private summary' });
   });
 
   it('suppresses Notify me in quiet hours and never discloses previews under status-only policy', async () => {
