@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 
 vi.mock('react-native', async () => {
   const { createReactNativeWebMock } =
@@ -95,6 +95,26 @@ describe('the one Environment row (UI refinements 2026-11-15 08:57Z)', () => {
           node.props.testID === 'env2:end' && node.props.presentation === 'inline',
       )[0]!.props,
     ).toMatchObject({ label: 'Deploying', pulsing: true });
+  });
+
+  it('keeps saying how long ago it changed while the row stays open', async () => {
+    vi.useFakeTimers({ now: Date.UTC(2026, 0, 1) });
+    const { formatRelativeTime } = await import('@/utils/time/formatShortRelativeTime');
+    const changedAtMs = Date.now();
+    const screen = await renderScreen(
+      <DeploymentTreeRow testID="env" selected={false} onPress={vi.fn()}
+        row={{ kind: 'environment', title: 'Production', fact: { changedAtMs } }} />,
+    );
+    try {
+      expect(screen.getTextContent()).toContain(formatRelativeTime(changedAtMs, changedAtMs));
+      await act(async () => { await vi.advanceTimersByTimeAsync(60 * 60_000); });
+      const later = formatRelativeTime(changedAtMs, changedAtMs + 60 * 60_000);
+      expect(screen.getTextContent()).toContain(later);
+      expect(screen.findByTestId('env')!.props.accessibilityLabel).toBe(`Production, ${later}`);
+    } finally {
+      await screen.unmount();
+      vi.useRealTimers();
+    }
   });
 
   it('draws what an Environment runs with the same row: a database ends with its engine', async () => {

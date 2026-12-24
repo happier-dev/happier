@@ -18,6 +18,7 @@ import { PageHeaderMarkIcon, PageHeaderMarkSlot } from '@/components/ui/layout/P
 import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
 import { CollectionRowMenu } from '@/components/ui/lists/collection/CollectionRowMenu';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { useRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
 import { useRegistryAppIdentity } from '@/registries/useRegistryAppIdentity';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
@@ -186,6 +187,9 @@ function treeRowGlyph(
   }
 }
 
+/** A row's quiet fact: words, or when it last changed, which the row says as an age that keeps up while it is open. */
+export type DeploymentRowFact = string | Readonly<{ changedAtMs: number }> | null;
+
 /**
  * The end of an Environment row in a column or tree (lab rdProj / sideSvc: "v1.42", "● Deploy failed"): the state mark
  * while it needs the person or deploys, otherwise its one quiet fact (a version, an age, a database's engine).
@@ -193,18 +197,23 @@ function treeRowGlyph(
 export function DeploymentEnvironmentRowEnd(
   props: Readonly<{
     state: DeploymentRowState | null;
-    fact: string | null;
+    fact: DeploymentRowFact;
     testID?: string;
   }>,
-) {
+): React.ReactElement | null {
   const testID = props.testID === undefined ? {} : { testID: props.testID };
   if (props.state)
     return <DeploymentEnvironmentStateMark state={props.state} {...testID} />;
+  if (props.fact && typeof props.fact !== 'string') return <RowAge changedAtMs={props.fact.changedAtMs} testID={props.testID} />;
   return props.fact ? (
     <Text {...testID} numberOfLines={1} style={styles.fact}>
       {props.fact}
     </Text>
   ) : null;
+}
+
+function RowAge(props: Readonly<{ changedAtMs: number; testID?: string }>) {
+  return <DeploymentEnvironmentRowEnd state={null} fact={useRelativeTime(props.changedAtMs)} testID={props.testID} />;
 }
 
 /** One row of a column's Environment tree: an Environment, or what it runs one level under it. */
@@ -217,7 +226,7 @@ export type DeploymentTreeRowModel = Readonly<{
   catalog?: DeploymentEnvironmentCatalogIdentity | null;
   unlinked?: boolean;
   state?: DeploymentRowState | null;
-  fact?: string | null;
+  fact?: DeploymentRowFact;
 }>;
 
 /**
@@ -226,8 +235,18 @@ export type DeploymentTreeRowModel = Readonly<{
  * row. One line: the mark, the name (and its Production qualifier), and the row's end. The caller owns the tree's
  * structure (level, disclosure, selection, keyboard) and where a press goes.
  */
-export const DeploymentTreeRow = React.memo(function DeploymentTreeRow(
-  props: Readonly<{
+export const DeploymentTreeRow = React.memo(function DeploymentTreeRow(props: DeploymentTreeRowProps) {
+  const { fact, state } = props.row;
+  return fact && typeof fact !== 'string' && !state
+    ? <AgedDeploymentTreeRow {...props} changedAtMs={fact.changedAtMs} />
+    : <DeploymentTreeRowView {...props} />;
+});
+
+function AgedDeploymentTreeRow({ changedAtMs, ...props }: DeploymentTreeRowProps & Readonly<{ changedAtMs: number }>) {
+  return <DeploymentTreeRowView {...props} row={{ ...props.row, fact: useRelativeTime(changedAtMs) }} />;
+}
+
+type DeploymentTreeRowProps = Readonly<{
     row: DeploymentTreeRowModel;
     testID: string;
     selected: boolean;
@@ -245,8 +264,9 @@ export const DeploymentTreeRow = React.memo(function DeploymentTreeRow(
       | 'dimmed'
       | 'accessibilityLabel'
       | 'count'
-    >,
-) {
+    >;
+
+function DeploymentTreeRowView(props: DeploymentTreeRowProps) {
   const { theme } = useUnistyles();
   const { row, testID, ...rest } = props;
   return (
@@ -280,7 +300,7 @@ export const DeploymentTreeRow = React.memo(function DeploymentTreeRow(
       }
     />
   );
-});
+}
 
 /**
  * An Environment row's ⋯ in the Services column (owner 2026-11-15 13:34Z, lab sideSvc "Pinned"): Pin keeps it at the

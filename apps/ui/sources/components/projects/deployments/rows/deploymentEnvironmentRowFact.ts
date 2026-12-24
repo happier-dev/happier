@@ -2,6 +2,7 @@ import type { DeploymentEnvironmentCollectionV1 } from '@happier-dev/deployments
 import { selectDeploymentSingleDataMachineV1 } from '@happier-dev/deployments';
 
 import { isSameDeploymentName } from '../DeploymentEnvironmentCollection';
+import type { DeploymentRowFact } from './DeploymentEnvironmentRow';
 
 type EnvironmentItem = DeploymentEnvironmentCollectionV1['items'][number];
 
@@ -11,13 +12,13 @@ type EnvironmentItem = DeploymentEnvironmentCollectionV1['items'][number];
  * state mark instead (`DeploymentEnvironmentRowEnd`), never this text.
  */
 export function deploymentEnvironmentRowFact(
-  part: Readonly<{ title: string; detail: string }>,
+  part: Readonly<{ title: string; changedAtMs: number }>,
   item: EnvironmentItem | undefined,
-): string | null {
+): DeploymentRowFact {
   const version = item?.liveVersionTitle;
   return version && !isSameDeploymentName(version, part.title)
     ? version
-    : part.detail || null;
+    : { changedAtMs: part.changedAtMs };
 }
 
 /**

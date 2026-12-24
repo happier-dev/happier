@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
-import { deploymentEnvironmentRunsOnMachine } from './deploymentEnvironmentRowFact';
+import { deploymentEnvironmentRowFact, deploymentEnvironmentRunsOnMachine } from './deploymentEnvironmentRowFact';
+
+it('ends with the live version, or with when it changed when the version only repeats its name', () => {
+  const item = { environment: createDeploymentEnvironmentHeaderV1(), title: 'App', currentDeployment: null };
+  const part = { title: 'App', changedAtMs: 1 };
+  expect(deploymentEnvironmentRowFact(part, { ...item, liveVersionTitle: 'v1.42' })).toBe('v1.42');
+  expect(deploymentEnvironmentRowFact(part, { ...item, liveVersionTitle: 'App' })).toEqual({ changedAtMs: 1 });
+});
 
 describe('Environment service disclosure placement', () => {
   it.each(['ownServer', 'vercel', 'neon'] as const)('opens Machine services only for ownServer (%s)', targetKind => {

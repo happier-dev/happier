@@ -11,7 +11,6 @@ import { useCurrentRouteParamsSelector } from '@/components/appShell/workspace/c
 import { matchWorkspaceDestinationRoute } from '@/components/appShell/workspace/workspaceRoutes';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { Icon } from '@/components/ui/icons/Icon';
-import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import {
   CollectionList,
   CollectionListGroupLabel,
@@ -397,7 +396,7 @@ export const ServicesColumnView = React.memo(function ServicesColumnView(
           // A folded Project keeps its Project mark, so every top-level row starts on one edge (lab `sideSvc`).
           row={{ kind: title ? 'project' : 'environment', title: title ?? name.title, titleQualifier: title ? null : name.titleQualifier,
             platform: row.platformMark, unlinked: row.unlinked, state: row.state, catalog: row.catalog,
-            fact: deploymentEnvironmentRowFact({ title: row.title, detail: formatRelativeTime(row.changedAtMs) }, itemById.get(row.environmentId)) }}
+            fact: deploymentEnvironmentRowFact(row, itemById.get(row.environmentId)) }}
           href={href}
           treeItem={treeItemOf(`environment:${row.environmentId}`)}
           child={child}
@@ -466,7 +465,7 @@ export const ServicesColumnView = React.memo(function ServicesColumnView(
               testID={testID}
               row={{ kind: 'environment', title: name.title, titleQualifier: name.titleQualifier,
                 platform: row.platformMark, unlinked: row.unlinked, state: row.state,
-                fact: deploymentEnvironmentRowFact({ title: row.title, detail: formatRelativeTime(row.changedAtMs) }, itemById.get(row.environmentId)) }}
+                fact: deploymentEnvironmentRowFact(row, itemById.get(row.environmentId)) }}
               href={href}
               treeItem={treeItemOf(`pinned:${row.environmentId}`)}
               selected={selection?.kind === 'environment' && selection.environmentId === row.environmentId}

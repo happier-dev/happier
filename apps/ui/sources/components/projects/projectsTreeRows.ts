@@ -9,7 +9,7 @@ import { teamSetupPath } from '@/components/settings/teams/teamsRoutes';
 import { shallow } from 'zustand/vanilla/shallow';
 import type { ProjectSurfaceTargetV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
 import { readProjectSourceLink } from '@/sync/domains/workspaces/projectSourceLink';
-import type { DeploymentEnvironmentCatalogIdentity, DeploymentEnvironmentState, DeploymentPlatformIdentity } from './deployments/rows/DeploymentEnvironmentRow';
+import type { DeploymentEnvironmentCatalogIdentity, DeploymentEnvironmentState, DeploymentPlatformIdentity, DeploymentRowFact } from './deployments/rows/DeploymentEnvironmentRow';
 import { buildDeploymentEnvironmentHref, buildDeploymentProjectHref } from './deployments/deploymentNavigation';
 import { isSameDeploymentName } from './deployments/DeploymentEnvironmentCollection';
 import { checkoutPlaceKey, describeManagedCheckoutPlace } from './shell/projectCheckoutPlace';
@@ -91,7 +91,7 @@ export type ProjectsTreeEnvironment = ProjectsTreeEnvironmentAddress & Readonly<
      * The one fact at the row's end (lab rdProj: "v1.42", "● Deploy failed"): its state word while it needs a look or
      * deploys, otherwise its live version, otherwise how long ago it changed. Environment rows are one line.
      */
-    fact: string | null;
+    fact: DeploymentRowFact;
     attention: ProjectsTreeAttention;
     /** Its state while it needs the person or deploys (the one Environment state mark draws it); healthy has none. */
     state: DeploymentEnvironmentState | null;
@@ -157,7 +157,7 @@ export type ProjectsTreeRow = Readonly<{
      * The row's one quiet fact at its end, when it has no state to say: an Environment's (a version, an age), or a
      * folded Project's Environments ("Production", "2 environments"; lab rdReach tree).
      */
-    fact?: string | null;
+    fact?: DeploymentRowFact;
     /** An Environment row's state: the one Environment state mark at its end, in place of the fact. */
     state?: DeploymentEnvironmentState | null;
     platform?: DeploymentPlatformIdentity | null;
@@ -341,7 +341,7 @@ function foldedEnvironmentState(environments: readonly ProjectsTreeEnvironment[]
  * A folded Project's quiet end while none of its Environments speaks (lab rdReach tree): its one Environment's name, else
  * how many. A Project row that already ends on a count, or opens to list them, says nothing more.
  */
-function foldedEnvironmentFact(projectName: string, environments: readonly ProjectsTreeEnvironment[]): string | null {
+function foldedEnvironmentFact(projectName: string, environments: readonly ProjectsTreeEnvironment[]): DeploymentRowFact {
     if (environments.length === 0 || foldedEnvironmentState(environments)) return null;
     if (environments.length > 1) return t('projects.deployments.services.countEnvironmentsTotal', { count: environments.length });
     // One named like its Project (a Store app) would only repeat the row's name: it says its own quiet fact instead.
