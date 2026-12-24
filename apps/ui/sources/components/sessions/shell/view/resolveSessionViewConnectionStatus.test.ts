@@ -571,6 +571,14 @@ describe('resolveSessionViewConnectionStatus', () => {
             .toEqual({ text: '1 queued', color: 'status-color', dotColor: 'dot-color', isPulsing: false });
     });
 
+    it('says Stopped with Resume, not Ready, after the person stopped a Session whose last turn was done', () => {
+        const stopped = { ...baseInput, stoppedByPersonText: 'Stopped', inactiveResumeAvailable: true } as const;
+        expect(resolveSessionViewConnectionStatus(stopped)).toMatchObject({ text: 'Stopped', inactiveAction: 'resume' });
+        expect(resolveSessionViewConnectionStatus({ ...stopped, sessionStatusState: 'failed', sessionStatusText: 'Error' })?.text).toBe('Error');
+        // An offline computer is the reason that counts while it lasts.
+        expect(resolveSessionViewConnectionStatus({ ...stopped, inactiveResumeAvailable: false, machineOfflineText: 'Laptop offline' })?.text).toBe('Laptop offline');
+    });
+
     it('does not say Ready while an approval ask waits in its card, and keeps the queue count', () => {
         // DESIGN-ACCEPT-152 fix 17 (#1, #14, #21, #31): "Ready" read beside a waiting Take-a-screenshot ask.
         const waiting = { ...baseInput, sessionStatusText: 'Ready', approvalAskWaiting: true };

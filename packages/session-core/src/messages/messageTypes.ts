@@ -30,6 +30,8 @@ export type ToolCall = {
     startedAt: number | null;
     completedAt: number | null;
     description: string | null;
+    /** A reader's projection of a call still open when its Session stopped: it ended there and did not fail. */
+    endedWithSession?: true;
     result?: any;
     mcpApp?: McpAppToolResultReference;
     toolOutputAvailability?: SessionMessageToolOutputAvailability;

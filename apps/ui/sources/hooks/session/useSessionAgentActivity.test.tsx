@@ -42,7 +42,7 @@ vi.mock('@/hooks/server/useFeatureEnabled', () => ({
 
 vi.mock('@/hooks/session/useSessionRunningExecutionRuns', () => ({
     useSessionRunningExecutionRuns: () => [],
-    useSessionFinishedCrewRuns: () => [],
+    useSessionFinishedExecutionRuns: () => [],
 }));
 
 vi.mock('@/components/sessions/model/useExternalSessionRuntime', () => ({

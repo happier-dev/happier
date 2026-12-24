@@ -46,7 +46,7 @@ function readListedExecutionRunState(run: ListedExecutionRun): TranscriptExecuti
  */
 export function deriveExecutionRunSubagents(params: Readonly<{
     messages: readonly Message[];
-    /** Running Runs, and the finished ones a Crew row started: the list's other history stays the transcript's. */
+    /** Listed Runs. A finished one counts when the transcript names it or a Crew row started it: other history stays out. */
     activeExecutionRuns?: readonly ListedExecutionRun[];
 }>): readonly SessionSubagent[] {
     const { byRunId, explicitlyStoppedRunIds, orderedMessages } = deriveTranscriptExecutionRunStateIndex(params.messages);
@@ -62,14 +62,15 @@ export function deriveExecutionRunSubagents(params: Readonly<{
     }
 
     const runningFromExternal = new Map<string, ListedExecutionRun>();
-    const finishedCrewRuns = new Map<string, ListedExecutionRun>();
+    const finishedRuns = new Map<string, ListedExecutionRun>();
     for (const run of params.activeExecutionRuns ?? []) {
         if (!run || typeof run !== 'object') continue;
         const runId = typeof run.runId === 'string' ? run.runId.trim() : '';
         const status = typeof run.status === 'string' ? run.status.trim().toLowerCase() : '';
         if (!runId) continue;
         if (status !== 'running') {
-            if (run.launchOrigin?.kind === 'session' && run.launchOrigin.crewRowId) finishedCrewRuns.set(runId, run);
+            const startedByCrewRow = run.launchOrigin?.kind === 'session' && run.launchOrigin.crewRowId;
+            if (startedByCrewRow || byRunId.has(runId)) finishedRuns.set(runId, run);
         } else if (!explicitlyStoppedRunIds.has(runId)) runningFromExternal.set(runId, run);
     }
 
@@ -77,13 +78,13 @@ export function deriveExecutionRunSubagents(params: Readonly<{
         ...byRunId.keys(),
         ...runningFromAgentText.values(),
         ...runningFromExternal.keys(),
-        ...finishedCrewRuns.keys(),
+        ...finishedRuns.keys(),
     ]);
 
     const roster: SessionSubagent[] = [];
     for (const runId of allRunIds) {
         const liveRun = runningFromExternal.get(runId);
-        const listedRun = liveRun ?? finishedCrewRuns.get(runId);
+        const listedRun = liveRun ?? finishedRuns.get(runId);
         const recorded = byRunId.get(runId);
         // The list outranks a call the transcript still shows open: it says how the Run ended.
         const listed = listedRun ? readListedExecutionRunState(listedRun) : undefined;

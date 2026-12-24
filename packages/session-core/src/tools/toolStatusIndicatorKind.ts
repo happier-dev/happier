@@ -111,6 +111,7 @@ export function resolveToolStatusIndicatorKind(
     if (permissionStatus === 'pending' && tool.state === 'running') return 'permission_pending';
 
     if (tool.state === 'running') return 'running';
+    if (tool.endedWithSession) return 'stopped';
     const result: unknown = tool.result;
     if (result && typeof result === 'object' && !Array.isArray(result)) {
         const status = (result as Record<string, unknown>).status;

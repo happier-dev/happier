@@ -71,9 +71,9 @@ export function useSessionRunningExecutionRuns(params: SessionRunRosterParams): 
     return useSessionRunRoster(params, readRunningRuns);
 }
 
-/** The finished Runs a Crew row of this Session started, from the same shared list read. */
-export function useSessionFinishedCrewRuns(params: Omit<SessionRunRosterParams, 'refreshKey'>): readonly ExecutionRunPublicState[] {
-    return useSessionRunRoster(params, readFinishedCrewRuns);
+/** The Session's finished Runs, from the same shared list read. */
+export function useSessionFinishedExecutionRuns(params: Omit<SessionRunRosterParams, 'refreshKey'>): readonly ExecutionRunPublicState[] {
+    return useSessionRunRoster(params, readFinishedRuns);
 }
 
 /** Whether the Session's Run list has answered: until then, a Run nobody listed is unknown, not absent. */
@@ -93,7 +93,7 @@ export function useSessionWaitingRunIds(params: Omit<SessionRunRosterParams, 're
 }
 
 const readRunningRuns = (snapshot: RunningExecutionRunRosterSnapshot) => snapshot.runs;
-const readFinishedCrewRuns = (snapshot: RunningExecutionRunRosterSnapshot) => snapshot.finishedCrewRuns;
+const readFinishedRuns = (snapshot: RunningExecutionRunRosterSnapshot) => snapshot.finishedRuns;
 const readListAnswered = (snapshot: RunningExecutionRunRosterSnapshot) => !snapshot.loading && !snapshot.failed && !snapshot.unreachable;
 
 /** One value of the Session's shared Run roster. `select` returns a value the roster itself keeps stable. */

@@ -18,12 +18,13 @@ export function resolveInactiveSessionToolCallFailure(params: SessionReach): Too
     if (params.tool.state !== 'running') return params.tool;
     if (isToolCallOnOfflineMachine(params)) return params.tool;
 
-    // Unsettled calls on a stopped Session use the existing interrupted
-    // presentation without changing their retained result or approval.
+    // Unsettled calls on a stopped Session read as stopped, like the Session itself, without
+    // changing their retained result or approval.
     const permission = params.tool.permission;
     return {
         ...params.tool,
         state: 'error',
+        endedWithSession: true,
         ...(permission?.status === 'pending' ? {
             permission: { ...permission, status: 'canceled' as const },
         } : {}),

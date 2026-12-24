@@ -6331,6 +6331,7 @@ export function useSessionComposerController({
             sessionUnservable: isAskHappierStatusOfferState(sessionStatus.state),
             machineOfflineText: machineReachability === 'unreachable'
                 ? machinePower ? `${pendingQueueMachineName} · ${machinePower.word}` : t('session.pendingActivation.queued_offline.title', { machine: pendingQueueMachineName }) : null,
+            stoppedByPersonText: !isSessionActive && autoResumeAdmission === 'held_by_person' ? t('sessionWork.states.stopped') : null,
             providerBinding: providerBindingLine,
             pendingQueue: {
                 line: pendingQueueLine,
@@ -6382,6 +6383,7 @@ export function useSessionComposerController({
             isResumable,
             isMachineReachable,
             machineReachability,
+            autoResumeAdmission,
             hasWriteAccess,
             canOpenSession,
             sessionMachineAccessRemoved,

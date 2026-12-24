@@ -12,6 +12,7 @@ installToolShellCommonModuleMocks();
 const { ToolTimelineRow } = await import('./ToolTimelineRow');
 const { ToolView } = await import('./ToolView');
 const { ToolCallsGroupUnitHeaderRowWithSessionCommon } = await import('@/components/sessions/transcript/toolCalls/units/ToolCallsGroupUnitHeaderRow');
+const { Icon } = await import('@/components/ui/icons/Icon');
 const { ActivitySpinner } = await import('@/components/ui/feedback/ActivitySpinner');
 
 const run = { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1', intent: 'delegate', runClass: 'bounded', status: 'running' };
@@ -32,7 +33,8 @@ async function renderInactiveSession(surface: keyof typeof surfaces, reachabilit
             metadata={null} interaction={interaction} expanded={true} setExpanded={() => {}} toolMessages={[message]} />,
         createTestSessionTranscriptSource({ sessionId: 's1', serverId: 'server-a', interaction }));
     await flushHookEffects();
-    return { text: screen.getTextContent(), spinners: screen.findAllByType(ActivitySpinner).length };
+    return { text: screen.getTextContent(), spinners: screen.findAllByType(ActivitySpinner).length,
+        icons: screen.findAllByType(Icon).map(icon => icon.props.name) };
 }
 
 it.each(Object.keys(surfaces) as (keyof typeof surfaces)[])('says the Machine is offline, not that an open Run failed (%s)', async surface => {
@@ -41,8 +43,10 @@ it.each(Object.keys(surfaces) as (keyof typeof surfaces)[])('says the Machine is
     expect(away.text).not.toContain('common.error');
     expect(away.spinners).toBe(0);
 
-    // The Machine is there and its Session has ended: the open call was cut off, as before.
+    // The Machine is there and its Session has ended: the open call stopped with it, and nothing failed.
     const ended = await renderInactiveSession(surface, 'reachable');
-    expect(ended.text).toContain('common.error');
+    expect(ended.icons).toContain('minus-circle');
+    if (surface !== 'card') expect(ended.text).toContain('machineGuard.session.stopped');
+    expect(ended.text).not.toContain('common.error');
     expect(ended.text).not.toContain('sessionWork.workerFollow.offline');
 });

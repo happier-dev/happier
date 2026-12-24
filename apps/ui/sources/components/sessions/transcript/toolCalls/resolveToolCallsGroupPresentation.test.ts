@@ -43,7 +43,7 @@ describe('hidden tool group presentation', () => {
         const projected = resolveInactiveSessionToolCallFailure({ tool, ...interaction });
 
         expect(projected.state).toBe('error');
-        expect(resolveToolStatusIndicatorKind(projected)).toBe(permissionStatus === 'pending' ? 'permission_blocked' : 'error');
+        expect(resolveToolStatusIndicatorKind(projected)).toBe(permissionStatus === 'pending' ? 'permission_blocked' : 'stopped');
         expect(projected.result).toBe(tool.result);
         expect(projected.permission?.status).toBe(permissionStatus === 'pending' ? 'canceled' : permissionStatus);
         expect(tool.state).toBe('running');
@@ -67,7 +67,7 @@ describe('hidden tool group presentation', () => {
     it('uses the same stopped-call projection in the group summary', () => {
         const running = createToolCallMessageFixture();
         const stopped = deriveTranscriptInteractionFromSession({ active: false });
-        expect(groupStatus({ toolMessages: [running], ...stopped })).toBe('error');
+        expect(groupStatus({ toolMessages: [running], ...stopped })).toBe('stopped');
         expect(groupStatus({ toolMessages: [running] })).toBe('running');
     });
 

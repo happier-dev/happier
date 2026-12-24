@@ -16,7 +16,7 @@ import { readSessionRuntimeLostSinceMs } from '@/sync/domains/session/attention/
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import type { UseExternalSessionRuntimeResult } from '@/components/sessions/model/useExternalSessionRuntime';
 import { useSessionExternalSessionRuntime } from '@/components/sessions/model/useSessionExternalSessionRuntime';
-import { useSessionFinishedCrewRuns, useSessionRunningExecutionRuns } from './useSessionRunningExecutionRuns';
+import { useSessionFinishedExecutionRuns, useSessionRunningExecutionRuns } from './useSessionRunningExecutionRuns';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 
 function normalizeSessionId(sessionId: string): string {
@@ -92,7 +92,7 @@ export function useSessionSubagents(params: Readonly<{
             && params.session !== null && params.session.metadataProjection !== 'displayOnly',
     };
     const runningExecutionRuns = useSessionRunningExecutionRuns({ ...executionRunRoster, refreshKey: executionRunPollingRefreshKey });
-    const finishedCrewRuns = useSessionFinishedCrewRuns(executionRunRoster);
+    const finishedExecutionRuns = useSessionFinishedExecutionRuns(executionRunRoster);
     const internalExternalSessionRuntime = useSessionExternalSessionRuntime({
         sessionId: normalizedSessionId,
         serverId: sessionServerId,
@@ -130,7 +130,7 @@ export function useSessionSubagents(params: Readonly<{
             },
             messages: subagentMessages,
             runtimeLostSinceMs: sessionRuntimeLostSinceMs,
-            activeExecutionRuns: finishedCrewRuns.length > 0 ? [...runningExecutionRuns, ...finishedCrewRuns] : runningExecutionRuns,
+            activeExecutionRuns: finishedExecutionRuns.length > 0 ? [...runningExecutionRuns, ...finishedExecutionRuns] : runningExecutionRuns,
         });
         return applyExecutionRunControlCapabilities(derivedSubagents, {
             canControlExecutionRuns:
@@ -142,7 +142,7 @@ export function useSessionSubagents(params: Readonly<{
         externalSessionRuntime.takeoverRequired,
         externalSessionRuntime.status?.runnerActive,
         params.session != null,
-        finishedCrewRuns,
+        finishedExecutionRuns,
         runningExecutionRuns,
         sessionRuntimeLostSinceMs,
         stableSessionMetadata,

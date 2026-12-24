@@ -86,6 +86,18 @@ describe('deriveExecutionRunSubagents status derivation', () => {
         expect(deriveExecutionRunSubagents({ messages: stale, activeExecutionRuns: [listed('run_scribe', 'scribe')] })[0]?.status).toBe('succeeded');
     });
 
+    it('ends a Run whose call is still open in the transcript when the Run list says it ended', () => {
+        const runId = 'run_hostgone1111';
+        const started = createRunToolMessage({ id: 'started', runId, state: 'running' });
+        const listed = (status: string) => ({ runId, status, intent: 'delegate', runClass: 'bounded', startedAtMs: 1_000, finishedAtMs: 2_000 });
+        const row = (status: string) => deriveExecutionRunSubagents({ messages: [started], activeExecutionRuns: [listed(status)] })[0];
+
+        // The Session's own process ended first, so nothing wrote the end into its transcript.
+        expect(row('succeeded')).toMatchObject({ status: 'succeeded', isActive: false, capabilities: { canStop: false } });
+        expect(row('cancelled')).toMatchObject({ status: 'cancelled', isActive: false });
+        expect(row('running')).toMatchObject({ status: 'running', isActive: true });
+    });
+
     it('projects additive launch-origin fields from retained transcript tool payloads', () => {
         const launchOrigin = {
             kind: 'discussion',

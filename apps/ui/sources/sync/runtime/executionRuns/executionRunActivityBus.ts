@@ -47,10 +47,10 @@ export type RunningExecutionRunRosterSnapshot = Readonly<{
     /** The Session's running Runs. */
     runs: readonly ExecutionRunPublicState[];
     /**
-     * The Session's finished Runs that a Crew row started. Whether a row has started is a standing fact its
-     * Crew's tree states, so it is kept from the same list answer however little transcript is loaded.
+     * The Session's finished Runs, from the same list answer. The list outlives the Session's own process: it is
+     * the one place that says how a Run ended when that process was gone before it could write it down.
      */
-    finishedCrewRuns: readonly ExecutionRunPublicState[];
+    finishedRuns: readonly ExecutionRunPublicState[];
     /** Whether the last settled list held any Run (any status): the Session's historical Run support. */
     hasRuns: boolean;
     loading: boolean;
@@ -58,8 +58,8 @@ export type RunningExecutionRunRosterSnapshot = Readonly<{
     /** Nobody could be asked (the Session or its computer is away): `runs` is empty, but nothing is known about past Runs. */
     unreachable?: true;
 }>;
-const UNREAD_ROSTER: RunningExecutionRunRosterSnapshot = Object.freeze({ runs: EMPTY_RUNNING_RUNS, finishedCrewRuns: EMPTY_RUNNING_RUNS, hasRuns: false, loading: true, failed: false });
-const EMPTY_ROSTER: RunningExecutionRunRosterSnapshot = Object.freeze({ runs: EMPTY_RUNNING_RUNS, finishedCrewRuns: EMPTY_RUNNING_RUNS, hasRuns: false, loading: false, failed: false });
+const UNREAD_ROSTER: RunningExecutionRunRosterSnapshot = Object.freeze({ runs: EMPTY_RUNNING_RUNS, finishedRuns: EMPTY_RUNNING_RUNS, hasRuns: false, loading: true, failed: false });
+const EMPTY_ROSTER: RunningExecutionRunRosterSnapshot = Object.freeze({ runs: EMPTY_RUNNING_RUNS, finishedRuns: EMPTY_RUNNING_RUNS, hasRuns: false, loading: false, failed: false });
 /** Reads the Session's listed Runs (every status); `unreachable` when nobody is there to ask, `null` when the read failed. */
 type RosterRead = () => Promise<readonly ExecutionRunPublicState[] | 'unreachable' | null>;
 type Roster = {
@@ -76,10 +76,6 @@ type Roster = {
 // subscriber releases it, and a later mount starts with a new baseline.
 const rostersBySessionAddress = new Map<string, Roster>();
 
-function isFinishedCrewRun(run: ExecutionRunPublicState): boolean {
-    return run.status !== 'running' && run.launchOrigin?.kind === 'session' && run.launchOrigin.crewRowId !== undefined;
-}
-
 /** Unchanged Runs keep their object, and an unchanged list keeps its array. */
 function reconcileRuns(previous: readonly ExecutionRunPublicState[], runs: readonly ExecutionRunPublicState[]): readonly ExecutionRunPublicState[] {
     if (runs === previous) return previous;
@@ -93,13 +89,13 @@ function reconcileRuns(previous: readonly ExecutionRunPublicState[], runs: reado
 }
 
 function publishRoster(roster: Roster, status: Readonly<{ loading: boolean; failed: boolean; unreachable?: true }>, runs = roster.snapshot.runs,
-    hasRuns = roster.snapshot.hasRuns, finishedCrewRuns = roster.snapshot.finishedCrewRuns): void {
+    hasRuns = roster.snapshot.hasRuns, finishedRuns = roster.snapshot.finishedRuns): void {
     const previous = roster.snapshot;
     const nextRuns = reconcileRuns(previous.runs, runs);
-    const nextFinished = reconcileRuns(previous.finishedCrewRuns, finishedCrewRuns);
-    if (nextRuns === previous.runs && nextFinished === previous.finishedCrewRuns && hasRuns === previous.hasRuns
+    const nextFinished = reconcileRuns(previous.finishedRuns, finishedRuns);
+    if (nextRuns === previous.runs && nextFinished === previous.finishedRuns && hasRuns === previous.hasRuns
         && status.loading === previous.loading && status.failed === previous.failed && status.unreachable === previous.unreachable) return;
-    roster.snapshot = { ...status, hasRuns, runs: nextRuns, finishedCrewRuns: nextFinished };
+    roster.snapshot = { ...status, hasRuns, runs: nextRuns, finishedRuns: nextFinished };
     for (const listener of [...roster.listeners]) listener();
 }
 
@@ -125,7 +121,7 @@ function refreshRoster(key: string, roster: Roster): void {
             publishRoster(roster, { loading: false, failed: listed === null },
                 listed === null ? roster.snapshot.runs : listed.filter(run => run.status === 'running'),
                 listed === null ? roster.snapshot.hasRuns : listed.length > 0,
-                listed === null ? roster.snapshot.finishedCrewRuns : listed.filter(isFinishedCrewRun));
+                listed === null ? roster.snapshot.finishedRuns : listed.filter(run => run.status !== 'running'));
         } catch {
             if (rostersBySessionAddress.get(key) === roster && roster.request === request) {
                 publishRoster(roster, { loading: false, failed: true });
@@ -193,9 +189,9 @@ export function subscribeRunningExecutionRunRoster(
                 runs.push(state);
                 runs.sort((left, right) => right.startedAtMs - left.startedAtMs || left.runId.localeCompare(right.runId));
             }
-            const otherFinished = created.snapshot.finishedCrewRuns.filter(run => run.runId !== state.runId);
+            const otherFinished = created.snapshot.finishedRuns.filter(run => run.runId !== state.runId);
             publishRoster(created, { loading: false, failed: false }, runs, true,
-                isFinishedCrewRun(state) ? [state, ...otherFinished] : otherFinished);
+                state.status !== 'running' ? [state, ...otherFinished] : otherFinished);
         });
         const unsubscribeCatchUp = subscribeHomeAccountChange((event) => {
             // Exact unrelated pages cannot change this Session's admission.

@@ -136,6 +136,8 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     sessionUnservable?: boolean;
     /** The Machine this Session runs on is known to be offline: nothing there answers now. */
     machineOfflineText?: string | null;
+    /** The person's Stop holds this Session: nothing answers until they resume it. */
+    stoppedByPersonText?: string | null;
     providerBinding?: SessionViewProviderBindingLine | null;
     /**
      * The transcript's queued input, stated here rather than as a header over the queue: its waiting
@@ -255,9 +257,9 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     // canonical presenter's more specific failure, current request or process-terminal fact.
     const inactiveStatusText = input.sessionStatusState === 'disconnected' || input.sessionStatusState === 'unknown'
         ? input.inactiveStatusText : null;
-    // "Ready" and "Online" promise an answer now, which an offline Machine can't give.
-    const machineOfflineText = input.sessionStatusState === 'ready' || input.sessionStatusState === 'waiting'
-        ? input.machineOfflineText : null;
+    // "Ready" and "Online" promise an answer now, which an offline Machine or a stopped Session can't give.
+    const notAnsweringText = input.sessionStatusState === 'ready' || input.sessionStatusState === 'waiting'
+        ? input.machineOfflineText || input.stoppedByPersonText : null;
     // Before the runtime has been observed there is no status to state: the line stays empty
     // rather than reading "unknown". A restart, a failed switch, an inactive Session or queued
     // input is a real fact and still speaks.
@@ -286,7 +288,7 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
             ? input.switchFailedText
             : input.sessionStatusResuming
                 ? input.sessionStatusText
-                : (unheldStop?.wakeOnMessageText || inactiveStatusText || machineOfflineText || input.sessionStatusText);
+                : (unheldStop?.wakeOnMessageText || inactiveStatusText || notAnsweringText || input.sessionStatusText);
     const lastTurnFailureText = input.sessionStatusState === 'background_active' || input.sessionStatusState === 'thinking'
         ? input.lastTurnFailureText : null;
     return {
