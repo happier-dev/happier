@@ -17319,6 +17319,105 @@ describe('runHostSessionRuntime', () => {
     }
   }
 
+  // Whose limits the turn has that the owner's finished Run starts, after the given person typed last.
+  it.each([
+    { typedLast: 'guest', typedIn: 'this process', refused: true },
+    // This process created the Session; it was shared afterwards.
+    { typedLast: 'guest', typedIn: 'this process', createdHere: true, refused: true },
+    { typedLast: 'guest', typedIn: 'the process before', refused: true },
+    { typedLast: 'owner', typedIn: 'this process', refused: false },
+    // Nobody else can reach the Session, and its Home doesn't answer.
+    { typedLast: 'nobody', typedIn: 'this process', refused: false },
+  ] satisfies readonly { typedLast: 'guest' | 'owner' | 'nobody'; typedIn: 'this process' | 'the process before'; createdHere?: boolean; refused: boolean }[])('gives the turn the owner\u2019s finished Run starts no more rights than who typed last ($typedLast, in $typedIn, created here: $createdHere)', async ({ typedLast, typedIn, refused, createdHere = typedLast === 'nobody' }) => {
+    onTestFinished(installEmptyProjectAccountRowsHttpBoundary());
+    const directory = await mkdtemp(join(tmpdir(), 'happier-host-run-end-requester-'));
+    const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+    envScope.patch({ HAPPIER_HOME_DIR: directory });
+    reloadConfiguration();
+    try {
+      const [{ ExecutionRunHostBridge }, { composeExecutionRunWorkerUpdate }, registry,
+        { deriveSessionInputActionRequestAttributionV1, readAccountChangeRefusalV1 }] = await Promise.all([
+        import('@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge'),
+        import('@/agent/runtime/bridges/executionRun/executionRunWorkerUpdate'),
+        import('@/daemon/executionRunRegistry'),
+        import('@happier-dev/protocol/actions/actionRequestAttributionV1'),
+      ]);
+      const harness = createHarness('session-1', { accountId: 'owner' });
+      delete harness.deps.createPermissionModeQueueStateFn;
+      const persona = { serverId: 'srv_runtime_catalog_fixture', sessionId: harness.session.sessionId };
+      // Home's receipt names the sender; everything else about the requester is derived from it.
+      const typedBy = (accountId: string, localId: string) => {
+        const inputAdmissionReceipt = { v: 1 as const, issuer: 'authenticatedAccount' as const, actorAccountId: accountId,
+          sessionRelationship: accountId === 'owner' ? 'owner' as const : 'sharedEditor' as const };
+        const actionRequestAttributionV1 = deriveSessionInputActionRequestAttributionV1({ requestRef: localId, persona, messageRole: 'user',
+          inputAdmissionReceipt, origin: { kind: 'session', session: persona, messageId: localId } });
+        if (!actionRequestAttributionV1) throw new Error('Home did not name the sender');
+        return { role: 'user' as const, localId, content: { type: 'text' as const, text: 'Rename the other Session.' }, meta: {}, inputAdmissionReceipt, actionRequestAttributionV1 };
+      };
+      const runId = 'owner-run';
+      const run = { runId, callId: 'call', sidechainId: 'sidechain', sessionId: harness.session.sessionId, depth: 0, intent: 'agent',
+        backendTarget: { kind: 'builtInAgent', agentId: 'acme.actual' }, backendId: 'acme.actual',
+        instructions: 'Implement the change.', permissionMode: 'read_only', retentionPolicy: 'resumable',
+        runClass: 'bounded', ioMode: 'request_response', notifyParentOnCompletion: true,
+        launch: { actionRequestAttributionV1: typedBy('owner', 'owner-start').actionRequestAttributionV1 } as never,
+        status: 'succeeded', startedAtMs: 1, finishedAtMs: 2, terminalOccurrenceId: 'owner-run-end', latestToolResult: 'Done.',
+      } satisfies import('@/agent/runtime/bridges/executionRun/executionRunTypes').ExecutionRunState;
+      const update = composeExecutionRunWorkerUpdate(run, 'owner-run-end');
+      if (!update) throw new Error('Expected the finished Run to wake its Session');
+      await registry.retainExecutionRunState(run, update);
+      const bridge = new ExecutionRunHostBridge({ parentProvider: 'acme.parent', cwd: directory, happyHomeDir: directory, sendAcp: async () => undefined });
+      harness.session.hasPendingProviderInput = vi.fn(() => false);
+      harness.session.takeExecutionRunWorkerUpdate = (signal: AbortSignal) => bridge.takeWorkerUpdate(harness.session.sessionId, signal);
+      harness.session.prepareExecutionRunWorkerUpdates = (input: Readonly<{ signal: AbortSignal }>) => bridge.prepareWorkerUpdates(harness.session.sessionId, input);
+      harness.session.waitForExecutionRunWorkerUpdateChange = (signal: AbortSignal) => bridge.waitForWorkerUpdateChange(harness.session.sessionId, signal);
+      const guestMessage = typedBy('guest', 'guest-message');
+      // The Home's stored messages are the boundary; the reader has its own test.
+      const readLastTypedSender = vi.fn(async () => {
+        if (typedIn !== 'the process before') throw new Error('The Home does not answer');
+        return { person: guestMessage.actionRequestAttributionV1 };
+      });
+      harness.session.readLastTypedSender = readLastTypedSender;
+      harness.session.ownAccountId = 'owner';
+      harness.session.createdHere = createdHere;
+      let receive: ((message: ReturnType<typeof typedBy>) => unknown) | null = null;
+      harness.session.onUserMessage = (handler: typeof receive) => { receive = handler; };
+      harness.runtime.readSessionIdentity = vi.fn(() => ({ sessionId: null }));
+      harness.runtime.updateSessionRuntimeConfig = async () => ({ status: 'applied', timing: 'current_window' });
+      const turns: { localId?: string; refused: boolean }[] = [];
+      harness.runtime.sendTurnPrompt = async (_prompt: string, meta?: Readonly<{ localId?: string;
+        actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1 }>) => {
+        turns.push({ localId: meta?.localId, refused: readAccountChangeRefusalV1({ runtimeAccountId: 'owner',
+          actionCaller: { kind: 'session', sessionId: harness.session.sessionId },
+          ...(meta?.actionRequestAttributionV1 ? { actionRequestAttributionV1: meta.actionRequestAttributionV1 } : {}) }) !== null });
+      };
+      let completed = false;
+      harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
+        if (typedIn === 'this process') {
+          if (typedLast !== 'nobody') receive!(guestMessage);
+          if (typedLast === 'owner') receive!(typedBy('owner', 'owner-message'));
+        }
+        await runPermissionModePromptLoop({ ...params, shouldExit: () => completed,
+          onPromptFailure: async error => { await params.onPromptFailure?.(error); throw error; },
+          onAfterLoopBoundary: async boundary => {
+            await params.onAfterLoopBoundary?.(boundary);
+            if (turns.some(turn => turn.localId === update.localId)) completed = true;
+          } });
+      };
+      await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+      expect(turns).toEqual([
+        ...(typedIn === 'this process' && typedLast !== 'nobody' ? [{ localId: 'guest-message', refused: true }] : []),
+        ...(typedLast === 'owner' ? [{ localId: 'owner-message', refused: false }] : []),
+        { localId: update.localId, refused },
+      ]);
+      // Home is asked only while nobody typed in this process yet, and only where other people can write.
+      expect(readLastTypedSender).toHaveBeenCalledTimes(typedIn === 'the process before' ? 1 : 0);
+    } finally {
+      envScope.restore();
+      reloadConfiguration();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it('delivers one completion to the provider when the parent explicitly follows its own Run', async () => {
     await exerciseMatchingRunFollow(false);
   });

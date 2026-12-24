@@ -16,6 +16,7 @@ import type { StoredCredentials } from '@/persistence';
 import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { sendSessionMessage } from '@/session/services/sendSessionMessage';
+import { keepsItsSender } from '@/session/services/transcript/typedSender';
 import { openSessionMessageContent } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHttp';
 import { logger } from '@/ui/logger';
@@ -92,6 +93,12 @@ async function readFailedTurnRequester({ credentials, idOrPrefix: sessionId, can
   return { kind: 'unknown' };
 }
 
+async function readHomeIdentity(token: string): Promise<string | null> {
+  const serverId = readServerIdentityIdFromFeaturesSnapshot(await fetchServerFeaturesSnapshot({ serverUrl: resolveServerHttpBaseUrl(), token }));
+  if (serverId === undefined) throw new Error('continued_turn_home_identity_unavailable');
+  return serverId;
+}
+
 async function readContinuedTurnRequester(params: SendParams): Promise<ContinuedTurnRequester> {
   const { credentials, idOrPrefix: sessionId } = params;
   const { token } = credentials;
@@ -106,9 +113,7 @@ async function readContinuedTurnRequester(params: SendParams): Promise<Continued
     if (!inputAdmissionReceipt || (authorAccountId && authorAccountId === ownAccountId)) return { kind: 'owner' };
     const session = await resolveSessionTransportContext({ reason: 'session-control', credentials, idOrPrefix: sessionId, exact: true });
     if (!session.ok) return { kind: 'unknown' };
-    const serverId = authorAccountId ? readServerIdentityIdFromFeaturesSnapshot(await fetchServerFeaturesSnapshot({
-      serverUrl: resolveServerHttpBaseUrl(), token })) : null;
-    if (serverId === undefined) throw new Error('continued_turn_home_identity_unavailable');
+    const serverId = authorAccountId ? await readHomeIdentity(token) : null;
     const persona = serverId ? { serverId, sessionId } : null;
     const attribution = deriveSessionInputActionRequestAttributionV1({ requestRef: input.localId ?? null, persona, messageRole,
       inputAdmissionReceipt, inputAuthority: readSessionInputAuthority(
@@ -126,7 +131,14 @@ async function readContinuedTurnRequester(params: SendParams): Promise<Continued
   const samePerson = (other: ContinuedTurnRequester) => other.kind === first?.kind
     && (other.kind !== 'other' || first.kind !== 'other' || other.accountId === first.accountId);
   // A turn several people worked on has no single requester.
-  return first && others.every(samePerson) ? first : { kind: 'unknown' };
+  if (!first || !others.every(samePerson)) return { kind: 'unknown' };
+  if (first.kind !== 'owner') return first;
+  const session = await resolveSessionTransportContext({ reason: 'session-control', credentials, idOrPrefix: sessionId, exact: true });
+  if (!session.ok) return { kind: 'unknown' };
+  // Work of the owner that nobody typed may have run with another person's limits (`turnRequester.ts`).
+  return messages.every(({ localId, inputAdmissionReceipt, content }) => keepsItsSender({ localId, inputAdmissionReceipt,
+    meta: readRecordProperty(openSessionMessageContent({ ...session, content }), 'meta') }, ownAccountId))
+    ? first : await readFailedTurnRequester(params, turn, ownAccountId, readRequester);
 }
 
 /** Starts a stopped Session for the message already queued, as that message's own sender. It adds no prompt. */

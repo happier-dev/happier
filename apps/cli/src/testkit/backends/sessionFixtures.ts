@@ -250,6 +250,10 @@ export function createMutableApiSessionClientFixture<TMetadata extends Record<st
             metadata = updater(metadata);
             events.emit('metadata-updated');
         },
+        ownAccountId: null,
+        createdHere: false,
+        // Offline Session boundary: this Home stores no messages.
+        readLastTypedSender: async () => null,
         hasOwnerMetadataAuthority: () => true,
         canWriteOwnerMetadata: () => true,
         async updateMetadataAsCurrentPublisher(updater: (current: TMetadata | null) => TMetadata | null) {

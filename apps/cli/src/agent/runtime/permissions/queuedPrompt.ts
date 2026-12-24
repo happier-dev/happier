@@ -61,6 +61,8 @@ export type PermissionModeQueuedPrompt = Readonly<{
   fileReviewNoteContext?: readonly Readonly<{ note: FileReviewNoteV1; localId: string | null; userMessageSeq: number | null }>[];
   discussionAddressing?: DiscussionAddressingV1;
   actionRequestAttributionV1?: ActionRequestAttributionV1;
+  /** A schedule, a followed Session, an Automation, another Session's Agent or an answer brought it (`turnRequester.ts`). */
+  nobodyTyped?: true;
   text: string;
   localId: string | null;
   localIds?: readonly string[];
@@ -168,6 +170,7 @@ export function combinePermissionModeQueuedPrompts(
     text: prompts.map((prompt) => prompt.text).join('\n'),
     localId: first?.localId ?? null,
     ...(first?.actionRequestAttributionV1 ? { actionRequestAttributionV1: first.actionRequestAttributionV1 } : {}),
+    ...(prompts.length > 0 && prompts.every(prompt => prompt.nobodyTyped) ? { nobodyTyped: true as const } : {}),
     ...(first?.structuredInput ? { structuredInput: first.structuredInput } : {}),
     ...(first?.attachments ? { attachments: first.attachments } : {}),
     ...(first?.sessionMedia ? { sessionMedia: first.sessionMedia } : {}),

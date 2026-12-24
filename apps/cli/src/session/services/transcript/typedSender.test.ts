@@ -1,0 +1,59 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import type { SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { createTurnInputFixture } from '@/testkit/backends/latestTurnInputs';
+
+import { readLastStoredTypedSender } from './typedSender';
+
+// The Home's answer is the boundary; paging, opening and naming the sender stay real.
+const http = vi.hoisted(() => ({ get: vi.fn() }));
+vi.mock('axios', async importOriginal => {
+  const axios = await importOriginal<typeof import('axios')>();
+  return { ...axios, default: Object.assign(axios.default, http) };
+});
+afterEach(() => http.get.mockReset());
+
+const sessionId = 'c123456789012345678901234';
+const token = `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.sig`;
+const from = (accountId: 'owner' | 'guest') => ({ v: 1, issuer: 'authenticatedAccount', actorAccountId: accountId,
+  sessionRelationship: accountId === 'owner' ? 'owner' : 'sharedEditor' } as const);
+const asked = (seq: number, meta: Record<string, unknown> | null, stored: Partial<SessionMessageV1> = {}) => createTurnInputFixture({ seq,
+  content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Work on it.' }, ...(meta ? { meta } : {}) } }, ...stored });
+const provenance = (value: Record<string, unknown>) => ({ happierProvenanceV1: { v: 1, ...value } });
+
+async function readWho(rowsNewestFirst: readonly ReturnType<typeof asked>[], pageSize = 50): Promise<string | null> {
+  http.get.mockImplementation(async (url: string) => {
+    const before = Number(new URL(url).searchParams.get('beforeSeq') ?? Infinity);
+    const older = rowsNewestFirst.filter(row => row.seq < before);
+    const messages = older.slice(0, pageSize);
+    const hasMore = older.length > messages.length;
+    return { status: 200, data: { messages, hasMore, nextBeforeSeq: hasMore ? messages.at(-1)!.seq : null, nextAfterSeq: null } };
+  });
+  const sender = await readLastStoredTypedSender({ mode: 'plain', ctx: null, token, sessionId, ownAccountId: 'owner', readServerIdentityId: () => 'srv_typed_sender' });
+  return sender && (sender.person?.requester?.accountId ?? 'the Session\u2019s own Account');
+}
+
+it('finds who typed last behind everything nobody typed', async () => {
+  const guest = asked(2, provenance({ kind: 'happierApp', actor: { kind: 'sharedCollaborator' } }), { inputAdmissionReceipt: from('guest') });
+  const owner = asked(1, provenance({ kind: 'happierApp', actor: { kind: 'owner' } }), { inputAdmissionReceipt: from('owner') });
+  const untyped = [
+    asked(9, provenance({ kind: 'automation', automationId: 'automation-1', runId: 'run-1' })),
+    asked(8, provenance({ kind: 'happierSession', sourceSessionId: 'c223456789012345678901234', via: 'action' })),
+    // A schedule, a followed Session, the answer to a question.
+    asked(7, provenance({ kind: 'host', producer: 'sessionAction' })),
+    // "Continue where you left off" after the owner's turn stopped at a limit.
+    asked(10, null, { localId: 'connected-service-continuation:0123', inputAdmissionReceipt: from('owner') }),
+    // Written by a newer version, so what it is isn't known here.
+    asked(6, provenance({ kind: 'later', detail: 1 }), { inputAdmissionReceipt: from('owner') }),
+  ];
+  expect(await readWho([...untyped, guest, owner])).toBe('guest');
+  expect(await readWho([...untyped, guest, owner], 2)).toBe('guest');
+  expect(await readWho([...untyped, { ...owner, seq: 3 }, guest])).toBe('the Session\u2019s own Account');
+  expect(await readWho(untyped)).toBeNull();
+});
+
+it('takes the sender from Home\u2019s receipt, never from what the message says about itself', async () => {
+  const owner = asked(1, null, { inputAdmissionReceipt: from('owner') });
+  // An App from before provenance existed: the owner's own message.
+  expect(await readWho([owner])).toBe('the Session\u2019s own Account');
+  expect(await readWho([asked(2, provenance({ kind: 'automation', automationId: 'automation-1', runId: 'run-1' }), { inputAdmissionReceipt: from('guest') }), owner])).toBe('guest');
+});

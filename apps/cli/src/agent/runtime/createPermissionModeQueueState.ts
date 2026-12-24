@@ -1,5 +1,6 @@
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { Metadata, PermissionMode } from '@/api/types';
+import { createTurnRequester, type TurnRequester } from '@/agent/runtime/session/turn/turnRequester';
 import { applySessionMessageChoicesToMetadata, type SessionMessageChoices } from '@happier-dev/agents/session/state/metadataWriters';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { createManualCompactionQueue, type ManualCompactionQueue } from './queueSpecialCommands';
@@ -53,6 +54,7 @@ export function createPermissionModeQueueState(opts: {
    * and admit no provider input until it succeeds.
    */
   replaySeedRetirement: UnsettledReplaySeedRetirement;
+  turnRequester: TurnRequester;
 } {
   const resolveQueueKey = opts.resolvePermissionModeQueueKey;
   const messageQueue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(
@@ -91,6 +93,7 @@ export function createPermissionModeQueueState(opts: {
     isAvailable: () => opts.readManualCompactionAvailable?.() === true,
   });
 
+  const turnRequester = createTurnRequester(opts.session);
   const binding = registerPermissionModeMessageQueueBinding({
     session: opts.session,
     agentTargetKey: opts.agentTargetKey,
@@ -102,6 +105,7 @@ export function createPermissionModeQueueState(opts: {
     },
     onSessionChoices: (choices) => { messageChoices = applySessionMessageChoicesToMetadata(messageChoices, choices); },
     inFlightSteer: opts.inFlightSteer ?? null,
+    turnRequester,
     replaySeedRetirement,
   });
 
@@ -109,6 +113,7 @@ export function createPermissionModeQueueState(opts: {
     messageQueue,
     manualCompaction,
     rebindSession: (session) => {
+      turnRequester.bindSession(session);
       binding.bindSession(session);
     },
     releaseRejectedBeforeProviderPromptIdentity: (session, message) => {
@@ -128,5 +133,6 @@ export function createPermissionModeQueueState(opts: {
         : applySessionMessageChoicesToMetadata(metadata, messageChoices);
     },
     replaySeedRetirement,
+    turnRequester,
   };
 }

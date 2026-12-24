@@ -2,6 +2,7 @@ import { accountSettingsParse, sealSavedSecretResourceStoredContentV1, type Sess
 import { findCurrentSessionModel } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { normalizeRawMessage, type NormalizedMessage } from '@happier-dev/session-core/raw';
 import { vi } from 'vitest';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 
 import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
 import { ServerBoundPermissionRpcHandlerManager } from '@/agent/permissions/testkit/serverBoundPermissionRpcHandlerManager';
@@ -191,7 +192,7 @@ export async function openSession(engine: SimulatedEngine, text: string | null, 
     outcomes.push({ status, reason: status === 'failed' ? lastMessage : '' });
   };
   const session = createMutableApiSessionClientFixture({ sessionId: 'engine-session',
-    metadata: stored ?? applySessionConfigOptionOverridesToMetadata(createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0 }), options(engine)), overrides: { rpcHandlerManager: rpc as never,
+    metadata: stored ?? applySessionConfigOptionOverridesToMetadata(createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0 }), options(engine)), overrides: { ownAccountId: readAccountIdFromToken(credentials.token), rpcHandlerManager: rpc as never,
       enqueueAgentMessageCommitted: writeAgentRow as never, enqueueUserTextMessageCommitted: write, enqueueSessionEventCommitted: write, enqueueSessionTurnMutation: writeTurn,
       reconcileSessionInputForProviderDispatch: async () => 'admitted', onUserMessage: next => { receive = next; } } });
   let stopTurn: (() => void | Promise<void>) | null = null;

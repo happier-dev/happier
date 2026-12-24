@@ -423,6 +423,16 @@ describe('continueSessionAfterUsageLimitReset', () => {
       expect(admitted).not.toHaveBeenCalled();
     });
 
+    it('keeps the owner as the sender of the message it goes on with, also after a guest typed', async () => {
+      const input = fixture({}, [storedInput(ownerAccountId)]);
+      const answer = http.get.getMockImplementation()!;
+      http.get.mockImplementation(async (url: string) => url.includes('/messages?') && new URL(url).searchParams.get('role') === 'user'
+        ? { status: 200, data: { messages: [storedInput(guestAccountId, 5), storedInput(ownerAccountId)], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null } } : answer(url));
+      expect(await continueSessionAfterUsageLimitReset(input)).toEqual({ status: 'continued' });
+      expect(http.post).toHaveBeenCalledOnce();
+      expect(admitted).not.toHaveBeenCalled();
+    });
+
     it('leaves another person\u2019s turn to the message already waiting', async () => {
       const input = fixture({}, [storedInput(guestAccountId)]);
       const read = http.get.getMockImplementation()!;
@@ -449,8 +459,8 @@ describe('continueSessionAfterUsageLimitReset', () => {
       const requestOf = (requester: Readonly<{ serverId: string; accountId: string }> | null) => ({ requestRef: 'background-run',
         requester, persona: { serverId: homeId, sessionId }, origin: null });
       const stoppedWithoutMessage = (meta: Record<string, unknown>, inputs: readonly ReturnType<typeof storedInput>[] = [], stored: Partial<SessionMessageV1> = {},
-        asked?: ReturnType<typeof storedInput>) => {
-        const input = fixture({}, inputs);
+        asked?: ReturnType<typeof storedInput>, session: Partial<RawSessionRecord> = {}) => {
+        const input = fixture(session, inputs);
         // The Home stores nothing for this request; it only starts what is queued.
         const accept = http.post.getMockImplementation()!;
         http.post.mockImplementation(async (url, body) => body.deliveryMode === 'queued_user_input_only'
@@ -496,6 +506,24 @@ describe('continueSessionAfterUsageLimitReset', () => {
         expect(await continueSessionAfterUsageLimitReset(stoppedWithoutMessage({}, inputs, inputAdmissionReceipt ? { inputAdmissionReceipt } : {})))
           .toEqual({ status: 'suppressed' });
         expect(postedModes()).toEqual(['queued_user_input_only']);
+      });
+
+      // The owner's schedule, which the Session's process ran with the guest's limits because the guest typed last.
+      it.each([
+        { asGuest: true, hasOtherNamedCollaborator: true },
+        // The guest's access ended since; their request is still in the conversation.
+        { asGuest: true, hasOtherNamedCollaborator: false },
+        { asGuest: false, hasOtherNamedCollaborator: false },
+      ])('continues a schedule as it ran, for the guest: $asGuest, others can reach it: $hasOtherNamedCollaborator', async ({ hasOtherNamedCollaborator, asGuest }) => {
+        const scheduled = storedInput(null, 6, { content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Check the build.' },
+          meta: { happierProvenanceV1: { v: 1, kind: 'host', producer: 'sessionAction' } } } } });
+        const input = stoppedWithoutMessage(asGuest ? { actionRequestAttributionV1: requestOf({ serverId: homeId, accountId: guestAccountId }) } : {},
+          [scheduled], {}, undefined, { hasOtherNamedCollaborator });
+        expect(await continueSessionAfterUsageLimitReset(input)).toEqual({ status: 'continued' });
+        expect(http.post).toHaveBeenCalledTimes(asGuest ? 0 : 1);
+        expect(admitted).toHaveBeenCalledTimes(asGuest ? 1 : 0);
+        if (asGuest) expect(readSessionInputRequest((admitted.mock.calls[0]![0].content as { v: { meta: unknown } }).v.meta, 'stored'))
+          .toMatchObject({ actionRequestAttributionV1: { requester: { serverId: homeId, accountId: guestAccountId } } });
       });
 
       it('adds no prompt when the person it worked for isn\u2019t known', async () => {

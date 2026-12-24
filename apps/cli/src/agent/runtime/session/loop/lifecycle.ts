@@ -61,6 +61,7 @@ import {
 import { createSessionPromptPlanResolver, type SessionPromptPlanResolver } from '@/agent/prompting/coding/sessionPromptPlan';
 import type { InFlightSteerController } from '@/agent/runtime/permissions/bindModeQueue';
 import type { UnsettledReplaySeedRetirement } from '@/agent/runtime/replaySeed/unsettledReplaySeedRetirement';
+import type { TurnRequester } from '@/agent/runtime/session/turn/turnRequester';
 import { registerKillSessionHandler } from '@/rpc/handlers/killSession';
 import type { MessageBuffer } from '@/ui/ink/messageBuffer';
 import {
@@ -247,6 +248,7 @@ export type SessionLoopLifecycleParams = Readonly<{
     messageQueue: MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>;
     manualCompaction: ManualCompactionQueue<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>;
     replaySeedRetirement: UnsettledReplaySeedRetirement;
+    turnRequester?: Pick<TurnRequester, 'resolve'>;
   }>;
   sessionSwapStrategy: HostSessionRuntimeSessionSwapStrategy;
   runtimeDirectory: string;
@@ -1794,6 +1796,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       messageQueue: params.permissionModeState.messageQueue,
       manualCompaction: params.permissionModeState.manualCompaction,
       replaySeedRetirement: params.permissionModeState.replaySeedRetirement,
+      turnRequester: params.permissionModeState.turnRequester,
       permissionHandler: params.permissionHandler,
       runtime: runtimeForPromptLoop,
       createOverrideSynchronizer: (isStarted, isInputSettled, onPermissionModeApplied): PromptLoopOverrideSynchronizer | RuntimeOverrideSynchronizers => {

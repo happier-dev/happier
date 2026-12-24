@@ -94,6 +94,7 @@ import { projectProviderFailureSourceLocations } from '@/providers/diagnostics';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import type { AgentCompositionToolSelection } from '@/plugins/runtime/hooks/execution/dispatchAgentTurnHooks';
 import type { HostPreparedContext } from '@/agent/runtime/session/contextOnly/hostContextOnlyInput';
+import type { TurnRequester } from '@/agent/runtime/session/turn/turnRequester';
 import { createPromptCompositionScope, type PromptPlanComposition } from '@/agent/prompting/promptComposition';
 import type { SessionPromptPlanResolver } from '@/agent/prompting/coding/sessionPromptPlan';
 import type { ReadyNotificationTurnContext } from '@/agent/runtime/notifications/createReadyNotificationDispatcher';
@@ -710,6 +711,8 @@ export async function runPermissionModePromptLoop(opts: {
    * popped or dispatched while a retirement keeps failing.
    */
   replaySeedRetirement?: UnsettledReplaySeedRetirement;
+  /** Whose turn an input starts; without it, its own sender's. */
+  turnRequester?: Pick<TurnRequester, 'resolve'>;
   releaseRejectedBeforeProviderPromptIdentity?: (
     session: ApiSessionClient,
     message: PermissionModeQueuedPrompt,
@@ -1810,6 +1813,9 @@ export async function runPermissionModePromptLoop(opts: {
         }
         recordPreparationPhase('checkpoint');
 
+        const requestedBy = opts.turnRequester
+          ? await opts.turnRequester.resolve(message.message, dispatchAbortSignal)
+          : message.message.actionRequestAttributionV1;
         const hostContextOnly = message.message.hostContextOnly;
         // Required workflow text is already FIN-materialized, not optional context.
         let preparedHostContext: HostPreparedContext | null = hostContextOnly?.kind === 'session_follow'
@@ -1940,8 +1946,7 @@ export async function runPermissionModePromptLoop(opts: {
         const resolvedStructuredInput = preparedDispatch.structuredInput;
         const promptDeliveryMeta = {
           ...(message.message.discussionAddressing ? { discussionAddressing: message.message.discussionAddressing } : {}),
-          ...(message.message.actionRequestAttributionV1
-            ? { actionRequestAttributionV1: message.message.actionRequestAttributionV1 } : {}),
+          ...(requestedBy ? { actionRequestAttributionV1: requestedBy } : {}),
           ...(localId === null ? {} : { localId }),
           ...(localIds.length === 0 ? {} : { localIds }),
           ...(userMessageSeq === null ? {} : { userMessageSeq }),
@@ -1949,7 +1954,8 @@ export async function runPermissionModePromptLoop(opts: {
           ...(resolvedStructuredInput
             ? { structuredInput: resolvedStructuredInput }
             : {}),
-          ...(message.message[nativePendingVerifiedPresentOwner] === true
+          // The sender's own confirmation doesn't carry over to another person's turn.
+          ...(message.message[nativePendingVerifiedPresentOwner] === true && requestedBy === message.message.actionRequestAttributionV1
             ? { [nativePendingVerifiedPresentOwner]: true as const } : {}),
           ...(message.message.causalPermissionAuthority
             ? { causalPermissionAuthority: message.message.causalPermissionAuthority }

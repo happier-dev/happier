@@ -23,7 +23,10 @@ export function answerLatestTurnInputsRead(url: string, sessionId: string, turnI
   inputs: readonly ReturnType<typeof createTurnInputFixture>[] = [createTurnInputFixture()]) {
   if (url.endsWith(`/v1/sessions/${sessionId}/turns`)) return { status: 200, data: createLatestTurnProjectionFixture(sessionId, turnId, inputs) };
   if (!url.includes(`/v1/sessions/${sessionId}/messages`)) return null;
-  const afterSeq = Number(new URL(url).searchParams.get('afterSeq'));
+  const query = new URL(url).searchParams;
+  if (query.get('role') === 'user') return { status: 200, data: { messages: inputs.filter(input => input.messageRole === 'user').reverse(),
+    hasMore: false, nextBeforeSeq: null, nextAfterSeq: null } };
+  const afterSeq = Number(query.get('afterSeq'));
   return { status: 200, data: { messages: inputs.filter(input => input.seq > afterSeq).slice(0, 1),
     hasMore: false, nextBeforeSeq: null, nextAfterSeq: null } };
 }

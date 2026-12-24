@@ -1,6 +1,3 @@
-import { createHash } from 'node:crypto';
-
-import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import type { SessionContinuationResumePromptModeV1 } from '@happier-dev/protocol';
 import type { StoredCredentials } from '@/persistence';
 import type { CliActionMachineAdmissionTransport } from '@/session/actions/createCliActionExecutorFromCredentials';
@@ -9,6 +6,7 @@ import { resolveSessionMessageAdmissionTimeoutMs } from '@/session/transport/sha
 import { logger } from '@/ui/logger';
 
 import { continueConnectedServiceRecoveryForScope, GENERIC_CONTINUATION_RESUME_PROMPT, type ConnectedServiceContinuationInterruption } from './continuationResumePrompt';
+import { createContinuationLocalId } from './continuationLocalId';
 import { sendSessionContinuationMessage } from './sendSessionContinuationMessage';
 import type { ConnectedServiceRuntimeAuthFailureKind } from '../runtimeAuth/types';
 
@@ -26,22 +24,6 @@ type ConnectedServiceContinuationMessageDispatcherDeps = Readonly<{
   /** Outside the daemon, the Session's own Machine transport. */
   machineAdmissionTransport?: CliActionMachineAdmissionTransport;
 }>;
-
-function createContinuationLocalId(sessionId: string, attemptId: string, interruptedOriginId: string): string {
-  if (!sessionId.trim() || !attemptId.trim() || !interruptedOriginId.trim()) {
-    throw new Error('connected_service_continuation_identity_invalid');
-  }
-  const digest = createHash('sha256')
-    .update(JSON.stringify([sessionId, attemptId, interruptedOriginId]))
-    .digest('hex')
-    .slice(0, 32);
-  const localId = `connected-service-continuation:${digest}`;
-  const validated = readPendingLocalId(localId);
-  if (validated === null) {
-    throw new Error('connected_service_continuation_local_id_invalid');
-  }
-  return validated;
-}
 
 export function createConnectedServiceContinuationMessageDispatcher(
   deps: ConnectedServiceContinuationMessageDispatcherDeps,

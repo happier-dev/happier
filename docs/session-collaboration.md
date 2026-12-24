@@ -172,6 +172,19 @@ started it. Every road that starts a Run or gives it a turn must say who asked: 
 `ExecutionRunRequestedBy` requires the person, `account_owner`, or `not_named` for a record or host that
 predates this.
 
+A message somebody typed gives the Session a turn with its sender's rights, also when it waited. A turn
+nobody typed (a finished Run, a Workflow step, a schedule, an Automation, a followed Session, another
+Session's Agent, an answered question) has at most the rights of the person who started that work and at
+most those of the person who typed last. `createTurnRequester`
+(`apps/cli/src/agent/runtime/session/turn/turnRequester.ts`) decides this once for the prompt loop, before
+the turn begins. Who typed is read from Home's receipt and the message's provenance
+(`apps/cli/src/session/services/transcript/typedSender.ts`). A process in which nobody typed yet reads it
+once from the Session's stored messages; while Home can't answer, the input waits. A process that
+created the Session asks nothing. Who can reach the Session now doesn't matter: somebody whose access ended may
+still have a request in the conversation.
+"Continue where you left off" after a limit stays with the person the stopped turn worked for
+(`sendSessionContinuationMessage.ts`).
+
 Home records the permission ceiling for shared editors without permission-approval
 delegation in the Pending admission receipt. In 0.3 source, the Session runner opens
 the input and compares its requested or inherited permission mode to that ceiling.

@@ -48,6 +48,7 @@ import type { RuntimeSteerCandidate, RuntimeTurnPromptMeta } from '@happier-dev/
 import type { HostPreparedContext } from '@/agent/runtime/session/contextOnly/hostContextOnlyInput';
 import type { SessionProviderInputConsumer } from '@/api/session/sessionClientPort';
 import type { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
+import type { TurnRequester } from '@/agent/runtime/session/turn/turnRequester';
 
 /**
  * Config change carried by a steered message that the backend must own BEFORE the text joins the
@@ -191,6 +192,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
   /** Mode and options from a message of the Session's own person. */
   onSessionChoices?: (choices: SessionMessageChoices) => void;
   inFlightSteer?: InFlightSteerController | null;
+  turnRequester?: Pick<TurnRequester, 'observe'>;
   manualCompaction?: ManualCompactionQueue<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>;
   /** Session-scoped hold for an accepted seed whose metadata retirement has not succeeded. */
   replaySeedRetirement?: UnsettledReplaySeedRetirement;
@@ -233,6 +235,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       return true;
     }
     markHandledUserPromptIdentity(localId, userMessageSeq);
+    const nobodyTyped = opts.turnRequester?.observe(message) === false;
 
     const participantMeta = message.meta?.happier;
     const receipt = SessionInputAdmissionReceiptV1Schema.safeParse(message.inputAdmissionReceipt);
@@ -441,6 +444,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
       text: followDelivery ? '' : text,
       localId,
+      ...(nobodyTyped ? { nobodyTyped: true as const } : {}),
       ...(causalPermissionAuthority && message[nativePendingVerifiedPresentOwner] === true
         ? { [nativePendingVerifiedPresentOwner]: true as const } : {}),
       ...queuedPromptIdentityFields,

@@ -31,6 +31,7 @@ import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { createSessionRpcAuthorization } from './client/sessionRpcAuthorization';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readLastStoredTypedSender } from '@/session/services/transcript/typedSender';
 import { readActiveForegroundAgentRequests, readForegroundAgentRequestFollowEvent } from '@/agent/permissions/activeForegroundRequests';
 import type { SessionActivityChangedResult } from '@/daemon/sessions/sessionActivityChangedContract';
 import type { SessionPersonalFollowCommit, SessionProviderInputConsumer } from './sessionClientPort';
@@ -697,6 +698,10 @@ export class ApiSessionClient extends EventEmitter {
     // requires an independently authorized, byte-identical Home tuple.
     private appliedOwnerTuple: AppliedSessionOwnerTuple | undefined;
     readonly hasCommittedLaunchSnapshot: boolean;
+    /** The Account this process runs the Session for. */
+    readonly ownAccountId: string | null;
+    /** This process opened the Session when it was created, so nobody typed in it before. */
+    readonly createdHere: boolean;
     private readonly committedLaunchOwnerRead: AdmittedSessionOwnerRead | undefined;
     private committedLaunchTuple: Session['committedLaunchTuple'];
     private acceptedTeamCredentialBindingSnapshot: NonNullable<Awaited<ReturnType<typeof fetchSessionByIdCompat>>>['acceptedTeamCredentialBinding'];
@@ -1315,6 +1320,7 @@ export class ApiSessionClient extends EventEmitter {
             this.projectKey = session.projectKey;
             this.hasCommittedLaunchSnapshot = session.sessionCreationOutcome?.disposition === 'created'
                 && session.committedLaunchTuple?.rawSession.id === session.id;
+            this.createdHere = session.sessionCreationOutcome?.disposition === 'created';
             this.committedLaunchTuple = this.hasCommittedLaunchSnapshot ? session.committedLaunchTuple : undefined;
             this.committedLaunchOwnerRead = readCommittedLaunchOwnerProof(this.committedLaunchTuple, {
                 token, serverHttpBaseUrl: this.serverBinding.serverUrl, sessionId: this.sessionId,
@@ -1334,6 +1340,7 @@ export class ApiSessionClient extends EventEmitter {
             this.runtimePrincipalAccountId = metadataAuthority.kind === 'shared_editor'
                 ? options.runtimePrincipalAccountId || null
                 : null;
+            this.ownAccountId = this.runtimePrincipalAccountId ?? readAccountIdFromToken(token);
             this.ownerCredentials = metadataAuthority.kind === 'owner'
                 ? metadataAuthority.credentials
                 : null;
@@ -3749,6 +3756,17 @@ export class ApiSessionClient extends EventEmitter {
         return findTranscriptEncryptedMessageByLocalIdV2({ token: this.token,
             serverUrl: this.serverBinding.serverUrl, sessionId: this.sessionId, localId,
             ...(options?.signal ? { signal: options.signal } : {}) });
+    }
+
+    /** The last person who typed in this Session, from its stored messages. */
+    async readLastTypedSender(signal?: AbortSignal) {
+        return await this.runSessionRequest(async () => await readLastStoredTypedSender({ ...this.getStoredContentEncryptionContext(),
+            token: this.token, sessionId: this.sessionId, ownAccountId: this.ownAccountId, ...(signal ? { signal } : {}),
+            readServerIdentityId: () => {
+                const serverIdentityId = this.getServerIdentityId();
+                if (serverIdentityId === undefined) throw new Error('Session Home identity unavailable');
+                return serverIdentityId;
+            } }));
     }
 
     async fetchCommittedTranscriptLocalIdBaseline(opts?: {
