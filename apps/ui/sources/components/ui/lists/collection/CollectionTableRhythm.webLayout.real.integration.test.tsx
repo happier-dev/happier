@@ -9,6 +9,7 @@ import { expect, it, vi } from 'vitest';
 import {
   Collection,
   CollectionToolbar,
+  IconButton,
   useHappierCollection,
   type CollectionAnatomy,
 } from '@happier-dev/plugin-ui';
@@ -80,6 +81,11 @@ const keyOf = (item: Entry) => item.key;
 const anatomy: CollectionAnatomy<Entry> = {
   glyph: (item) => (
     <View testID={`mark:${item.key}`} style={{ width: 16, height: 16 }} />
+  ),
+  // A row whose glyph is its control (a task's status): the button is wider than the glyph's column.
+  leadingControl: (item) => item.key !== 'needs-1' ? null : (
+    <IconButton accessibilityLabel="Change status" onPress={() => {}}
+      icon={<View testID={`mark:${item.key}`} style={{ width: 16, height: 16 }} />} />
   ),
   title: (item) => item.title,
   accessibilityLabel: (item) => item.title,
@@ -227,6 +233,9 @@ it('stands the table headings, first header label and glyphs on the text edge, o
       .soft(layout.rect('mark:pinned-1').left - edge, 'glyph')
       .toBeCloseTo(textEdge, 0);
     expect
+      .soft(Math.abs(layout.rect('mark:needs-1').left - layout.rect('mark:pinned-1').left), 'a control\'s glyph')
+      .toBeLessThanOrEqual(1);
+    expect
       .soft(at('Pinned').left - edge, 'group heading')
       .toBeCloseTo(textEdge, 0);
     expect
@@ -287,6 +296,9 @@ it('draws two-line list rows on the two-line pitch, content on the text edge ins
     expect
       .soft(layout.rect('mark:pinned-1').left - edge, 'glyph')
       .toBeCloseTo(textEdge, 0);
+    expect
+      .soft(Math.abs(layout.rect('mark:needs-1').left - layout.rect('mark:pinned-1').left), 'a control\'s glyph')
+      .toBeLessThanOrEqual(1);
     expect
       .soft(layout.textRects('Pinned')[0]!.left - edge, 'group heading')
       .toBeCloseTo(textEdge, 0);

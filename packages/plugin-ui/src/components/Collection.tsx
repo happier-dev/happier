@@ -1514,6 +1514,8 @@ const tableRowContentStyle: HappierPortableStyle = {
  * own glyph gap, so the box gives the difference back (lab polish-1130 D12: glyph box 20, gap 6).
  */
 const glyphStyle: HappierPortableStyle = { width: TABLE.glyphBox, marginRight: TABLE.glyphGap - TABLE.gap, alignItems: 'flex-start', justifyContent: 'center' };
+/** A control in the glyph's column is wider than it: it hangs over both sides evenly, so its mark stands where the glyph would. */
+const glyphControlStyle: HappierPortableStyle = { width: TABLE.glyph, alignItems: 'center' };
 /**
  * The catalog row anatomy core `Item` draws (`HAPPIER_COLLECTION_LIST_METRICS.catalogRow`): the mark centred in its
  * box, mark and text block centred on the row's floor (a title-only peer's one line too), the name free to wrap.
@@ -1749,7 +1751,7 @@ function TableCells<Item>(props: Readonly<{
         <View pointerEvents={layer?.control} style={[treeLeadingStyle, { width: props.leading.width }]}>{props.leading.content}</View>
       )}
       {leadingControl !== null ? (
-        <View pointerEvents={layer?.control} style={glyphStyle}>{leadingControl}</View>
+        <View pointerEvents={layer?.control} style={glyphStyle}><View style={glyphControlStyle}>{leadingControl}</View></View>
       ) : anatomy.loadingGlyph === false ? null : (
         <View pointerEvents={layer?.leaf} style={glyphStyle}>{item === null || !props.withTitle ? null : <MarkSlotGlyphPx glyphPx={TABLE.glyph}>{anatomy.glyph(item)}</MarkSlotGlyphPx>}</View>
       )}
@@ -2188,7 +2190,8 @@ function ListCells<Item>(props: Readonly<{
               {mark}
               <GlyphBadgePlate badge={badge} {...(anatomy.testID === undefined ? {} : { testID: `${anatomy.testID(item)}:glyph-badge` })} />
             </View>
-          ) : leadingControl !== null || catalog || !hasMark ? mark
+          ) : leadingControl !== null && !catalog && leadingGlyphStyle === null ? <View style={glyphControlStyle}>{mark}</View>
+            : leadingControl !== null || catalog || !hasMark ? mark
             // The glyph stands beside the title, so it grows with the title's text (the rule core's rows use).
             : <HappierIconLabelGrowthContext.Provider value={labelTextGrowth}>{page || restingFlat ? mark
               : <MarkSlotGlyphPx glyphPx={TABLE.glyph}>{mark}</MarkSlotGlyphPx>}</HappierIconLabelGrowthContext.Provider>}
