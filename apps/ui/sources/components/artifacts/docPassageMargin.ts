@@ -1,6 +1,6 @@
 import type { DocPassageRefV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
 
-import { locateDocPassageThreadV1, selectDocPassageThreadAnchorMessageV1,
+import { locateDocPassageThreadV1, locateDocPassageV1, selectDocPassageThreadAnchorMessageV1,
   type DocPassageThreadLocationV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
 
@@ -49,8 +49,8 @@ export type DocPassageMarginThread<
   /** The accepted edit the current words derive from, which may precede a later open suggestion. */
   acceptedProposal: M | null;
   /**
-   * The open suggestion as it would change the text being read: only while the Doc is at the revision it
-   * was based on and its words are still there. The body paints it; otherwise its card shows the diff.
+   * The open suggestion as it would change the text being read: while its words still stand there exactly
+   * once. The body paints it; otherwise its card shows the diff.
    */
   suggestion: Readonly<{ range: Readonly<{ start: number; end: number }>; after: string }> | null;
 }>;
@@ -66,10 +66,6 @@ export type DocPassageMarginAccepted = Readonly<{
 export function readDocPassageThreadQuote(thread: DocPassageMarginThread): string {
   return thread.quote;
 }
-
-const sameRevision = (left: ArtifactRevisionV1, right: ArtifactRevisionV1) =>
-  left.headerVersion === right.headerVersion &&
-  left.bodyVersion === right.bodyVersion;
 
 type CachedMarginThreadEntry = Readonly<{
   discussionId: string;
@@ -116,9 +112,9 @@ function computeDocPassageMarginThread<M extends DocPassageMarginMessage>(
   const open = (proposal?.docEditProposalDispositionV1?.state ?? 'open') === 'open' ? proposal : null;
   const openContent = open?.content && 'kind' in open.content && open.content.kind === 'doc_edit_proposal'
     ? open.content.proposal : null;
-  const suggestion = openContent && sameRevision(openContent.baseRevision, revision)
-    && source.slice(openContent.target.range.start, openContent.target.range.end) === openContent.before
-    ? { range: openContent.target.range, after: openContent.after } : null;
+  const suggestionPlace = openContent ? locateDocPassageV1({ target: openContent.target, source, revision }) : null;
+  const suggestion = openContent && suggestionPlace && suggestionPlace.state !== 'detached'
+    ? { range: suggestionPlace.range, after: openContent.after } : null;
   return {
     discussionId: thread.discussionId,
     passage,

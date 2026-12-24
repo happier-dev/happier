@@ -46,12 +46,19 @@ describe('revision-qualified Doc source operations', () => {
     expect(locateDocPassageV1({ target, source: 'gone', revision: later })).toEqual({ state: 'detached' });
   });
 
-  it('replaces exactly the reviewed source occurrence and refuses either version mismatch', () => {
+  it('replaces exactly the reviewed occurrence, also in a later version that still has it once', () => {
     const target = captureDocPassageV1({ ref, revision, source, range: { start, end: start + 5 } });
     const proposal = { target, baseRevision: revision, before: 'again', after: 'once', reason: 'Avoid repetition' };
     expect(prepareDocEditBodyV1({ proposal, ref, revision, source })).toBe('😀 first **again** / once!');
-    for (const changed of [{ ...revision, headerVersion: 2 }, { ...revision, bodyVersion: 3 }]) {
-      expect(() => prepareDocEditBodyV1({ proposal, ref, revision: changed, source })).toThrow('version_mismatch');
+    for (const later of [{ ...revision, headerVersion: 2 }, { ...revision, bodyVersion: 3 }]) {
+      // Somebody else's words around the passage stay as they wrote them.
+      expect(prepareDocEditBodyV1({ proposal, ref, revision: later, source: `Intro.\n\n${source}\n\nMore.` }))
+        .toBe('Intro.\n\n😀 first **again** / once!\n\nMore.');
+      const { prefix: _prefix, suffix: _suffix, ...bare } = target;
+      for (const [changedTarget, changedSource] of [[target, source.replace(/again/g, 'other')], [bare, source]] as const) {
+        expect(() => prepareDocEditBodyV1({ proposal: { ...proposal, target: changedTarget }, ref, revision: later, source: changedSource }))
+          .toThrow('version_mismatch');
+      }
     }
     expect(() => prepareDocEditBodyV1({ proposal, ref: { ...ref, serverId: 'other' }, revision, source })).toThrow('server_target_mismatch');
     expect(() => prepareDocEditBodyV1({ proposal, ref, revision, source: source.replace(/again/g, 'other') })).toThrow('doc_passage_mismatch');

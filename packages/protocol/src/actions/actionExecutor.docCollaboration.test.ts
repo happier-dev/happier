@@ -114,7 +114,6 @@ it.each(['captured', 'legacy'] as const)('proposes and applies whole sentences f
   if (!content || !('kind' in content) || content.kind !== 'doc_edit_proposal') throw new Error('Expected a Doc suggestion');
   expect(prepareDocEditBodyV1({ ref, revision, source, proposal: content.proposal })).toBe(`Earlier plans.\n\n${after}\n\nNext steps.`);
   expect(passage.quote).toBe(selected);
-  expect(() => prepareDocEditBodyV1({ ref, revision: { ...revision, bodyVersion: 99 }, source, proposal: content.proposal })).toThrow('version_mismatch');
   expect(() => prepareDocEditBodyV1({ ref, revision, source: source.replace('regulars', 'visitors'), proposal: content.proposal })).toThrow('doc_passage_mismatch');
 });
 
@@ -169,8 +168,6 @@ describe('Doc collaboration Actions', () => {
       if (!content || !('kind' in content) || content.kind !== 'doc_edit_proposal') throw new Error('Expected a Doc suggestion');
       expect(prepareDocEditBodyV1({ ref, revision: currentRevision, source: currentSource, proposal: content.proposal }))
         .toBe(currentSource.replace(currentSentence, after));
-      expect(() => prepareDocEditBodyV1({ ref, revision: { ...currentRevision, bodyVersion: currentRevision.bodyVersion + 1 },
-        source: currentSource, proposal: content.proposal })).toThrow('version_mismatch');
     });
 
   it.each(['direct', 'explicit-approval', 'nested-reply'] as const)('replays the exact reviewed proposal basis and parent (%s)', async path => {
@@ -500,13 +497,40 @@ describe('Doc collaboration Actions', () => {
     }
     expect(decisions.length).toBeGreaterThan(count);
   });
-  it('refuses stale full revisions, mismatched Doc identity and changed source quote before decision transport', async () => {
+  it('applies a suggestion to the current version and reads the Doc once more when somebody saves in between', async () => {
+    const stored = { ...rootMessage, id: 'candidate', messageRef: proposalRef,
+      content: { kind: 'doc_edit_proposal', proposal: { target, baseRevision: revision,
+        before: target.quote, after: proposal.after, reason: proposal.reason } }, docEditProposalDispositionV1: { state: 'open' } };
+    const accepted = { state: 'accepted', acceptedRevision: { ...revision, bodyVersion: 9 }, decidedBy: { accountId: 'editor', atMs: 5 } } as const;
+    for (const conflicts of [0, 1, 2]) {
+      const sent: { expectedRevision: unknown; preparation?: { body: string } }[] = [];
+      let reads = 0;
+      const executor = createActionExecutor({
+        discussionAction: async () => ({ v: 1, serverId: 'home', discussionId: 'thread', messages: [stored],
+          messageSeq: 1, hasMoreOlder: false, incomplete: false }),
+        artifactAction: async request => {
+          if (request.actionId === 'artifact.get') {
+            reads += 1;
+            return { artifact: { ...artifact, body: `Version ${reads}.\n\n${artifact.body}`, revision: { ...revision, bodyVersion: 3 + reads } } };
+          }
+          sent.push(request.input as never);
+          return sent.length <= conflicts ? { ok: false, errorCode: 'version-mismatch', error: 'version-mismatch' }
+            : { proposalRef, docEditProposalDispositionV1: accepted };
+        },
+      });
+      const result = await executor.execute('doc.edit.accept', decisionInputs['doc.edit.accept'], person);
+      expect(result).toMatchObject(conflicts === 2 ? { ok: false, errorCode: 'version_mismatch' } : { ok: true });
+      expect(sent.map(input => [input.expectedRevision, input.preparation?.body])).toEqual(
+        Array.from({ length: Math.min(conflicts, 1) + 1 }, (_, index) => [{ ...revision, bodyVersion: 4 + index },
+          `Version ${index + 1}.\n\n# Notes\n\nRead that.`]));
+    }
+  });
+  it('refuses a passage changed since, mismatched Doc identity and changed source quote before decision transport', async () => {
     const stored = { ...rootMessage, id: 'candidate', messageRef: proposalRef,
       content: { kind: 'doc_edit_proposal', proposal: { target, baseRevision: revision,
         before: target.quote, after: proposal.after, reason: proposal.reason } }, docEditProposalDispositionV1: { state: 'open' } };
     for (const [current, errorCode] of [
-      [{ ...artifact, revision: { ...revision, headerVersion: 3 } }, 'version_mismatch'],
-      [{ ...artifact, revision: { ...revision, bodyVersion: 4 } }, 'version_mismatch'],
+      [{ ...artifact, body: '# Notes\n\nDifferent.', revision: { ...revision, bodyVersion: 4 } }, 'version_mismatch'],
       [{ ...artifact, artifactId: 'different' }, 'doc_target_mismatch'],
       [{ ...artifact, body: '# Notes\n\nDifferent.' }, 'doc_passage_mismatch'],
     ] as const) {

@@ -13560,8 +13560,8 @@ The original comment and reviewed suggestions retain their historical basis. The
 words and notes changes outside the selection when that original span can be located
 in the reviewed text. Approval replay keeps that reviewed basis
 without another anchor or Doc read. The explicit `target`, `baseRevision` and
-`before` form remains supported and retains its authored basis. Acceptance still
-checks the exact reviewed revision and quote.
+`before` form remains supported and retains its authored basis. Acceptance
+applies in a later version while the quote still stands there exactly once.
 List previews show the translated suggested-edit label and reason, not the
 reviewed before/after text; full human message reads retain the complete proposal.
 Comment/proposal operations need the Conversations feature and current Doc and
@@ -13573,7 +13573,10 @@ exact committed proposal and current Doc through the shared passage owner, never
 from new public replacement text. The keyholding Artifact host seals that body.
 The server requires an authenticated present person, current thread access and
 Doc edit access; an Agent, approval waiver or `bypassApprovals` cannot decide.
-Full revision conflict leaves both body and disposition unchanged. A decision
+The write names the version the text was prepared from, not the proposal's base:
+a save in between conflicts, changes neither body nor disposition, and the
+executor reads and prepares once more. A changed or ambiguous passage is
+`version_mismatch`. A decision
 retry, including an opposite decision, returns the settled result without a new
 revision. Decline never writes the Doc body. Whole-catalog SDK projections and
 the loaded cross-client journey remain integration-boundary validation; these
@@ -13583,8 +13586,7 @@ The proposal card and accepted notice share the existing UI Doc edit operation
 owner for in-flight operations and immediate Undo acknowledgements. After a cold
 page load, an accepted receipt reads the current Doc's provenance or, after a
 later edit, retained revision history: the revision immediately after acceptance
-must record restoration of the proposal's base body
-version. That durable fact restores the card's Undone state and version, even
+must record restoration of the body version just before the acceptance. That durable fact restores the card's Undone state and version, even
 when subsequent edits exist. A later unrelated restore does not establish Undo.
 Concurrent history reads for the same Doc share one in-flight request through
 the Artifact Action client; settled history is not cached. No persisted proposal

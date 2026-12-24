@@ -22,7 +22,7 @@ import { readDiscussionMessageInTx } from '@/app/discussions/queries';
 import { db } from '@/storage/db';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { inTx } from '@/storage/inTx';
-import { createArtifact } from './artifactWriteService';
+import { createArtifact, updateArtifactTx } from './artifactWriteService';
 import { readArtifactForCallerInTx, setArtifactAccessGrantInTx } from './artifactAccessService';
 import { decideArtifactEditProposal } from './artifactEditProposalService';
 
@@ -154,6 +154,24 @@ describe('Doc decision host codec → C3 transaction → Artifact writer', () =>
         const second = await inTx(tx => readDiscussionMessageInTx(tx, { actorAccountId: f.owner.id, authentication,
             discussionId: f.proposalRef.discussion.discussionId, messageId: f.proposalRef.messageId }));
         expect(second).toMatchObject({ ok: true, value: { docEditProposalDispositionV1: { state: 'accepted' } } });
+    });
+
+    it('stores host-prepared E2EE text made for a later Doc version, and refuses text made for a version that is gone', async () => {
+        const f = await fixture('e2ee');
+        const save = (body: string, expectedVersion: number) => inTx(tx => updateArtifactTx(tx, { actorUserId: f.owner.id,
+            artifactId: f.doc.ref.artifactId, body: { bytes: f.encodeArtifact({ body }), expectedVersion } }));
+        const accept = (bodyVersion: number, body: string) => {
+            const revision = { headerVersion: 1, bodyVersion };
+            return decideArtifactEditProposal({ actorAccountId: f.owner.id, authentication, decision: 'accept', ...f.packet, expectedRevision: revision,
+                preparation: { doc: { ...f.packet.preparation!.doc, revision }, body: privacyKit.encodeBase64(new Uint8Array(f.encodeArtifact({ body }))) } });
+        };
+        expect(await save('Somebody else. again / again!', 1)).toMatchObject({ ok: true });
+        expect(await save('Somebody else twice. again / again!', 2)).toMatchObject({ ok: true });
+        expect(await accept(2, 'Somebody else. again / **again**!')).toMatchObject({ ok: false, error: 'version-mismatch' });
+        expect(await accept(3, 'Somebody else twice. again / **again**!')).toMatchObject({ ok: true,
+            disposition: { state: 'accepted', acceptedRevision: { headerVersion: 1, bodyVersion: 4 } } });
+        const current = await db.artifact.findUniqueOrThrow({ where: { id: f.doc.ref.artifactId } });
+        expect(f.openArtifact(current.body)).toEqual({ body: 'Somebody else twice. again / **again**!' });
     });
 
     it('accepts a plain Discussion proposal for an E2EE Doc through the admitted host Artifact codec', async () => {

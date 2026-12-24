@@ -94,6 +94,22 @@ describe('Doc proposal decision preparation (real SQLite)', () => {
         expect(await db.discussionMessage.findUniqueOrThrow({ where: { id: proposalRef.messageId } })).toMatchObject({ docEditProposalDispositionV1: { state: 'open' } });
     });
 
+    it('applies the suggestion to a later version that still has its passage once and keeps the other change', async () => {
+        const { owner, id, proposalRef } = await fixture();
+        const save = async (body: string, expectedVersion: number) => expect(await inTx(tx => updateArtifactTx(tx, { actorUserId: owner.id,
+            artifactId: id, body: { bytes: bytes({ body }), expectedVersion } }))).toMatchObject({ ok: true });
+        const accept = (bodyVersion: number) => inTx(tx => decideArtifactEditProposalInTx(tx, { actorAccountId: owner.id, authentication,
+            proposalRef, decision: 'accept', expectedRevision: { headerVersion: 1, bodyVersion } }));
+        await save('😀 first again / again!', 1);
+        expect(await accept(2)).toMatchObject({ ok: false, error: 'version-mismatch' });
+        await save('Somebody wrote this. Do it again!', 2);
+        expect(await accept(2)).toMatchObject({ ok: false, error: 'version-mismatch' });
+        expect(await accept(3)).toMatchObject({ ok: true, disposition: { state: 'accepted', acceptedRevision: { headerVersion: 1, bodyVersion: 4 } } });
+        const current = await inTx(tx => readArtifactForCallerInTx(tx, { actorAccountId: owner.id, artifactId: id }));
+        if (!current.ok) throw new Error(current.error);
+        expect(decodePlainArtifactStoredContent(privacyKit.encodeBase64(current.artifact.body))).toEqual({ body: 'Somebody wrote this. Do it **again**!' });
+    });
+
     it('declines without a body revision and retains the actual decision on opposite retry', async () => {
         const { owner, id, request, proposalRef } = await fixture();
         const beforeChange = await db.accountChange.findFirstOrThrow({ where: {

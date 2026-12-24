@@ -76,15 +76,18 @@ function proposal(
 }
 
 describe('buildDocPassageMargin', () => {
-  it('names an open suggestion for the body only while the Doc is still at the revision it was based on', () => {
+  it('names an open suggestion for the body wherever its words still stand exactly once', () => {
     const replay = passage(source1, 'A replay shows two rows.');
     const after = 'A replay shows one row.';
     const threads = [{ discussionId: 'd-replay', messages: [comment('d-replay', replay), proposal('d-replay', replay, after, undefined)] }];
     const current = buildDocPassageMargin({ source: source1, revision: r1, threads });
     expect(current.threads[0]?.suggestion).toEqual({ range: replay.range, after });
 
-    const movedOn = buildDocPassageMargin({ source: `${source1} More.`, revision: r2, threads });
-    expect(movedOn.threads[0]?.suggestion).toBeNull();
+    const later = buildDocPassageMargin({ source: `More.\n\n${source1}`, revision: r2, threads });
+    expect(later.threads[0]?.suggestion).toEqual({ range: { start: replay.range.start + 7, end: replay.range.end + 7 }, after });
+    for (const changed of [source1.replace(replay.quote, 'Other words.'), `${source1}\n\n${source1}`]) {
+      expect(buildDocPassageMargin({ source: changed, revision: r2, threads }).threads[0]?.suggestion).toBeNull();
+    }
 
     const declined = buildDocPassageMargin({ source: source1, revision: r1, threads: [{ discussionId: 'd-replay', messages: [
       comment('d-replay', replay),

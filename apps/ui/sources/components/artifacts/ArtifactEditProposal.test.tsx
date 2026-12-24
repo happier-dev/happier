@@ -120,15 +120,17 @@ function frontDoor(answers: Record<string, (input: unknown) => unknown>, account
     client: createArtifactActionsClient(accountScope, execute as never),
   };
 }
+/** A later version has other words where the suggestion was made, unless the test says what it holds. */
 const docRead =
-  (revision: { headerVersion: number; bodyVersion: number }, access: 'owner' | 'edit' | 'view' = 'owner') => () => ({
+  (revision: { headerVersion: number; bodyVersion: number }, access: 'owner' | 'edit' | 'view' = 'owner',
+    body = revision.bodyVersion > base.bodyVersion ? 'Three rows. Rest.' : 'Two rows.! Rest.') => () => ({
     ok: true,
     result: {
       ref: { kind: 'doc', serverId: 'home', artifactId: 'runbook' },
       openCommentCount: 1,
       artifact: {
         artifactId: 'runbook', ownerAccountId: 'alice', access, publicAudience: 'none', header: { title: 'Runbook' },
-        seq: 1, createdAt: 1, updatedAt: 2, body: 'Two rows.! Rest.', revision,
+        seq: 1, createdAt: 1, updatedAt: 2, body, revision,
       },
     },
   });
@@ -307,10 +309,10 @@ describe('ArtifactEditProposal', () => {
   });
 
   it.each(['ready', 'loading', 'unavailable'] as const)(
-    'never offers Accept for a version 2 proposal when the version 4 Doc read is %s',
+    'never offers Accept for a version 2 proposal whose words changed when the version 4 Doc read is %s',
     async (status) => {
       const revision2 = { headerVersion: 2, bodyVersion: 2 };
-      const door = frontDoor({ 'doc.read': docRead({ headerVersion: 3, bodyVersion: 4 }) });
+      const door = frontDoor({ 'doc.read': docRead({ headerVersion: 3, bodyVersion: 4 }, 'owner', 'Three rows. Rest.') });
       const current = await door.client.readDoc({ ref: proposal.target.ref });
       if (!current.ok) throw new Error('Expected an admitted current Doc');
       const readsBefore = door.calls.length;
@@ -440,6 +442,31 @@ describe('ArtifactEditProposal', () => {
       window.mockRestore();
       retirePresentationNotice();
     }
+  });
+
+  it('stays open to Accept in a later version that still has its words once, and Undo goes back to just before the Accept', async () => {
+    const accepted = { headerVersion: 3, bodyVersion: 17 };
+    let body = 'Somebody added this. Two rows.! Rest.';
+    let revision = { headerVersion: 3, bodyVersion: 16 };
+    const door = frontDoor({
+      'doc.read': () => docRead(revision, 'owner', body)(),
+      'doc.edit.accept': () => {
+        body = body.replace(proposal.before, proposal.after);
+        revision = accepted;
+        return { ok: true, result: { proposalRef, docEditProposalDispositionV1: {
+          state: 'accepted', acceptedRevision: accepted, decidedBy: { accountId: 'alice', atMs: 5 } } } };
+      },
+      'artifact.revisions.restore': () => ({ ok: true, result: { artifactId: 'runbook', revision: { headerVersion: 3, bodyVersion: 18 } } }),
+    });
+    const screen = await render(door.client);
+    expect(screen.findByTestId('proposal.movedOn')).toBeNull();
+    expect(screen.getTextContent()).toContain('proposal.current(n=16)');
+    await act(async () => { await screen.pressByTestIdAsync('proposal.accept'); });
+    await flushHookEffects();
+    await act(async () => { await screen.pressByTestIdAsync('proposal.undo'); });
+    await flushHookEffects();
+    expect(door.calls.find((call) => call.actionId === 'artifact.revisions.restore')?.input)
+      .toEqual({ artifactId: 'runbook', bodyVersion: 16, expectedRevision: accepted });
   });
 
   it('says nothing was applied when the document moved on, and never offers Accept on a stale basis', async () => {

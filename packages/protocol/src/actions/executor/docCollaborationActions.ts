@@ -230,7 +230,7 @@ export async function executeDocEditDecisionV1(actionId: 'doc.edit.accept' | 'do
     if (!read.ok) return read;
     const { message } = read;
     let sameProposalHome = sameHome;
-    let artifact: ReturnType<typeof ArtifactActionOutputSchemasV1['artifact.get']['parse']>['artifact'] = null;
+    let docId: string | null = null;
     if (message.docEditProposalDispositionV1?.state === 'open') {
       if (!message.content || !('kind' in message.content) || message.content.kind !== 'doc_edit_proposal') return refuse('doc_edit_proposal_invalid');
       const target = message.content.proposal.target.ref;
@@ -245,23 +245,34 @@ export async function executeDocEditDecisionV1(actionId: 'doc.edit.accept' | 'do
         storedHome && right === storedHome ? openedHome : right,
       );
       if (!sameProposalHome(target.serverId, context.serverId)) return refuse('server_target_mismatch');
-      const value = await deps.artifactAction({ actionId: 'artifact.get', input: { artifactId: target.artifactId }, readOnly: true, context,
-        ...(context.signal ? { signal: context.signal } : {}) });
-      const failure = readActionFailureEnvelope(value);
-      if (failure) return failure;
-      const opened = ArtifactActionOutputSchemasV1['artifact.get'].safeParse(value);
-      if (!opened.success) return refuse('invalid_action_output');
-      if (!opened.data.artifact) return refuse('not_found');
-      artifact = opened.data.artifact;
+      docId = target.artifactId;
     }
-    let prepared;
-    try { prepared = prepareDocEditAcceptanceV1({ ...accept, message, ...(artifact ? { artifact } : {}) }, sameProposalHome); }
-    catch (error) {
-      const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'doc_edit_proposal_invalid';
-      return refuse(code);
+    // Somebody saving between this read and the write conflicts; the edit is made once more from their version.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      let artifact: ReturnType<typeof ArtifactActionOutputSchemasV1['artifact.get']['parse']>['artifact'] = null;
+      if (docId !== null) {
+        const value = await deps.artifactAction({ actionId: 'artifact.get', input: { artifactId: docId }, readOnly: true, context,
+          ...(context.signal ? { signal: context.signal } : {}) });
+        const failure = readActionFailureEnvelope(value);
+        if (failure) return failure;
+        const opened = ArtifactActionOutputSchemasV1['artifact.get'].safeParse(value);
+        if (!opened.success) return refuse('invalid_action_output');
+        if (!opened.data.artifact) return refuse('not_found');
+        artifact = opened.data.artifact;
+      }
+      let prepared;
+      try { prepared = prepareDocEditAcceptanceV1({ ...accept, message, ...(artifact ? { artifact } : {}) }, sameProposalHome); }
+      catch (error) {
+        const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'doc_edit_proposal_invalid';
+        return refuse(code);
+      }
+      context.signal?.throwIfAborted();
+      result = await deps.artifactAction({ actionId, input: prepared, context, ...(context.signal ? { signal: context.signal } : {}) });
+      // The Home's route spells this conflict with a hyphen.
+      if (readActionFailureEnvelope(result)?.errorCode !== 'version-mismatch') break;
+      if (attempt === 1) return refuse('version_mismatch');
+      context.signal?.throwIfAborted();
     }
-    context.signal?.throwIfAborted();
-    result = await deps.artifactAction({ actionId, input: prepared, context, ...(context.signal ? { signal: context.signal } : {}) });
   } else {
     context.signal?.throwIfAborted();
     result = await deps.artifactAction({ actionId, input: DocEditDeclineInputV1Schema.parse(request), context,

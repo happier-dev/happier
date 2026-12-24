@@ -107,7 +107,7 @@ export function locateDocPassageThreadV1<M extends Pick<DiscussionOpenedMessageV
   return { location, quote: input.target.quote, quoteRevision: input.target.revision, acceptedProposal };
 }
 
-/** Locating a passage never changes a proposal's immutable acceptance basis. */
+/** Where a passage is now: at its own range in its own version, or where its words stand exactly once in another. */
 export function locateDocPassageV1(input: Readonly<{ target: DocPassageRefV1; source: string; revision: ArtifactRevisionV1 }>): DocPassageLocationV1 {
   const target = DocPassageRefV1Schema.parse(input.target);
   if (target.revision.headerVersion === input.revision.headerVersion && target.revision.bodyVersion === input.revision.bodyVersion) {
@@ -123,15 +123,20 @@ export function locateDocPassageV1(input: Readonly<{ target: DocPassageRefV1; so
   return found ? { state: 'relocated', range: found } : { state: 'detached' };
 }
 
-/** The key-holding client prepares text; the server's Artifact writer still owns CAS and persistence. */
+/**
+ * The key-holding client prepares text; the server's Artifact writer still owns CAS and persistence.
+ * A later version keeps everybody's other changes: the edit applies where its passage still stands exactly once,
+ * and is refused as `version_mismatch` when those words changed or are ambiguous.
+ */
 export function prepareDocEditBodyV1(input: DocSourceV1 & Readonly<{ proposal: unknown }>): string {
   const proposal = DocEditProposalV1Schema.parse(input.proposal);
   const ref = PromptDocArtifactRefV1Schema.parse(input.ref);
   if (!ref.serverId || !proposal.target.ref.serverId || proposal.target.ref.serverId !== ref.serverId) refuse('server_target_mismatch');
   if (proposal.target.ref.artifactId !== ref.artifactId) refuse('doc_target_mismatch');
-  if (proposal.baseRevision.headerVersion !== input.revision.headerVersion
-    || proposal.baseRevision.bodyVersion !== input.revision.bodyVersion) refuse('version_mismatch');
-  const { start, end } = proposal.target.range;
-  if (input.source.slice(start, end) !== proposal.before || !contextMatches(input.source, proposal.target, start)) refuse('doc_passage_mismatch');
-  return input.source.slice(0, start) + proposal.after + input.source.slice(end);
+  const location = locateDocPassageV1({ target: proposal.target, source: input.source, revision: input.revision });
+  if (location.state === 'detached') {
+    refuse(proposal.baseRevision.headerVersion === input.revision.headerVersion
+      && proposal.baseRevision.bodyVersion === input.revision.bodyVersion ? 'doc_passage_mismatch' : 'version_mismatch');
+  }
+  return input.source.slice(0, location.range.start) + proposal.after + input.source.slice(location.range.end);
 }

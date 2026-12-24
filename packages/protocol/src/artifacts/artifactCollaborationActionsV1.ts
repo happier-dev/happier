@@ -213,7 +213,7 @@ export const DocEditAcceptHostInputV1Schema = lazyZodSchema(() => z.strictObject
   || (value.preparation.doc.ref.serverId === value.proposalRef.discussion.serverId
     && value.preparation.doc.revision.headerVersion === value.expectedRevision.headerVersion
     && value.preparation.doc.revision.bodyVersion === value.expectedRevision.bodyVersion),
-  'Preparation must use the same Home and complete reviewed revision')));
+  'Preparation must use the same Home and the version it is saved over')));
 export type DocEditAcceptHostInputV1 = z.infer<typeof DocEditAcceptHostInputV1Schema>;
 /** Same packet shape at HTTP; preparation.body is encoded Artifact content, never opened E2EE text. */
 export const DocEditAcceptTransportInputV1Schema: typeof DocEditAcceptHostInputV1Schema = DocEditAcceptHostInputV1Schema;
@@ -266,15 +266,14 @@ export function prepareDocEditAcceptanceV1(input: Readonly<{
   if (!message.content || !('kind' in message.content) || message.content.kind !== 'doc_edit_proposal') refuse('doc_edit_proposal_invalid');
   const proposal = message.content.proposal;
   if (!sameHome(proposal.target.ref.serverId, proposalRef.discussion.serverId)) refuse('server_target_mismatch');
-  if (proposal.baseRevision.headerVersion !== expectedRevision.headerVersion
-    || proposal.baseRevision.bodyVersion !== expectedRevision.bodyVersion) refuse('version_mismatch');
   const artifact = input.artifact;
   if (!artifact || typeof artifact.body !== 'string' || !artifactSupportsProseCollaborationV1(artifact)) refuse('doc_kind_not_prose');
   const ref = { kind: 'doc' as const, artifactId: artifact.artifactId, serverId: proposalRef.discussion.serverId };
   const body = prepareDocEditBodyV1({ proposal, ref: { ...ref, serverId: proposal.target.ref.serverId },
     revision: artifact.revision, source: artifact.body });
-  return DocEditAcceptHostInputV1Schema.parse({ proposalRef, expectedRevision,
-    preparation: { doc: { ref, revision: proposal.baseRevision }, body } });
+  // Saved over exactly the version this text was made from, so a save in between conflicts instead of being lost.
+  return DocEditAcceptHostInputV1Schema.parse({ proposalRef, expectedRevision: artifact.revision,
+    preparation: { doc: { ref, revision: artifact.revision }, body } });
 }
 
 /** Both decisions return the actual settled message state, including opposite-decision retries. */

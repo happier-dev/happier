@@ -13,6 +13,7 @@ import {
 } from '@happier-dev/plugin-ui/components';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { DocEditProposalV1, DocPassageRefV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
+import { locateDocPassageV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
 import type { DocEditProposeResolvedInputV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import type { DocEditProposalDispositionV1 } from '@happier-dev/protocol/discussions/models';
 import type { DiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
@@ -246,15 +247,23 @@ function ArtifactEditProposalCard(props: ArtifactEditProposalProps): React.React
     'movedOn' | 'cantEdit' | ArtifactActionFailure | null
   >(null);
   const [busy, setBusy] = React.useState<Busy>(null);
+  // A later version still takes the edit where its words stand exactly once; Accept applies it there.
+  const standsInAdmitted = React.useMemo(() => admitted !== null && typeof admitted.body === 'string'
+    && locateDocPassageV1({ target: proposal.target, source: admitted.body, revision: admitted.revision }).state !== 'detached',
+  [admitted, proposal.target]);
+  const basisCurrency: Currency = admitted ? revisionCurrency(currentRevision, base) : 'unknown';
   const currency: Currency = refusal === 'movedOn' ? 'movedOn'
-    : admitted ? revisionCurrency(currentRevision, base) : 'unknown';
+    : basisCurrency !== 'movedOn' || !admitted || !currentRevision ? basisCurrency
+      : !standsInAdmitted ? 'movedOn' : sameRevision(admitted.revision, currentRevision) ? 'current' : 'unknown';
   const [undoFailure, setUndoFailure] = React.useState<Exclude<UndoOutcome, { state: 'done' }> | null>(null);
   // One admission for this proposal's Accept, Decline and Undo, across this card, its compact notice and a
   // remounted card (Back); a gated Action stays held until its approval settles.
   const operationKey = proposalRef ? docEditOperationKey(client.scope, proposalRef.messageId) : null;
   const operation = useDocEditOperation(operationKey);
   const approvalOperation = operation?.approvalId ? operation : null;
-  const restoredBodyVersion = useDocEditRestoredVersion(client, artifactId, base.bodyVersion,
+  // Undo goes back to the text just before the Accept, so an edit made after the suggestion stays.
+  const undoBodyVersion = disposition.state === 'accepted' ? disposition.acceptedRevision.bodyVersion - 1 : base.bodyVersion;
+  const restoredBodyVersion = useDocEditRestoredVersion(client, artifactId, undoBodyVersion,
     disposition.state === 'accepted' && !(operation && 'restoredRevision' in operation)
       ? disposition.acceptedRevision.bodyVersion : null, admitted);
 
@@ -295,8 +304,8 @@ function ArtifactEditProposalCard(props: ArtifactEditProposalProps): React.React
     // On a phone the receipt scrolls away with the thread; the app's one notice confirms the new
     // version and keeps Undo in reach (lab K1-Rp). Wider layouts show the receipt in place.
     if (decided.state === 'accepted' && readViewportClass() === 'compact' && operationKey)
-      announceAccepted(client, artifactId, base.bodyVersion, decided.acceptedRevision, operationKey, openApproval);
-  }, [artifactId, base.bodyVersion, client, openApproval, operationKey]);
+      announceAccepted(client, artifactId, decided.acceptedRevision.bodyVersion - 1, decided.acceptedRevision, operationKey, openApproval);
+  }, [artifactId, client, openApproval, operationKey]);
   const refuseDecision = React.useCallback((failure: string | ArtifactActionFailure) => {
     const value = typeof failure === 'string' ? { code: failure } : failure;
     const code = value.code;
@@ -332,7 +341,7 @@ function ArtifactEditProposalCard(props: ArtifactEditProposalProps): React.React
     setBusy('undo');
     const outcome = await client.restoreRevision({
       artifactId,
-      bodyVersion: base.bodyVersion,
+      bodyVersion: undoBodyVersion,
       expectedRevision: disposition.acceptedRevision,
     });
     setBusy(null);
@@ -351,7 +360,7 @@ function ArtifactEditProposalCard(props: ArtifactEditProposalProps): React.React
           ? { state: 'conflict' }
           : { state: 'failed', failure: outcome.failure },
     );
-  }, [artifactId, base.bodyVersion, busy, client, disposition, operationKey, settleUndo]);
+  }, [artifactId, undoBodyVersion, busy, client, disposition, operationKey, settleUndo]);
 
   const docTitle = typeof admitted?.header.title === 'string' ? admitted.header.title : null;
   const admittedAccess = admitted ? readArtifactAccessCapabilities(admitted) : null;
@@ -512,7 +521,7 @@ function ArtifactEditProposalCard(props: ArtifactEditProposalProps): React.React
         ? { indicator: 'busy', text: busy === 'accept' ? t('artifacts.browser.proposal.accepting') : t('artifacts.browser.proposal.declining') }
         : refusalMessage ? { text: refusalMessage }
           : currency === 'current'
-            ? { indicator: 'current', testID: `${testID}.current`, text: t('artifacts.browser.proposal.current', { n: base.bodyVersion }) }
+            ? { indicator: 'current', testID: `${testID}.current`, text: t('artifacts.browser.proposal.current', { n: currentRevision?.bodyVersion ?? base.bodyVersion }) }
             : undefined,
       decline,
       // Unknown admission is not evidence that the reviewed Doc revision is still current.
@@ -703,9 +712,9 @@ const stylesheet = StyleSheet.create((theme) => ({
 
 const ACCEPTED_NOTICE_KEY = 'artifacts.proposal.accepted';
 
-/** The accepted-edit notice; its Undo restores the base version unless the Doc moved on since. */
+/** The accepted-edit notice; its Undo restores the version just before the Accept unless the Doc moved on since. */
 export function announceAccepted(
-  client: ArtifactActionsClient, artifactId: string, baseBodyVersion: number, accepted: Revision,
+  client: ArtifactActionsClient, artifactId: string, previousBodyVersion: number, accepted: Revision,
   operationKey: string, openApproval: (approvalId: string) => void,
 ): void {
   publishPresentationNotice({
@@ -722,7 +731,7 @@ export function announceAccepted(
           if (waiting) openApproval(waiting);
           return;
         }
-        void client.restoreRevision({ artifactId, bodyVersion: baseBodyVersion, expectedRevision: accepted }).then((outcome) => {
+        void client.restoreRevision({ artifactId, bodyVersion: previousBodyVersion, expectedRevision: accepted }).then((outcome) => {
           if ('approvalId' in outcome) {
             holdDocEditApproval(operationKey, outcome.approvalId);
             openApproval(outcome.approvalId);

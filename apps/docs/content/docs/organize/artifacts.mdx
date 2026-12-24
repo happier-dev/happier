@@ -149,9 +149,11 @@ inspect it. Either way, the Doc text changes only when an entitled person accept
 the suggestion.
 
 Only a present person with current Discussion access and Doc edit permission
-can use `doc.edit.accept` or `doc.edit.decline`. Accept checks the complete
-reviewed revision. If the Doc changed, nothing is applied: read it again and
-ask for a fresh proposal. Decline leaves the Doc unchanged. Waiving an Action
+can use `doc.edit.accept` or `doc.edit.decline`. If the Doc changed since the
+suggestion, Accept still applies it as long as its original passage is there
+exactly once; everybody's other changes stay. If that passage changed or appears
+more than once, nothing is applied: ask for a fresh suggestion. Undo goes back
+to the text just before the Accept. Decline leaves the Doc unchanged. Waiving an Action
 confirmation never lets an Agent accept. Ordinary Doc editing remains available.
 
 ## Revisit an earlier version

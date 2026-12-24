@@ -116,10 +116,7 @@ function prepareHostCandidate(stored: StoredDocEditProposal, input: ProposalActo
     if (preparation.doc.ref.artifactId !== stored.source.ref.artifactId
         || preparation.doc.ref.serverId !== input.proposalRef.discussion.serverId
         || preparation.doc.revision.headerVersion !== input.expectedRevision.headerVersion
-        || preparation.doc.revision.bodyVersion !== input.expectedRevision.bodyVersion
-        || (stored.message.replyTarget?.kind === 'doc_passage' && (
-            preparation.doc.revision.headerVersion !== stored.source.revision.headerVersion
-            || preparation.doc.revision.bodyVersion !== stored.source.revision.bodyVersion))) {
+        || preparation.doc.revision.bodyVersion !== input.expectedRevision.bodyVersion) {
         return { ok: false, error: 'doc_edit_proposal_invalid' };
     }
     try {
@@ -138,12 +135,13 @@ function plainPreparationMatches(prepared: PreparedArtifactEditProposalDecision,
 }
 
 function prepareCandidate(candidate: Extract<ReturnType<typeof parsePlainCandidate>, { ok: true }>, expectedRevision: ArtifactRevisionV1): PreparedArtifactEditProposalDecision | ProposalFailure {
-    if (expectedRevision.headerVersion !== candidate.proposal.baseRevision.headerVersion
-        || expectedRevision.bodyVersion !== candidate.proposal.baseRevision.bodyVersion) return { ok: false, error: 'version-mismatch' };
     const resource = projectPlainArtifactContent(candidate.artifact);
     if (!resource || !artifactSupportsProseCollaborationV1(resource) || typeof resource.body !== 'string') {
         return { ok: false, error: 'doc_edit_proposal_prose_required' };
     }
+    // The passage may have moved in a later version; the edit is made from, and saved over, the version being read here.
+    if (expectedRevision.headerVersion !== candidate.artifact.headerVersion
+        || expectedRevision.bodyVersion !== candidate.artifact.bodyVersion) return { ok: false, error: 'version-mismatch' };
     try {
         const body = prepareDocEditBodyV1({ proposal: candidate.proposal, ref: candidate.proposal.target.ref,
             revision: { headerVersion: candidate.artifact.headerVersion, bodyVersion: candidate.artifact.bodyVersion }, source: resource.body });
@@ -236,13 +234,13 @@ export async function decideArtifactEditProposalInTx(tx: Tx, input: ArtifactEdit
         } else if (stored.value.message.content.t === 'plain') {
             const candidate = parsePlainCandidate(input, { ...stored.value, source: stored.value.source }, doc.artifact);
             if (!candidate.ok) return candidate;
-            if (candidate.proposal.baseRevision.headerVersion !== input.expectedRevision.headerVersion
-                || candidate.proposal.baseRevision.bodyVersion !== input.expectedRevision.bodyVersion) return { ok: false, error: 'version-mismatch' };
             if (doc.artifact.encryptionMode === 'plain') {
                 prepared = prepareCandidate(candidate, input.expectedRevision);
                 if (prepared.ok && input.preparation && (input.preparation.doc.ref.serverId !== input.proposalRef.discussion.serverId
                     || !plainPreparationMatches(prepared, input.preparation))) return { ok: false, error: 'doc_edit_proposal_invalid' };
-            } else prepared = prepareHostCandidate({ ...stored.value, source: stored.value.source }, input);
+            } else if (input.expectedRevision.headerVersion !== doc.artifact.headerVersion
+                || input.expectedRevision.bodyVersion !== doc.artifact.bodyVersion) return { ok: false, error: 'version-mismatch' };
+            else prepared = prepareHostCandidate({ ...stored.value, source: stored.value.source }, input);
         } else prepared = prepareHostCandidate({ ...stored.value, source: stored.value.source }, input);
         if (!prepared.ok) return prepared;
         const updated = await updateArtifactTx(tx, { actorUserId: input.actorAccountId, artifactId: prepared.artifactId,
