@@ -1343,7 +1343,8 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
         const composeVariables = nativeComposeSourceVariables(normalized);
         const declaredVolumes = normalized.volumes;
         for (const binding of input.storage?.namedVolumes ?? []) {
-            if (record(declaredVolumes) && record(declaredVolumes[binding.volume])) {
+            // Compose reports a volume declared without settings (`data:`) as null.
+            if (record(declaredVolumes) && Object.hasOwn(declaredVolumes, binding.volume)) {
                 declaredVolumes[binding.volume] = { name: binding.physicalName, external: true };
             }
         }

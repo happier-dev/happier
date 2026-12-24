@@ -34,6 +34,7 @@ type StorageOptions = Readonly<{
     activate?: boolean;
     previewPostgres?: boolean;
     retainNamedVolumes?: boolean;
+    restoredVolumes?: readonly Readonly<{ volume: string; physicalName: string }>[];
     absentIncumbent?: boolean;
     incumbentBind?: Readonly<{ source: string; target: string; foreign?: boolean; service?: string; status?: string }>;
     incumbentBinds?: readonly Readonly<{ source: string; target: string; service: string }>[];
@@ -198,7 +199,8 @@ async function withStorageFixture(run: (fixture: Readonly<{
                 try {
                     const initial = await project.render();
                     // The runtime reopens the exact native volume bindings retained by its source receipt.
-                    retainedProject = options.retainNamedVolumes ? project.createVolumeRestoreCandidate(initial.namedVolumes) : undefined;
+                    retainedProject = options.restoredVolumes || options.retainNamedVolumes
+                        ? project.createVolumeRestoreCandidate(options.restoredVolumes ?? initial.namedVolumes) : undefined;
                     const effectiveProject = retainedProject ?? project;
                     const rendered = retainedProject ? await effectiveProject.render() : initial;
                     // Review is the owner's final effective model, after shared
@@ -224,6 +226,15 @@ async function withStorageFixture(run: (fixture: Readonly<{
 }
 
 describe('resolved image and effective Compose storage admission', () => {
+    it('starts from the restored volume when the Compose file names its volume without any settings', async () => {
+        await withStorageFixture(async fixture => {
+            await expect(fixture.render({ machines: 1, topVolumes: { data: null },
+                volumes: [{ type: 'volume', source: 'data', target: '/var/lib/data' }],
+                restoredVolumes: [{ volume: 'data', physicalName: 'happier_restore_stage' }] }))
+                .resolves.toMatchObject({ namedVolumes: [{ volume: 'data', physicalName: 'happier_restore_stage' }] });
+        });
+    });
+
     it.each([{ name: 'production-postgres-data' }, { name: 'production-postgres-data', external: true },
         { name: '${COMPOSE_PROJECT_NAME}_data', external: true }])(
         'refuses a merged preview PostgreSQL volume retaining unsafe repository attributes %j before startup', async volume => {
