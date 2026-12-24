@@ -961,7 +961,7 @@ describe('createActionExecutor (approvals)', () => {
         previewRepositoryId: 'source-app', previewPullRequestId: '17', previewTargetLinkId: 'template-runtime' });
       const input = { serverId: environment.serverId, environmentId: environment.id, expectedRevision: environment.revision,
         contentArtifactId: environment.contentArtifactId, contentHeaderVersion: environment.contentHeaderVersion,
-        contentBodyVersion: environment.contentBodyVersion, patch: { dataEditorMode: 'managers' } };
+        contentBodyVersion: environment.contentBodyVersion, patch: { protection: 'production' } };
       const artifactId = 'environment-ask';
       const effects: ActionExecutorContext[] = [];
       const scopeReads: string[] = [];
@@ -990,7 +990,7 @@ describe('createActionExecutor (approvals)', () => {
       const source = sharedRequesterContext(actionId, input);
       const created = scenario === 'explicit'
         ? await executor.execute('approval.request.create', { actionId, actionArgs: input,
-            summary: 'Change Environment editor access', createdBy: { surface: 'agent' } }, source)
+            summary: 'Protect the preview Environment', createdBy: { surface: 'agent' } }, source)
         : await executor.execute(actionId, input, source);
       expect(created, JSON.stringify(created)).toMatchObject({ ok: true, result: { artifactId } });
       expect(stored).toMatchObject({ status: 'open', requesterConfirmation: {
