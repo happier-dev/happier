@@ -317,7 +317,6 @@ describe('VoiceProviderSection raw credential review reachability', () => {
       selectedSource: 'savedSecret' as const,
       expectedSavedSecretRawReviewGrants: 1,
       expectedSourceSelectors: 0,
-      expectedRawCredentialReviews: 0,
       expectedRawCopy: true,
     },
     {
@@ -327,7 +326,6 @@ describe('VoiceProviderSection raw credential review reachability', () => {
       selectedSource: 'connectedAccount' as const,
       expectedSavedSecretRawReviewGrants: 0,
       expectedSourceSelectors: 1,
-      expectedRawCredentialReviews: 1,
       expectedRawCopy: true,
     },
     {
@@ -337,7 +335,6 @@ describe('VoiceProviderSection raw credential review reachability', () => {
       selectedSource: 'savedSecret' as const,
       expectedSavedSecretRawReviewGrants: 1,
       expectedSourceSelectors: 1,
-      expectedRawCredentialReviews: 0,
       expectedRawCopy: true,
     },
     {
@@ -347,7 +344,6 @@ describe('VoiceProviderSection raw credential review reachability', () => {
       selectedSource: 'savedSecret' as const,
       expectedSavedSecretRawReviewGrants: 1,
       expectedSourceSelectors: 0,
-      expectedRawCredentialReviews: 0,
       expectedRawCopy: true,
     },
     {
@@ -360,16 +356,14 @@ describe('VoiceProviderSection raw credential review reachability', () => {
       selectedSource: 'savedSecret' as const,
       expectedSavedSecretRawReviewGrants: 1,
       expectedSourceSelectors: 1,
-      expectedRawCredentialReviews: 0,
       expectedRawCopy: true,
     },
-  ])('renders review only when the selected $label source needs approval', async ({
+  ])('asks no approval for the person\'s own $label selection', async ({
     pluginId,
     sources,
     selectedSource,
     expectedSavedSecretRawReviewGrants,
     expectedSourceSelectors,
-    expectedRawCredentialReviews,
     expectedRawCopy,
   }) => {
     const fixture = await activateRawCredentialOnlyProvider(pluginId, sources);
@@ -433,7 +427,7 @@ describe('VoiceProviderSection raw credential review reachability', () => {
     const savedSecretTestId = `settings.voice.externalCredential.${encodeURIComponent(fixture.providerId)}.${fixture.declaration.credentials?.slot.id}`;
     const reviewTestId = selectedSource === 'savedSecret' ? `${savedSecretTestId}-raw-credential-access`
       : `settings.voice.externalCredential.${encodeURIComponent(fixture.providerId)}.rawAccess`;
-    expect(screen.findHostByTestId(reviewTestId) !== null).toBe(expectedRawCredentialReviews > 0);
+    expect(screen.findHostByTestId(reviewTestId) === null).toBe(true);
     const savedSecretEntries = tree.findAllByType(VoiceCredentialItem).filter(
       (item) => item.props.testID === savedSecretTestId,
     );

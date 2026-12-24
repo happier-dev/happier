@@ -3,7 +3,6 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
   accountSettingsParse,
   PluginInstallReviewPrincipalDigestSchema,
-  type PluginPermissionGrantListActionInputV1,
 } from '@happier-dev/protocol';
 import { ConnectedPurposeCatalogV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -122,7 +121,6 @@ describe('Voice client raw credential machine RPC', () => {
         headers: { authorization: `Bearer ${credentialRevision}` },
       };
     });
-    const listInputs: PluginPermissionGrantListActionInputV1[] = [];
 
     const principal = PluginInstallReviewPrincipalDigestSchema.parse('a'.repeat(64));
     const readSnapshot = () => ({
@@ -155,27 +153,7 @@ describe('Voice client raw credential machine RPC', () => {
         currentInstallReviewPrincipal: { readCurrent: async () => ({ digest: principal, presentation: null }) },
         readCurrentGrantAuthoritySource: async () => daemonGrantAuthority,
         grants: {
-          list: async (input) => {
-            listInputs.push(input);
-            return {
-              grants: [{
-                v: 1,
-                id: 'grant-1',
-                accountId: 'account-scope',
-                pluginId: contribution.pluginId,
-                capability: 'credentials.materialize.raw',
-                targetScope: { kind: 'account' },
-                subject: input.subject!,
-                authoritySource: daemonGrantAuthority,
-                status: 'active',
-                grantedByUserId: 'user-1',
-                grantedAt: 1,
-                createdAt: 1,
-                updatedAt: 1,
-              }],
-              pendingRequests: [],
-            };
-          },
+          list: async () => { throw new Error('an own account needs no approval'); },
         },
         getAccountSettingsSnapshot: readSnapshot,
       }),
@@ -190,10 +168,6 @@ describe('Voice client raw credential machine RPC', () => {
       materialization: { kind: 'httpHeaders', headers: { authorization: `Bearer ${revisionA}` } },
     });
     expect(materialize).toHaveBeenCalledTimes(1);
-    expect(listInputs.at(-1)).toMatchObject({
-      pluginId: contribution.pluginId,
-      subject: { contribution },
-    });
     expect(fixture.registry.resolveVoiceProviderRuntimeLifecycle?.(contribution)?.isCurrent()).toBe(true);
 
     const materializeRaw = handlers.get(

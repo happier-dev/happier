@@ -87,7 +87,6 @@ import {
 } from '@/voice/credentials/sourceEligibility';
 import { getConnectedAccountAuthentication } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { VoiceCredentialItem } from '@/voice/credentials/CredentialItem';
-import { VoiceRawCredentialAccessReview } from '@/voice/credentials/VoiceRawCredentialAccessReview';
 import { useSavedSecretReferenceResolver } from '@/components/secrets/useSavedSecretCatalog';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 import { useVoiceProviderDeclarationDemand } from '@/voice/registry/useVoiceProviderDeclarationDemand';
@@ -346,7 +345,6 @@ export function useVoiceConversationsReadinessModel(props: {
   selectedExternalHasConnectedAccount: boolean;
   selectedExternalCredentialAccessIsRaw: boolean;
   selectedExternalRawReviewGrants: ReturnType<typeof resolveSelectedVoiceCredentialRawGrants>[number][];
-  selectedExternalConnectedRawReviewEligible: boolean;
   selectedDeclarativeSettings: VoiceProviderRegistryEntry['providerSettings'];
   selectedDeclarativeSettingsSource: Exclude<VoiceProviderRegistryEntry['source'], { kind: 'built_in' }> | null;
   declarativeSettingsGroup: ResolvedPluginProjectionEditableSettingsGroup | null;
@@ -765,8 +763,6 @@ export function useVoiceConversationsReadinessModel(props: {
       })
     )).sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right))) : [];
   const selectedExternalCredentialAccessIsRaw = selectedExternalRawReviewGrants.length > 0;
-  const selectedExternalConnectedRawReviewEligible = selectedExternalSourceSelection?.kind === 'connectedAccount'
-    && selectedExternalRawReviewGrants.length > 0;
   const selectedDeclarativeSettingsRow = rows.find((row) => (
     row.providerId === voice.providerId
     && row.entry.kind === 'voice.conversation-provider.v1'
@@ -1060,7 +1056,7 @@ export function useVoiceConversationsReadinessModel(props: {
     checkedProviderResult, checkedReadinessRecoveryAction, checkedReadinessRevision, checkedReadiness,
     selectedExternalRow, selectedExternalDeclaration, selectedExternalCredentials, selectedExternalContribution,
     selectedExternalHasSavedSecret, selectedExternalHasConnectedAccount, selectedExternalCredentialAccessIsRaw,
-    selectedExternalRawReviewGrants, selectedExternalConnectedRawReviewEligible,
+    selectedExternalRawReviewGrants,
     selectedDeclarativeSettings, selectedDeclarativeSettingsSource, declarativeSettingsGroup, selectedDeclarativeConfig,
     selectedDeclarativeSettingsRow, localizePluginText, writeExternalSetting,
     selectedProviderRow, selectedUnavailableProvider, localAdapterSettings, selectedSpeechProviderIds,
@@ -1161,7 +1157,7 @@ export function VoiceProviderSection(props: Parameters<typeof useVoiceConversati
     checkedProviderResult, checkedReadinessRevision, checkedReadiness,
     selectedExternalRow, selectedExternalDeclaration, selectedExternalCredentials, selectedExternalContribution,
     selectedExternalHasSavedSecret, selectedExternalHasConnectedAccount, selectedExternalCredentialAccessIsRaw,
-    selectedExternalRawReviewGrants, selectedExternalConnectedRawReviewEligible,
+    selectedExternalRawReviewGrants,
     selectedDeclarativeSettings, selectedDeclarativeSettingsSource, declarativeSettingsGroup, selectedDeclarativeConfig,
     selectedDeclarativeSettingsRow, localizePluginText, writeExternalSetting, selectedUnavailableProvider,
   } = useVoiceConversationsReadinessModel({ ...props, autoCheckReadiness: 'provider' });
@@ -1394,14 +1390,6 @@ export function VoiceProviderSection(props: Parameters<typeof useVoiceConversati
               ? selectedExternalRawReviewGrants
               : undefined}
           />}
-          {selectedExternalHasSavedSecret || !selectedExternalConnectedRawReviewEligible ? null : selectedExternalRawReviewGrants.map((rawGrant, index) => (
-            <VoiceRawCredentialAccessReview
-              key={JSON.stringify(rawGrant)}
-              contribution={selectedExternalContribution}
-              rawGrant={rawGrant}
-              testID={`settings.voice.externalCredential.${encodeURIComponent(selectedExternalRow.providerId)}.rawAccess${index === 0 ? '' : `.${index}`}`}
-            />
-          ))}
         </ItemGroup>
       )}
       {!selectedDeclarativeSettings

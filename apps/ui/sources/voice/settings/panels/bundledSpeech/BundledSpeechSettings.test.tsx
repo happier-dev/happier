@@ -1593,8 +1593,8 @@ describe('BundledSpeechSettings', () => {
       rawAccessReviews: rendered.tree.root.findAllByType(VoiceRawCredentialAccessReview).length,
     });
     await waitForTestEvent(rendered.tree.subscribe, sourceControls,
-      controls => controls.sourceSelectors === 1 && controls.savedSecretEditors === 0 && controls.rawAccessReviews === 1);
-    expect(sourceControls()).toEqual({ sourceSelectors: 1, savedSecretEditors: 0, rawAccessReviews: 1 });
+      controls => controls.sourceSelectors === 1 && controls.savedSecretEditors === 0);
+    expect(sourceControls()).toEqual({ sourceSelectors: 1, savedSecretEditors: 0, rawAccessReviews: 0 });
   });
 
   it('passes the exact selected SavedSecret speech grant through the canonical credential item', async () => {

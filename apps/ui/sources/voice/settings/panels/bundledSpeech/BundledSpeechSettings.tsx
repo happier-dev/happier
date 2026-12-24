@@ -17,7 +17,6 @@ import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { bundledSpeechDaemonClient } from '@/voice/credentials/bundledSpeechClient';
 import { VoiceCredentialItem } from '@/voice/credentials/CredentialItem';
-import { VoiceRawCredentialAccessReview } from '@/voice/credentials/VoiceRawCredentialAccessReview';
 import { sendsSpeechKeyOverPlainNetwork } from './speechEndpointAddress';
 import { useVoiceExecutionMachinePresentation } from '@/voice/credentials/useExecutionMachinePresentation';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
@@ -225,20 +224,14 @@ function BundledSpeechSettings(props: Readonly<{
     : credentialHasSavedSecret
       ? ({ kind: 'savedSecret' } as const)
       : null;
-  const selectedRawSpeechGrants = speechDeclaration
-    && selectedCredentialSource
+  // Only a Saved Secret can belong to somebody else; the person's own account needs no approval.
+  const selectedSavedSecretRawSpeechGrants = speechDeclaration && selectedCredentialSource?.kind === 'savedSecret'
     ? resolveSelectedVoiceCredentialRawGrants({
         declaration: speechDeclaration,
         contribution: props.descriptor.contribution,
         selection: selectedCredentialSource,
         access: { realm: 'daemon', phase: 'speech' },
       })
-    : [];
-  const selectedSavedSecretRawSpeechGrants = selectedCredentialSource?.kind === 'savedSecret'
-    ? selectedRawSpeechGrants
-    : [];
-  const selectedConnectedAccountRawSpeechGrants = selectedCredentialSource?.kind === 'connectedAccount'
-    ? selectedRawSpeechGrants
     : [];
   const onCredentialStatusChanged = React.useCallback((status: Readonly<{
     exists: boolean;
@@ -323,14 +316,6 @@ function BundledSpeechSettings(props: Readonly<{
         onStatusChanged={onCredentialStatusChanged}
         onChanged={() => setCatalogRefreshRevision((current) => current + 1)}
       /> : null}
-      {selectedConnectedAccountRawSpeechGrants.map((rawGrant, index) => (
-        <VoiceRawCredentialAccessReview
-          key={JSON.stringify(rawGrant)}
-          contribution={props.descriptor.contribution}
-          rawGrant={rawGrant}
-          testID={`settings.voice.speechCredential.${encodeURIComponent(props.descriptor.providerId)}.rawAccess${index === 0 ? '' : `.${index}`}`}
-        />
-      ))}
       {props.descriptor.fields.map((field) => {
         if (props.hideLanguage && field.kind === 'language') return null;
         const rendered = (() => {

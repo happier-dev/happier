@@ -146,15 +146,15 @@ function snapshot(params: Readonly<{
   groupId?: string;
   unrelatedVoiceProvider?: boolean;
   sharedSecret?: boolean;
+  sharedResourceId?: string;
   sharedRelationship?: 'owner' | 'recipient';
 }> = {}): ActiveAccountSettingsSnapshot {
   const accountId = params.accountId ?? 'account-a';
   const source = params.source ?? 'connectedAccount';
   const secretId = params.secretId ?? 'saved-secret';
   const sharedSecret = params.sharedSecret === true;
-  const effectiveSecretId = sharedSecret
-    ? 'happier:shared-secret:v1:resource_plugin_voice'
-    : secretId;
+  const resourceId = sharedSecret ? params.sharedResourceId ?? 'resource_plugin_voice' : secretId;
+  const name = sharedSecret ? 'Shared plugin Voice key' : 'Voice API key';
   return {
     source: 'network',
     scopeKey: params.scopeKey ?? 'account-scope',
@@ -166,43 +166,35 @@ function snapshot(params: Readonly<{
         target: params.groupId ? { kind: 'group', service, groupId: params.groupId }
           : { kind: 'account', account: { service, accountId } } }] : [],
     } } },
-    ...(sharedSecret ? {
-      savedSecretResources: [{
-        resourceId: 'resource_plugin_voice',
-        relationship: params.sharedRelationship ?? 'recipient',
-        ownerAccountId: 'owner-account',
-        displayName: 'Shared plugin Voice key',
-        kind: 'apiKey',
-        encryptionMode: 'plain',
-        revision: 1,
-        storedContent: sealSavedSecretResourceStoredContentV1({
-          resourceId: 'resource_plugin_voice',
-          mode: 'plain',
-          content: {
-            v: 1,
-            name: 'Shared plugin Voice key',
-            kind: 'apiKey',
-            value: 'shared-plugin-raw',
-          },
-        }),
-        materialStatus: 'ready',
-      }],
-    } : {}),
+    savedSecretCatalogState: 'ready',
+    savedSecretResources: params.includeSecret === false ? [] : [{
+      resourceId,
+      relationship: sharedSecret ? params.sharedRelationship ?? 'recipient' : 'owner',
+      ownerAccountId: 'owner-account',
+      displayName: name,
+      kind: 'apiKey',
+      encryptionMode: 'plain',
+      revision: params.secretUpdatedAt ?? 1,
+      storedContent: sealSavedSecretResourceStoredContentV1({
+        resourceId,
+        mode: 'plain',
+        content: {
+          v: 1,
+          name,
+          kind: 'apiKey',
+          value: params.secret ?? (sharedSecret ? 'shared-plugin-raw' : 'saved-secret-raw'),
+        },
+      }),
+      materialStatus: 'ready',
+    }],
     settings: {
-      secrets: params.includeSecret === false || sharedSecret ? [] : [{
-        id: secretId,
-        name: 'Voice API key',
-        kind: 'apiKey',
-        encryptedValue: { _isSecretValue: true, value: params.secret ?? 'saved-secret-raw' },
-        createdAt: 1,
-        updatedAt: params.secretUpdatedAt ?? 1,
-      }],
+      secrets: [],
       voiceSettingsV1: {
         credentialBindings: [{
           contribution,
           credentialSlotId: 'api_key',
           credentialSource: { kind: source },
-          credentialBindings: { account: { api_key: effectiveSecretId } },
+          credentialBindings: { account: { api_key: `happier:shared-secret:v1:${resourceId}` } },
         }],
         ...(params.unrelatedVoiceProvider
           ? {
@@ -217,6 +209,11 @@ function snapshot(params: Readonly<{
       },
     } as never,
   };
+}
+
+function unselectedSnapshot(): ActiveAccountSettingsSnapshot {
+  return { ...snapshot(), connectedPurposeCatalog: { status: 'ready', revision: 2,
+    record: { key: 'purposes', value: { v: 1, bindings: [] } } } };
 }
 
 function deferred<T>() {
@@ -466,7 +463,7 @@ describe('plugin raw credential materializer', () => {
       });
     }
     expect(personal.listInputs).toHaveLength(0);
-    personal.setSnapshot(snapshot());
+    personal.setSnapshot(unselectedSnapshot());
     await expect(personal.materializer.materialize(connectedHeaderRequest)).rejects.toMatchObject({
       code: 'plugin_voice_credential_access_unavailable',
     });
@@ -478,6 +475,32 @@ describe('plugin raw credential materializer', () => {
     await expect(ownedResource.materializer.materialize({ kind: 'environment', keys: ['VOICE_TOKEN'] }))
       .resolves.toEqual({ kind: 'environment', env: { VOICE_TOKEN: 'shared-plugin-raw' } });
     expect(ownedResource.listInputs).toHaveLength(0);
+  });
+
+  it.each([
+    { source: 'account', initialSnapshot: snapshot() },
+    { source: 'group', initialSnapshot: snapshot({ groupId: 'speech-group-g' }), resolvedGroupAccountId: 'account-a' },
+  ])('treats selecting an own Connected Account as the grant: $source', async ({ source: _source, ...input }) => {
+    const own = createHarness(input);
+    own.setGrantActive(false);
+    expect(await own.materializer.inspectAuthorization(connectedHeaderRequest)).toMatchObject({ grantRequirement: 'linked' });
+    await expect(own.materializer.materialize(connectedHeaderRequest)).resolves.toEqual({
+      kind: 'httpHeaders', headers: { authorization: 'Bearer connected:account-a' },
+    });
+    expect(own.listInputs).toHaveLength(0);
+  });
+
+  it('refuses an account shared by a Team even with an approval', async () => {
+    const own = snapshot();
+    const team = createHarness({ initialSnapshot: { ...own, connectedPurposeCatalog: { status: 'ready', revision: 1,
+      record: { key: 'purposes', value: { v: 1, bindings: [], teamResourceSelections: [{
+        purpose: { consumer: contribution, purpose: 'voice.speech' }, teamId: 'team-a',
+        selection: { source: 'team_resource', resourceId: 'resource-a', deliveryMode: 'direct',
+          disclosedMember: { service, accountId: 'account-of-a-colleague' } },
+      }] } } } } });
+    await expect(team.materializer.materialize(connectedHeaderRequest)).rejects.toMatchObject({
+      code: 'plugin_voice_credential_access_unavailable',
+    });
   });
 
   it('keeps the custodian approval for a Saved Secret owned by another person', async () => {
@@ -537,62 +560,50 @@ describe('plugin raw credential materializer', () => {
   });
 
   it('lets one approval cover every own Machine and installation of the Account without a new grant request', async () => {
-    const approved = createHarness();
+    const initialSnapshot = snapshot({ source: 'savedSecret', sharedSecret: true });
+    const approved = createHarness({ initialSnapshot });
     const inspection = await approved.materializer.inspectAuthorization(connectedHeaderRequest);
     expect(inspection.authoritySource).toEqual(machineA);
     await expect(approved.materializer.materialize(connectedHeaderRequest)).resolves.toEqual({
       kind: 'httpHeaders',
-      headers: { authorization: 'Bearer connected:account-a' },
+      headers: { authorization: 'shared-plugin-raw' },
     });
 
     // Same Account, same plugin, same settings, same subject - another own Machine.
     const otherMachine = createHarness({
+      initialSnapshot,
       grantSubject: inspection.subject,
       grantAuthoritySource: machineA,
       currentAuthoritySource: machineB,
     });
     await expect(otherMachine.materializer.materialize(connectedHeaderRequest)).resolves.toEqual({
       kind: 'httpHeaders',
-      headers: { authorization: 'Bearer connected:account-a' },
+      headers: { authorization: 'shared-plugin-raw' },
     });
     expect(otherMachine.listInputs).toHaveLength(1);
 
     // Same machine, the approved installation replaced by a new one.
     const replacedInstallation = createHarness({
+      initialSnapshot,
       grantSubject: inspection.subject,
       grantAuthoritySource: machineA,
       currentAuthoritySource: replacedInstallationOnMachineA,
     });
     await expect(replacedInstallation.materializer.materialize(connectedHeaderRequest)).resolves.toEqual({
       kind: 'httpHeaders',
-      headers: { authorization: 'Bearer connected:account-a' },
+      headers: { authorization: 'shared-plugin-raw' },
     });
 
     // A grant approved on another own Machine is used here too.
     const foreignGrant = createHarness({
+      initialSnapshot,
       grantSubject: inspection.subject,
       grantAuthoritySource: machineB,
       currentAuthoritySource: machineA,
     });
     await expect(foreignGrant.materializer.materialize(connectedHeaderRequest)).resolves.toEqual({
       kind: 'httpHeaders',
-      headers: { authorization: 'Bearer connected:account-a' },
-    });
-
-    // The same Account-wide rule holds for a SavedSecret disclosure.
-    const savedApproved = createHarness({ initialSnapshot: snapshot({ source: 'savedSecret' }) });
-    const savedInspection = await savedApproved.materializer.inspectAuthorization(connectedHeaderRequest);
-    await expect(savedApproved.materializer.materialize(connectedHeaderRequest)).resolves.toEqual({
-      kind: 'httpHeaders', headers: { authorization: 'saved-secret-raw' },
-    });
-    const savedOtherMachine = createHarness({
-      initialSnapshot: snapshot({ source: 'savedSecret' }),
-      grantSubject: savedInspection.subject,
-      grantAuthoritySource: machineA,
-      currentAuthoritySource: machineB,
-    });
-    await expect(savedOtherMachine.materializer.materialize(connectedHeaderRequest)).resolves.toEqual({
-      kind: 'httpHeaders', headers: { authorization: 'saved-secret-raw' },
+      headers: { authorization: 'shared-plugin-raw' },
     });
   });
 
@@ -606,99 +617,24 @@ describe('plugin raw credential materializer', () => {
     });
   });
 
-  it('does not let a raw-credential grant follow selected authority and does follow authority-neutral code updates', async () => {
-    const approved = createHarness();
+  it('does not let an approval follow another selected Saved Secret of another person', async () => {
+    const approved = createHarness({ initialSnapshot: snapshot({ source: 'savedSecret', sharedSecret: true }) });
     const inspection = await approved.materializer.inspectAuthorization(connectedHeaderRequest);
 
-    const retained = createHarness({ grantSubject: inspection.subject });
+    const retained = createHarness({
+      initialSnapshot: snapshot({ source: 'savedSecret', sharedSecret: true, settingsVersion: 2 }),
+      grantSubject: inspection.subject,
+    });
     await expect(retained.materializer.materialize(connectedHeaderRequest)).resolves.toEqual({
-      kind: 'httpHeaders',
-      headers: { authorization: 'Bearer connected:account-a' },
+      kind: 'httpHeaders', headers: { authorization: 'shared-plugin-raw' },
     });
 
-    const accountTurnover = createHarness({
-      initialSnapshot: snapshot({ accountId: 'account-b' }),
+    const otherSecret = createHarness({
+      initialSnapshot: snapshot({ source: 'savedSecret', sharedSecret: true, sharedResourceId: 'resource_other' }),
       grantSubject: inspection.subject,
     });
-    await expect(accountTurnover.materializer.materialize(connectedHeaderRequest)).rejects.toMatchObject({
+    await expect(otherSecret.materializer.materialize(connectedHeaderRequest)).rejects.toMatchObject({
       code: 'plugin_voice_credential_access_unavailable',
-    });
-
-    const directAccountToGroup = createHarness({
-      initialSnapshot: snapshot({ groupId: 'speech-group-g' }),
-      resolvedGroupAccountId: 'account-a',
-      grantSubject: inspection.subject,
-    });
-    await expect(directAccountToGroup.materializer.materialize(connectedHeaderRequest)).rejects.toMatchObject({
-      code: 'plugin_voice_credential_access_unavailable',
-    });
-
-    const groupApproved = createHarness({
-      initialSnapshot: snapshot({ groupId: 'speech-group-g' }),
-      resolvedGroupAccountId: 'account-a',
-    });
-    const groupInspection = await groupApproved.materializer.inspectAuthorization(connectedHeaderRequest);
-    const groupToOtherGroup = createHarness({
-      initialSnapshot: snapshot({ groupId: 'speech-group-h' }),
-      resolvedGroupAccountId: 'account-a',
-      grantSubject: groupInspection.subject,
-    });
-    await expect(groupToOtherGroup.materializer.materialize(connectedHeaderRequest)).rejects.toMatchObject({
-      code: 'plugin_voice_credential_access_unavailable',
-    });
-    const groupTurnover = createHarness({
-      initialSnapshot: snapshot({ groupId: 'speech-group-g' }),
-      resolvedGroupAccountId: 'account-b',
-      grantSubject: groupInspection.subject,
-    });
-    await expect(groupTurnover.materializer.materialize(connectedHeaderRequest)).rejects.toMatchObject({
-      code: 'plugin_voice_credential_access_unavailable',
-    });
-
-    const savedApproved = createHarness({
-      initialSnapshot: snapshot({
-        source: 'savedSecret',
-        scopeKey: 'account-a',
-        secretId: 'saved-secret-a',
-        secret: 'old-value',
-      }),
-    });
-    const savedInspection = await savedApproved.materializer.inspectAuthorization(connectedHeaderRequest);
-    const savedTurnover = createHarness({
-      initialSnapshot: snapshot({
-        source: 'savedSecret',
-        scopeKey: 'account-a',
-        secretId: 'saved-secret-b',
-        secret: 'new-value',
-      }),
-      grantSubject: savedInspection.subject,
-    });
-    // Selecting another of one's own Saved Secrets is a new link, so a new grant.
-    await expect(savedTurnover.materializer.materialize(connectedHeaderRequest)).resolves.toEqual({
-      kind: 'httpHeaders', headers: { authorization: 'new-value' },
-    });
-
-    const rotatedSavedCredential = createHarness({
-      initialSnapshot: snapshot({
-        source: 'savedSecret',
-        scopeKey: 'account-a',
-        secretId: 'saved-secret-a',
-        secret: 'rotated-value',
-        settingsVersion: 2,
-      }),
-      grantSubject: savedInspection.subject,
-    });
-    await expect(rotatedSavedCredential.materializer.materialize(connectedHeaderRequest)).resolves.toEqual({
-      kind: 'httpHeaders',
-      headers: { authorization: 'rotated-value' },
-    });
-
-    const generationTurnover = createHarness({
-      grantSubject: inspection.subject,
-    });
-    await expect(generationTurnover.materializer.materialize(connectedHeaderRequest)).resolves.toEqual({
-      kind: 'httpHeaders',
-      headers: { authorization: 'Bearer connected:account-a' },
     });
   });
 
@@ -767,20 +703,6 @@ describe('plugin raw credential materializer', () => {
       kind: 'httpHeaders',
       headers: { authorization: 'Bearer connected:account-a' },
     });
-    expect(harness.listInputs.at(-1)).toMatchObject({
-      pluginId: contribution.pluginId,
-      capability: 'credentials.materialize.raw',
-      targetScope: { kind: 'account' },
-      subject: {
-        kind: 'credential_access_disclosure',
-        contribution,
-        credentialSlotId: 'api_key',
-        purpose: 'voice.speech',
-      },
-    });
-    expect(harness.listInputs.at(-1)?.subject).toMatchObject({
-      accessDeclarationDigest: expect.stringMatching(/^[a-f0-9]{64}$/u),
-    });
   });
 
   it('waits for canonical Account Settings readiness before the initial credential admission', async () => {
@@ -800,12 +722,16 @@ describe('plugin raw credential materializer', () => {
     expect(ensureAccountSettingsSnapshot).toHaveBeenCalledTimes(1);
   });
 
-  it('admits each acquisition once: one selected-source read, one installation read and one grant list', async () => {
-    for (const source of ['connectedAccount', 'savedSecret'] as const) {
+  it('admits each acquisition once: one selected-source read, one installation read and a grant list only for another person\'s key', async () => {
+    for (const { label, source, sharedSecret } of [
+      { label: 'own account', source: 'connectedAccount', sharedSecret: false },
+      { label: 'own key', source: 'savedSecret', sharedSecret: false },
+      { label: 'another person\'s key', source: 'savedSecret', sharedSecret: true },
+    ] as const) {
       let snapshotReads = 0;
       let authorityReads = 0;
       let homeAdmissions = 0;
-      let current = snapshot({ source });
+      let current = snapshot({ source, sharedSecret });
       const harness = createHarness({
         initialSnapshot: current,
         afterSnapshotRead() { snapshotReads += 1; },
@@ -819,21 +745,20 @@ describe('plugin raw credential materializer', () => {
         },
       });
 
-      await expect(harness.materializer.materialize(connectedHeaderRequest), source).resolves.toMatchObject({
+      await expect(harness.materializer.materialize(connectedHeaderRequest), label).resolves.toMatchObject({
         kind: 'httpHeaders',
       });
 
-      // An own Saved Secret's link is its grant; the list remains for other sources.
-      expect(harness.listInputs, source).toHaveLength(source === 'savedSecret' ? 0 : 1);
-      expect(authorityReads, source).toBe(1);
+      expect(harness.listInputs, label).toHaveLength(sharedSecret ? 1 : 0);
+      expect(authorityReads, label).toBe(1);
       // A Saved Secret value is read once more, from the Home-admitted snapshot.
-      expect(snapshotReads, source).toBe(source === 'savedSecret' ? 2 : 1);
-      expect(homeAdmissions, source).toBe(source === 'savedSecret' ? 1 : 0);
-      current = snapshot({ source });
+      expect(snapshotReads, label).toBe(source === 'savedSecret' ? 2 : 1);
+      expect(homeAdmissions, label).toBe(source === 'savedSecret' ? 1 : 0);
+      current = snapshot({ source, sharedSecret });
     }
   });
 
-  it('lets an admitted acquisition finish after revocation and refuses the next acquisition', async () => {
+  it('lets an admitted acquisition finish after the account is unselected and refuses the next acquisition', async () => {
     const started = deferred<void>();
     const release = deferred<void>();
     let calls = 0;
@@ -857,7 +782,7 @@ describe('plugin raw credential materializer', () => {
 
     const admitted = raw.materialize(connectedHeaderRequest);
     await started.promise;
-    harness.setGrantActive(false);
+    harness.setSnapshot(unselectedSnapshot());
     harness.setGenerationCurrent(false);
     invocationCurrent = false;
     release.resolve();
@@ -1391,47 +1316,22 @@ describe('plugin raw credential materializer', () => {
     }
   });
 
-  it('keeps a Connected Account grant across unrelated Account Settings mutations and refuses moved selections at the next admission', async () => {
-    const approved = createHarness({ initialSnapshot: snapshot({ source: 'connectedAccount' }) });
-    const inspection = await approved.materializer.inspectAuthorization(connectedHeaderRequest);
-    const replacementCases = [{
-      label: 'unrelated Account Settings mutation',
-      next: snapshot({
-        source: 'connectedAccount',
-        settingsVersion: 2,
-        unrelatedVoiceProvider: true,
-      }),
-      allowed: true,
-    }, {
-      label: 'selected account change',
-      next: snapshot({ source: 'connectedAccount', accountId: 'account-b', settingsVersion: 2 }),
-      allowed: false,
-    }, {
-      label: 'selected source change',
-      next: snapshot({ source: 'savedSecret', sharedSecret: true, settingsVersion: 2 }),
-      allowed: false,
-    }] as const;
-
-    for (const replacement of replacementCases) {
-      const harness = createHarness({
-        initialSnapshot: snapshot({ source: 'connectedAccount' }),
-        grantSubject: inspection.subject,
+  it('follows a newly selected own account without asking and asks for a newly selected key of another person', async () => {
+    const harness = createHarness({ initialSnapshot: snapshot() });
+    harness.setGrantActive(false);
+    for (const [next, authorization] of [
+      [snapshot({ settingsVersion: 2, unrelatedVoiceProvider: true }), 'Bearer connected:account-a'],
+      [snapshot({ accountId: 'account-b', settingsVersion: 2 }), 'Bearer connected:account-b'],
+    ] as const) {
+      harness.setSnapshot(next);
+      await expect(harness.materializer.materialize(connectedHeaderRequest)).resolves.toEqual({
+        kind: 'httpHeaders', headers: { authorization },
       });
-      await expect(harness.materializer.materialize(connectedHeaderRequest), replacement.label).resolves.toEqual({
-        kind: 'httpHeaders', headers: { authorization: 'Bearer connected:account-a' },
-      });
-      harness.setSnapshot(replacement.next);
-      const next = harness.materializer.materialize(connectedHeaderRequest);
-      if (replacement.allowed) {
-        await expect(next, replacement.label).resolves.toEqual({
-          kind: 'httpHeaders', headers: { authorization: 'Bearer connected:account-a' },
-        });
-      } else {
-        await expect(next, replacement.label).rejects.toMatchObject({
-          code: 'plugin_voice_credential_access_unavailable',
-        });
-      }
     }
+    harness.setSnapshot(snapshot({ source: 'savedSecret', sharedSecret: true, settingsVersion: 2 }));
+    await expect(harness.materializer.materialize(connectedHeaderRequest)).rejects.toMatchObject({
+      code: 'plugin_voice_credential_access_unavailable',
+    });
   });
 
   it('rejects in-flight SavedSecret raw materialization after logout and same-Account reentry', async () => {

@@ -6,7 +6,7 @@ import type { StoredCredentials } from '@/persistence';
 import { createAccountLifetimePluginPermissionGrantListReader } from '@/plugins/runtime/lifecycle/permissions/pluginPermissionGrantListReader';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { admitPluginCredentialGrant, credentialApprovalRequired, savedSecretCredentialGrantRequirement } from './credentialGrantAdmission';
+import { admitPluginCredentialGrant, credentialApprovalRequired, credentialGrantRequirement } from './credentialGrantAdmission';
 import { createPluginRawCredentialAuthorizationInspector, type CurrentPluginPermissionGrantAuthoritySourceReader, type PluginPermissionGrantListReader } from './rawCredentialMaterializer';
 import { createRegistryInstallReviewPrincipalReader } from './registryInstallReviewPrincipalReader';
 
@@ -38,7 +38,7 @@ export async function admitMediatedSavedSecretCredential(input: Readonly<{
   admission?: MediatedCredentialAdmission;
   grantContext?: MediatedCredentialGrantContext;
 }>): Promise<void> {
-  if (savedSecretCredentialGrantRequirement(input.relationship === 'owner') === 'linked') return;
+  if (credentialGrantRequirement(input.relationship === 'owner') === 'linked') return;
   const admission = input.admission;
   if (!admission?.realm) throw credentialApprovalRequired();
   const realm = admission.realm;

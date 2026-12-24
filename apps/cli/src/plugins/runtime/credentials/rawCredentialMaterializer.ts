@@ -31,7 +31,7 @@ import { refreshSavedSecretCatalogForOperation, savedSecretOperationAdmissionSta
 import { acquireSavedSecretMaterializerForOperation, SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
 import type { TargetSecretSourcesV1 } from '@/plugins/runtime/lifecycle/contributions/targetSecretSources';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { admitPluginCredentialGrant, savedSecretCredentialGrantRequirement } from './credentialGrantAdmission';
+import { admitPluginCredentialGrant, credentialGrantRequirement } from './credentialGrantAdmission';
 import type { PluginPermissionGrantListReader } from '@/plugins/runtime/lifecycle/permissions/pluginPermissionGrantListReader';
 
 type VoiceRawCredentialMaterializationRequest = Parameters<
@@ -162,6 +162,8 @@ type DeclarationAuthority = Readonly<{
 
 type SelectedSource = Readonly<{
   source: VoiceCredentialSource;
+  /** Whether the person selected a credential of their own; the selection is then its approval. */
+  ownedByRequester: boolean;
   qualifiedConnectedAccountService: PluginContributionIdentityV1 | null;
   expectedConnectedAccount: QualifiedConnectedAccountRef | null;
   savedSecretCustody: Readonly<{
@@ -171,7 +173,6 @@ type SelectedSource = Readonly<{
     lifetimeToken: number;
     secretRef: string;
     fingerprint: string;
-    ownedByRequester: boolean;
     /** Opaque, source-neutral callback receipt; never carries secret material. */
     callbackCredentialRevision: ConnectedServiceCredentialRevisionV1;
   }> | null;
@@ -617,6 +618,7 @@ async function selectedSourceFromSnapshot(
     });
     return Object.freeze({
       source,
+      ownedByRequester: savedSecret.relationship === 'owner',
       qualifiedConnectedAccountService: null,
       expectedConnectedAccount: null,
       savedSecretCustody: Object.freeze({
@@ -624,7 +626,6 @@ async function selectedSourceFromSnapshot(
         lifetimeToken: accountSettingsLifetimeToken,
         secretRef: resolved.savedSecret.secretId,
         fingerprint: savedSecret.fingerprint,
-        ownedByRequester: savedSecret.relationship === 'owner',
         callbackCredentialRevision: savedSecretCallbackCredentialRevision({
           selectedAuthorityDigest: selectedAuthority,
           fingerprint: savedSecret.fingerprint,
@@ -688,6 +689,9 @@ async function selectedSourceFromSnapshot(
   }
   return Object.freeze({
     source,
+    // An `account` or `group` selection names only accounts this Account holds.
+    // A Team's account is stored as a separate selection and refused by `getBinding` above.
+    ownedByRequester: true,
     qualifiedConnectedAccountService,
     expectedConnectedAccount: effectiveAccount.data,
     savedSecretCustody: null,
@@ -966,7 +970,7 @@ async function inspectCurrentAuthorization(
       targetScope: ACCOUNT_TARGET_SCOPE,
       subject,
       authoritySource: authorization.authoritySource,
-      grantRequirement: savedSecretCredentialGrantRequirement(firstSelected.savedSecretCustody?.ownedByRequester === true),
+      grantRequirement: credentialGrantRequirement(firstSelected.ownedByRequester),
       disclosures: exactDisclosureRows(
         input.binding.manifest.id,
         firstSelected.source,
@@ -1086,7 +1090,7 @@ export function createPluginRawCredentialMaterializer(input: Readonly<{
       request,
       admitSavedSecretOperation,
     );
-    // Owner ruling 2026-10-31: selecting one's own Saved Secret is the approval,
+    // Owner ruling 2026-10-31: selecting one's own key or account is the approval,
     // decided by the link read above. Someone else's secret keeps their approval.
     await admitPluginCredentialGrant({ inspection: inspected.inspection,
       caller: caller.data, grants: input.grants, signal });

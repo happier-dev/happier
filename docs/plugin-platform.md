@@ -2007,14 +2007,14 @@ proposal-only length or collection caps. `reviews.comments.list` accepts indepen
 The shared transport applies both after opening comment content and binds them
 to the continuation cursor; neither filter is forwarded to the Home candidate read.
 
-Linking or selecting one's own Saved Secret for a plugin or Setting is the
-approval for that plugin's `credentials.materialize.raw` use. The materializer
+Linking or selecting one's own Saved Secret or Connected Account for a plugin or
+Setting is the approval for that plugin's `credentials.materialize.raw` use. The materializer
 reads the link and lists no permission grant, so built-in and external plugins
 behave identically and a personal secret works offline after admission.
 Inspection reports this as `grantRequirement: 'linked'`. Unlinking applies at the
-next acquisition. A Saved Secret owned by another person, a resource row that
-does not name the reader as owner, and a Connected Account keep
-`approval_required` and the grant list.
+next acquisition. A Saved Secret owned by another person, or a resource row that
+does not name the reader as owner, keeps `approval_required` and the grant list.
+A Team's Connected Account is a separate selection and is refused here.
 
 Host-mediated Voice acquisition consumes that same custodian grant record for
 the selected Saved Secret and declared recipient header tuple. The existing

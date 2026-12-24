@@ -6,7 +6,8 @@ import { evaluatePluginPermissionGrant } from '@/plugins/runtime/lifecycle/permi
 import type { PluginPermissionGrantListReader } from '@/plugins/runtime/lifecycle/permissions/pluginPermissionGrantListReader';
 import type { PluginRawCredentialAuthorizationInspection } from './rawCredentialMaterializer';
 
-export function savedSecretCredentialGrantRequirement(ownedByRequester: boolean): 'linked' | 'approval_required' {
+/** Selecting one's own Saved Secret or Connected Account is its approval; another person's keeps one. */
+export function credentialGrantRequirement(ownedByRequester: boolean): 'linked' | 'approval_required' {
   return ownedByRequester ? 'linked' : 'approval_required';
 }
 
