@@ -48,7 +48,7 @@ export async function addHomeHealthCheck(params: Readonly<{
         }
     };
     try {
-        const outcome = await setHealthCheckMonitorPlacement({ scope: lifetime.scope, offer, placement: 'home', seed: {
+        const outcome = await setHealthCheckMonitorPlacement({ lifetime, offer, placement: 'home', seed: {
             placement: 'new', automationId, triggerId, check,
             create: async () => {
                 saving = true;

@@ -19,6 +19,7 @@ import {
 } from '@/dev/testkit/harness/providerSettingsHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createWorkflowAutomationHttpBoundary } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
+import { formatServiceCheckMoment } from './formatServiceCheckMoment';
 
 const routerMock = await vi.hoisted(async () =>
   (await import('@/dev/testkit/mocks/router')).createExpoRouterMock());
@@ -38,6 +39,9 @@ await import('@/sync/ops/actions/defaultActionExecutor');
 const { storage } = await import('@/sync/domains/state/storage');
 const { MonitoringScreen } = await import('@/components/monitoring/MonitoringScreen');
 await import('./HomeCheckSheet');
+const { ServiceCheckPage } = await import('./ServiceCheckPage');
+const { buildServiceCheckHref } = await import('./deploymentNavigation');
+const { TriggerPluginEventRows } = await import('@/components/workflows/triggers/TriggerPluginEventRows');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 const { InboxArtifactSourceBoundary } = await import('@/hooks/inbox/useInboxArtifactSource');
 const { resetAccountPlanResourceForTests } = await import('@/sync/domains/plans/accountPlanResource');
@@ -45,6 +49,7 @@ const { ModalProvider } = await import('@/modal');
 const { t } = await import('@/text');
 
 afterEach(async () => {
+  routerMock.resetParams();
   resetAccountPlanResourceForTests();
   standardCleanup();
   await account.reset();
@@ -54,6 +59,7 @@ afterEach(async () => {
 const PLACEMENT_PATH = '/v1/automations/home-monitor/placement';
 const ENDPOINT = 'https://storefront.example/health';
 const HOME = 'Fathom Cloud';
+const CHECKED_AT = Date.UTC(2026, 11, 20, 9, 5);
 const LIMITS = {
   sessionRetentionDays: 30, subagentRetentionDays: 7, toolOutputRetentionDays: 7, pinnedSessions: 3,
   artifactStorageBytes: null, includedManagedServers: 3, includedServerMonitors: 25,
@@ -82,17 +88,18 @@ const cloudComputer: WorkflowProjectTargetV1 = { machineId: laptop.id, directory
 
 type Automations = ReturnType<typeof createWorkflowAutomationHttpBoundary>;
 /** What the Home saves for a placement: the check as the Workflow's trigger, and the next revision of both. */
-function savePlacement({ rows }: Automations, request: HomeMonitorPlacementSetInputV1) {
+function savePlacement({ rows }: Automations, request: HomeMonitorPlacementSetInputV1, state: object = {}) {
   const row = rows.get(request.automationId);
   if (!row || request.placement !== 'server') throw new Error('Expected the saved Workflow a check is placed on');
   const templateVersion = row.templateVersion + 1;
   rows.set(row.id, AutomationDefinitionDetailSchema.parse({ ...row, templateVersion,
     executionRecipe: { ...row.executionRecipe, templateVersion },
-    triggers: [...row.triggers, { id: request.triggerId, enabled: true, revision: 0, createdAt: 1, updatedAt: 1, kind: 'pluginEvent',
+    triggers: [...row.triggers.filter(trigger => trigger.id !== request.triggerId), { id: request.triggerId, enabled: true,
+      revision: request.expectedRevision === null ? 0 : request.expectedRevision + 1, createdAt: 1, updatedAt: CHECKED_AT, kind: 'pluginEvent',
       eventRef: HOME_MONITOR_EVENT_REFS_V1.monitor, sourceSelectorId: '22222222-2222-4222-8222-222222222222', sourceContractVersion: 1,
       observation: { kind: 'checkpointedPull', watcher: null }, sourceStatus: null, sourceCatalogStatus: null,
       triggerDefinitionEnvelope: JSON.stringify(HomeMonitorStoredAutomationDefinitionV1Schema.parse({
-        v: 1, definition: request.definition, consecutiveFailures: 0 })) }] }));
+        v: 1, definition: request.definition, ...state })) }] }));
 }
 
 /** A person whose computers are all off opens Monitoring. */
@@ -257,6 +264,109 @@ describe('Add check while every computer is off', () => {
       for (const secret of ['storefront.example', '/repo']) expect(readable).not.toContain(secret);
     } finally {
       await view.screen.unmount();
+    }
+  });
+});
+
+describe('The page of a check the Home runs', () => {
+  /** The check a person added, as its page finds it once the Home has looked. */
+  async function openCheck(state: object) {
+    const view = await openMonitoring();
+    await view.call('monitoring.empty.addCheck', 'onPress');
+    await view.call('health-setup-endpoint', 'onChange', ENDPOINT);
+    await view.call('home-check.runs-on', 'onChange', cloudComputer);
+    await view.chooseAgent();
+    await vi.waitFor(() => expect(view.node('home-check.add', 'onPress')?.props.disabled, view.status()).toBe(false));
+    await view.call('home-check.add', 'onPress');
+    await vi.waitFor(() => expect(view.automations.reconciles, view.status()).toHaveLength(1));
+    await view.screen.unmount();
+    const [placed] = view.placements;
+    if (placed?.placement !== 'server') throw new Error('Expected a check on the Home');
+    savePlacement(view.automations, { ...placed, expectedRevision: 0 }, state);
+    routerMock.module.router.setParams({ automation: placed.automationId, trigger: placed.triggerId, check: placed.triggerId });
+    const screen = await renderScreen(<InboxArtifactSourceBoundary>
+      <ModalProvider><AppPaneProvider><ServiceCheckPage /></AppPaneProvider></ModalProvider>
+    </InboxArtifactSourceBoundary>);
+    const node = (testID: string, handler: string) => screen.root.findAll(candidate => candidate.props.testID === testID
+      && typeof candidate.props[handler] === 'function')[0];
+    const call = async (testID: string, handler: string, ...args: unknown[]) => {
+      await vi.waitFor(() => expect(node(testID, handler), testID).toBeDefined());
+      await act(async () => { node(testID, handler)!.props[handler](...args); });
+    };
+    return { screen, call, node, automations: view.automations, placements: view.placements, automationId: placed.automationId,
+      triggerId: placed.triggerId };
+  }
+  const h = 'projects.deployments.monitoring.homeCheck' as const;
+
+  it('says when the Home last looked and why its failure started nothing', async () => {
+    const page = await openCheck({ previousStatus: 'up', pending: { dueMs: CHECKED_AT - 60_000, status: 'down', reason: 'noEnabledAssignment' } });
+    try {
+      await vi.waitFor(() => expect(page.screen.getTextContent()).toContain(t(`${h}.alertNotStarted`)));
+      const text = page.screen.getTextContent();
+      expect(text).toContain(t(`${h}.alertNoMachine`));
+      expect(text).toContain(formatServiceCheckMoment(CHECKED_AT));
+      expect(text).toContain(HOME);
+      // Nothing the Home does not keep is shown as an empty figure.
+      expect(page.screen.findByTestId('services.check.facts')).toBeNull();
+    } finally {
+      await page.screen.unmount();
+    }
+  });
+
+  it('shows a check that answers again as working, with no alert', async () => {
+    const page = await openCheck({ previousStatus: 'up' });
+    try {
+      await vi.waitFor(() => expect(page.screen.findByTestId(`services.check.result.${CHECKED_AT}`)).not.toBeNull());
+      expect(page.screen.getTextContent()).toContain(t('projects.deployments.healthUp'));
+      expect(page.screen.getTextContent()).not.toContain(t(`${h}.alertNotStarted`));
+    } finally {
+      await page.screen.unmount();
+    }
+  });
+
+  it('changes the address the Home opens and keeps the cloud computer it may start', async () => {
+    const page = await openCheck({ previousStatus: 'up' });
+    try {
+      await page.call('services.check.settings.address', 'onPress');
+      await vi.waitFor(() => expect(page.node('health-setup-endpoint', 'onChange')?.props.value).toBe(ENDPOINT));
+      expect(page.node('home-check-edit.save', 'onPress')?.props.disabled).toBe(true);
+      await page.call('health-setup-endpoint', 'onChange', 'https://storefront.example/ready');
+      await page.call('home-check-edit.save', 'onPress');
+      await vi.waitFor(() => expect(page.placements).toHaveLength(2));
+      expect(page.placements[1]).toMatchObject({ placement: 'server', automationId: page.automationId, triggerId: page.triggerId,
+        expectedRevision: 1, definition: { kind: 'http', target: { endpoint: 'https://storefront.example/ready' } } });
+      // Saving the check ends the permission to start the computer, so it is given again.
+      await vi.waitFor(() => expect(page.automations.reconciles).toHaveLength(2));
+      expect(page.automations.reconciles[1]).toMatchObject({ automationId: page.automationId, input: { enabled: true } });
+      await vi.waitFor(() => expect(page.node('home-check-edit.save', 'onPress')).toBeUndefined());
+      await vi.waitFor(() => expect(page.screen.getTextContent()).toContain('storefront.example/ready'));
+    } finally {
+      await page.screen.unmount();
+    }
+  });
+
+  it('leads from its Workflow\'s trigger back to the check, which only its own page can change', async () => {
+    const screen = await renderScreen(<TriggerPluginEventRows testID="row" machineId={null} serverId={HOME_ID} onChange={() => {}}
+      when={{ kind: 'pluginEvent', value: null, eventRef: HOME_MONITOR_EVENT_REFS_V1.monitor }}
+      eventEdit={{ automationId: 'automation-1', triggerId: 'trigger-1' }} />);
+    try {
+      await screen.pressByTestIdAsync('row-configure-event');
+      expect(routerMock.spies.push).toHaveBeenLastCalledWith(buildServiceCheckHref({ automationId: 'automation-1', triggerId: 'trigger-1' }));
+      expect(screen.findByTestId('row-event-read')).toBeNull();
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('deletes the check', async () => {
+    const page = await openCheck({ previousStatus: 'up' });
+    try {
+      await page.call('services.check.menu', 'onPress');
+      await page.call('services.check.menu.delete', 'onPress');
+      await vi.waitFor(() => expect(page.automations.rows.get(page.automationId)?.triggers ?? []).toEqual([]));
+      await vi.waitFor(() => expect(routerMock.spies.replace).toHaveBeenLastCalledWith('/monitoring'));
+    } finally {
+      await page.screen.unmount();
     }
   });
 });

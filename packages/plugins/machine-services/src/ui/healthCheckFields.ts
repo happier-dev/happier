@@ -1,15 +1,15 @@
 import { createElement as h, type ReactElement } from 'react';
 import {
-    HealthCheckKindCatalogV1ProtocolSchema, HealthCheckHeartbeatConfigV1ProtocolSchema, HealthCheckHttpConfigV1ProtocolSchema,
-    HealthCheckTcpConfigV1ProtocolSchema, type HealthCheckKindCatalogV1, type HealthCheckKindV1, type HealthCheckSetupInputV1,
+    HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HealthCheckDnsConfigV1ProtocolSchema, HealthCheckKindCatalogV1ProtocolSchema,
+    HealthCheckHeartbeatConfigV1ProtocolSchema, HealthCheckHttpConfigV1ProtocolSchema, HealthCheckTcpConfigV1ProtocolSchema, type HealthCheckKindCatalogV1, type HealthCheckKindV1, type HealthCheckSetupInputV1,
 } from '@happier-dev/plugin-sdk';
 import { compilePluginJsonSchema, type PluginJsonSchemaValidator } from '@happier-dev/plugin-sdk/manifest';
 import {
     Column, Columns, CountedDisclosureItem, Field, HappierChoiceField, HappierFieldRow, Icon, Select, Stack, TextField,
     usePluginTheme, usePluginTranslation, type IconName,
 } from '@happier-dev/plugin-ui';
-import { contributedConfigValue } from './contributedConfigFields.js';
-import { isMonitorKind, monitorDefinitions, monitorKinds, type MonitorKind } from '../monitorDefinitions.js';
+import { contributedConfigDraft, contributedConfigValue } from './contributedConfigFields.js';
+import { isMonitorCheck, isMonitorKind, monitorDefinitions, monitorKinds, type MonitorKind } from '../monitorDefinitions.js';
 
 /** What a check asks for, one owner for every form that adds one: on a Machine (Health setup) or on the Home. */
 export type Translate = ReturnType<typeof usePluginTranslation>;
@@ -64,6 +64,60 @@ export function readCheckDraft(check: unknown): Draft | null {
         ...(contributedKind ? { contributedKind, contributedValidator: compilePluginJsonSchema(contributedKind.configSchema),
             contributedDraft: record.contributedDraft } : {}),
     };
+}
+
+/** The fields of an installed kind, from its own schema. */
+export function contributedCheckDraft(kind: HealthCheckKindCatalogV1[number], config?: unknown) {
+    return {
+        contributedKind: kind,
+        contributedValidator: compilePluginJsonSchema(kind.configSchema),
+        contributedDraft: contributedConfigDraft(kind.configSchema, config),
+    };
+}
+
+/** A saved check as the fields that edit it; null when this form cannot show it. */
+export function readSavedCheckDraft(check: Check | undefined, kind: HealthCheckKindCatalogV1[number] | undefined): Draft | null {
+    if (!check) return null;
+    const cadence = {
+        name: check.name ?? '',
+        periodMs: check.periodMs,
+        consecutiveFailuresBeforeAlerting: check.consecutiveFailuresBeforeAlerting,
+        ...(check.binding.kind === 'domain' ? { domainCondition: check.binding.condition } : {}),
+    };
+    if (kind) return { ...EMPTY, ...cadence, ...contributedCheckDraft(kind, check.config) };
+    if (check.kind.pluginId === HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1) {
+        if (check.binding.kind === 'domain' && (check.kind.localId === 'http' || check.kind.localId === 'certificate')) {
+            return { ...EMPTY, ...cadence, kind: check.kind.localId };
+        }
+        if (check.kind.localId === 'heartbeat') {
+            const config = HealthCheckHeartbeatConfigV1ProtocolSchema.safeParse(check.config);
+            return config.success ? { ...EMPTY, ...cadence, kind: 'heartbeat', graceMs: config.data.graceMs } : null;
+        }
+        if (check.kind.localId === 'http' || check.kind.localId === 'certificate') {
+            const config = HealthCheckHttpConfigV1ProtocolSchema.safeParse(check.config);
+            return config.success && 'endpoint' in config.data
+                ? { ...EMPTY, ...cadence, kind: check.kind.localId, endpoint: config.data.endpoint,
+                    expectStatus: String(config.data.expectStatus), keyword: config.data.keyword ?? '' }
+                : null;
+        }
+        if (check.kind.localId === 'tcp') {
+            const config = HealthCheckTcpConfigV1ProtocolSchema.safeParse(check.config);
+            return config.success ? { ...EMPTY, ...cadence, kind: 'tcp', host: config.data.host, port: String(config.data.port) } : null;
+        }
+        if (check.kind.localId === 'dns') {
+            const config = HealthCheckDnsConfigV1ProtocolSchema.safeParse(check.config);
+            return config.success ? { ...EMPTY, ...cadence, kind: 'dns', hostname: config.data.hostname,
+                recordType: config.data.recordType, expectedAnswer: config.data.expectedAnswer ?? '' } : null;
+        }
+    }
+    if (!isMonitorCheck(check)) return null;
+    if (check.kind.localId === 'uptime-kuma') {
+        const config = monitorDefinitions['uptime-kuma'].configSchema.safeParse(check.config);
+        return config.success ? { ...EMPTY, ...cadence, kind: 'uptime-kuma', monitorId: config.data.monitorId } : null;
+    }
+    const config = monitorDefinitions.gatus.configSchema.safeParse(check.config);
+    return config.success ? { ...EMPTY, ...cadence, kind: 'gatus',
+        endpointGroup: config.data.endpointGroup, endpointName: config.data.endpointName } : null;
 }
 
 export function configFor(draft: Draft, retainedMonitorConfig?: Check['config']): unknown {
@@ -137,6 +191,8 @@ export function text(label: string, value: string, onChange: (next: string) => v
 export function checkFieldParts(input: Readonly<{
     draft: Draft; set: (patch: Partial<Draft>) => void; t: Translate; theme: ReturnType<typeof usePluginTheme>;
     kinds: typeof KINDS; editingCheck: boolean; moreOpen: boolean; setMoreOpen: (open: boolean) => void; httpTitle?: string;
+    /** The Home looks again before it calls a failure one. */
+    confirmsFailure?: true;
 }>) {
     const { draft, set, t, theme, editingCheck, moreOpen, setMoreOpen } = input;
     const minuteOptions = [
@@ -147,7 +203,7 @@ export function checkFieldParts(input: Readonly<{
     const periodOptions = [...minuteOptions, [60 * MINUTE, t(`${K}.duration.hour`, '1 hour')]] as const;
     const consecutiveFailureLabel = (count: number) => t(`${K}.failures.consecutive`, '{count} failures in a row', { count });
     const thresholdOptions = [
-        [1, t(`${K}.failures.first`, 'The first failure')],
+        ...(input.confirmsFailure ? [] : [[1, t(`${K}.failures.first`, 'The first failure')] as const]),
         [2, consecutiveFailureLabel(2)],
         [3, consecutiveFailureLabel(3)],
         [5, t(`${K}.failures.five`, '5 failures in a row')],
@@ -185,7 +241,9 @@ export function checkFieldParts(input: Readonly<{
 
 /** The fields of a check something connects to or resolves: an address with its status, a port, or a name's record. */
 export function probeFields(input: ReturnType<typeof checkFieldParts> & Readonly<{
-    draft: Draft; set: (patch: Partial<Draft>) => void; t: Translate; hostHint: string; refusal: ReactElement | null;
+    draft: Draft; set: (patch: Partial<Draft>) => void; t: Translate; hostHint?: string;
+    /** A line under the address, for every kind: why it can't be used, or who opens it. */
+    refusal: ReactElement | null;
     /** The Home reads a page's status, never its words. */
     keyword?: false;
 }>): (ReactElement | null)[] {
@@ -194,7 +252,7 @@ export function probeFields(input: ReturnType<typeof checkFieldParts> & Readonly
     return draft.kind === 'tcp' ? [
         editNameField,
         pair('target', kindField, text(t(`${K}.host`, 'Host'), draft.host, value => set({ host: value }), { monospace: true, url: true,
-            placeholder: 'db.internal', description: hostHint, testID: 'health-setup-host' }), 'compactStart'),
+            placeholder: 'db.internal', ...(hostHint ? { description: hostHint } : {}), testID: 'health-setup-host' }), 'compactStart'),
         refusal,
         pair('port', text(t(`${K}.port`, 'Port'), draft.port, value => set({ port: value }), { numeric: true, placeholder: '5432',
             ...(issues.port ? { issue: issues.port } : {}), testID: 'health-setup-port' }), cadence[0]!),
@@ -203,6 +261,7 @@ export function probeFields(input: ReturnType<typeof checkFieldParts> & Readonly
         editNameField,
         pair('target', kindField, text(t(`${K}.hostname`, 'Name'), draft.hostname, value => set({ hostname: value }), { monospace: true,
             url: true, placeholder: 'shop.example.com', testID: 'health-setup-hostname' }), 'compactStart'),
+        refusal,
         pair('answer', h(Field, { label: t(`${K}.recordType`, 'Record') }, h(Select, { label: t(`${K}.recordType`, 'Record'),
             presentation: 'field', value: draft.recordType, testID: 'health-setup-record-type',
             options: RECORD_TYPES.map(type => ({ value: type, label: type })),
@@ -216,7 +275,7 @@ export function probeFields(input: ReturnType<typeof checkFieldParts> & Readonly
         editNameField,
         pair('target', kindField, text(t(`${K}.endpoint`, 'Endpoint'), draft.endpoint, value => set({ endpoint: value }), { monospace: true,
             url: true, placeholder: draft.kind === 'certificate' ? 'https://shop.example.com' : 'https://status.example.com',
-            description: hostHint, ...(issues.endpoint ? { issue: issues.endpoint } : {}), testID: 'health-setup-endpoint' }), 'compactStart'),
+            ...(hostHint ? { description: hostHint } : {}), ...(issues.endpoint ? { issue: issues.endpoint } : {}), testID: 'health-setup-endpoint' }), 'compactStart'),
         refusal,
         pair('expect', text(t(`${K}.expectStatus`, 'Expect status'), draft.expectStatus, value => set({ expectStatus: value }), {
             numeric: true, ...(issues.expectStatus ? { issue: issues.expectStatus } : {}), testID: 'health-setup-expect-status' }), cadence[0]!),

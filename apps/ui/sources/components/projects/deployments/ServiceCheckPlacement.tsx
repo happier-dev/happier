@@ -13,20 +13,26 @@ import type { ManagedConfiguredCheckRow } from '@/components/store/inventory/man
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Text } from '@/components/ui/text/Text';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import type { HealthCheckMonitorPlacementEditSeed } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
-import {
-  setHealthCheckMonitorPlacement,
-  type AlwaysOnLookAfterOutcome,
-} from '@/sync/ops/plans/alwaysOnLookAfter';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { setHealthCheckMonitorPlacement } from '@/sync/ops/plans/alwaysOnLookAfter';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { describeHomeCheckRoom } from './homeCheckRoom';
 
 const TEST_ID = 'services.check.settings.placement';
-const REFUSED: AlwaysOnLookAfterOutcome = Object.freeze({ kind: 'refused', code: null });
+
+/**
+ * The Home answers with the trigger's new revision only: its Automation is read again through its owner (a
+ * trigger-only change keeps the recipe revision).
+ */
+export async function readSavedCheckAgain(lifetime: ServerAccountScopeLifetime, automationId: string): Promise<void> {
+  publishHomeAccountChange(lifetime.scope.serverId, [automationId], { changeKinds: ['automation'] });
+  await sync.refreshAutomationDefinitionDetail(automationId, { afterTriggerMutation: true }).catch(() => null);
+}
 
 type Keyed<T> = Readonly<{ key: string; value: T }>;
 
@@ -68,17 +74,20 @@ export function ServiceCheckPlacement(props: Readonly<{
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (applying || !lifetime || !areServerAccountScopesEqual(lifetime.scope, row.scope)) return;
     setApplying(true);
-    const result = await setHealthCheckMonitorPlacement({ scope: lifetime.scope, offer, seed,
-      placement: value === 'alwaysOn' ? 'home' : 'machine' }).catch(() => REFUSED);
+    let line: string | null;
+    let settled = true;
+    try {
+      const result = await setHealthCheckMonitorPlacement({ lifetime, offer, seed, placement: value === 'alwaysOn' ? 'home' : 'machine' });
+      line = alwaysOnOutcomeLine(result, home);
+      settled = result.kind === 'done';
+    } catch (error) {
+      line = resolveWorkflowProblemPresentation(error).message;
+    }
     setApplying(false);
     if (!lifetime.isCurrent()) return;
-    const line = alwaysOnOutcomeLine(result, home);
     setOutcome(line ? { key, value: line } : null);
-    if (result.kind === 'done') {
-      // The Home answers with the trigger's new revision only: its Automation is read again through its owner (a
-      // trigger-only change keeps the recipe revision), then the placement.
-      publishHomeAccountChange(row.scope.serverId, [row.automationId], { changeKinds: ['automation'] });
-      await sync.refreshAutomationDefinitionDetail(row.automationId, { afterTriggerMutation: true }).catch(() => null);
+    if (settled) {
+      await readSavedCheckAgain(lifetime, row.automationId);
       if (lifetime.isCurrent()) onPlacementChanged();
     }
   };

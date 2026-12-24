@@ -9,7 +9,7 @@ import { createAccountScopedStoredContentHistoryReader, type AccountScopedConten
 import { readHomeMonitorStoredAutomationDefinitionV1, type AutomationRunCause, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
 import type { AutomationEventFilterV1 } from '@happier-dev/protocol/automations/automationEventFilterV1';
 import { AutomationPluginEventDefinitionTriggerSchema, type AutomationPluginEventDefinitionTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
-import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { HEALTH_CHECK_EVENT_REFS_V1, type HealthCheckStatusV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import {
     HealthCheckSourceConfigV1Schema, isHomeMonitorEventSourceV1,
     type HealthCheckDefinitionV1, type HomeMonitorDefinitionV1,
@@ -81,13 +81,20 @@ export function matchesPluginEventAutomationEditSeed(
         && arePluginContributionIdentitiesEqual(seed.eventRef, reference.cause.evidence.eventRef);
 }
 
+/** What the Home last found when it looked, and a failure whose Run it could not start yet. */
+export type HomeCheckState = Readonly<{
+    result?: Readonly<{ status: HealthCheckStatusV1; observedAt: number }>;
+    waitingAlert?: Readonly<{ failedAt: number; reason?: string }>;
+}>;
+
 export type HealthCheckMonitorPlacementEditSeed = Readonly<{
     automationId: string;
     triggerId: AutomationTriggerId;
     expectedRevision: AutomationTriggerRevision;
     enabled: boolean;
 }> & (
-    | Readonly<{ placement: 'home'; definition: HomeMonitorDefinitionV1; machineTrigger?: AutomationPluginEventDefinitionTrigger }>
+    | Readonly<{ placement: 'home'; definition: HomeMonitorDefinitionV1; machineTrigger?: AutomationPluginEventDefinitionTrigger;
+        state: HomeCheckState }>
     | Readonly<{ placement: 'machine'; check: HealthCheckDefinitionV1; trigger: AutomationPluginEventDefinitionTrigger }>
 );
 
@@ -218,8 +225,13 @@ export function readHealthCheckMonitorPlacementEditSeed(
     if (isHomeMonitorEventSourceV1(trigger)) {
         const stored = readHomeMonitorStoredAutomationDefinitionV1(trigger.triggerDefinitionEnvelope);
         if (!stored) return null;
-        const { definition: monitor, machineTrigger } = stored;
-        return { ...identity, placement: 'home', definition: monitor, ...(machineTrigger && { machineTrigger }) };
+        const { definition: monitor, machineTrigger, previousStatus, pending } = stored;
+        const status = pending?.status ?? previousStatus;
+        return { ...identity, placement: 'home', definition: monitor, ...(machineTrigger && { machineTrigger }), state: {
+            // The Home saves the check each time it looks.
+            ...(status && { result: { status, observedAt: trigger.updatedAt } }),
+            ...(pending && { waitingAlert: { failedAt: pending.dueMs, ...(pending.reason && { reason: pending.reason }) } }),
+        } };
     }
     // The placement Action can move a Machine source to Home only for a plain Account.
     const status = HEALTH_CHECK_EVENT_REFS_V1.status;

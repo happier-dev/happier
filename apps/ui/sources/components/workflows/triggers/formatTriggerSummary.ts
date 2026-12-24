@@ -12,7 +12,7 @@ import type { AutomationRunLifecycleTrigger } from '@happier-dev/protocol/automa
 import { AutomationActionOutcomeV1Schema } from '@happier-dev/protocol/automations/automationActionIdentityV1';
 import { readServiceCheckDefinitions, serviceCheckTitle } from '@/components/projects/deployments/serviceCheckPresentation';
 import { DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
-import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { HEALTH_CHECK_EVENT_REFS_V1, HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { isFolderFileArrivedEventRefV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { AutomationActionConsentTrigger, AutomationActionTrigger } from '@happier-dev/protocol/automations/automationActionTriggerV1';
@@ -336,7 +336,8 @@ function readDeclaredEventTitle(
 function readHealthEventSummary(event: Extract<TriggerSummarySource, { kind: 'pluginEvent' }>['eventRef']): string | undefined {
     const health = HEALTH_CHECK_EVENT_REFS_V1;
     if (event.pluginId === health.status.pluginId) {
-        if (event.localId === health.failed.localId) return t('workflows.triggers.summary.offlineHealthFailed');
+        // A check the Home runs starts its Workflow on a failure only.
+        if (event.localId === health.failed.localId || event.localId === HOME_MONITOR_EVENT_REFS_V1.monitor.localId) return t('workflows.triggers.summary.offlineHealthFailed');
         if (event.localId === health.recovered.localId) return t('workflows.triggers.summary.offlineHealthRecovered');
         if (event.localId === health.status.localId) return t('workflows.triggers.summary.offlineHealthStatus');
     }

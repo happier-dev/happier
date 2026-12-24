@@ -1,12 +1,12 @@
 import { createElement as h, useCallback, useEffect, useMemo, useState, type ReactElement } from 'react';
 import {
     HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_KINDS_V1, HealthCheckKindCatalogV1ProtocolSchema, createHealthCheckSourceInstanceIdV1,
-    HealthCheckHttpConfigV1ProtocolSchema, HealthCheckSetupDraftV1ProtocolSchema, HealthCheckSetupPreviewResultV1ProtocolSchema,
-    HealthCheckDnsConfigV1ProtocolSchema, HealthCheckHeartbeatConfigV1ProtocolSchema, type HealthCheckSetupPreviewResultV1,
-    HealthCheckSetupInputV1ProtocolSchema, HealthCheckTcpConfigV1ProtocolSchema, isHealthCheckLoopbackRefusedV1,
+    HealthCheckSetupDraftV1ProtocolSchema, HealthCheckSetupPreviewResultV1ProtocolSchema,
+    type HealthCheckSetupPreviewResultV1,
+    HealthCheckSetupInputV1ProtocolSchema, isHealthCheckLoopbackRefusedV1,
     type HealthCheckKindCatalogV1, type HealthCheckSetupDraftV1, type HealthCheckSetupInputV1, type HealthCheckSubjectV1,
 } from '@happier-dev/plugin-sdk';
-import { compilePluginJsonSchema, isValidPluginJsonSchemaValue, resolvePluginLocalizedStringV2Text } from '@happier-dev/plugin-sdk/manifest';
+import { isValidPluginJsonSchemaValue, resolvePluginLocalizedStringV2Text } from '@happier-dev/plugin-sdk/manifest';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import {
     Action, Banner, Button, CodeBlock, CountedDisclosureItem, Field, ModalCardFooterActions, Row, Select, Stack, Text,
@@ -16,9 +16,10 @@ import { CapabilityEndpointAddressControls, SavedHeartbeatControls } from './Hea
 import { HEALTH_KINDS_ACTION_ID } from '../healthCatalog.js';
 import { SavedHealthCheckControls } from './SavedHealthCheckControls.js';
 import { SavedHealthAlertControls } from './SavedHealthAlertControls.js';
-import { ContributedConfigFields, contributedConfigDraft } from './contributedConfigFields.js';
+import { ContributedConfigFields } from './contributedConfigFields.js';
 import { isMonitorCheck, isMonitorKind, monitorDefinitions } from '../monitorDefinitions.js';
-import { EMPTY, K, KINDS, checkFieldParts, choice, columns, configFor, pair, probeFields, readCheckDraft, text,
+import { EMPTY, K, KINDS, checkFieldParts, choice, columns, configFor, contributedCheckDraft, pair, probeFields, readCheckDraft,
+    readSavedCheckDraft, text,
     type Check, type DomainCondition, type Draft } from './healthCheckFields.js';
 
 export { HomeHealthCheckFields } from './HomeHealthCheckFields.js';
@@ -47,58 +48,6 @@ function readRendererDraft(value: unknown, subject: HealthCheckSubjectV1): Rende
             ? { preparedPreview: prepared.data } : {}),
         ...(parsedAlerts.success && parsedAlerts.data.alerts ? { alerts: parsedAlerts.data.alerts } : {}),
     };
-}
-
-function contributedCheckDraft(kind: HealthCheckKindCatalogV1[number], config?: unknown) {
-    return {
-        contributedKind: kind,
-        contributedValidator: compilePluginJsonSchema(kind.configSchema),
-        contributedDraft: contributedConfigDraft(kind.configSchema, config),
-    };
-}
-
-function readSavedCheckDraft(check: Check | undefined, kind: HealthCheckKindCatalogV1[number] | undefined): Draft | null {
-    if (!check) return null;
-    const cadence = {
-        name: check.name ?? '',
-        periodMs: check.periodMs,
-        consecutiveFailuresBeforeAlerting: check.consecutiveFailuresBeforeAlerting,
-        ...(check.binding.kind === 'domain' ? { domainCondition: check.binding.condition } : {}),
-    };
-    if (kind) return { ...EMPTY, ...cadence, ...contributedCheckDraft(kind, check.config) };
-    if (check.kind.pluginId === HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1) {
-        if (check.binding.kind === 'domain' && (check.kind.localId === 'http' || check.kind.localId === 'certificate')) {
-            return { ...EMPTY, ...cadence, kind: check.kind.localId };
-        }
-        if (check.kind.localId === 'heartbeat') {
-            const config = HealthCheckHeartbeatConfigV1ProtocolSchema.safeParse(check.config);
-            return config.success ? { ...EMPTY, ...cadence, kind: 'heartbeat', graceMs: config.data.graceMs } : null;
-        }
-        if (check.kind.localId === 'http' || check.kind.localId === 'certificate') {
-            const config = HealthCheckHttpConfigV1ProtocolSchema.safeParse(check.config);
-            return config.success && 'endpoint' in config.data
-                ? { ...EMPTY, ...cadence, kind: check.kind.localId, endpoint: config.data.endpoint,
-                    expectStatus: String(config.data.expectStatus), keyword: config.data.keyword ?? '' }
-                : null;
-        }
-        if (check.kind.localId === 'tcp') {
-            const config = HealthCheckTcpConfigV1ProtocolSchema.safeParse(check.config);
-            return config.success ? { ...EMPTY, ...cadence, kind: 'tcp', host: config.data.host, port: String(config.data.port) } : null;
-        }
-        if (check.kind.localId === 'dns') {
-            const config = HealthCheckDnsConfigV1ProtocolSchema.safeParse(check.config);
-            return config.success ? { ...EMPTY, ...cadence, kind: 'dns', hostname: config.data.hostname,
-                recordType: config.data.recordType, expectedAnswer: config.data.expectedAnswer ?? '' } : null;
-        }
-    }
-    if (!isMonitorCheck(check)) return null;
-    if (check.kind.localId === 'uptime-kuma') {
-        const config = monitorDefinitions['uptime-kuma'].configSchema.safeParse(check.config);
-        return config.success ? { ...EMPTY, ...cadence, kind: 'uptime-kuma', monitorId: config.data.monitorId } : null;
-    }
-    const config = monitorDefinitions.gatus.configSchema.safeParse(check.config);
-    return config.success ? { ...EMPTY, ...cadence, kind: 'gatus',
-        endpointGroup: config.data.endpointGroup, endpointName: config.data.endpointName } : null;
 }
 
 /** The host hands the prebound draft; an observer, when the host names it, decides loopback in place. */

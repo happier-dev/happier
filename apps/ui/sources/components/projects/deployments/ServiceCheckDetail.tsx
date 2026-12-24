@@ -10,6 +10,8 @@ import { SavedHealthWatcherPinRecovery, useSavedHealthWatcherPin } from './Saved
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { resolveTriggerEditorHref } from '@/components/workflows/triggers/triggerEditorDestination';
+import { useActiveHomeAlwaysOnOffer } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
 import { PluginEventAutomationEditor } from '@/components/automations/editor/PluginEventAutomationEditor';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import {
@@ -66,6 +68,7 @@ import {
 import { ServiceCheckObservations } from './ServiceCheckObservations';
 import { ServiceCheckKeyFlowSection } from './ServiceCheckKeyFlowSection';
 import { ServiceCheckPlacement } from './ServiceCheckPlacement';
+import { canEditHomeCheck, showHomeCheckEditSheet } from './HomeCheckEditSheet';
 import { useEnvironmentName } from './useEnvironmentName';
 import { useServiceCheckOfflineObservers } from './useServiceCheckOfflineObservers';
 import { SERVICES_ROUTE } from './deploymentNavigation';
@@ -73,6 +76,26 @@ import { removeCheckFromSharedHealthSource } from './useDeploymentSavedChecks';
 
 const k = 'projects.deployments.services' as const;
 const m = 'projects.deployments.monitoring' as const;
+
+/** The check the Home runs by itself, when this is one. */
+function homeCheckOf(row: ManagedConfiguredCheckRow | null) {
+  return row?.definitionFacts.kind === 'available' ? row.definitionFacts.home ?? null : null;
+}
+
+function useCheckHomeName(row: ManagedConfiguredCheckRow | null): string | null {
+  const offer = useActiveHomeAlwaysOnOffer(row && homeCheckOf(row) ? row.scope.serverId : null);
+  return offer.kind !== 'unavailable' ? offer.homeName : null;
+}
+
+/** Why the Home could not start what a failure starts, from the Automation owner's own reason. */
+function alertNotStartedText(reason: string | undefined): string {
+  const why = reason === undefined ? null
+    : reason === 'noEnabledAssignment' || reason === 'machineRequired' ? t(`${m}.homeCheck.alertNoMachine`)
+      : reason === 'concurrentRunLimitReached' ? t(`${m}.homeCheck.alertTooManyRuns`)
+        : reason === 'hostedEventLimitReached' ? t(`${m}.homeCheck.alertMonthUsed`)
+          : resolveWorkflowProblemPresentation(new WorkflowActionError({ message: reason, rawCode: reason })).message;
+  return [`${t(`${m}.homeCheck.alertNotStarted`)}.`, why, t(`${m}.homeCheck.alertRetries`)].filter(Boolean).join(' ');
+}
 
 type CheckSetting = 'address' | 'expect' | 'from' | 'alert' | 'failsWhen';
 
@@ -137,10 +160,12 @@ export function useServiceCheckMeta(row: ManagedConfiguredCheckRow | null): stri
   const fallbackEnvironment = useEnvironmentName(row?.scope.serverId ?? null,
     inventoryEnvironment === undefined ? keyFlow?.environmentId ?? null : null).name;
   const environment = inventoryEnvironment ?? fallbackEnvironment;
+  const homeName = useCheckHomeName(row);
+  const from = observer ?? homeName;
   if (!row || !facts || row.definitionFacts.kind === 'loading') return null;
   const every = facts.every
-    ? observer
-      ? t(`${k}.checkEvery`, { period: facts.every, machine: observer })
+    ? from
+      ? t(`${k}.checkEvery`, { period: facts.every, machine: from })
       : t(`${k}.checkEveryAnywhere`, { period: facts.every })
     : null;
   const flow = keyFlow ? [
@@ -174,6 +199,8 @@ export function ServiceCheckDetail(
 ) {
   const { row } = props;
   const router = useRouter();
+  const home = homeCheckOf(row);
+  const homeName = useCheckHomeName(row);
   const retained = readServiceCheckFacts(row.lastResults);
   const { seed, placementSeed, unavailable: seedUnavailable, retry: retrySeed } = useCheckSeed(row);
   const setupSeed = React.useMemo(() => {
@@ -232,6 +259,11 @@ export function ServiceCheckDetail(
   const addressLifetime = addressEdit?.lifetime;
   const canEditAddress = Boolean(addressLifetime?.isCurrent() && areServerAccountScopesEqual(addressLifetime.scope, row.scope));
   const openEditor = (field: CheckSetting = 'address') => {
+    if (home) {
+      const lifetime = captureActiveServerAccountScopeLifetime();
+      if (lifetime && areServerAccountScopesEqual(lifetime.scope, row.scope)) showHomeCheckEditSheet({ lifetime, seed: home });
+      return;
+    }
     if (addressEdit?.submission && !addressEdit.submission.error) return;
     const checkId = settings?.run.check.checkId ?? definition?.checkId;
     if (!checkId) return;
@@ -279,32 +311,35 @@ export function ServiceCheckDetail(
     ? seed.observation.watcherMaterializationRef : null;
   const deleteCheck = async () => {
     const lifetime = captureActiveServerAccountScopeLifetime();
-    if (deleting || pausing || savingAddress || !seed || !settings || !lifetime
+    const saved = home ? { triggerId: home.triggerId, name: definition?.targetLabel ?? row.native.name } : seed && settings
+      ? { triggerId: seed.triggerId, name: settings.address ?? settings.label } : null;
+    if (deleting || pausing || savingAddress || !saved || !lifetime
       || !areServerAccountScopesEqual(lifetime.scope, row.scope)) return;
     setDeleting(true);
     try {
-      if (settings.sourceCheckCount === 1) {
+      if (home || settings?.sourceCheckCount === 1) {
         // An observation-only Automation with no other trigger can be withdrawn as a whole.
         if (row.native.observationOnly && row.native.triggers.length === 1) {
           await removeWorkflowTrigger({ automationId: row.automationId }, { accountLifetime: lifetime });
         } else {
           // The Action prompts for removing a whole Automation. Deleting its Check needs its own UI confirmation.
-          const confirmed = await Modal.confirm(t(`${k}.deleteCheck`), settings.address ?? settings.label,
+          const confirmed = await Modal.confirm(t(`${k}.deleteCheck`), saved.name,
             { confirmText: t('common.delete'), destructive: true });
           if (!confirmed) return;
-          await removeWorkflowTrigger({ automationId: row.automationId, triggerId: seed.triggerId }, { accountLifetime: lifetime });
+          await removeWorkflowTrigger({ automationId: row.automationId, triggerId: saved.triggerId }, { accountLifetime: lifetime });
         }
       } else {
-        if (!sharedCheckWatcher) return;
+        if (!sharedCheckWatcher || !settings) return;
         const outcome = await removeCheckFromSharedHealthSource(lifetime, {
-          automationId: row.automationId, triggerId: seed.triggerId, checkId: settings.run.check.checkId,
+          automationId: row.automationId, triggerId: saved.triggerId, checkId: settings.run.check.checkId,
           machineId: sharedCheckWatcher.machineId,
         });
         if (outcome.status !== 'removed') return;
       }
       if (!lifetime.isCurrent()) return;
       publishHomeAccountChange(lifetime.scope.serverId, [row.automationId], { changeKinds: ['automation'] });
-      router.replace(SERVICES_ROUTE);
+      // Deployments lists what machines watch; a check the Home runs is listed on Monitoring.
+      router.replace(home ? '/monitoring' : SERVICES_ROUTE);
     } catch (error) {
       if (lifetime.isCurrent() && !(error instanceof WorkflowActionError && (error.rawCode === 'approval_canceled' || error.approval))) {
         void Modal.alert(t(`${k}.deleteCheck`), resolveWorkflowProblemPresentation(error).message);
@@ -315,9 +350,11 @@ export function ServiceCheckDetail(
   };
   // The shared header menu, so a phone's bar folds its rows into the one "⋯" instead of nesting a second one.
   const menu = <PageHeaderMenu triggerTestID="services.check.menu" actions={[
-    { id: 'edit', testID: 'services.check.menu.edit', title: t(`${k}.editCheck`), onSelect: () => openEditor() },
+    ...(home && !canEditHomeCheck(home) ? [] : [
+      { id: 'edit', testID: 'services.check.menu.edit', title: t(`${k}.editCheck`), onSelect: () => openEditor() }]),
     { id: 'delete', testID: 'services.check.menu.delete', title: t(`${k}.deleteCheck`), destructive: true,
-      disabled: !settings || deleting || pausing || savingAddress || (settings.sourceCheckCount > 1 && !sharedCheckWatcher),
+      disabled: deleting || pausing || savingAddress || !(home || settings)
+        || ((settings?.sourceCheckCount ?? 1) > 1 && !sharedCheckWatcher),
       onSelect: () => void deleteCheck() },
   ]} />;
   const rowForPresence = React.useMemo(() => [row], [row]);
@@ -340,21 +377,25 @@ export function ServiceCheckDetail(
   const keyFlowCause = shownKeyFlow && shown ? serviceCheckKeyFlowCause(shownKeyFlow, shown.result) : null;
   const causeText = keyFlowCause ? keyFlowCause.text : serviceCheckCauseText(shown?.result.cause);
   const keyFlow = definition?.keyFlow ?? settings?.keyFlow ?? null;
-  const expect = settings?.expectStatus
-    ? settings.keyword
+  const expectStatus = settings?.expectStatus ?? (home && 'expectStatus' in home.definition.target ? home.definition.target.expectStatus : null);
+  const expect = expectStatus
+    ? settings?.keyword
       ? t(`${k}.expectStatusKeyword`, {
-          status: String(settings.expectStatus),
+          status: String(expectStatus),
           keyword: settings.keyword,
         })
-      : t(`${k}.expectStatus`, { status: String(settings.expectStatus) })
+      : t(`${k}.expectStatus`, { status: String(expectStatus) })
     : null;
   const from = settings?.observerMachineId === null ? t(`${k}.checkFromWebhook`) : observer;
-  const alert = settings ? [
-    t(`${k}.alertFailures`, { count: settings.failuresBeforeAlert }),
-    settings.alertChannels ? t(`${k}.alertChannels`, { count: settings.alertChannels }) : null,
+  // The Home looks twice before it calls a failure one.
+  const failuresBeforeAlert = settings?.failuresBeforeAlert
+    ?? (home ? Math.max(home.definition.kind === 'heartbeat' ? 1 : 2, home.definition.consecutiveFailuresBeforeAlerting) : null);
+  const alert = failuresBeforeAlert !== null ? [
+    t(`${k}.alertFailures`, { count: failuresBeforeAlert }),
+    settings?.alertChannels ? t(`${k}.alertChannels`, { count: settings.alertChannels }) : null,
   ].filter(Boolean).join(' · ') : null;
   const editField = addressEdit?.field;
-  const settingInteraction = (field: CheckSetting, editable = true) => !editable || editField === field
+  const settingInteraction = (field: CheckSetting, editable = true) => !editable || editField === field || (home && !canEditHomeCheck(home))
     ? { mode: 'info' as const }
     : { onPress: () => openEditor(field) };
   const observerId = settings?.observerMachineId ?? (row.definitionFacts.kind === 'available' ? row.definitionFacts.observerMachineId : null);
@@ -448,7 +489,8 @@ export function ServiceCheckDetail(
       </ItemGroup>
       )}
       <ServiceCheckObservations facts={facts} shown={shown} keyFlow={shownKeyFlow} enabled={enabled} stale={stale}
-        causeText={causeText} observerName={observer} nowMs={nowMs}
+        causeText={home?.state.waitingAlert ? alertNotStartedText(home.state.waitingAlert.reason) : causeText}
+        observerName={observer ?? homeName} latestOnly={home !== null} nowMs={nowMs}
         {...(spendBasis ? { factsNote: spendBasis } : {})}
         trend={collectorTrend ? (
         <ServiceCheckKeyFlowSection key={JSON.stringify([addressRowKey, selectedCheckId])}
@@ -509,15 +551,23 @@ export function ServiceCheckDetail(
           />
         ) : null} />
         {editField === 'from' ? checkEditor : null}
-        {settings ? (
+        {alert ? (
           <Item
             testID="services.check.settings.alert"
             title={t(`${k}.alertAfter`)}
-            subtitle={alert ?? undefined}
+            subtitle={alert}
             {...settingInteraction('alert')}
           />
         ) : null}
         {editField === 'alert' ? checkEditor : null}
+        {home ? (
+          <Item
+            testID="services.check.settings.whenFails"
+            title={t(`${m}.homeCheck.whenFails`)}
+            subtitle={t('workflows.run.editWorkflow')}
+            onPress={() => router.push(resolveTriggerEditorHref({ serverId, automationId: row.automationId, triggerId: row.triggerId }) as never)}
+          />
+        ) : null}
         <Item
           testID="services.check.settings.paused"
           title={t(`${k}.paused`)}

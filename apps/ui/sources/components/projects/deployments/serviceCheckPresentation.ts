@@ -223,17 +223,21 @@ export function readServiceCheckDefinitions(
   return parsed.data.checks.map(check => projectServiceCheckDefinition(parsed.data, check, options));
 }
 
-export function projectHomeServiceCheckDefinition(
-  seed: Extract<HealthCheckMonitorPlacementEditSeed, { placement: 'home' }>,
-): ServiceCheckDefinitionFacts {
-  const { definition } = seed;
+type HomeCheckSeed = Extract<HealthCheckMonitorPlacementEditSeed, { placement: 'home' }>;
+
+export function projectHomeServiceCheckDefinition(seed: HomeCheckSeed): ServiceCheckDefinitionFacts {
   const previous = storedHealthSource.safeParse(seed.machineTrigger?.sourceConfig);
-  return projectServiceCheckDefinition(previous.success ? previous.data : null, {
-    checkId: previous.success ? previous.data.checks[0]?.checkId ?? seed.triggerId : seed.triggerId,
-    kind: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: definition.kind },
-    binding: { kind: 'healthCheck' }, config: definition.target,
-    periodMs: definition.intervalSeconds * 1_000,
-  });
+  const checkId = previous.success ? previous.data.checks[0]?.checkId ?? seed.triggerId : seed.triggerId;
+  return projectServiceCheckDefinition(previous.success ? previous.data : null, homeServiceCheck(seed, checkId));
+}
+
+/** The Home's saved definition as the check it is. */
+export function homeServiceCheck({ definition, triggerId }: HomeCheckSeed, checkId: string = triggerId) {
+  return {
+    checkId, kind: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: definition.kind },
+    binding: { kind: 'healthCheck' as const }, config: definition.target,
+    periodMs: definition.intervalSeconds * 1_000, consecutiveFailuresBeforeAlerting: definition.consecutiveFailuresBeforeAlerting,
+  };
 }
 
 function bundledCheckKindTitle(kind: Readonly<{ pluginId: string; localId: string }>): string | null {

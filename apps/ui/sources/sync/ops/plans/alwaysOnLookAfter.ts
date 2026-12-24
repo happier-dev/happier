@@ -16,7 +16,8 @@ import { resolveCloudCheckUsage, resolveManagedServerBilling, type AlwaysOnOffer
 import { formatMinorAmount } from '@/components/plans/planSurfaceCopy';
 import { Modal } from '@/modal';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { listWorkflowTriggerSets, updateWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
+import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { HealthCheckMonitorPlacementEditSeed } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
 import { getAccountPlanEntry, refreshAccountPlan } from '@/sync/domains/plans/accountPlanResource';
 import { canPurchasePlanHere, supportsHostedCheckout } from '@/sync/domains/purchases/purchaseFlow';
@@ -206,6 +207,22 @@ export type NewHomeHealthCheck = Readonly<{
     create: () => Promise<unknown>;
 }>;
 
+/** The Home's own check with other settings; it keeps its place and what its failure starts. */
+export type EditedHomeHealthCheck = Readonly<{
+    placement: 'edited';
+    automationId: string;
+    triggerId: string;
+    expectedRevision: number;
+    check: HealthCheckDefinitionV1;
+}>;
+
+/** A saved check on a cloud computer needs the permission to start it again: saving another check ends it. */
+async function keepCloudComputerStart(automationId: string, accountLifetime: ServerAccountScopeLifetime): Promise<void> {
+    const [set] = await listWorkflowTriggerSets({ automationId }, { accountLifetime });
+    if (!set?.enabled || set.project?.sessionPlacement?.kind !== 'preset') return;
+    await updateWorkflowTrigger({ automationId, expectedRevision: set.revision, patch: { enabled: true, project: set.project } }, { accountLifetime });
+}
+
 /**
  * Where one check runs ("Check from"): a Machine, or Always-On on the Home. A Home that sells Always-On to an
  * Account without it opens that plan's checkout first. Otherwise the placement Action moves the check: to the Home
@@ -213,12 +230,13 @@ export type NewHomeHealthCheck = Readonly<{
  * decides everything else (limits, observation-only Automations, intervals) and says so with a typed refusal.
  */
 export async function setHealthCheckMonitorPlacement(params: Readonly<{
-    scope: ServerAccountScope;
+    lifetime: ServerAccountScopeLifetime;
     offer: AlwaysOnOffer;
-    seed: HealthCheckMonitorPlacementEditSeed | NewHomeHealthCheck;
+    seed: HealthCheckMonitorPlacementEditSeed | NewHomeHealthCheck | EditedHomeHealthCheck;
     placement: 'home' | 'machine';
 }>): Promise<AlwaysOnLookAfterOutcome> {
-    const { scope, offer, seed, placement } = params;
+    const { lifetime, offer, seed, placement } = params;
+    const { scope } = lifetime;
     if (offer.kind === 'unavailable') return refused(null);
     if (seed.placement === placement) return DONE;
     const target = { automationId: seed.automationId, triggerId: seed.triggerId };
@@ -236,14 +254,16 @@ export async function setHealthCheckMonitorPlacement(params: Readonly<{
     }
     try {
         // Every cloud check in use: one more pack first, as the press named it.
-        if (input.placement === 'server' && resolveCloudCheckUsage(offer)?.full) {
+        if (input.placement === 'server' && seed.placement !== 'edited' && resolveCloudCheckUsage(offer)?.full) {
             const added = await buyServerMonitorPack({ scope, offer });
             if (added.kind !== 'done') return added;
         }
         if (seed.placement === 'new') await seed.create();
         const placed = await runTeamAction({ scope, actionId: HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1, approval: 'surface_confirmed',
             input, outputSchema: HomeMonitorPlacementSetResultV1Schema });
-        return placed.kind === 'succeeded' ? DONE : refused(placed.failure);
+        if (placed.kind !== 'succeeded') return refused(placed.failure);
+        if (seed.placement !== 'new') await keepCloudComputerStart(seed.automationId, lifetime);
+        return DONE;
     } catch (error) {
         if (isTeamActionApprovalPendingError(error)) return APPROVAL_PENDING;
         throw error;

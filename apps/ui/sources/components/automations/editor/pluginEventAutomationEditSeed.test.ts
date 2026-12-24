@@ -132,7 +132,7 @@ describe('pluginEventAutomationEditSeed', () => {
         const homeSeed = readHealthCheckMonitorPlacementEditSeed(home, triggerId, { mode: 'e2ee' });
         expect(homeSeed).toEqual({
             automationId: machine.id, triggerId, expectedRevision: 5, enabled: true,
-            placement: 'home', definition: request.definition,
+            placement: 'home', definition: request.definition, state: {},
         });
         if (homeSeed?.placement !== 'home') throw new Error('Expected Home placement seed');
         expect(buildHealthCheckMonitorPlacementInputV1({

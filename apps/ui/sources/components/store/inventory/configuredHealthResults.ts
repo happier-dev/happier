@@ -53,6 +53,12 @@ export function configuredHealthResultsForTrigger(page: ConfiguredHealthResultsP
         : page.pending ? NOT_LOADED : NEVER_OBSERVED;
 }
 
+/** The Home keeps the last result of a check it runs by itself, and no history. */
+export function homeCheckResults(result: Readonly<{ status: HealthSample['status']; observedAt: number }> | undefined,
+    checkId: string): ConfiguredHealthResultsState {
+    return result ? { kind: 'available', checks: [{ checkId, result }] } : NEVER_OBSERVED;
+}
+
 /** One Account snapshot opens only the admitted saved sources. No row performs a read. */
 export async function readConfiguredHealthResults(kv: Pick<AccountKvService, 'transaction'>, signal: AbortSignal,
     previous: ConfiguredHealthResultsPage, sourceIds: readonly string[]): Promise<ConfiguredHealthResultsPage> {

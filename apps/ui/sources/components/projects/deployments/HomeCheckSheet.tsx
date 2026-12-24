@@ -36,7 +36,7 @@ const h = 'projects.deployments.monitoring.homeCheck' as const;
 const TEST_ID = 'home-check';
 const WHEN_FAILS = ['sendPrompt', 'notifyMe'] as const;
 type WhenFails = (typeof WHEN_FAILS)[number];
-type FieldCheck = Parameters<React.ComponentProps<typeof HomeHealthCheckFields>['onChange']>[0];
+export type FieldCheck = Parameters<React.ComponentProps<typeof HomeHealthCheckFields>['onChange']>[0];
 type Check = Extract<HealthCheckMonitorPlacementInputV1, { placement: 'home' }>['check'];
 const NO_WORKFLOWS = Object.freeze([]);
 const NO_INPUT_TEXT = Object.freeze({});
@@ -65,7 +65,7 @@ export function showHomeCheckSheet(props: HomeCheckSheetProps): string {
 }
 
 /** The check the Home would run, or null while a field is missing or not usable there: the placement owner decides. */
-function readHomeCheck(check: FieldCheck): Check | null {
+export function readHomeCheck(check: FieldCheck): Check | null {
   if (!check) return null;
   const candidate = check as Check;
   return buildHealthCheckMonitorPlacementInputV1({ placement: 'home', automationId: 'new',
@@ -180,8 +180,7 @@ function HomeCheckSheet(props: HomeCheckSheetProps & CustomModalInjectedProps) {
             alwaysOnDescription={t('alwaysOnLookAfter.monitorOnHome', { home: offer.homeName })}
             alwaysOnDetail={room.packDetail} accessibilityLabel={fromLabel} disabled={saving} testIDPrefix={`${TEST_ID}.from`} />
             : <FieldCardRowsContext.Provider value>
-              <Item testID={`${TEST_ID}.from`} title={fromLabel} detail={offer.homeName} showChevron={false}
-                subtitle={t('alwaysOnLookAfter.monitorOnHome', { home: offer.homeName })} />
+              <Item testID={`${TEST_ID}.from`} title={fromLabel} detail={offer.homeName} showChevron={false} />
               {room.packDetail}
             </FieldCardRowsContext.Provider>}
           <HomeHealthCheckFields initialDraft={props.initialDraft} onChange={changeFields}

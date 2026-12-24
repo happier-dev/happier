@@ -4,6 +4,9 @@ import { StyleSheet } from 'react-native-unistyles';
 import type { AutomationRunPluginEventTriggerEvidenceV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import type { PluginEventAutomationSetupSeed } from '@/components/automations/editor/pluginEventAutomationSetup';
 
+import { HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { buildServiceCheckHref } from '@/components/projects/deployments/deploymentNavigation';
 import { PluginEventAutomationEditor, type PluginEventEditorPresentation } from '@/components/automations/editor/PluginEventAutomationEditor';
 import { Item } from '@/components/ui/lists/Item';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
@@ -63,6 +66,7 @@ export function TriggerPluginEventRows(props: Readonly<{
     /** `configured`: the trigger has a saved source (its sealed setup is read only when opened), so it isn't "Set up". */
     renderEntry?: (entry: Readonly<{ detail: string | undefined; configured: boolean; onPress: () => void }>) => React.ReactNode;
 }>) {
+    const router = useRouter();
     const [inlineEditing, setInlineEditing] = React.useState(false);
     const editing = props.editing ?? inlineEditing;
     const setEditing = (next: boolean) => {
@@ -97,6 +101,10 @@ export function TriggerPluginEventRows(props: Readonly<{
         ?? (props.initialEventEditSeed ?? matchingSeedRead?.seed)?.source.displayLabel;
     const eventRef = props.when.value?.eventRef ?? props.when.eventRef;
     const source = props.when.value;
+    // The check a Home runs has its own page, with its own Edit; the Event editor only knows sources a machine watches.
+    const homeCheck = props.eventEdit && eventRef && arePluginContributionIdentitiesEqual(eventRef, HOME_MONITOR_EVENT_REFS_V1.monitor)
+        ? props.eventEdit : null;
+    const open = () => homeCheck ? router.push(buildServiceCheckHref(homeCheck) as never) : setEditing(true);
     const retained = props.retainedEvent;
     const matchesRetained = source && retained && source.sourceInstanceId === retained.sourceInstanceId
         && source.sourceContractVersion === retained.sourceContractVersion
@@ -127,10 +135,10 @@ export function TriggerPluginEventRows(props: Readonly<{
                 onComplete={(value, intent) => { props.onChange({ kind: 'pluginEvent', value, ...intent }); setEditing(false); }}
                 onCancel={() => setEditing(false)} /> : props.renderEntry ? props.renderEntry({
                     detail: sourceLabel ?? (configured ? t('automations.form.trigger.sourceConfigured') : undefined), configured,
-                    onPress: () => setEditing(true) }) : <Item testID={`${props.testID}-configure-event`}
+                    onPress: open }) : <Item testID={`${props.testID}-configure-event`}
                 title={t(props.when.value || props.eventEdit || props.initialEventEditSeed ? 'workflows.triggers.popover.editEvent' : 'workflows.triggers.popover.configureEvent')}
                 subtitle={props.eventTitle}
-                detail={sourceLabel} onPress={() => setEditing(true)} />}
+                detail={sourceLabel} onPress={open} />}
         {matchesRetained ? <TriggerEventDiagnostic testID={`${props.testID}-test`} kind="retained"
             retainedEvent={retained} trigger={source} serverId={props.serverId} accountLifetime={props.accountLifetime} disabled={editing} />
             : props.activityEvent ? <TriggerEventDiagnostic testID={`${props.testID}-test`} kind="evidence"

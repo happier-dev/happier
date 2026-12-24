@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useConfiguredHealthResults } from './useConfiguredHealthResults';
-import { configuredHealthResultsForTrigger, CONFIGURED_HEALTH_LOADING, type ConfiguredHealthResultsState } from './configuredHealthResults';
+import { configuredHealthResultsForTrigger, homeCheckResults, CONFIGURED_HEALTH_LOADING, type ConfiguredHealthResultsState } from './configuredHealthResults';
 import type { Machine, MachineMetadata } from '@/sync/domains/state/storageTypes';
 import { useMachineListForServerSelection } from '@/sync/store/hooks';
 import { serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -249,9 +249,11 @@ export function useManagedConfiguredChecks(input: StoreInstalledInput, demand: S
         const byKey = new Map(previous.current.map(row => [row.key, row]));
         const next = automations.flatMap(native => native.triggers.flatMap((trigger): ManagedConfiguredCheckRow[] => {
             if ((triggerId !== undefined && trigger.id !== triggerId) || !isPluginEventAutomationTrigger(trigger) || !isHealthCheckEventSourceV1(trigger)) return [];
-            const lastResults = !healthResults ? CONFIGURED_HEALTH_LOADING : 'kind' in healthResults.value ? healthResults.value
-                : configuredHealthResultsForTrigger(healthResults.value, native.id, trigger);
             const definitionFacts = definitions.byTrigger.get(configuredCheckDefinitionKey(native.id, trigger.id)) ?? CONFIGURED_CHECK_DEFINITION_LOADING;
+            const lastResults = definitionFacts.kind === 'available' && definitionFacts.home
+                ? homeCheckResults(definitionFacts.home.state.result, definitionFacts.checks[0]?.checkId ?? trigger.id)
+                : !healthResults ? CONFIGURED_HEALTH_LOADING : 'kind' in healthResults.value ? healthResults.value
+                : configuredHealthResultsForTrigger(healthResults.value, native.id, trigger);
             const makeRow = (facts: ConfiguredCheckDefinitionFacts, results: ConfiguredHealthResultsState, checkId?: string): ManagedConfiguredCheckRow => {
                 const key = serverAccountScopedResourceKey(scope, 'configured-check', native.id, trigger.id, ...(checkId === undefined ? [] : [checkId]));
                 const retained = byKey.get(key);

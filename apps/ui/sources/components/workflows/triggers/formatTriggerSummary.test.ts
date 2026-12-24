@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { HEALTH_CHECK_EVENT_REFS_V1, HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { AutomationActionConsentTriggerSchema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 
@@ -47,6 +47,8 @@ describe('formatTriggerSummary', () => {
             .toBe('workflows.triggers.summary.offlineHealthFailed');
         expect(formatTriggerSummary({ kind: 'pluginEvent', eventRef: HEALTH_CHECK_EVENT_REFS_V1.recovered }, { projection: null }))
             .toBe('workflows.triggers.summary.offlineHealthRecovered');
+        expect(formatTriggerSummary({ kind: 'pluginEvent', eventRef: HOME_MONITOR_EVENT_REFS_V1.monitor }, { projection: null }))
+            .toBe('workflows.triggers.summary.offlineHealthFailed');
     });
 
     it('says the exact Deploy outcome and selected environment once in the start sentence', () => {

@@ -76,12 +76,14 @@ export function ServiceCheckObservations(props: Readonly<{
   /** The Machine the results came from, by name. */
   observerName: string | null;
   nowMs: number;
+  /** Only the last result is kept (a check the Home runs by itself): no bars, figures or history to show. */
+  latestOnly?: boolean;
   /** Where the latest figure comes from (a spend estimate's basis). */
   factsNote?: string;
   /** A Key flow's own trend, after the figures. */
   trend?: React.ReactNode;
 }>) {
-  const { facts, shown, keyFlow: shownKeyFlow, enabled, stale, causeText, note, observerName, nowMs, factsNote } = props;
+  const { facts, shown, keyFlow: shownKeyFlow, enabled, stale, causeText, note, observerName, nowMs, factsNote, latestOnly = false } = props;
   const displayedCause = note ?? causeText;
   const { theme } = useUnistyles();
   const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
@@ -158,7 +160,7 @@ export function ServiceCheckObservations(props: Readonly<{
           {...(displayedCause ? { description: displayedCause } : {})}
         />
       ) : null}
-      {shown ? (
+      {shown && !latestOnly ? (
         <ItemGroup surface="none" testID="services.check.recent">
           <View style={styles.hero}>
             <ServiceCheckBars cells={heroCells} slots={PAGE_RESULTS} size="full" label={t(`${m}.columnRecent`, { count: PAGE_RESULTS })}
@@ -176,13 +178,13 @@ export function ServiceCheckObservations(props: Readonly<{
           </View>
         </ItemGroup>
       ) : null}
-      <ItemGroup surface="none" testID="services.check.facts">
+      {latestOnly ? null : <ItemGroup surface="none" testID="services.check.facts">
         <View onLayout={(event) => setFactsWidth(Math.round(event.nativeEvent.layout.width))}>
           <FactStrip facts={stripFacts} layout="columns" scale="headline"
             narrow={factsWidth !== null && factsWidth < stripFacts.length * FACT_MIN_WIDTH_PX} />
         </View>
         {factsNote ? <Text variant="meta" style={styles.captionText}>{factsNote}</Text> : null}
-      </ItemGroup>
+      </ItemGroup>}
       {props.trend}
       {latencies.length >= 2 && !measured ? (
         <ItemGroup title={t(`${m}.responseTime`)} action={<Text variant="meta" style={styles.captionText}>
@@ -235,12 +237,17 @@ export function ServiceCheckObservations(props: Readonly<{
           </ItemGroup>
         );
       })}
+      {latestOnly && !shown ? (
+        <ItemGroup surface="none" title={t(`${k}.lastResult`)} testID="services.check.results">
+          <Item testID="services.check.result.none" title={statusText} mode="info" />
+        </ItemGroup>
+      ) : null}
       {recent ? (
         <ItemGroup
           // Results are records the person reads down: a flat list with its section title, no card (lab A3; owner 11-15).
           surface="none"
-          title={t(`${k}.recentResults`)}
-          description={t(recent.partial ? `${k}.recentResultsPartial` : `${k}.recentResultsBody`)}
+          title={t(latestOnly ? `${k}.lastResult` : `${k}.recentResults`)}
+          {...(latestOnly ? {} : { description: t(recent.partial ? `${k}.recentResultsPartial` : `${k}.recentResultsBody`) })}
           testID="services.check.results"
         >
           {recent.results.slice(0, resultsShown).map((result) => (

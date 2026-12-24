@@ -23,11 +23,14 @@ import { useAutomationDefinitionPagination } from '@/components/automations/list
 import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 
+export type HomeHealthCheckSeed = Extract<HealthCheckMonitorPlacementEditSeed, { placement: 'home' }>;
 export type ConfiguredCheckDefinitionFacts =
     | Readonly<{ kind: 'loading' | 'unavailable' }>
     | Readonly<{ kind: 'available'; checks: readonly (Pick<ServiceCheckDefinitionFacts, 'checkId' | 'customName' | 'name' | 'targetLabel' | 'titleTarget' | 'periodMs' | 'domainId' | 'keyFlow'>
         & Readonly<{ collectorMachineId?: string; keyFlowEnvironmentName?: string }>)[];
         environmentNames?: ReadonlyMap<string, string>;
+        /** The check the Home runs by itself, with what it last found: no Machine keeps results for it. */
+        home?: HomeHealthCheckSeed;
         /** The Machine assigned to run the source's checks; null until assigned, or when results arrive by webhook. */
         observerMachineId: string | null }>;
 export const CONFIGURED_CHECK_DEFINITION_LOADING: ConfiguredCheckDefinitionFacts = Object.freeze({ kind: 'loading' });
@@ -36,7 +39,7 @@ const NO_DOMAINS = Object.freeze([]);
 export type ConfiguredCheckSelection = Readonly<{ automationId: string; triggerId: string }>;
 type ConfiguredCheckSource = Readonly<{
     key: string;
-    home: Extract<HealthCheckMonitorPlacementEditSeed, { placement: 'home' }> | null;
+    home: HomeHealthCheckSeed | null;
     source: PluginEventAutomationPrivateDetail['storedDefinition'] | null;
     observation: NonNullable<PluginEventAutomationPrivateDetail['trigger']['observation']> | null;
     loading: boolean;
@@ -199,16 +202,22 @@ export function useConfiguredCheckDefinitions(lifetime: ServerAccountScopeLifeti
             };
             try {
                 const readAccess = async () => openConfiguredCheckContentAccess(lifetime, controller.signal, await openAccount());
-                let definitions = catalogAutomations;
-                if (automationId !== undefined) {
-                    if (!forceRefresh && selectedCached?.detail.kind === 'available') definitions = [selectedCached];
-                    else {
-                        const opened = await openAccount();
-                        definitions = [createAutomationDefinitionFromDetail(await getAutomationDefinition(opened.credentials, automationId, opened))];
-                    }
-                }
-                const privateDetails = await readConfiguredCheckPrivateDetails(definitions, readAccess, triggerId);
-                publish({ lifetime, automationId, triggerId, automations: definitions, privateDetails, read: { kind: 'available' }, selectedInput });
+                const show = async (definitions: readonly AutomationDefinition[]) => {
+                    const privateDetails = await readConfiguredCheckPrivateDetails(definitions, readAccess, triggerId);
+                    publish({ lifetime, automationId, triggerId, automations: definitions, privateDetails, read: { kind: 'available' }, selectedInput });
+                };
+                if (automationId === undefined) return await show(catalogAutomations);
+                const readSelected = async () => {
+                    const opened = await openAccount();
+                    return [createAutomationDefinitionFromDetail(await getAutomationDefinition(opened.credentials, automationId, opened))];
+                };
+                if (forceRefresh || selectedCached?.detail.kind !== 'available') return await show(await readSelected());
+                await show([selectedCached]);
+                // The Home saves when it last looked without announcing each look, so an opened check asks once.
+                if (prior || !selectedCached.triggers.some(trigger => trigger.id === triggerId
+                    && isPluginEventAutomationTrigger(trigger) && isHomeMonitorEventSourceV1(trigger))) return;
+                const current = await readSelected().catch(() => null);
+                if (current) await show(current);
             } finally { account?.dispose(); }
         })().catch((error: unknown) => {
             const missing = automationId !== undefined && error instanceof AutomationApiError && error.status === 404;
@@ -311,7 +320,7 @@ export function useConfiguredCheckDefinitions(lifetime: ServerAccountScopeLifeti
             return byId.get(localId);
         };
         return new Map<string, ConfiguredCheckDefinitionFacts>(base.map(entry => {
-            if (entry.home) return [entry.key, { kind: 'available', checks: [projectHomeServiceCheckDefinition(entry.home)], observerMachineId: null }];
+            if (entry.home) return [entry.key, { kind: 'available', checks: [projectHomeServiceCheckDefinition(entry.home)], observerMachineId: null, home: entry.home }];
             if (!entry.source) return [entry.key, entry.loading ? CONFIGURED_CHECK_DEFINITION_LOADING : UNAVAILABLE];
             const observer = entry.observation?.kind === 'durablePush' ? entry.observation.endpointMaterializationRef
                 : entry.observation?.watcher;
