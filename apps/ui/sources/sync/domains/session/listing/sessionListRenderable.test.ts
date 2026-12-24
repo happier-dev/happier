@@ -946,7 +946,7 @@ describe('buildSessionListRenderableFromSession', () => {
     });
 
     it('says in words why a check declined an Action when that is the first message', () => {
-        const title = (message: string) => buildSessionListRenderableFromSession(createSessionFixture({ metadata: { path: '/repo', host: 'machine' } }), null, [{
+        const title = (message: string) => buildSessionListRenderableFromSession(createSessionFixture({ metadata: { path: '/repo', host: 'machine' } }), undefined, [{
             kind: 'user-text', id: 'declined', localId: 'approval-result:artifact-1', createdAt: 1,
             text: JSON.stringify({ actionId: 'browser.workspace.open', status: 'rejected',
                 execution: { executedAtMs: 2, ok: false, errorCode: 'action_interception_rejected', details: { message } } }),
