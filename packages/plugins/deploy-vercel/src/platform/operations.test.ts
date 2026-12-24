@@ -473,7 +473,9 @@ describe('Vercel internal platform producer', () => {
   it.each([
     { status: 400, errorCode: 'bad_request', expectedCode: 'provider_request_failed' },
     { status: 403, errorCode: 'forbidden', expectedCode: 'deployment_access_denied' },
-  ])('surfaces typed provider refusal ($status $errorCode) from git-namespaces instead of swallowing it as needsGitAccess', async sample => {
+    { status: 403, errorCode: 'forbidden', expectedCode: 'vercel_permissions_update_required',
+      message: 'Not authorized: Trying to access resource under scope "team_exact". You must re-authenticate to this scope.' },
+  ])('surfaces typed provider refusal ($status $errorCode as $expectedCode) from git-namespaces instead of swallowing it as needsGitAccess', async sample => {
     const orgRepo = { kind: 'github' as const, deployment: 'https://github.com', repository: 'hapier-qa/platforms-qa-1210-fork-133454' };
     const orgProject = {
       id: 'prj_exact', accountId: 'team_exact', name: 'qa-fork',
@@ -482,7 +484,7 @@ describe('Vercel internal platform producer', () => {
     const h = boundary([
       { body: orgProject },
       { status: 400, body: { error: { code: 'installation_not_found', message: 'Installation not found' } } },
-      { status: sample.status, body: { error: { code: sample.errorCode, message: 'Provider refusal' } } },
+      { status: sample.status, body: { error: { code: sample.errorCode, message: 'message' in sample ? sample.message : 'Provider refusal' } } },
     ]);
     await expect(provider.prepareVercelProject({ ...selection, repository: orgRepo }, h.context)).rejects.toMatchObject({
       code: sample.expectedCode,

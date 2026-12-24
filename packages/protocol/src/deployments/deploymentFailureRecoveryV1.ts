@@ -198,6 +198,7 @@ const recoveries = {
     action_forbidden: recovery('This change is not permitted with your current access. Ask the Environment or machine owner for the needed permission.', 'permissions', 'Check access'),
     action_not_allowed: recovery('Your approval settings do not allow this deployment action. Review the permissions with the owner before continuing.', 'permissions', 'Review action permissions'),
     credential_scope_denied: recovery('The connected account is not allowed to perform this change. Choose an account with the required access.', 'connectedAccounts', 'Choose connected account'),
+    vercel_permissions_update_required: recovery('Your connected Vercel key has no access to this Team. Reconnect Vercel and include this Team.', 'connectedAccounts', 'Reconnect Vercel'),
     connected_account_required: recovery('This target needs a connected account. Connect the service account used for this deployment.', 'connectedAccounts', 'Connect service account'),
     // A Git platform integration reads the repository at its host, with this person's account there.
     plugin_connected_account_native_unavailable: recovery('Happier needs your account where this app’s code is hosted, such as GitHub. Connect it, then try again.', 'connectedAccounts', 'Connect account'),

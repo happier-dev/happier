@@ -180,7 +180,11 @@ async function send(context: VercelPlatformContext, url: string, operation: Verc
     const needsGitAccess = !uncertainWrite && (nativeError?.action === 'Install GitHub App'
       || nativeError?.action === 'Add a Login Connection' || nativeError?.code === 'repo_not_found'
       || nativeError?.code === 'installation_not_found');
+    // Vercel's own words for a key that was not granted the Team that owns the resource.
+    const needsTeamAccess = response.status === 403 && nativeError?.code === 'forbidden' && nativeError.invalidToken !== true
+      && /resource under scope/iu.test(text(nativeError.message) ? nativeError.message : '');
     throw withActionFailureDiagnostic(new PluginError({ code: uncertainWrite ? 'outcome_unknown' : needsGitAccess ? 'needsGitAccess'
+      : needsTeamAccess ? 'vercel_permissions_update_required'
       : response.status === 401 || response.status === 403 ? 'deployment_access_denied'
       : response.status === 404 ? 'deployment_unavailable' : 'provider_request_failed', retryable: false,
       ...(phase === 'send' && !uncertainWrite && text(nativeError?.message)

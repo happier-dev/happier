@@ -28,6 +28,12 @@ it('routes bare credential_unavailable refusals to connectedAccounts recovery (Q
     expect(recovery?.remedy).toMatch(/connected account/i);
 });
 
+it('says a connected Vercel key has no access to the chosen Team, and leads to the connected accounts', () => {
+    const recovery = readDeploymentRefusalRecoveryV1('vercel_permissions_update_required');
+    expect(recovery).toMatchObject({ nextAction: { destination: 'connectedAccounts' } });
+    expect(recovery?.remedy).toMatch(/Vercel.*Team/);
+});
+
 it('recovers the missing Compose file from the typed cause retained on a failed deploy', () => {
     const outcome = 'deployment_source_unavailable';
     const broad = readDeploymentFailureRecoveryV1(outcome);
