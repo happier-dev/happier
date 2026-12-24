@@ -187,8 +187,6 @@ type Copy = Readonly<{
     releaseOnVerb: string;
     releaseOnJoiner: string;
     liveProviderBuildCaption: (p: Readonly<{ platform: string }>) => string;
-    liveNoAddress: (p: Readonly<{ machine: string }>) => string;
-    /** The same before any health check passed: it runs, and nothing says it answers. */
     liveNoAddressRunning: (p: Readonly<{ machine: string }>) => string;
     liveAddAddress: string;
     liveDnsCnameHint: string;
@@ -556,7 +554,6 @@ export const newAppTranslations: Readonly<
       releaseOnVerb: 'Release',
       releaseOnJoiner: 'on',
       liveProviderBuildCaption: ({ platform }: { platform: string }) => `Pushed to ${platform}. ${platform} builds it on its side.`,
-      liveNoAddress: ({ machine }: { machine: string }) => `No address yet · it answers on ${machine}`,
       liveNoAddressRunning: ({ machine }: { machine: string }) => `No address yet · running on ${machine}`,
       liveAddAddress: 'Add an address',
       liveDnsCnameHint: 'Add the CNAME at your DNS host. It usually works within minutes; Happier checks it for you.',
@@ -900,7 +897,6 @@ export const newAppTranslations: Readonly<
       releaseOnVerb: 'Publica',
       releaseOnJoiner: 'a',
       liveProviderBuildCaption: ({ platform }: { platform: string }) => `Enviat a ${platform}. ${platform} ho compila al seu costat.`,
-      liveNoAddress: ({ machine }: { machine: string }) => `Encara sense adreça · respon a ${machine}`,
       liveNoAddressRunning: ({ machine }: { machine: string }) => `Encara sense adreça · s’executa a ${machine}`,
       liveAddAddress: 'Afegeix una adreça',
       liveDnsCnameHint: 'Afegeix el CNAME al proveïdor de DNS. Normalment funciona en minuts; Happier ho comprova per tu.',
@@ -1244,7 +1240,6 @@ export const newAppTranslations: Readonly<
       releaseOnVerb: 'Veröffentlichen',
       releaseOnJoiner: 'auf',
       liveProviderBuildCaption: ({ platform }: { platform: string }) => `An ${platform} gesendet. ${platform} baut es auf seiner Seite.`,
-      liveNoAddress: ({ machine }: { machine: string }) => `Noch keine Adresse · antwortet auf ${machine}`,
       liveNoAddressRunning: ({ machine }: { machine: string }) => `Noch keine Adresse · läuft auf ${machine}`,
       liveAddAddress: 'Adresse hinzufügen',
       liveDnsCnameHint: 'Füge den CNAME bei deinem DNS-Anbieter hinzu. Meist klappt es in wenigen Minuten; Happier prüft es für dich.',
@@ -1588,7 +1583,6 @@ export const newAppTranslations: Readonly<
       releaseOnVerb: 'Publicar',
       releaseOnJoiner: 'en',
       liveProviderBuildCaption: ({ platform }: { platform: string }) => `Enviado a ${platform}. ${platform} lo compila en su lado.`,
-      liveNoAddress: ({ machine }: { machine: string }) => `Aún sin dirección · responde en ${machine}`,
       liveNoAddressRunning: ({ machine }: { machine: string }) => `Aún sin dirección · se ejecuta en ${machine}`,
       liveAddAddress: 'Añadir una dirección',
       liveDnsCnameHint: 'Añade el CNAME en tu proveedor de DNS. Suele funcionar en minutos; Happier lo comprueba por ti.',
@@ -1932,7 +1926,6 @@ export const newAppTranslations: Readonly<
       releaseOnVerb: 'Déployer',
       releaseOnJoiner: 'sur',
       liveProviderBuildCaption: ({ platform }: { platform: string }) => `Envoyé sur ${platform}. ${platform} le compile de son côté.`,
-      liveNoAddress: ({ machine }: { machine: string }) => `Pas encore d’adresse · répond sur ${machine}`,
       liveNoAddressRunning: ({ machine }: { machine: string }) => `Pas encore d’adresse · s’exécute sur ${machine}`,
       liveAddAddress: 'Ajouter une adresse',
       liveDnsCnameHint: 'Ajoutez le CNAME chez votre hébergeur DNS. Cela fonctionne généralement en quelques minutes ; Happier vérifie pour vous.',
@@ -2276,7 +2269,6 @@ export const newAppTranslations: Readonly<
       releaseOnVerb: 'Rilascia',
       releaseOnJoiner: 'su',
       liveProviderBuildCaption: ({ platform }: { platform: string }) => `Inviato a ${platform}. ${platform} lo compila dal proprio lato.`,
-      liveNoAddress: ({ machine }: { machine: string }) => `Nessun indirizzo ancora · risponde su ${machine}`,
       liveNoAddressRunning: ({ machine }: { machine: string }) => `Nessun indirizzo ancora · in esecuzione su ${machine}`,
       liveAddAddress: 'Aggiungi un indirizzo',
       liveDnsCnameHint: 'Aggiungi il CNAME presso il tuo provider DNS. Di solito funziona in pochi minuti; Happier lo controlla per te.',
@@ -2620,7 +2612,6 @@ export const newAppTranslations: Readonly<
       releaseOnVerb: 'リリース',
       releaseOnJoiner: '先',
       liveProviderBuildCaption: ({ platform }: { platform: string }) => `${platform} へ送信しました。${platform} 側でビルドされます。`,
-      liveNoAddress: ({ machine }: { machine: string }) => `アドレス未設定 · ${machine} で応答します`,
       liveNoAddressRunning: ({ machine }: { machine: string }) => `アドレス未設定 · ${machine} で実行中`,
       liveAddAddress: 'アドレスを追加',
       liveDnsCnameHint: 'DNS ホストに CNAME を追加してください。通常数分で有効になり、Happier が自動で監視します。',
@@ -2964,7 +2955,6 @@ export const newAppTranslations: Readonly<
       releaseOnVerb: 'Wdróż',
       releaseOnJoiner: 'na',
       liveProviderBuildCaption: ({ platform }: { platform: string }) => `Wysłano do ${platform}. ${platform} buduje to po swojej stronie.`,
-      liveNoAddress: ({ machine }: { machine: string }) => `Brak adresu · odpowiada na ${machine}`,
       liveNoAddressRunning: ({ machine }: { machine: string }) => `Brak adresu · działa na ${machine}`,
       liveAddAddress: 'Dodaj adres',
       liveDnsCnameHint: 'Dodaj rekord CNAME u swojego dostawcy DNS. Zwykle działa w kilka minut; Happier sprawdzi to za Ciebie.',
@@ -3308,7 +3298,6 @@ export const newAppTranslations: Readonly<
       releaseOnVerb: 'Publicar',
       releaseOnJoiner: 'em',
       liveProviderBuildCaption: ({ platform }: { platform: string }) => `Enviado para ${platform}. ${platform} compila do seu lado.`,
-      liveNoAddress: ({ machine }: { machine: string }) => `Ainda sem endereço · responde em ${machine}`,
       liveNoAddressRunning: ({ machine }: { machine: string }) => `Ainda sem endereço · em execução em ${machine}`,
       liveAddAddress: 'Adicionar um endereço',
       liveDnsCnameHint: 'Adicione o CNAME no seu provedor de DNS. Geralmente funciona em minutos; o Happier verifica para você.',
@@ -3652,7 +3641,6 @@ export const newAppTranslations: Readonly<
       releaseOnVerb: 'Выпустить',
       releaseOnJoiner: 'на',
       liveProviderBuildCaption: ({ platform }: { platform: string }) => `Отправлено в ${platform}. ${platform} собирает приложение на своей стороне.`,
-      liveNoAddress: ({ machine }: { machine: string }) => `Адреса пока нет · отвечает на ${machine}`,
       liveNoAddressRunning: ({ machine }: { machine: string }) => `Адреса пока нет · работает на ${machine}`,
       liveAddAddress: 'Добавить адрес',
       liveDnsCnameHint: 'Добавьте CNAME у вашего DNS-провайдера. Обычно это работает через несколько минут; Happier проверит за вас.',
@@ -3992,7 +3980,6 @@ export const newAppTranslations: Readonly<
       releaseOnVerb: '发布',
       releaseOnJoiner: '到',
       liveProviderBuildCaption: ({ platform }: { platform: string }) => `已推送至 ${platform}。${platform} 正在其端构建。`,
-      liveNoAddress: ({ machine }: { machine: string }) => `暂无地址 · 在 ${machine} 上响应`,
       liveNoAddressRunning: ({ machine }: { machine: string }) => `暂无地址 · 在 ${machine} 上运行`,
       liveAddAddress: '添加地址',
       liveDnsCnameHint: '请在 DNS 服务商处添加 CNAME。通常几分钟内生效，Happier 会自动检查。',
@@ -4332,7 +4319,6 @@ export const newAppTranslations: Readonly<
       releaseOnVerb: '發佈',
       releaseOnJoiner: '到',
       liveProviderBuildCaption: ({ platform }: { platform: string }) => `已推送至 ${platform}。${platform} 正在其端建置。`,
-      liveNoAddress: ({ machine }: { machine: string }) => `尚無地址 · 在 ${machine} 上回應`,
       liveNoAddressRunning: ({ machine }: { machine: string }) => `尚無地址 · 在 ${machine} 上執行`,
       liveAddAddress: '新增地址',
       liveDnsCnameHint: '請在 DNS 服務商處新增 CNAME。通常幾分鐘內生效，Happier 會自動檢查。',

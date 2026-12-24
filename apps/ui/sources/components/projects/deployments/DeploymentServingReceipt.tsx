@@ -90,9 +90,10 @@ export const DeploymentServingReceipt = React.memo(
         actions: React.ReactNode;
       }> | null;
       /**
-       * Serving on a Machine with no address yet (f-e15): the card says where it answers and offers Add address. One
+       * Serving on a Machine with no address yet (f-e15): the card says where it runs and offers Add address. One
        * presentation for the deploy result and the Environment Overview (UI-FIDELITY-R3 R3-9). Ignored when `address`
-       * is set. Only a passed health check says it answers; without one it runs, as its receipt says (R6-LIVE N3).
+       * is set. It never says the app answers there: a health check can pass inside the app while no port is
+       * published. A passed check only turns the dot green.
        */
       noAddress?: Readonly<{ machine: string; healthy: boolean; onAddAddress: () => void; testIDPrefix: string }> | null;
       /** Secondary pending custom address row (f-e16 DNS pending: second URL box + CNAME hint + Check again). */
@@ -125,7 +126,7 @@ export const DeploymentServingReceipt = React.memo(
     const run = props.run ?? null;
     const noAddress = props.noAddress ?? null;
     const address: typeof props.address = props.address ?? (noAddress ? {
-      text: t(noAddress.healthy ? 'newApp.deploy.liveNoAddress' : 'newApp.deploy.liveNoAddressRunning', { machine: noAddress.machine }),
+      text: t('newApp.deploy.liveNoAddressRunning', { machine: noAddress.machine }),
       muted: true,
       attention: null,
       actions: (

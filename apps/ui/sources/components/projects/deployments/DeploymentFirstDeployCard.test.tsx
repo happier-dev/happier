@@ -532,7 +532,7 @@ describe('Deploy an app hand-off card (R10)', () => {
           { timeout: 10_000 },
         );
       });
-      // No health check passed, so it never claims the app answers (R6-LIVE N3).
+      // Nothing recorded says the app can be reached there, so the card only says where it runs.
       expect(screen.getTextContent()).toContain(t('newApp.deploy.liveNoAddressRunning', { machine: 'vps-ams' }));
       await screen.pressByTestIdAsync('newApp.deploy.live.addAddress');
       expect(addAddress).toHaveBeenCalledTimes(1);
@@ -542,7 +542,7 @@ describe('Deploy an app hand-off card (R10)', () => {
     }
   });
 
-  it('a passed health check is what lets a Machine app without an address say it answers (R6-LIVE N3)', async () => {
+  it('a passed health check does not make a Machine app without an address say it answers there', async () => {
     const baseDetail = createDeploymentEnvironmentDetailV1();
     const link = baseDetail.targetLinks[0]!.targetLink;
     const header = createDeploymentReceiptHeaderV1({ id: link.activeDeploymentId!, state: 'succeeded', contentArtifactId: 'healthy-content' });
@@ -559,7 +559,7 @@ describe('Deploy an app hand-off card (R10)', () => {
     const screen = await renderScreen(element);
     try {
       await act(async () => {
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('newApp.deploy.liveNoAddress', { machine: 'vps-ams' })), { timeout: 10_000 });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('newApp.deploy.liveNoAddressRunning', { machine: 'vps-ams' })), { timeout: 10_000 });
       });
     } finally { await screen.unmount(); controller.retire(); }
   });
