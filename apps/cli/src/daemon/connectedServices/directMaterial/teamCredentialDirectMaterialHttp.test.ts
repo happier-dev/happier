@@ -15,7 +15,8 @@ import { signMachineInstallationProof } from '@happier-dev/protocol/machines/ide
 import { computeTeamCredentialNativeBindingReadDigestV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { logger } from '@/ui/logger';
 
-vi.mock('axios', () => ({ default: { defaults: {}, post: vi.fn(), delete: vi.fn(), get: vi.fn() } }));
+vi.mock('axios', async importOriginal => ({ default: { defaults: {}, interceptors: { request: { use: vi.fn() } }, post: vi.fn(), delete: vi.fn(), get: vi.fn(),
+  getUri: (await importOriginal<typeof import('axios')>()).default.getUri } }));
 
 describe('fetchTeamCredentialDirectMaterial', () => {
   beforeEach(() => {
@@ -96,9 +97,11 @@ describe('fetchTeamCredentialDirectMaterial', () => {
           slot: { kind: 'provider_model' as const }, sourceMemberKey: 'member-1' },
       };
       const slow = fetchTeamCredentialDirectMaterial(input).then((value) => value, (error: unknown) => error);
+      await vi.waitFor(() => expect(axios.post).toHaveBeenCalledTimes(1));
       await vi.advanceTimersByTimeAsync(20_000);
       expect(await slow).toEqual({ status: 'unavailable', reason: 'preparing' });
       const canceled = fetchTeamCredentialDirectMaterial(input).then((value) => value, (error: unknown) => error);
+      await vi.waitFor(() => expect(axios.post).toHaveBeenCalledTimes(2));
       controller.abort();
       expect(await canceled).toMatchObject({ name: 'AbortError' });
     } finally {
