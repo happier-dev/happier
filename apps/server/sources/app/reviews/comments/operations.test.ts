@@ -1513,7 +1513,7 @@ describe("review comment operations", () => {
         })).rejects.toMatchObject({ code: "review_comment_already_redacted" });
     });
 
-    it("rejects replies to closed or redacted parent comments", async () => {
+    it("takes a reply to a resolved comment and refuses one to a redacted comment", async () => {
         const { operations } = createHarness();
         const open = await operations.create({
             accountId: "account-1",
@@ -1547,10 +1547,10 @@ describe("review comment operations", () => {
                 projectId: "project-1",
                 parentCommentId: resolved.comment.id,
                 expectedParentServerRevision: 2,
-                body: "This thread is closed.",
+                body: "Fixed in the next commit.",
                 clientMutationId: "mutation-3",
             },
-        })).rejects.toMatchObject({ code: "review_comment_thread_closed" });
+        })).resolves.toMatchObject({ comment: { parentCommentId: open.comment.id }, parent: { state: "resolved" } });
 
         const redacted = await operations.redact({
             accountId: "account-1",

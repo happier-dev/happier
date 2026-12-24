@@ -211,7 +211,7 @@ export function deriveReviewCommentStructuralMutationV1(params: Readonly<{
     const input = mutation.input;
     const parent = mutation.actionId === 'reviews.comments.reply'
       ? requireCurrent(mutation.input.parentCommentId, mutation.input.expectedParentServerRevision) : undefined;
-    if (parent && (parent.flags.redacted || parent.state === 'resolved' || parent.state === 'dismissed')) {
+    if (parent?.flags.redacted) {
       mutationError('review_comment_thread_closed', 'Review comment thread is closed');
     }
     const state = mutation.actionId === 'reviews.comments.create' && mutation.input.authorIntent === 'open' ? 'open' : 'proposed';

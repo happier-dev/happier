@@ -73,11 +73,6 @@ function isTerminalComment(comment: ReviewCommentV1): boolean {
     return comment.flags.redacted === true || Boolean(comment.tombstone);
 }
 
-/** A closed or removed comment takes no reply; the thread says so instead of hiding the entry. */
-function isReplyUnavailable(comment: ReviewCommentV1): boolean {
-    return isTerminalComment(comment) || comment.state === 'resolved' || comment.state === 'dismissed';
-}
-
 function transitionLabel(labels: ReviewCommentLabels, state: ReviewCommentStateV1, from: ReviewCommentStateV1): string {
     if (state === 'resolved') return labels.resolve;
     if (state === 'dismissed') return labels.dismiss;
@@ -165,7 +160,6 @@ export const ReviewCommentCard = React.memo(function ReviewCommentCard(props: Re
         })),
         ...(hasRedact ? [{ id: 'redact', title: props.labels.redact, destructive: true, run: () => props.actions?.onRedact?.(props.comment) }] : []),
     ] : [];
-    const replyUnavailable = isReplyUnavailable(props.comment);
     const hasActions = targets.some(onRow) || Boolean(props.actions?.onReply) || hasMoreItems;
 
     return (
@@ -213,8 +207,8 @@ export const ReviewCommentCard = React.memo(function ReviewCommentCard(props: Re
                     ))}
                     {props.actions?.onReply ? (
                         <TextLinkButton
-                            label={replyUnavailable ? props.labels.replyUnavailable : props.labels.reply}
-                            disabled={replyUnavailable}
+                            label={disabled ? props.labels.replyUnavailable : props.labels.reply}
+                            disabled={disabled}
                             onPress={() => props.actions?.onReply?.(props.comment)}
                             testID={`${testID}-reply`}
                         />

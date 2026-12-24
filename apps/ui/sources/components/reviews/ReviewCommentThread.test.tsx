@@ -61,7 +61,7 @@ describe('ReviewCommentThread', () => {
         expect(screen.findByTestId('review-comment-reply-1-reply')).toBeNull();
     });
 
-    it('disables replies for closed tombstoned and redacted threads', async () => {
+    it('takes a reply to a resolved thread', async () => {
         const onReply = vi.fn();
         const closed = await renderScreen(
             <ReviewCommentThread
@@ -72,8 +72,12 @@ describe('ReviewCommentThread', () => {
                 testID="closed-thread"
             />,
         );
-        expect(closed.findByTestId('review-comment-closed-1-reply')?.props.accessibilityState).toMatchObject({ disabled: true });
+        await pressTestInstanceAsync(closed.findByTestId('review-comment-closed-1-reply'), 'review-comment-closed-1-reply');
+        expect(onReply).toHaveBeenCalledTimes(1);
+    });
 
+    it('disables replies for tombstoned and redacted threads', async () => {
+        const onReply = vi.fn();
         const redacted = await renderScreen(
             <ReviewCommentThread
                 root={buildReviewCommentFixture({ id: 'redacted-1', flags: { redacted: true } })}
