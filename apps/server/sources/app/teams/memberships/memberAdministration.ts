@@ -52,7 +52,7 @@ import { isSeatedTeamRole } from "./effectiveMembership";
 import { sessionHistoryAccessOf } from "./sessionHistory";
 import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 import { isServerFeatureEnabledForHome, readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
-import { scheduleTeamSeatSyncInTx } from "@/app/billing/teamSeats";
+import { scheduleReleasedTeamSeatInTx, scheduleTeamSeatSyncInTx } from "@/app/billing/teamSeats";
 import { withdrawIneligibleDirectoryGroupContributionsInTx } from "./externalFacts";
 import {
     isExternallyManagedMembership,
@@ -936,7 +936,9 @@ export async function removeTeamMemberForActorInTx(
         }
         await endTeamPlanForMemberInTx(tx, target.accountId, input.teamId);
         await tx.teamMembership.delete({ where: { id: target.id } });
-        if (confirmingSeats.count > 0 || (target.status === "active" && isSeatedTeamRole(target.role))) {
+        if (confirmingSeats.count > 0) {
+            await scheduleReleasedTeamSeatInTx(tx, input.teamId);
+        } else if (target.status === "active" && isSeatedTeamRole(target.role)) {
             scheduleTeamSeatSyncInTx(tx, input.teamId);
         }
         await recordHomeAdministrationEventInTx(tx, {

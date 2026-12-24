@@ -130,7 +130,9 @@ the Team was archived, the worker queues and attempts immediate cancellation.
 The server uses verified Polar subscription facts to confirm a new paid seat before
 admitting the member. Seat requests await billing-owner approval by default; a
 provider failure leaves the request pending. The billing owner can reopen the
-request to retry confirmation or reject it. In 0.3 development, removing,
+request to retry confirmation or reject it. Polar invoices an added seat for the
+rest of the current period immediately, whatever proration setting the
+organization uses. A refused payment returns the request to approval. In 0.3 development, removing,
 suspending, or demoting a paid member schedules the billed seat decrease for
 the next billing period. The daily billing worker retries failed decreases.
 The optional `HAPPIER_TEAMS__MAX_MEMBERS` cap applies even to Teams with paid seats.

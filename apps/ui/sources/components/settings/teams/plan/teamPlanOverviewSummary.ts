@@ -24,6 +24,18 @@ export function shownTeamSeatPrice(seats: TeamSeatsV1 | null): TeamSeatsV1['mont
   return seats && showsHostedPrices() ? seats.monthlyPrice : null;
 }
 
+/** The people who hold a seat now: what the next bill counts. Fewer than the paid seats after someone left. */
+export function teamSeatedCount(seats: TeamSeatsV1): number {
+  return seats.activeMemberCount - seats.activeGuestCount;
+}
+
+/** The next monthly bill for this many seated people, at least one seat; nothing when the plan ends instead. */
+export function teamNextBill(seats: TeamSeatsV1, seated: number, locale: string): string | null {
+  const price = shownTeamSeatPrice(seats);
+  return price && !seats.billingActions?.cancellationScheduled
+    ? formatMinorAmount(price.amountMinor * Math.max(1, seated), price.currency, locale) : null;
+}
+
 /** The Seats row's value: what the Team pays for, or on Team Free how full its free places are. */
 export function teamSeatsOverviewSummary(seats: TeamSeatsV1, locale: string): string {
   if (seats.paidSeats === 0) {
@@ -32,10 +44,9 @@ export function teamSeatsOverviewSummary(seats: TeamSeatsV1, locale: string): st
       max: seats.freeSeats,
     });
   }
-  const price = shownTeamSeatPrice(seats);
   return t('teams.billing.overviewSeats', {
     count: seats.paidSeats,
-    total: price ? formatMinorAmount(price.amountMinor * seats.paidSeats, price.currency, locale) : null,
+    total: teamNextBill(seats, teamSeatedCount(seats), locale),
   });
 }
 

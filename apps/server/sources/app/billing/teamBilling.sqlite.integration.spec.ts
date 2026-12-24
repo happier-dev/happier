@@ -17,7 +17,7 @@ import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { billingRoutes } from "./registerBillingRoutes";
-import { createPolarClient } from "./polarClient";
+import { createPolarClient, type PolarUnitProration } from "./polarClient";
 import { confirmPendingTeamSeatRequest, reconcileTeamBilling } from "./reconcileTeamBilling";
 import { ACCOUNT_PLAN_CHANGE_ENTITY_ID } from "@happier-dev/protocol/plans/accountPlanV1";
 import { registerTeamBillingRoutes } from "./registerTeamBillingRoutes";
@@ -353,6 +353,8 @@ describe("Team seats and checkout (SQLite integration)", () => {
                     .resolves.toMatchObject({ ok: true, value: { status: "removed" } });
                 return { units };
             },
+            resumeSubscription: vi.fn(),
+            cancelSubscriptionAtPeriodEnd: vi.fn(),
         } }).finally(stop);
         expect(result).toEqual({ ok: false, reason: "admission_unavailable" });
         await expect(db.teamSeatRequest.findUniqueOrThrow({ where: { id: request.id } })).resolves.toMatchObject({ status: "cancelled" });
@@ -391,7 +393,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
                 current_period_end: periodEnd.toISOString(), metadata: { team_id: team.id },
                 product: { metadata: { happier_kind: "team" } },
             }]),
-            changeTeamSubscriptionUnits: vi.fn(async (_id: string, units: number, proration?: "next_period" | "prorate") => {
+            changeTeamSubscriptionUnits: vi.fn(async (_id: string, units: number, proration?: PolarUnitProration) => {
                 if (failPatch) throw new Error("Polar unavailable");
                 if (proration === "next_period") return { units: providerUnits };
                 providerUnits = units;
@@ -400,6 +402,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
             }),
             createTeamCheckout: vi.fn(),
             revokeSubscription: vi.fn(),
+            resumeSubscription: vi.fn(),
             cancelSubscriptionAtPeriodEnd: vi.fn(),
         };
         const confirm = () => confirmPendingTeamSeatRequest({ teamId: team.id, requestId: request.id, env, polar });
@@ -481,6 +484,8 @@ describe("Team seats and checkout (SQLite integration)", () => {
                 product: { metadata: { happier_kind: "team" } },
             }],
             changeTeamSubscriptionUnits: async (_id, units) => ({ units }),
+            resumeSubscription: vi.fn(),
+            cancelSubscriptionAtPeriodEnd: vi.fn(),
         } })).resolves.toEqual({ ok: true, outcome: "confirmed" });
         expect(await db.accountChange.count({ where: { accountId: member.id, entityId: ACCOUNT_PLAN_CHANGE_ENTITY_ID } })).toBe(1);
     });

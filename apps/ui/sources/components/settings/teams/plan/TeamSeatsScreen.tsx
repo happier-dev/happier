@@ -35,7 +35,7 @@ import {
   renderTeamSeatReviewButton,
   type TeamSeatReviewSubject,
 } from './TeamSeatReviewSheet';
-import { shownTeamSeatPrice } from './teamPlanOverviewSummary';
+import { shownTeamSeatPrice, teamNextBill, teamSeatedCount } from './teamPlanOverviewSummary';
 import { useTeamPlanRead } from './useTeamPlanRead';
 
 const NO_ROWS: readonly TeamMembershipV1[] = Object.freeze([]);
@@ -105,7 +105,7 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext; renderHead
     (membership) =>
       membership.role === 'guest' && membership.status === 'active',
   );
-  const review = { context, paidSeats: value.paidSeats, price, onDecided: seats.reload };
+  const review = { context, seats: value, onDecided: seats.reload };
   const teamFree = value.paidSeats === 0;
   const allAwaitOwnerApproval = value.pendingRequests.every((request) => request.status === 'pending_approval');
   const person = (membership: TeamMembershipV1) =>
@@ -208,7 +208,7 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext; renderHead
         title={
           teamFree
             ? t('teams.billing.peopleTitle')
-            : t('teams.billing.seatedTitle', { count: value.paidSeats })
+            : t('teams.billing.seatedTitle', { count: teamSeatedCount(value) })
         }
         description={
           teamFree ? undefined : t('teams.billing.seatedDescription')
@@ -350,7 +350,7 @@ function SeatsSummary(
       ? 0
       : teamFree
         ? Math.min(seats.activeMemberCount, seats.freeSeats)
-        : seats.paidSeats;
+        : Math.min(teamSeatedCount(seats), seats.paidSeats);
   const price = shownTeamSeatPrice(seats);
   const headline =
     seats === null
@@ -367,11 +367,9 @@ function SeatsSummary(
             max: seats.freeSeats,
           })
         : t('teams.billing.seatsHeadlineDetail');
-  const nextBill = seats && price && !seats.billingActions?.cancellationScheduled
-    ? t('teams.billing.nextBill', {
-        amount: formatMinorAmount(price.amountMinor * seats.paidSeats, price.currency, locale),
-      })
-    : null;
+  const nextAmount = seats ? teamNextBill(seats, teamSeatedCount(seats), locale) : null;
+  const nextBill = nextAmount ? t('teams.billing.nextBill', { amount: nextAmount }) : null;
+  const spareSeats = seats && price && !teamFree ? seats.paidSeats - filled : 0;
   const sub =
     seats === null
       ? ''
@@ -413,6 +411,11 @@ function SeatsSummary(
             />
           ))}
         </View>
+        {spareSeats > 0 ? (
+          <Text variant="meta" style={styles.secondary} testID="team-seats-spare">
+            {t(seats?.billingActions?.cancellationScheduled ? 'teams.billing.spareSeatsEnding' : 'teams.billing.spareSeats', { count: spareSeats })}
+          </Text>
+        ) : null}
         {seats && !teamFree ? (
           <View style={styles.facts}>
             <View style={styles.fact}>

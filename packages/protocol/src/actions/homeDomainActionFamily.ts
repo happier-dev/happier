@@ -50,6 +50,7 @@ import { bindHomeDomainHttpRequestV1, type HomeDomainHttpRequestV1 } from './hom
 import { HomeGovernanceErrorV1Schema, projectAccountErasureDeploymentActionDetailsV1 } from '../home/governance/errors.js';
 import { HomeMtlsMappingReviewV1Schema, HomeSettingsInvalidErrorV1Schema } from '../home/governance/settings.js';
 import { TeamErrorV1Schema } from '../teams/errors.js';
+import { TeamSeatPaymentFailedV1Schema } from '../teams/teamSeatsV1.js';
 import { TeamIdentityErrorV1Schema } from '../teams/identity/errors.js';
 import { HOME_IDENTITY_ACTION_IDS_V1, type HomeIdentityActionIdV1 } from '../teams/identity/actionIds.js';
 import { TeamDirectoryErrorV1Schema } from '../teams/directory/v1.js';
@@ -267,6 +268,7 @@ const HOME_DOMAIN_ERROR_SCHEMAS_V1 = [
   HomeSettingsInvalidErrorV1Schema,
   HomeMtlsMappingReviewV1Schema,
   TeamErrorV1Schema,
+  TeamSeatPaymentFailedV1Schema,
   TeamIdentityErrorV1Schema,
   TeamDirectoryErrorV1Schema,
   TeamCredentialResourceErrorV1Schema,

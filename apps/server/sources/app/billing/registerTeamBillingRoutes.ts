@@ -3,7 +3,7 @@ import {
     TEAM_BILLING_CANCEL_ACTION_ID_V1, TEAM_BILLING_CHECKOUT_PATH, TEAM_BILLING_PORTAL_PATH,
     TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1, TEAM_SEATS_GET_ACTION_ID_V1,
     TeamBillingCancellationV1Schema, TeamBillingCheckoutV1Schema, TeamErrorV1Schema, TeamRefInputV1Schema,
-    TeamSeatRequestDecisionInputV1Schema, TeamSeatRequestDecisionResultV1Schema,
+    TeamSeatPaymentFailedV1Schema, TeamSeatRequestDecisionInputV1Schema, TeamSeatRequestDecisionResultV1Schema,
     TeamSeatsV1Schema, teamErrorHttpStatusV1,
 } from "@happier-dev/protocol/teams";
 import { z } from "zod/mini";
@@ -33,10 +33,10 @@ import { PolarRequestError, type PolarTeamClient } from "./polarClient";
 import { isWebPlanReturnUrl, parsePlanReturnUrl } from "@/app/plans/planReturnUrl";
 import { readAccountReferral } from "./accountReferralAttribution";
 import { preparePolarCustomerFirstMonthDiscount, type PolarCustomerFirstMonthClient } from './customerReferralEligibility';
-import { confirmPendingTeamSeatRequest } from "./reconcileTeamBilling";
+import { confirmPendingTeamSeatRequest, readNextTeamSeatDueNow } from "./reconcileTeamBilling";
 import { enqueueTeamBillingCancellationInTx, processTeamBillingCancellation, readLivePolarTeamSubscriptions, readPendingTeamBillingCancellation } from "./teamBillingCancellation";
 import { readSubscriberIntakeInTx, TEAM_SUBSCRIBER_OFFER_ID } from "./subscriberIntake";
-import { countActiveTeamSeats, resolveTeamSubscriptionUnits, scheduleTeamSeatSyncInTx } from "./teamSeats";
+import { countActiveTeamSeats, resolveTeamSubscriptionUnits, scheduleReleasedTeamSeatInTx } from "./teamSeats";
 
 const TEAM_BILLING_FAILURES = {
     400: TeamErrorV1Schema,
@@ -151,6 +151,7 @@ export function registerTeamBillingRoutes(
             response: {
                 200: TeamSeatRequestDecisionResultV1Schema,
                 ...TEAM_BILLING_FAILURES,
+                402: TeamSeatPaymentFailedV1Schema,
                 502: z.strictObject({ error: z.literal("provider_unavailable") }),
             },
         },
@@ -174,7 +175,7 @@ export function registerTeamBillingRoutes(
             if (decision === "reject") {
                 if (seatRequest.status === "confirmed") return { ok: false, error: "team_seat_request_conflict" } as const;
                 await tx.teamSeatRequest.update({ where: { id: requestId }, data: { status: "cancelled" } });
-                if (seatRequest.status === "pending_confirmation") scheduleTeamSeatSyncInTx(tx, teamId);
+                if (seatRequest.status === "pending_confirmation") await scheduleReleasedTeamSeatInTx(tx, teamId);
                 return { ok: true, status: "cancelled" } as const;
             }
             if (seatRequest.status === "confirmed") return { ok: true, status: "confirmed" } as const;
@@ -187,8 +188,9 @@ export function registerTeamBillingRoutes(
         if (decided.status !== "pending_confirmation") return reply.send({ requestId, status: decided.status });
         const confirmed = await confirmPendingTeamSeatRequest({ teamId, requestId, env, polar: input.polar });
         if (confirmed.ok) return reply.send({ requestId, status: "confirmed" });
+        if (confirmed.reason === "payment_failed") return reply.code(402).send({ error: "payment_failed" });
         if (confirmed.reason === "provider_unavailable") return reply.code(502).send({ error: "provider_unavailable" });
-        if (confirmed.reason === "billing_unavailable") return reply.code(409).send({ error: "team_seat_request_conflict" });
+        if (confirmed.reason === "billing_unavailable" || confirmed.reason === "renewal_not_agreed") return reply.code(409).send({ error: "team_seat_request_conflict" });
         if (confirmed.reason === "admission_unavailable") return reply.code(409).send({ error: "team_seat_admission_unavailable" });
         if (confirmed.reason === "request_not_ready") return reply.code(404).send({ error: "team_not_found" });
         return reply.send({ requestId, status: "pending_confirmation" });
@@ -259,8 +261,14 @@ export function registerTeamBillingRoutes(
         const scheduled = subscriptions !== null && hasObligation
             && subscriptions.every(subscription => subscription.cancel_at_period_end === true);
         const eligibleForCheckout = subscriptions !== null && result.checkoutConfigured && !hasObligation && !result.cancellationPending;
+        const { activeMemberCount, activeGuestCount, monthlyPrice } = result.seats;
+        const [subscription] = subscriptions ?? [];
+        const nextSeatDueNowMinor = subscription && monthlyPrice ? readNextTeamSeatDueNow(subscription, {
+            seated: activeMemberCount - activeGuestCount, seatAmountMinor: monthlyPrice.amountMinor, now: new Date(),
+        }) : undefined;
         return reply.send({
             ...result.seats,
+            ...(nextSeatDueNowMinor !== undefined && { nextSeatDueNowMinor }),
             checkoutAvailable: eligibleForCheckout && !result.intakeFull,
             ...(eligibleForCheckout && result.intakeFull ? { full: true as const } : {}),
             billingActions: {

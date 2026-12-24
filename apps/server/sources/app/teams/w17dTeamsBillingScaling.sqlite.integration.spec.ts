@@ -625,6 +625,7 @@ describe('W17-D server teams, credentials, and billing scaling contracts (SQLite
                 createTeamCustomerSession: vi.fn(),
                 revokeSubscription: vi.fn(),
                 cancelSubscriptionAtPeriodEnd: vi.fn(),
+                resumeSubscription: vi.fn(),
             },
         });
         registerAlwaysOnAddOnRoutes(app, {

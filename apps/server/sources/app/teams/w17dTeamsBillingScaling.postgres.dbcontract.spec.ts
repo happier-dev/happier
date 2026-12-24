@@ -509,6 +509,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
                     createTeamCustomerSession: vi.fn(),
                     revokeSubscription: vi.fn(),
                     cancelSubscriptionAtPeriodEnd: vi.fn(),
+                    resumeSubscription: vi.fn(),
                 },
             });
             registerAlwaysOnAddOnRoutes(app, {

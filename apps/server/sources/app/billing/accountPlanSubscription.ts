@@ -5,8 +5,8 @@ import { readVoicePacksConfig } from '@/app/voice/voicePacksConfig';
 import { log } from '@/utils/logging/log';
 
 import { LIVE_SUBSCRIPTION_STATUSES } from './billingFacts';
-import type { PolarAccountSessionClient, PolarClient, PolarSubscription } from './polarClient';
-import { listMappedPolarAccountPlanProducts, readPolarAccountPlanFacts } from './polarProductFacts';
+import { PolarRequestError, type PolarAccountSessionClient, type PolarClient, type PolarSubscription } from './polarClient';
+import { listMappedPolarAccountPlanProducts, readPolarAccountPlanFacts, readRemainingPolarPeriodShare } from './polarProductFacts';
 
 type PlanPrice = PlansConfigV1['plans'][number]['prices'][number];
 
@@ -79,7 +79,6 @@ export async function estimatePolarAccountPlanSwitch(
     if (!current) return { error: 'polar_subscription_active' };
     const targetPlanId = config.plans.find(plan => plan.prices.includes(target))?.id;
     if (!targetPlanId) return { estimate: null };
-    const start = Date.parse(subscription.current_period_start ?? '');
     const end = Date.parse(subscription.current_period_end ?? '');
     const at = now.getTime();
     const startsAt = Number.isFinite(end) && end > at ? new Date(end).toISOString() : undefined;
@@ -96,12 +95,12 @@ export async function estimatePolarAccountPlanSwitch(
     // first bill, so the estimate is never below what is charged.
     const currentAmount = subscription.amount;
     const changesInterval = current.interval !== target.interval;
+    const remaining = readRemainingPolarPeriodShare(subscription, now);
     if (subscription.status !== 'active' || subscription.recurring_interval_count !== 1
         || !subscription.product_id
         || !currency || !/^[a-z]{3}$/.test(currency) || currency !== targetCurrency
         || currentAmount == null || !Number.isSafeInteger(currentAmount) || currentAmount < 0
-        || !(start <= at && at < end)) return { estimate: null };
-    const remaining = (end - at) / (end - start);
+        || remaining === null) return { estimate: null };
     if (!changesInterval) {
         return { estimate: target.amountMinor > currentAmount
             ? { amountMinor: Math.round((target.amountMinor - currentAmount) * remaining), currency }
@@ -113,24 +112,35 @@ export async function estimatePolarAccountPlanSwitch(
     };
 }
 
-/** Polar changes no subscription that is set to end, and choosing another product means keeping it. */
+/** Polar changes no subscription that is set to end, and paying for a change means keeping it. */
+export async function changeKeptPolarSubscription<T>(
+    polar: Pick<PolarAccountSessionClient, 'resumeSubscription' | 'cancelSubscriptionAtPeriodEnd'>,
+    subscription: Pick<PolarSubscription, 'id' | 'cancel_at_period_end'>,
+    change: () => Promise<T>,
+): Promise<T> {
+    const resumes = subscription.cancel_at_period_end === true;
+    if (resumes) await polar.resumeSubscription(subscription.id);
+    try {
+        return await change();
+    } catch (error) {
+        // Without a clear refusal the change may have been made and charged, so the plan is kept.
+        const refused = error instanceof PolarRequestError && error.status !== null && error.status >= 400 && error.status < 500;
+        if (resumes && refused) await polar.cancelSubscriptionAtPeriodEnd(subscription.id).catch(() => {
+            log({ module: 'billing', level: 'error', subscriptionId: subscription.id },
+                'A refused plan change left an ending subscription set to renew');
+        });
+        throw error;
+    }
+}
+
 export async function switchPolarSubscriptionProduct(
     polar: Pick<PolarAccountSessionClient, 'changeSubscriptionProduct' | 'resumeSubscription' | 'cancelSubscriptionAtPeriodEnd'>,
     subscription: Pick<PolarSubscription, 'id' | 'cancel_at_period_end'>,
     productId: string,
     proration: 'invoice' | 'prorate' | 'next_period',
 ): Promise<void> {
-    const resumes = subscription.cancel_at_period_end === true;
-    if (resumes) await polar.resumeSubscription(subscription.id);
-    try {
-        await polar.changeSubscriptionProduct(subscription.id, productId, proration);
-    } catch (error) {
-        if (resumes) await polar.cancelSubscriptionAtPeriodEnd(subscription.id).catch(() => {
-            log({ module: 'billing', level: 'error', subscriptionId: subscription.id },
-                'A refused plan change left an ending subscription set to renew');
-        });
-        throw error;
-    }
+    await changeKeptPolarSubscription(polar, subscription,
+        () => polar.changeSubscriptionProduct(subscription.id, productId, proration));
 }
 
 export async function changePolarAccountPlanSubscription(

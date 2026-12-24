@@ -294,8 +294,7 @@ const TeamAttentionSection = React.memo(function TeamAttentionSection(
                 }, {
                   context: props.context,
                   subject,
-                  paidSeats: seats.paidSeats,
-                  price,
+                  seats,
                   onDecided: props.onSeatDecided,
                 }) : undefined
               }

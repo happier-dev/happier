@@ -72,8 +72,7 @@ export const TeamMemberSeatSection = React.memo(function TeamMemberSeatSection(p
             context,
             subject: { kind: 'guest', membershipId: membership.id, name, accountId: membership.accountId,
               avatarUrl: membership.account.avatarUrl, joinedAt: membership.joinedAt },
-            paidSeats: seats.value.paidSeats,
-            price,
+            seats: seats.value,
             onDecided: () => { seats.reload(); context.refresh(); },
           }) : undefined}
         />

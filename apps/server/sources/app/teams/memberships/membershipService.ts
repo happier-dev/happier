@@ -92,22 +92,16 @@ export async function queueTeamSeatRequestInTx(
         }
         return { ok: true, outcome: "seat_pending", requestId: previous.id };
     }
-    const request = await tx.teamSeatRequest.upsert({
-        where: { teamId_accountId: { teamId: input.teamId, accountId: input.accountId } },
-        create: {
+    // A new request gets its own id and date, so an answer to the settled one can't approve this one.
+    if (previous) await tx.teamSeatRequest.delete({ where: { id: previous.id }, select: { id: true } });
+    const request = await tx.teamSeatRequest.create({
+        data: {
             teamId: input.teamId, accountId: input.accountId, requestedRole: input.requestedRole,
             historyAccess: input.historyAccess,
             status: input.autoApproveSeats ? "pending_confirmation" : "pending_approval",
             invitationId: input.context?.invitationId,
             provisionedIdentityId: input.context?.provisionedIdentityId,
             teamIdentityConnectionId: input.context?.teamIdentityConnectionId,
-        },
-        update: {
-            requestedRole: input.requestedRole, historyAccess: input.historyAccess,
-            status: input.autoApproveSeats ? "pending_confirmation" : "pending_approval",
-            invitationId: input.context?.invitationId ?? null,
-            provisionedIdentityId: input.context?.provisionedIdentityId ?? null,
-            teamIdentityConnectionId: input.context?.teamIdentityConnectionId ?? null,
         },
         select: { id: true },
     });

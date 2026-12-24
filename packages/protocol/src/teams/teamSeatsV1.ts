@@ -31,6 +31,9 @@ export const TeamSeatRequestDecisionResultV1Schema = lazyZodSchema(() => z.stric
   status: z.enum(['pending_confirmation', 'confirmed', 'cancelled']),
 }));
 
+/** The card was refused for the new seat: nothing was charged and the request waits for the owner again. */
+export const TeamSeatPaymentFailedV1Schema = lazyZodSchema(() => z.strictObject({ error: z.literal('payment_failed') }));
+
 export type TeamSeatRequestDecisionInputV1 = z.infer<typeof TeamSeatRequestDecisionInputV1Schema>;
 export type TeamSeatRequestDecisionResultV1 = z.infer<typeof TeamSeatRequestDecisionResultV1Schema>;
 
@@ -43,6 +46,8 @@ export const TeamSeatsV1Schema = lazyZodSchema(() => z.strictObject({
     amountMinor: z.int().check(z.minimum(0)),
     currency: z.string().check(z.minLength(1)),
   })),
+  /** What adding one more seat charges today, before tax; 0 while a paid seat is free. Absent when unknown. */
+  nextSeatDueNowMinor: z.optional(z.int().check(z.minimum(0))),
   checkoutAvailable: z.boolean(),
   full: z.optional(z.literal(true)),
   billingActions: z.optional(z.strictObject({

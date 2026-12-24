@@ -1,7 +1,7 @@
 import * as React from 'react';
 import Color from 'color';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { NO_TEAM_MEMBERSHIP_CAPABILITIES_V1 } from '@happier-dev/protocol/teams';
+import { NO_TEAM_MEMBERSHIP_CAPABILITIES_V1, type TeamSeatsV1 } from '@happier-dev/protocol/teams';
 import { act } from 'react-test-renderer';
 
 import {
@@ -60,11 +60,11 @@ const guest = teamMembershipFixture({
   capabilities: { ...NO_TEAM_MEMBERSHIP_CAPABILITIES_V1, setRole: true },
 });
 
-function seats(overrides: Record<string, unknown> = {}) {
+function seats(overrides: Partial<TeamSeatsV1> = {}): TeamSeatsV1 {
   return {
     freeSeats: 3,
     paidSeats: 6,
-    activeMemberCount: 2,
+    activeMemberCount: 7,
     activeGuestCount: 1,
     monthlyPrice: { amountMinor: 2400, currency: 'usd' },
     checkoutAvailable: true,
@@ -108,7 +108,7 @@ describe('Team › Seats', () => {
     const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
     harness.answer(serverId, SEATS_PATH, { body: seats({
       autoApproveSeats: true,
-      pendingRequests: seats().pendingRequests.map((request) => ({ ...request, status: 'pending_confirmation' })),
+      pendingRequests: seats().pendingRequests.map((request) => ({ ...request, status: 'pending_confirmation' as const })),
     }) });
     const screen = await renderScreen(<TeamSeatsScreen serverId={serverId} teamId="team-1" />);
 
@@ -134,7 +134,7 @@ describe('Team › Seats', () => {
     expect(screen.getTextContent()).toContain('teams.billing.waitingTitle');
     expect(screen.getTextContent()).toContain('teams.billing.waitingDescription');
     expect(screen.findByTestId('team-seats-sub')?.props.children).toContain('$144');
-    expect(screen.findByTestId('team-seats-guests-line')?.props.children).toBe('teams.billing.guestsLine(count=1,cap=5)');
+    expect(screen.findByTestId('team-seats-guests-line')?.props.children).toBe('teams.billing.guestsLine(count=1,cap=30)');
     expect(harness.requestsFor(SEATS_PATH)).toHaveLength(1);
     expect(ids(screen)).not.toContain('team-billing-portal');
     expect(ids(screen)).not.toContain('team-billing-cancel');
@@ -187,7 +187,7 @@ describe('Team › Seats', () => {
 
   it('shows Team Free what Team adds instead of seats and guests', async () => {
     const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
-    harness.answer(serverId, SEATS_PATH, { body: seats({ paidSeats: 0, pendingRequests: [] }) });
+    harness.answer(serverId, SEATS_PATH, { body: seats({ paidSeats: 0, activeMemberCount: 2, activeGuestCount: 0, pendingRequests: [] }) });
     const screen = await renderScreen(<TeamSeatsScreen serverId={serverId} teamId="team-1" />);
 
     await vi.waitFor(() => expect(ids(screen)).toContain('team-seats-with-team'));
@@ -213,7 +213,7 @@ describe('Team › Seats', () => {
 
   it('keeps the exact Team checkout pending then reloads the seats after that order settles', async () => {
     const serverId = await home({ viewRoster: true, manageOwners: true });
-    harness.answer(serverId, SEATS_PATH, { body: seats({ paidSeats: 0, pendingRequests: [] }) });
+    harness.answer(serverId, SEATS_PATH, { body: seats({ paidSeats: 0, activeMemberCount: 2, activeGuestCount: 0, pendingRequests: [] }) });
     const checkoutPath = '/v1/teams/team-1/billing/checkout';
     const url = 'https://checkout.example/team';
     const checkoutId = 'c505e71d-4c29-4045-86aa-ec921383884a';
@@ -234,7 +234,7 @@ describe('Team › Seats', () => {
       await vi.waitFor(() => expect(harness.requestsFor(refreshPath)).toHaveLength(1));
       expect(harness.requestsFor(refreshPath)[0]?.input).toMatchObject({ checkoutId, teamId: 'team-1' });
       expect(ids(screen)).toContain('team-seats-with-team');
-      harness.answer(serverId, SEATS_PATH, { body: seats({ paidSeats: 2, checkoutAvailable: false }) });
+      harness.answer(serverId, SEATS_PATH, { body: seats({ paidSeats: 2, activeMemberCount: 2, activeGuestCount: 0, checkoutAvailable: false }) });
       harness.answer(serverId, `POST ${refreshPath}`, { body: { ok: true, checkoutReceipt: { status: 'settled' } } });
       await screen.pressByTestIdAsync('team-seats-check-again');
       await vi.waitFor(() => expect(screen.findByTestId('team-seats-sub')?.props.children).toContain('$48'));
@@ -243,6 +243,49 @@ describe('Team › Seats', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('finishes a waiting purchase by itself once the Home has recorded the payment', async () => {
+    const serverId = await home({ viewRoster: true, manageOwners: true });
+    harness.answer(serverId, SEATS_PATH, { body: seats({ paidSeats: 0, activeMemberCount: 2, activeGuestCount: 0, pendingRequests: [] }) });
+    const checkoutId = 'c505e71d-4c29-4045-86aa-ec921383884a';
+    harness.answer(serverId, 'POST /v1/teams/team-1/billing/checkout', { body: { url: 'https://checkout.example/team', checkoutId } });
+    harness.answer(serverId, 'POST /v1/billing/refresh', { body: { ok: true, checkoutReceipt: { status: 'settled' } } });
+    vi.stubGlobal('open', vi.fn());
+    try {
+      const screen = await renderScreen(<TeamSeatsScreen serverId={serverId} teamId="team-1" />);
+      await vi.waitFor(() => expect(ids(screen)).toContain('team-seats-checkout'));
+      await act(async () => { await screen.pressByTestIdAsync('team-seats-checkout'); });
+      await vi.waitFor(() => expect(ids(screen)).toContain('team-seats-check-again'));
+
+      harness.answer(serverId, SEATS_PATH, { body: seats({ paidSeats: 2, activeMemberCount: 2, activeGuestCount: 0, checkoutAvailable: false }) });
+      const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+      const { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } = await import('@happier-dev/protocol/changes');
+      await act(async () => publishHomeAccountChange(serverId, [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1]));
+
+      await vi.waitFor(() => expect(ids(screen)).not.toContain('team-seats-check-again'));
+      expect(harness.requestsFor('/v1/billing/refresh').map((request) => request.input)).toEqual([
+        expect.objectContaining({ checkoutId, teamId: 'team-1' }),
+      ]);
+      await screen.unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([
+    { ending: false, spare: 'teams.billing.spareSeats(count=1)', nextBill: true },
+    { ending: true, spare: 'teams.billing.spareSeatsEnding(count=1)', nextBill: false },
+  ])('bills the people who hold a seat next, and says how long a paid seat left free costs nothing (ending: $ending)', async ({ ending, spare, nextBill }) => {
+    const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
+    harness.answer(serverId, SEATS_PATH, { body: seats({ paidSeats: 3, activeMemberCount: 2, activeGuestCount: 0,
+      billingActions: { ...billingActions, cancellationScheduled: ending } }) });
+    const screen = await renderScreen(<TeamSeatsScreen serverId={serverId} teamId="team-1" />);
+
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-seats-spare'));
+    expect(screen.findByTestId('team-seats-spare')?.props.children).toBe(spare);
+    expect(String(screen.findByTestId('team-seats-sub')?.props.children).includes('$48')).toBe(nextBill);
+    await screen.unmount();
   });
 
   it('opens the Team portal on the selected Home and carries its refusal without opening a link', async () => {
@@ -367,7 +410,7 @@ describe('Team › Seats', () => {
     // The last-known bill stays, said once to be out of date, with one retry.
     expect(screen.findByTestId('team-seats-sub')?.props.children).toContain('$144');
 
-    harness.answer(serverId, SEATS_PATH, { body: seats({ paidSeats: 7 }) });
+    harness.answer(serverId, SEATS_PATH, { body: seats({ paidSeats: 7, activeMemberCount: 8 }) });
     await screen.pressByTestIdAsync('team-stale-retry');
     await vi.waitFor(() => expect(ids(screen)).not.toContain('team-stale'));
     expect(screen.findByTestId('team-seats-sub')?.props.children).toContain('$168');
@@ -379,7 +422,7 @@ describe('Team seat review sheet', () => {
   it.each([
     { button: 'confirm', decision: 'approve', status: 'confirmed' },
     { button: 'decline', decision: 'reject', status: 'cancelled' },
-  ] as const)('can $decision a reloaded pending confirmation without quoting another seat', async ({ button, decision, status }) => {
+  ] as const)('can $decision a reloaded pending confirmation, which says what trying again charges', async ({ button, decision, status }) => {
     const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
     harness.answer(serverId, DECIDE_PATH, { body: { requestId: 'seat-1', status } });
     const setChrome = vi.fn();
@@ -390,8 +433,7 @@ describe('Team seat review sheet', () => {
           <TeamSeatReviewSheet
             context={context}
             subject={{ kind: 'request', requestId: 'seat-1', requestedRole: 'member', name: 'Jun', accountId: 'account-jun', avatarUrl: null, askedAt: '2026-12-05T09:00:00.000Z', status: 'pending_confirmation' }}
-            paidSeats={6}
-            price={{ amountMinor: 2400, currency: 'usd' }}
+            seats={seats({ nextSeatDueNowMinor: 1200, billingActions: { ...billingActions, cancellationScheduled: true } })}
             onClose={vi.fn()}
             setChrome={setChrome}
           />
@@ -403,7 +445,8 @@ describe('Team seat review sheet', () => {
       expect(current?.footer).toBeTruthy();
       return current!.footer!;
     });
-    expect(screen.findByTestId('team-seat-review-receipt')).toBeNull();
+    expect(screen.getTextContent()).toContain('teams.billing.aboutAmount(amount=$12)');
+    expect(ids(screen)).toContain('team-seat-review-renews');
     const footerScreen = await renderScreen(footer);
     await footerScreen.pressByTestIdAsync(`team-seat-review-${button}`);
     expect(harness.requestsFor(DECIDE_PATH).map((request) => request.input)).toEqual([
@@ -426,8 +469,7 @@ describe('Team seat review sheet', () => {
           <TeamSeatReviewSheet
             context={context}
             subject={{ kind: 'request', requestId: 'seat-1', requestedRole: 'member', name: 'Jun', accountId: 'account-jun', avatarUrl: null, askedAt: '2026-12-05T09:00:00.000Z' }}
-            paidSeats={6}
-            price={{ amountMinor: 2400, currency: 'usd' }}
+            seats={seats()}
             onDecided={onDecided}
             onClose={vi.fn()}
             setChrome={setChrome}
@@ -457,11 +499,43 @@ describe('Team seat review sheet', () => {
     await screen.unmount();
   });
 
-  it('keeps the sheet open on the Home’s typed refusal and says its cause, not a generic failure', async () => {
+  it.each([
+    { name: 'buys a seat for the rest of the month', team: { nextSeatDueNowMinor: 1200 }, shows: ['6 → 7', 'teams.billing.aboutAmount(amount=$12)', '$168'], hides: [] as string[], renews: false },
+    { name: 'fills a paid seat for nothing now', team: { paidSeats: 3, activeMemberCount: 2, activeGuestCount: 0, nextSeatDueNowMinor: 0 }, shows: ['$0', '$72'], hides: ['→', '$96'], renews: false },
+    { name: 'says that buying a seat turns renewal on again', team: { nextSeatDueNowMinor: 1200, billingActions: { ...billingActions, cancellationScheduled: true } }, shows: ['$12', '$168'], hides: [], renews: true },
+    { name: 'promises no renewal for a seat Polar already added to an ending plan', team: { nextSeatDueNowMinor: 0, billingActions: { ...billingActions, cancellationScheduled: true } }, shows: ['$0'], hides: ['→', '$168'], renews: false },
+    { name: 'lets an ending plan end when a paid seat is filled', team: { paidSeats: 3, activeMemberCount: 2, activeGuestCount: 0, nextSeatDueNowMinor: 0, billingActions: { ...billingActions, cancellationScheduled: true } }, shows: ['$0'], hides: ['$72', '$24'], renews: false },
+  ])('$name', async ({ team, shows, hides, renews }) => {
+    const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
+    const { TeamSection } = await import('../TeamSection');
+    const screen = await renderScreen(
+      <TeamSection serverId={serverId} teamId="team-1" title="Seats">
+        {(context) => (
+          <TeamSeatReviewSheet
+            context={context}
+            subject={{ kind: 'request', requestId: 'seat-1', requestedRole: 'member', name: 'Jun', accountId: 'account-jun', avatarUrl: null, askedAt: '2026-12-05T09:00:00.000Z' }}
+            seats={seats(team)}
+            onClose={vi.fn()}
+            setChrome={vi.fn()}
+          />
+        )}
+      </TeamSection>,
+    );
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-seat-review-body'));
+    const copy = screen.getTextContent();
+    for (const text of shows) expect(copy).toContain(text);
+    for (const text of hides) expect(copy).not.toContain(text);
+    expect(ids(screen).includes('team-seat-review-renews')).toBe(renews);
+    await screen.unmount();
+  });
+
+  it.each([
+    { status: 409, error: 'team_seat_request_conflict', cause: 'teams.errors.conflict' },
+    { status: 402, error: 'payment_failed', cause: 'teams.billing.paymentFailed' },
+  ])('keeps the sheet open on the Home’s typed refusal and says its cause, not a generic failure ($error)', async ({ status, error, cause }) => {
     const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
     harness.answer(serverId, SEATS_PATH, { body: seats() });
-    // Billing confirmed this request already: the Home refuses a second decision with its own code.
-    harness.answer(serverId, DECIDE_PATH, { status: 409, body: { error: 'team_seat_request_conflict' } });
+    harness.answer(serverId, DECIDE_PATH, { status, body: { error } });
     const onDecided = vi.fn();
     const onClose = vi.fn();
     const setChrome = vi.fn();
@@ -472,8 +546,7 @@ describe('Team seat review sheet', () => {
           <TeamSeatReviewSheet
             context={context}
             subject={{ kind: 'request', requestId: 'seat-1', requestedRole: 'member', name: 'Jun', accountId: 'account-jun', avatarUrl: null, askedAt: '2026-12-05T09:00:00.000Z' }}
-            paidSeats={6}
-            price={{ amountMinor: 2400, currency: 'usd' }}
+            seats={seats()}
             onDecided={onDecided}
             onClose={onClose}
             setChrome={setChrome}
@@ -491,7 +564,7 @@ describe('Team seat review sheet', () => {
 
     await vi.waitFor(() => expect(ids(screen)).toContain('team-seat-review-message'));
     const message = JSON.stringify(screen.findByTestId('team-seat-review-message')?.props.children);
-    expect(message).toContain('teams.errors.conflict');
+    expect(message).toContain(cause);
     expect(message).not.toContain('teams.billing.failed');
     expect(onDecided).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();

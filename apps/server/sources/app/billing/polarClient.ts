@@ -204,7 +204,8 @@ export type PolarRefundClient = Pick<PolarClient, "listOrdersForRef"> & Readonly
     createRefund(input: Readonly<{ orderId: string; amountCents: number }>): Promise<PolarRefund>;
 }>;
 
-export type PolarUnitProration = "prorate" | "next_period";
+/** `invoice` charges the difference now, `prorate` settles it on the next bill, `next_period` changes at renewal. */
+export type PolarUnitProration = "invoice" | "prorate" | "next_period";
 
 export type PolarTeamClient = Readonly<{
     listSubscriptionsForTeam(teamId: string): Promise<PolarUnitSubscription[]>;
@@ -212,6 +213,7 @@ export type PolarTeamClient = Readonly<{
     createTeamCustomerSession(teamId: string): Promise<string>;
     revokeSubscription(subscriptionId: string): Promise<void>;
     cancelSubscriptionAtPeriodEnd(subscriptionId: string): Promise<void>;
+    resumeSubscription(subscriptionId: string): Promise<void>;
     createTeamCheckout(input: Readonly<{ teamId: string; billingAccountId: string; productId: string; units: number; customerIp: string; affonsoReferral?: string; discountId?: string }>): Promise<{ url: string; checkoutId?: string }>;
     changeTeamSubscriptionUnits(subscriptionId: string, units: number, proration?: PolarUnitProration): Promise<{ units: number }>;
 }>;

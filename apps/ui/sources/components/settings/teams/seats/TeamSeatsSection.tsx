@@ -87,6 +87,14 @@ export function TeamSeatsCheckout({ context, teamFree, price, checkoutAvailable,
     reload: () => void;
 }>) {
     const checkout = useTeamSeatsCheckout(context, reload);
+    // The Home records the payment while this page waits: paid seats are the sign to read this checkout's receipt.
+    const seenFree = React.useRef(teamFree);
+    React.useEffect(() => {
+        if (checkout.busy) return;
+        const wasFree = seenFree.current;
+        seenFree.current = teamFree;
+        if (wasFree && !teamFree && checkout.awaitingPayment) void checkout.continueCheckout();
+    }, [checkout, teamFree]);
     if (!supportsHostedCheckout() || !context.canMutate) return null;
     if (!checkoutAvailable && !full && !checkout.awaitingPayment && !checkout.failure) return null;
 

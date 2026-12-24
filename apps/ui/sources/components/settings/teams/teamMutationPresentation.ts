@@ -91,6 +91,7 @@ function teamRefusalLabel(failure: HomeDomainFailure<string>, context?: TeamMuta
     if (isTeamLegacyCredentialRefusalV1(failure.code, failure.details)) return t('teams.errors.signInOutdated');
     // Approving a seat opens no checkout: billing did not answer, so the seat stays as it was.
     if (context === 'seat' && failure.code === 'provider_unavailable') return t('teams.billing.failed');
+    if (context === 'seat' && failure.code === 'payment_failed') return t('teams.billing.paymentFailed');
     if (context === 'billing_portal' && failure.code === 'provider_unavailable') return t('teams.billing.portalFailed');
     if (context === 'billing_portal' && failure.code === 'customer_not_found') return t('teams.billing.portalAccountMissing');
     switch (failure.code) {

@@ -61,7 +61,7 @@ function seats(overrides: Record<string, unknown> = {}) {
   return {
     freeSeats: 3,
     paidSeats: 6,
-    activeMemberCount: 2,
+    activeMemberCount: 7,
     activeGuestCount: 1,
     monthlyPrice: { amountMinor: 2400, currency: 'usd' },
     checkoutAvailable: true,

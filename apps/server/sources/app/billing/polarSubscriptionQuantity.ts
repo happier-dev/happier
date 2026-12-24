@@ -18,6 +18,8 @@ export async function syncPolarSubscriptionUnits(
     subscription: Readonly<{ id: string; units: number; pending_update?: { units?: number | null } | null }>,
     desiredUnits: number,
     decreaseAtRenewal = false,
+    // Always named: without it, Polar applies its organization's own setting.
+    proration: PolarUnitProration = "prorate",
 ): Promise<number> {
     if (decreaseAtRenewal) {
         const pendingUnits = subscription.pending_update?.units;
@@ -33,7 +35,7 @@ export async function syncPolarSubscriptionUnits(
         }
     }
     if (desiredUnits === subscription.units) return subscription.units;
-    return (await polar.changeSubscriptionUnits(subscription.id, desiredUnits)).units;
+    return (await polar.changeSubscriptionUnits(subscription.id, desiredUnits, proration)).units;
 }
 
 const pendingQuantitySyncs = new WeakMap<Tx, Set<string>>();

@@ -32,7 +32,8 @@ describe('Team plan overview summaries', () => {
   afterEach(() => { Platform.OS = platformOS; });
 
   it('states the seats and what they cost a month on a paid Team', () => {
-    expect(teamSeatsOverviewSummary(seats(6, 8), 'en')).toBe('6 seats · one per member · $144 a month');
+    expect(teamSeatsOverviewSummary(seats(6, 6), 'en')).toBe('6 seats · one per member · $144 a month');
+    expect(teamSeatsOverviewSummary(seats(3, 2), 'en')).toBe('3 seats · one per member · $48 a month');
   });
 
   it('shows no price in a native app, where the Team is not bought', () => {

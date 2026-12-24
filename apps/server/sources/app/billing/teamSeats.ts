@@ -4,8 +4,11 @@ import { SEATED_TEAM_ROLE_WHERE } from "@/app/teams/memberships/effectiveMembers
 
 import { schedulePolarQuantitySyncInTx } from "./polarSubscriptionQuantity";
 
-export function countActiveTeamSeats(dbReader: Pick<Tx, "teamMembership">, teamId: string): Promise<number> {
-    return dbReader.teamMembership.count({ where: { teamId, status: "active", ...SEATED_TEAM_ROLE_WHERE } });
+export function countActiveTeamSeats(
+    dbReader: Pick<Tx, "teamMembership">, teamId: string, exceptAccountId?: string,
+): Promise<number> {
+    return dbReader.teamMembership.count({ where: { teamId, status: "active", ...SEATED_TEAM_ROLE_WHERE,
+        ...(exceptAccountId !== undefined && { accountId: { not: exceptAccountId } }) } });
 }
 
 /**
@@ -32,6 +35,22 @@ export function scheduleTeamSeatSyncInTx(tx: Tx, teamId: string): void {
     );
 }
 
+/** Requests are confirmed one at a time, so a settled or refused one hands over to the oldest approved request. */
+export async function scheduleNextTeamSeatConfirmationInTx(tx: Tx, teamId: string): Promise<boolean> {
+    const next = await tx.teamSeatRequest.findFirst({
+        where: { teamId, status: "pending_confirmation" },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        select: { id: true },
+    });
+    if (next) schedulePendingTeamSeatConfirmationInTx(tx, { teamId, requestId: next.id });
+    return next !== null;
+}
+
+/** An approved request was withdrawn: a seat Polar may already hold goes to the next approved person, or comes off the bill. */
+export async function scheduleReleasedTeamSeatInTx(tx: Tx, teamId: string): Promise<void> {
+    if (!await scheduleNextTeamSeatConfirmationInTx(tx, teamId)) scheduleTeamSeatSyncInTx(tx, teamId);
+}
+
 /** Auto-approved requests attempt provider confirmation after their queue write commits. */
 export function schedulePendingTeamSeatConfirmationInTx(
     tx: Tx, input: Readonly<{ teamId: string; requestId: string }>,
@@ -41,7 +60,7 @@ export function schedulePendingTeamSeatConfirmationInTx(
         `team-seat:${input.requestId}`,
         async ({ env, polar }) => {
             const { confirmPendingTeamSeatRequest } = await import("./reconcileTeamBilling");
-            const result = await confirmPendingTeamSeatRequest({ ...input, env, polar });
+            const result = await confirmPendingTeamSeatRequest({ ...input, env, polar, mayRenew: false });
             if (!result.ok && result.reason !== "waiting_for_prior_request") {
                 throw new Error(`Team seat confirmation remains pending: ${result.reason}`);
             }

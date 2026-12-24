@@ -46,6 +46,16 @@ export function hasYearlyPlusProductTag(item: PolarSubscription | PolarOrder): b
     return interval === 'year' && kind !== null && isPolarAccountPlanInterval(kind, interval);
 }
 
+/** The share of the paid period that is left: what Polar charges for a change that starts now. */
+export function readRemainingPolarPeriodShare(
+    subscription: Pick<PolarSubscription, 'current_period_start' | 'current_period_end'>, now: Date,
+): number | null {
+    const start = Date.parse(subscription.current_period_start ?? '');
+    const end = Date.parse(subscription.current_period_end ?? '');
+    const at = now.getTime();
+    return start <= at && at < end ? (end - at) / (end - start) : null;
+}
+
 export function readPolarAccountPlanFacts(
     subscription: PolarSubscription,
     plans: readonly Pick<PlansConfigV1['plans'][number], 'id' | 'prices'>[],
