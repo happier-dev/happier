@@ -65,6 +65,25 @@ it('says a missing repository, a rejected token and a missing account apart', as
   });
 });
 
+it('reads a public project without an account, and asks for one where Azure does not answer', async () => {
+  const signedIn: boolean[] = [];
+  const answers = [Response.json({ ...repository, project: { ...repository.project, visibility: 'public' } }),
+    new Response(null, { status: 302, headers: { location: 'https://login.example.test/' } }), Response.json({ message: 'no' }, { status: 404 })];
+  vi.stubGlobal('fetch', async (_url: string, init?: RequestInit) => {
+    signedIn.push(new Headers(init?.headers).has('authorization'));
+    return answers.shift();
+  });
+  await withClone(async clone => {
+    const describe = () => clone.describeCloneTargets({ ...input, runtimeServices: {
+      resolveScmHostingBasicAuthMaterialization: async () => ({ kind: 'missing', reason: 'account_unbound' }) } });
+    await expect(describe()).resolves.toMatchObject({ auth: { state: 'authenticated', profileKind: 'no_auth' },
+      repository: { visibility: 'public' }, targets: [{ protocol: 'https', url: repository.webUrl }, { protocol: 'ssh' }] });
+    await expect(describe()).rejects.toMatchObject({ errorCode: 'REMOTE_AUTH_REQUIRED' });
+    await expect(describe()).rejects.toMatchObject({ errorCode: 'REMOTE_AUTH_REQUIRED' });
+  });
+  expect(signedIn).toEqual([false, false, false]);
+});
+
 it('signs Git in with the connected token', async () => {
   await withClone(async clone => {
     await expect(clone.resolveCloneAuthentication?.({ provider, runtimeServices }))

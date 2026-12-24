@@ -2,9 +2,9 @@ import { SCM_OPERATION_ERROR_CODES, type ScmHostingRepositorySummary, type ScmRe
 import type { HostingProviderRepositoryCloneCapability, ScmHostingProviderRef } from '@happier-dev/plugin-sdk/scm/hosting';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { gitlabHostingProviderAdapter } from './adapter.js';
-import { GitlabHostingError } from './hostingRequest.js';
+import { authorizeGitlabHosting, createGitlabAccountRequiredError, GitlabHostingError } from './hostingRequest.js';
 import { parseScmRemoteUrl } from './remoteUrl.js';
-import { gitlabRepositoryPublishing } from './repositoryPublishing.js';
+import { readGitlabRepository } from './repositoryPublishing.js';
 
 function leadsToRepository(provider: ScmHostingProviderRef, repository: ScmHostingRepositorySummary, protocol: 'https' | 'ssh', url: string): boolean {
   if (protocol === 'https') {
@@ -27,9 +27,11 @@ export const gitlabRepositoryClone: HostingProviderRepositoryCloneCapability = {
   async describeCloneTargets(input) {
     const { provider, repository: { nameWithOwner } } = input;
     const separator = nameWithOwner.lastIndexOf('/');
-    const repository = await gitlabRepositoryPublishing.getRepository({ provider,
-      owner: nameWithOwner.slice(0, separator), repositoryName: nameWithOwner.slice(separator + 1),
-      ...(input.runtimeServices ? { runtimeServices: input.runtimeServices } : {}), ...(input.signal ? { signal: input.signal } : {}) });
+    const lookup = { provider, owner: nameWithOwner.slice(0, separator), repositoryName: nameWithOwner.slice(separator + 1),
+      ...(input.runtimeServices ? { runtimeServices: input.runtimeServices } : {}), ...(input.signal ? { signal: input.signal } : {}) };
+    const auth = await authorizeGitlabHosting(lookup, true);
+    const repository = await readGitlabRepository(lookup, auth);
+    if (!repository && auth.withoutSignIn) throw createGitlabAccountRequiredError();
     if (!repository) throw new GitlabHostingError('GitLab repository was not found.', SCM_OPERATION_ERROR_CODES.REMOTE_NOT_FOUND, true);
     const targets: ScmRepositoryCloneTarget[] = [];
     if (repository.cloneUrl && leadsToRepository(provider, repository, 'https', repository.cloneUrl)) {
@@ -42,6 +44,6 @@ export const gitlabRepositoryClone: HostingProviderRepositoryCloneCapability = {
       throw new GitlabHostingError('GitLab did not give a clone address for this repository on the connected deployment.',
         SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED, true);
     }
-    return { auth: { state: 'authenticated', profileKind: 'connected_account' }, repository, targets };
+    return { auth: { state: 'authenticated', profileKind: auth.withoutSignIn ? 'no_auth' : 'connected_account' }, repository, targets };
   },
 };

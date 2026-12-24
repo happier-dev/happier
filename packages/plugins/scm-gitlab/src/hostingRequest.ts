@@ -10,22 +10,30 @@ export class GitlabHostingError extends Error {
   }
 }
 
-export async function authorizeGitlabHosting(input: Pick<HostingProviderRepositoryGetInput, 'provider' | 'runtimeServices' | 'signal'>) {
+export function createGitlabAccountRequiredError() {
+  return new GitlabHostingError('Connect a GitLab account for this deployment.', SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED, true);
+}
+
+/** `publicRead`: someone without an account here asks without a sign-in, and GitLab decides whether to answer. */
+export async function authorizeGitlabHosting(input: Pick<HostingProviderRepositoryGetInput, 'provider' | 'runtimeServices' | 'signal'>, publicRead = false) {
   const origin = normalizeGitlabConfiguredBaseUrl(input.provider.baseUrl);
   if (!origin) {
     throw new GitlabHostingError('GitLab deployment or repository identity is unavailable.', SCM_OPERATION_ERROR_CODES.INVALID_REQUEST, true);
   }
   const signal = input.signal ?? new AbortController().signal;
   const resolveToken = input.runtimeServices?.resolveScmHostingTokenMaterialization;
-  if (!resolveToken) throw new GitlabHostingError('Connect a GitLab account for this deployment.', SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED, true);
+  if (!resolveToken) throw createGitlabAccountRequiredError();
   const auth = await resolveToken({
     kind: 'scm_hosting_token', providerId: input.provider.id, host: origin.forgeHostId, provider: input.provider,
   }, { signal });
+  if (publicRead && auth.kind === 'missing' && auth.reason === 'account_unbound') {
+    return { origin, signal, withoutSignIn: true, invocation: { origin, headers: { Accept: 'application/json' } } };
+  }
   if (auth.kind !== 'available' || !auth.token.trim()) {
-    throw new GitlabHostingError('Connect a GitLab account for this deployment.', SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED, true);
+    throw createGitlabAccountRequiredError();
   }
   return {
-    origin, signal,
+    origin, signal, withoutSignIn: false,
     invocation: { origin, headers: { Accept: 'application/json', Authorization: `Bearer ${auth.token}` } },
   };
 }

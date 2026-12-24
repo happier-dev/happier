@@ -1,5 +1,5 @@
 import { SCM_OPERATION_ERROR_CODES, type ScmHostingRepositorySummary, type ScmHostingRepositoryPublishTarget } from '@happier-dev/plugin-sdk/scm';
-import type { HostingProviderRepositoryPublishingCapability, ScmHostingProviderRef } from '@happier-dev/plugin-sdk/scm/hosting';
+import type { HostingProviderRepositoryGetInput, HostingProviderRepositoryPublishingCapability, ScmHostingProviderRef } from '@happier-dev/plugin-sdk/scm/hosting';
 import { isRecord, readTrimmedString } from '@happier-dev/plugin-sdk';
 import { authorizeGitlabHosting, requestGitlabHosting, GitlabHostingError } from './hostingRequest.js';
 import { buildGitlabApiUrl, GITLAB_REST_MAX_PAGE_SIZE } from './triage/http/gitlabClient.js';
@@ -27,6 +27,18 @@ function repository(provider: ScmHostingProviderRef, raw: unknown) {
     ...(typeof raw.ssh_url_to_repo === 'string' ? { sshUrl: raw.ssh_url_to_repo } : {}),
     ...(typeof raw.default_branch === 'string' || raw.default_branch === null ? { defaultBranch: raw.default_branch } : {}),
   } satisfies ScmHostingRepositorySummary;
+}
+
+export async function readGitlabRepository(input: HostingProviderRepositoryGetInput,
+  auth: Awaited<ReturnType<typeof authorizeGitlabHosting>>): Promise<ScmHostingRepositorySummary | null> {
+  try {
+    const response = await requestGitlabHosting({ ...auth,
+      url: buildGitlabApiUrl(auth.origin, `/projects/${encodeURIComponent(`${input.owner}/${input.repositoryName}`)}`) });
+    return repository(input.provider, response.body);
+  } catch (error) {
+    if (error instanceof GitlabHostingError && error.errorCode === SCM_OPERATION_ERROR_CODES.REMOTE_NOT_FOUND) return null;
+    throw error;
+  }
 }
 
 /** REST v4 projects/namespaces contract: https://docs.gitlab.com/api/projects/ (checked 2026-11-16). */
@@ -81,14 +93,6 @@ export const gitlabRepositoryPublishing: HostingProviderRepositoryPublishingCapa
     return repository(input.provider, response.body);
   },
   async getRepository(input) {
-    const auth = await authorizeGitlabHosting(input);
-    try {
-      const response = await requestGitlabHosting({ ...auth,
-        url: buildGitlabApiUrl(auth.origin, `/projects/${encodeURIComponent(`${input.owner}/${input.repositoryName}`)}`) });
-      return repository(input.provider, response.body);
-    } catch (error) {
-      if (error instanceof GitlabHostingError && error.errorCode === SCM_OPERATION_ERROR_CODES.REMOTE_NOT_FOUND) return null;
-      throw error;
-    }
+    return await readGitlabRepository(input, await authorizeGitlabHosting(input));
   },
 };

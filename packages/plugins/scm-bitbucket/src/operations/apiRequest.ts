@@ -45,21 +45,25 @@ function readNestedString(source: unknown, ...keys: readonly string[]): string |
   return readString(current);
 }
 
-function headersFor(auth: BitbucketBasicAuthMaterialization): Record<string, string> {
+function headersFor(auth: BitbucketBasicAuthMaterialization | null): Record<string, string> {
   return {
     Accept: 'application/json',
-    Authorization: encodeBitbucketBasicAuthorization({
+    ...(auth ? { Authorization: encodeBitbucketBasicAuthorization({
       username: auth.username,
       password: auth.password,
-    }),
+    }) } : {}),
     'Content-Type': 'application/json',
   };
 }
 
-export async function resolveBitbucketBasicAuth(input: Readonly<{
+type BitbucketBasicAuthInput = Readonly<{
   provider: ScmHostingProviderRef;
   runtimeServices?: ScmHostingProviderRuntimeServices;
-}>): Promise<BitbucketBasicAuthMaterialization> {
+}>;
+
+export function resolveBitbucketBasicAuth(input: BitbucketBasicAuthInput): Promise<BitbucketBasicAuthMaterialization>;
+export function resolveBitbucketBasicAuth(input: BitbucketBasicAuthInput, publicRead: true): Promise<BitbucketBasicAuthMaterialization | null>;
+export async function resolveBitbucketBasicAuth(input: BitbucketBasicAuthInput, publicRead = false): Promise<BitbucketBasicAuthMaterialization | null> {
   const coordinates = readBitbucketOriginCoordinates(input.provider);
   const materialize = input.runtimeServices?.resolveScmHostingBasicAuthMaterialization;
   if (!materialize) throw createBitbucketAuthRequiredError();
@@ -69,6 +73,7 @@ export async function resolveBitbucketBasicAuth(input: Readonly<{
     host: coordinates.host,
     provider: input.provider,
   });
+  if (publicRead && result.kind === 'missing' && result.reason === 'account_unbound') return null;
   if (result.kind !== 'available' || !result.username.trim() || !result.password.trim()) {
     throw createBitbucketAuthRequiredError();
   }
@@ -130,7 +135,8 @@ function mapBitbucketApiError(
 export async function requestBitbucketJson(input: Readonly<{
   provider: ScmHostingProviderRef;
   fetcher: BitbucketRestFetcher;
-  auth: BitbucketBasicAuthMaterialization;
+  /** `null`: someone without an account here asks without a sign-in, and Bitbucket decides whether to answer. */
+  auth: BitbucketBasicAuthMaterialization | null;
   url: string;
   init?: Omit<RequestInit, 'headers'>;
   signal?: AbortSignal;

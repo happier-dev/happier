@@ -86,7 +86,8 @@ applies the same rule on the daemon when Agent isolation is off.
 
 A guest with no account for that host, who didn't choose one, can clone or open a
 repository the hosting provider reports as public over HTTPS without any sign-in.
-The provider's `describeCloneTargets` decides that. A chosen account they don't
+The provider's `describeCloneTargets` decides that: without an account, GitHub,
+GitLab, Bitbucket and Azure DevOps are asked without a sign-in. A chosen account they don't
 have, an account that can't be opened, an account the host refuses, a private
 repository and every push end in "authentication required". Happier never retries
 without a sign-in. Fetch and pull follow the same rule.

@@ -671,6 +671,10 @@ describe('createHostScmHostingProviderRuntimeServices', () => {
     await expect(runAsHostingProvider(GITHUB_PLUGIN_MANIFEST.id, 'github',
       () => unbound.resolveScmHostingTokenMaterialization!(nativeRequest)))
       .resolves.toEqual({ kind: 'missing', reason: 'account_unbound' });
+    // Bitbucket and Azure DevOps sign in with a name and password: no account has the same answer there.
+    await expect(runAsHostingProvider(GITHUB_PLUGIN_MANIFEST.id, 'github',
+      () => unbound.resolveScmHostingBasicAuthMaterialization!({ ...nativeRequest, kind: 'scm_hosting_basic_auth' })))
+      .resolves.toEqual({ kind: 'missing', reason: 'account_unbound' });
     const unavailable = createHostScmHostingProviderRuntimeServices(createRuntimeInput());
     await expect(runAsHostingProvider(GITHUB_PLUGIN_MANIFEST.id, 'github',
       () => unavailable.resolveScmHostingTokenMaterialization!(request)))

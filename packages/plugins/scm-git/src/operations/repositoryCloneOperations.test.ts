@@ -127,10 +127,11 @@ describe('git repository clone operation', () => {
         expect(JSON.stringify(response)).not.toContain(authorizationHeader);
     });
 
-    it('refuses a connected-account clone before Git when the provider cannot supply credentials', async () => {
+    it.each(['provider_cli', 'no_auth'] as const)('refuses a connected-account clone before Git when the provider cannot supply credentials (%s)', async profileKind => {
         const parent = createWorkspace();
         const remote = createBareRemoteRepository();
-        const clone = getRepositoryCloneOperation({ registry: makeProviderRegistry(makeCloneTargetDescription(remote)) });
+        const clone = getRepositoryCloneOperation({ registry: makeProviderRegistry({ ...makeCloneTargetDescription(remote),
+            auth: { state: 'authenticated', profileKind } }) });
         const response = await cloneWithRealGitRuntime(clone, { context: makeContext(parent),
             request: { ...makeRequest(parent, remote), authentication: 'connected_account' } });
         expect(response).toMatchObject({ success: false, errorCode: 'REMOTE_AUTH_REQUIRED',

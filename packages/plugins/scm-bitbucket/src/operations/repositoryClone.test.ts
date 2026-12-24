@@ -41,6 +41,21 @@ it('says a missing repository and a missing account apart', async () => {
     .rejects.toMatchObject({ errorCode: 'REMOTE_AUTH_REQUIRED' });
 });
 
+it('reads a public repository without an account, and asks for one where Bitbucket does not answer', async () => {
+  const unbound = { ...input, runtimeServices: {
+    resolveScmHostingBasicAuthMaterialization: async () => ({ kind: 'missing' as const, reason: 'account_unbound' }) } };
+  const signedIn: boolean[] = [];
+  const describe = (body: unknown, status: number) => createBitbucketApiAdapter({ fetcher: async (_url: string, init?: RequestInit) => {
+    signedIn.push(new Headers(init?.headers).has('authorization'));
+    return { ok: status < 300, status, statusText: '', json: async () => body, text: async () => JSON.stringify(body) };
+  } }).describeCloneTargets(unbound);
+  await expect(describe({ ...repository, is_private: false }, 200)).resolves.toMatchObject({
+    auth: { state: 'authenticated', profileKind: 'no_auth' }, repository: { visibility: 'public' },
+    targets: [{ protocol: 'https', url: 'https://bitbucket.org/team/app.git' }, { protocol: 'ssh' }] });
+  await expect(describe({ error: { message: 'Not found' } }, 404)).rejects.toMatchObject({ errorCode: 'REMOTE_AUTH_REQUIRED' });
+  expect(signedIn).toEqual([false, false]);
+});
+
 it('signs Git in with the user name Bitbucket requires for API tokens, not the email address', async () => {
   const adapter = answer(repository);
   await expect(adapter.resolveCloneAuthentication({ provider, runtimeServices }))

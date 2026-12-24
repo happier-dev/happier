@@ -47,6 +47,7 @@ import {
   matchesBitbucketBranchHeadContext,
 } from './branchHeadContext.js';
 import {
+  createBitbucketAuthRequiredError,
   createBitbucketCommandFailedError,
   createBitbucketInvalidRequestError,
   createBitbucketNotFoundError,
@@ -306,8 +307,12 @@ export function createBitbucketApiAdapter(params?: Readonly<{
   }
 
   async function getRepository(input: ScmHostingProviderRepositoryGetInput): Promise<ScmHostingRepositorySummary | null> {
+    return await readRepository(input, await withAuth(input));
+  }
+
+  async function readRepository(input: ScmHostingProviderRepositoryGetInput,
+    auth: BitbucketBasicAuthMaterialization | null): Promise<ScmHostingRepositorySummary | null> {
     const coordinates = readBitbucketOriginCoordinates(input.provider);
-    const auth = await withAuth(input);
     const owner = normalizeOwner(input.owner);
     const repositoryName = normalizeRepositoryName(input.repositoryName);
     const raw = await requestBitbucketJson({
@@ -464,15 +469,16 @@ export function createBitbucketApiAdapter(params?: Readonly<{
     async describeCloneTargets(input: Parameters<BitbucketCloneCapability['describeCloneTargets']>[0]) {
       const [owner = '', repositoryName = '', ...rest] = input.repository.nameWithOwner.split('/');
       if (rest.length) throw createBitbucketInvalidRequestError('Bitbucket repository coordinates must be workspace/repository');
-      const repository = await getRepository({ provider: input.provider, owner, repositoryName,
-        ...(input.runtimeServices ? { runtimeServices: input.runtimeServices } : {}), ...(input.signal ? { signal: input.signal } : {}) });
-      if (!repository) throw createBitbucketNotFoundError();
+      const auth = await resolveBitbucketBasicAuth(input, true);
+      const repository = await readRepository({ provider: input.provider, owner, repositoryName,
+        ...(input.signal ? { signal: input.signal } : {}) }, auth);
+      if (!repository) throw auth ? createBitbucketNotFoundError() : createBitbucketAuthRequiredError();
       const targets: ScmRepositoryCloneTarget[] = [
         ...(repository.cloneUrl ? [{ protocol: 'https' as const, url: repository.cloneUrl, isDefault: true }] : []),
         ...(repository.sshUrl ? [{ protocol: 'ssh' as const, url: repository.sshUrl }] : []),
       ];
       if (!targets.length) throw createBitbucketCommandFailedError('Bitbucket did not give a clone address for this repository');
-      return { auth: { state: 'authenticated' as const, profileKind: 'connected_account' as const }, repository, targets };
+      return { auth: { state: 'authenticated' as const, profileKind: auth ? 'connected_account' as const : 'no_auth' as const }, repository, targets };
     },
   });
 }

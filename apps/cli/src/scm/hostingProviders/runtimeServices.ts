@@ -526,7 +526,7 @@ export function createHostScmHostingProviderRuntimeServices(
                 signal,
                 sessionId,
             );
-            if (target?.kind !== 'account') return { kind: 'missing', reason: 'credential_unavailable' };
+            if (target?.kind !== 'account') return { kind: 'missing', reason: target ? 'account_unbound' : 'credential_unavailable' };
             const result = await owner.materialize({
                 ...authorization,
                 ...(sessionId ? { sessionId } : {}),

@@ -66,6 +66,22 @@ it('says a missing project and a missing account apart', async () => {
   });
 });
 
+it('reads a public project without an account, and asks for one where GitLab does not answer', async () => {
+  const signedIn: boolean[] = [];
+  const answers = [Response.json({ ...project, visibility: 'public' }), Response.json({ message: '404 Project Not Found' }, { status: 404 })];
+  vi.stubGlobal('fetch', async (_url: string, init?: RequestInit) => {
+    signedIn.push(new Headers(init?.headers).has('authorization'));
+    return answers.shift();
+  });
+  await withClone(async clone => {
+    const describe = () => clone.describeCloneTargets({ ...input, runtimeServices: services(null).runtimeServices });
+    await expect(describe()).resolves.toMatchObject({ auth: { state: 'authenticated', profileKind: 'no_auth' },
+      targets: [{ protocol: 'https', url: project.http_url_to_repo }, { protocol: 'ssh' }] });
+    await expect(describe()).rejects.toMatchObject({ errorCode: 'REMOTE_AUTH_REQUIRED' });
+  });
+  expect(signedIn).toEqual([false, false]);
+});
+
 it('gives Git the chosen account only, in the form GitLab accepts over HTTPS', async () => {
   await withClone(async clone => {
     const bound = services('bound-token');
