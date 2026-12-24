@@ -583,7 +583,8 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
         {serverId !== null ? <ListPresentationProvider value="page">{read.rows.filter(row => !linkedRunIds.has(row.id)).map(row => <WorkflowRunWindowRow
             key={row.id} row={row} serverId={serverId} accountLifetime={read.accountLifetime}
             fallbackName={props.triggerName} inTriggerHistory
-            outcomeStated={spent !== null && spent.state !== 'unknown' && row.id === occurrence?.id} testID={`session-work-trigger-history-row:${row.id}`} />)}</ListPresentationProvider> : null}
+            // The heading states a missed or stopped time whole; "Ran" leaves how it went to the row.
+            outcomeStated={(spent?.state === 'missed' || spent?.state === 'stopped') && row.id === occurrence?.id} testID={`session-work-trigger-history-row:${row.id}`} />)}</ListPresentationProvider> : null}
         {matchingDispositions !== null && filteredDispositions !== null ? (
             <View style={dispositionStyles.section}>
                 <View style={dispositionStyles.chipsRow}>

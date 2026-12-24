@@ -239,7 +239,8 @@ export function WorkflowRunItemBody(props: WorkflowRunItemProps): React.ReactEle
         props.presentation !== 'work' ? starterLabel : null, props.outcomeStated === true ? null : unreadable].filter(Boolean).join(' · ');
     // A Run without a final output keeps its own status line; "No final output selected" is the editor's phrase.
     const resultLine = !resultEnabled ? null : result.text
-        ?? (result.status === 'failed' ? result.problem
+        // A failed Run says why it failed; that its result can't be opened never replaces the reason.
+        ?? (result.status === 'failed' ? runProblem ? null : result.problem
             : result.status === 'pending' ? t('common.loading') : null);
     const depth = props.reportsDepth ?? 0;
     // At the list's one-line density a Run reads as a Session row does (calm ruling 2026-11-01): its name, then

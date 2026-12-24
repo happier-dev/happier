@@ -268,6 +268,27 @@ it('states a missed one-time schedule once, then the one instruction, with no ou
   expect(text).not.toContain(t('workflows.readState.historyTitle'));
 });
 
+it.each(['provider_unavailable', 'resource_absent_under_current_key', 'credential_unavailable'])('keeps why a started one-time Run failed on its row (%s), because the heading says only that it ran', async (errorCode) => {
+  const run = createWorkflowRunSummaryFixture({
+    id: 'run-once', ownerAccountId: 'account-a', state: 'failed', errorCode,
+    revision: 2, origin: { kind: 'automation', automationId: 'once' },
+  });
+  // The list is readable; the Run's exact content can't be opened.
+  home.answer(serverId, route, { select: (input) => (input as { operation?: string }).operation === 'get'
+    ? { status: 503, body: { error: 'content_unavailable' } }
+    : { body: { runs: [run], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } } });
+  const { formatOnceScheduleInstant } = await import('./triggerSchedule');
+  const { resolveWorkflowRunProblemPresentation } = await import('../presentation/workflowProblemPresentation');
+  const started = { ...spentOnce, spentOnceRun: { runState: 'failed' as const, startedAt: onceAt } };
+  const screen = await renderScreen(
+    <WorkflowTriggerRunHistory automationId="once" triggerId={triggerId} nextRunAt={null} trigger={started} />,
+  );
+  await waitForHomeGovernance(() =>
+    expect(screen.getTextContent()).toContain(resolveWorkflowRunProblemPresentation(run)!.message),
+  );
+  expect(screen.getTextContent()).toContain(t('workflows.triggers.once.ranOn', { time: formatOnceScheduleInstant(onceAt) }));
+});
+
 it('uses the exact scheduled occurrence when a newer Run belongs to another revision', async () => {
   const occurrence = (id: string, revision: number, state: 'missed' | 'succeeded') => createWorkflowRunSummaryFixture({
     id, ownerAccountId: 'account-a', state, origin: { kind: 'automation', automationId: 'once', cause: {

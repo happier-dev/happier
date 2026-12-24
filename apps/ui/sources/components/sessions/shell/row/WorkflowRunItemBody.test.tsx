@@ -605,6 +605,19 @@ describe('opened habit History result', () => {
         expect(screen.findHostByTestId('workflow-run-result:habit-run:retry')).toBeNull();
     });
 
+    it('says why a started Run failed even when its result cannot be opened, and keeps the retry', async () => {
+        const { home, summary, serve } = await initializeRun();
+        const failed = { ...summary, revision: summary.revision + 1, state: 'failed' as const, errorCode: 'provider_unavailable' };
+        storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(failed, { kind: 'unavailable', reason: 'content_unavailable' })]);
+        serve({ summary: failed, refuse: true });
+        const screen = await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId="habit-run" serverId={home.id}
+            {...{ includeResult: true }} />);
+        await waitForHomeGovernance(() => {
+            expect(screen.findHostByTestId('workflow-run-result:habit-run:retry')).not.toBeNull();
+        });
+        expect(screen.getTextContent()).toContain('session.startFailure.cause.provider_unavailable');
+    });
+
     it.each([true, false])('refuses an unavailable exact result and keeps the summary and retry reachable (press event: %s)', async (withPressEvent) => {
         const { home, summary, serve } = await initializeRun();
         storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary({ ...summary, revision: summary.revision + 1 },
