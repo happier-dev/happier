@@ -1347,6 +1347,28 @@ describe('local service preview routes', () => {
         expect(reply.send).toHaveBeenCalledWith({ error: 'preview_access_denied', reasonCode: 'destination_port_not_allowed', port: 5173 });
     });
 
+    it('opens a person\'s own server on any port for them, and on a listed port for the Session\'s members', async () => {
+        const env = { HAPPIER_MANAGED_RELAY_PURPOSE: 'personal-home', HANDY_MASTER_SECRET: 'test-master-secret',
+            HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test', HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: 'true',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.happier-preview.test',
+            HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED: 'true', HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS: '' };
+        const runtimes = createLocalServiceRouteRuntimes(env);
+        expect(runtimes.preview.registerPreview({ resource: preview, accountId: 'user_1' }).ok).toBe(true);
+        const app = createFakeRouteApp();
+        registerLocalServiceRoutes(app as never, { env, runtimes, authorizeSessionAccess: async () => true });
+        const open = async (userId: string) => {
+            const reply = createReplyStub();
+            await getRouteHandler(app, 'POST', '/v1/local-services/preview/:previewId/access')({ userId, authAuthority: 'present_user',
+                params: { previewId: preview.previewId }, body: { v: 1, kind: 'server_preview' } }, reply);
+            return reply;
+        };
+        const own = await open('user_1');
+        expect(own.statusCode, JSON.stringify(own.send.mock.calls[0]?.[0])).toBe(200);
+        const member = await open('viewer_1');
+        expect(member.statusCode).toBe(403);
+        expect(member.send).toHaveBeenCalledWith({ error: 'preview_access_denied', reasonCode: 'destination_port_not_allowed', port: 5173 });
+    });
+
     it.each([
         { allowedPorts: '', expectedStatus: 403 },
         { allowedPorts: '5173', expectedStatus: 200 },

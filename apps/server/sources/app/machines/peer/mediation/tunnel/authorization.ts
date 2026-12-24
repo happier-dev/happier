@@ -68,6 +68,7 @@ function toBase64Url(bytes: Uint8Array): string {
 }
 
 /** Shared by relay minting and preview URL admission, before any renderer loads a document.
+ * An admitted preview needs no listed port: its Machine serves only the exact binding it registered.
  * admittedPreview comes only from the preview owner after Machine/service admission;
  * generic route-grant requests cannot supply preview bindings.
  */
@@ -79,7 +80,7 @@ export function isPeerTcpTunnelRelayPortAllowed(input: Readonly<{
 }>): boolean {
     return input.grantedPorts.includes(input.port) && (
         input.serverAllowedPorts.includes(input.port)
-        || (input.admittedPreview?.serviceTarget !== undefined && input.admittedPreview.target.port === input.port)
+        || input.admittedPreview?.target.port === input.port
     );
 }
 

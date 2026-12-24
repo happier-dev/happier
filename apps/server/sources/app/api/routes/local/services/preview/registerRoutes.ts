@@ -808,7 +808,9 @@ export function registerLocalServicePreviewRoutes(
             const accountId = options.resolvePreviewAccountId?.(previewId);
             // Inventory registration already verified the daemon's exact binding. Data-plane requests
             // use that immutable occurrence and still go through Session access above.
-            const admittedPreview = serviceAdmission || resource.inventoryEntryId ? localServicePreviewDirectBindingV1(resource) : undefined;
+            // The person whose Machine registered it opens their own server on any port.
+            const admittedPreview = serviceAdmission || resource.inventoryEntryId || accountId && accountId === actorAccountId
+                ? localServicePreviewDirectBindingV1(resource) : undefined;
             if (options.isPreviewPortAllowed?.(resource, admittedPreview) === false) return reply.code?.(403)
                 .send?.(createLocalServicePreviewPortPolicyRefusal(resource.target.port));
             if ('kind' in parsed.data) {

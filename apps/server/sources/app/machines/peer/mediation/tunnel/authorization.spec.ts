@@ -50,13 +50,14 @@ it('signs an exact preview occurrence and rejects a retargeted binding', () => {
     ]) expect(PeerTcpTunnelRelayAuthorizationPayloadV2Schema.safeParse({ ...result.relayAuthorization.payload, ...change }).success).toBe(false);
 });
 
-it('admits an owner-verified product service on its bound port while arbitrary ports still need operator approval', () => {
+it('admits a product service and a person\'s own server on their port while other ports still need operator approval', () => {
     const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(20));
     const port = 45097;
     const preview = { previewId: 'product-preview', machineId: 'machine', owner: { kind: 'user' as const, id: 'account' },
         target: { scheme: 'http' as const, host: '127.0.0.1', port },
         serviceTarget: { kind: 'managed_service' as const, machineId: 'machine', managedServiceId: 'instance', cwd: '/workspace/app',
             declaration: { workspaceRefId: 'workspace', selection: { kind: 'manifest' as const, name: 'web' } } } };
+    const { serviceTarget: _service, ...own } = preview;
     for (const allowedPorts of [[], [5173]]) {
         const input = {
             accountId: 'account', targetMachineId: 'machine', relaySocketId: 'socket', destination: { host: '127.0.0.1', port },
@@ -67,8 +68,9 @@ it('admits an owner-verified product service on its bound port while arbitrary p
         expect(mintPeerTcpTunnelRelayAuthorizationV2(input)).toMatchObject({ ok: true });
         expect(mintPeerTcpTunnelRelayAuthorizationV2({ ...input, scope: { ...input.scope, preview: undefined } }))
             .toMatchObject({ ok: false, reasonCode: 'destination_port_not_allowed' });
-        expect(mintPeerTcpTunnelRelayAuthorizationV2({ ...input, scope: { ...input.scope, preview: { ...preview, serviceTarget: undefined } } }))
-            .toMatchObject({ ok: false, reasonCode: 'destination_port_not_allowed' });
+        expect(mintPeerTcpTunnelRelayAuthorizationV2({ ...input, scope: { ...input.scope, preview: { ...own,
+            sessionId: 'session', owner: { kind: 'session', id: 'session' } } } }))
+            .toMatchObject({ ok: true });
         expect(mintPeerTcpTunnelRelayAuthorizationV2({ ...input, destination: { host: '127.0.0.1', port: port + 1 },
             scope: { ...input.scope, allowedPorts: [port + 1] } }))
             .toMatchObject({ ok: false, reasonCode: 'destination_port_not_allowed' });
