@@ -192,6 +192,8 @@ type AcquireCase = Readonly<{
   startApprovalProfileId?: null;
   /** Start under the same dispatcher with the member's own cloud preset, which no computer manages. */
   homeMadePreset?: true;
+  /** Whose message caused this turn: the member's when absent, a guest's, or a visitor's without an Account. */
+  turnOf?: 'guest' | 'visitor';
   sessionHomeUrl?: string;
 }>;
 
@@ -777,6 +779,11 @@ async function runMemberAcquire(acquire: AcquireCase) {
         turnDepth: 0,
       },
       callerPermissionMode: 'default',
+      ...(acquire.turnOf ? { actionRequestAttributionV1: { requestRef: 'turn', persona: { serverId: homeId, sessionId: h.sessionId }, origin: null,
+        requester: acquire.turnOf === 'guest' ? { serverId: homeId, accountId: 'guest' } : null } } : {}),
+      ...(acquire.turnOf === 'visitor' ? { causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default',
+        sourceAuthority: { kind: 'mediatedExternal', mediatorPluginId: 'example.channels', sourceRef: 'source', sourceRevisionOrEpoch: '1',
+          admittedPermissionCeiling: 'default', remoteApprovalMaxScope: 'off' } } } : {}),
     },
   });
   const approvals = (accountId: string) => [...artifacts.values()].filter(artifact => artifact.ownerAccountId === accountId);
@@ -1418,6 +1425,23 @@ it("a Session agent starts a Session with a cloud preset no computer manages: th
     managedContinuation: expect.objectContaining({ managedId: 'home-made' }) })]);
   // Nothing starts on the agent's own computer.
   expect(run.spawned).toEqual([]);
+}, 180_000);
+
+it.each([
+  [undefined, 'ask', 'asks'], ['guest', 'ask', 'permission_denied'], ['guest', 'allow', 'permission_denied'],
+  ['visitor', 'ask', 'approval_requester_unavailable'],
+] as const)("the Home makes no computer for an Agent's start without the Session owner's yes (turn of %s, %s)", async (turnOf, memberPolicy, answer) => {
+  const run = await runMemberAcquire({ controller: 'member machine', namesController: false, memberPolicy, homeMadePreset: true, ...(turnOf ? { turnOf } : {}) });
+  expect(run.homeRequests.filter(request => request.endsWith('/controller/admit'))).toEqual([]);
+  expect(run.spawned).toEqual([]);
+  const asks = await Promise.all(run.approvals('requester').map(ask => run.readApproval(ask.id)));
+  if (answer === 'asks') {
+    expect(run.outcome).toMatchObject({ ok: true, result: { outcome: { ok: true, result: { kind: 'approval_request_created', actionId: 'session.spawn_new' } } } });
+    expect(asks).toEqual([expect.objectContaining({ status: 'open', actionId: 'session.spawn_new' })]);
+  } else {
+    expect(run.outcome).toMatchObject({ ok: true, result: { outcome: { ok: false, errorCode: answer } } });
+    expect([...asks, ...run.approvals('guest')]).toEqual([]);
+  }
 }, 180_000);
 
 it.each(['requester-preset', 'custodian-preset'] as const)(

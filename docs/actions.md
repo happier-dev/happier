@@ -10166,7 +10166,9 @@ Decide by whose signature writes and where the row lies, not by the Action's nam
 signed for its owner, so a new or changed document lands with the owner, whoever asked for it. Answer `false` for
 the Session's own content, settings, checklist, Board and turns, for commands, files and processes on the computer,
 for starting or steering a Run, for deploying what an Environment already says, and for review comments and
-messages. A function answers per input: `session.delete` is `true` for a Session and
+messages. A Session or Run start is `true` when it names a cloud computer Preset, because a computer is made for it.
+With a saved Allow, a message from a connected channel can also have a computer made.
+A function answers per input: `session.delete` is `true` for a Session and
 `false` for a detached run, because the run's Machine host deletes it only for the person it ran for. A widget
 write is `false` only on a Session's own Board or Companion, and an Environment change is `false` for its preview.
 A document comment is `true` when it names no thread to answer in, because it then opens a Discussion; a second opinion is

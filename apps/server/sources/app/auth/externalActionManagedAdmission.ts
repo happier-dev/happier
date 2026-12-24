@@ -18,7 +18,7 @@ import { resolveMachinePresetForAcquireInTx } from '@/app/machines/managed/machi
 import { admitsManagedTargetInTx, isManagedMachineCreator, requireManagedCreationAccessInTx } from '@/app/machines/managed/managedRead';
 import { ManagedMachineError, readManagedMachineInTx, readManagedAdmissionState, readManagedAcquisitionIdentity, projectManagedAcquisitionComputeInput, sameManagedInput, resolveManagedMachineRole, resolveManagedMachineRoleInTx, type StoredManagedMachine } from '@/app/machines/managed/managedRows';
 import type { Tx } from '@/storage/inTx';
-import { resolveSignedManagedAccountExecutorInTx } from '@/app/machines/managed/managedRequestAuthority';
+import { resolveHomeMadeSessionCallerInTx, resolveSignedManagedAccountExecutorInTx } from '@/app/machines/managed/managedRequestAuthority';
 
 import { MANAGED_MACHINE_CREATION_CHILD_ACTION_IDS_V1, resolveManagedMachineEnrollmentAdminAccessV1, resolveManagedMachineEnrollmentAgentIsolationV1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
 import { projectManagedMachine, hasBoundManagedLifecycle, readManagedController, readManagedCreationSetup, readManagedEnrollmentAccountId, requireCurrentManagedMachineInTx } from '@/app/machines/managed/managedRows';
@@ -178,15 +178,13 @@ export async function resolveSessionPresetActionMachineAdmissionInTx(reader: Tx,
 
 /**
  * No computer manages the preset, so the Home makes the new one for this start. Decided once, here, before it signs:
- * only for a person's own plain preset, asked for from a computer of their own, whoever else may use that computer.
+ * only for a person's own plain preset, asked for from a computer that may ask for one.
  */
 async function resolveHomeMadeSessionPresetAdmissionInTx(reader: Tx,
     input: Parameters<typeof resolveSessionPresetActionMachineAdmissionInTx>[1]): Promise<MachineAdmission & ManagedActionMachineAdmissionFacts> {
     const { ordinaryAdmission: ordinary, actorAccountId, acquisition } = input;
     const needsComputer = { kind: 'denied', code: 'access_denied', presetNeedsManagingComputer: true } as const;
-    const caller = await reader.machine.findUnique({ where: { id: input.machineId },
-        select: { id: true, accountId: true, kind: true, managedResource: { select: { id: true } } } });
-    if (!await resolveSignedManagedAccountExecutorInTx(reader, caller, { custodianAccountId: actorAccountId, ownerControlProof: true })) return needsComputer;
+    if (!await resolveHomeMadeSessionCallerInTx(reader, input.machineId, actorAccountId)) return needsComputer;
     const account = await reader.account.findUnique({ where: { id: actorAccountId }, select: { encryptionMode: true } });
     if (account?.encryptionMode !== 'plain') return needsComputer;
     if (!ordinary) return { kind: 'denied', code: 'access_denied' };

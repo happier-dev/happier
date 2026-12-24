@@ -1817,13 +1817,24 @@ describe('composed CLI managed Action origination', () => {
         return { actionId, agentTarget, acquisition, spawn, target, issue, acquire };
     }
 
-    it('makes one computer at the Home for an Agent on its own person\'s shared computer, and starts its Session there', async () => {
+    /** Makes `caller`'s computer a cloud computer of its own person, with the full sign-in. */
+    async function asCloudComputer(caller: Awaited<ReturnType<typeof fixture>>, custodianAccountId = caller.account.id) {
+        const provider = { pluginId: 'happier.compute.hetzner', localId: 'compute' };
+        return await db.managedMachine.create({ data: { homeId, custodianAccountId, enrolledMachineId: caller.controller.machineId,
+            admittedActionRequestId: crypto.randomUUID(), admittedInput: { enrollmentAccountId: caller.account.id }, allocation: 'bound',
+            creationState: 'active', desired: 'start', desiredWhen: 'now',
+            launch: { provider, schemaVersion: 1, name: 'Cloud', choices: {} }, resource: { contributionRef: provider, schemaVersion: 1, value: { id: 'made' } },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } });
+    }
+
+    it.each(['own computer, also a shared one', 'cloud computer only they use'] as const)('makes one computer at the Home for an Agent on its person\'s %s, and starts its Session there', async where => {
         const owner = await fixture(true);
         const coworker = await fixture(true);
         const guest = await fixture(true);
         await db.machine.update({ where: { id: guest.controller.machineId }, data: { accountId: owner.account.id } });
-        // Whoever else may use the calling computer changes nothing for the person's own Session.
-        await db.machineGrant.create({ data: { machineId: owner.controller.machineId, createdByAccountId: owner.account.id,
+        if (where === 'cloud computer only they use') await asCloudComputer(owner);
+        // Whoever else may use the person's own computer changes nothing for their own Session.
+        else await db.machineGrant.create({ data: { machineId: owner.controller.machineId, createdByAccountId: owner.account.id,
             principalKind: 'account', accountId: coworker.account.id, accessLevel: 'view' } });
         const { presetId } = await createCloudRunPreset(homeId, 'hetzner', { token: 'provider-key',
             retention: { kind: 'until-delete' }, accountId: owner.account.id });
@@ -1898,6 +1909,75 @@ describe('composed CLI managed Action origination', () => {
             const repeated = await start.issue({ requestId });
             if (repeated.response.statusCode === 200) await start.acquire(repeated);
             expect((await db.managedMachine.findMany({ where: { presetId }, select: { id: true } }))).toEqual([{ id: machine.id }]);
+        } finally { await instance.close(); }
+    });
+
+    it.each([
+        ['somebody else may use', async ({ owner, other }) => { await db.machineGrant.create({ data: { machineId: owner.controller.machineId,
+            createdByAccountId: owner.account.id, principalKind: 'account', accountId: other.account.id, accessLevel: 'view' } }); }],
+        ['has a Restricted sign-in', async ({ owner }) => { await db.machine.update({ where: { id: owner.controller.machineId }, data: { accessClass: 'restricted' } }); }],
+        ['somebody else pays for', async ({ row, other }) => { await db.managedMachine.update({ where: { id: row.id }, data: { custodianAccountId: other.account.id } }); }],
+        ['is being deleted', async ({ row }) => { await db.managedMachine.update({ where: { id: row.id }, data: { desired: 'delete' } }); }],
+    ] satisfies ReadonlyArray<readonly [string, (facts: Readonly<{ owner: Awaited<ReturnType<typeof fixture>>; other: Awaited<ReturnType<typeof fixture>>;
+        row: Awaited<ReturnType<typeof asCloudComputer>> }>) => Promise<void>]>)('makes nothing for a cloud computer that %s', async (_what, change) => {
+        const owner = await fixture(true);
+        const other = await fixture(true);
+        const row = await asCloudComputer(owner);
+        const { presetId } = await createCloudRunPreset(homeId, 'hetzner', { token: 'provider-key', retention: { kind: 'until-delete' }, accountId: owner.account.id });
+        const instance = await app(async () => { throw new Error('Guest delivery is not exercised'); }, () => {}, []);
+        try {
+            const start = await homeMadeStart(instance, owner, presetId);
+            const before = await start.issue();
+            expect(before.response.statusCode, before.response.body).toBe(200);
+            await change({ owner, other, row });
+            // Neither a start the Home already signed nor a new one makes a computer.
+            expect((await start.acquire(before)).statusCode).toBe(403);
+            const after = await start.issue();
+            expect(after.response.statusCode, after.response.body).toBe(409);
+            expect(after.response.json()).toMatchObject({ code: 'target_unavailable', failureCause: { nativeErrorReason: 'preset_needs_managing_computer' } });
+            expect(await db.managedMachine.count({ where: { presetId } })).toBe(0);
+        } finally { await instance.close(); }
+    });
+
+    it('refuses a cloud computer the preset of another person, and gives a deleted one\'s old key nothing', async () => {
+        const owner = await fixture(true);
+        const other = await fixture(true);
+        await asCloudComputer(owner);
+        const preset = (accountId: string) => createCloudRunPreset(homeId, 'hetzner', { token: 'provider-key', retention: { kind: 'until-delete' }, accountId });
+        const { presetId } = await preset(owner.account.id);
+        const { presetId: foreignPresetId } = await preset(other.account.id);
+        const instance = await app(async () => { throw new Error('Guest delivery is not exercised'); }, () => {}, []);
+        try {
+            expect((await (await homeMadeStart(instance, owner, foreignPresetId)).issue()).response.statusCode).toBe(409);
+            const start = await homeMadeStart(instance, owner, presetId);
+            const before = await start.issue();
+            expect(before.response.statusCode, before.response.body).toBe(200);
+            await db.machine.update({ where: { id: owner.controller.machineId }, data: { revokedAt: new Date() } });
+            expect((await start.acquire(before)).statusCode).not.toBe(200);
+            expect((await start.issue()).response.statusCode).not.toBe(200);
+            expect(await db.managedMachine.count({ where: { presetId: { in: [presetId, foreignPresetId] } } })).toBe(0);
+        } finally { await instance.close(); }
+    });
+
+    it('counts a cloud computer\'s start against the preset\'s limit, also when two start at the same moment', async () => {
+        const owner = await fixture(true);
+        const second = await fixture(true);
+        await db.machine.update({ where: { id: second.controller.machineId }, data: { accountId: owner.account.id } });
+        await asCloudComputer(owner);
+        const { presetId } = await createCloudRunPreset(homeId, 'hetzner', { token: 'provider-key', retention: { kind: 'until-delete' }, accountId: owner.account.id });
+        await db.managedMachinePreset.update({ where: { id: presetId }, data: { simultaneousMaximum: 1 } });
+        const instance = await app(async () => { throw new Error('Guest delivery is not exercised'); }, () => {}, []);
+        try {
+            const fromCloud = await homeMadeStart(instance, owner, presetId);
+            const cloudIssued = await fromCloud.issue();
+            const cloudIssuedToo = await fromCloud.issue();
+            const fromOwn = await homeMadeStart(instance, { ...second, account: owner.account, token: owner.token }, presetId);
+            const ownIssued = await fromOwn.issue();
+            const made = await Promise.all([fromCloud.acquire(cloudIssued), fromOwn.acquire(ownIssued)]);
+            expect(made.map(response => response.statusCode).sort(), JSON.stringify(made.map(response => response.body))).toEqual([200, 409]);
+            expect(made.find(response => response.statusCode === 409)!.json()).toMatchObject({ code: 'preset_limit_reached' });
+            expect((await fromCloud.acquire(cloudIssuedToo)).json()).toMatchObject({ code: 'preset_limit_reached' });
+            expect(await db.managedMachine.count({ where: { presetId } })).toBe(1);
         } finally { await instance.close(); }
     });
 

@@ -13,3 +13,18 @@ custody: Readonly<{ custodianAccountId: string; managedId?: string; enrolledMach
     const recipients = await resolveCurrentMachineRecipientAccountIdsInTx(tx, machine.id);
     return recipients.every(accountId => accountId === custody.custodianAccountId) ? machine : null;
 }
+
+/**
+ * The computer whose Agent may have the Home make one new computer for a Session: a person's own, whoever else uses it,
+ * or a cloud computer of theirs with the full sign-in that nobody else uses. It gains nothing over any other cloud computer.
+ */
+export async function resolveHomeMadeSessionCallerInTx(tx: Tx, machineId: string | undefined, accountId: string): Promise<{ id: string } | null> {
+    const machine = machineId ? await tx.machine.findUnique({ where: { id: machineId }, select: { id: true, accountId: true, kind: true,
+        accessClass: true, managedResource: { select: { id: true, custodianAccountId: true, desired: true, creationState: true, archivedAt: true } } } }) : null;
+    const guest = machine?.managedResource;
+    if (!guest) return resolveSignedManagedAccountExecutorInTx(tx, machine, { custodianAccountId: accountId, ownerControlProof: true });
+    if (machine.kind !== 'persistent' || machine.accountId !== accountId || machine.accessClass !== 'full' || guest.custodianAccountId !== accountId
+        || guest.desired === 'delete' || guest.creationState !== 'active' || guest.archivedAt) return null;
+    const recipients = await resolveCurrentMachineRecipientAccountIdsInTx(tx, machine.id);
+    return recipients.every(recipient => recipient === accountId) ? machine : null;
+}

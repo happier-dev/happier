@@ -388,6 +388,11 @@ still share a saved secret, disconnect the Account certificate or revoke an API
 token. That computer signs these requests itself. The Home checks its signature, not
 the approval, so the computer's owner could send such a request without asking.
 
+A cloud computer with the full sign-in that only its person uses can also ask the
+Home for further cloud computers, one for each Session it starts on that person's
+own unencrypted Preset and up to the Preset's limit. There too the Home checks the
+computer's signature, not the approval.
+
 It is still a sign-in to the Account. Whoever holds it can read and change the
 Account's content, share Sessions, make public links, act in the person's Teams
 with their role, create, change and delete saved secrets, and change Account

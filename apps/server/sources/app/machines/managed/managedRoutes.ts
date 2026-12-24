@@ -47,7 +47,7 @@ import { MANAGED_CREDENTIAL_CLAIM_CENSUS_HEADER_V1, ManagedControllerCredentialD
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { isNonMachinePresentUserSignIn } from '@/app/api/utils/requirePresentUser';
-import { resolveSignedManagedAccountExecutorInTx } from './managedRequestAuthority';
+import { resolveHomeMadeSessionCallerInTx, resolveSignedManagedAccountExecutorInTx } from './managedRequestAuthority';
 import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { readServerGuestCliIdentity } from '@/app/runtime/serverRelease';
 import { MANAGED_MACHINE_SIGN_IN_OCCURRENCES_PATH_V1, ManagedMachineSignInOccurrenceReportV1Schema,
@@ -130,9 +130,10 @@ async function requireManagedOperationRequest(request: FastifyRequest, input: Re
             const ownerControlWithoutController = row.controllerMachineId === null && request.userId === row.custodianAccountId
                 && ((stopAdmission || ownerDelete)
                     || options.controllerDestination != null
-                        && options.controllerDestination.machineId === request.externalActionExecutionMachineId
-                    || options.retainedContext && readsHomeMadeSessionPreset(request)
-                        && request.externalActionExecutionAuthorizationBinding?.requestId === row.admittedActionRequestId);
+                        && options.controllerDestination.machineId === request.externalActionExecutionMachineId);
+            // The computer that had this one made for its Session reads it while it waits.
+            const madeForThisStart = options.retainedContext && row.controllerMachineId === null && readsHomeMadeSessionPreset(request)
+                && request.externalActionExecutionAuthorizationBinding?.requestId === row.admittedActionRequestId;
             // Reviewed deployment retention runs on the enrolled guest, not its provisioner controller.
             const retentionGuest = options.admission
                 && request.externalActionReviewedChildAdmission?.actionId === 'machines.managed.retention.update'
@@ -144,7 +145,7 @@ async function requireManagedOperationRequest(request: FastifyRequest, input: Re
             // The issuer already qualified this Account executor. Later calls
             // consume that signed fact; sharing the daemon does not re-admit an active job.
             const admittedExecutor = request.externalActionExecutionAuthorizationBinding?.managedAccountExecutor;
-            if (admittedExecutor) executionMachineId ??= request.externalActionExecutionMachineId ?? null;
+            if (admittedExecutor || madeForThisStart) executionMachineId ??= request.externalActionExecutionMachineId ?? null;
             else if (!submittedController && (row.controllerMachineId === null || executionMachineId !== row.controllerMachineId)) {
                 const machine = request.externalActionExecutionMachineId ? await tx.machine.findUnique({
                     where: { id: request.externalActionExecutionMachineId },
@@ -660,17 +661,20 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
         const controller = resolveManagedAcquireReviewV1(request.body.input).controller;
         let authority: Readonly<{ requestId: string; custodianAccountId: string }>;
         let ownPress = false;
-        // An Agent on the person's own computer, also a shared one: its signature already admitted this one creation.
         const homeMadeSession = readsHomeMadeSessionPreset(request);
         if (controller) authority = requireManagedControllerProof(request, controller.machineId, MANAGED_HTTP_EFFECT_ACTION_IDS_V1.acquire);
         else if (request.externalActionExecutionAuthorized === true) {
             const machine = await inReadSnapshot(async tx => {
+                if (homeMadeSession) {
+                    const caller = await resolveHomeMadeSessionCallerInTx(tx, request.externalActionExecutionMachineId, request.userId);
+                    if (!caller) throw new ManagedMachineError('permission_denied');
+                    return caller;
+                }
                 const candidate = request.externalActionExecutionMachineId ? await tx.machine.findUnique({
                     where: { id: request.externalActionExecutionMachineId },
                     select: { id: true, accountId: true, kind: true, managedResource: { select: { id: true } } },
                 }) : null;
-                const executor = await resolveSignedManagedAccountExecutorInTx(tx, candidate, { custodianAccountId: request.userId,
-                    ownerControlProof: homeMadeSession });
+                const executor = await resolveSignedManagedAccountExecutorInTx(tx, candidate, { custodianAccountId: request.userId });
                 if (!executor) throw new ManagedMachineError('permission_denied');
                 return executor;
             });

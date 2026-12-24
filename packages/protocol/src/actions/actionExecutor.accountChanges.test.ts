@@ -94,7 +94,8 @@ describe('Actions that change what belongs to the executing Account', () => {
   const byInput: readonly (readonly [ActionId, readonly object[], readonly object[]])[] = [
     ['workflow.run.start', [secretWorkflow, ...secretSteps].map(definition => ({ source: { kind: 'inline', definition } })),
       [{ source: { kind: 'inline', definition: plainWorkflow } }, { source: { kind: 'inline', definition: plainStep } }, { source: { kind: 'saved', definitionId: 'saved' } }]],
-    ['session.spawn_new', [{ initialTriggers: [trigger] }, { initialAccess: grants }, { primaryTeamId: 'team' }, { secretReferenceOverlay: overlay }],
+    ['session.spawn_new', [{ initialTriggers: [trigger] }, { initialAccess: grants }, { primaryTeamId: 'team' }, { secretReferenceOverlay: overlay },
+      { directory: { kind: 'managed' }, sessionPlacement: { kind: 'preset', homeId: 'home', presetId: 'preset' } }],
       [{ directory: { kind: 'path', path: '/work' }, initialInput: { text: 'Fix the test' } }, { initialTriggers: [], initialAccess: { grants: [] }, primaryTeamId: null }]],
     ['session.input.handoff', [{ newSession: { spawn: { initialTriggers: [trigger] } } }], [{ newSession: { spawn: { directory: { kind: 'managed' } } } }]],
     ['deployments.prepare', [{ sessionDraft: { secretReferenceOverlay: overlay } }], [{ sessionDraft: {} }]],
@@ -145,7 +146,7 @@ describe('Actions that change what belongs to the executing Account', () => {
   });
 
   it('answers for every input field that carries a trigger, access or a Saved Secret', () => {
-    const carrying = new Set(['initialTriggers', 'initialAccess', 'primaryTeamId', 'secretReferenceOverlay', 'environmentBindings', 'deployerPrincipals', 'dataEditors', 'audience', 'share', 'savedSecretId']);
+    const carrying = new Set(['sessionPlacement', 'initialTriggers', 'initialAccess', 'primaryTeamId', 'secretReferenceOverlay', 'environmentBindings', 'deployerPrincipals', 'dataEditors', 'audience', 'share', 'savedSecretId']);
     const carries = (schema: unknown, seen: ReadonlySet<unknown>, depth = 0): boolean => {
       const def = (schema as { _zod?: { def: Record<string, unknown> } } | undefined)?._zod?.def;
       if (!def || depth > 14 || seen.has(schema)) return false;
@@ -234,9 +235,12 @@ describe('Actions that change what belongs to the executing Account', () => {
       return { actionRequestAttributionV1 };
     };
     const byAnotherPerson = unnamed({ followSetByAnotherPerson: true });
-    const woken = recordingExecutor();
-    expect(await woken.executor.execute('teams.create', input, turnOf(null, byAnotherPerson))).toMatchObject(refusal);
-    expect(woken.reached).toEqual([]);
+    const cloudStart = { ...validInputs['session.spawn_new'] as object, sessionPlacement: { kind: 'preset', homeId: 'home', presetId: 'preset' } };
+    for (const [actionId, asked] of [['teams.create', input], ['session.spawn_new', cloudStart]] as const) {
+      const woken = recordingExecutor();
+      expect(await woken.executor.execute(actionId, asked, turnOf(null, byAnotherPerson)), actionId).toMatchObject(refusal);
+      expect(woken.reached).toEqual([]);
+    }
     for (const context of [turnOf(null, unnamed({})), turnOf(null, { ...byAnotherPerson, ...answeredBy('teams.create', 'owner') })]) {
       expect(isRefusal(await recordingExecutor().executor.execute('teams.create', input, context))).toBe(false);
     }
