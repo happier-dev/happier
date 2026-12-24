@@ -97,6 +97,42 @@ it('preserves the typed failure of the initial watched connection snapshot', asy
   } finally { client.dispose(); await fixture.dispose(); }
 });
 
+it('opens the connection again for the next read once its computer is back', async () => {
+  const descriptor = createDatabaseDescriptorV1Fixture();
+  const target = descriptor.target;
+  const content = JSON.stringify({ descriptor, ownWriteRevision: 0, relationRevisions: [] });
+  let online = true;
+  let opened = 0;
+  let deliver!: Parameters<PluginUiHostApi['watchResource']>[1];
+  const used: unknown[] = [];
+  const fixture = await createHostFixture('computer-restart', {
+    async executeAction({ input: operand }) {
+      used.push(DatabaseOperationInputV1Schema.parse(operand).subscriptionId);
+      return { ok: true, operation: 'schemas.list', schemas: [], completeness: { complete: true } };
+    },
+  });
+  const client = createHostWorkbenchClient({
+    ...fixture.context.hostApi,
+    async watchResource(_resource, listener) {
+      if (!online) throw new PluginError({ code: 'plugin_resource_transport_unavailable', retryable: true });
+      deliver = listener;
+      return { subscriptionId: `watch-${++opened}`, dispose() {}, initialSnapshot: { contentType: 'application/json',
+        digest: `sha256:${computeSha256HexDigest(content)}`, bytes: new TextEncoder().encode(content) } };
+    },
+  }, { pageLocation: false });
+  const signal = new AbortController().signal;
+  const list = () => client.operation({ operation: 'schemas.list', target, page: { rows: 20 } }, signal);
+  try {
+    await list();
+    online = false;
+    deliver({ kind: 'error', code: 'expired_resource', diagnostics: [] });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    online = true;
+    await list();
+    expect(used).toEqual(['watch-1', 'watch-2']);
+  } finally { client.dispose(); await fixture.dispose(); }
+});
+
 it('releases a pending connection demand on runtimes without DOMException', async () => {
   const fixture = await createHostFixture('released-demand');
   const disposeWatch = vi.fn(async () => {});

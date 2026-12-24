@@ -85,7 +85,7 @@ export function createHostWorkbenchClient(
   const pageReadListeners = new Set<() => void>();
   const listeners = new Set<Parameters<WorkbenchClient['subscribeOwnWrites']>>();
   const demands = new Map<string, Readonly<{ ready: Promise<DatabaseDemandSnapshotV1 | null>; attached: Promise<string>;
-    failed(): boolean; refusal(): PluginError | undefined; subscriptionId(): string; dispose(): void }>>();
+    failed(): boolean; lost(): boolean; refusal(): PluginError | undefined; subscriptionId(): string; dispose(): void }>>();
   function notifyPageReadRefusal(targetKey: string) {
     if (targetKey === pageTargetKey) for (const listener of pageReadListeners) listener();
   }
@@ -98,7 +98,8 @@ export function createHostWorkbenchClient(
   function demand(target: DatabaseTargetV1, connectingOnce = false) {
     const targetKey = workbenchTargetKey(target);
     const held = demands.get(targetKey);
-    if (held) return held;
+    if (held && !held.lost()) return held;
+    if (held) releaseReadDemand(targetKey);
     const input = projectNativeJsonValueForTransport({ operation: 'describe', target });
     let subscriptionId: string;
     let previous: DatabaseDemandSnapshotV1 | undefined;
@@ -204,7 +205,12 @@ export function createHostWorkbenchClient(
       }
     }
     const unsubscribe = selected.subscribe(changed, true);
-    const value = { ready, attached, failed: () => failed, refusal: () => refusal, subscriptionId: () => subscriptionId, dispose() {
+    // A connection that was open and ended with its computer never comes back under the same subscription.
+    function lost() {
+      const { subscription } = selected.getSnapshot();
+      return previous !== undefined && !refusal && (subscription === 'reconnecting' || subscription === 'ended');
+    }
+    const value = { ready, attached, failed: () => failed, lost, refusal: () => refusal, subscriptionId: () => subscriptionId, dispose() {
       const error = Object.assign(new Error('The database connection demand was released'), { name: 'AbortError' });
       rejectAttached(error);
       rejectReady(error);
