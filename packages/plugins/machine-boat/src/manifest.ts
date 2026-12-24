@@ -188,7 +188,7 @@ export function createBoatPlugin(resolveSshBootstrap?: typeof resolveMachineProv
       inputSchema: PREPARATION_SCHEMAS.inspectInput, resultSchema: PREPARATION_SCHEMAS.inspectResult,
       async run(input, context) { return preparationRuntime(context).inspect('nativeOperation' in input
         ? { nativeOperation: input.nativeOperation.value } : input); } },
-    'prepare-destroy': { ...defaults, title: 'Delete Boat prepared snapshot', dangerLevel: 'destructive',
+    'prepare-destroy': { ...defaults, title: 'Delete Boat prepared snapshot', dangerLevel: 'destructive', changesAccount: true,
       confirmation: { title: 'Delete this Boat snapshot?', body: 'Deleting the snapshot permanently removes the prepared image and its temporary build guest.' },
       inputSchema: PREPARATION_SCHEMAS.destroyInput, resultSchema: PREPARATION_SCHEMAS.destroyResult,
       async run(input, context) { return preparationRuntime(context).destroy({
@@ -331,7 +331,7 @@ export function createBoatPlugin(resolveSshBootstrap?: typeof resolveMachineProv
         }
       },
     },
-    destroy: { ...defaults, title: 'Delete Boat sandbox', dangerLevel: 'destructive',
+    destroy: { ...defaults, title: 'Delete Boat sandbox', dangerLevel: 'destructive', changesAccount: true,
       confirmation: { title: 'Delete this Boat sandbox?', body: 'This permanently deletes the sandbox. Named snapshots remain independent.' },
       inputSchema: reconciliation.destroyInput, resultSchema: reconciliation.destroyResult,
       async run(input, context) {

@@ -109,7 +109,7 @@ export const PLUGIN = definePlugin({
       async run(input, context) { return runtime(context).inspect(input.resource); } },
     power: { ...defaults, title: { key: 'plugins.machine.upstash-box.actions.power', fallback: 'Change Upstash Box power' }, confirmation, dangerLevel: 'writesRemote', inputSchema: ROLE_SCHEMAS.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) { return runtime(context).power(input.resource, input.intent); } },
-    destroy: { ...defaults, title: { key: 'plugins.machine.upstash-box.actions.destroy', fallback: 'Delete Upstash Box sandbox' }, confirmation, dangerLevel: 'destructive', inputSchema: RECONCILIATION.destroyInput, resultSchema: RECONCILIATION.destroyResult,
+    destroy: { ...defaults, title: { key: 'plugins.machine.upstash-box.actions.destroy', fallback: 'Delete Upstash Box sandbox' }, confirmation, dangerLevel: 'destructive', changesAccount: true, inputSchema: RECONCILIATION.destroyInput, resultSchema: RECONCILIATION.destroyResult,
       async run(input, context) { return runtime(context).destroy(input); } },
     'observe-cleanup': { ...defaults, title: { key: 'plugins.machine.upstash-box.actions.observe-cleanup', fallback: 'Observe Upstash Box deletion' }, dangerLevel: 'safe', inputSchema: RECONCILIATION.cleanupInput, resultSchema: RECONCILIATION.cleanupResult,
       async run(input, context) { return runtime(context).cleanup(input.nativeOperation); } },
@@ -120,7 +120,7 @@ export const PLUGIN = definePlugin({
     'prepare-inspect': { ...defaults, title: { key: 'plugins.machine.upstash-box.actions.prepare-inspect', fallback: 'Inspect Upstash Box prepared snapshot' }, dangerLevel: 'safe',
       inputSchema: PREPARATION_SCHEMAS.inspectInput, resultSchema: PREPARATION_SCHEMAS.inspectResult,
       async run(input, context) { return preparationRuntime(context).inspect('nativeOperation' in input ? { nativeOperation: input.nativeOperation.value } : input); } },
-    'prepare-destroy': { ...defaults, title: { key: 'plugins.machine.upstash-box.actions.prepare-destroy', fallback: 'Delete Upstash Box prepared snapshot' }, dangerLevel: 'destructive',
+    'prepare-destroy': { ...defaults, title: { key: 'plugins.machine.upstash-box.actions.prepare-destroy', fallback: 'Delete Upstash Box prepared snapshot' }, dangerLevel: 'destructive', changesAccount: true,
       confirmation: { title: 'Delete this Upstash Box snapshot?', body: 'Deleting removes the prepared snapshot and its owned build box permanently.' },
       inputSchema: PREPARATION_SCHEMAS.destroyInput, resultSchema: PREPARATION_SCHEMAS.destroyResult,
       async run(input, context) { return preparationRuntime(context).destroy({

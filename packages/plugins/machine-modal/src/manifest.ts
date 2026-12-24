@@ -137,7 +137,7 @@ export const MODAL_PLUGIN = definePlugin({
         try { return MachineProvisionerObservationV1Schema.parse(await invokeScopedModalRole('inspect', input, context)); }
         catch (error) { return projectMachineProvisionerActionFailure(error, () => observeMachineProvisionerNativeRead(context.invokedAtMs, { kind: 'unknown', reason: code(error) })); }
       } },
-    destroy: { ...defaults, ...destroyConfirmation, title: { key: 'plugins.machine.modal.actions.destroy', fallback: 'Terminate exact Modal Sandbox' }, dangerLevel: 'destructive', inputSchema: MODAL_RECONCILIATION_SCHEMAS.destroyInput,
+    destroy: { ...defaults, ...destroyConfirmation, title: { key: 'plugins.machine.modal.actions.destroy', fallback: 'Terminate exact Modal Sandbox' }, dangerLevel: 'destructive', changesAccount: true, inputSchema: MODAL_RECONCILIATION_SCHEMAS.destroyInput,
       resultSchema: MODAL_RECONCILIATION_SCHEMAS.destroyResult, async run(input, context) {
         try { return MODAL_RECONCILIATION_SCHEMAS.destroyResult.parse(await invokeScopedModalRole('destroy', input, context)); }
         catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown' as const, code: code(error) })); }
@@ -149,7 +149,7 @@ export const MODAL_PLUGIN = definePlugin({
     'prepare-inspect': { ...defaults, title: { key: 'plugins.machine.modal.actions.prepare-inspect', fallback: 'Inspect prepared Modal image' }, dangerLevel: 'safe',
       inputSchema: MODAL_PREPARATION_SCHEMAS.inspectInput, resultSchema: MODAL_PREPARATION_SCHEMAS.inspectResult,
       async run(input, context) { return MODAL_PREPARATION_SCHEMAS.inspectResult.parse(await invokeScopedModalRole('prepareInspect', input, context)); } },
-    'prepare-destroy': { ...defaults, title: { key: 'plugins.machine.modal.actions.prepare-destroy', fallback: 'Delete prepared Modal image' }, dangerLevel: 'destructive',
+    'prepare-destroy': { ...defaults, title: { key: 'plugins.machine.modal.actions.prepare-destroy', fallback: 'Delete prepared Modal image' }, dangerLevel: 'destructive', changesAccount: true,
       confirmation: { title: 'Delete this Modal image?', body: 'Stop its build and permanently delete this owned prepared image.' },
       inputSchema: MODAL_PREPARATION_SCHEMAS.destroyInput, resultSchema: MODAL_PREPARATION_SCHEMAS.destroyResult,
       async run(input, context) { return MODAL_PREPARATION_SCHEMAS.destroyResult.parse(await invokeScopedModalRole('prepareDestroy', input, context)); } },

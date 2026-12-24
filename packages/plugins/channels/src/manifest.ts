@@ -1032,6 +1032,7 @@ function createChannelsPlugin(): ChannelsPlugin {
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.streamNoticeDismiss]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.streamNoticeDismiss,
+        changesAccount: true,
         title: 'Dismiss conversation history notice',
         description: 'Dismisses the history notice without changing the saved cursor or retained input.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
@@ -1048,6 +1049,7 @@ function createChannelsPlugin(): ChannelsPlugin {
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPollRetry]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionPollRetry,
+        changesAccount: true,
         title: 'Retry conversation poll',
         description: 'Clears failed poll state so the conversation connection can retry.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
@@ -1169,6 +1171,7 @@ function createChannelsPlugin(): ChannelsPlugin {
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.sessionProjectionNoticeDismiss]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.sessionProjectionNoticeDismiss,
+        changesAccount: true,
         title: 'Dismiss Session conversation history notice',
         description: 'Dismisses the transcript history notice without changing the current cursor or delivery progress.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
@@ -1185,6 +1188,7 @@ function createChannelsPlugin(): ChannelsPlugin {
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.ingressRetry]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.ingressRetry,
+        changesAccount: true,
         title: 'Retry blocked conversation ingress',
         description: 'Re-enables a blocked conversation input for bounded retry.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
@@ -1201,6 +1205,7 @@ function createChannelsPlugin(): ChannelsPlugin {
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.deliveryResolve]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.deliveryResolve,
+        changesAccount: true,
         title: 'Resolve ambiguous conversation delivery',
         description: 'Records whether to accept or discard an ambiguous delivery outcome without resending.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],

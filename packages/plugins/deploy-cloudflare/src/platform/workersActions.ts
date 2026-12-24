@@ -202,7 +202,7 @@ export const workerActions = {
       const preview = previewDeployment(input);
       return result(await (preview ? observePreview(input, preview, contextIo) : observeWorker(input, contextIo)));
     } },
-  'workers-teardown': { ...common, title: 'Delete the linked Cloudflare Worker or Preview', dangerLevel: 'writesRemote', readOnly: false,
+  'workers-teardown': { ...common, title: 'Delete the linked Cloudflare Worker or Preview', dangerLevel: 'writesRemote', readOnly: false, changesAccount: true,
     confirmation: { title: 'Delete this Cloudflare Worker or Preview and its associated resources?' },
     inputSchema: cloudflareRoleSchema(inputs.teardown.jsonSchema, 'workers'), resultSchema: output.jsonSchema,
     run: (value: JsonValue, context: PluginAccountActionContext) => teardownWorker(value as unknown as CloudflareRoleInput<DeploymentTargetTeardownInputV1, WorkerSelection>, io(context)) },

@@ -61,7 +61,7 @@ export const lifecycleActions = {
   rollback: { ...common, title: 'Restore the selected Vercel deployment', dangerLevel: 'writesRemote', readOnly: false,
     confirmation: { title: 'Restore production traffic to this Vercel deployment?' }, inputSchema: vercelRoleSchema(inputs.rollback.jsonSchema),
     run: async (input: JsonValue, ctx: VercelAccountIo) => result(await changeVercelTraffic(input as unknown as VercelRoleInput<DeploymentTargetRollbackInputV1>, 'rollback', context(ctx))) },
-  teardown: { ...common, title: 'Delete the selected Vercel project', dangerLevel: 'writesRemote', readOnly: false,
+  teardown: { ...common, title: 'Delete the selected Vercel project', dangerLevel: 'writesRemote', readOnly: false, changesAccount: true,
     confirmation: { title: 'Delete this Vercel project and its deployments?' }, inputSchema: vercelRoleSchema(inputs.teardown.jsonSchema),
     run: (input: JsonValue, ctx: PluginAccountActionContext) => teardownVercelProject(input as unknown as DeploymentTargetTeardownInputV1, context(ctx)) },
   cancel: { ...common, title: 'Cancel the selected Vercel deployment', dangerLevel: 'writesRemote', readOnly: false,

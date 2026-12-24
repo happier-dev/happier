@@ -121,7 +121,7 @@ export const PLUGIN = definePlugin({
       title: 'Keep this Daytona sandbox available?', body: 'Renews the provider auto-stop timer while this Happier Run is active. Daytona runtime charges continue.'
     }, dangerLevel: 'writesRemote', inputSchema: ROLE_SCHEMAS.renewInput, resultSchema: MachineProvisionerRenewResultV1Schema,
       async run(input, context) { return runtime(context).renew(input.resource); } },
-    destroy: { ...defaults, title: { key: 'plugins.machine.daytona.actions.destroy', fallback: 'Delete Daytona sandbox' }, confirmation, dangerLevel: 'destructive', inputSchema: RECONCILIATION.destroyInput, resultSchema: RECONCILIATION.destroyResult,
+    destroy: { ...defaults, title: { key: 'plugins.machine.daytona.actions.destroy', fallback: 'Delete Daytona sandbox' }, confirmation, dangerLevel: 'destructive', changesAccount: true, inputSchema: RECONCILIATION.destroyInput, resultSchema: RECONCILIATION.destroyResult,
       async run(input, context) { return runtime(context).destroy(input); } },
     'observe-cleanup': { ...defaults, title: { key: 'plugins.machine.daytona.actions.observe-cleanup', fallback: 'Observe Daytona deletion' }, dangerLevel: 'safe', inputSchema: RECONCILIATION.cleanupInput, resultSchema: RECONCILIATION.cleanupResult,
       async run(input, context) { return runtime(context).cleanup(input.nativeOperation); } },
@@ -133,7 +133,7 @@ export const PLUGIN = definePlugin({
       inputSchema: PREPARATION_SCHEMAS.inspectInput, resultSchema: PREPARATION_SCHEMAS.inspectResult,
       async run(input, context) { return preparationRuntime(context).inspect('nativeOperation' in input
         ? { nativeOperation: input.nativeOperation.value } : input); } },
-    'prepare-destroy': { ...defaults, title: { key: 'plugins.machine.daytona.actions.prepare-destroy', fallback: 'Delete Daytona prepared snapshot' }, dangerLevel: 'destructive',
+    'prepare-destroy': { ...defaults, title: { key: 'plugins.machine.daytona.actions.prepare-destroy', fallback: 'Delete Daytona prepared snapshot' }, dangerLevel: 'destructive', changesAccount: true,
       confirmation: { title: 'Delete this Daytona snapshot?', body: 'Deleting the snapshot permanently removes this prepared image.' },
       inputSchema: PREPARATION_SCHEMAS.destroyInput, resultSchema: PREPARATION_SCHEMAS.destroyResult,
       async run(input, context) { return preparationRuntime(context).destroy({

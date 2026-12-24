@@ -80,7 +80,7 @@ function removalAction(observeOnly: boolean): AccountAction {
       : 'Delete the selected Railway database service and keep its attached storage volume.',
     readOnly: observeOnly, dangerLevel: observeOnly ? 'safe' as const : 'destructive' as const,
     ...(observeOnly ? { returnsContent: 'none' as const } : {}),
-    ...(!observeOnly ? { confirmation: { title: 'Delete this Railway database service?' } } : {}),
+    ...(!observeOnly ? { changesAccount: true as const, confirmation: { title: 'Delete this Railway database service?' } } : {}),
     inputSchema: deploymentTargetRoleWithNativeSelectorV1(DeploymentTargetRoleInputProtocolSchemasV1[role].jsonSchema, nativeSelectorSchema),
     resultSchema: (observeOnly ? DeploymentTargetRoleResultV1ProtocolSchema : DeploymentTargetDataRemovalResultV1ProtocolSchema).jsonSchema,
     run: async (input: JsonValue, context: PluginAccountActionContext) => {

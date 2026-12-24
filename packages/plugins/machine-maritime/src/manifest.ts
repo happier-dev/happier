@@ -124,7 +124,7 @@ export const PLUGIN = definePlugin({
       async run(input, context) { return sandboxRuntime(context).inspect(input.resource); } },
     'sandbox-power': { ...defaults, title: { key: 'plugins.machine.maritime.actions.sandbox-power', fallback: 'Pause or resume Maritime sandbox' }, dangerLevel: 'writesRemote', confirmation, inputSchema: SANDBOX_ROLES.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) { return sandboxRuntime(context).power(input.resource, input.intent); } },
-    'sandbox-destroy': { ...defaults, title: { key: 'plugins.machine.maritime.actions.sandbox-destroy', fallback: 'Delete Maritime sandbox' }, dangerLevel: 'destructive', confirmation, inputSchema: SANDBOX_RECONCILIATION.destroyInput, resultSchema: SANDBOX_RECONCILIATION.destroyResult,
+    'sandbox-destroy': { ...defaults, title: { key: 'plugins.machine.maritime.actions.sandbox-destroy', fallback: 'Delete Maritime sandbox' }, dangerLevel: 'destructive', changesAccount: true, confirmation, inputSchema: SANDBOX_RECONCILIATION.destroyInput, resultSchema: SANDBOX_RECONCILIATION.destroyResult,
       async run(input, context) { return sandboxRuntime(context).destroy(input); } },
     'sandbox-exec': { ...defaults, title: { key: 'plugins.machine.maritime.actions.sandbox-exec', fallback: 'Execute Maritime sandbox command' }, dangerLevel: 'writesRemote', confirmation, inputSchema: SANDBOX_ROLES.execInput, resultSchema: MachineProvisionerNativeExecResultV1Schema,
       async run(input, context) { return sandboxRuntime(context).exec(input); } },
@@ -136,7 +136,7 @@ export const PLUGIN = definePlugin({
       async run(input, context) { return preparationRuntime(context).build(input); } },
     'prepare-inspect': { ...defaults, title: { key: 'plugins.machine.maritime.actions.prepare-inspect', fallback: 'Inspect Maritime prepared snapshot' }, dangerLevel: 'safe', inputSchema: SANDBOX_PREPARATION.inspectInput, resultSchema: SANDBOX_PREPARATION.inspectResult,
       async run(input, context) { return preparationRuntime(context).inspect('nativeOperation' in input ? { nativeOperation: input.nativeOperation.value } : input); } },
-    'prepare-destroy': { ...defaults, title: { key: 'plugins.machine.maritime.actions.prepare-destroy', fallback: 'Delete Maritime prepared snapshot' }, dangerLevel: 'destructive',
+    'prepare-destroy': { ...defaults, title: { key: 'plugins.machine.maritime.actions.prepare-destroy', fallback: 'Delete Maritime prepared snapshot' }, dangerLevel: 'destructive', changesAccount: true,
       confirmation: { title: 'Delete this Maritime snapshot?', body: 'This permanently deletes the prepared image and any leftover build sandbox.' },
       inputSchema: SANDBOX_PREPARATION.destroyInput, resultSchema: SANDBOX_PREPARATION.destroyResult,
       async run(input, context) { return preparationRuntime(context).destroy({ ...(input.artifact === undefined ? {} : { artifact: input.artifact.value }),
@@ -189,7 +189,7 @@ export const PLUGIN = definePlugin({
     power: { ...defaults, title: { key: 'plugins.machine.maritime.actions.power', fallback: 'Sleep or wake Maritime machine' }, dangerLevel: 'writesRemote', confirmation, inputSchema: ROLE_SCHEMAS.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) { try { return await runtime(context).power(input.resource, input.intent); }
         catch (error) { return projectMaritimeNativeFailure(error, () => ({ kind: 'unknown', code: errorCode(error) })); } } },
-    destroy: { ...defaults, title: { key: 'plugins.machine.maritime.actions.destroy', fallback: 'Delete Maritime machine' }, dangerLevel: 'destructive', confirmation, inputSchema: RECONCILIATION.destroyInput, resultSchema: RECONCILIATION.destroyResult,
+    destroy: { ...defaults, title: { key: 'plugins.machine.maritime.actions.destroy', fallback: 'Delete Maritime machine' }, dangerLevel: 'destructive', changesAccount: true, confirmation, inputSchema: RECONCILIATION.destroyInput, resultSchema: RECONCILIATION.destroyResult,
       async run(input, context) { try { return await runtime(context).destroy(input); }
         catch (error) { return projectMaritimeNativeFailure(error, () => ({ kind: 'unknown', code: errorCode(error) })); } } },
     exec: { ...defaults, title: { key: 'plugins.machine.maritime.actions.exec', fallback: 'Execute Maritime guest command' }, dangerLevel: 'writesRemote', confirmation, inputSchema: ROLE_SCHEMAS.execInput, resultSchema: MachineProvisionerNativeExecResultV1Schema,

@@ -179,7 +179,7 @@ export const PLUGIN = definePlugin({
       inputSchema: PREPARATION_SCHEMAS.inspectInput, resultSchema: PREPARATION_SCHEMAS.inspectResult,
       async run(input, context) { return (await preparationRuntime(context)).inspect('nativeOperation' in input
         ? { nativeOperation: input.nativeOperation.value } : input); } },
-    'prepare-destroy': { ...defaults, title: { key: 'plugins.machine.vercel.actions.prepare-destroy', fallback: 'Delete Vercel prepared snapshot' }, dangerLevel: 'destructive',
+    'prepare-destroy': { ...defaults, title: { key: 'plugins.machine.vercel.actions.prepare-destroy', fallback: 'Delete Vercel prepared snapshot' }, dangerLevel: 'destructive', changesAccount: true,
       confirmation: { title: label('deleteTitle'), body: label('deleteBody') },
       inputSchema: PREPARATION_SCHEMAS.destroyInput, resultSchema: PREPARATION_SCHEMAS.destroyResult,
       async run(input, context) { return (await preparationRuntime(context)).destroy({
@@ -223,7 +223,7 @@ export const PLUGIN = definePlugin({
       async run(input, context) { try { return await (await runtime(context)).power(input.resource, input.intent); }
         catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown', code: errorCode(error) })); } } },
     destroy: { ...defaults, title: label('deleteTitle'), confirmation: { title: label('deleteTitle'), body: label('deleteBody') },
-      dangerLevel: 'destructive', inputSchema: RECONCILIATION.destroyInput, resultSchema: RECONCILIATION.destroyResult,
+      dangerLevel: 'destructive', changesAccount: true, inputSchema: RECONCILIATION.destroyInput, resultSchema: RECONCILIATION.destroyResult,
       async run(input, context) {
         try { return await (await runtime(context)).destroy(input); }
         catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown', code: errorCode(error) })); }

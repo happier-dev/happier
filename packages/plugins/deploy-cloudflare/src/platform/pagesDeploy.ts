@@ -109,7 +109,7 @@ export const pagesLifecycleActions = {
       if ('code' in outcome) refuseCloudflareRole(outcome);
       return outcome;
     } },
-  'pages-teardown': { ...pagesCommon, title: 'Delete the linked Cloudflare Pages project', dangerLevel: 'writesRemote', readOnly: false,
+  'pages-teardown': { ...pagesCommon, title: 'Delete the linked Cloudflare Pages project', dangerLevel: 'writesRemote', readOnly: false, changesAccount: true,
     confirmation: { title: 'Delete this Cloudflare Pages project and all of its deployments?' },
     inputSchema: cloudflareRoleSchema(inputs.teardown.jsonSchema, 'pages'), resultSchema: output.jsonSchema,
     run: (value: JsonValue, context: PluginAccountActionContext) => teardownPages(value as unknown as TeardownSelection, pagesIo(context)) },

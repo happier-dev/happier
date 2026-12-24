@@ -934,7 +934,7 @@ export const designActions = {
     }, { invokingUi: true, settings: true, returnsContent: 'files' }),
     [ids.settings]: action(ids.settings, { key: 'plugins.design.actions.settings.read', fallback: 'Read Design preferences' }, z.strictObject({}), false,
         async (_, context) => ({ preferences: await readDesignSettings(context) }), { invokingUi: true, settings: true }),
-    [ids.updateSettings]: action(ids.updateSettings, { key: 'plugins.design.actions.settings.update', fallback: 'Save Design preferences' }, z.strictObject({
+    [ids.updateSettings]: { changesAccount: true, ...action(ids.updateSettings, { key: 'plugins.design.actions.settings.update', fallback: 'Save Design preferences' }, z.strictObject({
         breakpoints: z.optional(z.nullable(DesignBreakpointsV1Schema)), alwaysIncludePersonalBreakpoints: z.boolean().optional(),
         redesignSessionId: DesignPreferencesSchema.shape.redesignSessionId.unwrap().nullable().optional(),
     }), true, async (input, context) => storage(context).transaction(async tx => {
@@ -950,7 +950,7 @@ export const designActions = {
             await tx.set(settingsKey, preferences, { expectedVersion: entry?.version ?? 'absent', signal: context.signal });
         }
         return { preferences };
-    }, { signal: context.signal }), { invokingUi: true, settings: true }),
+    }, { signal: context.signal }), { invokingUi: true, settings: true }) },
     [ids.restore]: action(ids.restore, { key: 'plugins.design.actions.turn.restore', fallback: 'Restore Design version' }, z.union([
         z.strictObject({ ...artifactMutation, bodyVersion: positive }),
         z.strictObject({ ...artifactMutation, store: z.strictObject(storeDesign) }),

@@ -11,7 +11,7 @@ function action(operation: Operation, title: string, description: string, readOn
     inputSchema: actionSchema(operation), resultSchema: resultSchema(operation), readOnly,
     inputHints: dataActionInputHints[operation],
     dangerLevel: readOnly ? 'safe' as const : operation === 'branches-delete' || operation === 'projects-delete' ? 'destructive' as const : operation === 'connections-save' ? 'writesLocal' as const : 'writesRemote' as const,
-    ...(operation === 'connections-save' ? { changesAccount: true as const } : {}),
+    ...(operation === 'connections-save' || operation === 'projects-delete' || operation === 'branches-delete' ? { changesAccount: true as const } : {}),
     hostAccess: ['supabase-api', 'deploy-manage'],
     connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'deploy-manage' }],
     ...(readOnly ? { returnsContent: 'none' as const } : { confirmation: { title } }),

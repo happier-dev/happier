@@ -110,7 +110,7 @@ export const PLUGIN = definePlugin({
       async run(input, context) { return runtime(context).inspect(input.resource); } },
     power: { ...defaults, title: { key: 'plugins.machine.superserve.actions.power', fallback: 'Change Superserve power' }, confirmation, dangerLevel: 'writesRemote', inputSchema: ROLE_SCHEMAS.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) { return runtime(context).power(input.resource, input.intent); } },
-    destroy: { ...defaults, title: { key: 'plugins.machine.superserve.actions.destroy', fallback: 'Delete Superserve sandbox' }, confirmation, dangerLevel: 'destructive', inputSchema: RECONCILIATION.destroyInput, resultSchema: RECONCILIATION.destroyResult,
+    destroy: { ...defaults, title: { key: 'plugins.machine.superserve.actions.destroy', fallback: 'Delete Superserve sandbox' }, confirmation, dangerLevel: 'destructive', changesAccount: true, inputSchema: RECONCILIATION.destroyInput, resultSchema: RECONCILIATION.destroyResult,
       async run(input, context) { return runtime(context).destroy(input); } },
     'prepare-build': { ...defaults, title: { key: 'plugins.machine.superserve.actions.prepare-build', fallback: 'Build Superserve prepared snapshot' }, dangerLevel: 'writesRemote',
       confirmation: { title: 'Prepare this Superserve sandbox?', body: 'Provider compute and retained sandbox/snapshot storage charges apply. See https://www.superserve.ai/pricing/ for current pricing.' },
@@ -120,7 +120,7 @@ export const PLUGIN = definePlugin({
       inputSchema: PREPARATION_SCHEMAS.inspectInput, resultSchema: PREPARATION_SCHEMAS.inspectResult,
       async run(input, context) { return preparationRuntime(context).inspect('nativeOperation' in input
         ? { nativeOperation: input.nativeOperation.value } : input); } },
-    'prepare-destroy': { ...defaults, title: { key: 'plugins.machine.superserve.actions.prepare-destroy', fallback: 'Delete Superserve prepared snapshot' }, dangerLevel: 'destructive',
+    'prepare-destroy': { ...defaults, title: { key: 'plugins.machine.superserve.actions.prepare-destroy', fallback: 'Delete Superserve prepared snapshot' }, dangerLevel: 'destructive', changesAccount: true,
       confirmation: { title: 'Delete this Superserve snapshot?', body: 'This permanently removes the owned prepared snapshot and its temporary build sandbox.' },
       inputSchema: PREPARATION_SCHEMAS.destroyInput, resultSchema: PREPARATION_SCHEMAS.destroyResult,
       async run(input, context) { return preparationRuntime(context).destroy({

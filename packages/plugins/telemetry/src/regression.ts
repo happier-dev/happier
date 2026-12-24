@@ -50,7 +50,7 @@ export const telemetryRegressionActions = {
         title: { key: 'plugins.telemetry.actions.capture.regressions.settle-incidents', fallback: 'Settle incidents after a deployment' },
         description: 'Settle linked incident Tasks using the deployment comparison and their verified pull requests.',
         scopes: ['global', 'machine'] as const, surfaces: ['plugin', 'cli', 'agent'] as const,
-        execution: { target: 'daemon' as const }, dangerLevel: 'writesLocal' as const, readOnly: false,
+        execution: { target: 'daemon' as const }, dangerLevel: 'writesLocal' as const, readOnly: false, changesAccount: true,
         confirmation: { title: 'Settle incidents after this deployment?',
             body: 'Completes linked Tasks when telemetry is clean and reopens them when it regresses.', confirmLabel: 'Settle incidents' },
         inputSchema: settleIncidentsInputSchema, resultSchema: settleIncidentsResultSchema,

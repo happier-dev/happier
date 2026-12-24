@@ -112,7 +112,7 @@ export const PLUGIN = definePlugin({
     power: { ...defaults, title: { key: 'plugins.machine.agent37.actions.power', fallback: 'Stop or start Agent37 machine' }, dangerLevel: 'writesRemote', confirmation, inputSchema: ROLE_SCHEMAS.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) { try { return await runtime(context).power(input.resource, input.intent); }
         catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown' as const, code: errorCode(error) })); } } },
-    destroy: { ...defaults, title: { key: 'plugins.machine.agent37.actions.destroy', fallback: 'Delete Agent37 machine' }, dangerLevel: 'destructive', confirmation, inputSchema: RECONCILIATION.destroyInput, resultSchema: RECONCILIATION.destroyResult,
+    destroy: { ...defaults, title: { key: 'plugins.machine.agent37.actions.destroy', fallback: 'Delete Agent37 machine' }, dangerLevel: 'destructive', changesAccount: true, confirmation, inputSchema: RECONCILIATION.destroyInput, resultSchema: RECONCILIATION.destroyResult,
       async run(input, context) { try { return await runtime(context).destroy(input); }
         catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown' as const, code: errorCode(error) })); } } },
     'prepare-build': { ...defaults, title: { key: 'plugins.machine.agent37.actions.prepare-build', fallback: 'Build Agent37 prepared template' }, dangerLevel: 'writesRemote',
@@ -122,7 +122,7 @@ export const PLUGIN = definePlugin({
     'prepare-inspect': { ...defaults, title: { key: 'plugins.machine.agent37.actions.prepare-inspect', fallback: 'Inspect Agent37 prepared template' }, dangerLevel: 'safe',
       inputSchema: PREPARATION_SCHEMAS.inspectInput, resultSchema: PREPARATION_SCHEMAS.inspectResult,
       async run(input, context) { return preparationRuntime(context).inspect('nativeOperation' in input ? { nativeOperation: input.nativeOperation.value } : input); } },
-    'prepare-destroy': { ...defaults, title: { key: 'plugins.machine.agent37.actions.prepare-destroy', fallback: 'Delete Agent37 prepared template' }, dangerLevel: 'destructive',
+    'prepare-destroy': { ...defaults, title: { key: 'plugins.machine.agent37.actions.prepare-destroy', fallback: 'Delete Agent37 prepared template' }, dangerLevel: 'destructive', changesAccount: true,
       confirmation: { title: 'Delete this Agent37 template?', body: 'This removes the workspace template. Existing instances keep their image. Contact Agent37 support for physical image purge after those instances are deleted.' },
       inputSchema: PREPARATION_SCHEMAS.destroyInput, resultSchema: PREPARATION_SCHEMAS.destroyResult,
       async run(input, context) { return preparationRuntime(context).destroy({

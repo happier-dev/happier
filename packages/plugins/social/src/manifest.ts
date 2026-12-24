@@ -22,7 +22,8 @@ import { INSTAGRAM_GRAPH, FACEBOOK_GRAPH, FACEBOOK_VIDEO, THREADS_GRAPH } from '
 const surfaces = ['ui', 'agent', 'mcp', 'cli', 'plugin'] as const;
 const global = { scopes: ['global'] as const, surfaces, placementBindings: [] };
 const safe = { ...global, dangerLevel: 'safe' as const, readOnly: true, returnsContent: 'none' as const };
-const effect = { ...global, dangerLevel: 'externalSideEffect' as const };
+// A post, a reply or a scheduled post goes out in the Account's own name.
+const effect = { ...global, dangerLevel: 'externalSideEffect' as const, changesAccount: true };
 const network = 'social-api';
 const workspace = 'social-media';
 const storage = 'social-storage';
@@ -170,7 +171,7 @@ export const actions = {
         run: listScheduled,
     },
     [ids.scheduledReconcile]: {
-        ...global, ...selected, dangerLevel: 'writesRemote' as const, hostAccess: [...selected.hostAccess, storage],
+        ...global, ...selected, dangerLevel: 'writesRemote' as const, changesAccount: true, hostAccess: [...selected.hostAccess, storage],
         title: 'Reconcile a scheduled social post', inputSchema: reconcileInput, run: reconcile,
         confirmation: { title: 'Record the verified publication outcome?',
             body: 'Confirm the original send has stopped before recording a verified result.',
@@ -183,7 +184,7 @@ export const actions = {
             { path: 'scheduledAt', title: 'Scheduled time' }] },
     },
     [ids.scheduledCancel]: {
-        ...global, dangerLevel: 'writesRemote' as const, confirmationWhen: needsScheduledPost,
+        ...global, dangerLevel: 'writesRemote' as const, changesAccount: true, confirmationWhen: needsScheduledPost,
         confirmation: { title: 'Cancel the scheduled post?' }, hostAccess: [storage],
         title: 'Cancel a scheduled social post', inputSchema: defineProtocolObject({ scheduledPostId: text }, closed), run: cancelScheduled,
     },

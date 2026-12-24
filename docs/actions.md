@@ -10106,7 +10106,9 @@ Secrets. The shared readers are in `actions/specs/accountChangingInput.ts`.
 A step that a Workflow itself starts carries a host-only fact, so what the Workflow bound to it is not
 counted as the requester's change.
 A plugin Action answers with the optional `changesAccount` in its
-[declaration](plugin-platform.md); `executeContributedAction.ts` applies the same refusal.
+[declaration](plugin-platform.md); `executeContributedAction.ts` applies the same refusal. Our own plugins say `true`
+also where an Action publishes in the Account's name or deletes at a connected service, and
+`bundledActions.accountChanges.test.ts` fails for an effect without an answer.
 Two owners apply the same answer where the Action's id alone doesn't tell. A parent is refused before it
 makes anything when a child it prepared would be refused. Memory writes are refused when their target is the Account's own memory, which
 every Session of the owner reads; Project and Bot memory stay open, and an Account that can't be read refuses.

@@ -78,7 +78,7 @@ function scopeActions(kind: 'project' | 'environment'): Record<string, AccountAc
       },
     },
     [deleteId]: {
-      ...common, readOnly: false, dangerLevel: 'destructive',
+      ...common, readOnly: false, dangerLevel: 'destructive', changesAccount: true,
       title: `Delete Railway ${kind}`,
       description: `Run ${railwayIdentity.id}/actions/${previewId} first. Submit its scope and lists unchanged to review and delete the selected Railway ${kind}.`,
       confirmation: {

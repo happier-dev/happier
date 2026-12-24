@@ -52,7 +52,7 @@ export function remoteRoles() {
             inputSchema: schemas.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
             async run(input: unknown, context: PluginInvocationContext) { try { return MachineProvisionerPowerResultV1Schema.parse(await run('power', input, context)); }
                 catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown' as const, code: 'cua_native_power_unknown' })); } } },
-        destroy: { ...defaults, title: { key: 'plugins.machine.cua.actions.byoc-destroy', fallback: 'Delete exact created Cua BYOC resource' }, dangerLevel: 'destructive' as const,
+        destroy: { ...defaults, title: { key: 'plugins.machine.cua.actions.byoc-destroy', fallback: 'Delete exact created Cua BYOC resource' }, dangerLevel: 'destructive' as const, changesAccount: true,
             confirmation: { title: 'Delete this Cua BYOC resource?', body: 'Deletes only the exact created native resource.' },
             inputSchema: reconciliation.destroyInput, resultSchema: MachineProvisionerPowerResultV1Schema,
             async run(input: unknown, context: PluginInvocationContext) { try { return MachineProvisionerPowerResultV1Schema.parse(await run('destroy', input, context)); }

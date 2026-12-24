@@ -133,7 +133,7 @@ export const PLUGIN = definePlugin({
       inputSchema: PREPARATION_SCHEMAS.inspectInput, resultSchema: PREPARATION_SCHEMAS.inspectResult,
       async run(input, context) { return (await preparationRuntime(context)).inspect('nativeOperation' in input
         ? { nativeOperation: input.nativeOperation.value } : input); } },
-    'prepare-destroy': { ...accountDefaults, title: { key: 'plugins.machine.digitalocean.actions.prepare-destroy', fallback: 'Delete DigitalOcean prepared resources' }, dangerLevel: 'destructive',
+    'prepare-destroy': { ...accountDefaults, title: { key: 'plugins.machine.digitalocean.actions.prepare-destroy', fallback: 'Delete DigitalOcean prepared resources' }, dangerLevel: 'destructive', changesAccount: true,
       confirmation: { title: 'Delete these DigitalOcean prepared resources?', body: 'This permanently deletes the owned temporary Droplet and prepared snapshot.' },
       inputSchema: PREPARATION_SCHEMAS.destroyInput, resultSchema: PREPARATION_SCHEMAS.destroyResult,
       async run(input, context) { return (await preparationRuntime(context)).destroy({
@@ -236,7 +236,7 @@ export const PLUGIN = definePlugin({
           ...('nativeCause' in observed && observed.nativeCause ? { nativeCause: observed.nativeCause } : {}) }; } catch (error) { context.signal.throwIfAborted(); return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown' as const, code: 'provider_unavailable' })); }
       },
     },
-    destroy: { ...accountDefaults, title: { key: 'plugins.machine.digitalocean.actions.destroy', fallback: 'Delete exact DigitalOcean resource' }, dangerLevel: 'destructive',
+    destroy: { ...accountDefaults, title: { key: 'plugins.machine.digitalocean.actions.destroy', fallback: 'Delete exact DigitalOcean resource' }, dangerLevel: 'destructive', changesAccount: true,
       confirmation: { title: 'Delete this DigitalOcean Droplet?', body: 'This permanently deletes the exact managed Droplet and its recorded owned volumes.' },
       inputSchema: reconciliation.destroyInput, resultSchema: reconciliation.destroyResult,
       async run(input, context) {

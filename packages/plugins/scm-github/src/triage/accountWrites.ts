@@ -573,7 +573,7 @@ const triageEntryAdministrationRoles = defineGithubAccountHttpActions({
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestHeadBranchDelete]: {
       title: 'Delete pull request head branch', description: 'Deletes the source branch only when its current tip still matches the head you selected.',
-      surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: ['detailsPanel'], dangerLevel: 'writesRemote',
+      surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: ['detailsPanel'], dangerLevel: 'writesRemote', changesAccount: true,
       confirmation: {
         title: 'Delete source branch?',
         body: 'This deletes the pull request’s source branch on GitHub, not its base branch.',
@@ -640,7 +640,7 @@ const triageEntryAdministrationRoles = defineGithubAccountHttpActions({
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.issueDelete]: {
       title: 'Delete issue', description: 'Deletes this issue and its conversation on GitHub.',
-      surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: ['detailsPanel'], dangerLevel: 'destructive',
+      surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: ['detailsPanel'], dangerLevel: 'destructive', changesAccount: true,
       confirmation: {
         title: 'Delete issue?',
         body: 'This permanently deletes the issue and its comments on GitHub.',
@@ -754,7 +754,7 @@ const triageReviewRoles = defineGithubAccountHttpActions({
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pendingReviewDelete]: {
       title: 'Delete a pending review', description: 'Deletes the selected unsubmitted review on GitHub.',
-      surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: ['detailsPanel'], dangerLevel: 'destructive',
+      surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: ['detailsPanel'], dangerLevel: 'destructive', changesAccount: true,
       confirmation: {
         title: 'Delete pending review?',
         body: 'This deletes the review draft and its pending comments on GitHub.',

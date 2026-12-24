@@ -262,7 +262,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
       [TRIAGE_TASKS_SET_ORIGIN_REVIEW_ACTION_LOCAL_ID_V1]: {
         title: 'Link or unlink selected Review findings',
         description: 'Repairs the Review relationship on an existing task without creating another task or copying findings.',
-        surfaces: ['ui', 'voice', 'plugin', 'agent', 'mcp', 'cli'], placementBindings: [],
+        surfaces: ['ui', 'voice', 'plugin', 'agent', 'mcp', 'cli'], placementBindings: [], changesAccount: true,
         inputSchema: TriageSetTaskOriginReviewInputV1Schema,
         resultSchema: TriageSetTaskOriginReviewResultV1Schema,
         hostAccess: ['account-storage'], execution: TRIAGE_DATA_ACTION_EXECUTION_V1,
@@ -285,7 +285,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
           { path: 'entryRef.entryId', title: 'Item', widget: 'text' },
           { path: 'originError', title: 'Origin error', widget: 'json' },
         ] },
-        surfaces: ['ui', 'voice', 'plugin', 'agent', 'mcp', 'cli'], placementBindings: [],
+        surfaces: ['ui', 'voice', 'plugin', 'agent', 'mcp', 'cli'], placementBindings: [], changesAccount: true,
         inputSchema: TriageSetTaskOriginErrorInputV1Schema,
         resultSchema: TriageSetTaskOriginErrorResultV1Schema,
         hostAccess: ['account-storage'], execution: TRIAGE_DATA_ACTION_EXECUTION_V1,
@@ -434,6 +434,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         placementBindings: [],
         // Pins stay direct for agents too; session starts and configuration
         // writes keep Ask for agents while a present-user UI press is sufficient.
+        changesAccount: true,
         inputSchema: TriageSetEntryPinnedInputV1Schema,
         resultSchema: TriageSetEntryPinnedResultV1Schema,
         hostAccess: ['account-storage'],
@@ -448,6 +449,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         placementBindings: [],
         // Default `safe`: durable user state whose exact inverse is one press
         // away, touching nothing outside Happier. It writes only `user-marks`.
+        changesAccount: true,
         inputSchema: TriageSetFixPullRequestInputV1Schema,
         resultSchema: TriageSetFixPullRequestResultV1Schema,
         hostAccess: ['account-storage'],

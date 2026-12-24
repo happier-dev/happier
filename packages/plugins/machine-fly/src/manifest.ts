@@ -160,7 +160,7 @@ export const PLUGIN = definePlugin({
         return createFlyPreparationClient(nativeFetch(context), await organization(context), context.signal)
           .inspect('nativeOperation' in input ? { nativeOperation: input.nativeOperation.value } : input);
       } },
-    'prepare-destroy': { ...defaults, title: { key: 'plugins.machine.fly.actions.prepare-destroy', fallback: 'Delete Fly prepared image' }, dangerLevel: 'destructive',
+    'prepare-destroy': { ...defaults, title: { key: 'plugins.machine.fly.actions.prepare-destroy', fallback: 'Delete Fly prepared image' }, dangerLevel: 'destructive', changesAccount: true,
       confirmation: { title: 'Delete this Fly prepared image?', body: 'This removes the owned builder and the prepared image registry app.' },
       inputSchema: PREPARATION_SCHEMAS.destroyInput, resultSchema: PREPARATION_SCHEMAS.destroyResult,
       async run(input, context) {
@@ -297,7 +297,7 @@ export const PLUGIN = definePlugin({
           : controlFailure(observed.kind === 'present' || observed.kind === 'absent' ? {} : observed, 'native_power_pending');
       },
     },
-    destroy: { ...defaults, title: { key: 'plugins.machine.fly.actions.destroy', fallback: 'Delete exact Fly Machine and owned attachments' }, dangerLevel: 'destructive',
+    destroy: { ...defaults, title: { key: 'plugins.machine.fly.actions.destroy', fallback: 'Delete exact Fly Machine and owned attachments' }, dangerLevel: 'destructive', changesAccount: true,
       confirmation: { title: 'Delete this Fly Machine?', body: 'This permanently deletes the exact Machine and its owned volume and app. Pre-existing attached resources are retained.' },
       inputSchema: reconciliation.destroyInput, resultSchema: reconciliation.destroyResult,
       async run(input, context) {

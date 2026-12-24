@@ -111,7 +111,7 @@ export const PLUGIN = definePlugin({
       async run(input, context) { return runtime(context).inspect(input.resource); } },
     power: { ...defaults, title: { key: 'plugins.machine.freestyle.actions.power', fallback: 'Change Freestyle power' }, confirmation, dangerLevel: 'writesRemote', inputSchema: ROLE_SCHEMAS.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) { return runtime(context).power(input.resource, input.intent); } },
-    destroy: { ...defaults, title: { key: 'plugins.machine.freestyle.actions.destroy', fallback: 'Delete Freestyle VM' }, confirmation, dangerLevel: 'destructive', inputSchema: RECONCILIATION.destroyInput, resultSchema: RECONCILIATION.destroyResult,
+    destroy: { ...defaults, title: { key: 'plugins.machine.freestyle.actions.destroy', fallback: 'Delete Freestyle VM' }, confirmation, dangerLevel: 'destructive', changesAccount: true, inputSchema: RECONCILIATION.destroyInput, resultSchema: RECONCILIATION.destroyResult,
       async run(input, context) { return runtime(context).destroy(input); } },
     'prepare-build': { ...defaults, title: { key: 'plugins.machine.freestyle.actions.prepare-build', fallback: 'Build Freestyle prepared snapshot' }, dangerLevel: 'writesRemote',
       confirmation: { title: 'Build this Freestyle snapshot?', body: 'Provider charges apply for build compute, storage and transfer. Snapshot retention depends on your plan. See https://www.freestyle.sh/docs/vms/pricing-and-limits for current pricing.' },
@@ -120,7 +120,7 @@ export const PLUGIN = definePlugin({
     'prepare-inspect': { ...defaults, title: { key: 'plugins.machine.freestyle.actions.prepare-inspect', fallback: 'Inspect Freestyle prepared snapshot' }, dangerLevel: 'safe',
       inputSchema: PREPARATION_SCHEMAS.inspectInput, resultSchema: PREPARATION_SCHEMAS.inspectResult,
       async run(input, context) { return preparationRuntime(context).inspect('nativeOperation' in input ? { nativeOperation: input.nativeOperation.value } : input); } },
-    'prepare-destroy': { ...defaults, title: { key: 'plugins.machine.freestyle.actions.prepare-destroy', fallback: 'Delete Freestyle prepared snapshot' }, dangerLevel: 'destructive',
+    'prepare-destroy': { ...defaults, title: { key: 'plugins.machine.freestyle.actions.prepare-destroy', fallback: 'Delete Freestyle prepared snapshot' }, dangerLevel: 'destructive', changesAccount: true,
       confirmation: { title: 'Delete this Freestyle snapshot?', body: 'Permanently delete the owned prepared snapshot and its remaining build VM.' },
       inputSchema: PREPARATION_SCHEMAS.destroyInput, resultSchema: PREPARATION_SCHEMAS.destroyResult,
       async run(input, context) { return preparationRuntime(context).destroy({

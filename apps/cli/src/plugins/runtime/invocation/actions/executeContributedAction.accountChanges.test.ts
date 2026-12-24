@@ -11,6 +11,7 @@ import { PLUGIN_MANIFEST as database } from '../../../../../../../packages/plugi
 import { PLUGIN_MANIFEST as neon } from '../../../../../../../packages/plugins/deployment-neon/src/manifest.js';
 import { PLUGIN_MANIFEST as supabase } from '../../../../../../../packages/plugins/deployment-supabase/src/manifest.js';
 import { PLUGIN_MANIFEST as machineServices } from '../../../../../../../packages/plugins/machine-services/src/manifest.js';
+import { PLUGIN_MANIFEST as social } from '../../../../../../../packages/plugins/social/src/manifest.js';
 import { PLUGIN_MANIFEST as telegram } from '../../../../../../../packages/plugins/channel-telegram/src/manifest.js';
 import { PLUGIN_MANIFEST as triage } from '../../../../../../../packages/plugins/triage/src/manifest.js';
 import { PLUGIN_MANIFEST as dockerSandboxes } from '../../../../../../../packages/plugins/machine-docker-sandboxes/src/manifest.js';
@@ -94,6 +95,16 @@ describe('which of our own plugin Actions say so', () => {
     'binding/create-v1', 'binding/update-v1', 'binding/set-enabled-v1', 'binding/delete-v1',
   ])('Channels %s', id => { expect(changes(channels, id)).toBe(true); });
 
+  it.each([[social, 'post-publish'], [social, 'post-reply'], [neon, 'projects-delete'], [supabase, 'projects-delete']] as const)(
+    'refuses it for a guest in the owner\u2019s Session, not in their own: %#', async (manifest, id) => {
+      const declared = manifest.contributes?.actions?.find(entry => entry.id === id)?.changesAccount;
+      expect(await run(declared, turnOf('guest'))).toMatchObject({ effects: 0, result: { errorCode: 'permission_denied',
+        error: expect.stringContaining('Ask the Session owner to send this request.') } });
+      for (const context of [turnOf('guest', { runtimeAccountId: 'guest' }), turnOf('owner'), turnOf(null)]) {
+        expect(await run(declared, context)).toMatchObject({ effects: 1, result: { ok: true } });
+      }
+    });
+
   it('lets a guest link a pull request, but not start Workflows or change the watch from it', () => {
     const link = 'session-pull-request-binding-v1';
     expect(changes(channels, link, { kind: 'attach', pullRequestUrl: 'https://example.test/pull/1' })).toBe(false);
@@ -105,7 +116,7 @@ describe('which of our own plugin Actions say so', () => {
   });
 
   it.each(['targets/connect', 'targets/forget', 'access/set', 'read-access/attach', 'connections/save-for-team',
-    'connections/share-read-only', 'connections/unshare', 'queries/share'])('Database %s', id => { expect(changes(database, id)).toBe(true); });
+    'connections/share-read-only', 'connections/unshare', 'queries/save', 'queries/share'])('Database %s', id => { expect(changes(database, id)).toBe(true); });
 
   it.each(['sources/administer-v1', 'views/administer-v1', 'actions/administer-v1'])('Triage %s', id => { expect(changes(triage, id)).toBe(true); });
   it('Telegram remove-webhook', () => { expect(changes(telegram, 'telegram/remove-webhook')).toBe(true); });
@@ -118,7 +129,7 @@ describe('which of our own plugin Actions say so', () => {
   });
 
   it('leaves database work itself, and previews, to everyone in the Session', () => {
-    for (const id of ['statement/run', 'edits/apply', 'rows/read', 'queries/save']) expect(changes(database, id), id).toBe(false);
+    for (const id of ['statement/run', 'edits/apply', 'rows/read']) expect(changes(database, id), id).toBe(false);
     expect(changes(database, 'read-access/create', { mode: 'preview' })).toBe(false);
     expect(changes(database, 'read-access/create', { mode: 'apply' })).toBe(true);
     expect(changes(neon, 'branches-create', { name: 'preview' })).toBe(false);

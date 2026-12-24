@@ -137,7 +137,7 @@ export const PLUGIN = definePlugin({
       title: 'Keep this E2B sandbox available?', body: 'Moves the end that E2B sets for a running sandbox. E2B runtime charges continue.',
     }, dangerLevel: 'writesRemote', inputSchema: ROLE_SCHEMAS.renewInput, resultSchema: MachineProvisionerRenewResultV1Schema,
       async run(input, context) { return runtime(context).renew(input.resource, input.deadlineAt); } },
-    destroy: { ...defaults, title: { key: 'plugins.machine.e2b.actions.destroy', fallback: 'Delete E2B sandbox' }, dangerLevel: 'destructive', confirmation, inputSchema: RECONCILIATION.destroyInput, resultSchema: RECONCILIATION.destroyResult,
+    destroy: { ...defaults, title: { key: 'plugins.machine.e2b.actions.destroy', fallback: 'Delete E2B sandbox' }, dangerLevel: 'destructive', changesAccount: true, confirmation, inputSchema: RECONCILIATION.destroyInput, resultSchema: RECONCILIATION.destroyResult,
       async run(input, context) { try { return await runtime(context).destroy(input); }
         catch (error) { return projectE2bNativeFailure(error, () => ({ kind: 'unknown', code: errorCode(error) })); } } },
     'prepare-build': { ...defaults, title: { key: 'plugins.machine.e2b.actions.prepare-build', fallback: 'Build E2B prepared template' }, dangerLevel: 'writesRemote',
@@ -148,7 +148,7 @@ export const PLUGIN = definePlugin({
       inputSchema: PREPARATION_SCHEMAS.inspectInput, resultSchema: PREPARATION_SCHEMAS.inspectResult,
       async run(input, context) { return preparationRuntime(context).inspect('nativeOperation' in input
         ? { nativeOperation: input.nativeOperation.value } : input); } },
-    'prepare-destroy': { ...defaults, title: { key: 'plugins.machine.e2b.actions.prepare-destroy', fallback: 'Delete E2B prepared template' }, dangerLevel: 'destructive',
+    'prepare-destroy': { ...defaults, title: { key: 'plugins.machine.e2b.actions.prepare-destroy', fallback: 'Delete E2B prepared template' }, dangerLevel: 'destructive', changesAccount: true,
       confirmation: { title: 'Delete this E2B template?', body: 'Deleting the template permanently removes this prepared image. E2B requires its running and paused sandboxes to be deleted first.' },
       inputSchema: PREPARATION_SCHEMAS.destroyInput, resultSchema: PREPARATION_SCHEMAS.destroyResult,
       async run(input, context) { return preparationRuntime(context).destroy({

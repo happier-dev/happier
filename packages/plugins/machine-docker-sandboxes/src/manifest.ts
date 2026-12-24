@@ -149,7 +149,7 @@ export const DOCKER_SANDBOXES_PLUGIN = definePlugin({
       inputSchema: CLOUD_PREPARATION.inspectInput, resultSchema: CLOUD_PREPARATION.inspectResult,
       async run(input, context) { return createCloudPreparation(createCloudClient(context), () => context.services.machineProvisioners.waitForNativeObservation()).inspect('nativeOperation' in input
         ? input.nativeOperation.value : { operationId: input.operationId, launch: input.launch }); } },
-    'cloud-prepare-destroy': { ...actionDefaults, hostAccess: ['docker-cloud-api', DOCKER_ACCOUNT_PURPOSE], title: { key: 'plugins.machine.docker-sandboxes.actions.cloud-prepare-destroy', fallback: 'Delete Docker cloud preparation' }, dangerLevel: 'destructive',
+    'cloud-prepare-destroy': { ...actionDefaults, hostAccess: ['docker-cloud-api', DOCKER_ACCOUNT_PURPOSE], title: { key: 'plugins.machine.docker-sandboxes.actions.cloud-prepare-destroy', fallback: 'Delete Docker cloud preparation' }, dangerLevel: 'destructive', changesAccount: true,
       confirmation: { title: 'Delete Docker cloud preparation', body: 'Permanently deletes the prepared snapshot and its owned builder.' },
       inputSchema: CLOUD_PREPARATION.destroyInput, resultSchema: CLOUD_PREPARATION.destroyResult,
       async run(input, context) { const preparation = createCloudPreparation(createCloudClient(context), () => context.services.machineProvisioners.waitForNativeObservation());
@@ -187,7 +187,7 @@ export const DOCKER_SANDBOXES_PLUGIN = definePlugin({
       confirmation: { title: 'Change Docker cloud sandbox power', body: 'Retained cloud storage may remain billed.' },
       inputSchema: CLOUD_ROLE.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) { try { return await createCloudClient(context).power(input.resource, input.intent); } catch (error) { return { kind: 'unknown', code: cloudCode(error) }; } } },
-    'cloud-destroy': { ...actionDefaults, hostAccess: ['docker-cloud-api', DOCKER_ACCOUNT_PURPOSE], title: { key: 'plugins.machine.docker-sandboxes.actions.cloud-destroy', fallback: 'Delete Docker cloud sandbox' }, dangerLevel: 'destructive',
+    'cloud-destroy': { ...actionDefaults, hostAccess: ['docker-cloud-api', DOCKER_ACCOUNT_PURPOSE], title: { key: 'plugins.machine.docker-sandboxes.actions.cloud-destroy', fallback: 'Delete Docker cloud sandbox' }, dangerLevel: 'destructive', changesAccount: true,
       confirmation: { title: 'Delete Docker cloud sandbox', body: 'Permanently deletes its retained files.', confirmLabel: 'Delete' },
       inputSchema: CLOUD_RECONCILIATION.destroyInput, resultSchema: CLOUD_RECONCILIATION.destroyResult,
       async run(input, context) { const client = createCloudClient(context);

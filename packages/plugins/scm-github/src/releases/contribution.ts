@@ -50,7 +50,7 @@ const releaseActions = {
             'Publish the exact saved draft after a fresh review of its tag, target, notes, prerelease/latest choice and existing assets. '
             + 'Publication is visible to repository readers and may notify subscribers or trigger repository automation. '
             + 'Provider-reported immutable publication protects tag and assets. An unknown immutable policy is not a promise that assets stay editable. '
-            + 'This Action never saves unsaved fields, edits an already published release, or replays an uncertain result.'), dangerLevel: 'destructive' as const,
+            + 'This Action never saves unsaved fields, edits an already published release, or replays an uncertain result.'), dangerLevel: 'destructive' as const, changesAccount: true,
         irreversible: true as const,
         confirmation: { title: 'Publish this release?', body: 'Publish this exact saved draft for repository readers. '
             + 'Review the selected tag, target, notes, existing assets and latest choice. Publication has no local Undo; '

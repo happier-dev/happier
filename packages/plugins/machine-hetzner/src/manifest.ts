@@ -110,7 +110,7 @@ export const createHetznerPlugin = (resolveSshBootstrap?: typeof resolveMachineP
     'prepare-inspect': { ...defaults, title: { key: 'plugins.machine.hetzner.actions.prepare-inspect', fallback: 'Inspect Hetzner prepared image' }, dangerLevel: 'safe',
       inputSchema: PREPARATION_SCHEMAS.inspectInput, resultSchema: PREPARATION_SCHEMAS.inspectResult,
       async run(input, context) { return (await preparationRuntime(context)).inspect('nativeOperation' in input ? { nativeOperation: input.nativeOperation.value } : input); } },
-    'prepare-destroy': { ...defaults, title: { key: 'plugins.machine.hetzner.actions.prepare-destroy', fallback: 'Delete Hetzner prepared image' }, dangerLevel: 'destructive',
+    'prepare-destroy': { ...defaults, title: { key: 'plugins.machine.hetzner.actions.prepare-destroy', fallback: 'Delete Hetzner prepared image' }, dangerLevel: 'destructive', changesAccount: true,
       confirmation: { title: 'Delete this Hetzner prepared image?', body: 'This permanently deletes the owned Snapshot and temporary build Server.' },
       inputSchema: PREPARATION_SCHEMAS.destroyInput, resultSchema: PREPARATION_SCHEMAS.destroyResult,
       async run(input, context) { return (await preparationRuntime(context)).destroy({
@@ -228,7 +228,7 @@ export const createHetznerPlugin = (resolveSshBootstrap?: typeof resolveMachineP
         }
       },
     },
-    destroy: { ...defaults, title: { key: 'plugins.machine.hetzner.actions.destroy', fallback: 'Delete exact Hetzner resource' }, dangerLevel: 'destructive',
+    destroy: { ...defaults, title: { key: 'plugins.machine.hetzner.actions.destroy', fallback: 'Delete exact Hetzner resource' }, dangerLevel: 'destructive', changesAccount: true,
       confirmation: { title: 'Delete this Hetzner Server?', body: 'This permanently deletes the exact managed Server and its recorded owned volumes and primary IPs.' },
       inputSchema: reconciliation.destroyInput, resultSchema: reconciliation.destroyResult,
       async run(input, context) {
