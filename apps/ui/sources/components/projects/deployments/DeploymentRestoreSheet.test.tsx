@@ -624,7 +624,7 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
     } finally { view.dispose(); }
   });
 
-  it('shows restored data with an unavailable integrity warning and administrator remedy', async () => {
+  it('shows restored data and that the optional extra check was skipped, without asking for an administrator', async () => {
     const view = await renderRestore(input => input.mode === 'prepare'
       ? { ok: true, result: prepared(String(input.environmentId), true) }
       : { ok: true, result: { kind: 'restored', verified: false, nextAction: 'installAmcheckAndRunIntegrityCheck',
@@ -644,7 +644,7 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
         .find(item => item.props.testID === 'project-deployments.restore.result.restored');
       expect(card?.props.kind).toBe('warning');
       expect(card?.props.reason).toContain('amcheck');
-      expect(card?.props.reason).toContain('administrator');
+      expect(card?.props.reason).not.toContain('administrator');
     } finally { view.dispose(); }
   });
 
