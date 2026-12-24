@@ -245,6 +245,8 @@ export const SessionSpawnNewActionInputV2BaseSchema = lazyZodSchema(() => z.stri
   agentTarget: z.optional(SessionSpawnNewInputV2BaseSchema.shape.agentTarget),
   /** Voice authoring resolves a spoken name before admitting an exact launch recipe. */
   spokenModelName: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  /** The Agent a person named in Voice. The start's preparation turns it into agentTarget; unresolved, it is refused. */
+  spokenAgentName: z.optional(z.string().check(z.trim(), z.minLength(1))),
   /** Flat model authoring waits for the selected Project's Agent choice. */
   modelSelectionInput: z.optional(z.union([
     z.strictObject({

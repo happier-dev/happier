@@ -126,7 +126,7 @@ const FIELD_GUIDANCE_BY_ACTION_ID: Readonly<Record<string, Readonly<Record<strin
     directory: [
       { text: 'Use listRecentPaths when you need a recent path handle', requiresActionIds: ['paths.list_recent'] },
     ],
-    agentTarget: [{ text: 'Omit when no coding Agent was named so the host binds the ready default; use listAgentBackends to resolve an explicitly named Agent to its exact target', requiresActionIds: ['agents.backends.list'] }],
+    agentTarget: [{ text: 'Omit when no coding Agent was named so the host binds the ready default. Pass the name of an explicitly named Agent in spokenAgentName as you heard it' }],
     modelSelection: [{ text: 'Use modelSelection only to reuse a model ref already supplied by the Session status when the person asks to reuse that model' }],
     modelSelectionInput: [{ text: 'Use spokenModelName when the person names a model or chooses a returned label' }],
     connectedServices: [{ text: 'Use listSpawnConnectedServices or a content-free binding returned by Session status. Preserve the exact requested credential binding, without reading credentials or copying bindings the person did not ask to reuse', requiresActionIds: ['sessions.spawn.connected_services.list'] }],
@@ -224,7 +224,7 @@ const WORKFLOW_NOTES_BY_ACTION_ID: Readonly<Record<string, readonly VoiceGuidanc
   'session.spawn_new': [
     { text: 'Use listRecentPaths instead of guessing raw paths', requiresActionIds: ['paths.list_recent'] },
     { text: 'Use the admitted Voice execution target when one is supplied; use listMachines and listServers only when choosing a different execution target, and never invent Machine or Home identifiers', requiresActionIds: ['machines.list', 'servers.list'] },
-    { text: 'When the person does not name a coding Agent, omit agentTarget so the host selects the canonical ready default. If using listAgentBackends, use its exact executionTarget and the ready row identified by defaultTargetKey; never choose a coding Agent because it shares the Voice provider name. Preserve an Agent the person explicitly names, and report unavailable when no ready default exists', requiresActionIds: ['agents.backends.list'] },
+    { text: 'When the person does not name a coding Agent, omit agentTarget so the host selects the canonical ready default. If using listAgentBackends, use its exact executionTarget and the ready row identified by defaultTargetKey; never choose a coding Agent because it shares the Voice provider name. Pass an Agent the person explicitly names in spokenAgentName as you heard it, on the first spawn call, and report unavailable when no ready default exists', requiresActionIds: ['agents.backends.list'] },
     { text: 'When the person names a credential source, resolve it with listSpawnConnectedServices or use an exact Session selection reference when the person requests reuse. Submit the exact source in connectedServices, connectedServicesAuthIntent, or teamCredentialBindings as applicable. Ask if the source is ambiguous or unavailable instead of spawning with a different source', requiresActionIds: ['sessions.spawn.connected_services.list'] },
   ],
   'session.target.primary.set': [

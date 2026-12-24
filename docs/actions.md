@@ -9438,7 +9438,12 @@ authority from the captured credential. An Account credential supplies
 `present_user`; other credential kinds retain `account_automation`. The ordinary
 Action approval policy still applies before creating a hidden conversation.
 
-For 0.3 development builds, Voice can pass an explicitly requested model as
+For 0.3 development builds, Voice passes an explicitly requested coding Agent as
+`spokenAgentName`. The preparation of the start matches it with the Agents of the
+chosen Machine and stores the result as `agentTarget`. A name
+that fits no Agent, or more than one, refuses the start before any request.
+
+Voice can also pass an explicitly requested model as
 `spokenModelName` to `spawnSession`. The receiver uses the selected Agent and
 Machine to run the same catalog matcher as `resolveActionOptions`. One match
 becomes the exact model selection in the launch recipe. If the result offers

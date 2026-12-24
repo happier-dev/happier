@@ -198,8 +198,47 @@ describe('What Voice asks aloud before it does something', () => {
         const asked = await call.calls('spawnSession', { title: 'voice finish', initialInput: { text: 'say hello' },
             executionTarget: { serverId: 'srv_voice_asks', machineId: MACHINE }, directory: { kind: 'managed' } });
         expect(asked, JSON.stringify(asked)).toMatchObject({ status: 'success', output: { kind: 'approval_request_created', voiceApprovalGuidance: 'spoken_decision' } });
-        for (const fact of ['voice finish', 'say hello', 'Desk', t('voiceSurface.approvalAnswerRequired')]) expect(asked.summary).toContain(fact);
+        for (const fact of ['voice finish', 'say hello', 'Desk', 'Claude', t('voiceSurface.approvalAnswerRequired')]) expect(asked.summary).toContain(fact);
+        expect(asked.summary).not.toContain(t('voiceSurface.approvalDetailsOnScreen'));
         expect(asked.summary).not.toContain(MACHINE);
+    });
+
+    it.each(['Open Code', 'opencode'])('asks for the Agent the person named, heard as %s', async spokenAgentName => {
+        await begin();
+        const asked = await call.calls('spawnSession', { spokenAgentName, initialInput: { text: 'say hello' },
+            executionTarget: { serverId: 'srv_voice_asks', machineId: MACHINE }, directory: { kind: 'managed' } });
+        expect(asked, JSON.stringify(asked)).toMatchObject({ status: 'success', output: { kind: 'approval_request_created' } });
+        expect(asked.summary).toContain('OpenCode');
+        const [{ actionArgs }] = call.requests() as [{ actionArgs: Record<string, unknown> }];
+        expect(actionArgs).toMatchObject({ agentTarget: { kind: 'agent', identity: { localId: 'opencode' } } });
+        expect(actionArgs).not.toHaveProperty('spokenAgentName');
+    });
+
+    it('asks nothing for an Agent it does not know, and says where the names are', async () => {
+        await begin();
+        const answered = await call.calls('spawnSession', { spokenAgentName: 'Nonesuch', initialInput: { text: 'say hello' },
+            executionTarget: { serverId: 'srv_voice_asks', machineId: MACHINE }, directory: { kind: 'managed' } });
+        expect(answered, JSON.stringify(answered)).toMatchObject({ status: 'error', errorCode: 'invalid_parameters',
+            errorDetails: { issues: [{ path: ['spokenAgentName'], message: expect.stringContaining('listAgentBackends') }] } });
+        expect(call.requests()).toEqual([]);
+    });
+
+    it('names the Agent on the card before anything is opened', async () => {
+        await begin();
+        const { renderScreen } = await import('@/dev/testkit');
+        const { VoiceGlance } = await import('@/components/voice/presence/VoiceGlance');
+        const { useVoiceSurfaceModel } = await import('@/components/voice/surface/useVoiceSurfaceModel');
+        const OpenCard = () => {
+            const model = useVoiceSurfaceModel({ variant: 'sidebar' });
+            return model ? createElement(VoiceGlance, { model, presentation: 'popover' }) : null;
+        };
+        const card = await renderScreen(createElement(OpenCard));
+        try {
+            await act(async () => { await call.calls('spawnSession', { title: 'voice finish', initialInput: { text: 'say hello' },
+                executionTarget: { serverId: 'srv_voice_asks', machineId: MACHINE }, directory: { kind: 'managed' } }); });
+            await vi.waitFor(() => expect(card.getTextContent()).toContain('Desk'));
+            await vi.waitFor(() => expect(card.getTextContent()).toContain('Claude'));
+        } finally { await card.unmount(); }
     });
 
     it('keeps names and paths it may not share out of the question and says that they are on the screen', async () => {

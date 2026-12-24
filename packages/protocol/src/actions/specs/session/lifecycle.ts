@@ -169,14 +169,17 @@ export const SessionSpawnNewInputSchema = lazyZodSchema(() => SessionSpawnNewAct
 export const SessionSpawnNewTerminalInputSchema = lazyZodSchema(() => z.omit(SessionSpawnNewActionInputV2BaseSchema, {
   observeSessionCommit: true,
   spokenModelName: true,
+  spokenAgentName: true,
 }).check(z.superRefine(refineSessionDirectoryIntentCheckoutV1)));
 /** A Home-signed start's requester transport asks for the committed Session; typed argv never does. */
 export const SessionSpawnNewSignedTerminalInputSchema = lazyZodSchema(() => z.omit(SessionSpawnNewActionInputV2BaseSchema, {
   spokenModelName: true,
+  spokenAgentName: true,
 }).check(z.superRefine(refineSessionDirectoryIntentCheckoutV1)));
 const SessionSpawnNewMachineApiInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.partial(z.omit(SessionSpawnNewActionInputV2BaseSchema, {
   observeSessionCommit: true,
   spokenModelName: true,
+  spokenAgentName: true,
 }), { executionTarget: true })).check(z.superRefine(refineSessionDirectoryIntentCheckoutV1)));
 export const SessionSpawnNewApiInputSchema = lazyZodSchema(() =>
   z.union([SessionSpawnNewHomeActionInputV2Schema, SessionSpawnNewMachineApiInputSchema]));
@@ -823,7 +826,7 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
     },
     titleKey: "sessionGettingStarted.steps.createSession.copyLabel",
     title: 'Create Session',
-    description: 'Create a new Session on the requested Machine using the selected Agent. In Voice, use this Action for a separate coding Session and session.message.send for work in the bound Session. For a named model or a choice among returned labels, use spokenModelName. Creation and initialInput admission are receipts. Read session.status.get for the coding Session’s turn outcome. Pass directory {kind:"path",path} for a folder or {kind:"managed"} for a private folder.',
+    description: 'Create a new Session on the requested Machine using the selected Agent. In Voice, use this Action for a separate coding Session and session.message.send for work in the bound Session. For a named model or a choice among returned labels, use spokenModelName. For a named coding Agent, use spokenAgentName. Creation and initialInput admission are receipts. Read session.status.get for the coding Session’s turn outcome. Pass directory {kind:"path",path} for a folder or {kind:"managed"} for a private folder.',
     prompting: { voiceHotPath: true },
     sideEffectClass: 'write', changesAccount: startChangesAccount,
     safety: 'safe',
@@ -837,10 +840,12 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
       voice: {
         inputSchema: SessionSpawnNewActionVoiceInputV2Schema,
         inputHints: { ...SessionSpawnNewInputHints, fields: [...SessionSpawnNewInputHints.fields.map(field => field.path === 'agentTarget'
-          ? { ...field, required: false, description: `${field.description} Omit agentTarget to use the configured default Agent; the host resolves its exact catalog target.` }
+          ? { ...field, required: false, description: `${field.description} For an Agent the person named, use spokenAgentName. Omit both to use the configured default Agent; the host resolves its exact catalog target.` }
           : field.path === 'modelSelection'
             ? { ...field, description: 'Use a structured model ref only when the person asks to reuse a Session’s model and its status supplies the ref.' }
             : field),
+          { path: 'spokenAgentName', title: 'Spoken Agent name', widget: 'text',
+            description: 'The coding Agent the person named for this Session, as you heard it. The host finds the Agent. Omit it only when the person named none.' },
           { path: 'spokenModelName', title: 'Spoken model name', widget: 'text',
             description: VOICE_SPAWN_NAMED_MODEL_GUIDANCE },
           { path: 'modelSelectionInput', title: 'Model choice by ID', widget: 'json',

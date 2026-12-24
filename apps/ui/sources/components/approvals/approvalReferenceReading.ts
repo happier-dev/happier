@@ -22,7 +22,7 @@ import { readVoiceSettingsDeclaration } from '@/voice/settings/voiceContributedS
 import { useMcpServerCatalogForServer } from '@/components/settings/mcpServers/useMcpServersSettings';
 import { mcpServerDisplayName } from '@/components/settings/mcpServers/collection/mcpServerCollectionModel';
 import { usePromptLibraryCatalogValue } from '@/sync/store/usePromptLibraryCatalog';
-import { useAgentCatalogIdentities } from '@/agents/registry/useSessionAgentCatalogIdentity';
+import { readAgentCatalogIdentities, useAgentCatalogIdentities } from '@/agents/registry/useSessionAgentCatalogIdentity';
 import { getSettledMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { readObservedTeamInvitation } from '@/hooks/teams/useTeamInvitations';
 import { resolveTeamInvitationPresentation } from '@/components/settings/teams/invitations/teamInvitationPresentation';
@@ -185,6 +185,7 @@ export async function readApprovalReferenceForConfirmation(reference: ApprovalRe
         viewer: scope, ownHome: true, sessionReading: { name: null, machineId: '', status: 'unavailable' },
         // Account references carry no execution Machine from which to admit installed declarations.
         declarations: readAccountProviderDeclarations({ kind: 'account' }),
+        agents: reference.kind === 'agent' ? readAgentCatalogIdentities([reference.id]) : undefined,
         machine: reference.kind === 'machine' && (!reference.serverId
             || areServerProfileIdentifiersEquivalent(reference.serverId, account.serverId))
             ? resolveServerScopedMachine(state, account.serverId, reference.id) : null,

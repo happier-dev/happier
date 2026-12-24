@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { actionStartTargetUnavailableV1, admitActionAgentStartV1, isAgentStartActionInvocationV1, resolveActionAgentStartContextV1, resolveActionAgentStartRequestsV1, resolveRunStartModelAndConfig, stampAgentStartSelectionV1 } from './agentStartAdmission.js';
+import { actionStartTargetUnavailableV1, prepareSessionStartActionInvocationV1, admitActionAgentStartV1, isAgentStartActionInvocationV1, resolveActionAgentStartContextV1, resolveActionAgentStartRequestsV1, resolveRunStartModelAndConfig, stampAgentStartSelectionV1 } from './agentStartAdmission.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../../bots/templates/botTemplateActionIdsV1.js';
 import { SessionModelSelectionSchema } from '../../providers/selection/v2.js';
 import { ProviderBoundModelRefSchema } from '../../providers/selection/v1.js';
@@ -816,5 +816,22 @@ describe('canonical Action agent-start adapter', () => {
       effectiveSelection: { overrideEngine: true, selection: { agentTarget: roleTarget } },
     });
     expect(result).toEqual({ ok: false, errorCode: 'target_unavailable' });
+  });
+
+  it.each([
+    ['Open Code', 'opencode'], ['Claude Code', 'claude'], ['GitHub Copilot', 'copilot'], ['pi', 'pi'],
+    ['Gemini', null], ['Nonesuch', null], ['?', null],
+  ] as const)('starts the one Agent heard as %s, or none', async (spokenAgentName, expected) => {
+    const target = (localId: string) => ({ kind: 'agent' as const, identity: { pluginId: 'native.agent', localId } });
+    const items = [['opencode', 'OpenCode'], ['claude', 'Claude'], ['copilot', 'Copilot'], ['pi', 'Pi'], ['first', 'Gemini Work'], ['second', 'Gemini Home']]
+      .map(([id, label]) => ({ targetKey: buildBackendTargetKeyV2(target(id!)), label: label!, agentId: id!, enabled: true, agentTarget: target(id!) }));
+    const start = prepareSessionStartActionInvocationV1(async input => ({ input, defaults: { context: {}, authoredChoices: {} } } as never),
+      { spokenAgentName, agentTarget: nativeTarget, directory: { kind: 'managed' } }, { surface: 'voice' }, { agentsBackendsList: async () => ({ items }) });
+    if (expected === null) await expect(start).rejects.toMatchObject({ errorCode: 'invalid_parameters', effectAttempted: false });
+    else {
+      const { input } = await start;
+      expect(input.agentTarget).toEqual(target(expected));
+      expect(input).not.toHaveProperty('spokenAgentName');
+    }
   });
 });

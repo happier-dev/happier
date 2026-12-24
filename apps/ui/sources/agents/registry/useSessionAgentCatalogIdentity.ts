@@ -33,6 +33,18 @@ export type SessionAgentCatalogIdentity = Readonly<{
     markAgentId: ResolvedAgentCatalogEntry['iconAgentId'];
 }>;
 
+function readBuiltInAgentIdentity(agentId: string, projection?: ReturnType<typeof useDaemonMergedProjectionSummary>): SessionAgentCatalogIdentity {
+    const entry = resolveAgentCatalogProjection(agentId, { enabledAgentIds: [],
+        mergedBackendProjectionById: projection?.inputs?.mergedBackendProjectionById ?? null,
+        mergedProviderProjectionById: projection?.inputs?.mergedProviderProjectionById ?? null });
+    return { entry, current: projection?.current ?? false, markAgentId: entry.isBuiltIn ? entry.iconAgentId : null };
+}
+
+/** The same identity outside React, where no Machine supplies installed definitions. */
+export function readAgentCatalogIdentities(agentIds: readonly string[]): readonly SessionAgentCatalogIdentity[] {
+    return agentIds.map(normalizeAgentCatalogId).filter(isBuiltInBackendId).map(agentId => readBuiltInAgentIdentity(agentId));
+}
+
 /** Several Agents' catalog identities (names and marks) from the same inert summary, in the given order. */
 export function useAgentCatalogIdentities(input: Readonly<{
     agentIds: readonly string[];
@@ -103,8 +115,7 @@ export function useAgentCatalogIdentities(input: Readonly<{
                 markAgentId: null,
             }));
         }
-        const entry = resolveAgentCatalogProjection(agentId, params);
-        return [{ entry, current: projection.current, markAgentId: entry.isBuiltIn ? entry.iconAgentId : null }];
+        return [readBuiltInAgentIdentity(agentId, projection)];
         // `key` stands for the ids' contents, so a new array with the same ids keeps the identities.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }), [projection.inputs?.mergedBackendProjectionById, projection.inputs?.mergedProviderProjectionById, projection.current, key, installedDefinitions, acp?.data, machineKey]);

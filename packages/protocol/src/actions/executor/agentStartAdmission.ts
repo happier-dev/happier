@@ -18,6 +18,7 @@ import { parseAgentPermissionIntentV1Alias } from '../../runtime/permissionInten
 import { AcpConfigOptionOverridesV1Schema, buildSessionConfigOptionOverridesFromServerStart } from '../../sessions/metadata/metadataOverridesV1.js';
 import { capturePresetSecretBindingsV1 } from '../../profiles/secretReferenceOverlayV1.js';
 import { SessionSpawnNewInputV2BaseSchema, SessionSpawnNewInputV2Schema, type SessionSpawnNewActionAuthoringInputV2 } from '../../sessions/creation/sessionSpawnNewInputV2.js';
+import type { AgentBackendInventoryItem } from '../agentBackendInventory.js';
 import { createActionExecuteFailureError, type ActionExecuteFailure } from '../actionExecutionResult.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
 import { readActionCallerLedSubtreeSessionIds } from './sessionLedSubtree.js';
@@ -228,14 +229,37 @@ export function createCrewStartDocumentPortsV1(
     };
 }
 
-/** Complete omitted Project Start as and default-roster choices at Session admission. */
+/** A heard name rarely has the written spacing ("Open Code"), and people add or drop a word ("Claude Code"). */
+function matchSpokenAgentName(agents: readonly AgentBackendInventoryItem[], spoken: string) {
+    const wordsOf = (name: string | undefined) => name?.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+    const heard = wordsOf(spoken);
+    const holds = (all: readonly string[], some: readonly string[]) => some.length > 0 && some.every(word => all.includes(word));
+    const named = (matches: (words: readonly string[]) => boolean) =>
+        agents.filter(agent => [agent.label, agent.agentId].some(name => matches(wordsOf(name))));
+    const exact = named(words => heard.length > 0 && words.join('') === heard.join(''));
+    const matches = exact.length > 0 ? exact : named(words => holds(heard, words) || holds(words, heard));
+    return matches.length === 1 ? matches[0]!.agentTarget : undefined;
+}
+
+async function resolveSpokenSessionAgentV1({ spokenAgentName, ...input }: SessionSpawnNewActionAuthoringInputV2,
+    deps: Pick<ActionExecutorDeps, 'agentsBackendsList'>): Promise<SessionSpawnNewActionAuthoringInputV2> {
+    if (spokenAgentName === undefined) return input;
+    const listed = await deps.agentsBackendsList?.({ machineId: input.executionTarget?.machineId, sessionCreateOnly: true });
+    const agentTarget = matchSpokenAgentName(listed?.items ?? [], spokenAgentName);
+    if (!agentTarget) throw createActionExecuteFailureError({ ...actionInputIssueFailure({ code: 'unknown_agent', path: ['spokenAgentName'],
+        message: 'No single Agent has this name. Ask which Agent the person means; listAgentBackends has the names.' }), effectAttempted: false });
+    return { ...input, agentTarget };
+}
+
+/** Complete a spoken Agent name, omitted Project Start as and default-roster choices at Session admission. */
 export async function prepareSessionStartActionInvocationV1(
     prepare: NonNullable<ActionExecutorDeps['prepareSessionSpawnNewInput']>,
-    input: SessionSpawnNewActionAuthoringInputV2,
+    authored: SessionSpawnNewActionAuthoringInputV2,
     context: ActionExecutorContext,
-    deps: Pick<ActionExecutorDeps, 'artifactAction' | 'profileActionExecute' | 'roleActionExecute' | 'readCrewRecipientChoices'>,
+    deps: Pick<ActionExecutorDeps, 'artifactAction' | 'profileActionExecute' | 'roleActionExecute' | 'readCrewRecipientChoices' | 'agentsBackendsList'>,
     documents?: SessionStartDocumentsV1,
 ) {
+    const input = await resolveSpokenSessionAgentV1(authored, deps);
     let openedContext = context;
     let openedDocuments = documents;
     const refuseDefault = (failure: ActionExecuteFailure) =>
