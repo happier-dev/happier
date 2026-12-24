@@ -1,3 +1,4 @@
+import { readAgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -6,7 +7,7 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { CONNECTED_ACCOUNT_REQUEST_AUTH_FAILURE_PATH, CONNECTED_ACCOUNT_REQUEST_AUTH_QUOTA_FAILURE_PATH, type RequestAuthHeadersV1 } from '@happier-dev/protocol';
 import { CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_VERSION } from '@happier-dev/protocol/connect/connected-account-request-auth';
 import { CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV } from '@happier-dev/plugin-sdk/connected-accounts';
-import type { AgentAcpRuntimeOptions, AgentSessionOpenRequest, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentAcpRuntimeOptions, AgentExecutionRunRuntimeContextV1, AgentSessionOpenRequest, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { activate } from '../../activate.js';
 import { PLUGIN_MANIFEST } from '../../manifest.js';
@@ -174,9 +175,8 @@ describe('registered Kilo subscription startup', () => {
       if (scope === 'session') {
         await runtime.sessions.open({ ...request, kind: 'create', sessionId: 'fixture' }, context);
       } else {
-        const openConversation = runtime.sessions.executionRunContextV1!.openConversation;
-        await openConversation({ ...request, kind: 'create', runId: 'fixture', input: { text: 'Start' },
-          profile: { pluginId: PLUGIN_MANIFEST.id, localId: 'kilo' } }, context as Parameters<typeof openConversation>[1]);
+        await readAgentConversationOpener(runtime.sessions)!({ ...request, kind: 'create', runId: 'fixture', input: { text: 'Start' },
+          profile: { pluginId: PLUGIN_MANIFEST.id, localId: 'kilo' } }, context as unknown as AgentExecutionRunRuntimeContextV1);
       }
       if (options?.transport.kind !== 'stdio') throw new Error('Expected native stdio');
       const config = JSON.parse(options.transport.env!.KILO_CONFIG_CONTENT!);

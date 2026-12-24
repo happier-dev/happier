@@ -47,7 +47,7 @@ it('reopens the native conversation in the selected isolated profile', async () 
     models: { bind: () => ({ dispose() {} }) }, modes: { bind: () => ({ dispose() {} }) },
   };
   const context = {
-    services: { logger: { warn() {} } },
+    services: { exec: {}, logger: { warn() {} } },
     protocols: { acp: { open: (request: Parameters<typeof createPublicAcpSession>[0], options: AgentAcpRuntimeOptions) =>
       createPublicAcpSession(request, options, dependencies) } },
   } as unknown as AgentSessionRuntimeContext;

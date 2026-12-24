@@ -1,3 +1,4 @@
+import { readAgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -40,6 +41,7 @@ async function openAll(values: Record<string, string>, inherited: Record<string,
     opened.push({ launchEnvironment: request.launchEnvironment, options });
   };
   const context = {
+    session: { services: { transcripts: { publishSessionEvent: async () => undefined } } },
     services: { exec: { readEnvironment: (keys: readonly string[]) =>
       Object.fromEntries(keys.flatMap(key => inherited[key] === undefined ? [] : [[key, inherited[key]]])) } },
     protocols: { acp: {
@@ -48,13 +50,13 @@ async function openAll(values: Record<string, string>, inherited: Record<string,
     } },
   } as unknown as AgentSessionRuntimeContext;
   const sessions = runtime.sessions;
-  const runs = sessions?.executionRunContextV1;
-  if (!sessions || !runs) throw new Error('Registered runtimes unavailable');
+  const openRun = readAgentConversationOpener(sessions);
+  if (!sessions || !openRun) throw new Error('Registered runtimes unavailable');
   const launchEnvironment = { values, unset: [] };
   await sessions.open({ kind: 'create', sessionId: 'fake-create', cwd: '/fake-workspace', launchEnvironment }, context);
   await sessions.open({ kind: 'resume', sessionId: 'fake-resume', cwd: '/fake-workspace',
     providerSessionId: 'fake-native-session', launchEnvironment }, context);
-  await runs.openConversation({ kind: 'create', runId: 'fake-run', cwd: '/fake-workspace',
+  await openRun({ kind: 'create', runId: 'fake-run', cwd: '/fake-workspace',
     profile: { pluginId: PLUGIN_MANIFEST.id, localId: 'antigravity' }, input: { text: 'fake request' }, launchEnvironment },
   context as unknown as AgentExecutionRunRuntimeContextV1);
   return opened;

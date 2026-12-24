@@ -1,3 +1,4 @@
+import { readAgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type {
   AgentAcpRuntimeOptions,
@@ -346,7 +347,7 @@ describe('registered Kilo Provider binding', () => {
           permissionIntent: { value: 'read-only', updatedAtMs: 3 }, options: {} },
       };
       const context = { protocols: { acp: { openExecutionRunConversationV1: openConversation } } } as unknown as AgentExecutionRunRuntimeContextV1;
-      await runtime.sessions.executionRunContextV1!.openConversation(request, context);
+      await readAgentConversationOpener(runtime.sessions)!(request, context);
       const options = openConversation.mock.calls[0]![1];
       expect(options.definition?.models?.resolveModelUpdate?.({ modelId: 'vendor/model', modelState: null }))
         .toEqual({ modelId: `${input.prepared.adapterBindingKey}/vendor/model` });

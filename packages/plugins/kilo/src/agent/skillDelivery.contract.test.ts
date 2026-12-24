@@ -1,3 +1,4 @@
+import { readAgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -85,7 +86,7 @@ it('keeps Run skills on the host carrier without inventing a native Kilo knob', 
     recordLaunch(request, options);
     return { send: async () => ({ status: 'admitted' as const }), cancel: async () => ({ status: 'requested' as const }), watch: () => ({ dispose() {} }), dispose: async () => {} } satisfies AgentExecutionRunConversationRuntimeV1;
   } } } } as unknown as AgentExecutionRunRuntimeContextV1;
-  const run = await agent.sessions.executionRunContextV1?.openConversation({ kind: 'create', runId: 'kilo-run', cwd: home, profile: { pluginId: 'happier.agent.kilo', localId: 'default' }, input: { text: 'Run.' }, configuration, skills, launchEnvironment: { values: { HOME: home, XDG_CONFIG_HOME: join(home, '.config') }, unset: [] } }, context);
+  const run = await readAgentConversationOpener(agent.sessions)!({ kind: 'create', runId: 'kilo-run', cwd: home, profile: { pluginId: 'happier.agent.kilo', localId: 'default' }, input: { text: 'Run.' }, configuration, skills, launchEnvironment: { values: { HOME: home, XDG_CONFIG_HOME: join(home, '.config') }, unset: [] } }, context);
   try {
     expect(forwardedSkills).toBe(skills);
     expect(JSON.stringify(observer.observeLaunch())).not.toContain(skills.pluginRoot);

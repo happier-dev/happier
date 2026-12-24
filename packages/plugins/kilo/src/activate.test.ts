@@ -81,7 +81,7 @@ describe('Kilo activation', () => {
 
     await expect(runtime.sessions.open(request, {
       protocols: { acp: { open } },
-    } as AgentSessionRuntimeContext)).resolves.toBe(session);
+    } as AgentSessionRuntimeContext)).resolves.toMatchObject({ cancel: session.cancel, dispose: session.dispose });
     expect(open).toHaveBeenCalledWith(request, expect.objectContaining({
       transport: {
         kind: 'stdio',

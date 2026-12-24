@@ -1,13 +1,15 @@
 import { isRecord } from '@happier-dev/plugin-sdk';
 import type {
   AgentAcpRuntimeOptions,
-  AgentExecutionRunConversationRuntimeV1,
+  AgentExecutionRunConversationSendOptionsV1,
   AgentRuntimeContext,
   AgentRuntimeFactory,
   AgentSessionConfigurationSnapshot,
   AgentSessionOpenRequest,
+  AgentSessionRuntime,
+  AgentSessionSendRequest,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { normalizeAcpPermissionIntent, requireAcpExecutionRunConversation } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createAcpConversationOpener, normalizeAcpPermissionIntent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { KILO_PERMISSION_ENV } from '../permissions/kiloPermissionPolicy.js';
 
 import { buildKiloAcpEnv, buildKiloAcpToolNameResolver } from '../acp/callbacks.js';
@@ -75,7 +77,21 @@ function verifiesKiloLaunchPermission(
       === normalizeAcpPermissionIntent(request.configuration?.permissionIntent.value ?? 'default');
 }
 
-export const createKiloAgentRuntime: AgentRuntimeFactory = () => ({
+function refuseUnverifiedKiloIntent(
+  launchIntent: AgentSessionConfigurationSnapshot['permissionIntent'],
+  updateConfiguration: NonNullable<AgentSessionRuntime['updateConfiguration']>,
+): NonNullable<AgentSessionRuntime['updateConfiguration']> {
+  return async (update, options) => {
+    // A repeated intent can acknowledge only the policy this native process actually received.
+    if (update.permissionIntent.updatedAtMs > launchIntent.updatedAtMs && update.permissionIntent.value === launchIntent.value) {
+      return { status: 'unsupported', diagnostic: { code: 'kilo_launch_permission_intent_unverified',
+        severity: 'error', message: 'Kilo cannot verify that its native process opened with this permission policy.' } };
+    }
+    return await updateConfiguration(update, options);
+  };
+}
+
+export const createKiloAgentRuntime = ((_context: Parameters<AgentRuntimeFactory>[0]) => ({
   sessions: {
     cloudCliCredentialPurpose: KILO_CLOUD_QUALIFIED_PURPOSE,
     resolveCloudSourceDescriptor(selection) {
@@ -88,47 +104,29 @@ export const createKiloAgentRuntime: AgentRuntimeFactory = () => ({
       const providerSessionId = readKiloCloudTaskId(selection.providerSessionId);
       return providerSessionId ? { v: 1, agentId: AGENT_DEFINITION.id, agent: { source: 'cloud', providerSessionId } } : null;
     },
-    async open(request, context) {
-      if (request.runtimeDescriptorV1?.agent.source === 'cloud') return openKiloCloudSession(request, context);
+    open: createAcpConversationOpener(async (request, context) => {
       const prepared = await createKiloAcpOptions(request, context.services);
-      const session = await context.protocols.acp.open({ ...request, launchEnvironment: prepared.launchEnvironment }, prepared.options);
       const launchIntent = request.configuration?.permissionIntent;
-      const updateConfiguration = session.updateConfiguration?.bind(session);
-      if (!launchIntent || !updateConfiguration || verifiesKiloLaunchPermission(request, prepared, launchIntent.value)) return session;
       return {
-        ...session,
-        async updateConfiguration(update, options) {
-          // A repeated intent can acknowledge only the policy this native process actually received.
-          if (update.permissionIntent.updatedAtMs > launchIntent.updatedAtMs
-            && update.permissionIntent.value === launchIntent.value) {
-            return { status: 'unsupported', diagnostic: { code: 'kilo_launch_permission_intent_unverified',
-              severity: 'error', message: 'Kilo cannot verify that its native process opened with this permission policy.' } };
-          }
-          return await updateConfiguration(update, options);
-        },
-      };
-    },
-    executionRunContextV1: {
-      async openConversation(request, context) {
-        const open = requireAcpExecutionRunConversation(context.protocols.acp);
-        const prepared = await createKiloAcpOptions(request, context.services);
-        const runtimeOptions = prepared.options;
-        const conversation = await open({ ...request, launchEnvironment: prepared.launchEnvironment }, runtimeOptions);
-        return {
-          ...conversation,
-          async send(input, sendOptions) {
-            if (sendOptions?.permissionIntent !== undefined) {
-              if (!verifiesKiloLaunchPermission(request, prepared, sendOptions.permissionIntent)) {
-                return { status: 'unsupported', diagnostic: { code: 'execution_run_permission_intent_unsupported',
-                  severity: 'error', message: 'Kilo cannot change or prove this input permission policy without reopening its native process.' } };
-              }
-              const { permissionIntent: _verifiedIntent, ...verifiedOptions } = sendOptions;
-              return await conversation.send(input, verifiedOptions);
+        options: prepared.options,
+        request: { launchEnvironment: prepared.launchEnvironment },
+        // Kilo reads its permission policy once, at launch. A Session asks for another one by
+        // configuration, a Run with each message; both are answered from what this process received.
+        overrides: conversation => ({
+          ...('updateConfiguration' in conversation && conversation.updateConfiguration
+            && launchIntent && !verifiesKiloLaunchPermission(request, prepared, launchIntent.value)
+            ? { updateConfiguration: refuseUnverifiedKiloIntent(launchIntent, conversation.updateConfiguration.bind(conversation)) } : {}),
+          async send(input: AgentSessionSendRequest, options?: AgentExecutionRunConversationSendOptionsV1) {
+            if (options?.permissionIntent === undefined) return await conversation.send(input, options);
+            const { permissionIntent, ...verifiedOptions } = options;
+            if (!verifiesKiloLaunchPermission(request, prepared, permissionIntent)) {
+              return { status: 'unsupported' as const, retryable: false, diagnostic: { code: 'execution_run_permission_intent_unsupported',
+                severity: 'error' as const, message: 'Kilo cannot change or prove this input permission policy without reopening its native process.' } };
             }
-            return await conversation.send(input, sendOptions);
+            return await conversation.send(input, verifiedOptions);
           },
-        } satisfies AgentExecutionRunConversationRuntimeV1;
-      },
-    },
+        }),
+      };
+    }, { openCloudSession: openKiloCloudSession }),
   },
-});
+})) satisfies AgentRuntimeFactory;

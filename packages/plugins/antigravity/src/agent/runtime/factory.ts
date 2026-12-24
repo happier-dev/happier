@@ -1,8 +1,9 @@
-import { requireAcpExecutionRunConversation } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createAcpConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { resolve } from 'node:path';
 import { canonicalizePathSync } from '@happier-dev/plugin-sdk/fs';
 import type {
-  AgentAcpRuntimeOptions, AgentLaunchEnvironment, AgentRuntimeContext, AgentRuntimeFactory, AgentSessionOpenRequest,
+  AgentAcpConversationLaunch, AgentAcpRuntimeOptions, AgentExecutionRunOpenRequest, AgentExecutionRunRuntimeContextV1,
+  AgentLaunchEnvironment, AgentRuntimeFactory, AgentSessionOpenRequest, AgentSessionRuntimeContext,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
@@ -164,65 +165,56 @@ export function resolveAntigravityLaunch(input: Readonly<{
   };
 }
 
-function readInheritedAntigravityEnvironment(context: Readonly<{ services?: { exec?: { readEnvironment?(keys: readonly string[]): Readonly<Record<string, string>> } } }>) {
-  return context.services?.exec?.readEnvironment?.([GEMINI_HOME_ENV, ANTIGRAVITY_ADC_AUTH_ENV]);
-}
-
-function prepareAntigravityAcpLaunch(
-  request: Pick<AgentSessionOpenRequest, 'launchEnvironment'>,
-  context: AgentRuntimeContext,
-) {
-  return resolveAntigravityLaunch({
+async function prepareAntigravityConversation(
+  request: AgentSessionOpenRequest | AgentExecutionRunOpenRequest,
+  context: AgentSessionRuntimeContext | AgentExecutionRunRuntimeContextV1,
+): Promise<AgentAcpConversationLaunch> {
+  const launch = resolveAntigravityLaunch({
     launchEnvironment: request.launchEnvironment,
-    inheritedEnvironment: readInheritedAntigravityEnvironment(context),
+    inheritedEnvironment: context.services.exec.readEnvironment?.([GEMINI_HOME_ENV, ANTIGRAVITY_ADC_AUTH_ENV]),
     onTurnErrorRecordUnreadable: reason => context.services.logger.warn('[antigravity] Turn error record unreadable', { reason }),
   });
+  const launched = { request: { launchEnvironment: launch.launchEnvironment }, options: launch.options };
+  // The rest writes into a Session or looks for older conversations in this computer's own home.
+  if ('runId' in request || !context.session) return launched;
+  if (request.kind === 'resume') {
+    await adoptAntigravityLegacyConversation({ geminiDir: launch.geminiDir, conversationId: request.providerSessionId });
+  }
+  const { transcripts } = context.session.services;
+  const definition = launch.options.definition;
+  // A connected Google account whose verification failure carried no link is told where to verify;
+  // Happier never asks Google for the link.
+  const reportUnlinkedVerification = <Diagnostic extends Readonly<{ details?: unknown }>>(diagnostic: Diagnostic | null) => {
+    if (isUnlinkedAntigravityVerificationFailure(diagnostic)) {
+      void transcripts.publishSessionEvent({ type: 'message', message: ANTIGRAVITY_VERIFICATION_NOTICE })
+        .catch(() => { context.services.logger.warn('[antigravity] Verification notice not shown'); });
+    }
+    return diagnostic;
+  };
+  const sessionUpdates = launch.connected && launch.authenticationMethodId === null && definition?.sessionUpdates ? {
+    ...definition.sessionUpdates,
+    projectOutputDiagnostic: (text, turn) =>
+      reportUnlinkedVerification(definition.sessionUpdates?.projectOutputDiagnostic?.(text, turn) ?? null),
+    projectTerminalEvidence: (evidence, turn) =>
+      reportUnlinkedVerification(definition.sessionUpdates?.projectTerminalEvidence?.(evidence, turn) ?? null),
+  } satisfies NonNullable<typeof definition.sessionUpdates> : definition?.sessionUpdates;
+  // One owner of this session's subagent state: the transport keeps a launch open, the continuation closes it.
+  const subagents = createAntigravitySubagentWork();
+  return { ...launched, options: {
+    ...launch.options,
+    ...(definition ? { definition: { ...definition, sessionUpdates, sanitizeToolUpdateContent: subagents.reviseToolUpdate } } : {}),
+    providerTurnSource: createAntigravityBackgroundContinuation({}, {
+      profileDir: resolveAntigravityProfileDir(launch.geminiDir), subagents,
+      warn: message => context.services.logger.warn(message),
+    }),
+  } };
 }
 
-export const createAntigravityAgentRuntime: AgentRuntimeFactory = () => ({
+export const createAntigravityAgentRuntime = ((_context: Parameters<AgentRuntimeFactory>[0]) => ({
   surfaces: { terminal: createAntigravityNativeTerminalSurface() },
   sessions: {
-    async open(request, context) {
-      const launch = prepareAntigravityAcpLaunch(request, context);
-      if (request.kind === 'resume') {
-        await adoptAntigravityLegacyConversation({ geminiDir: launch.geminiDir, conversationId: request.providerSessionId });
-      }
-      const definition = launch.options.definition;
-      // A connected Google account whose verification failure carried no link is told where to verify;
-      // Happier never asks Google for the link.
-      const reportUnlinkedVerification = <Diagnostic extends Readonly<{ details?: unknown }>>(diagnostic: Diagnostic | null) => {
-        if (isUnlinkedAntigravityVerificationFailure(diagnostic)) {
-          void context.session.services.transcripts.publishSessionEvent({ type: 'message', message: ANTIGRAVITY_VERIFICATION_NOTICE })
-            .catch(() => { context.services.logger.warn('[antigravity] Verification notice not shown'); });
-        }
-        return diagnostic;
-      };
-      const sessionUpdates = launch.connected && launch.authenticationMethodId === null && definition?.sessionUpdates ? {
-        ...definition.sessionUpdates,
-        projectOutputDiagnostic: (text, turn) =>
-          reportUnlinkedVerification(definition.sessionUpdates?.projectOutputDiagnostic?.(text, turn) ?? null),
-        projectTerminalEvidence: (evidence, turn) =>
-          reportUnlinkedVerification(definition.sessionUpdates?.projectTerminalEvidence?.(evidence, turn) ?? null),
-      } satisfies NonNullable<typeof definition.sessionUpdates> : definition?.sessionUpdates;
-      // One owner of this session's subagent state: the transport keeps a launch open, the continuation closes it.
-      const subagents = createAntigravitySubagentWork();
-      return await context.protocols.acp.open({ ...request, launchEnvironment: launch.launchEnvironment }, {
-        ...launch.options,
-        ...(definition ? { definition: { ...definition, sessionUpdates, sanitizeToolUpdateContent: subagents.reviseToolUpdate } } : {}),
-        providerTurnSource: createAntigravityBackgroundContinuation({}, {
-          profileDir: resolveAntigravityProfileDir(launch.geminiDir), subagents,
-          warn: message => context.services.logger.warn(message),
-        }),
-      });
-    },
+    open: createAcpConversationOpener(prepareAntigravityConversation),
     ephemeralRunIsolation: createAntigravityEphemeralRunIsolation(
       launchEnvironment => resolveAntigravityLaunch({ launchEnvironment }).geminiDir),
-    executionRunContextV1: {
-      async openConversation(request, context) {
-        const open = requireAcpExecutionRunConversation(context.protocols.acp);
-        const launch = prepareAntigravityAcpLaunch(request, context);
-        return await open({ ...request, launchEnvironment: launch.launchEnvironment }, launch.options);
-      },
-    },
   },
-});
+})) satisfies AgentRuntimeFactory;
