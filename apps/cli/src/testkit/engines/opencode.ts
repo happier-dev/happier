@@ -246,10 +246,12 @@ export const withOpenCodeEngine = (run: (engine: SimulatedEngine & { vendor: Ope
       },
       async askForTool({ name, input }) {
         const running = readTurn();
-        const permission = name.toLowerCase();
+        const tool = name.toLowerCase();
+        // OpenCode asks for every tool that changes files under one name.
+        const permission = ['write', 'patch'].includes(tool) ? 'edit' : tool;
         const id = nextId('per');
         const callID = nextId('call');
-        const part = putPart(running, { type: 'tool', callID, tool: permission, state: { status: 'running', input } });
+        const part = putPart(running, { type: 'tool', callID, tool, state: { status: 'running', input } });
         const [reply, message] = await new Promise<[string, string?]>(resolve => {
           answers.set(id, (...given) => resolve(given));
           running.server.emit('permission.asked', { id, sessionID: running.sessionID, permission, patterns: Object.values(input), metadata: {}, always: ['*'],

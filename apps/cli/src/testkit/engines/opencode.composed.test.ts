@@ -143,29 +143,32 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
   }
 });
 
-it('shows a command as one row, whether the person is asked or a Session answer covers it', () => withOpenCodeEngine(async engine => {
+it.each([
+  ['a command', { name: 'Bash', input: { command: 'touch notes.txt' } }],
+  ['a new file', { name: 'Write', input: { filePath: 'notes.txt', content: 'Buy milk' } }],
+] as const)('shows %s as one row, whether the person is asked or a Session answer covers it', (_what, call) => withOpenCodeEngine(async engine => {
   const { vendor } = engine;
   const conversation = await openSession(engine, 'First message');
-  const commandRows = () => {
+  /** Without the row that sums up the files a turn changed. */
+  const callRows = () => {
     const { rows, agentState } = conversation.readTranscriptSources();
     const opened = createReducer();
     reducer(opened, rows, agentState, [], { mainHistoryStartLoaded: true });
-    return [...opened.messages.values()].flatMap(({ tool }) => tool ? [tool] : []);
+    return [...opened.messages.values()].flatMap(({ tool }) => tool && tool.name !== 'Diff' ? [tool] : []);
   };
-  const command = { name: 'Bash', input: { command: 'touch notes.txt' } };
   try {
     await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 5_000 });
-    const asked = vendor.askForTool(command);
+    const asked = vendor.askForTool(call);
     await vi.waitFor(() => expect(conversation.openAsks).toBe(1), { timeout: 5_000 });
-    expect(commandRows()).toMatchObject([{ state: 'running', permission: { status: 'pending' } }]);
+    expect(callRows()).toMatchObject([{ state: 'running', permission: { status: 'pending' } }]);
     await conversation.answer('approved_for_session');
     expect(await asked).toBe('allowed');
-    expect(await vendor.askForTool(command)).toBe('allowed');
+    expect(await vendor.askForTool(call)).toBe('allowed');
     await vendor.finishTurn();
     expect(await conversation.outcome()).toEqual(COMPLETED);
-    expect(commandRows()).toMatchObject([
-      { state: 'completed', permission: { status: 'approved' } },
-      { state: 'completed', permission: { status: 'approved' } },
+    expect(callRows()).toMatchObject([
+      { name: call.name.toLowerCase(), input: call.input, state: 'completed', permission: { status: 'approved' } },
+      { name: call.name.toLowerCase(), input: call.input, state: 'completed', permission: { status: 'approved' } },
     ]);
   } finally {
     await conversation.dispose();

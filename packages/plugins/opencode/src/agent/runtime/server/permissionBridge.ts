@@ -23,7 +23,15 @@ export type OpenCodePermissionAsk = Readonly<{
   toolCallId?: string;
   /** That call's own input (the exact command, path or URL), when the runtime has observed it. */
   toolInput?: Readonly<Record<string, unknown>>;
+  /** The request is about that call itself, not about something else it needs first, such as directory access. */
+  asksForCall?: true;
 }>;
+
+/** Tools that change files and ask for it as `edit`. Others that ask for `edit` do so besides a request of their own. */
+const FILE_TOOLS: ReadonlySet<string> = new Set(['write', 'patch', 'apply_patch', 'worktree_remove']);
+
+export const isOpenCodePermissionOfTool = (permission: string, tool: string): boolean =>
+  permission === tool || (permission === 'edit' && FILE_TOOLS.has(tool));
 
 /**
  * The one value every alias of a provider-authored field agrees on.
@@ -162,7 +170,7 @@ export function buildOpenCodePermissionApprovalRequest(
       name: toolName,
       // Only the call's own request shares its transcript row. Another request of the same call, such as a
       // command's directory access, keeps its own id, because the host keeps one request per id.
-      ...(ask.toolInput && ask.toolCallId ? { toolCallId: ask.toolCallId } : {}),
+      ...(ask.asksForCall && ask.toolCallId ? { toolCallId: ask.toolCallId } : {}),
       // The native permission envelope owns routing and reply identity. Host
       // tool policy and presentation consume its operands, not that envelope.
       // The call's own input is what will run. A shell request's resources are its parsed subcommands, and
