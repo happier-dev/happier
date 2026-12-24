@@ -1,4 +1,5 @@
 import type { PrivateLabelReadV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
+import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
 import { createUnservedHttpReadLedger } from '@/dev/testkit/harness/unservedHttpReads';
 import 'fake-indexeddb/auto';
 import * as React from 'react';
@@ -52,6 +53,12 @@ const readPersonDialog = vi.hoisted(() => {
     return () => dialog ??= import('@/dev/testkit/mocks/modal').then(({ createModalModuleMock }) => createModalModuleMock().module);
 });
 vi.mock('@/modal', () => readPersonDialog());
+// The same for copy: a module the harness loads first must not read the real text while the screen reads keys.
+const readScreenText = vi.hoisted(() => {
+    let text: Promise<Record<string, unknown>> | undefined;
+    return () => text ??= import('@/dev/testkit/mocks/text').then(({ createTextModuleMock }) => createTextModuleMock());
+});
+vi.mock('@/text', () => readScreenText());
 // Static owner imports can reach Socket.IO before runtime setup; replace only its external transport.
 vi.mock('socket.io-client', async (importOriginal) => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
@@ -109,6 +116,7 @@ beforeEach(async () => {
     vi.mocked(Modal.confirm).mockReset().mockResolvedValue(false);
     vi.mocked(Modal.prompt).mockReset().mockResolvedValue(null);
     unservedReads.reset();
+    accountKv.reset();
     unservedReads.reportOnFailure();
     spawnRequests.length = 0;
     projectionBoundaryRequests.length = 0;
@@ -150,8 +158,10 @@ afterEach(async () => {
     restoreActionExecutorModuleLoader?.();
     (await import('@/sync/domains/actionOperations/actionOperationStore')).actionOperationStore.reset();
 });
-installNewSessionScreenModelCommonModuleMocks({ modal: readPersonDialog });
+installNewSessionScreenModelCommonModuleMocks({ modal: readPersonDialog, text: readScreenText });
 const unservedReads = createUnservedHttpReadLedger();
+/** The Home keeps what the person was already told, so one press is asked once. */
+const accountKv = createAccountKvHttpFixture();
 const runtime = installSessionPaneRuntimeTestHarness({
     unservedReads,
     sessionId: 'created-session',
@@ -165,6 +175,8 @@ const runtime = installSessionPaneRuntimeTestHarness({
     } }),
     request: async (url, init) => {
         const requestUrl = new URL(String(url));
+        const kvResponse = await accountKv.handleFetch(String(url), init);
+        if (kvResponse) return kvResponse;
         const consentResponse = await managedConsentHttp?.(requestUrl.pathname, init);
         if (consentResponse) return consentResponse;
         const actionBoundary = managedActionHttp;
@@ -558,7 +570,8 @@ describe('shared guest Send through the screen action caller', () => {
             // The first start on another person's Machine asks once what its owner may see; this person presses Start.
             vi.mocked(Modal.alertAsync).mockImplementationOnce(async (_title, _body, buttons) => { buttons?.at(-1)?.onPress?.(); });
             await act(async () => { await startCreation(hook, {}); });
-            expect(Modal.alertAsync).toHaveBeenCalledOnce();
+            expect(vi.mocked(Modal.alertAsync).mock.calls.map(([title]) => title)).toEqual([
+                'machines.sharing.accessClass.scopedStartTitle(owner=Guest owner)']);
             expect(spawnRequests).toHaveLength(1);
             expect(spawnRequests[0]).toMatchObject({ teamCredentialBindings: [teamBinding] });
             expect(purposeRowReadCount).toBe(0);

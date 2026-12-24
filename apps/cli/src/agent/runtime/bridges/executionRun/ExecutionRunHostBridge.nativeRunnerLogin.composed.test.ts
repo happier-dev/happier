@@ -3,8 +3,9 @@ import { basename, delimiter, dirname, join } from 'node:path';
 import { resolveAgentCliManagedCommandPathForRuntime, resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 import axios from 'axios';
 import { afterAll, expect, it, onTestFinished, vi } from 'vitest';
-import { accountSettingsParse, encryptSecretStringV1, ProviderConnectionIdSchema } from '@happier-dev/protocol';
+import { accountSettingsParse, formatSharedSavedSecretRefV1, ProviderConnectionIdSchema, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { ExecutionRunStartRequestBaseSchema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
@@ -15,7 +16,7 @@ import { resolveProviderModelCompatibility } from '@/providers/catalog/compatibi
 import { resolveProviderConnectionForMachine } from '@/providers/registry/resolve';
 import { readProviderSettingsForCli } from '@/providers/settings/read';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
-import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveCliEngineRegistry } from '@/agent/runtime/registry/engineRegistry';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
@@ -68,25 +69,28 @@ const providerModelId = 'liquid/lfm-3-1.7b:free';
 const providerConnectionId = ProviderConnectionIdSchema.parse('pc_native_review_openrouter');
 const selectedCredential = 'selected-native-review-fixture';
 const machineId = 'fixture-machine';
+const savedSecretId = 'native-review-secret';
+const savedSecretRef = formatSharedSavedSecretRefV1(savedSecretId);
+const savedSecretOwner = resolveAccountSettingsScopeKeyForToken('native-review-fixture');
+const savedSecretContent = sealSavedSecretResourceStoredContentV1({ resourceId: savedSecretId, mode: 'plain',
+  content: { v: 1, name: 'Native review fixture', kind: 'apiKey', value: selectedCredential } });
 
 async function createSavedProviderSnapshot(
   fixture: Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>>,
 ): Promise<ActiveAccountSettingsSnapshot> {
-  const credentialKey = new Uint8Array(32).fill(5);
   const snapshot: ActiveAccountSettingsSnapshot = {
     source: 'network', settingsVersion: 1, loadedAtMs: 1,
-    scopeKey: resolveAccountSettingsScopeKeyForToken('native-review-fixture'),
-    settingsSecretsReadKeys: [credentialKey],
-    settings: accountSettingsParse({ secrets: [{ id: 'native-review-secret', name: 'Native review fixture',
-      encryptedValue: { _isSecretValue: true,
-        encryptedValue: encryptSecretStringV1(selectedCredential, credentialKey, length => new Uint8Array(length).fill(2)) },
-    }] }),
+    scopeKey: savedSecretOwner, settingsSecretsReadKeys: [],
+    settings: accountSettingsParse({}),
+    savedSecretCatalogState: 'ready',
+    savedSecretResources: [{ resourceId: savedSecretId, ownerAccountId: savedSecretOwner, relationship: 'owner', displayName: 'Native review fixture',
+      kind: 'apiKey', revision: 1, materialStatus: 'ready', encryptionMode: 'plain', capabilities: { use: true }, storedContent: savedSecretContent }],
     providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: {
       ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
       connections: [{ v: 1, id: providerConnectionId, source: { kind: 'contribution', contributionKey: 'happier.provider.openrouter/openrouter' },
         role: 'named', displayName: 'OpenRouter fixture', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
       manualModelsByConnectionId: { [providerConnectionId]: [{ id: providerModelId, addedAt: 1 }] },
-      secretBindingsByConnectionId: { [providerConnectionId]: { account: { apiKey: 'native-review-secret' } } },
+      secretBindingsByConnectionId: { [providerConnectionId]: { account: { apiKey: savedSecretRef } } },
     } },
   };
   const registry = fixture.registry.contributes;
@@ -228,7 +232,16 @@ else if (${JSON.stringify(engineId)} === 'roborev') {
   transport.materialize.mockReset().mockRejectedValue(new Error('Explicit Machine login must not acquire an Account'));
   transport.release.mockReset();
   vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => { throw new Error('Unexpected fixture Home request'); }));
-  vi.spyOn(axios, 'get').mockRejectedValue(new Error('Unexpected fixture Home request'));
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    // The launch reads the selected Saved Secret from the Home again before using it.
+    if (usesSavedProvider && new URL(String(url)).pathname === SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1) return { status: 200, data: { resources: [{
+      resourceId: savedSecretId, encryptionMode: 'plain', recipientEnvelope: null, storedContent: savedSecretContent,
+      entry: { ref: savedSecretRef, source: 'shared_resource', relationship: 'owner', name: 'Native review fixture', kind: 'apiKey',
+        ownerAccountId: savedSecretOwner, revision: 1, materialStatus: 'ready',
+        capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+    }] } };
+    throw new Error('Unexpected fixture Home request');
+  });
   vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
     const availability = absentAccountPluginAvailabilityHttpResponse(String(url), body);
     if (availability) return availability;
@@ -286,6 +299,10 @@ else if (${JSON.stringify(engineId)} === 'roborev') {
     const sourceCustody = fixture.registry.readPluginSourceCustody?.(identity.pluginId);
     if (!sourceCustody) throw new Error('Native review source was not admitted');
     const providerSnapshot = usesSavedProvider ? await createSavedProviderSnapshot(fixture) : undefined;
+    if (providerSnapshot) {
+      setActiveAccountSettingsSnapshot(providerSnapshot);
+      onTestFinished(() => resetActiveAccountSettingsSnapshotForTests());
+    }
     bridge = new ExecutionRunHostBridge({ parentProvider: 'codex', cwd: repository.rootPath,
       happyHomeDir: home.directory, machineId, runtimeAccountId: 'fixture-account', resolveAccountSettings: async () => ({}),
       ...(providerSnapshot ? { resolveProvidersFeatureEnabled: () => true, resolveAccountSettingsSnapshot: async () => providerSnapshot } : {}),
