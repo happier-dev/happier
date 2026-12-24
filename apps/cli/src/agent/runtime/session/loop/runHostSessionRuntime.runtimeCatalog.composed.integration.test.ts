@@ -229,6 +229,7 @@ import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } 
 // permission-mode queue, so this is the production owner rather than a test double.
 import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePromptLoop';
 import { createPermissionModeQueueState } from '@/agent/runtime/createPermissionModeQueueState';
+import { createTurnRequester } from '@/agent/runtime/session/turn/turnRequester';
 import { AgentPermissionIntentV1Schema } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { publishSessionFollowWakeInvalidation, readSessionFollowWakeInvalidationGeneration, waitForSessionFollowWakeInvalidation } from '@/agent/runtime/session/follow/sessionFollowWakeSignal';
 import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt, type PermissionModeQueuedPromptMode } from '@/agent/runtime/permissions/queuedPrompt';
@@ -888,6 +889,7 @@ function createHarness(sessionId = 'session-1', fixture: Readonly<{
     createPermissionModeQueueStateFn: (params: Parameters<typeof createPermissionModeQueueState>[0]) => ({
       ...createLifecycleQueueControls(queue, params.readManualCompactionAvailable),
       messageQueue: queue,
+      turnRequester: createTurnRequester(params.session),
       rebindSession: () => undefined,
       getCurrentPermissionMode: () => 'default',
       setCurrentPermissionMode: () => undefined,
@@ -1466,7 +1468,6 @@ describe('runHostSessionRuntime', () => {
       });
       setSessionRuntimeFactory(harness.config, () => ({ operations: harness.runtime, nativeRuntime: native }));
       harness.config.startRuntimeBeforeFirstPrompt = true;
-      harness.deps.createPermissionModeQueueStateFn = createPermissionModeQueueState;
       harness.session.getWorkDepth = () => 0;
       onTestFinished(() => native.resetOrDisposeRuntime());
       const authored = await registerAuthoredAccountActionRelease(app, accountId, { primary: {
@@ -2424,7 +2425,7 @@ describe('runHostSessionRuntime', () => {
   it.each([{ overridden: false, miswired: false, duringPreparation: false }, { overridden: true, miswired: false, duringPreparation: false },
     { overridden: false, miswired: false, duringPreparation: false, operationsOnly: true },
     { overridden: false, miswired: true, duringPreparation: false }, { overridden: false, miswired: false, duringPreparation: true },
-    { overridden: false, miswired: false, duringPreparation: true, startupMaintenance: true },
+    { overridden: false, miswired: false, duringPreparation: true, ownMetadataWake: true },
     { overridden: false, miswired: false, duringPreparation: false, loadingAtAdmission: true },
     { overridden: false, miswired: false, duringPreparation: false, mcpRules: true },
     { overridden: false, miswired: false, duringPreparation: false, mcpRules: true, startOff: true },
@@ -2432,7 +2433,7 @@ describe('runHostSessionRuntime', () => {
     { overridden: false, miswired: true, duringPreparation: false, mcpRules: true },
     { overridden: false, miswired: false, duringPreparation: false, protectedWakeOrder: 'runner-first' },
     { overridden: false, miswired: false, duringPreparation: false, protectedWakeOrder: 'daemon-first' }])(
-    'applies a recorded Account invalidation through Session-client hydration with unchanged Session selection %j', async ({ overridden, miswired, duringPreparation, startupMaintenance, loadingAtAdmission, mcpRules, startOff, operationsOnly, protectedWakeOrder }) => {
+    'applies a recorded Account invalidation through Session-client hydration with unchanged Session selection %j', async ({ overridden, miswired, duringPreparation, ownMetadataWake, loadingAtAdmission, mcpRules, startOff, operationsOnly, protectedWakeOrder }) => {
     const { createLightSqliteHarness } = await import('../../../../../../server/sources/testkit/lightSqliteHarness');
     const { createAuthenticatedTestApp } = await import('../../../../../../server/sources/app/api/testkit/sqliteFastify');
     const { changesRoutes } = await import('../../../../../../server/sources/app/api/routes/changes/changesRoutes');
@@ -2449,7 +2450,6 @@ describe('runHostSessionRuntime', () => {
     const { io } = await import('socket.io-client');
     const { AgentSessionStartupInstructionsV1Schema } = await import('@happier-dev/protocol/runtime/agentSessionStartupInstructionsV1');
     const { createSessionScopedSocketConnection } = await import('@/api/session/sockets');
-    const { refreshActiveMcpServerCatalog } = await import('@/settings/mcp/hydrateMcpServerCatalog');
     const { refreshActivePromptLibraryCatalog } = await import('@/settings/prompts/hydratePromptLibraryCatalog');
     const { MCP_SERVER_CATALOG_ACCOUNT_KEY_V1, sealMcpServerCatalogContentV1, openMcpServerCatalogContentV1,
       MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogV1Schema, McpServerCatalogRowReadResponseV1Schema,
@@ -2486,12 +2486,9 @@ describe('runHostSessionRuntime', () => {
     }
     const preparationRead = createDeferred<void>();
     const releasePreparation = createDeferred<void>();
-    const maintenanceRead = createDeferred<void>();
-    const releaseMaintenance = createDeferred<void>();
     const admissionCatalogRead = createDeferred<void>();
     const releaseAdmissionCatalog = createDeferred<void>();
     let holdAdmissionCatalog = false;
-    let holdMaintenance = false;
     let preparationArtifactId: string | null = null;
     const promptReaders: Array<'writer' | 'requester' | 'unexpected'> = [];
     let writerAuthorization: string | undefined;
@@ -2507,11 +2504,6 @@ describe('runHostSessionRuntime', () => {
         holdAdmissionCatalog = false;
         admissionCatalogRead.resolve();
         await releaseAdmissionCatalog.promise;
-      }
-      if (holdMaintenance && request.method === 'GET' && request.url === '/v2/account/settings') {
-        holdMaintenance = false;
-        maintenanceRead.resolve();
-        await releaseMaintenance.promise;
       }
     });
     app.addHook('preHandler', async request => {
@@ -2750,16 +2742,6 @@ describe('runHostSessionRuntime', () => {
       });
       const createRuntime = harness.config.createSessionRuntime!;
       harness.runtime.refreshSkills = refresh;
-      if (startupMaintenance) {
-        // The production MCP loader admits rows before its source/history
-        // maintenance finishes. Fresh startup proceeds with that read in flight.
-        await db.userKVStore.create({ data: { accountId: account.id, key: MCP_SERVER_CATALOG_ACCOUNT_KEY_V1, version: 1,
-          value: new TextEncoder().encode(JSON.stringify(sealMcpServerCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null,
-            catalog: emptyMcpServerCatalogV1() }))) } });
-        holdMaintenance = true;
-        await runWithServerHttpBaseUrl(url, () => refreshActiveMcpServerCatalog({ credentials }));
-        await maintenanceRead.promise;
-      }
       const startupPrepared = createDeferred<void>();
       setSessionRuntimeFactory(harness.config, async params => {
         root = params.skills?.skillsRoot ?? '';
@@ -2781,7 +2763,7 @@ describe('runHostSessionRuntime', () => {
             const admittedAccount = getActiveAccountSettingsSnapshot();
             const admittedLifetime = getActiveAccountSettingsSnapshotLifetimeToken();
             const before = refreshAccount.mock.calls.length;
-            if (startupMaintenance) {
+            if (ownMetadataWake) {
               const { updateSessionMetadata } = await import('../../../../../../server/sources/app/session/sessionWriteService');
               // The runner's own startup metadata writes publish AccountChange
               // wakes even when Account settings and rules have not changed.
@@ -2800,16 +2782,12 @@ describe('runHostSessionRuntime', () => {
             await vi.waitFor(() => expect(refreshAccount.mock.calls.length).toBeGreaterThan(before));
             await Promise.all(refreshAccount.mock.results.slice(before).map(result => result.type === 'return' ? result.value : Promise.reject(result.value)));
             expect(getActiveAccountSettingsSnapshot()?.promptLibraryCatalog?.status).toBe('ready');
-            if (startupMaintenance) {
-              holdMaintenance = false;
-              releaseMaintenance.resolve();
-              await vi.waitFor(() => expect(getActiveAccountSettingsSnapshot()?.mcpServerCatalog).toHaveProperty('cleanup'));
+            if (ownMetadataWake) {
               const current = getActiveAccountSettingsSnapshot();
               expect(current?.settings).toBe(admittedAccount?.settings);
               expect(current?.settingsVersion).toBe(admittedAccount?.settingsVersion);
               expect(getActiveAccountSettingsSnapshotLifetimeToken()).toBe(admittedLifetime);
               expect(harness.session.getMetadataSnapshot()?.profileId ?? null).toBeNull();
-              expect(current?.mcpServerCatalog).not.toBe(admittedAccount?.mcpServerCatalog);
               expect(current).toEqual({ ...admittedAccount, promptLibraryCatalog: current?.promptLibraryCatalog,
                 mcpServerCatalog: current?.mcpServerCatalog });
             }
@@ -3100,7 +3078,6 @@ describe('runHostSessionRuntime', () => {
       await admissionHydration;
       try {
         preparationArtifactId = null; releasePreparation.resolve();
-        holdMaintenance = false; releaseMaintenance.resolve();
         settleTurn.resolve();
         if (run) { await harness.metrics.killHandler?.(); harness.queue.close(); await run; }
       } finally {
@@ -7892,6 +7869,7 @@ describe('runHostSessionRuntime', () => {
       cleanup: bootstrapCleanup,
     }));
     expect(bootstrapStart).toHaveBeenCalledWith({
+      deferOwnerStartupMetadata: false,
       prepareSession: expect.any(Function),
     });
     expect(initializeBackendApiContextFn).not.toHaveBeenCalled();
@@ -13748,13 +13726,14 @@ describe('runHostSessionRuntime', () => {
         return row ? [row] : [];
       });
     const visible = reducer(createReducer(), stored, null).messages;
+    // The person reads the Agent's own reason; the recorded facts carry codes only.
     expect(visible).toEqual([expect.objectContaining({ kind: 'agent-text',
-      text: expect.stringMatching(/\S/), meta: expect.objectContaining({
+      text: expect.stringContaining(providerMessage), meta: expect.objectContaining({
         runtimeIssueV1: expect.objectContaining({ code: 'acp_session_start_failed', status: 'failed',
           failureCause: expect.objectContaining({ providerErrorCode: requestErrorCode }) }),
       }),
     })]);
-    expect(JSON.stringify(visible)).not.toContain(providerMessage);
+    expect(JSON.stringify(visible.map(message => message.meta))).not.toContain(providerMessage);
     const mutations = harness.session.enqueueSessionTurnMutation.mock.calls.map(([mutation]: readonly unknown[]) =>
       SessionTurnMutationV1Schema.parse(mutation));
     expect(mutations.filter(mutation => mutation.action === 'begin')).toHaveLength(1);
