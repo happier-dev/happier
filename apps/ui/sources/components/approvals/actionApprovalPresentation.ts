@@ -1,3 +1,6 @@
+import { USAGE_COACH_APPLY_ACTION_ID, USAGE_COACH_UNDO_ACTION_ID } from '@happier-dev/protocol/usage/usageActionIdsV1';
+import { readUsageCoachReviewFacts } from '@happier-dev/protocol/usage/coach/coachRemedy';
+import { ReachRulesChangeV1Schema } from '@happier-dev/protocol/reach/reachRulesChangeV1';
 import { USAGE_PRIVATE_RECAP_ACTION_IDS, USAGE_PUBLIC_RECAP_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { USAGE_SOURCE_CONSENT_SET_ACTION_ID, USAGE_SOURCE_STOP_ACTION_ID } from '@happier-dev/protocol/usage/usageSourcesActionIdsV1';
 import { CurrentUiContextCommandInvokeOutputSchema, getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -254,6 +257,20 @@ function readUsageRecapTitle(input: ActionApprovalPresentationInput): string | n
     return titles ? t(titles[fact('costs') === 'approvals.usageReview.recapCostsShown' ? 1 : 0]) : null;
 }
 
+/** A Coach fix, and its Undo, say what they change in the words of the Coach button; a change without such words keeps the Action's title. */
+function readUsageCoachChangeTitle(input: ActionApprovalPresentationInput): string | null {
+    if (input.actionId !== USAGE_COACH_APPLY_ACTION_ID && input.actionId !== USAGE_COACH_UNDO_ACTION_ID) return null;
+    const spec = getActionSpec(input.actionId);
+    // A settled request already holds its reviewed facts; an open one still holds the references they come from.
+    const facts = readRecord(spec.inputSchema.safeParse(input.actionArgs).success
+        ? spec.approvalPresentation?.projectInput?.(input.actionArgs, readUsageCoachReviewFacts(input.preview)) : input.actionArgs);
+    const where = ReachRulesChangeV1Schema.safeParse(facts.where).data;
+    const states = new Set(where?.kind === 'write' ? [where.write.state] : where?.rules.map(rule => rule.enabled ? 'on' : 'off'));
+    if (states.size === 1 && !states.has('inherit')) return t(states.has('on') ? 'usage.board.coach.apply_mcp_on' : 'usage.board.coach.apply_mcp_off');
+    if (facts.modelId !== undefined) return t('usage.board.coach.apply_model');
+    return facts.agentTarget !== undefined ? t('usage.board.coach.apply_prepared_session') : null;
+}
+
 /** A page step names the field, button, link or page it is for ("Fill in Name") and what it enters, in the transcript's own words. */
 function readBrowserStepTitle(input: ActionApprovalPresentationInput): Readonly<{ source: string; entered: string | null }> | null {
     if (!input.actionId.startsWith('browser.automation.')) return null;
@@ -427,7 +444,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     const usageConsent = spec.id === USAGE_SOURCE_CONSENT_SET_ACTION_ID ? readRecord(input.actionArgs) : {};
     const usageConsentTitle = usageConsent.enabled === true || usageConsent.collection === 'starts' ? t('approvals.usageReview.allowTitle')
         : usageConsent.enabled === false || usageConsent.collection === 'stops_keeping_history' ? resolveActionTitle(USAGE_SOURCE_STOP_ACTION_ID, getActionSpec(USAGE_SOURCE_STOP_ACTION_ID)) : null;
-    const titleSource = botDraftTitle ?? pluginUpdateTitle ?? usageConsentTitle ?? readUsageRecapTitle(input) ?? browserStep?.source ?? (roleIdentity || !english ? resolveActionTitle(spec.id, spec) : spec.title);
+    const titleSource = botDraftTitle ?? pluginUpdateTitle ?? usageConsentTitle ?? readUsageRecapTitle(input) ?? readUsageCoachChangeTitle(input) ?? browserStep?.source ?? (roleIdentity || !english ? resolveActionTitle(spec.id, spec) : spec.title);
     const widgetPresentation = readWidgetApprovalPresentationV1(input.preview);
     const teamCredentialSources = readTeamCredentialApprovalSources(input.preview);
     const spawnCredentialSuffix = spec.id === SESSION_SPAWN_NEW_ACTION_ID_V1

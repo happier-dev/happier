@@ -4,6 +4,7 @@ import { installApprovalCommonModuleMocks } from './approvalsTestHelpers';
 import { describeApprovalActionFields, describeApprovalRequestFields } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { settleApprovalRequestActionArgs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { renderHook, renderScreen } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 
@@ -164,6 +165,28 @@ describe('usage approvals', () => {
         const stop = await renderReview(consent, { ...input, enabled: false });
         await settled(() => expect(stop.getTextContent()).toContain('Stops. Usage already collected stays.'));
         expect(stop.getTextContent()).not.toContain('already there');
+    });
+
+    it('titles a Coach fix and its Undo with what they change, open or settled', () => {
+        const query = normalizeUsageQuery({ period: { startMs: 100, endMs: 200 } });
+        const reference = { query, evidenceKey: 'finding-1' };
+        const target = { t: 'allMachines' as const };
+        const title = (actionId: string, actionArgs: unknown, preview?: unknown) => {
+            const settled = settleApprovalRequestActionArgs({ v: 1, status: 'open', actionId, actionArgs, preview } as never);
+            const [open, after] = [[actionArgs, preview], [settled, undefined]].map(([args, facts]) =>
+                presentActionApproval({ actionId, actionArgs: args, preview: facts, kind: 'request' } as never).title);
+            expect(after).toBe(open);
+            return open;
+        };
+        const mcp = (enabled: boolean) => ({ usageCoachRemedy: { kind: 'mcp_binding', bindingId: 'binding', serverId: 'docs', target, enabled, expectedRevision: 1 } });
+        expect(title('usage.coach.apply', reference, mcp(false))).toBe('Turn off MCP server');
+        expect(title('usage.coach.apply', reference, mcp(true))).toBe('Turn on MCP server');
+        expect(title('usage.coach.apply', reference, { usageCoachRemedy: { kind: 'model', sessionId: 'session', modelId: 'small' } })).toBe('Switch model');
+        // Undo keeps the rules it put back.
+        const restored = { ...reference, serverId: 'docs', where: { kind: 'replace', rules: [{ target, enabled: true }] } };
+        expect(presentActionApproval({ actionId: 'usage.coach.undo', actionArgs: restored, kind: 'request' } as never).title).toBe('Turn on MCP server');
+        // Without the recorded fix there is no change to name.
+        expect(title('usage.coach.apply', reference)).toBe('Apply a Coach remedy');
     });
 
     it('names the source a deletion empties by its Agent and folder, without storing the folder', async () => {
