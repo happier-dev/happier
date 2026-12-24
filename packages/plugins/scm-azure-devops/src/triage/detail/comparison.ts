@@ -54,6 +54,8 @@ export async function readAzureComparison(input: Readonly<{
   repository: string;
   row: AzurePullRequestRow;
   revision: Revision;
+  /** The entry's own link: a Review's findings are matched to the pull request by it. */
+  url: string | undefined;
 }>, dependencies: AzureDetailReadDependenciesV1): Promise<AzureIterationChangesResultV1> {
   const { address, revision, row } = input;
   const iterations = await readAzureIterationObservation(address, dependencies);
@@ -95,7 +97,7 @@ export async function readAzureComparison(input: Readonly<{
       kind: 'changedFiles' as const, rows: [...included], omittedRowCount: missing, projectionTruncated: missing > 0,
       comparison: {
         locator: { providerId: AZURE_DEVOPS_SCM_HOSTING_PROVIDER_LOCAL_ID, repository: input.repository, number: row.pullRequestId },
-        ...(row.title ? { title: row.title } : {}),
+        ...(input.url ? { url: input.url } : {}), ...(row.title ? { title: row.title } : {}),
         beforeOid, ...revision, totalFileCount: files.length + omitted, enumeratedFileCount: included.length,
         freshness: 'current' as const, inventory: missing > 0 ? 'incomplete' as const : 'complete' as const,
         content: rows.length > 0 ? 'incomplete' as const : 'complete' as const, reasons: [],

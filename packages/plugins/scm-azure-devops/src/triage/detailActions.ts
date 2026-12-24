@@ -39,6 +39,7 @@ import {
 import { createAzureSourceFailure, projectAzureSourceFailure } from './failureProjection.js';
 import { toAzureTransport } from './invocation.js';
 import { parseAzureEntryLocalRef } from './localRef.js';
+import { projectAzurePullRequestLocator } from './observation.js';
 import {
   authorizeClient,
   readAzurePullRequestLocatorRoute,
@@ -418,6 +419,7 @@ export async function listAzureDevOpsIterationChanges(
     }
     return await readAzureComparison({
       address: authorized.address, repository, row: proof.row, revision: comparison,
+      url: projectAzurePullRequestLocator(repository, proof.scope.repository.webUrl, String(proof.row.pullRequestId)).webUrl,
     }, authorized.dependencies);
   }
   const { iterationId } = parsed.data;

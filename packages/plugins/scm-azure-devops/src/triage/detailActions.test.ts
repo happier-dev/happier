@@ -146,6 +146,7 @@ function harness(respond: (url: string) => Route | undefined) {
                   id: REPOSITORY_ID,
                   name: 'checkout',
                   project: { id: PROJECT_ID, name: 'Payments' },
+                  webUrl: 'https://dev.azure.com/acme/Payments/_git/checkout',
                 },
                 title: 'Tighten the completion gate',
                 status: 'active',
@@ -399,7 +400,8 @@ describe('Azure iteration changes plane', () => {
     const locator = { providerId: 'azure-devops', repository: 'acme/Payments/checkout', number: PULL_REQUEST_ID };
     expect(await read(pinned)).toMatchObject({
       kind: 'changedFiles', rows: [{ path: 'src/a.ts', status: 'modified' }, { path: 'src/b.ts', status: 'added' }],
-      comparison: { locator, ...pinned, beforeOid: 'b'.repeat(40), totalFileCount: 2, enumeratedFileCount: 2,
+      comparison: { locator, ...pinned, url: `https://dev.azure.com/acme/Payments/_git/checkout/pullrequest/${PULL_REQUEST_ID}`,
+        beforeOid: 'b'.repeat(40), totalFileCount: 2, enumeratedFileCount: 2,
         freshness: 'current', inventory: 'complete', content: 'incomplete' },
     });
     expect(await read('head')).toEqual({ kind: 'pullRequestHead', locator, headOid: 'a'.repeat(40) });
