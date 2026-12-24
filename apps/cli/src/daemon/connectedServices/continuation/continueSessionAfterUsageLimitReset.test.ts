@@ -423,6 +423,28 @@ describe('continueSessionAfterUsageLimitReset', () => {
       expect(admitted).not.toHaveBeenCalled();
     });
 
+    // Home restarts or misses the Session for a moment, just when the continuation looks whose turn stopped.
+    it.each([
+      ['the owner\u2019s turn, unreachable Home', ownerAccountId, 503],
+      ['the owner\u2019s turn, Session not found', ownerAccountId, 404],
+      ['another person\u2019s turn, Session not found', guestAccountId, 404],
+    ] as const)('goes on at the next try after one failed read: %s', async (_case, accountId, status) => {
+      const input = fixture({}, [storedInput(accountId)]);
+      http.post.mockImplementation(async (_url, body) => ({ status: 200, data: body.deliveryMode === 'queued_user_input_only'
+        ? { didWrite: false, terminal: false, suppressed: true } : { didWrite: true, terminal: false } }));
+      const read = http.get.getMockImplementation()!;
+      let failed = false;
+      http.get.mockImplementation(async (url: string) => {
+        if (failed || !new URL(url).pathname.endsWith(`/v2/sessions/${sessionId}`)) return read(url);
+        failed = true;
+        return { status, data: { error: 'Session not found' } };
+      });
+      await expect(continueSessionAfterUsageLimitReset(input)).rejects.toThrow();
+      expect(failed).toBe(true);
+      expect(http.post).not.toHaveBeenCalled();
+      expect(await continueSessionAfterUsageLimitReset(input)).toEqual({ status: 'continued' });
+    });
+
     it('keeps the owner as the sender of the message it goes on with, also after a guest typed', async () => {
       const input = fixture({}, [storedInput(ownerAccountId)]);
       const answer = http.get.getMockImplementation()!;

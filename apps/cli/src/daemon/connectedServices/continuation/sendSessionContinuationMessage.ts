@@ -33,6 +33,13 @@ type ContinuedTurnRequester =
   | Readonly<{ kind: 'other'; accountId: string; attribution: ActionRequestAttributionV1 }>
   | Readonly<{ kind: 'unknown' }>;
 
+/** A Session its Home doesn't show now says nothing about whom the turn worked for: the recovery tries again. */
+async function openContinuedSession({ credentials, idOrPrefix }: SendParams) {
+  const session = await resolveSessionTransportContext({ reason: 'session-control', credentials, idOrPrefix, exact: true });
+  if (!session.ok) throw new Error(`continued_turn_session_unavailable:${session.code}`);
+  return session;
+}
+
 type LatestTurn = Readonly<{ projection: SessionTurnsProjectionV1; turn: SessionTurnV1 }>;
 
 /** The inputs the Session's latest turn worked on, as its Home recorded them. */
@@ -56,11 +63,10 @@ async function readLatestTurnInputs(token: string, sessionId: string, { projecti
  * Whom a failed turn without a person's message worked for: a background Run, a Workflow step or a turn the
  * Agent started. The Session's process says it on the row that closes the turn; no name there is its own Account.
  */
-async function readFailedTurnRequester({ credentials, idOrPrefix: sessionId, canAdmitPendingInput }: SendParams, turn: SessionTurnV1,
+async function readFailedTurnRequester(params: SendParams, turn: SessionTurnV1,
   ownAccountId: string | null, readRequester: (input: SessionMessageV1) => Promise<ContinuedTurnRequester>): Promise<ContinuedTurnRequester> {
-  const { token } = credentials;
-  const session = await resolveSessionTransportContext({ reason: 'session-control', credentials, idOrPrefix: sessionId, exact: true });
-  if (!session.ok) return { kind: 'unknown' };
+  const { credentials: { token }, idOrPrefix: sessionId, canAdmitPendingInput } = params;
+  const session = await openContinuedSession(params);
   const { turnId, agentTurnId } = turn;
   const readRow = async (localId: string): Promise<SessionMessageV1 | null> => {
     const lookup = await findTranscriptEncryptedMessageByLocalIdV2({ token, serverUrl: resolveServerHttpBaseUrl(), sessionId, localId });
@@ -111,8 +117,7 @@ async function readContinuedTurnRequester(params: SendParams): Promise<Continued
     if (messageRole !== 'user') return { kind: 'unknown' };
     const authorAccountId = deriveSessionMessageAuthorAccountIdV1({ messageRole, inputAdmissionReceipt });
     if (!inputAdmissionReceipt || (authorAccountId && authorAccountId === ownAccountId)) return { kind: 'owner' };
-    const session = await resolveSessionTransportContext({ reason: 'session-control', credentials, idOrPrefix: sessionId, exact: true });
-    if (!session.ok) return { kind: 'unknown' };
+    const session = await openContinuedSession(params);
     const serverId = authorAccountId ? await readHomeIdentity(token) : null;
     const persona = serverId ? { serverId, sessionId } : null;
     const attribution = deriveSessionInputActionRequestAttributionV1({ requestRef: input.localId ?? null, persona, messageRole,
@@ -133,8 +138,7 @@ async function readContinuedTurnRequester(params: SendParams): Promise<Continued
   // A turn several people worked on has no single requester.
   if (!first || !others.every(samePerson)) return { kind: 'unknown' };
   if (first.kind !== 'owner') return first;
-  const session = await resolveSessionTransportContext({ reason: 'session-control', credentials, idOrPrefix: sessionId, exact: true });
-  if (!session.ok) return { kind: 'unknown' };
+  const session = await openContinuedSession(params);
   // Work of the owner that nobody typed may have run with another person's limits (`turnRequester.ts`).
   return messages.every(({ localId, inputAdmissionReceipt, content }) => keepsItsSender({ localId, inputAdmissionReceipt,
     meta: readRecordProperty(openSessionMessageContent({ ...session, content }), 'meta') }, ownAccountId))
