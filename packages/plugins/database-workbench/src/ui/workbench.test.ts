@@ -10,6 +10,40 @@ import { workbenchTargetKey, createWorkbenchInstance } from './workbench.js';
 const descriptor = createDatabaseDescriptorV1Fixture();
 const targetKey = workbenchTargetKey(descriptor.target);
 
+it('shows the rows on Try again after both of a table\'s reads failed', async () => {
+    const relation = { schema: 'public', name: 'items' };
+    const columns = [{ name: 'id', nativeType: 'bigint', semanticType: 'integer', nullable: false, generated: false }] as const;
+    let online = false;
+    const client: WorkbenchClient = {
+        targets: async () => { throw new Error('Selected targets must not rediscover'); },
+        operation: async (input): Promise<DatabaseOperationResultV1> => {
+            if (!online) throw new Error('The computer is offline');
+            if (input.operation === 'relation.structure') return { ok: true, operation: input.operation, structure: { relation, kind: 'table',
+                columns: [...columns], primaryKey: ['id'], indexes: [], foreignKeys: [], capabilities: [] } };
+            if (input.operation !== 'rows.read') throw new Error('Unexpected operation');
+            const cell = { type: 'integer', value: '1' } as const;
+            return { ok: true, operation: input.operation, result: { columns: [...columns],
+                rows: [{ cells: [cell], identity: { key: [{ column: 'id', value: cell }] } }], completeness: { complete: true } } };
+        },
+        access: async () => ({ setBy: 'machine', agentAccess: 'read', access: { canRead: true, canWrite: false } }),
+        subscribeOwnWrites: () => () => {},
+        navigate: async () => {}, openRoot: async () => {}, setUnsavedChanges: async () => {}, presentDeviceStorageError(error) { throw error; },
+    };
+    const location: WorkbenchLocation = { targetKey, relation, mode: 'data', sort: [], columns: ['id'], page: { rows: 40, offset: 0 }, fkTrail: [] };
+    const instance = createWorkbenchInstance({ client, scope: { kind: 'catalog' }, location, selectedTarget: descriptor,
+        cataloguePageRows: 40, statementRanges: () => [], consoleStorage: () => ({ read: async () => null, write: async () => {} }) });
+    const page = instance.page(location);
+    const unsubscribe = page.subscribe(() => {});
+    try {
+        await page.demand();
+        expect(page.get().status).toBe('failed');
+        online = true;
+        page.refresh();
+        await page.demand();
+        expect(page.get()).toMatchObject({ status: 'ready', data: { rows: [{ cells: [{ value: '1' }] }] } });
+    } finally { unsubscribe(); instance.close(); }
+});
+
 it('retains opened pages across switches and only reads on new demand, Refresh or a matching write', async () => {
     const relation = { schema: 'public', name: 'items' };
     const structure: DatabaseRelationStructureV1 = { relation, kind: 'table',

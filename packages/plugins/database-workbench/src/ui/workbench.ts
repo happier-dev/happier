@@ -395,7 +395,7 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
             return resource(key(['page', location.targetKey, relation, location.conditions, location.sort, location.columns, location.page]), async signal => {
                 const detail = structure(location.targetKey, relation);
                 const [metadataDemand, page] = await Promise.allSettled([
-                    detail.demand(),
+                    detail.demandAnswer(),
                     client.operation({ operation: 'rows.read', target: target(location.targetKey).target, relation,
                         columns: [...location.columns], order: [...location.sort], ...(location.conditions ? { filter: location.conditions } : {}),
                         page: { rows: location.page.rows, ...(location.page.continuation ? { continuation: location.page.continuation } : {}) } }, signal),

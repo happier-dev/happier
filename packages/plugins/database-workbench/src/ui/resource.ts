@@ -68,6 +68,11 @@ export function createResource<T>(load: (signal: AbortSignal) => Promise<T>, equ
             return () => { observers.delete(listener); };
         },
         demand,
+        /** Reuses an answer or a running request, and asks again after a failure. */
+        demandAnswer(): Promise<void> {
+            if (state.status === 'failed' && !pending) request = undefined;
+            return demand();
+        },
         holdForWrite() {
             if (state.data === undefined) return;
             const previousRequest = request;
