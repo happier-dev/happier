@@ -1,5 +1,6 @@
 import { formatMcpToolWireNameV1, sanitizeOpenCodeStyleMcpName as sanitizeOpenCodeMcpName } from '@happier-dev/plugin-sdk/agents/runtime';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { SESSION_CAPABILITY_NOTICE_SIDECAR_KEY } from '@happier-dev/plugin-sdk/sessions';
 import { projectOpenCodeServerError } from './formatOpenCodeServerPromptErrorMessage.js';
 import { createHash } from 'node:crypto';
 
@@ -215,6 +216,7 @@ export async function registerOpenCodeMcpServers(params: Readonly<{
   }
   const registrations = params.mcpProjection.registrations;
   const registeredServers: OpenCodeRegisteredMcpServer[] = [];
+  const failedNames: string[] = [];
   // The open-request MCP record is optional, including for detached Runs.
   // Only an explicitly supplied Happier bridge establishes this dependency.
   let requiredHappier: OpenCodeMcpRegistrationResult['requiredHappier'] =
@@ -272,6 +274,8 @@ export async function registerOpenCodeMcpServers(params: Readonly<{
       }
       if (registration.originalName === 'happier') {
         requiredHappier = { status: 'failed', error };
+      } else {
+        failedNames.push(registration.originalName);
       }
       params.ctx.logger.debug(
         registration.originalName === 'happier'
@@ -293,6 +297,18 @@ export async function registerOpenCodeMcpServers(params: Readonly<{
     await registerWave(registrations.slice(0, requiredIndex));
     await registerWave([registrations[requiredIndex]!]);
     await registerWave(registrations.slice(requiredIndex + 1));
+  }
+  if (failedNames.length > 0) {
+    // The native reason can carry the launch configuration, so only the servers are named.
+    void params.ctx.sessions?.current.transcripts?.publishSessionEvent({
+      type: 'message',
+      message: failedNames.map(name => `${name} couldn't start`).join('\n'),
+      [SESSION_CAPABILITY_NOTICE_SIDECAR_KEY]: { v: 1,
+        items: failedNames.map(name => ({ kind: 'mcp_server', name, code: 'mcp_server_start_failed' })) },
+    }).catch((error: unknown) => {
+      params.ctx.logger.warn('[OpenCodeServer] Could not say in the Session which MCP servers failed to start',
+        { error: projectOpenCodeServerError(error) });
+    });
   }
   return Object.freeze({
     requiredHappier: Object.freeze(requiredHappier),

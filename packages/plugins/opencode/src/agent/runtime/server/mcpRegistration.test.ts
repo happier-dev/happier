@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
+import { SESSION_CAPABILITY_NOTICE_SIDECAR_KEY } from '@happier-dev/plugin-sdk/sessions';
 import { projectSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions';
 import { createHappierMcpToolNamingResolver } from '../../../../../../../apps/cli/src/mcp/runtime/projectMcpToolNames';
 
@@ -290,6 +291,21 @@ describe('registerOpenCodeMcpServers', () => {
       requiredHappier: { status: 'failed', error: requiredError },
       registeredServers: [],
     });
+  });
+
+  it('says in the Session which server could not start, without the native reason', async () => {
+    const harness = createRegistrationHarness();
+    const publishSessionEvent = vi.fn(async () => undefined);
+    harness.mcpAdd.mockImplementation(async ({ name }) => name === projected('docs')
+      ? { status: 'failed', error: 'Request timed out; Authorization: Bearer diagnostic-secret' } : { status: 'connected' });
+    await registerOpenCodeMcpServers({
+      ctx: { ...harness.ctx, sessions: { current: { transcripts: { publishSessionEvent } } } } as unknown as OpenCodeRuntimeContext,
+      client: harness.client, directory: '/repo',
+      mcpProjection: projection({ happier: { command: '/fixture' }, docs: { command: '/docs' }, notes: { command: '/notes' } }),
+    });
+    expect(publishSessionEvent).toHaveBeenCalledTimes(1);
+    expect(publishSessionEvent).toHaveBeenCalledWith({ type: 'message', message: "docs couldn't start",
+      [SESSION_CAPABILITY_NOTICE_SIDECAR_KEY]: { v: 1, items: [{ kind: 'mcp_server', name: 'docs', code: 'mcp_server_start_failed' }] } });
   });
 
   it('reports an HTTP-200 non-connected Happier status as a required failure', async () => {
