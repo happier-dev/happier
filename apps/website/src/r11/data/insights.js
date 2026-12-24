@@ -975,7 +975,7 @@ export default {
         flip: true,
         eyebrow: 'Trends and breakdowns',
         title: 'Trends and click-to-filter breakdowns',
-        text: 'Inspect event counts and unique actors over an hour, a day, a week, or a month. Tap any path, referrer, event name, or custom property row to cross-filter the view with clear filter pills, ask an Agent in Side Chat with the current view and selection attached, or share a governed Data View on a Board.',
+        text: 'Inspect event counts and unique actors over an hour, a day, a week, or a month. Tap any path, referrer, event name, or custom property row to cross-filter the view with clear filter pills, ask an Agent about exactly what you are looking at, or put the view on a Board.',
         points: [
           'One filter per dimension; press another row to swap it',
           'Filters live in the link, so a teammate opens the same view',
@@ -1014,7 +1014,7 @@ export default {
         text: 'When a release brings slower routes or lower conversion, you never copy numbers into a chat. An armed regression Workflow—or your own tap—starts a diagnosis Session with the before-and-after windows, release receipt, and <a href="/features/telemetry">Telemetry</a> errors attached so Claude Code, Codex, or Antigravity can inspect the evidence and propose a fix.',
         points: [
           'The deploy window, event shifts and commits come attached',
-          'Backtest a metric threshold, change or unusual range, and send an authorized frozen snapshot on schedule or on change',
+          'Try an alert against past data before you switch it on, and send a snapshot on a schedule or when a number moves',
           'Agents read the same numbers you see, through the same Actions',
           'Any code change, rollback, or deploy waits for your review and approval',
         ],

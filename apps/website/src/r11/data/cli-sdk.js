@@ -146,7 +146,7 @@ happier workflow run wait \\
     text: 'Add Happier as an MCP server and your editor’s agent can list your sessions, message them and wait for the answer, start a review or a delegated run, decide approvals, or find and run any Action you’ve enabled.',
     points: [
       '<strong>Any stdio MCP client.</strong> Cursor, Claude Desktop, Claude Code, Codex, VS Code or your own agent.',
-      '<strong>Connect an assistant.</strong> Use your Home’s MCP address with Claude, ChatGPT or another MCP client through OAuth or an API token. Choose Read only, Limited or Full scope and approvals, add the Happier control Skill, edit or revoke the connection anytime, and opt into encrypted content through an eligible online Machine.',
+      '<strong>Connect an assistant.</strong> Use your Home’s MCP address with Claude, ChatGPT or another MCP client with a sign-in or an API token. Choose Read only, Limited or Full access, add the Happier control Skill so it knows its way around, and revoke it whenever you like. Encrypted Sessions open through a computer of yours that is online.',
       '<strong>You choose the tools.</strong> Expose an Action as a named tool, or keep it discoverable only.',
       '<strong>Same approvals.</strong> An Action set to Ask first still waits for you.',
       '<strong>Code Mode.</strong> Agents can run one short script across your MCP servers and Actions with <code>happier tools run</code>. <a class="ed-inline-link" href="/features/plugins#code-mode">How Code Mode works →</a>',

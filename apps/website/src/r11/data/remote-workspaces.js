@@ -546,7 +546,7 @@ export default {
         {
           icon: 'terminal',
           title: 'Workers, placement and command queue',
-          text: 'Choose shared or isolated worktrees on allowed local or remote Machines, inspect where a command will run, send builds and tests to synced worker copies, and sync or return the result cleanly.',
+          text: 'Give each worker its own worktree or let them share one, on any Machine you allow. Send builds and tests to a faster computer; the result comes back to your folder.',
         },
         {
           icon: 'folder',

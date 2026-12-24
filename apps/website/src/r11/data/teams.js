@@ -1583,10 +1583,10 @@ export default {
         { mark: 'hetzner', title: 'Hetzner, DigitalOcean, Fly & Docker', text: 'Back Team Machine presets with your own cloud accounts or Docker hosts.', href: '/features/servers' },
         { icon: 'key', title: 'mTLS sign-in', text: 'Authenticate zero-trust networks via client certificates (SAN email or UPN).' },
         { icon: 'workflow', title: 'Unattended Team CI tokens', text: 'Renew Team API tokens cleanly for CI pipelines without manual rotation.', href: '/features/workflows' },
-        { icon: 'subagents', title: 'Shared Task contributions', text: 'Join a shared Task from your own Session or Crew, choose what the lead can see, or send only a report with selected evidence.' },
-        { icon: 'apps', title: 'Team-owned reusable setup', text: 'Create Team-owned Roles, Presets and other reusable items, browse Yours, From Team and Shared, copy with dependencies, and keep Project sources and defaults when a teammate leaves.' },
+        { icon: 'subagents', title: 'Shared Task contributions', text: 'Work on a shared Task from your own Session or Crew. You choose whether the lead sees the work or only your report.' },
+        { icon: 'apps', title: 'Team-owned reusable setup', text: 'Give the Team its own Roles, Presets and Workflows. Everyone starts from the same setup, and it stays when someone leaves.' },
         { icon: 'clock', title: 'Usage & access-log retention', text: '90 days of detailed usage history and public-link access logs, then daily rollups.' },
-        { icon: 'check', title: 'Simple Team pricing & cloud hours', text: 'Self-hosted Teams are free; paid Cloud Team seats include 30 standard cloud hours per month (preview, may change), selectable by Personal or Team with admin usage and cost visibility without private Session contents.', href: '/plans' },
+        { icon: 'check', title: 'Cloud hours in every seat', text: 'Each paid seat includes 30 standard cloud computer hours a month (preview, may change). Admins see hours and cost, never what a private Session says.', href: '/plans' },
       ],
     },
 

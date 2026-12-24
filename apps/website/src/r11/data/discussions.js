@@ -864,7 +864,7 @@ export default {
         { icon: 'chat', href: '/features/agents', title: 'Start from any Session answer', text: 'Click Discuss on any committed answer; the Discussion outlives the source Session.' },
         { icon: 'file', title: 'Files-only messages up to 512 MiB', text: 'Drop a log bundle or screenshot without writing a word; encrypted under the room key.' },
         { icon: 'chat', title: 'Emoji, stickers and reactions', text: 'Use shortcodes or the expression picker to post emoji and stickers. React to a message with an emoji.' },
-        { icon: 'workflow', href: '/features/workflows', title: 'From Discussion to Workflow', text: 'Invite a Crew or ask a specialist, agree on a brief, launch the chosen Workflow, and return the decision and permitted evidence to the Discussion.' },
+        { icon: 'workflow', href: '/features/workflows', title: 'From Discussion to Workflow', text: 'Bring in a Crew or a specialist, agree on what to do, and start it from the room. The result comes back to the same Discussion.' },
         { icon: 'image', title: 'Agents attach files they created', text: 'Agents can attach generated reports, diffs, or diagrams directly to their replies.' },
         { icon: 'issue', href: '/features/issues', title: 'Attach Tasks from Triage', text: 'Reference exact GitHub, Linear, or Happier Task entries right inside the composer.' },
         { icon: 'machines', title: 'Sleeping machines stay asleep', text: 'Opening a room never wakes a sleeping machine or resumes a stopped Session by surprise.' },

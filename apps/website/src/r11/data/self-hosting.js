@@ -1044,7 +1044,7 @@ export default {
         ],
         [
           'How do backups and moving to a new server work?',
-          '<code>happier home backup</code> writes a verified archive, <code>happier home restore</code> rolls back if anything fails, and <code>happier home relocate</code> moves your Home to a new server. Operators can run scoped remote maintenance from the Home or authorized SSH, and capacity gates still let existing customers manage or restore service. Personal Home local data can stay unencrypted on disk for local search; for encrypted off-site backups with customer-held recovery material, see <a href="/plans#addons">Backup Vault</a>.',
+          '<code>happier home backup</code> writes a verified archive, <code>happier home restore</code> rolls back if anything fails, and <code>happier home relocate</code> moves your Home to a new server. Personal Home local data can stay unencrypted on disk for local search; for encrypted off-site backups with customer-held recovery material, see <a href="/plans#addons">Backup Vault</a>.',
         ],
         [
           'Can I move a light stack to the full server?',

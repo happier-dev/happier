@@ -1234,7 +1234,7 @@ export default {
         {
           icon: 'capture',
           title: 'Live status & frozen views',
-          text: 'Pin a Task or verified status widget, expand its source, or hand off a frozen view with its timestamp and evidence—showing planned checks separately from observed results.',
+          text: 'Pin a Task or a live status, open what it is based on, or share the board as it stood at that moment, with the time and the evidence.',
         },
         {
           icon: 'key',

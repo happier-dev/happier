@@ -745,7 +745,7 @@ export default {
             '<strong>Compare when you need to.</strong> In Environment Telemetry or Insights, open a route or service heap chart to compare releases, see the recorded windows, and retry an inconclusive result.',
             '<strong>You decide what “slower” means.</strong> Choose the service, measure, observation window and threshold that matter for your app.',
             '<strong>Honest when traffic is thin.</strong> If either window has no requests, the result says “Not enough traffic” and nothing runs after it.',
-            '<strong>Add model cost &amp; thresholds.</strong> Turn on metrics or app AI cost, save thresholds, rotate or move collection with retention rules, and verify exception fixes against the live source.',
+            '<strong>Add model cost &amp; thresholds.</strong> See what your app spends on AI, set a limit that alerts you, and check that a fixed exception really stopped.',
           ],
           pic: {
             ...REGRESSION,
