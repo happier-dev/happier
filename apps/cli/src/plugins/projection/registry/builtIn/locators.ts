@@ -226,7 +226,8 @@ export function loadBundledPluginLocatorResult(
         }
         const bundledPluginLocator = readBundledPluginRootPath(locator);
         const installedPluginRootPath = resolveInstalledBundledPluginRootPath(bundledPluginLocator);
-        const generatedUiArtifactsManifest = installedPluginRootPath
+        // Of a disabled plugin only the declared Action identities are kept.
+        const generatedUiArtifactsManifest = installedPluginRootPath && pluginEnablementById?.[locator.pluginId]?.enabled !== false
             ? readGeneratedPluginUiArtifactsManifestSync(installedPluginRootPath)
             : null;
         const compiledAccountResourceIds = installedPluginRootPath && generatedUiArtifactsManifest
