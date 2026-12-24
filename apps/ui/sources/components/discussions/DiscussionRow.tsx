@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierSkeletonBlock } from '@happier-dev/plugin-ui/presentation';
 
 import type { DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
-import { projectDiscussionMessageReferences, readDiscussionMessagePreview, resolveDiscussionMessageSpeakerLabel } from './discussionTimelineProjection';
+import { projectDiscussionMessageReferences, readDiscussionMessagePreview, readDiscussionQuotedAnswer, resolveDiscussionMessageSpeakerLabel } from './discussionTimelineProjection';
 import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import type { DiscussionListAttention } from '@/activity/attention/buildDiscussionListAttention';
 import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
@@ -154,6 +154,8 @@ function readLatestNamedSessionIds(discussion: DiscussionOpenedSummaryV1): strin
     const { content, producerV1: producer } = discussion.latestMessage;
     if (!content) return [];
     const ids = new Set<string>(producer?.kind === 'agent' ? [producer.sessionId] : []);
+    const quoted = readDiscussionQuotedAnswer(discussion.anchor, discussion.latestMessage);
+    if (quoted && !quoted.remark) ids.add(quoted.sessionId);
     projectDiscussionMessageReferences(content, { session: (sessionId) => { ids.add(sessionId); return null; } }, 'preview');
     return [...ids];
 }
@@ -168,9 +170,12 @@ function readLatestPreview(discussion: DiscussionOpenedSummaryV1, viewerAccountI
             ?? (discussion.latestMessage.accountActor?.accountId === accountId ? discussion.latestMessage.accountActor : null);
         return actor ? resolveAccountActorName(actor, actor.accountId === viewerAccountId) : null;
     };
-    const text = readDiscussionMessagePreview(content, { account: accountName, session: sessionName });
+    const quoted = readDiscussionQuotedAnswer(discussion.anchor, discussion.latestMessage);
+    const text = readDiscussionMessagePreview(quoted?.remark ?? content, { account: accountName, session: sessionName });
     if (text === null) return null;
-    const author = discussion.latestMessage.producerV1 === null
+    const author = quoted && !quoted.remark
+        ? sessionName?.(quoted.sessionId) ?? t('session.collaboration.discussion.heldParticipant')
+        : discussion.latestMessage.producerV1 === null
         && discussion.latestMessage.authorAccountId === viewerAccountId
         ? rowLabels.you
         : readLatestSpeakerName(discussion, sessionName);

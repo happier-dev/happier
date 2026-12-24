@@ -155,7 +155,7 @@ import { useWorkflowInlineRunInvocations } from '@/components/workflows/run/useW
 import { useDiscussionManagedWorkflowRuns } from '@/components/discussions/useDiscussionManagedWorkflowRuns';
 import { useDiscussionRunChips } from '@/components/discussions/useDiscussionRunChips';
 import { buildDiscussionContent } from '@/components/discussions/discussionComposerDocument';
-import { buildDiscussionTimelineItems, projectDiscussionWorkflowRounds, resolveReadableVisibleDiscussionSeqs, resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel, readDiscussionExternalSource, readDiscussionPublicGuest, resolveDiscussionOutwardReply, resolveDiscussionReplyAttributionLine, resolveDiscussionReplyOutcome, resolveDiscussionReplyPresentation, resolveDiscussionWorkflowAttribution, readDiscussionWorkflowResultDetail, startsDiscussionMessageGroup, type DiscussionTimelineItem, placeDiscussionRequesterApprovals } from '@/components/discussions/discussionTimelineProjection';
+import { buildDiscussionTimelineItems, projectDiscussionWorkflowRounds, resolveReadableVisibleDiscussionSeqs, resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel, readDiscussionExternalSource, readDiscussionPublicGuest, readDiscussionQuotedAnswer, resolveDiscussionOutwardReply, resolveDiscussionReplyAttributionLine, resolveDiscussionReplyOutcome, resolveDiscussionReplyPresentation, resolveDiscussionWorkflowAttribution, readDiscussionWorkflowResultDetail, startsDiscussionMessageGroup, type DiscussionTimelineItem, placeDiscussionRequesterApprovals } from '@/components/discussions/discussionTimelineProjection';
 import { DiscussionWorkflowInvocationRetry, DiscussionWorkflowResult } from '@/components/discussions/DiscussionWorkflowResult';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
 import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
@@ -233,6 +233,7 @@ const styles = StyleSheet.create((theme) => ({
     retryText: { color: theme.colors.accent.blue, fontWeight: '600' },
     fieldHint: { color: theme.colors.text.destructive },
     outcomeFailed: { color: theme.colors.text.destructive },
+    quotedAnswer: { borderLeftWidth: 2, borderLeftColor: theme.colors.border.default, paddingHorizontal: theme.space.s8, gap: theme.space.s2, minWidth: 0 },
     outcomeLine: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', columnGap: theme.space.s8 },
     outcomeText: { flexShrink: 1 },
     // The new page's name field is the header's title, at the title's own step, with no field chrome.
@@ -1647,6 +1648,8 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             ? messageById.get(item.message.replyTarget.messageId) : undefined;
         const quotedTask = item.message.replyTarget?.kind === 'task' ? taskSources.resolve(item.message.replyTarget.entry) : null;
         const labels = item.labels ?? EMPTY_DISCUSSION_MESSAGE_LABELS;
+        const quotedSpeaker = anchorTitle ?? t('session.collaboration.discussion.heldParticipant');
+        const parentQuote = parentMessage ? readDiscussionQuotedAnswer(discussion.anchor, parentMessage) : null;
         const workflowLabel = item.message.producerV1?.kind === 'workflow'
             ? workflowRunLabel(item.message.producerV1.runId) : null;
         const workflow = resolveDiscussionWorkflowAttribution(item.message);
@@ -1659,7 +1662,9 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                 canEdit={canEditRun(workflowRun.id)} /> : undefined}
             message={item.message}
             parentMessage={parentMessage}
-            parentAuthorLabel={parentMessage ? resolveDiscussionMessageSpeakerLabel(parentMessage, {
+            quotedAnswerSpeaker={item.message.seq === 1 ? quotedSpeaker : null}
+            anchor={item.message.seq === 1 ? discussion.anchor : null}
+            parentAuthorLabel={parentQuote && !parentQuote.remark ? quotedSpeaker : parentMessage ? resolveDiscussionMessageSpeakerLabel(parentMessage, {
                 account: labels.account,
                 session: resolveSessionLabel,
                 workflowRun: workflowRunLabel,
@@ -2020,6 +2025,9 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     renderReplySend?: (message: DiscussionDisplayMessage) => React.ReactNode;
     parentMessage?: DiscussionDisplayMessage;
     parentAuthorLabel: string | null;
+    /** Only for the first message, which may open with a Session's answer: what it is about and that Session's name. */
+    anchor: DiscussionOpenedSummaryV1['anchor'];
+    quotedAnswerSpeaker: string | null;
     onOpenMessage: (messageId: string) => void;
     onOpenPassage: (passage: DocPassageRefV1) => void;
     quotedTaskTitle?: string;
@@ -2095,6 +2103,13 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     // self-chosen name shows with the channel mark and where it came from, never a member's face.
     const external = readDiscussionExternalSource(message);
     const speaker = props.speakerLabel;
+    const quotedAnswer = readDiscussionQuotedAnswer(props.anchor, message);
+    const renderContent = (shown: React.ComponentProps<typeof DiscussionMessageContent>['message']) => <DiscussionMessageContent
+        message={shown} serverId={props.serverId} attachmentsBelow={committedAttachments}
+        accountLifetime={isCommittedDisplayMessage(message) ? props.accountLifetime : undefined}
+        resolveTaskSource={props.resolveTaskSource} onOpenTaskSource={props.onOpenTaskSource}
+        resolveAccountLabel={props.resolveAccountLabel} resolveSessionLabel={props.resolveSessionLabel}
+        textStyle={[styles.messageText, transcriptTextStyle]} profile="transcript" />;
     const actions = props.selectable && notice === null;
     // A link guest's comment has no Account behind it: it can be answered, not selected or reacted to.
     const answerable = actions || (props.onReply !== undefined && readDiscussionPublicGuest(message) !== null);
@@ -2229,10 +2244,13 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                     proposer={message.producerV1?.kind === 'agent' ? { label: speaker, mention: { sessionId: message.producerV1.sessionId } }
                         // A Run can't be asked to redo: Ask to redo addresses only a Session or a person.
                         : message.producerV1 === null && message.authorAccountId ? { label: speaker, mention: { accountId: message.authorAccountId } } : null} />
-                : <DiscussionMessageContent message={message} serverId={props.serverId} attachmentsBelow={committedAttachments}
-                    accountLifetime={isCommittedDisplayMessage(message) ? props.accountLifetime : undefined}
-                    resolveTaskSource={props.resolveTaskSource} onOpenTaskSource={props.onOpenTaskSource}
-                    resolveAccountLabel={props.resolveAccountLabel} resolveSessionLabel={props.resolveSessionLabel} textStyle={[styles.messageText, transcriptTextStyle]} profile="transcript" />}
+                : quotedAnswer ? <>
+                    <View testID={`session-discussion-quoted-answer-${message.id}`} style={styles.quotedAnswer}>
+                        <Text variant="meta" emphasis="semiBold">{props.quotedAnswerSpeaker}</Text>
+                        {renderContent({ id: message.id, content: quotedAnswer.answer })}
+                    </View>
+                    {quotedAnswer.remark ? renderContent({ id: `${message.id}-remark`, content: quotedAnswer.remark }) : null}
+                </> : renderContent(message)}
             {committedAttachments ? <DiscussionMessageAttachments reader={props.attachmentReader} messageId={message.id}
                 attachments={attachments} removedAttachments={message.removedAttachments} /> : null}
             {reactionPills.length > 0 ? <View ref={reactorsAnchorRef} collapsable={false}>

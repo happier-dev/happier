@@ -7,6 +7,7 @@ import {
   readDiscussionMessagePartsV1,
 } from '@happier-dev/protocol/discussions/content';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
+import type { DiscussionAnchorV1 } from '@happier-dev/protocol/discussions/references';
 import { stripMarkdown } from '@happier-dev/protocol/messages/markdownPlainText';
 import type { RegistryAssetMessageReferenceV1 } from '@happier-dev/protocol/registries';
 import { formatExpressionFallbackV1, type ExpressionRefV1 } from '@happier-dev/protocol/expressions/expressionRefV1';
@@ -295,6 +296,26 @@ export function projectDiscussionMessageLabels(
     changed.delete(id);
   }
   return changed ?? previous;
+}
+
+/**
+ * A Discussion started from one Session answer opens with that answer, posted by whoever asked about it. The
+ * committed message anchor marks it, so the answer reads as the Session's words and only the rest as the poster's.
+ */
+export function readDiscussionQuotedAnswer(
+  anchor: DiscussionAnchorV1 | null,
+  message: Pick<DiscussionOpenedMessageV1, 'seq' | 'content'>,
+): Readonly<{
+  sessionId: string;
+  answer: NonNullable<DiscussionOpenedMessageV1['content']>;
+  remark: DiscussionOpenedMessageV1['content'];
+}> | null {
+  if (message.seq !== 1 || anchor?.kind !== 'session' || !anchor.messageId) return null;
+  const content = message.content;
+  if (!content || !('parts' in content) || content.parts[0]?.t !== 'text') return null;
+  const [answer, ...remark] = content.parts;
+  return { sessionId: anchor.sessionId, answer: { ...content, parts: [answer] },
+    remark: remark.length > 0 ? { ...content, parts: remark } : null };
 }
 
 /** Readable message content as one preview line; unknown mentions never expose raw ids. */

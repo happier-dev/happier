@@ -1482,6 +1482,32 @@ describe('DiscussionDetailsView selection', () => {
     },
   );
 
+  it.each([false, true])('shows a quoted Session answer as that Session\'s words, not as the person who posted it (with a question: %s)', async (asks) => {
+    const messages = snapshot.threads['discussion-a'].messages;
+    const [first, reply] = [messages[0]!, messages[1]!];
+    snapshot.threads['discussion-a'].summary.anchor = { kind: 'session', sessionId: 'session-a', messageId: 'answer' };
+    messages[0] = { ...first, content: { v: 1, parts: [{ t: 'text', text: 'Worker one is done.' },
+      ...(asks ? [{ t: 'text' as const, text: 'Is that enough?' }] : [])] } };
+    messages[1] = { ...reply, replyTarget: { kind: 'message', messageId: first.id } };
+    try {
+      const screen = await renderScreen(<DiscussionDetailsView active target={{ kind: 'discussion',
+        address: { serverId: 'srv_discussion_selection_a' }, discussionId: 'discussion-a' }} />);
+      const texts = (testID: string) => screen.findByTestId(testID)?.findAll(node => typeof node.props?.children === 'string')
+        .map(node => node.props.children).join(' | ') ?? null;
+      const quoted = texts(`session-discussion-quoted-answer-${first.id}`);
+      const session = t('session.collaboration.discussion.heldParticipant');
+      expect(quoted).toContain(session);
+      expect(quoted).not.toContain('Is that enough?');
+      expect(screen.findByTestId(`session-discussion-message-content-${first.id}-remark`) !== null).toBe(asks);
+      // A reply names the Session when it answers the quoted words alone, the person when they also asked something.
+      const parent = texts(`discussion-reply-quote-${reply.id}`);
+      expect(parent?.includes(session)).toBe(!asks);
+    } finally {
+      messages[0] = first;
+      messages[1] = reply;
+    }
+  });
+
   it('retains selected messages when its optional Session anchor disappears', async () => {
     const target = {
       kind: 'discussion' as const,

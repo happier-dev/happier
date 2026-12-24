@@ -108,6 +108,27 @@ describe('DiscussionRow presentation', () => {
         expect(screen.findByTestId('session-discussion-row-subtitle-unavailable')?.props.children).toContain('250');
     });
 
+    it('names the Session whose answer a Discussion is about, never the person who quoted it', async () => {
+        const discussion = discussionFixture();
+        const session = createSessionFixture({ id: 'worker', serverId: 'home', metadata: { name: 'Payments worker', path: '/pay', host: 'box' } });
+        const previous = storage.getState();
+        await act(async () => { storage.setState({ sessions: { worker: session } }); });
+        const row = (id: string, parts: readonly { t: 'text'; text: string }[]) => ({ ...discussion, id,
+            anchor: { kind: 'session' as const, sessionId: 'worker', messageId: 'answer' },
+            latestMessage: { ...discussion.latestMessage, seq: 1, authorAccountId: 'viewer', content: { v: 1 as const, parts: [...parts] } } });
+        const answer = { t: 'text' as const, text: 'Worker one is done.' };
+        const screen = await renderScreen(React.createElement(React.Fragment, null,
+            [row('quote', [answer]), row('asked', [answer, { t: 'text', text: 'Is that enough?' }])].map(item => React.createElement(DiscussionRow, {
+                key: item.id, discussion: item, viewerAccountId: 'viewer', serverId: 'home', attentionReason: null, attentionType: null,
+                onOpenDiscussion: () => {}, geometry: 'pane',
+            }))));
+        const text = screen.getTextContent();
+        expect(text).toContain('Payments worker: Worker one is done.');
+        expect(text).toContain('Is that enough?');
+        expect(text).not.toContain(': Worker one is done.Is that enough?');
+        await act(async () => { storage.setState(previous); });
+    });
+
     it('keeps the row flat on the phone page while preserving the approval action and row facts', async () => {
         vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
         const screen = await renderRealAppRoute(() => React.createElement(CollectionList, {
