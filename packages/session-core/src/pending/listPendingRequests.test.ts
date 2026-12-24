@@ -123,6 +123,19 @@ describe('public status pending request projection', () => {
         expect(derivePendingRequestFlags({ ...facts, agentState: { requests: {} } }, [transcript]).hasPendingUserActionRequests).toBe(false);
     });
 
+    it('keeps the time the Agent asked when the transcript row came later, so the answer names the open question', () => {
+        const facts = createPendingFacts({ active: true, agentState: { requests: {
+            question: { tool: 'AskUserQuestion', kind: 'user_action', turnId: 'turn', createdAt: 100, arguments: {} },
+        } } });
+        const transcript: Message = { id: 'question-message', kind: 'tool-call', localId: null, createdAt: 2_400,
+            tool: { id: 'question', name: 'AskUserQuestion', input: {}, state: 'running', createdAt: 2_400,
+                startedAt: null, completedAt: null, description: null,
+                permission: { id: 'question', turnId: 'turn', status: 'pending', kind: 'user_action' } }, children: [] };
+        expect(listPendingRequests(facts, [transcript])).toEqual([
+            expect.objectContaining({ id: 'question', turnId: 'turn', createdAt: 100 }),
+        ]);
+    });
+
     it('carries the authorized owner label with a disabled native choice through public status', () => {
         const nativeChoices = { requirementId: 'owner-label', source: 'native', choices: [
             { id: 'remember', label: 'Remember', decision: 'approved' as const, scope: 'localPersistent' as const,

@@ -191,7 +191,8 @@ function mergePendingRequestMetadata(
                 ? { source: secondary.source }
                 : {}),
         arguments: typeof preferred.arguments !== 'undefined' ? preferred.arguments : secondary.arguments,
-        createdAt: preferred.createdAt ?? secondary.createdAt,
+        // An answer names the question by the time AgentState holds; a transcript row is written later.
+        createdAt: secondary.createdAt ?? preferred.createdAt,
         ...(preferred.permissionSuggestions
             ? { permissionSuggestions: preferred.permissionSuggestions }
             : secondary.permissionSuggestions
