@@ -310,7 +310,7 @@ export const DeploymentEnvironmentCreateIntentInputV1Schema = lazyZodSchema(() =
   z.refine(input => input.definition?.from === 'catalogApp'
     || input.bindings === undefined && input.generatedSecretAudience === undefined && input.domainBindings === undefined,
     actionInputRefinementMessage('Catalog variables and generation are prepared by the template owner.')),
-  z.refine(input => input.firstTargetLink === undefined || input.definition?.from !== 'repository'
+  z.refine(input => input.firstTargetLink === undefined || input.copyFrom !== undefined || input.definition?.from !== 'repository'
     || input.definition.compose !== undefined || input.definition.railpack !== undefined,
     actionInputRefinementMessage('An own-server first target requires repository Compose selectors or Railpack overrides.')),
   z.refine(input => input.preview !== undefined || input.copyFrom !== undefined || input.definition !== undefined,

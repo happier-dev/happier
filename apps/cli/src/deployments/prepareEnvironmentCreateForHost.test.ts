@@ -514,6 +514,16 @@ describe('authored Environment creation through protected preparation and the ex
             choices: { ...input.copyFrom!.choices, retainPreviousDeployments: 'default' } } }, context: {} }, host);
         if ('errorCode' in defaultRetention) throw new Error(defaultRetention.errorCode);
         expect(defaultRetention.input.retainPreviousDeployments).toBeUndefined();
+        // A copy of a repository Environment keeps how it builds, and runs the branch the person chose for it.
+        const storedDefinition = source.content.definition;
+        const compose = { path: 'deploy/compose.yaml', profiles: ['web'], services: ['app'], primaryService: 'app' };
+        source.content.definition = { kind: 'repository', ref: 'main', compose };
+        await expect(resolveEnvironmentCreateCopyForHost({ input, context: {} }, host))
+            .resolves.toMatchObject({ input: { definition: { from: 'repository', ref: 'main', compose } } });
+        await expect(resolveEnvironmentCreateCopyForHost({ input: DeploymentEnvironmentCreateIntentInputV1Schema.parse({ ...input,
+            definition: { from: 'repository', ref: 'feature/checkout' } }), context: {} }, host))
+            .resolves.toMatchObject({ input: { definition: { from: 'repository', ref: 'feature/checkout', compose } } });
+        source.content.definition = storedDefinition;
         const reboundSecret = createDeploymentSecretVariableBindingV1({ name: 'DATABASE_PASSWORD', phase: 'runtime',
             resourceId: 'explicit-replacement', resourceRevision: 4 });
         const rebound = await resolveEnvironmentCreateCopyForHost({ input: { ...input, copyFrom: { ...input.copyFrom!,

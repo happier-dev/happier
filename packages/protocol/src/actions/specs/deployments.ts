@@ -666,7 +666,7 @@ function createDeploymentActionSpecsV1(): DeploymentActionSpecsV1 {
     deploymentReadScope: createDeploymentReadScopeV1({ target: 'historical_receipt' }), requesterAccountContentDemandForInput: (input: unknown) => readRecord(input).kind === 'build' },
   { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, 'Read deployment database size', undefined, 'Read the size of the selected Environment database through its linked target.', true),
     deploymentReadScope: createDeploymentReadScopeV1({ requireEnvironmentRevision: true }), requesterAccountContentDemandForInput: () => true },
-  { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, 'Create deployment environment', '/v1/deployments/environments', 'Review or save a new Environment. Supply its Project and definition, use copyFrom to duplicate a saved Environment, or select an enrolled Preview template and branch.'),
+  { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, 'Create deployment environment', '/v1/deployments/environments', 'Review or save a new Environment. Supply its Project and definition, use copyFrom to duplicate a saved Environment (a repository definition with only a ref runs the copy on that branch or commit), or select an enrolled Preview template and pull request.'),
     operation: { version: 1, visibility: 'activity', progress: 'reported', presentation: { onStart: 'current' } },
     deploymentPreparationScope: declareDeploymentPreparationScopeV1('create'),
     requesterAccountContentDemandForInput: input => readRecord(input).controllerMachineId !== null },

@@ -287,6 +287,19 @@ provide the tool name and configuration file paths. Continue the inspection and
 mapping in the Session. Backups, data restoration, and moving traffic each need
 their own review; starting an import leaves the existing app running.
 
+### Preview a branch by hand
+
+To try a branch or a commit without a pull request or a GitHub sign-in, open
+the Environment that runs the app and choose **Duplicate**. Under **Branch**,
+keep the branch the Environment runs or choose **Other branch or revision…** and
+enter another branch or a commit. Choose which variables, secrets, and data the
+copy gets, then create it and choose **Deploy**. The copy is an ordinary
+Environment with its own state, address, and history. Deploy it again after new
+commits, and delete it when you no longer need it.
+
+A copy on the same server cannot publish a host port that the original already
+uses. Reach it through a **Domain** instead of a fixed port.
+
 ### Pull request previews
 
 Open **Settings → Previews** on the Environment you want to use as the template.

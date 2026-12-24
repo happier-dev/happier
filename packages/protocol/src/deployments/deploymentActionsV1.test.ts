@@ -966,6 +966,11 @@ describe('deployment semantic preparation', () => {
     const spec = getActionSpec('deployments.environments.create');
     expect(resolveActionExecutionPlacementForInput(spec, input, undefined, 'ui')).toBe('machine');
     expect(resolveActionExecutionPlacementForInput(spec, { ...input, mode: 'preview' }, undefined, 'ui')).toBe('machine');
+    // A branch may be named for the copy without repeating how its source builds.
+    const branch = { ...input, definition: { from: 'repository', ref: 'feature/checkout' },
+      firstTargetLink: { machines: [{ machineId: 'runtime', installationId: 'installation' }] } };
+    expect(schema.safeParse(branch).success).toBe(true);
+    expect(schema.safeParse({ ...branch, copyFrom: undefined }).success).toBe(false);
     expect(schema.safeParse({ ...input, copyFrom: { environmentId: 'production', expectedRevision: 7 } }).success).toBe(false);
     expect(schema.safeParse({ ...input, copyFrom: { ...input.copyFrom, choices: { values: [], data: [] } } }).success).toBe(false);
   });

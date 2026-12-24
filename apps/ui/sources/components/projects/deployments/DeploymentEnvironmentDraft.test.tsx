@@ -568,6 +568,7 @@ describe('Environment draft Machine Home', () => {
   it.each(['omit', 'reuse'] as const)('duplicates with explicit binding and data choices through the creating Action and renders its refusal remedy (%s)', async (dataChoice) => {
     const { SegmentedChoiceItem } = await import('@/components/ui/lists/SegmentedChoiceItem');
     const { Switch } = await import('@/components/ui/forms/Switch');
+    const { ProjectRefSelect } = await import('@/components/projects/ProjectRefSelect');
     const { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
     const { createDeploymentSecretVariableBindingV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
     const serverId = await homes.addHome({ name: 'Duplicate', serverUrl: 'https://duplicate-environment.test', accountId: 'alice',
@@ -575,7 +576,8 @@ describe('Environment draft Machine Home', () => {
     const account = await captureLazyActionAccountContext(serverId);
     const previous = storage.getState();
     const base = createDeploymentEnvironmentDetailV1();
-    const detail = createDeploymentEnvironmentDetailV1({ content: { ...base.content, name: 'Staging', bindings: [
+    const detail = createDeploymentEnvironmentDetailV1({ content: { ...base.content, name: 'Staging',
+      definition: { kind: 'repository', ref: 'staging', compose: { path: 'compose.yaml', profiles: [], services: [] } }, bindings: [
       createDeploymentSecretVariableBindingV1({ name: 'KEEP', phase: 'runtime', resourceId: 'saved-a', resourceRevision: 1 }),
       createDeploymentSecretVariableBindingV1({ name: 'EMPTY', phase: 'runtime', resourceId: 'saved-b', resourceRevision: 1 }),
       { purpose: 'variable', name: 'PUBLIC', phase: 'runtime', source: { kind: 'value', value: 'visible' } },
@@ -615,7 +617,11 @@ describe('Environment draft Machine Home', () => {
       await screen.pressByTestIdAsync('project-deployments.draft.copy.data:0:createEmpty');
       await screen.pressByTestIdAsync('project-deployments.draft.copy.data:0:omit');
       expect(dataRow()?.props.value).toBe('omit');
+      // The branch starts on the one the source runs; another branch or commit can be tried in the copy.
+      const branch = () => screen.findAllByType(ProjectRefSelect).find(node => node.props.testID === 'project-deployments.draft.ref');
+      expect(branch()?.props).toMatchObject({ value: null, defaultLabel: 'staging (default)' });
       if (dataChoice === 'reuse') {
+        await act(async () => branch()!.props.onChange('feature/checkout'));
         await screen.pressByTestIdAsync('project-deployments.draft.copy.data:0:reuse');
         expect(header().props.primaryAction.disabled).toBe(true);
         await act(async () => screen.findAllByType(Switch).find(node => node.props.testID === 'project-deployments.draft.copy.data:0:binding:runtime:KEEP')!.props.onValueChange(true));
@@ -644,7 +650,9 @@ describe('Environment draft Machine Home', () => {
             targetLinkId: 'source-data', kind: 'reuse', bindings: [{ purpose: 'variable', name: 'KEEP', phase: 'runtime' }],
           }] },
       } });
-      expect(authored).not.toHaveProperty('definition');
+      if (dataChoice === 'reuse') {
+        expect(authored).toMatchObject({ definition: { from: 'repository', ref: 'feature/checkout' } });
+      } else expect(authored).not.toHaveProperty('definition');
       expect(authored).toMatchObject({ firstTargetLink: { machines: [{ machineId: 'runtime' }] } });
       await waitForHomeGovernance(async () => { await act(async () => {});
         expect(screen.findByTestId('project-deployments.draft.refused'), 'controller refusal is visible').not.toBeNull(); });

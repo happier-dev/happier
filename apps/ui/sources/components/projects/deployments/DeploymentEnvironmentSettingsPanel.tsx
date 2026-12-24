@@ -54,6 +54,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { t } from '@/text';
 
 import { useDeploymentEnvironmentRowParts } from './DeploymentEnvironmentCollection';
+import { deploymentEnvironmentRoute } from './deploymentNavigation';
 import { databaseEngineTitle } from './databasePresentation';
 import type { DeploymentRestoreOpen, DeploymentRetainedBackup } from './deploymentRestore';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
@@ -1012,15 +1013,16 @@ function retentionLabel(retention: DeploymentBackupConfigurationV1['retention'])
 
 /** A preview Environment names the pull request it serves and the template it was made from. */
 function PreviewOfRow(props: SectionProps) {
-  const { environment } = props.detail;
+  const { content, environment } = props.detail;
+  const pullRequestNumber = content?.previewProvenance?.pullRequestNumber;
   const template = environment.previewTemplateEnvironmentId
     ? props.environmentTitle(environment.previewTemplateEnvironmentId)
     : null;
   return (
     <Item
       testID={`${props.testID}.of`}
-      title={environment.previewPullRequestId
-        ? t('projects.deployments.previewOf', { pullRequest: environment.previewPullRequestId })
+      title={pullRequestNumber !== undefined
+        ? t('projects.deployments.previewOf', { pullRequest: String(pullRequestNumber) })
         : t('projects.deployments.sectionPreviews')}
       subtitle={template
         ? t('projects.deployments.previewMadeFrom', { name: template })
@@ -1048,6 +1050,7 @@ function TemplatePreviewRows(
     previewTemplateEnvironmentId: props.environmentId,
   });
   const rows = useDeploymentEnvironmentRowParts(previews.result.items, props.testID, props.lifetime);
+  const router = useRouter();
   return (
     <>
       {rows.map((row) => (
@@ -1058,7 +1061,9 @@ function TemplatePreviewRows(
           subtitle={row.subtitle}
           subtitleLeading={row.subtitleLeading}
           detail={formatRelativeTime(row.changedAtMs)}
-          mode="info"
+          onPress={() => router.push(deploymentEnvironmentRoute({
+            serverId: props.lifetime.scope.serverId, projectSourceId: row.projectSourceId, environmentId: row.environmentId,
+          }))}
         />
       ))}
       <DeploymentTabState

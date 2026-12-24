@@ -2753,10 +2753,15 @@ describe('Environment → Settings: checks, backups, previews', () => {
         purpose: 'preview',
         previewTemplateEnvironmentId: 'environment-production',
         previewRepositoryId: 'source-app',
-        previewPullRequestId: '142',
+        previewPullRequestId: 'PR_kwDOdurable',
         previewTargetLinkId: 'target-a',
       }),
-      content: base.content,
+      content: { ...base.content, previewProvenance: {
+        v: 1, templateEnvironmentId: 'environment-production', runtimeTargetLinkId: 'target-a',
+        repository: { kind: 'github', deployment: 'https://github.com', repository: 'acme/app' },
+        pullRequestId: 'PR_kwDOdurable', pullRequestNumber: 142, author: { id: 'author', login: 'author' },
+        headRepository: { kind: 'github', deployment: 'https://github.com', repository: 'acme/app' },
+      } },
     });
     const { screen, controller, settle } = await renderTab(
       'settings',
@@ -2782,7 +2787,9 @@ describe('Environment → Settings: checks, backups, previews', () => {
         ),
       ).not.toBeNull();
       const text = screen.getTextContent();
-      expect(text).toContain('142');
+      // The number people know the pull request by, never the provider's own id for it.
+      expect(text).toContain('Preview of pull request 142');
+      expect(text).not.toContain('PR_kwDOdurable');
       expect(text).toContain('Production API');
     } finally {
       controller.retire();
@@ -2848,6 +2855,12 @@ describe('Environment → Settings: checks, backups, previews', () => {
       expect(await settle(`${rows}.${first.id}`)).not.toBeNull();
       expect(screen.getTextContent()).toContain('Keep the cart after sign-in');
       expect(screen.findByTestId(`${rows}.notListed`)).toBeNull();
+      routerMock.spies.push.mockClear();
+      await screen.pressByTestIdAsync(`${rows}.${first.id}`);
+      expect(routerMock.spies.push.mock.calls.at(-1)?.[0]).toMatchObject({
+        pathname: '/deployments/[projectSourceId]',
+        params: { projectSourceId: first.projectSourceId, serverId, deploymentEnvironment: first.id },
+      });
       expect(selections()[0]?.get('previewTemplateEnvironmentId')).toBe(
         'environment-staging',
       );

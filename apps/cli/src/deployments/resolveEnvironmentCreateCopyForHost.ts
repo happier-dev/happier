@@ -159,7 +159,8 @@ export async function resolveEnvironmentCreateCopyForHost(
         }
         const definition = source.content.definition;
         const authoredDefinition: NonNullable<DeploymentEnvironmentCreateIntentInputV1['definition']> = definition.kind === 'repository'
-            ? { from: 'repository', ref: definition.ref,
+            // The copy builds as its source does; only the branch or commit may be chosen for it.
+            ? { from: 'repository', ref: input.definition?.from === 'repository' ? input.definition.ref : definition.ref,
                 ...(definition.compose === undefined ? {} : { compose: definition.compose }),
                 ...(definition.railpack === undefined ? {} : { railpack: definition.railpack }) }
             : definition.kind === 'folder'

@@ -745,12 +745,14 @@ export const DeploymentEnvironmentDraft = React.memo(
       machines.find((machine) => machine.id === preferredId && deploysHere(machine)) ?? machines.find(deploysHere) ?? null;
     const chosenPresence = chosen ? presence.get(chosen.id) : undefined;
     const folderPath = folderSelection && folderSelection.machineId === chosen?.id ? folderSelection.path : null;
-    const defaultBranch = pastedSelector?.repository.defaultBranch ?? source?.defaultRef ?? effectiveRepository?.repository.defaultBranch ?? null;
+    const copiedDefinition = props.copyFrom?.content?.definition;
+    // A copy starts on the branch its source runs, not on the repository's default.
+    const defaultBranch = copiedDefinition?.kind === 'repository' ? copiedDefinition.ref
+      : pastedSelector?.repository.defaultBranch ?? source?.defaultRef ?? effectiveRepository?.repository.defaultBranch ?? null;
     const branch = ref ?? defaultBranch;
     // A repository-free Project has only stored definitions; a door may also ask for one in any Project.
     const definitionKind = props.definitionKind ?? (source !== null && source.repository === undefined ? 'compose' : null);
     const storedDefinition = definitionKind !== null;
-    const copiedDefinition = props.copyFrom?.content?.definition;
     const hasCatalogApp = props.catalogApp != null;
     const definition = React.useMemo<PublishTargetRecommendationInput['definition']>(() =>
       copiedDefinition
@@ -1076,7 +1078,8 @@ export const DeploymentEnvironmentDraft = React.memo(
                   return selected ? [selected] : [];
                 }),
               ] },
-            } } : { definition: props.catalogApp ? { from: 'catalogApp', templateRef: props.catalogApp.templateRef }
+            }, ...(copiedDefinition?.kind === 'repository' && ref !== null
+              ? { definition: { from: 'repository' as const, ref } } : {}) } : { definition: props.catalogApp ? { from: 'catalogApp', templateRef: props.catalogApp.templateRef }
               : definitionKind === 'image' ? {
               from: 'image', image: imageName.trim(), port: imagePortNumber,
             } : folderWorkspaceId !== null ? {
@@ -2245,9 +2248,14 @@ export const DeploymentEnvironmentDraft = React.memo(
     </>;
     const whatRunsRows = <>
             {/* What the copy runs, named for itself, not the section's title again (PAGE-ACCEPT-176 R11-D7). */}
-            {props.copyFrom ? <Item title={copiedDefinition?.kind === 'repository' && copiedDefinition.railpack
+            {props.copyFrom ? <><Item title={copiedDefinition?.kind === 'repository' && copiedDefinition.railpack
               ? 'Railpack' : (props.copyFrom.content ? deploymentDefinitionLabel(props.copyFrom.content) : null) ?? t('projects.deployments.composeFile')}
-              subtitle={props.copyFrom.content?.name ?? props.copyFrom.environment.id} mode="info" /> : catalogDomains ? (
+              subtitle={props.copyFrom.content?.name ?? props.copyFrom.environment.id} mode="info" />
+              {copiedDefinition?.kind === 'repository' ? <ProjectRefSelect testID="project-deployments.draft.ref"
+                title={t('projects.deployments.branch')} value={ref}
+                defaultLabel={t('projects.deployments.branchDefault', { ref: copiedDefinition.ref })}
+                compact={props.phone && !stepped} disabled={saving} onChange={setRef} /> : null}
+            </> : catalogDomains ? (
                 <DeploymentTemplateDomainRows domains={catalogDomains} testIDPrefix="project-deployments.draft.domain"
                   hostname={key => domainHostnames[key] ?? ''} invalidKeys={domainChoices?.invalidKeys} focusKey={refusedDomainKey}
                   onChangeHostname={(key, hostname) => {
