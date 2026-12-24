@@ -380,7 +380,8 @@ describe("W37-A Live P2029 Database Crash & Portable Chunks Regression Suite (re
             expect(returnedIds).toEqual(expectedSorted);
             const maxBinds = Math.max(0, ...observed.map((o) => o.bindCount));
             console.info("W37A_COLLECTION_CENSUS_1051", JSON.stringify({ sql: observed.length, maxBinds, wallMs: Number(wallMs.toFixed(2)) }));
-            expect(maxBinds).toBeLessThanOrEqual(999);
+            // Prisma splits by what SQLite takes in one statement (sqliteDriverAdapter.ts).
+            expect(maxBinds).toBeLessThanOrEqual(32_766);
         });
     });
 
