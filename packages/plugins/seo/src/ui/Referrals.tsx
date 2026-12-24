@@ -3,6 +3,8 @@
  * referrals side by side, then Social referrals by post with Open post. Every number keeps its source; one that a
  * missing plugin or unconnected source cannot supply says so in place and is never drawn as 0.
  */
+import { useSeoWords } from './useSeoWords.js';
+import { inSentence } from './words.js';
 import {
   Button,
   Item,
@@ -12,7 +14,7 @@ import {
   Text,
 } from '@happier-dev/plugin-ui';
 import {
-  SOURCE_SETUP,
+  sourceSetup,
   formatPercent,
   measureText,
   rate,
@@ -57,6 +59,8 @@ export type SeoReferralsProps = Readonly<{
 function Column(
   props: Readonly<{ column: SeoReferralColumn; onAddAnalytics: () => void; conversionLabel: string }>,
 ) {
+  const words = useSeoWords();
+  const { text } = words;
   const { column } = props;
   const conversion = rate(column.signups, column.total);
   return (
@@ -73,7 +77,7 @@ function Column(
       <Row gap="xsmall" align="baseline">
         <Text
           variant="title"
-          value={measureText(column.total)}
+          value={measureText(column.total, words)}
           testID={`seo-referrals-${column.id}-total`}
         />
         {column.total.kind === 'measured' ? (
@@ -86,10 +90,10 @@ function Column(
           <Text
             variant="meta"
             tone="secondary"
-            value={SOURCE_SETUP.analytics.line}
+            value={sourceSetup(text).analytics.line}
           />
           <Button
-            title={SOURCE_SETUP.analytics.action}
+            title={sourceSetup(text).analytics.action}
             variant="plain"
             size="small"
             onPress={props.onAddAnalytics}
@@ -104,7 +108,7 @@ function Column(
             <Text
               variant="meta"
               tone="secondary"
-              value={measureText(row.value)}
+              value={measureText(row.value, words)}
             />
           </Row>
         ))
@@ -114,8 +118,8 @@ function Column(
         tone="secondary"
         value={
           column.signups.kind === 'measured'
-            ? `${measureText(column.signups)} ${props.conversionLabel.toLowerCase()}${conversion.kind === 'measured' ? ` · ${formatPercent(conversion.value)}` : ''}`
-            : `${props.conversionLabel} ${measureText(column.signups)}`
+            ? `${measureText(column.signups, words)} ${inSentence(props.conversionLabel, words.locale)}${conversion.kind === 'measured' ? ` · ${formatPercent(conversion.value)}` : ''}`
+            : `${props.conversionLabel} ${measureText(column.signups, words)}`
         }
       />
     </Stack>
@@ -123,12 +127,14 @@ function Column(
 }
 
 export function SeoReferrals(props: SeoReferralsProps) {
-  const conversionLabel = props.goalEvent ? 'Conversions' : 'Sign-ups';
+  const words = useSeoWords();
+  const { text } = words;
+  const conversionLabel = props.goalEvent ? text('plugins.seo.ui.conversions', 'Conversions') : text('plugins.seo.ui.signUps', 'Sign-ups');
   return (
     <Stack gap="large" testID="seo-referrals">
       <ItemGroup
-        title="Where visits come from"
-        description="Search, AI answers and social, side by side. Each number keeps its source."
+        title={text('plugins.seo.ui.whereVisitsComeFrom', 'Where visits come from')}
+        description={text('plugins.seo.ui.searchAiAnswersAndSocial', 'Search, AI answers and social, side by side. Each number keeps its source.')}
       >
         <Row gap="large" wrap align="flex-start">
           {props.columns.map((column) => (
@@ -142,53 +148,53 @@ export function SeoReferrals(props: SeoReferralsProps) {
         </Row>
       </ItemGroup>
       <ItemGroup
-        title="Social referrals by post"
+        title={text('plugins.seo.ui.socialReferralsByPost', 'Social referrals by post')}
         description={
           props.analyticsMissing
-            ? SOURCE_SETUP.analytics.line
+            ? sourceSetup(text).analytics.line
             : props.socialAvailable
-              ? 'Visits and conversions that started from one of your posts.'
-              : SOURCE_SETUP.social.line
+              ? text('plugins.seo.ui.visitsAndConversionsThatStarted', 'Visits and conversions that started from one of your posts.')
+              : sourceSetup(text).social.line
         }
         testID="seo-referral-posts"
       >
         {props.onChooseGoal ? (
           <Row align="center" gap="small">
-            {props.goalEvent ? <Text variant="meta" tone="secondary" value={`Goal event: ${props.goalEvent}`} /> : null}
-            <Button title={props.goalEvent ? 'Change goal' : 'Choose a goal'} variant="secondary" size="small"
+            {props.goalEvent ? <Text variant="meta" tone="secondary" value={text('plugins.seo.ui.goalEvent', 'Goal event: {goalEvent}', { goalEvent: props.goalEvent })} /> : null}
+            <Button title={props.goalEvent ? text('plugins.seo.ui.changeGoal', 'Change goal') : text('plugins.seo.ui.chooseAGoal', 'Choose a goal')} variant="secondary" size="small"
               onPress={props.onChooseGoal} />
           </Row>
         ) : null}
         {props.openPostError ? <Text tone="danger" variant="meta" value={props.openPostError} /> : null}
         {props.posts === null ? (
-          <Text variant="meta" tone="secondary" value="Visits by post appear once Social shares its publication links with Analytics." />
+          <Text variant="meta" tone="secondary" value={text('plugins.seo.ui.visitsByPostAppearOnce', 'Visits by post appear once Social shares its publication links with Analytics.')} />
         ) : props.posts?.length === 0 ? (
           <Text
             variant="meta"
             tone="secondary"
-            value="No tagged post has sent a visit in this window."
+            value={text('plugins.seo.ui.noTaggedPostHasSent', 'No tagged post has sent a visit in this window.')}
           />
         ) : (
           props.posts?.map((post) => (
             <Item
               key={post.targetKey ?? 'unlinked'}
-              title={post.targetKey ? post.title : 'Not linked to a post'}
+              title={post.targetKey ? post.title || text('plugins.seo.ui.socialPost', 'Social post') : text('plugins.seo.ui.notLinkedToAPost', 'Not linked to a post')}
               subtitle={
                 post.targetKey
                   ? [
                       post.when,
-                      `${measureText(post.visits)} visits`,
-                      post.signups && `${measureText(post.signups)} ${conversionLabel.toLowerCase()}`,
+                      text('plugins.seo.ui.visits', '{count} visits', { count: measureText(post.visits, words) }),
+                      post.signups && `${measureText(post.signups, words)} ${inSentence(conversionLabel, words.locale)}`,
                     ]
                       .filter(Boolean)
                       .join(' · ')
-                  : 'A network sent them, but no tagged link says which post'
+                  : text('plugins.seo.ui.aNetworkSentThemBut', 'A network sent them, but no tagged link says which post')
               }
               {...(post.targetKey && props.socialAvailable
                 ? {
                     accessory: (
                       <Button
-                        title="Open post"
+                        title={text('plugins.seo.ui.openPost', 'Open post')}
                         variant="secondary"
                         size="small"
                         onPress={() => props.onOpenPost(post.targetKey!)}
@@ -199,7 +205,7 @@ export function SeoReferrals(props: SeoReferralsProps) {
             />
           ))
         )}
-        {props.hasMorePosts ? <Text variant="meta" tone="secondary" value="More tagged posts were observed in this window." /> : null}
+        {props.hasMorePosts ? <Text variant="meta" tone="secondary" value={text('plugins.seo.ui.moreTaggedPostsWereObserved', 'More tagged posts were observed in this window.')} /> : null}
       </ItemGroup>
     </Stack>
   );

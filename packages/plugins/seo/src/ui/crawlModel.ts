@@ -4,14 +4,19 @@
  */
 import { seoCrawlGroup, type SeoFindingGroup } from '../checkRegistry.js';
 import type { SeoIssue } from './model.js';
+import { formatSeoTimeUtc, formatSeoDateUtc } from './seoIntlCache.js';
+import { ENGLISH_WORDS, type SeoWords } from './words.js';
+
+type Text = SeoWords['text'];
 
 export type { SeoFindingGroup } from '../checkRegistry.js';
-export const FINDING_GROUP_TITLES: Readonly<Record<SeoFindingGroup, string>> = {
-  links: 'Links and canonicals',
-  rendering: 'Rendering',
-  structuredData: 'Structured data',
-  duplicates: 'Duplicates',
-};
+const FINDING_GROUPS: readonly SeoFindingGroup[] = ['links', 'rendering', 'structuredData', 'duplicates'];
+export const findingGroupTitles = (text: Text): Readonly<Record<SeoFindingGroup, string>> => ({
+  links: text('plugins.seo.ui.linksAndCanonicals', 'Links and canonicals'),
+  rendering: text('plugins.seo.ui.rendering', 'Rendering'),
+  structuredData: text('plugins.seo.ui.structuredData', 'Structured data'),
+  duplicates: text('plugins.seo.ui.duplicates', 'Duplicates'),
+});
 
 export type SeoFindingSummary = Readonly<{
   group: SeoFindingGroup;
@@ -21,7 +26,7 @@ export type SeoFindingSummary = Readonly<{
 export function findingSummary(
   issues: readonly SeoIssue[],
 ): readonly SeoFindingSummary[] {
-  return (Object.keys(FINDING_GROUP_TITLES) as SeoFindingGroup[]).map(
+  return FINDING_GROUPS.map(
     (group) => ({
       group,
       issues: issues.filter((issue) => seoCrawlGroup(issue.code) === group),
@@ -34,19 +39,20 @@ export type SeoCrawlerPurpose =
   | 'ai_search'
   | 'user_retrieval'
   | 'training';
-export const PURPOSE_TITLES: Readonly<Record<SeoCrawlerPurpose, string>> = {
-  traditional_search: 'Traditional search',
-  ai_search: 'AI search',
-  user_retrieval: 'User-directed retrieval',
-  training: 'Model training',
-};
-export const PURPOSE_LINES: Readonly<Record<SeoCrawlerPurpose, string>> = {
-  traditional_search: 'Classic search results.',
-  ai_search: 'Quote your pages in AI answers, with a link.',
-  user_retrieval: 'Fetch a page when someone asks an assistant to read it.',
+const CRAWLER_PURPOSES: readonly SeoCrawlerPurpose[] = ['traditional_search', 'ai_search', 'user_retrieval', 'training'];
+export const purposeTitles = (text: Text): Readonly<Record<SeoCrawlerPurpose, string>> => ({
+  traditional_search: text('plugins.seo.ui.traditionalSearch', 'Traditional search'),
+  ai_search: text('plugins.seo.ui.aiSearch', 'AI search'),
+  user_retrieval: text('plugins.seo.ui.userDirectedRetrieval', 'User-directed retrieval'),
+  training: text('plugins.seo.ui.modelTraining', 'Model training'),
+});
+export const purposeLines = (text: Text): Readonly<Record<SeoCrawlerPurpose, string>> => ({
+  traditional_search: text('plugins.seo.ui.classicSearchResults', 'Classic search results.'),
+  ai_search: text('plugins.seo.ui.quoteYourPagesInAi', 'Quote your pages in AI answers, with a link.'),
+  user_retrieval: text('plugins.seo.ui.fetchAPageWhenSomeone', 'Fetch a page when someone asks an assistant to read it.'),
   training:
-    'Collect pages to train models. Blocking these does not affect search.',
-};
+    text('plugins.seo.ui.collectPagesToTrainModels', 'Collect pages to train models. Blocking these does not affect search.'),
+});
 
 const VENDOR_BY_AGENT: ReadonlyArray<readonly [RegExp, string]> = [
   [/^(googlebot|google-extended)$/iu, 'Google'],
@@ -76,7 +82,7 @@ export function botsByPurpose(
     allowed: boolean;
   }>[],
 ) {
-  return (Object.keys(PURPOSE_TITLES) as SeoCrawlerPurpose[]).map(
+  return CRAWLER_PURPOSES.map(
     (purpose) => ({
       purpose,
       rows: bots
@@ -98,13 +104,12 @@ export type SeoLlmsDocument = Readonly<{
   status: 'present' | 'absent' | 'blocked' | 'inconclusive';
   brokenLinks: readonly string[];
 }>;
-export const LLMS_STATUS: Readonly<Record<SeoLlmsDocument['status'], string>> =
-  {
-    present: 'Found',
-    absent: 'Not on the site',
-    blocked: 'Blocked by robots.txt',
-    inconclusive: "Couldn't be read in this crawl",
-  };
+export const llmsStatus = (text: Text): Readonly<Record<SeoLlmsDocument['status'], string>> => ({
+  present: text('plugins.seo.ui.found', 'Found'),
+  absent: text('plugins.seo.ui.notOnTheSite', 'Not on the site'),
+  blocked: text('plugins.seo.ui.blockedByRobotsTxt', 'Blocked by robots.txt'),
+  inconclusive: text('plugins.seo.ui.couldntBeReadInThis', "Couldn't be read in this crawl"),
+});
 
 /** Search Console URL Inspection, read only. Google offers no API to request indexing for a normal page. */
 export type SeoInspection = Readonly<{
@@ -116,17 +121,16 @@ export type SeoInspection = Readonly<{
   facts: readonly Readonly<{ label: string; value: string }>[];
 }>;
 
-const text = (value: unknown) =>
+const stringOf = (value: unknown) =>
   typeof value === 'string' && value.trim() ? value : null;
-const VERDICTS: Readonly<Record<string, string>> = {
-  PASS: 'On Google',
-  PARTIAL: 'On Google, with problems',
-  FAIL: 'Not on Google',
-  NEUTRAL: 'Excluded',
-  VERDICT_UNSPECIFIED: 'Unknown',
-};
+const verdicts = (text: Text): Readonly<Record<string, string>> => ({
+  PASS: text('plugins.seo.ui.onGoogle', 'On Google'),
+  PARTIAL: text('plugins.seo.ui.onGoogleWithProblems', 'On Google, with problems'),
+  FAIL: text('plugins.seo.ui.notOnGoogle', 'Not on Google'),
+  NEUTRAL: text('plugins.seo.ui.excluded', 'Excluded'),
+});
 
-export function inspectionView(result: unknown): SeoInspection {
+export function inspectionView(result: unknown, { text, locale }: SeoWords = ENGLISH_WORDS): SeoInspection {
   const root =
     result && typeof result === 'object'
       ? (result as Record<string, unknown>)
@@ -135,22 +139,22 @@ export function inspectionView(result: unknown): SeoInspection {
     root.indexStatusResult && typeof root.indexStatusResult === 'object'
       ? (root.indexStatusResult as Record<string, unknown>)
       : {};
-  const declared = text(index.userCanonical);
-  const google = text(index.googleCanonical);
-  const lastCrawl = text(index.lastCrawlTime);
+  const declared = stringOf(index.userCanonical);
+  const google = stringOf(index.googleCanonical);
+  const lastCrawl = stringOf(index.lastCrawlTime);
   const sitemaps = Array.isArray(index.sitemap)
     ? index.sitemap.filter(
         (entry): entry is string => typeof entry === 'string',
       )
     : [];
   const fact = (label: string, value: unknown) => {
-    const shown = text(value);
+    const shown = stringOf(value);
     return shown ? [{ label, value: shown }] : [];
   };
   return {
     verdict:
-      VERDICTS[text(index.verdict) ?? 'VERDICT_UNSPECIFIED'] ?? 'Unknown',
-    coverage: text(index.coverageState),
+      verdicts(text)[stringOf(index.verdict) ?? ''] ?? text('plugins.seo.ui.unknown', 'Unknown'),
+    coverage: stringOf(index.coverageState),
     declaredCanonical: declared,
     googleCanonical: google,
     canonicalDiffers:
@@ -159,18 +163,18 @@ export function inspectionView(result: unknown): SeoInspection {
       ...(lastCrawl
         ? [
             {
-              label: 'Last crawl',
-              value: new Date(lastCrawl).toUTCString().replace(' GMT', ''),
+              label: text('plugins.seo.ui.lastCrawl', 'Last crawl'),
+              value: `${formatSeoDateUtc(Date.parse(lastCrawl), locale)} ${formatSeoTimeUtc(Date.parse(lastCrawl), locale)}`,
             },
           ]
         : []),
-      ...fact('Crawled as', index.crawledAs),
-      ...fact('Page fetch', index.pageFetchState),
-      ...fact('Indexing', index.indexingState),
+      ...fact(text('plugins.seo.ui.crawledAs', 'Crawled as'), index.crawledAs),
+      ...fact(text('plugins.seo.ui.pageFetch', 'Page fetch'), index.pageFetchState),
+      ...fact(text('plugins.seo.ui.indexing', 'Indexing'), index.indexingState),
       ...fact('robots.txt', index.robotsTxtState),
       {
-        label: 'Found in sitemap',
-        value: sitemaps.length ? sitemaps.join(', ') : 'No',
+        label: text('plugins.seo.ui.foundInSitemap', 'Found in sitemap'),
+        value: sitemaps.length ? sitemaps.join(', ') : text('plugins.seo.ui.no', 'No'),
       },
     ],
   };
@@ -210,6 +214,7 @@ const SELECTION_PREFIX = 'selection:';
 export function indexNowReceipts(
   rows: readonly SeoIndexNowReceiptRow[],
   deploys: readonly SeoDeployRef[],
+  { text }: SeoWords = ENGLISH_WORDS,
 ): readonly SeoIndexNowReceipt[] {
   const deployById = new Map<string, SeoDeployRef>();
   for (const entry of deploys) {
@@ -222,7 +227,7 @@ export function indexNowReceipts(
   };
   const deployName = (id: string | null) => {
     const sha = id ? deployById.get(id)?.commitSha : undefined;
-    return sha ? `Deploy ${sha.slice(0, 7)}` : 'An earlier deploy';
+    return sha ? text('plugins.seo.ui.deploy3', 'Deploy {version}', { version: sha.slice(0, 7) }) : text('plugins.seo.ui.anEarlierDeploy', 'An earlier deploy');
   };
   const byKey = new Map<string, { receipt: SeoIndexNowReceipt; hosts: SeoIndexNowHost[]; at: number }>();
   for (const row of rows) {
@@ -245,7 +250,7 @@ export function indexNowReceipts(
       receipt: {
         deploymentId: row.key,
         label: selection
-          ? row.deploymentId ? `Selected pages · ${deployName(row.deploymentId)}` : 'Selected pages'
+          ? row.deploymentId ? `${text('plugins.seo.ui.selectedPages', 'Selected pages')} · ${deployName(row.deploymentId)}` : text('plugins.seo.ui.selectedPages', 'Selected pages')
           : deployName(row.key),
         retryable: !selection,
         hosts,
@@ -258,36 +263,37 @@ export function indexNowReceipts(
 /** One host's receipt in words, and whether the person can retry it. 202 means accepted for processing, not indexed. */
 export function receiptLine(
   host: SeoIndexNowHost,
+  { text }: SeoWords = ENGLISH_WORDS,
 ): Readonly<{
   text: string;
   tone: 'neutral' | 'warning' | 'danger';
   retry: boolean;
 }> {
-  const pages = `${host.submitted} of ${host.total} pages`;
+  const pages = text('plugins.seo.ui.ofPages2', '{part} of {total} pages', { part: host.submitted, total: host.total });
   switch (host.code) {
     case 'indexnow_key_mismatch':
-      return { text: 'The published IndexNow key does not match the site setting.', tone: 'danger', retry: true };
+      return { text: text('plugins.seo.ui.thePublishedIndexnowKeyDoes', 'The published IndexNow key does not match the site setting.'), tone: 'danger', retry: true };
     case 'indexnow_key_unavailable':
-      return { text: 'The site did not serve its IndexNow key file.', tone: 'danger', retry: true };
+      return { text: text('plugins.seo.ui.theSiteDidNotServe', 'The site did not serve its IndexNow key file.'), tone: 'danger', retry: true };
     case 'site_address_disallowed':
-      return { text: 'The IndexNow key file must be on a public site address.', tone: 'danger', retry: true };
+      return { text: text('plugins.seo.ui.theIndexnowKeyFileMust', 'The IndexNow key file must be on a public site address.'), tone: 'danger', retry: true };
   }
   switch (host.status) {
     case 'accepted':
       return {
-        text: `${host.total} pages · ${host.httpStatus === 200 ? '200 OK' : 'Accepted for processing'}`,
+        text: `${text('plugins.seo.ui.pages2', '{count} pages', { count: host.total })} · ${host.httpStatus === 200 ? '200 OK' : text('plugins.seo.ui.acceptedForProcessing', 'Accepted for processing')}`,
         tone: 'neutral',
         retry: false,
       };
     case 'rate_limited':
-      return { text: '429 · try again later', tone: 'warning', retry: true };
+      return { text: text('plugins.seo.ui.429TryAgainLater', '429 · try again later'), tone: 'warning', retry: true };
     case 'partial':
-      return { text: `Partly sent · ${pages}`, tone: 'warning', retry: true };
+      return { text: `${text('plugins.seo.ui.partlySent', 'Partly sent')} · ${pages}`, tone: 'warning', retry: true };
     case 'unconfirmed':
-      return { text: `Not confirmed · ${pages}`, tone: 'warning', retry: true };
+      return { text: `${text('plugins.seo.ui.notConfirmed', 'Not confirmed')} · ${pages}`, tone: 'warning', retry: true };
     case 'refused':
       return {
-        text: `Refused${host.httpStatus ? ` · ${host.httpStatus}` : ''}`,
+        text: `${text('plugins.seo.ui.refused', 'Refused')}${host.httpStatus ? ` · ${host.httpStatus}` : ''}`,
         tone: 'danger',
         retry: true,
       };

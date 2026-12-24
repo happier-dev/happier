@@ -1,4 +1,5 @@
 import { formatSeoNumber } from './seoIntlCache.js';
+import { ENGLISH_WORDS, type SeoWords } from './words.js';
 /**
  * Where each Growth number comes from, and how a number that cannot be read is said. One owner for every v2 surface:
  * a source that is missing, unconnected or has no samples yet is never drawn as 0 (Plan 03 degradation matrix).
@@ -43,47 +44,51 @@ export const SOURCE_NAMES: Readonly<Record<SeoSourceId, string>> = {
   social: 'Social',
 };
 
+/** Products keep their name; only the browser on the reader's own computer is described in their words. */
+export const sourceName = (source: SeoSourceId, text: SeoWords['text']): string =>
+  source === 'lab' ? text('plugins.seo.ui.localChrome', 'Local Chrome') : SOURCE_NAMES[source];
+
 /** What a person can do about a missing source, said once where the number would be. */
-export const SOURCE_SETUP: Readonly<
+export const sourceSetup = (text: SeoWords['text']): Readonly<
   Record<SeoSourceId, Readonly<{ line: string; action: string }>>
-> = {
+> => ({
   analytics: {
-    line: "Happier Analytics isn't on this site, so visits and sign-ups can't be counted.",
-    action: 'Add Analytics with agent',
+    line: text('plugins.seo.ui.happierAnalyticsIsntOnThis', "Happier Analytics isn't on this site, so visits and sign-ups can't be counted."),
+    action: text('plugins.seo.ui.addAnalyticsWithAgent', 'Add Analytics with agent'),
   },
   crux: {
-    line: 'No Chrome field data here yet. Refresh to check CrUX for the latest 28 days.',
-    action: 'Refresh Chrome data',
+    line: text('plugins.seo.ui.noChromeFieldDataHere', 'No Chrome field data here yet. Refresh to check CrUX for the latest 28 days.'),
+    action: text('plugins.seo.ui.refreshChromeData', 'Refresh Chrome data'),
   },
   lab: {
-    line: 'Install Chrome or Chromium on this Machine to measure with Local Chrome.',
-    action: 'Run with PageSpeed Insights',
+    line: text('plugins.seo.ui.installChromeOrChromiumOn', 'Install Chrome or Chromium on this Machine to measure with Local Chrome.'),
+    action: text('plugins.seo.ui.runWithPagespeedInsights', 'Run with PageSpeed Insights'),
   },
   psi: {
-    line: 'PageSpeed Insights measures public pages only.',
-    action: 'Run on Local Chrome',
+    line: text('plugins.seo.ui.pagespeedInsightsMeasuresPublicPages', 'PageSpeed Insights measures public pages only.'),
+    action: text('plugins.seo.ui.runOnLocalChrome', 'Run on Local Chrome'),
   },
   gsc: {
-    line: 'Positions and clicks from Google appear once Search Console is connected.',
-    action: 'Connect',
+    line: text('plugins.seo.ui.positionsAndClicksFromGoogle', 'Positions and clicks from Google appear once Search Console is connected.'),
+    action: text('plugins.seo.ui.connect', 'Connect'),
   },
   bing: {
-    line: 'Bing columns show a dash until Bing Webmaster is connected, never 0.',
-    action: 'Connect',
+    line: text('plugins.seo.ui.bingColumnsShowADash', 'Bing columns show a dash until Bing Webmaster is connected, never 0.'),
+    action: text('plugins.seo.ui.connect', 'Connect'),
   },
   dataforseo: {
-    line: 'Volume, difficulty and keyword ideas need your DataForSEO account. Search Console still works.',
-    action: 'Connect',
+    line: text('plugins.seo.ui.volumeDifficultyAndKeywordIdeas', 'Volume, difficulty and keyword ideas need your DataForSEO account. Search Console still works.'),
+    action: text('plugins.seo.ui.connect', 'Connect'),
   },
   design: {
-    line: "Happier Design isn't installed, so the share-image fix asks for a 1200 x 630 upload instead.",
-    action: 'Upload image',
+    line: text('plugins.seo.ui.happierDesignIsntInstalledSo', "Happier Design isn't installed, so the share-image fix asks for a 1200 x 630 upload instead."),
+    action: text('plugins.seo.ui.uploadImage', 'Upload image'),
   },
   social: {
-    line: 'Social is not installed, so posts cannot be opened from here.',
-    action: 'Add Social',
+    line: text('plugins.seo.ui.socialIsNotInstalledSo', 'Social is not installed, so posts cannot be opened from here.'),
+    action: text('plugins.seo.ui.addSocial', 'Add Social'),
   },
-};
+});
 
 export const measured = (
   value: number | null | undefined,
@@ -104,17 +109,15 @@ export const unknown = (
  */
 export function measureText(
   measure: SeoMeasure,
-  format: (value: number) => string = formatCount,
+  { text, locale }: SeoWords = ENGLISH_WORDS,
 ): string {
-  if (measure.kind === 'measured') return format(measure.value);
-  if (measure.reason === 'notInstalled') return 'Not measured';
-  if (measure.reason === 'notConnected') return 'Connect';
+  if (measure.kind === 'measured') return formatCount(measure.value, locale);
+  if (measure.reason === 'notInstalled') return text('plugins.seo.ui.notMeasured', 'Not measured');
+  if (measure.reason === 'notConnected') return text('plugins.seo.ui.connect', 'Connect');
   return '—';
 }
 
-export function formatCount(value: number): string {
-  return formatSeoNumber(Math.round(value));
-}
+export const formatCount = (value: number, locale?: string): string => formatSeoNumber(Math.round(value), locale);
 
 /** A rate that only exists when both sides were measured and the base is not zero. */
 export function rate(part: SeoMeasure, whole: SeoMeasure): SeoMeasure {

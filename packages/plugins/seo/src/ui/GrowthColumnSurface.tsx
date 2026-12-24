@@ -1,3 +1,4 @@
+import { useSeoWords } from './useSeoWords.js';
 import * as React from 'react';
 import type { PluginUiHostApi, RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import { defineUiSurface, ErrorState, LoadingState, usePluginHostApi } from '@happier-dev/plugin-ui';
@@ -14,10 +15,10 @@ const scheduledList = { pluginId: socialPostsView.pluginId, localId: 'scheduled-
 const SCHEDULED_LIST_ACTION_ID = 'happier.social/actions/scheduled-list';
 /** The Posts page's tabs a person reaches from the column; each opens the page on that tab. */
 const SOCIAL_VIEWS = [
-  { id: 'queue', title: 'Queue', icon: 'list' },
-  { id: 'published', title: 'Published', icon: 'send' },
-  { id: 'replies', title: 'Replies', icon: 'chat' },
-  { id: 'campaigns', title: 'Campaigns', icon: 'tag' },
+  { id: 'queue', icon: 'list' },
+  { id: 'published', icon: 'send' },
+  { id: 'replies', icon: 'chat' },
+  { id: 'campaigns', icon: 'tag' },
 ] as const;
 
 async function readKeywordLists(host: PluginUiHostApi, signal: AbortSignal) {
@@ -38,9 +39,11 @@ async function readKeywordLists(host: PluginUiHostApi, signal: AbortSignal) {
 type KeywordListRow = Readonly<{ id: string; name: string; terms: readonly unknown[] }>;
 
 function GrowthColumnSurface({ selectedId, keywordListId }: Readonly<{ selectedId: string | null; keywordListId: string | null | undefined }>) {
+  const words = useSeoWords();
+  const { text } = words;
   const host = usePluginHostApi();
   const { value: sites, refresh: refreshSites } = useSeoSites();
-  const rows = React.useMemo(() => sites.value ? siteRows(sites.value) : undefined, [sites.value]);
+  const rows = React.useMemo(() => sites.value ? siteRows(sites.value, {}, words) : undefined, [sites.value, words]);
   // `null` while Social is not known to be installed; `needYou` is null when its post history could not be read.
   const [social, setSocial] = React.useState<Readonly<{ needYou: number | null }> | null>(null);
   const [keywordLists, setKeywordLists] = React.useState<readonly KeywordListRow[] | null>(null);
@@ -78,17 +81,18 @@ function GrowthColumnSurface({ selectedId, keywordListId }: Readonly<{ selectedI
   }, [host]);
 
   if (!rows) {
-    if (!sites.error) return <LoadingState title="Reading sites" rows={3} />;
+    if (!sites.error) return <LoadingState title={text('plugins.seo.ui.readingSites', 'Reading sites')} rows={3} />;
     return (
       <ErrorState
-        title="Sites could not be read"
-        description={errorMessage(sites.error)}
+        title={text('plugins.seo.ui.sitesCouldNotBeRead', 'Sites could not be read')}
+        description={errorMessage(sites.error, text)}
         details={errorCode(sites.error)}
-        retryLabel="Retry"
+        retryLabel={text('plugins.seo.ui.retry', 'Retry')}
         onRetry={() => void refreshSites()}
       />
     );
   }
+  const socialTitles = { queue: text('plugins.seo.ui.queue', 'Queue'), published: text('plugins.seo.ui.published', 'Published'), replies: text('plugins.seo.ui.replies', 'Replies'), campaigns: text('plugins.seo.ui.campaigns', 'Campaigns') };
   return (<>
     <SeoGrowthColumn
       sites={rows}
@@ -104,8 +108,8 @@ function GrowthColumnSurface({ selectedId, keywordListId }: Readonly<{ selectedI
           void host.openSurface(growthView, { view: 'keywords', ...(listId ? { listId } : {}) }).catch(() => undefined),
       } } : {})}
       social={social === null ? null : {
-        rows: SOCIAL_VIEWS.map((view) => ({ ...view,
-          ...(view.id === 'queue' && social.needYou ? { attention: `${social.needYou} need you` } : {}) })),
+        rows: SOCIAL_VIEWS.map((view) => ({ ...view, title: socialTitles[view.id],
+          ...(view.id === 'queue' && social.needYou ? { attention: text('plugins.seo.ui.needYou', '{count} need you', { count: social.needYou }) } : {}) })),
         selectedId: null,
         onSelect: (view) => void host.openSurface(socialPostsView, { view }).catch(() => undefined),
       }}

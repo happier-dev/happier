@@ -22,6 +22,7 @@ import {
   type CollectionAnatomy,
   type CollectionFilter,
   type CollectionField,
+  usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import type {
   SeoGrowth,
@@ -101,6 +102,7 @@ function useQueryFilter(
   keywordMetrics: boolean,
   onChange: (next: SeoGrowthFilters) => void,
 ): CollectionFilter {
+  const text = usePluginTranslation();
   const labels = useCollectionConditionEditorLabels();
   return React.useMemo(() => {
     const field = (id: string, label: string, value: string) => ({
@@ -110,12 +112,12 @@ function useQueryFilter(
       operators: ['is' as const],
       valueOptions: [{ value, label: value }],
     });
-    const position = field(FIELD.position, 'Position', '4–20');
-    const impressions = field(FIELD.impressions, 'Impressions', 'Over 1,000');
+    const position = field(FIELD.position, text('plugins.seo.ui.position', 'Position'), '4–20');
+    const impressions = field(FIELD.impressions, text('plugins.seo.ui.impressions', 'Impressions'), text('plugins.seo.ui.over1000', 'Over 1,000'));
     const difficulty = field(
       FIELD.difficulty,
-      'Difficulty',
-      `Easy, under ${EASY_DIFFICULTY}`,
+      text('plugins.seo.ui.difficulty', 'Difficulty'),
+      text('plugins.seo.ui.easyUnder', 'Easy, under {limit}', { limit: EASY_DIFFICULTY }),
     );
     const row = (f: typeof position, on: boolean) =>
       on
@@ -162,7 +164,7 @@ function useQueryFilter(
           onChange({ ...filters, maxDifficulty: on ? EASY_DIFFICULTY : null });
       },
     };
-  }, [filters, keywordMetrics, labels, onChange]);
+  }, [filters, keywordMetrics, labels, onChange, text]);
 }
 
 function DifficultyChips(props: Readonly<{ row: SeoQueryRow }>) {
@@ -184,6 +186,7 @@ function DifficultyChips(props: Readonly<{ row: SeoQueryRow }>) {
 type GrowthWithReport = SeoGrowthProps & { view: SeoGrowth };
 
 function CloseToPageOne(props: GrowthWithReport) {
+  const text = usePluginTranslation();
   const filter = useQueryFilter(
     props.filters,
     props.view.keywordMetrics,
@@ -220,14 +223,14 @@ function CloseToPageOne(props: GrowthWithReport) {
       glyph: () => null,
       title: (row) => row.query,
       fields: [
-        number('position', 'Position'),
-        number('impressions', 'Impressions'),
-        number('clicks', 'Clicks'),
+        number('position', text('plugins.seo.ui.position', 'Position')),
+        number('impressions', text('plugins.seo.ui.impressions', 'Impressions')),
+        number('clicks', text('plugins.seo.ui.clicks', 'Clicks')),
         ...(props.view.keywordMetrics
           ? [
               {
                 key: 'volume',
-                title: 'Search volume',
+                title: text('plugins.seo.ui.searchVolume', 'Search volume'),
                 minWidth: 140,
                 priority: 0,
                 render: (row: SeoQueryRow) => <DifficultyChips row={row} />,
@@ -235,36 +238,36 @@ function CloseToPageOne(props: GrowthWithReport) {
             ]
           : []),
       ],
-      accessibilityLabel: (row) => `${row.query}, position ${row.position}`,
-      columnTitles: { title: 'Query' },
+      accessibilityLabel: (row) => text('plugins.seo.ui.position2', '{query}, position {position}', { query: row.query, position: row.position }),
+      columnTitles: { title: text('plugins.seo.ui.query', 'Query') },
     };
-  }, [props.view.keywordMetrics]);
+  }, [props.view.keywordMetrics, text]);
   const useRowActions = React.useCallback(
     (row: SeoQueryRow) => ({
       accessory: (
         <Row gap="small" wrap>
           {props.onReadKeyword && row.volume === null && row.difficulty === null ? (
-            <Button title="Look up metrics" variant="plain" size="small"
-              accessibilityLabel={`Look up keyword metrics for ${row.query}`}
+            <Button title={text('plugins.seo.ui.lookUpMetrics', 'Look up metrics')} variant="plain" size="small"
+              accessibilityLabel={text('plugins.seo.ui.lookUpKeywordMetricsFor', 'Look up keyword metrics for {query}', { query: row.query })}
               disabled={props.keywordBusy} onPress={() => props.onReadKeyword?.(row.query)} />
           ) : null}
           <Button
-            title="Optimize with agent"
+            title={text('plugins.seo.ui.optimizeWithAgent', 'Optimize with agent')}
             variant="secondary"
             size="small"
             icon={<Icon name="generate" size="small" />}
-            accessibilityLabel={`Optimize ${row.query} with agent`}
+            accessibilityLabel={text('plugins.seo.ui.optimizeWithAgent2', 'Optimize {query} with agent', { query: row.query })}
             onPress={() => onOptimize(row)}
           />
         </Row>
       ),
     }),
-    [onOptimize, props.onReadKeyword, props.keywordBusy],
+    [onOptimize, props.onReadKeyword, props.keywordBusy, text],
   );
   return (
     <Collection
       testID="seo-close-to-page-one"
-      accessibilityLabel="Close to page one"
+      accessibilityLabel={text('plugins.seo.ui.closeToPageOne', 'Close to page one')}
       model={model}
       anatomy={anatomy}
       presentation="table"
@@ -274,13 +277,13 @@ function CloseToPageOne(props: GrowthWithReport) {
       preferredListRatio={1}
       useRowActions={useRowActions}
       search={{
-        label: `Search ${props.view.closeToPageOneTotal} queries`,
-        placeholder: `Search ${props.view.closeToPageOneTotal} queries`,
+        label: text('plugins.seo.ui.searchQueries', 'Search {count} queries', { count: props.view.closeToPageOneTotal }),
+        placeholder: text('plugins.seo.ui.searchQueries', 'Search {count} queries', { count: props.view.closeToPageOneTotal }),
         value: props.search,
         onValueChange: props.onSearchChange,
         conditions: filter,
       }}
-      empty={<Text tone="secondary" value="No query matches these filters." />}
+      empty={<Text tone="secondary" value={text('plugins.seo.ui.noQueryMatchesTheseFilters', 'No query matches these filters.')} />}
     />
   );
 }
@@ -294,6 +297,7 @@ function PageList(
     onOpen: (id: string) => void;
   }>,
 ) {
+  const text = usePluginTranslation();
   return (
     <ItemGroup
       title={props.title}
@@ -304,7 +308,7 @@ function PageList(
               <Text
                 variant="meta"
                 tone="secondary"
-                value={`All ${props.total}`}
+                value={text('plugins.seo.ui.all', 'All {count}', { count: props.total })}
               />
             ),
           }
@@ -333,14 +337,15 @@ function PageList(
 }
 
 function Opportunities(props: GrowthWithReport) {
+  const text = usePluginTranslation();
   const { view } = props;
   return (
     <Stack gap="large">
       <Stack gap="small">
         <ItemGroup
-          title="Close to page one"
+          title={text('plugins.seo.ui.closeToPageOne', 'Close to page one')}
           surface="none"
-          description="Searches where you rank 4–20 and people already see you. A better title, intro or section usually moves these."
+          description={text('plugins.seo.ui.searchesWhereYouRank4', 'Searches where you rank 4–20 and people already see you. A better title, intro or section usually moves these.')}
           {...(props.keywordSource
             ? {
                 action: (
@@ -349,7 +354,7 @@ function Opportunities(props: GrowthWithReport) {
                     <Text
                       variant="meta"
                       tone="secondary"
-                      value={`Volume and difficulty from ${props.keywordSource}`}
+                      value={text('plugins.seo.ui.volumeAndDifficultyFrom', 'Volume and difficulty from {source}', { source: props.keywordSource })}
                     />
                   </Row>
                 ),
@@ -362,19 +367,19 @@ function Opportunities(props: GrowthWithReport) {
       <Row gap="large" align="flex-start" wrap>
         <Stack grow style={{ minWidth: 300, flexBasis: 0 }}>
           <PageList
-            title="Seen but rarely clicked"
+            title={text('plugins.seo.ui.seenButRarelyClicked', 'Seen but rarely clicked')}
             onOpen={props.onOpenPage}
             rows={view.lowCtr}
-            description={`Many impressions, CTR well under your ${view.siteCtr}. The title and snippet are the fix.`}
+            description={text('plugins.seo.ui.manyImpressionsCtrWellUnder', 'Many impressions, CTR well under your {siteCtr}. The title and snippet are the fix.', { siteCtr: view.siteCtr })}
           />
         </Stack>
         <Stack grow style={{ minWidth: 300, flexBasis: 0 }}>
           <PageList
-            title="Live but not found"
+            title={text('plugins.seo.ui.liveButNotFound', 'Live but not found')}
             onOpen={props.onOpenPage}
             rows={view.notFound}
             total={view.notFoundTotal}
-            description="Indexable pages in your sitemap with no impressions in 28 days."
+            description={text('plugins.seo.ui.indexablePagesInYourSitemap', 'Indexable pages in your sitemap with no impressions in 28 days.')}
           />
         </Stack>
       </Row>
@@ -418,6 +423,7 @@ function SourceChip(
 }
 
 function Playbooks(props: SeoPlaybooksProps) {
+  const text = usePluginTranslation();
   const model = useHappierCollection({
     items: props.items,
     keyOf: (item) => item.id,
@@ -437,7 +443,7 @@ function Playbooks(props: SeoPlaybooksProps) {
           {item.skillId ? (
             <Row gap="xsmall" align="center">
               <Icon name="check" size="small" tone="success" />
-              <Text variant="meta" tone="secondary" value="Installed" />
+              <Text variant="meta" tone="secondary" value={text('plugins.seo.ui.installed', 'Installed')} />
             </Row>
           ) : null}
         </Row>
@@ -445,47 +451,47 @@ function Playbooks(props: SeoPlaybooksProps) {
       action: (item) =>
         item.skillId ? (
           <Button
-            title="Run with agent"
+            title={text('plugins.seo.ui.runWithAgent', 'Run with agent')}
             variant="secondary"
             size="small"
             icon={<Icon name="generate" size="small" />}
-            accessibilityLabel={`Run ${item.title} with agent`}
+            accessibilityLabel={text('plugins.seo.ui.runWithAgent2', 'Run {title} with agent', { title: item.title })}
             onPress={() => onRun(item)}
           />
         ) : (
           <Button
-            title="Install"
+            title={text('plugins.seo.ui.install', 'Install')}
             variant="secondary"
             size="small"
             icon={<Icon name="add" size="small" />}
-            accessibilityLabel={`Install ${item.title}`}
+            accessibilityLabel={text('plugins.seo.ui.install2', 'Install {title}', { title: item.title })}
             busy={props.installing === item.id}
             disabled={props.loading || props.installing !== null}
             onPress={() => onInstall(item)}
           />
         ),
       accessibilityLabel: (item) =>
-        `${item.title}, ${item.sourceTitle}${item.skillId ? ', installed' : ''}`,
-      columnTitles: { title: 'Playbook' },
+        `${item.title}, ${item.sourceTitle}${item.skillId ? text('plugins.seo.ui.installed2', ', installed') : ''}`,
+      columnTitles: { title: text('plugins.seo.ui.playbook', 'Playbook') },
     }),
-    [onInstall, onRun, props.installing, props.loading],
+    [onInstall, onRun, props.installing, props.loading, text],
   );
   return (
     <Stack gap="small" testID="seo-playbooks">
       <ItemGroup
-        title="Playbooks"
+        title={text('plugins.seo.ui.playbooks', 'Playbooks')}
         surface="none"
-        description={`Skills your agents run against ${props.siteName}, from the registries you trust. Each one reads your product context first.`}
+        description={text('plugins.seo.ui.skillsYourAgentsRunAgainst', 'Skills your agents run against {siteName}, from the registries you trust. Each one reads your product context first.', { siteName: props.siteName })}
       />
       <ItemGroup>
         {props.context ? (
           <Item
-            title="Product context"
+            title={text('plugins.seo.ui.productContext', 'Product context')}
             subtitle={`${props.context.path} ${props.context.where}`}
             icon={<Icon name="file" tone="secondary" />}
             accessory={
               <Button
-                title="Edit with agent"
+                title={text('plugins.seo.ui.editWithAgent', 'Edit with agent')}
                 variant="secondary"
                 size="small"
                 icon={<Icon name="generate" size="small" />}
@@ -495,12 +501,12 @@ function Playbooks(props: SeoPlaybooksProps) {
           />
         ) : (
           <Item
-            title="Product context"
-            subtitle="Draft .agents/product-marketing.md from your repository so every playbook starts from it."
+            title={text('plugins.seo.ui.productContext', 'Product context')}
+            subtitle={text('plugins.seo.ui.draftAgentsProductMarketingMd', 'Draft .agents/product-marketing.md from your repository so every playbook starts from it.')}
             icon={<Icon name="file" tone="secondary" />}
             accessory={
               <Button
-                title="Draft with agent"
+                title={text('plugins.seo.ui.draftWithAgent', 'Draft with agent')}
                 variant="secondary"
                 size="small"
                 icon={<Icon name="generate" size="small" />}
@@ -512,7 +518,7 @@ function Playbooks(props: SeoPlaybooksProps) {
       </ItemGroup>
       <Collection
         testID="seo-playbook-catalog"
-        accessibilityLabel="Playbooks"
+        accessibilityLabel={text('plugins.seo.ui.playbooks', 'Playbooks')}
         model={model}
         anatomy={anatomy}
         loading={props.loading}
@@ -522,8 +528,8 @@ function Playbooks(props: SeoPlaybooksProps) {
         minDetailWidth={320}
         preferredListRatio={1}
         search={{
-          label: `Search ${props.total} playbooks`,
-          placeholder: `Search ${props.total} playbooks`,
+          label: text('plugins.seo.ui.searchPlaybooks', 'Search {count} playbooks', { count: props.total }),
+          placeholder: text('plugins.seo.ui.searchPlaybooks', 'Search {count} playbooks', { count: props.total }),
           value: props.search,
           onValueChange: props.onSearchChange,
           width: 'fill',
@@ -533,7 +539,7 @@ function Playbooks(props: SeoPlaybooksProps) {
             <Row gap="small" align="center">
               <Stack grow>{slots.search}</Stack>
               <Button
-                title="Add URL"
+                title={text('plugins.seo.ui.addUrl', 'Add URL')}
                 variant="secondary"
                 icon={<Icon name="link" size="small" />}
                 busy={props.addingUrl}
@@ -543,7 +549,7 @@ function Playbooks(props: SeoPlaybooksProps) {
             {props.feedback}
             <Row gap="xsmall" wrap>
               <SourceChip
-                title="All"
+                title={text('plugins.seo.ui.all2', 'All')}
                 count={props.total}
                 selected={props.source === null}
                 onPress={() => props.onSourceChange(null)}
@@ -565,8 +571,8 @@ function Playbooks(props: SeoPlaybooksProps) {
             tone="secondary"
             value={
               props.search
-                ? 'No playbooks match.'
-                : 'No registry lists playbooks yet.'
+                ? text('plugins.seo.ui.noPlaybooksMatch', 'No playbooks match.')
+                : text('plugins.seo.ui.noRegistryListsPlaybooksYet', 'No registry lists playbooks yet.')
             }
           />
         }
@@ -582,11 +588,12 @@ function PagesTable(
     columns: readonly [string, string];
   }>,
 ) {
+  const text = usePluginTranslation();
   return (
     <DataTable
       label={props.label}
       columns={[
-        { label: 'Page' },
+        { label: text('plugins.seo.ui.page', 'Page') },
         { label: props.columns[0] },
         { label: props.columns[1], priority: 'secondary' },
       ]}
@@ -596,25 +603,26 @@ function PagesTable(
 }
 
 export function SeoGrowthTab(props: SeoGrowthProps) {
+  const text = usePluginTranslation();
   return (
     <Tabs
       value={props.tab}
       onValueChange={(value) => props.onTabChange(value as SeoGrowthSubtab)}
-      ariaLabel="Growth"
+      ariaLabel={text('plugins.seo.ui.growth', 'Growth')}
       layout="content"
     >
-      <Tabs.Item value="opportunities" title="Opportunities">
+      <Tabs.Item value="opportunities" title={text('plugins.seo.ui.opportunities', 'Opportunities')}>
         {props.view ? <Opportunities {...props} view={props.view} /> : props.reportFeedback}
       </Tabs.Item>
-      <Tabs.Item value="queries" title="Queries">
+      <Tabs.Item value="queries" title={text('plugins.seo.ui.queries', 'Queries')}>
         {props.reportFeedback ?? <DataTable
-          label="Queries"
+          label={text('plugins.seo.ui.queries', 'Queries')}
           columns={[
-            { label: 'Query' },
-            { label: 'Position' },
-            { label: 'Impressions' },
-            { label: 'Clicks', priority: 'secondary' },
-            ...(props.keywordSource ? [{ label: 'Volume', priority: 'secondary' as const }, { label: 'Difficulty', priority: 'secondary' as const }] : []),
+            { label: text('plugins.seo.ui.query', 'Query') },
+            { label: text('plugins.seo.ui.position', 'Position') },
+            { label: text('plugins.seo.ui.impressions', 'Impressions') },
+            { label: text('plugins.seo.ui.clicks', 'Clicks'), priority: 'secondary' },
+            ...(props.keywordSource ? [{ label: text('plugins.seo.ui.volume', 'Volume'), priority: 'secondary' as const }, { label: text('plugins.seo.ui.difficulty', 'Difficulty'), priority: 'secondary' as const }] : []),
           ]}
           rows={props.queries.map((row) => [
             row.query,
@@ -625,23 +633,23 @@ export function SeoGrowthTab(props: SeoGrowthProps) {
           ])}
         />}
       </Tabs.Item>
-      <Tabs.Item value="pages" title="Search pages">
+      <Tabs.Item value="pages" title={text('plugins.seo.ui.searchPages', 'Search pages')}>
         {props.reportFeedback ?? <PagesTable
-          label="Search pages"
+          label={text('plugins.seo.ui.searchPages', 'Search pages')}
           rows={props.searchPages}
-          columns={['Impressions', 'CTR']}
+          columns={[text('plugins.seo.ui.impressions', 'Impressions'), 'CTR']}
         />}
       </Tabs.Item>
-      <Tabs.Item value="crawled" title="Crawled pages">
+      <Tabs.Item value="crawled" title={text('plugins.seo.ui.crawledPages', 'Crawled pages')}>
         {props.crawledPages && <PagesTable
-          label="Crawled pages"
+          label={text('plugins.seo.ui.crawledPages', 'Crawled pages')}
           rows={props.crawledPages}
-          columns={['Status', 'Title']}
+          columns={[text('plugins.seo.ui.status', 'Status'), text('plugins.seo.ui.title', 'Title')]}
         />}
         {props.crawlPagesFeedback}
       </Tabs.Item>
       {props.referrals !== undefined ? (
-        <Tabs.Item value="referrals" title="Referrals">
+        <Tabs.Item value="referrals" title={text('plugins.seo.ui.referrals', 'Referrals')}>
           {props.referrals}
         </Tabs.Item>
       ) : null}

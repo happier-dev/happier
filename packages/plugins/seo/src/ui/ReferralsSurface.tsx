@@ -5,7 +5,7 @@
  */
 import * as React from 'react';
 import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
-import { usePluginHostApi } from '@happier-dev/plugin-ui';
+import { usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
 import type { Site } from '../sites.js';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID, socialPostsView } from '../seoActionIds.js';
 import type { SeoAgentIntent, SeoReport } from './model.js';
@@ -46,6 +46,7 @@ export function SeoSiteReferrals(
     onChooseGoal: () => void;
   }>,
 ) {
+  const text = usePluginTranslation();
   const { site } = props;
   const host = usePluginHostApi();
   const today = Math.floor(props.now / DAY) * DAY;
@@ -61,7 +62,7 @@ export function SeoSiteReferrals(
     setOpenPostError(undefined);
     void host.openSurface(socialPostsView, { publicationKey }).catch((error: unknown) => {
       if (errorCode(error) === 'unavailable') setSocialAvailable(false);
-      else setOpenPostError(errorMessage(error));
+      else setOpenPostError(errorMessage(error, text));
     });
   };
 
@@ -99,7 +100,7 @@ export function SeoSiteReferrals(
           const posts: SeoReferralPost[] | null = attribution
             ? attribution.posts.map(post => ({
                 targetKey: post.postKey,
-                title: 'Social post',
+                title: '',
                 when: null,
                 visits: measured(post.siteClicks, 'analytics'),
                 signups: goalEvent
@@ -143,10 +144,10 @@ export function SeoSiteReferrals(
   const columns: readonly SeoReferralColumn[] = [
     {
       id: 'organic',
-      title: 'Organic search',
-      line: 'Clicks from search results',
+      title: text('plugins.seo.ui.organicSearch', 'Organic search'),
+      line: text('plugins.seo.ui.clicksFromSearchResults', 'Clicks from search results'),
       total: sum(google, bing),
-      unit: 'clicks',
+      unit: text('plugins.seo.ui.clicks3', 'clicks'),
       rows: [
         { name: 'Google', value: google },
         { name: 'Bing', value: bing },
@@ -155,19 +156,19 @@ export function SeoSiteReferrals(
     },
     {
       id: 'ai',
-      title: 'AI referrals',
-      line: 'Visits from AI answers and assistants',
+      title: text('plugins.seo.ui.aiReferrals', 'AI referrals'),
+      line: text('plugins.seo.ui.visitsFromAiAnswersAnd', 'Visits from AI answers and assistants'),
       total: analytics('ai'),
-      unit: 'visits',
+      unit: text('plugins.seo.ui.visits2', 'visits'),
       rows: [],
       signups,
     },
     {
       id: 'social',
-      title: 'Social referrals',
-      line: 'Visits from posts and profiles',
+      title: text('plugins.seo.ui.socialReferrals', 'Social referrals'),
+      line: text('plugins.seo.ui.visitsFromPostsAndProfiles', 'Visits from posts and profiles'),
       total: analytics('social'),
-      unit: 'visits',
+      unit: text('plugins.seo.ui.visits2', 'visits'),
       rows: [],
       signups,
     },
@@ -175,7 +176,7 @@ export function SeoSiteReferrals(
   const addAnalytics = () =>
     props.onAgent({
       skill: 'seo-growth',
-      title: 'Add Happier Analytics',
+      title: text('plugins.seo.ui.addHappierAnalytics', 'Add Happier Analytics'),
       prompt: `Use the seo-growth skill to add Happier Analytics to ${site.displayName} and link the site to its deployment environment.`,
     });
 

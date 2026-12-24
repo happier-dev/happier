@@ -26,6 +26,7 @@ export function KeywordGapSheet({ domain, lists, onClose, onSaved }: Readonly<{
   onClose: () => void;
   onSaved: () => void;
 }>) {
+  const text = usePluginTranslation();
   const translate = usePluginTranslation();
   const { body } = dataForSeoKeywordGapConfirmation;
   const research = useExecutePluginAction(dataForSeoKeywordGapRef);
@@ -47,7 +48,7 @@ export function KeywordGapSheet({ domain, lists, onClose, onSaved }: Readonly<{
   const { result, run: runResearch } = useDataForSeoResearch(
     [accountId, domain, comparisonDomain, locationCode, languageCode],
     decodeKeywords,
-    'The keyword research result could not be read.',
+    text('plugins.seo.ui.theKeywordResearchResultCould', 'The keyword research result could not be read.'),
   );
   const keywords = result?.status === 'success' ? result.data : null;
   const failure = controlFailure ?? (result?.status === 'failed' ? result.failure : null);
@@ -84,35 +85,35 @@ export function KeywordGapSheet({ domain, lists, onClose, onSaved }: Readonly<{
   }
 
   return (
-    <FlowSheet open onOpenChange={open => { if (!open && !busy) onClose(); }} title="Competitor keyword gap" subtitle={domain}>
+    <FlowSheet open onOpenChange={open => { if (!open && !busy) onClose(); }} title={text('plugins.seo.ui.competitorKeywordGap', 'Competitor keyword gap')} subtitle={domain}>
       <Stack gap="medium">
         <DataForSeoAccountPicker accountId={accountId} disabled={busy}
           onSelect={setAccountId} onFailure={setControlFailure} />
-        <TextField label="Competitor domain" value={competitor} onChange={setCompetitor}
+        <TextField label={text('plugins.seo.ui.competitorDomain', 'Competitor domain')} value={competitor} onChange={setCompetitor}
           autoCapitalize="none" autoCorrect={false} required />
-        <TextField label="Location code" value={location} onChange={setLocation} keyboardType="numeric" required />
-        <TextField label="Language code" value={language} onChange={setLanguage}
+        <TextField label={text('plugins.seo.ui.locationCode', 'Location code')} value={location} onChange={setLocation} keyboardType="numeric" required />
+        <TextField label={text('plugins.seo.ui.languageCode', 'Language code')} value={language} onChange={setLanguage}
           autoCapitalize="none" autoCorrect={false} required />
         <Text value={translate(body.key, body.fallback)} tone="secondary" />
-        <Button title="Run keyword gap" onPress={run} busy={researchPending}
+        <Button title={text('plugins.seo.ui.runKeywordGap', 'Run keyword gap')} onPress={run} busy={researchPending}
           disabled={busy || !accountId || !comparisonDomain || !Number.isSafeInteger(locationCode) || locationCode < 1 || !languageCode} />
         {failure ? <ErrorState title={failure.message} details={failure.code} /> : null}
         {keywords?.length ? (
-          <ItemGroup title="Keyword opportunities">
-            {lists.length > 1 ? <Select label="Add to keyword list" presentation="field"
+          <ItemGroup title={text('plugins.seo.ui.keywordOpportunities', 'Keyword opportunities')}>
+            {lists.length > 1 ? <Select label={text('plugins.seo.ui.addToKeywordList', 'Add to keyword list')} presentation="field"
               options={lists.map(list => ({ value: list.id, label: list.name }))}
               value={selected?.id ?? ''} disabled={busy} onChange={value => setListId(String(value))} /> : null}
-            {!selected ? <Text value="Attach a keyword list to add these terms." tone="secondary" /> : null}
+            {!selected ? <Text value={text('plugins.seo.ui.attachAKeywordListTo', 'Attach a keyword list to add these terms.')} tone="secondary" /> : null}
             {keywords.map(({ keyword, searchVolume }) => (
               <Item key={keyword} title={keyword}
-                subtitle={searchVolume === null ? undefined : `${searchVolume} monthly searches`}
+                subtitle={searchVolume === null ? undefined : text('plugins.seo.ui.monthlySearches', '{count} monthly searches', { count: searchVolume })}
                 accessory={selected ? (inList.has(normalizeKeyword(keyword))
-                  ? <Text value="In list" tone="secondary" />
-                  : <Button title={`Add ${keyword} to ${selected.name}`} disabled={busy} variant="plain" size="small"
+                  ? <Text value={text('plugins.seo.ui.inList', 'In list')} tone="secondary" />
+                  : <Button title={text('plugins.seo.ui.addTo', 'Add {keyword} to {name}', { keyword, name: selected.name })} disabled={busy} variant="plain" size="small"
                     onPress={() => add(keyword)} />) : undefined} />
             ))}
           </ItemGroup>
-        ) : keywords ? <Text value="No keyword opportunities found." tone="secondary" /> : null}
+        ) : keywords ? <Text value={text('plugins.seo.ui.noKeywordOpportunitiesFound', 'No keyword opportunities found.')} tone="secondary" /> : null}
       </Stack>
     </FlowSheet>
   );

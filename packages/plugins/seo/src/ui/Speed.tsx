@@ -4,6 +4,8 @@
  * Takes typed props only; the surface reads `cwv/read` and Telemetry's `events/web-vitals` and maps them through
  * `speedModel.ts`.
  */
+import { useSeoWords } from './useSeoWords.js';
+import type { PluginTranslate } from '@happier-dev/plugin-ui';
 import * as React from 'react';
 import {
   Button,
@@ -22,9 +24,10 @@ import {
   usePluginTheme,
   type HappierSeries,
   type StackedSeriesPlot,
+  usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import {
-  LAB_INP_NOTE,
+  labInpNote,
   labDeployDelta,
   labRunLabel,
   labDiffRows,
@@ -41,10 +44,10 @@ const METRICS = [
   { value: 'cls', label: 'CLS' },
   { value: 'ttfb', label: 'TTFB' },
 ] as const;
-const FORM_FACTORS = [
-  { value: 'PHONE', label: 'Mobile' },
-  { value: 'DESKTOP', label: 'Desktop' },
-] as const;
+const formFactors = (text: PluginTranslate) => [
+  { value: 'PHONE', label: text('plugins.seo.ui.mobile', 'Mobile') },
+  { value: 'DESKTOP', label: text('plugins.seo.ui.desktop', 'Desktop') },
+];
 const LABEL_WIDTH = 256;
 const LANE_HEIGHT = { rum: 128, crux: 92, lab: 92 } as const;
 
@@ -270,22 +273,24 @@ export function SeoLabStartBody(
     onRun: () => unknown;
   }>,
 ) {
+  const words = useSeoWords();
+  const { text } = words;
   const theme = usePluginTheme();
   const { start } = props;
   return (
     <Stack gap="medium" style={{ width: 420 }} testID="seo-lab-start">
       <Stack gap="none">
-        <Text variant="label" emphasis="semiBold" value="Run a lab audit" />
+        <Text variant="label" emphasis="semiBold" value={text('plugins.seo.ui.runALabAudit', 'Run a lab audit')} />
         <Text
           variant="meta"
           tone="secondary"
-          value="Measures one page the same way every time."
+          value={text('plugins.seo.ui.measuresOnePageTheSame', 'Measures one page the same way every time.')}
         />
       </Stack>
       <Row gap="medium">
         <Stack grow style={{ flexBasis: 0 }}>
           <Select
-            label="Page"
+            label={text('plugins.seo.ui.page', 'Page')}
             presentation="field"
             options={start.pages.map((page) => ({ value: page, label: page }))}
             value={start.page}
@@ -296,9 +301,9 @@ export function SeoLabStartBody(
         </Stack>
         <Stack grow style={{ flexBasis: 0 }}>
           <Select
-            label="Device"
+            label={text('plugins.seo.ui.device', 'Device')}
             presentation="segmented"
-            options={FORM_FACTORS}
+            options={formFactors(text)}
             value={start.formFactor}
             onChange={(value) =>
               props.onChange({ ...start, formFactor: value as SeoFormFactor })
@@ -309,22 +314,22 @@ export function SeoLabStartBody(
       <HappierRadioChoiceList
         presentation="rows"
         theme={theme}
-        accessibilityLabel="Runs on"
+        accessibilityLabel={text('plugins.seo.ui.runsOn', 'Runs on')}
         value={start.runner}
         onChange={(runner) => props.onChange({ ...start, runner })}
         options={[
           {
             id: 'local',
-            title: 'Local Chrome',
-            description: "Loads the page three times on the site's Machine and keeps the median.",
-            trailing: labRunLabel('local'),
+            title: text('plugins.seo.ui.localChrome', 'Local Chrome'),
+            description: text('plugins.seo.ui.loadsThePageThreeTimes', "Loads the page three times on the site's Machine and keeps the median."),
+            trailing: labRunLabel('local', words),
             trailingTone: 'quiet',
           },
           {
             id: 'psi',
             title: 'PageSpeed Insights',
-            description: 'Google loads the page once and receives its address.',
-            trailing: labRunLabel('psi'),
+            description: text('plugins.seo.ui.googleLoadsThePageOnce', 'Google loads the page once and receives its address.'),
+            trailing: labRunLabel('psi', words),
             trailingTone: 'quiet',
           },
         ]}
@@ -332,11 +337,11 @@ export function SeoLabStartBody(
       <Text
         variant="meta"
         tone="secondary"
-        value="Both measure public pages on a simulated device. Compare runs of the same page, device and runner."
+        value={text('plugins.seo.ui.bothMeasurePublicPagesOn', 'Both measure public pages on a simulated device. Compare runs of the same page, device and runner.')}
       />
       <Row gap="small" justify="flex-end">
         <Button
-          title="Run lab audit"
+          title={text('plugins.seo.ui.runLabAudit', 'Run lab audit')}
           onPress={props.onRun}
           testID="seo-lab-run"
         />
@@ -346,9 +351,11 @@ export function SeoLabStartBody(
 }
 
 function RunRow(props: Readonly<{ run: SeoLabRun; onOpen: () => void }>) {
+  const words = useSeoWords();
+  const { text } = words;
   const { run } = props;
-  const tbt = labFacts(run).find((fact) => fact.metric === 'tbt');
-  const delta = labDeployDelta(run);
+  const tbt = labFacts(run, words).find((fact) => fact.metric === 'tbt');
+  const delta = labDeployDelta(run, words);
   const when = new Date(run.observedAt)
     .toISOString()
     .slice(0, 16)
@@ -361,10 +368,10 @@ function RunRow(props: Readonly<{ run: SeoLabRun; onOpen: () => void }>) {
           variant="meta"
           tone="secondary"
           value={[
-            run.source === 'psi' ? 'PageSpeed Insights' : 'Local Chrome',
+            run.source === 'psi' ? 'PageSpeed Insights' : text('plugins.seo.ui.localChrome', 'Local Chrome'),
             run.strategy,
             when,
-            ...(run.commitSha ? [`deploy ${run.commitSha.slice(0, 7)}`] : []),
+            ...(run.commitSha ? [text('plugins.seo.ui.deploy2', 'deploy {version}', { version: run.commitSha.slice(0, 7) })] : []),
           ].join(' · ')}
         />
       </Stack>
@@ -389,7 +396,7 @@ function RunRow(props: Readonly<{ run: SeoLabRun; onOpen: () => void }>) {
         ) : null}
       </Stack>
       <Button
-        title="Details"
+        title={text('plugins.seo.ui.details', 'Details')}
         variant="plain"
         size="small"
         onPress={props.onOpen}
@@ -402,29 +409,31 @@ function RunRow(props: Readonly<{ run: SeoLabRun; onOpen: () => void }>) {
 export function SeoLabRunDetail(
   props: Readonly<{ run: SeoLabRun; onClose: () => void; onFix: () => void }>,
 ) {
+  const words = useSeoWords();
+  const { text } = words;
   const { run } = props;
-  const facts = labFacts(run);
-  const diff = labDiffRows(run);
+  const facts = labFacts(run, words);
+  const diff = labDiffRows(run, words);
   const score = run.metrics.score;
   return (
     <DetailsPane
       open
-      title="Lab run"
+      title={text('plugins.seo.ui.labRun', 'Lab run')}
       subtitle={[
         run.url,
-        run.source === 'psi' ? 'PageSpeed Insights' : 'Local Chrome',
+        run.source === 'psi' ? 'PageSpeed Insights' : text('plugins.seo.ui.localChrome', 'Local Chrome'),
         run.strategy,
       ].join(' · ')}
       onClose={props.onClose}
     >
       <Stack gap="large" testID="seo-lab-detail">
         <ItemGroup
-          title="Lab metrics"
+          title={text('plugins.seo.ui.labMetrics', 'Lab metrics')}
           surface="none"
           description={
             typeof score === 'number'
-              ? `Performance ${Math.round(score * 100)}`
-              : 'Performance score not reported'
+              ? text('plugins.seo.ui.performance', 'Performance {score}', { score: Math.round(score * 100) })
+              : text('plugins.seo.ui.performanceScoreNotReported', 'Performance score not reported')
           }
         >
           <FactStrip
@@ -442,18 +451,18 @@ export function SeoLabRunDetail(
           <Text
             variant="meta"
             tone="secondary"
-            value={`${labRunLabel(run.source)}. ${LAB_INP_NOTE}`}
+            value={`${labRunLabel(run.source, words)}. ${labInpNote(text)}`}
             testID="seo-lab-inp-note"
           />
         </ItemGroup>
         {run.deployId ? (
           <ItemGroup
-            title="Since the last deploy"
+            title={text('plugins.seo.ui.sinceTheLastDeploy', 'Since the last deploy')}
             surface="none"
             description={
               run.diff
-                ? 'Compared on the same page, device and runner.'
-                : 'A comparison needs a lab run from the previous deploy.'
+                ? text('plugins.seo.ui.comparedOnTheSamePage', 'Compared on the same page, device and runner.')
+                : text('plugins.seo.ui.aComparisonNeedsALab', 'A comparison needs a lab run from the previous deploy.')
             }
           >
             {diff.map((row) => (
@@ -473,18 +482,18 @@ export function SeoLabRunDetail(
         ) : null}
         {run.lcpElement ? (
           <ItemGroup
-            title="Largest contentful paint"
+            title={text('plugins.seo.ui.largestContentfulPaint', 'Largest contentful paint')}
             surface="none"
-            description="The element the page painted last."
+            description={text('plugins.seo.ui.theElementThePagePainted', 'The element the page painted last.')}
           >
             <Text variant="label" value={run.lcpElement} selectable />
           </ItemGroup>
         ) : null}
         {run.diagnostics?.length ? (
           <ItemGroup
-            title="Top fixes"
+            title={text('plugins.seo.ui.topFixes', 'Top fixes')}
             surface="none"
-            description="Ranked by the time each saves."
+            description={text('plugins.seo.ui.rankedByTheTimeEach', 'Ranked by the time each saves.')}
           >
             {run.diagnostics.map((item) => (
               <Row key={item.id} gap="medium">
@@ -502,27 +511,28 @@ export function SeoLabRunDetail(
         ) : null}
       </Stack>
       <DetailsPaneFooter>
-        <Button title="Fix with agent" onPress={props.onFix} />
+        <Button title={text('plugins.seo.ui.fixWithAgent2', 'Fix with agent')} onPress={props.onFix} />
       </DetailsPaneFooter>
     </DetailsPane>
   );
 }
 
 export function SeoSpeedTab(props: SeoSpeedTabProps) {
+  const text = usePluginTranslation();
   const [startOpen, setStartOpen] = React.useState(false);
   const openRun = props.runs.find((run) => run.id === props.openRunId) ?? null;
   return (
     <Stack gap="large" testID="seo-speed">
       <Row gap="medium" align="center" wrap>
         <Select
-          label="Device"
+          label={text('plugins.seo.ui.device', 'Device')}
           presentation="segmented"
-          options={FORM_FACTORS}
+          options={formFactors(text)}
           value={props.formFactor}
           onChange={(value) => props.onFormFactorChange(value as SeoFormFactor)}
         />
         <Select
-          label="Metric"
+          label={text('plugins.seo.ui.metric', 'Metric')}
           presentation="segmented"
           options={METRICS}
           value={props.metric}
@@ -531,7 +541,7 @@ export function SeoSpeedTab(props: SeoSpeedTabProps) {
         <Stack grow />
         {props.running ? (
           <Button
-            title={props.running.of > 1 ? `Running · ${props.running.run} of ${props.running.of}` : 'Running'}
+            title={props.running.of > 1 ? text('plugins.seo.ui.runningOf', 'Running · {run} of {total}', { run: props.running.run, total: props.running.of }) : text('plugins.seo.ui.running', 'Running')}
             variant="secondary"
             disabled
             onPress={() => undefined}
@@ -540,8 +550,8 @@ export function SeoSpeedTab(props: SeoSpeedTabProps) {
           <Popover
             open={startOpen}
             onOpenChange={setStartOpen}
-            trigger="Run lab audit"
-            triggerAccessibilityLabel="Run lab audit"
+            trigger={text('plugins.seo.ui.runLabAudit', 'Run lab audit')}
+            triggerAccessibilityLabel={text('plugins.seo.ui.runLabAudit', 'Run lab audit')}
             triggerAppearance="primary"
             placement="bottom"
             testID="seo-lab-start-trigger"
@@ -558,8 +568,8 @@ export function SeoSpeedTab(props: SeoSpeedTabProps) {
         )}
       </Row>
       <ItemGroup
-        title="Core Web Vitals"
-        description="Real users, Chrome users and lab runs stay apart; each lane keeps its source."
+        title={text('plugins.seo.ui.coreWebVitals', 'Core Web Vitals')}
+        description={text('plugins.seo.ui.realUsersChromeUsersAnd', 'Real users, Chrome users and lab runs stay apart; each lane keeps its source.')}
       >
         {props.lanes.map((lane) => (
           <Row
@@ -578,20 +588,21 @@ export function SeoSpeedTab(props: SeoSpeedTabProps) {
         ))}
       </ItemGroup>
       <ItemGroup
-        title="Lab runs"
-        description="One run per page and device; compare like with like."
+        title={text('plugins.seo.ui.labRuns', 'Lab runs')}
+        description={text('plugins.seo.ui.oneRunPerPageAnd', 'One run per page and device; compare like with like.')}
       >
         {props.running ? (
           <Row gap="medium" align="center" testID="seo-lab-running">
             <Stack grow>
               <Text
                 variant="label"
-                value={`${props.running.of > 1 ? `Run ${props.running.run} of ${props.running.of}` : 'Running'} · measuring LCP, blocking time and CLS`}
+                value={`${props.running.of > 1 ? text('plugins.seo.ui.runOf', 'Run {run} of {total}', { run: props.running.run, total: props.running.of })
+                  : text('plugins.seo.ui.running', 'Running')} · ${text('plugins.seo.ui.measuringLcpBlockingTimeAnd', 'measuring LCP, blocking time and CLS')}`}
               />
             </Stack>
             {props.onCancelRun ? (
               <Button
-                title="Cancel"
+                title={text('plugins.seo.ui.cancel', 'Cancel')}
                 variant="plain"
                 size="small"
                 onPress={props.onCancelRun}
@@ -603,7 +614,7 @@ export function SeoSpeedTab(props: SeoSpeedTabProps) {
           <Text
             variant="meta"
             tone="secondary"
-            value="No lab runs yet. Run one to see how a page loads under the same conditions every time."
+            value={text('plugins.seo.ui.noLabRunsYetRun', 'No lab runs yet. Run one to see how a page loads under the same conditions every time.')}
           />
         ) : (
           props.runs.map((run) => (

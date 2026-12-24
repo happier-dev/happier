@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Button, DetailsPane, DetailsPaneFooter, ErrorState, LoadingState, Stack, Text,
-  usePluginHostApi } from '@happier-dev/plugin-ui';
+  usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
 import type { GrowthPlacementDestination, GrowthPlacementRecord } from '@happier-dev/plugin-sdk/protocol';
 import type { Site } from '../sites.js';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
@@ -14,6 +14,7 @@ function currentDestination(record: GrowthPlacementRecord | null, homeMachineId:
 }
 
 export function SeoSiteMoveSurface(props: Readonly<{ site: Site; machineName: string; onClose: () => void }>) {
+  const text = usePluginTranslation();
   const host = usePluginHostApi();
   const { site } = props;
   const [placementRead, retry] = useSeoRead(
@@ -42,29 +43,29 @@ export function SeoSiteMoveSurface(props: Readonly<{ site: Site; machineName: st
         && error.code === 'terms_acceptance_declined') return;
       setFailure(typeof error === 'object' && error !== null && 'code' in error
         && error.code === 'scheduled_posts_pending'
-        ? 'Cancel the scheduled Social posts for this site in Social, then try moving it again.'
-        : error instanceof Error ? error.message : 'The site could not be moved.');
+        ? text('plugins.seo.ui.cancelTheScheduledSocialPosts', 'Cancel the scheduled Social posts for this site in Social, then try moving it again.')
+        : error instanceof Error ? error.message : text('plugins.seo.ui.theSiteCouldNotBe', 'The site could not be moved.'));
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <DetailsPane open title="Move site" subtitle={site.displayName} onClose={props.onClose}>
+    <DetailsPane open title={text('plugins.seo.ui.moveSite', 'Move site')} subtitle={site.displayName} onClose={props.onClose}>
       {placementRead.kind === 'ready' ? (
         <Stack gap="large" testID="seo-site-move">
-          <Text variant="label" emphasis="semiBold" value={`Now on ${currentName}`} />
+          <Text variant="label" emphasis="semiBold" value={text('plugins.seo.ui.nowOn', 'Now on {currentName}', { currentName })} />
           <Text variant="meta" tone="secondary"
-            value={`Moving transfers retained crawl and Search Console history to ${destinationName} and updates daily sync. ${props.machineName} must be online during the transfer.`} />
-          {failure ? <ErrorState title="The site could not be moved" description={failure} onRetry={move} /> : null}
+            value={text('plugins.seo.ui.movingTransfersRetainedCrawlAnd', 'Moving transfers retained crawl and Search Console history to {destinationName} and updates daily sync. {machineName} must be online during the transfer.', { destinationName, machineName: props.machineName })} />
+          {failure ? <ErrorState title={text('plugins.seo.ui.theSiteCouldNotBeMoved', 'The site could not be moved')} description={failure} onRetry={move} /> : null}
         </Stack>
       ) : placementRead.kind === 'failed' ? (
-        <ErrorState title="Site placement could not be read" description={placementRead.message}
+        <ErrorState title={text('plugins.seo.ui.sitePlacementCouldNotBe', 'Site placement could not be read')} description={placementRead.message}
           details={placementRead.code} onRetry={retry} />
-      ) : <LoadingState title="Reading site placement" rows={2} />}
+      ) : <LoadingState title={text('plugins.seo.ui.readingSitePlacement', 'Reading site placement')} rows={2} />}
       {placementRead.kind === 'ready' ? (
         <DetailsPaneFooter>
-          <Button title={`Move to ${destinationName}`} disabled={busy} onPress={move} testID="seo-site-move-primary" />
+          <Button title={text('plugins.seo.ui.moveTo', 'Move to {destinationName}', { destinationName })} disabled={busy} onPress={move} testID="seo-site-move-primary" />
         </DetailsPaneFooter>
       ) : null}
     </DetailsPane>

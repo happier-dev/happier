@@ -12,6 +12,7 @@ import {
   Stack,
   Text,
   usePluginTheme,
+  usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import type { SeoKpi } from './model.js';
 import { SeoKpiFigure } from './Overview.js';
@@ -32,16 +33,17 @@ export type EnvironmentSearchCardProps = Readonly<{
 }>;
 
 export function EnvironmentSearchCard(props: EnvironmentSearchCardProps) {
+  const text = usePluginTranslation();
   const theme = usePluginTheme();
   const { critical } = props;
   return (
     <ItemGroup
-      title="Search"
+      title={text('plugins.seo.ui.search', 'Search')}
       description={props.description}
       testID="seo-environment-search"
       action={
         <Button
-          title="Open in SEO"
+          title={text('plugins.seo.ui.openInSeo', 'Open in SEO')}
           variant="plain"
           size="small"
           onPress={props.onOpenInSeo}
@@ -64,16 +66,17 @@ export function EnvironmentSearchCard(props: EnvironmentSearchCardProps) {
             <Text
               variant="body"
               tone="danger"
-              value={`${critical.count} critical`}
+              value={text('plugins.seo.ui.critical', '{count} critical', { count: critical.count })}
             />
             <Text
               variant="body"
               tone="secondary"
-              value={`since ${critical.since} · ${critical.lead}${critical.more ? `, and ${critical.more} more` : ''}`}
+              value={`${text('plugins.seo.ui.since', 'since {time}', { time: critical.since })} · ${critical.more
+                ? text('plugins.seo.ui.andMore', '{issue}, and {count} more', { issue: critical.lead, count: critical.more }) : critical.lead}`}
             />
             <Stack grow />
             <Button
-              title="Fix with agent"
+              title={text('plugins.seo.ui.fixWithAgent2', 'Fix with agent')}
               variant="secondary"
               size="small"
               icon={<Icon name="generate" size="small" />}

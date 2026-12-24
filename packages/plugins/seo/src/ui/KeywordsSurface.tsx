@@ -15,6 +15,7 @@ import {
   useExecutePluginAction,
   usePluginHostApi,
   usePluginSurfaceActivity,
+  usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import type { Site } from '../sites.js';
 import type { KeywordTracking } from '../keywordSearchEvidence.js';
@@ -34,6 +35,8 @@ import { useSeoSites } from './siteReads.js';
 import { errorCode, errorMessage, useSeoRead } from './useSeoRead.js';
 import type { SeoAgentIntent } from './model.js';
 import { SOURCE_NAMES } from './sources.js';
+import { useSeoWords } from './useSeoWords.js';
+import type { SeoWords } from './words.js';
 
 const action = (localId: string) => ({ pluginId: SEO_PLUGIN_ID, localId });
 const growthView = { pluginId: SEO_PLUGIN_ID, localId: 'growth' };
@@ -60,6 +63,7 @@ async function readAll<T>(
 export function SeoKeywordLibrarySurface(
   props: Readonly<{ listId: string | null }>,
 ) {
+  const text = usePluginTranslation();
   const host = usePluginHostApi();
   const { active } = usePluginSurfaceActivity();
   const exec = React.useCallback(
@@ -98,15 +102,15 @@ export function SeoKeywordLibrarySurface(
 
   const siteError = siteInventory.value === undefined ? siteInventory.error : undefined;
   const failure = read.kind === 'failed' ? read : siteError
-    ? { code: errorCode(siteError), message: errorMessage(siteError) }
+    ? { code: errorCode(siteError), message: errorMessage(siteError, text) }
     : null;
   if (failure) {
     return (
       <ErrorState
-        title="Keyword lists could not be read"
+        title={text('plugins.seo.ui.keywordListsCouldNotBe', 'Keyword lists could not be read')}
         description={failure.message}
         details={failure.code}
-        retryLabel="Retry"
+        retryLabel={text('plugins.seo.ui.retry', 'Retry')}
         onRetry={() => {
           if (read.kind === 'failed') retry();
           if (siteError) void refreshSites();
@@ -115,7 +119,7 @@ export function SeoKeywordLibrarySurface(
     );
   }
   if (read.kind !== 'ready' || siteInventory.value === undefined)
-    return <LoadingState title="Reading keyword lists" rows={4} />;
+    return <LoadingState title={text('plugins.seo.ui.readingKeywordLists', 'Reading keyword lists')} rows={4} />;
   const rows = libraryRows(read.value, siteInventory.value);
   const selected =
     rows.find((row) => row.list.id === selectedId)?.list ??
@@ -139,7 +143,7 @@ export function SeoKeywordLibrarySurface(
       onNewList={() => setCreating(true)}
       onCreateWithAgent={() =>
         void host.openNewSession({
-          sessionName: 'New keyword list',
+          sessionName: text('plugins.seo.ui.newKeywordList', 'New keyword list'),
           prompt:
             'Use the seo-growth skill to create a reusable keyword list with seo_keywords_save from our Search Console queries.',
           skills: ['seo-growth'],
@@ -150,7 +154,7 @@ export function SeoKeywordLibrarySurface(
       }
       onAttach={() =>
         void host.openNewSession({
-          sessionName: `Attach ${selected?.name ?? 'a keyword list'}`,
+          sessionName: selected ? text('plugins.seo.ui.attach', 'Attach {name}', { name: selected.name }) : text('plugins.seo.ui.attachAKeywordList', 'Attach a keyword list'),
           prompt: `Use the seo-growth skill to attach the keyword list "${selected?.name ?? ''}" to a site with seo_keywords_save, setting each term's target page for that site only.`,
           skills: ['seo-growth'],
         })
@@ -166,7 +170,7 @@ export function SeoKeywordLibrarySurface(
                 const id = globalThis.crypto.randomUUID();
                 setAddition({ listId: selected.id, id });
                 void host.openNewSession({
-                  sessionName: `Add keywords to ${selected.name}`,
+                  sessionName: text('plugins.seo.ui.addKeywordsTo', 'Add keywords to {name}', { name: selected.name }),
                   prompt: `Use the seo-growth skill to research keywords for: ${prompt.trim()}. Propose them for review. Then call seo_keywords_save with listId ${selected.id}, operation ${JSON.stringify({ kind: 'append', id })}, and only the approved new terms. Any paid research asks first.`,
                   skills: ['seo-growth'],
                 });
@@ -191,7 +195,7 @@ export function SeoKeywordLibrarySurface(
               },
               onConnectResearch: () =>
                 void host.openNewSession({
-                  sessionName: 'Connect DataForSEO',
+                  sessionName: text('plugins.seo.ui.connectDataforseo', 'Connect DataForSEO'),
                   prompt:
                     'Help me connect my DataForSEO account to Happier for keyword volume and difficulty.',
                 }),
@@ -217,6 +221,7 @@ export function SeoKeywordLibrarySurface(
 }
 
 function NewKeywordList({ onSave, onCancel }: Readonly<{ onSave: (list: SeoKeywordList) => void; onCancel: () => void }>) {
+  const text = usePluginTranslation();
   const [name, setName] = React.useState('');
   const [keywords, setKeywords] = React.useState('');
   const { execute, execution } = useExecutePluginAction(action(SEO_ACTION_IDS.keywordsSave));
@@ -235,15 +240,15 @@ function NewKeywordList({ onSave, onCancel }: Readonly<{ onSave: (list: SeoKeywo
   }
 
   return (
-    <FlowSheet open title="New keyword list" onOpenChange={open => { if (!open && !pending) onCancel(); }}
+    <FlowSheet open title={text('plugins.seo.ui.newKeywordList', 'New keyword list')} onOpenChange={open => { if (!open && !pending) onCancel(); }}
       footer={
         <ModalCardFooterActions cancel={{ onPress: onCancel, disabled: pending }} note={failure} noteTone="danger">
-          <Button title="Save list" onPress={submit} busy={pending} disabled={!canSave} />
+          <Button title={text('plugins.seo.ui.saveList', 'Save list')} onPress={submit} busy={pending} disabled={!canSave} />
         </ModalCardFooterActions>
       }>
       <Stack gap="medium">
-        <TextField label="List name" value={name} onChange={setName} required />
-        <TextField label="Keywords" placeholder="One keyword per line" value={keywords} onChange={setKeywords}
+        <TextField label={text('plugins.seo.ui.listName', 'List name')} value={name} onChange={setName} required />
+        <TextField label={text('plugins.seo.ui.keywords', 'Keywords')} placeholder={text('plugins.seo.ui.oneKeywordPerLine', 'One keyword per line')} value={keywords} onChange={setKeywords}
           multiline autoCapitalize="none" autoCorrect={false} required />
       </Stack>
     </FlowSheet>
@@ -251,31 +256,37 @@ function NewKeywordList({ onSave, onCancel }: Readonly<{ onSave: (list: SeoKeywo
 }
 
 type Tracking = Awaited<ReturnType<typeof readPlacedSiteKeywordTracking>>;
-const signedMetric = new Intl.NumberFormat(undefined, { signDisplay: 'exceptZero', maximumFractionDigits: 1 });
-const formatChange = (value: number | null | undefined) => value == null ? '' : ` (${signedMetric.format(value)})`;
+const formatChange = (value: number | null | undefined) => value == null ? ''
+  : ` (${value > 0 ? '+' : ''}${Math.round(value * 10) / 10})`;
 
-function keywordDetails(term: KeywordTracking['terms'][number]) {
+function keywordDetails(term: KeywordTracking['terms'][number], { text }: SeoWords) {
   const { current, delta } = term;
-  if (!current) return term.coverage === 'pending' ? 'Awaiting search data' : 'Not observed';
-  const position = current.position === null ? '' : `position ${current.position.toFixed(1)}${formatChange(delta?.position)}, `;
-  const metrics = `${position}${current.clicks} clicks${formatChange(delta?.clicks)}, ${current.impressions} impressions${formatChange(delta?.impressions)}`;
-  return term.coverage === 'omitted' ? `${metrics} · Prior period not observed` : metrics;
+  if (!current) return term.coverage === 'pending' ? text('plugins.seo.ui.awaitingSearchData', 'Awaiting search data') : text('plugins.seo.ui.notObserved', 'Not observed');
+  const metrics = [
+    current.position === null ? null
+      : `${text('plugins.seo.ui.position3', 'position {value}', { value: current.position.toFixed(1) })}${formatChange(delta?.position)}`,
+    `${text('plugins.seo.ui.clicks2', '{count} clicks', { count: current.clicks })}${formatChange(delta?.clicks)}`,
+    `${text('plugins.seo.ui.impressions2', '{count} impressions', { count: current.impressions })}${formatChange(delta?.impressions)}`,
+  ].filter(Boolean).join(', ');
+  return term.coverage === 'omitted' ? `${metrics} · ${text('plugins.seo.ui.priorPeriodNotObserved', 'Prior period not observed')}` : metrics;
 }
 
 function KeywordTrackingPeriods({ source, result }: Readonly<{ source: keyof Tracking; result: Tracking[keyof Tracking] }>) {
+  const text = usePluginTranslation();
   if (!result) return null;
   const name = SOURCE_NAMES[source];
-  if (result.status === 'unavailable') return <ErrorState title={`${name} keyword tracking unavailable`} details={result.code} />;
+  if (result.status === 'unavailable') return <ErrorState title={text('plugins.seo.ui.keywordTrackingUnavailable', '{name} keyword tracking unavailable', { name })} details={result.code} />;
   const { periods, cannibalization } = result.evidence;
   return (
     <>
       {periods.current ? <Text tone="secondary" value={
-        `${name}: ${periods.current.startDate} to ${periods.current.endDate}${periods.prior
-          ? ` vs ${periods.prior.startDate} to ${periods.prior.endDate}`
-          : ' · Comparable 28-day periods unavailable'}`
-      } /> : <Text tone="secondary" value={`${name}: Awaiting search data`} />}
+        `${name}: ${periods.prior
+          ? text('plugins.seo.ui.toVsTo', '{start} to {end} vs {priorStart} to {priorEnd}', { start: periods.current.startDate, end: periods.current.endDate,
+              priorStart: periods.prior.startDate, priorEnd: periods.prior.endDate })
+          : `${text('plugins.seo.ui.to', '{start} to {end}', { start: periods.current.startDate, end: periods.current.endDate })} · ${text('plugins.seo.ui.comparable28DayPeriodsUnavailable', 'Comparable 28-day periods unavailable')}`}`
+      } /> : <Text tone="secondary" value={`${name}: ${text('plugins.seo.ui.awaitingSearchData', 'Awaiting search data')}`} />}
       {source === 'gsc' && cannibalization.status === 'unavailable'
-        ? <Text tone="secondary" value="Competing pages unavailable until an Audit observes query and page data." /> : null}
+        ? <Text tone="secondary" value={text('plugins.seo.ui.competingPagesUnavailableUntilAn', 'Competing pages unavailable until an Audit observes query and page data.')} /> : null}
     </>
   );
 }
@@ -288,6 +299,8 @@ export function SeoSiteKeywordsSurface(
     onAgent: (intent: SeoAgentIntent) => void;
   }>,
 ) {
+  const words = useSeoWords();
+  const { text } = words;
   const { site } = props;
   const host = usePluginHostApi();
   const [research, setResearch] = React.useState<'gap' | 'backlinks' | null>(null);
@@ -298,14 +311,14 @@ export function SeoSiteKeywordsSurface(
       }) as Promise<Page<SeoKeywordList> & { tracking?: Tracking }>,
     [host, site.id, site.gscProperty, site.bingProperty, props.searchSyncedAt],
   );
-  if (read.kind === 'loading') return <LoadingState title="Reading keywords" rows={4} />;
+  if (read.kind === 'loading') return <LoadingState title={text('plugins.seo.ui.readingKeywords', 'Reading keywords')} rows={4} />;
   if (read.kind === 'failed') {
     return (
       <ErrorState
-        title="Keywords could not be read"
+        title={text('plugins.seo.ui.keywordsCouldNotBeRead', 'Keywords could not be read')}
         description={read.message}
         details={read.code}
-        retryLabel="Retry"
+        retryLabel={text('plugins.seo.ui.retry', 'Retry')}
         onRetry={retry}
       />
     );
@@ -317,17 +330,17 @@ export function SeoSiteKeywordsSurface(
   const positions = new Map<string, { google?: string; bing?: string }>();
   const cannibalized = new Map<string, number>();
   for (const term of google) {
-    positions.set(term.keyword, { google: keywordDetails(term) });
+    positions.set(term.keyword, { google: keywordDetails(term, words) });
     if (term.competingPages) cannibalized.set(term.keyword, term.competingPages);
   }
   for (const term of bing) {
-    positions.set(term.keyword, { ...positions.get(term.keyword), bing: keywordDetails(term) });
+    positions.set(term.keyword, { ...positions.get(term.keyword), bing: keywordDetails(term, words) });
   }
 
   return (
     <Stack gap="medium">
-      <Button title="Competitor keyword gap" variant="secondary" onPress={() => setResearch('gap')} />
-      <Button title="Broken backlinks" variant="secondary" onPress={() => setResearch('backlinks')} />
+      <Button title={text('plugins.seo.ui.competitorKeywordGap', 'Competitor keyword gap')} variant="secondary" onPress={() => setResearch('gap')} />
+      <Button title={text('plugins.seo.ui.brokenBacklinks', 'Broken backlinks')} variant="secondary" onPress={() => setResearch('backlinks')} />
       {research === 'gap' ? <KeywordGapSheet key={site.id} domain={site.baseUrl} lists={lists}
         onClose={() => setResearch(null)} onSaved={retry} /> : null}
       {research === 'backlinks' ? <BrokenBacklinksSheet key={site.id} site={site}
@@ -344,7 +357,7 @@ export function SeoSiteKeywordsSurface(
         onAttach={() =>
           props.onAgent({
             skill: 'seo-growth',
-            title: `Attach keywords to ${site.displayName}`,
+            title: text('plugins.seo.ui.attachKeywordsTo', 'Attach keywords to {displayName}', { displayName: site.displayName }),
             prompt: `Use the seo-growth skill to attach a keyword list from the Account library to ${site.displayName} with seo_keywords_save, setting each term's target page for this site only.`,
           })
         }

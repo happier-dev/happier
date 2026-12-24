@@ -1,6 +1,8 @@
 /**
  * Learning shows deploy takeaways and the Home's Always-On offer for scheduled work.
  */
+import { useSeoWords } from './useSeoWords.js';
+import { ENGLISH_WORDS, type SeoWords } from './words.js';
 import { useState, type ReactNode } from 'react';
 import {
   Button,
@@ -16,6 +18,7 @@ import {
   useExecutePluginAction,
   usePluginHostApi,
   type AlwaysOnOffer,
+  usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import type { GrowthPlacementRecord } from '@happier-dev/plugin-sdk/protocol';
 import type { learnDeployImpact } from '../deployLearning.js';
@@ -56,11 +59,11 @@ export function teamSeatLine(
       }>
     | null
     | undefined,
-  locale?: string,
+  { text, locale }: SeoWords = ENGLISH_WORDS,
 ): string | null {
   const seat = teams?.seatPrices.find((price) => price.interval === 'month');
   return seat
-    ? `On a Team it comes with every seat, ${formatMinorAmount(seat.amountMinor, seat.currency, locale)} a seat.`
+    ? text('plugins.seo.ui.onATeamItComes', 'On a Team it comes with every seat, {price} a seat.', { price: formatMinorAmount(seat.amountMinor, seat.currency, locale) })
     : null;
 }
 
@@ -70,21 +73,24 @@ export function teamSeatLine(
 function AlwaysOnNote(
   props: Readonly<{ offer: Exclude<AlwaysOnOffer, { kind: 'unavailable' }>; seatLine: string | null; machineName: string }>,
 ) {
+  const text = usePluginTranslation();
   const unit = useAlwaysOnPriceUnit();
   const { offer } = props;
-  const title = offer.kind === 'hosted' ? `Always-On on ${offer.homeName}` : 'Always-On on your Home';
+  const title = offer.kind === 'hosted' ? text('plugins.seo.ui.alwaysOnOn', 'Always-On on {homeName}', { homeName: offer.homeName }) : text('plugins.seo.ui.alwaysOnOnYourHome', 'Always-On on your Home');
   const hosted = offer.kind === 'hosted' ? offer : null;
   const offerLine = !hosted
-    ? 'Your Home runs Always-On on your own server. Scheduled work that supports it keeps running while your machines sleep.'
+    ? text('plugins.seo.ui.yourHomeRunsAlwaysOn', 'Your Home runs Always-On on your own server. Scheduled work that supports it keeps running while your machines sleep.')
     : hosted.status === 'active'
-      ? 'Always-On is active on this Account. Scheduled work that supports it keeps running while your machines sleep.'
+      ? text('plugins.seo.ui.alwaysOnIsActiveOn', 'Always-On is active on this Account. Scheduled work that supports it keeps running while your machines sleep.')
       : hosted.price
-        ? `Always-On is included in ${hosted.planName ?? 'a paid plan'} at ${hosted.price.amount}${unit}. It keeps supported scheduled work running while your machines sleep.`
-        : `Always-On is included in ${hosted.planName ?? 'a paid plan'}. It keeps supported scheduled work running while your machines sleep.`;
+        ? text('plugins.seo.ui.alwaysOnIsIncludedIn', 'Always-On is included in {plan} at {price}. It keeps supported scheduled work running while your machines sleep.', {
+            plan: hosted.planName ?? text('plugins.seo.ui.aPaidPlan', 'a paid plan'), price: `${hosted.price.amount}${unit}` })
+        : text('plugins.seo.ui.alwaysOnIsIncludedInIt', 'Always-On is included in {plan}. It keeps supported scheduled work running while your machines sleep.', {
+            plan: hosted.planName ?? text('plugins.seo.ui.aPaidPlan', 'a paid plan') });
   return (
     <ItemGroup
       title={title}
-      description={`Run a review now on ${props.machineName}, or schedule reviews in Cloud for a site stored there.`}
+      description={text('plugins.seo.ui.runAReviewNowOn', 'Run a review now on {machine}, or schedule reviews in Cloud for a site stored there.', { machine: props.machineName })}
       testID="seo-learning-always-on"
     >
       <Stack gap="xsmall">
@@ -109,19 +115,20 @@ export type SeoLearningProps = Readonly<{
 }>;
 
 export function SeoLearning(props: SeoLearningProps) {
+  const text = usePluginTranslation();
   const { result } = props;
   return (
     <Stack gap="large" testID="seo-learning">
       {props.templates?.length ? <ItemGroup
-        title="Look-back reviews"
-        description="Two optional reviews that write down what worked. Nothing runs until you turn one on."
+        title={text('plugins.seo.ui.lookBackReviews', 'Look-back reviews')}
+        description={text('plugins.seo.ui.twoOptionalReviewsThatWrite', 'Two optional reviews that write down what worked. Nothing runs until you turn one on.')}
       >
         {props.templates.map((template) => (
           <Item
             key={template.id}
             title={template.title}
             subtitle={
-              template.available ? template.line : 'Needs the Social plugin.'
+              template.available ? template.line : text('plugins.seo.ui.needsTheSocialPlugin', 'Needs the Social plugin.')
             }
             accessory={
               <Toggle label={template.title} value={template.enabled} disabled={!template.available} onChange={(enabled) => props.onToggle?.(template.id, enabled)} testID={`seo-learning-${template.id}`} />
@@ -133,18 +140,18 @@ export function SeoLearning(props: SeoLearningProps) {
         <AlwaysOnNote offer={props.offer} seatLine={props.seatLine} machineName={props.machineName} />
       ) : null}
       <ItemGroup
-        title="Deploy impact"
-        description="Pages changed 14 to 28 days ago, compared over like-for-like windows."
+        title={text('plugins.seo.ui.deployImpact', 'Deploy impact')}
+        description={text('plugins.seo.ui.pagesChanged14To28', 'Pages changed 14 to 28 days ago, compared over like-for-like windows.')}
         testID="seo-learning-result"
       >
         {props.reviewAction}
         {result.kind === 'none' ? (
-          props.takeaways ? null : <Text variant="meta" tone="secondary" value="No run yet." />
+          props.takeaways ? null : <Text variant="meta" tone="secondary" value={text('plugins.seo.ui.noRunYet', 'No run yet.')} />
         ) : result.kind === 'noEligibleDeploys' ? (
           <Text
             variant="meta"
             tone="secondary"
-            value="No deploy is old enough to compare yet."
+            value={text('plugins.seo.ui.noDeployIsOldEnough', 'No deploy is old enough to compare yet.')}
           />
         ) : (
           <Stack gap="xsmall">
@@ -152,15 +159,15 @@ export function SeoLearning(props: SeoLearningProps) {
               variant="label"
               value={
                 result.insufficientSample
-                  ? 'Too few samples yet'
-                  : `${result.changedPages} changed pages compared`
+                  ? text('plugins.seo.ui.tooFewSamplesYet', 'Too few samples yet')
+                  : text('plugins.seo.ui.changedPagesCompared', '{count} changed pages compared', { count: result.changedPages })
               }
             />
             {result.insufficientSample ? (
               <Text
                 variant="meta"
                 tone="secondary"
-                value={`${result.changedPages} pages changed, but too few searches or visits came in to conclude anything. A dash is a signal that wasn't measured, never a zero.`}
+                value={text('plugins.seo.ui.pagesChangedButTooFew', "{count} pages changed, but too few searches or visits came in to conclude anything. A dash is a signal that wasn't measured, never a zero.", { count: result.changedPages })}
               />
             ) : null}
           </Stack>
@@ -168,10 +175,10 @@ export function SeoLearning(props: SeoLearningProps) {
         {props.takeaways ? (
           <Item
             title={props.takeaways.title}
-            subtitle="Editable takeaways for your Project Sessions"
+            subtitle={text('plugins.seo.ui.editableTakeawaysForYourProject', 'Editable takeaways for your Project Sessions')}
             accessory={
               <Button
-                title="Open"
+                title={text('plugins.seo.ui.open2', 'Open')}
                 variant="secondary"
                 size="small"
                 onPress={props.takeaways.onOpen}
@@ -189,6 +196,8 @@ export function SeoSiteLearning({ site, machineName, connectedAccount }: Readonl
   machineName: string;
   connectedAccount: NonNullable<Parameters<typeof learnDeployImpact>[0]['connectedAccount']> | null;
 }>) {
+  const words = useSeoWords();
+  const { text } = words;
   const { id: siteId, latestLearningArtifactId, workspaceTarget, gscProperty, environmentId, conversionGoalEvent } = site;
   const host = usePluginHostApi();
   const [manualResult, setManualResult] = useState<SeoLearningResult>({ kind: 'none' });
@@ -257,7 +266,7 @@ export function SeoSiteLearning({ site, machineName, connectedAccount }: Readonl
     [host],
   );
   const plan = planRead.kind === 'ready' ? planRead.value : null;
-  const offer = resolveAlwaysOnOffer({ plan, homeName: 'your Home' });
+  const offer = resolveAlwaysOnOffer({ plan, homeName: text('plugins.seo.ui.yourHome', 'your Home') });
   const review = useExecutePluginAction({ pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.deployLearning });
 
   async function runReview() {
@@ -280,31 +289,31 @@ export function SeoSiteLearning({ site, machineName, connectedAccount }: Readonl
   return (
     <SeoLearning
       offer={offer}
-      seatLine={teamSeatLine(plan?.offers?.teams)}
+      seatLine={teamSeatLine(plan?.offers?.teams, words)}
       machineName={machineName}
       result={result}
       takeaways={artifactId ? {
-        title: 'Deploy takeaways',
+        title: text('plugins.seo.ui.deployTakeaways', 'Deploy takeaways'),
         onOpen: async () => {
           try { await host.openResource({ kind: 'artifact', artifactId }); }
-          catch { await host.notify('Deploy takeaways could not be opened.', { severity: 'error' }); }
+          catch { await host.notify(text('plugins.seo.ui.deployTakeawaysCouldNotBe', 'Deploy takeaways could not be opened.'), { severity: 'error' }); }
         },
       } : null}
       reviewAction={
         <Stack gap="small" align="flex-start">
-          <Button title="Run deploy review" onPress={runReview} busy={review.execution.status === 'pending'} />
-          {savedSchedule ? <Toggle label="Deploy impact learning" value={savedSchedule.enabled}
+          <Button title={text('plugins.seo.ui.runDeployReview', 'Run deploy review')} onPress={runReview} busy={review.execution.status === 'pending'} />
+          {savedSchedule ? <Toggle label={text('plugins.seo.ui.deployImpactLearning', 'Deploy impact learning')} value={savedSchedule.enabled}
             disabled={pendingSchedule} onChange={setScheduleEnabled} /> : null}
           {schedules && !savedSchedule && placementRead.kind === 'ready' && placementRead.value.placement?.placement.kind === 'cloud'
             ? choosingCadence ? <Stack gap="small" align="flex-start">
-              <Button title="Every two weeks" variant={cadence === 'biweekly' ? 'primary' : 'secondary'}
+              <Button title={text('plugins.seo.ui.everyTwoWeeks', 'Every two weeks')} variant={cadence === 'biweekly' ? 'primary' : 'secondary'}
                 onPress={() => setCadence('biweekly')} disabled={pendingSchedule} />
-              <Button title="Monthly on the first" variant={cadence === 'monthly' ? 'primary' : 'secondary'}
+              <Button title={text('plugins.seo.ui.monthlyOnTheFirst', 'Monthly on the first')} variant={cadence === 'monthly' ? 'primary' : 'secondary'}
                 onPress={() => setCadence('monthly')} disabled={pendingSchedule} />
-              <Button title="Enable deploy reviews" onPress={enableSchedule} disabled={!cadence} busy={pendingSchedule} />
-            </Stack> : <Button title="Schedule deploy reviews" variant="secondary" onPress={() => setChoosingCadence(true)} /> : null}
+              <Button title={text('plugins.seo.ui.enableDeployReviews', 'Enable deploy reviews')} onPress={enableSchedule} disabled={!cadence} busy={pendingSchedule} />
+            </Stack> : <Button title={text('plugins.seo.ui.scheduleDeployReviews', 'Schedule deploy reviews')} variant="secondary" onPress={() => setChoosingCadence(true)} /> : null}
           {conversionGoal && (savedSchedule || choosingCadence) ? <Text variant="meta" tone="secondary"
-            value="To count conversions, your Home can read this Site's Analytics environment and goal event. If you change the goal, turn deploy reviews off and on." /> : null}
+            value={text('plugins.seo.ui.toCountConversionsYourHome', "To count conversions, your Home can read this Site's Analytics environment and goal event. If you change the goal, turn deploy reviews off and on.")} /> : null}
           {schedulesRead.kind === 'failed' ? <ErrorState title={schedulesRead.message} details={schedulesRead.code} onRetry={retrySchedules} /> : null}
           {schedules && !savedSchedule && placementRead.kind === 'failed'
             ? <ErrorState title={placementRead.message} details={placementRead.code} onRetry={retryPlacement} /> : null}

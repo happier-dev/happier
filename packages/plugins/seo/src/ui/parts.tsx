@@ -5,11 +5,17 @@ import {
   Stack,
   Text,
   usePluginTheme,
+  usePluginTranslation,
+  type PluginTranslate,
 } from '@happier-dev/plugin-ui';
 import type { SeoSeverity, SeoStateWord } from './model.js';
 
+export const severityWord = (severity: SeoSeverity, text: PluginTranslate) =>
+  severity === 'Critical' ? text('plugins.seo.ui.critical2', 'Critical') : severity === 'Warning' ? text('plugins.seo.ui.warning', 'Warning') : text('plugins.seo.ui.info', 'Info');
+
 /** Rose for critical, amber for warnings, quiet ink for info: colour means state, never decoration. */
 export function SeverityDot(props: Readonly<{ severity: SeoSeverity }>) {
+  const text = usePluginTranslation();
   const theme = usePluginTheme();
   const color =
     props.severity === 'Critical'
@@ -17,7 +23,7 @@ export function SeverityDot(props: Readonly<{ severity: SeoSeverity }>) {
       : props.severity === 'Warning'
         ? theme.colors.warning
         : theme.colors.mutedText;
-  return <HappierStatusDot color={color} accessibilityLabel={props.severity} />;
+  return <HappierStatusDot color={color} accessibilityLabel={severityWord(props.severity, text)} />;
 }
 
 /**

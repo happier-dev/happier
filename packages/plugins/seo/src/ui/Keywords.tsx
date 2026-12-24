@@ -3,6 +3,7 @@
  * the site's attached lists with this site's target pages, and Search & add keywords with AI, whose result can be
  * undone exactly. Typed props only; the surfaces read and write through `seo/keywords/list|save`.
  */
+import { useSeoWords } from './useSeoWords.js';
 import * as React from 'react';
 import {
   Badge,
@@ -14,9 +15,10 @@ import {
   Stack,
   Text,
   TextField,
+  usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import {
-  KEYWORD_SOURCE_NAMES,
+  keywordSourceNames,
   aiAdditionLine,
   attachmentLine,
   priorityWord,
@@ -25,7 +27,7 @@ import {
   type SeoLibraryRow,
   type SeoSiteKeywordRow,
 } from './keywordModel.js';
-import { SOURCE_SETUP } from './sources.js';
+import { sourceSetup } from './sources.js';
 
 /** Paid research is the person's own DataForSEO account; its cost is said before anything runs. */
 export type SeoPaidResearch =
@@ -47,18 +49,19 @@ export type SeoAiAddProps = Readonly<{
 }>;
 
 export function SeoKeywordAiAdd(props: SeoAiAddProps) {
+  const text = usePluginTranslation();
   const { research } = props;
   return (
     <ItemGroup
-      title="Search & add keywords with AI"
-      description={`Your agent searches, clusters and adds to ${props.list.name}. You review each term before it stays.`}
+      title={text('plugins.seo.ui.searchAddKeywordsWithAi', 'Search & add keywords with AI')}
+      description={text('plugins.seo.ui.yourAgentSearchesClustersAnd', 'Your agent searches, clusters and adds to {name}. You review each term before it stays.', { name: props.list.name })}
       testID="seo-keywords-ai"
     >
       <TextField
-        label="What to look for"
+        label={text('plugins.seo.ui.whatToLookFor', 'What to look for')}
         value={props.prompt}
         onChange={props.onPromptChange}
-        placeholder="Find low-difficulty terms for /pricing"
+        placeholder={text('plugins.seo.ui.findLowDifficultyTermsFor', 'Find low-difficulty terms for /pricing')}
       />
       <Text
         variant="meta"
@@ -66,16 +69,18 @@ export function SeoKeywordAiAdd(props: SeoAiAddProps) {
         testID="seo-keywords-ai-cost"
         value={
           research.kind === 'ready'
-            ? `${research.estimate ? `About ${research.estimate} a search` : 'Each search uses credits'} from the selected DataForSEO account. Happier asks you before it runs.`
+            ? research.estimate
+              ? text('plugins.seo.ui.aboutASearchFromThe', 'About {price} a search from the selected DataForSEO account. Happier asks you before it runs.', { price: research.estimate })
+              : text('plugins.seo.ui.eachSearchUsesCreditsFrom', 'Each search uses credits from the selected DataForSEO account. Happier asks you before it runs.')
             : research.kind === 'checking'
-              ? 'Checking DataForSEO availability…'
-              : 'Search Console and Bing terms are free. Volume and difficulty need your DataForSEO account.'
+              ? text('plugins.seo.ui.checkingDataforseoAvailability', 'Checking DataForSEO availability…')
+              : text('plugins.seo.ui.searchConsoleAndBingTerms', 'Search Console and Bing terms are free. Volume and difficulty need your DataForSEO account.')
         }
       />
       <Row gap="small" align="center">
         {research.kind === 'missing' ? (
           <Button
-            title={SOURCE_SETUP.dataforseo.action}
+            title={sourceSetup(text).dataforseo.action}
             variant="plain"
             size="small"
             onPress={props.onConnectResearch}
@@ -83,7 +88,7 @@ export function SeoKeywordAiAdd(props: SeoAiAddProps) {
         ) : null}
         <Stack grow />
         <Button
-          title="Search & add"
+          title={text('plugins.seo.ui.searchAdd', 'Search & add')}
           disabled={!props.prompt.trim()}
           onPress={props.onSearch}
           testID="seo-keywords-ai-search"
@@ -96,11 +101,11 @@ export function SeoKeywordAiAdd(props: SeoAiAddProps) {
             <Text
               variant="meta"
               tone="secondary"
-              value={`Saved to ${props.list.name} as Agent-sourced. Undo removes exactly these.`}
+              value={text('plugins.seo.ui.savedToAsAgentSourced', 'Saved to {name} as Agent-sourced. Undo removes exactly these.', { name: props.list.name })}
             />
           </Stack>
           <Button
-            title="Undo"
+            title={text('plugins.seo.ui.undo', 'Undo')}
             variant="secondary"
             size="small"
             busy={props.undoing}
@@ -114,14 +119,16 @@ export function SeoKeywordAiAdd(props: SeoAiAddProps) {
 }
 
 function TermRow(props: Readonly<{ term: SeoKeywordTerm }>) {
+  const words = useSeoWords();
+  const { text } = words;
   const { term } = props;
   return (
     <Item
       title={term.keyword}
-      subtitle={[term.cluster, priorityWord(term.priority), term.notes]
+      subtitle={[term.cluster, priorityWord(term.priority, words), term.notes]
         .filter(Boolean)
         .join(' · ')}
-      detail={KEYWORD_SOURCE_NAMES[term.source]}
+      detail={keywordSourceNames(text)[term.source]}
     />
   );
 }
@@ -139,6 +146,7 @@ export type SeoKeywordLibraryProps = Readonly<{
 
 /** The Account library: every list, what it is attached to, and the selected list's words. */
 export function SeoKeywordLibrary(props: SeoKeywordLibraryProps) {
+  const text = usePluginTranslation();
   const selected =
     props.rows.find((row) => row.list.id === props.selectedId) ??
     props.rows[0] ??
@@ -146,22 +154,22 @@ export function SeoKeywordLibrary(props: SeoKeywordLibraryProps) {
   return (
     <Stack gap="large" testID="seo-keyword-library">
       <PageHeader
-        title="Keywords"
-        description="One library of the words your audience uses. Attach a list to a site; each site keeps its own target pages."
+        title={text('plugins.seo.ui.keywords', 'Keywords')}
+        description={text('plugins.seo.ui.oneLibraryOfTheWords', 'One library of the words your audience uses. Attach a list to a site; each site keeps its own target pages.')}
         actions={<Row gap="small" wrap>
-          <Button title="New list" onPress={props.onNewList} />
-          <Button title="Build a list with agent" variant="secondary" onPress={props.onCreateWithAgent} />
+          <Button title={text('plugins.seo.ui.newList', 'New list')} onPress={props.onNewList} />
+          <Button title={text('plugins.seo.ui.buildAListWithAgent', 'Build a list with agent')} variant="secondary" onPress={props.onCreateWithAgent} />
         </Row>}
       />
       {props.rows.length === 0 ? (
         <ItemGroup
-          title="Lists"
-          description="Start a list by hand, or let your agent build one from your Search Console queries."
+          title={text('plugins.seo.ui.lists', 'Lists')}
+          description={text('plugins.seo.ui.startAListByHand', 'Start a list by hand, or let your agent build one from your Search Console queries.')}
         >
-          <Text variant="meta" tone="secondary" value="No lists yet." />
+          <Text variant="meta" tone="secondary" value={text('plugins.seo.ui.noListsYet', 'No lists yet.')} />
         </ItemGroup>
       ) : (
-        <ItemGroup title="Lists">
+        <ItemGroup title={text('plugins.seo.ui.lists', 'Lists')}>
           {props.rows.map((row) => (
             <Item
               key={row.list.id}
@@ -169,7 +177,7 @@ export function SeoKeywordLibrary(props: SeoKeywordLibraryProps) {
               subtitle={
                 row.attachments.length
                   ? row.attachments.map((entry) => entry.name).join(' · ')
-                  : 'Not attached yet'
+                  : text('plugins.seo.ui.notAttachedYet', 'Not attached yet')
               }
               detail={String(row.list.terms.length)}
               selected={row.list.id === selected?.list.id}
@@ -182,8 +190,8 @@ export function SeoKeywordLibrary(props: SeoKeywordLibraryProps) {
       {selected ? (
         <Stack gap="large" testID="seo-keyword-list-detail">
           <ItemGroup
-            title="Attached to"
-            description="Each place reads the same words. Target pages are set per site, so two sites can aim one word at different pages."
+            title={text('plugins.seo.ui.attachedTo', 'Attached to')}
+            description={text('plugins.seo.ui.eachPlaceReadsTheSame', 'Each place reads the same words. Target pages are set per site, so two sites can aim one word at different pages.')}
           >
             {selected.attachments.map((attachment) => (
               <Item
@@ -195,14 +203,14 @@ export function SeoKeywordLibrary(props: SeoKeywordLibraryProps) {
               />
             ))}
             <Item
-              title="Attach to a site..."
+              title={text('plugins.seo.ui.attachToASite', 'Attach to a site...')}
               onPress={props.onAttach}
               showChevron
             />
           </ItemGroup>
           <ItemGroup
-            title={`Keywords · ${selected.list.terms.length}`}
-            description="Positions, clicks and target pages belong to each site, never to the list."
+            title={text('plugins.seo.ui.keywords3', 'Keywords · {count}', { count: selected.list.terms.length })}
+            description={text('plugins.seo.ui.positionsClicksAndTargetPages', 'Positions, clicks and target pages belong to each site, never to the list.')}
           >
             {selected.list.terms.map((term) => (
               <TermRow key={term.id} term={term} />
@@ -228,6 +236,7 @@ export type SeoSiteKeywordsProps = Readonly<{
 
 /** A site's attached lists: one row per word with this site's target page, positions and on-page evidence. */
 export function SeoSiteKeywords(props: SeoSiteKeywordsProps) {
+  const text = usePluginTranslation();
   const unassigned = props.rows.filter(
     (row) => row.target.kind === 'unassigned',
   ).length;
@@ -239,27 +248,28 @@ export function SeoSiteKeywords(props: SeoSiteKeywordsProps) {
           tone="secondary"
           value={
             props.lists.length
-              ? `Attached: ${props.lists.join(', ')}`
-              : 'No list attached to this site yet.'
+              ? text('plugins.seo.ui.attached', 'Attached: {lists}', { lists: props.lists.join(', ') })
+              : text('plugins.seo.ui.noListAttachedToThis', 'No list attached to this site yet.')
           }
         />
         <Stack grow />
         <Button
-          title="Open in library"
+          title={text('plugins.seo.ui.openInLibrary', 'Open in library')}
           variant="plain"
           size="small"
           onPress={props.onOpenLibrary}
         />
         <Button
-          title="Attach list"
+          title={text('plugins.seo.ui.attachList', 'Attach list')}
           variant="secondary"
           size="small"
           onPress={props.onAttach}
         />
       </Row>
       <ItemGroup
-        title="Target pages"
-        description={`Assign one primary page per keyword cluster so your pages don't compete.${unassigned ? ` ${unassigned} unassigned.` : ''}`}
+        title={text('plugins.seo.ui.targetPages', 'Target pages')}
+        description={[text('plugins.seo.ui.assignOnePrimaryPagePer', "Assign one primary page per keyword cluster so your pages don't compete."),
+          unassigned ? text('plugins.seo.ui.unassigned', '{count} unassigned.', { count: unassigned }) : null].filter(Boolean).join(' ')}
       >
         {props.rows.map((row) => {
           const position = props.positions.get(row.term.keyword);
@@ -268,13 +278,13 @@ export function SeoSiteKeywords(props: SeoSiteKeywordsProps) {
               key={`${row.list}:${row.term.id}`}
               title={row.term.keyword}
               subtitle={
-                row.target.kind === 'page' ? row.target.path : 'Unassigned'
+                row.target.kind === 'page' ? row.target.path : text('plugins.seo.ui.unassigned2', 'Unassigned')
               }
-              detail={`Google ${position?.google ?? '—'} · Bing ${position?.bing ?? '—'}`}
+              detail={text('plugins.seo.ui.googleBing', 'Google {google} · Bing {bing}', { google: position?.google ?? '—', bing: position?.bing ?? '—' })}
               {...(props.cannibalized.get(row.term.keyword)
                 ? {
                     accessory: (
-                      <Badge tone="warning">{`${props.cannibalized.get(row.term.keyword)} pages compete`}</Badge>
+                      <Badge tone="warning">{text('plugins.seo.ui.pagesCompete', '{count} pages compete', { count: props.cannibalized.get(row.term.keyword)! })}</Badge>
                     ),
                   }
                 : {})}

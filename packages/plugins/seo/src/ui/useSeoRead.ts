@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { usePluginTranslation } from '@happier-dev/plugin-ui';
 import { SOURCE_NAMES } from './sources.js';
+import type { SeoWords } from './words.js';
 
 type Read<T> =
   | Readonly<{ kind: 'loading' }>
@@ -13,13 +15,13 @@ export const errorCode = (error: unknown) =>
   typeof error.code === 'string'
     ? error.code
     : 'seo_read_failed';
-export function errorMessage(error: unknown): string {
+export function errorMessage(error: unknown, text: SeoWords['text']): string {
   const code = errorCode(error);
   const message = error instanceof Error ? error.message : undefined;
   if ((!message || message === code) && code === 'gsc_invalid_response') {
-    return `${SOURCE_NAMES.gsc} returned an unreadable response.`;
+    return text('plugins.seo.ui.returnedAnUnreadableResponse', '{source} returned an unreadable response.', { source: SOURCE_NAMES.gsc });
   }
-  return message ?? 'The read failed.';
+  return message ?? text('plugins.seo.ui.theReadFailed', 'The read failed.');
 }
 
 /** One read per dependency change, abandoned when the inputs change or the page leaves. */
@@ -28,6 +30,7 @@ export function useSeoRead<T>(
   deps: readonly unknown[],
   resetOnRead = false,
 ): [Read<T>, () => void] {
+  const text = usePluginTranslation();
   const [state, setState] = useState<Read<T>>({ kind: 'loading' });
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -43,7 +46,7 @@ export function useSeoRead<T>(
           setState({
             kind: 'failed',
             code: errorCode(error),
-            message: errorMessage(error),
+            message: errorMessage(error, text),
           });
       },
     );
@@ -59,6 +62,7 @@ export function useSeoPagedRead<T extends { nextCursor: C | null }, C>(
   merge: (previous: T, next: T) => T,
   deps: readonly unknown[],
 ) {
+  const text = usePluginTranslation();
   const [first, retry] = useSeoRead(read && (signal => read(null, signal)), deps, true);
   const [continuation, setContinuation] = useState<{
     first: T; page: T; busy?: boolean; failure?: { code: string; message: string };
@@ -83,7 +87,7 @@ export function useSeoPagedRead<T extends { nextCursor: C | null }, C>(
       if (!controller.signal.aborted) setContinuation({ first: firstPage, page: merge(page, next) });
     } catch (error) {
       if (!controller.signal.aborted) setContinuation({
-        first: firstPage, page, failure: { code: errorCode(error), message: errorMessage(error) },
+        first: firstPage, page, failure: { code: errorCode(error), message: errorMessage(error, text) },
       });
     } finally {
       if (inFlight.current === controller) inFlight.current = null;

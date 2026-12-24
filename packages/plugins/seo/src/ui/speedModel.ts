@@ -1,4 +1,4 @@
-import { formatSeoNumber } from './seoIntlCache.js';
+import { ENGLISH_WORDS, type SeoWords } from './words.js';
 /**
  * The Speed tab's view model: three sources of Core Web Vitals kept apart (Real users from Happier Analytics, Chrome
  * users from CrUX, Lab runs from Local Chrome or PageSpeed Insights) on one time axis, and the lab run detail. A lab
@@ -7,8 +7,9 @@ import { formatSeoNumber } from './seoIntlCache.js';
 import {
   measured,
   unknown,
-  SOURCE_NAMES,
-  SOURCE_SETUP,
+  formatCount,
+  sourceName,
+  sourceSetup,
   type SeoMeasure,
   type SeoOptional,
 } from './sources.js';
@@ -60,27 +61,28 @@ export function formatSpeed(
   return `${(value / 1000).toFixed(value < 10_000 ? 2 : 1).replace(/0$/u, '')} s`;
 }
 
-const BAND_WORDS: Readonly<Record<SeoSpeedBand, string>> = {
-  good: 'Good',
-  needsImprovement: 'Needs improvement',
-  poor: 'Poor',
-};
+const bandWords = (text: SeoWords['text']): Readonly<Record<SeoSpeedBand, string>> => ({
+  good: text('plugins.seo.ui.good', 'Good'),
+  needsImprovement: text('plugins.seo.ui.needsImprovement', 'Needs improvement'),
+  poor: text('plugins.seo.ui.poor', 'Poor'),
+});
 
 /** The band word and its threshold in words: the value pill's tooltip, never a second line under the pill. */
 export function bandTip(
   metric: SeoCwvMetric | SeoLabMetric,
   band: SeoSpeedBand,
+  { text }: SeoWords = ENGLISH_WORDS,
 ): string {
-  const [good, poor] = THRESHOLDS[metric].map((value) =>
+  const [good = '', poor = ''] = THRESHOLDS[metric].map((value) =>
     formatSpeed(metric, value),
   );
   const range =
     band === 'good'
-      ? `p75 at or under ${good}`
+      ? text('plugins.seo.ui.p75AtOrUnder', 'p75 at or under {good}', { good })
       : band === 'poor'
-        ? `p75 over ${poor}`
-        : `p75 between ${good} and ${poor}`;
-  return `${BAND_WORDS[band]} · ${range}`;
+        ? text('plugins.seo.ui.p75Over', 'p75 over {poor}', { poor })
+        : text('plugins.seo.ui.p75BetweenAnd', 'p75 between {good} and {poor}', { good, poor });
+  return `${bandWords(text)[band]} · ${range}`;
 }
 
 /** CrUX History periods and lab runs as `cwv/read` returns them. */
@@ -163,23 +165,23 @@ export const LAB_STAND_IN: Readonly<Record<SeoCwvMetric, SeoLabMetric>> = {
   ttfb: 'ttfb',
 };
 
-function laneValue(metric: SeoCwvMetric | SeoLabMetric, value: SeoMeasure) {
+function laneValue(metric: SeoCwvMetric | SeoLabMetric, value: SeoMeasure, words: SeoWords) {
   if (value.kind !== 'measured')
     return { valueText: '—', band: null, tip: null };
   const band = speedBand(metric, value.value);
   return {
     valueText: formatSpeed(metric, value.value),
     band,
-    tip: bandTip(metric, band),
+    tip: bandTip(metric, band, words),
   };
 }
 
-function ago(at: number, now: number): string {
+function ago(at: number, now: number, text: SeoWords['text']): string {
   const days = Math.floor((now - at) / DAY);
-  if (days <= 0) return 'Today';
-  if (days < 7) return `${days} day${days === 1 ? '' : 's'} ago`;
+  if (days <= 0) return text('plugins.seo.ui.today', 'Today');
+  if (days < 7) return days === 1 ? text('plugins.seo.ui.1DayAgo', '1 day ago') : text('plugins.seo.ui.daysAgo', '{count} days ago', { count: days });
   const weeks = Math.round(days / 7);
-  return `${weeks} week${weeks === 1 ? '' : 's'} behind`;
+  return weeks === 1 ? text('plugins.seo.ui.1WeekBehind', '1 week behind') : text('plugins.seo.ui.weeksBehind', '{count} weeks behind', { count: weeks });
 }
 
 export function speedLanes(
@@ -190,8 +192,11 @@ export function speedLanes(
     running: Readonly<{ run: number; of: number }> | null;
     now: number;
   }>,
+  words: SeoWords = ENGLISH_WORDS,
 ): readonly SeoSpeedLane[] {
   const { metric, now } = input;
+  const { text, locale } = words;
+  const setup = sourceSetup(text);
   const rumRows =
     input.rum.kind === 'ready'
       ? input.rum.value
@@ -206,25 +211,25 @@ export function speedLanes(
   const samples = rumRows.reduce((total, row) => total + row.samples, 0);
   const rum: SeoSpeedLane = {
     id: 'rum',
-    title: 'Real users',
-    source: SOURCE_NAMES.analytics,
+    title: text('plugins.seo.ui.realUsers', 'Real users'),
+    source: sourceName('analytics', text),
     metric,
     value: rumValue,
-    ...laneValue(metric, rumValue),
+    ...laneValue(metric, rumValue, words),
     facts: [
-      { icon: 'refresh', text: 'p75 · daily' },
+      { icon: 'refresh', text: text('plugins.seo.ui.p75Daily', 'p75 · daily') },
       ...(samples
         ? [
             {
               icon: 'globe' as const,
-              text: `${formatSeoNumber(samples)} visits`,
+              text: text('plugins.seo.ui.visits', '{count} visits', { count: formatCount(samples, locale) }),
             },
           ]
         : []),
     ],
     points: rumRows.map((row) => ({ at: row.at, value: row.p75 })),
     unavailable:
-      input.rum.kind === 'unavailable' ? SOURCE_SETUP.analytics : null,
+      input.rum.kind === 'unavailable' ? setup.analytics : null,
     refresh: null,
     running: null,
   };
@@ -240,18 +245,18 @@ export function speedLanes(
       : measured(fieldLast?.[metric], 'crux');
   const crux: SeoSpeedLane = {
     id: 'crux',
-    title: 'Chrome users',
-    source: SOURCE_NAMES.crux,
+    title: text('plugins.seo.ui.chromeUsers', 'Chrome users'),
+    source: sourceName('crux', text),
     metric,
     value: cruxValue,
-    ...laneValue(metric, cruxValue),
+    ...laneValue(metric, cruxValue, words),
     facts: [
-      { icon: 'refresh', text: '28-day p75' },
+      { icon: 'refresh', text: text('plugins.seo.ui.28DayP75', '28-day p75') },
       ...(fieldLast
         ? [
             {
               icon: 'waiting' as const,
-              text: ago(Date.parse(fieldLast.end), now),
+              text: ago(Date.parse(fieldLast.end), now, text),
             },
           ]
         : []),
@@ -262,9 +267,9 @@ export function speedLanes(
     })),
     unavailable:
       input.cwv.kind === 'ready' && field.length === 0
-        ? SOURCE_SETUP.crux
+        ? setup.crux
         : null,
-    refresh: field.length ? SOURCE_SETUP.crux.action : null,
+    refresh: field.length ? setup.crux.action : null,
     running: null,
   };
 
@@ -280,19 +285,19 @@ export function speedLanes(
   );
   const lab: SeoSpeedLane = {
     id: 'lab',
-    title: 'Lab runs',
-    source: labLast?.source === 'psi' ? SOURCE_NAMES.psi : SOURCE_NAMES.lab,
+    title: text('plugins.seo.ui.labRuns', 'Lab runs'),
+    source: labLast?.source === 'psi' ? sourceName('psi', text) : sourceName('lab', text),
     metric: labMetric,
     value: labValue,
-    ...laneValue(labMetric, labValue),
+    ...laneValue(labMetric, labValue, words),
     facts: input.running
         ? [{
             icon: 'pulse',
-            text: input.running.of > 1 ? `Running now · run ${input.running.run} of ${input.running.of}` : 'Running now',
+            text: input.running.of > 1 ? text('plugins.seo.ui.runningNowRunOf', 'Running now · run {run} of {total}', { run: input.running.run, total: input.running.of }) : text('plugins.seo.ui.runningNow', 'Running now'),
           }]
         : labLast ? [
-            { icon: 'pulse', text: labMetric === 'tbt' ? 'Blocking time stands in for INP' : labRunLabel(labLast.source) },
-            { icon: 'waiting', text: ago(labLast.observedAt, now) },
+            { icon: 'pulse', text: labMetric === 'tbt' ? text('plugins.seo.ui.blockingTimeStandsInFor', 'Blocking time stands in for INP') : labRunLabel(labLast.source, words) },
+            { icon: 'waiting', text: ago(labLast.observedAt, now, text) },
           ] : [],
     points: runs.map((run) => ({
       at: run.observedAt,
@@ -320,49 +325,51 @@ const LAB_GRID: readonly SeoLabMetric[] = [
   'si',
   'ttfb',
 ];
-const LAB_LABELS: Readonly<Record<SeoLabMetric, string>> = {
-  lcp: 'Largest contentful paint',
-  tbt: 'Total blocking time',
-  cls: 'Cumulative layout shift',
-  fcp: 'First contentful paint',
-  si: 'Speed index',
-  ttfb: 'Time to first byte',
-};
+const labLabels = (text: SeoWords['text']): Readonly<Record<SeoLabMetric, string>> => ({
+  lcp: text('plugins.seo.ui.largestContentfulPaint', 'Largest contentful paint'),
+  tbt: text('plugins.seo.ui.totalBlockingTime', 'Total blocking time'),
+  cls: text('plugins.seo.ui.cumulativeLayoutShift', 'Cumulative layout shift'),
+  fcp: text('plugins.seo.ui.firstContentfulPaint', 'First contentful paint'),
+  si: text('plugins.seo.ui.speedIndex', 'Speed index'),
+  ttfb: text('plugins.seo.ui.timeToFirstByte', 'Time to first byte'),
+});
 
 /** The lab grid: LCP, TBT, CLS, FCP, SI, TTFB. There is deliberately no INP cell; a metric the run lacks reads a dash. */
-export function labFacts(run: SeoLabRun): readonly SeoLabFact[] {
+export function labFacts(run: SeoLabRun, { text }: SeoWords = ENGLISH_WORDS): readonly SeoLabFact[] {
+  const labels = labLabels(text);
   return LAB_GRID.map((metric) => {
     const value = run.metrics[metric];
     return typeof value === 'number'
       ? {
           metric,
-          label: LAB_LABELS[metric],
+          label: labels[metric],
           value: formatSpeed(metric, value),
           band: speedBand(metric, value),
         }
-      : { metric, label: LAB_LABELS[metric], value: '—', band: null };
+      : { metric, label: labels[metric], value: '—', band: null };
   });
 }
 
 /** How many passes a run is: Local Chrome keeps the median of three, PageSpeed Insights runs once. */
-export const labRunLabel = (source: SeoLabRun['source']) =>
-  source === 'psi' ? '1 PageSpeed run' : '3-run median';
+export const labRunLabel = (source: SeoLabRun['source'], { text }: SeoWords = ENGLISH_WORDS) =>
+  source === 'psi' ? text('plugins.seo.ui.1PagespeedRun', '1 PageSpeed run') : text('plugins.seo.ui.3RunMedian', '3-run median');
 
 /** The run row's one comparison: how blocking time moved since the run before this deploy; null without one. */
 export function labDeployDelta(
   run: SeoLabRun,
+  { text }: SeoWords = ENGLISH_WORDS,
 ): Readonly<{ text: string; worse: boolean }> | null {
   const delta = run.diff?.metrics.tbt;
   if (typeof delta !== 'number') return null;
   const sign = delta > 0 ? '+' : delta < 0 ? '−' : '±';
   return {
-    text: `${sign}${formatSpeed('tbt', Math.abs(delta))} since last deploy`,
+    text: text('plugins.seo.ui.sinceLastDeploy', '{change} since last deploy', { change: `${sign}${formatSpeed('tbt', Math.abs(delta))}` }),
     worse: delta > 0,
   };
 }
 
-export const LAB_INP_NOTE =
-  "A lab run has no real taps, so it can't measure INP. Total blocking time is the lab's stand-in. INP comes from real users.";
+export const labInpNote = (text: SeoWords['text']) =>
+  text('plugins.seo.ui.aLabRunHasNo', "A lab run has no real taps, so it can't measure INP. Total blocking time is the lab's stand-in. INP comes from real users.");
 
 export type SeoLabDiffRow = Readonly<{
   metric: SeoLabMetric;
@@ -373,8 +380,9 @@ export type SeoLabDiffRow = Readonly<{
 }>;
 
 /** Since the last deploy: each lab metric both runs measured. Worse is higher for every lab metric. */
-export function labDiffRows(run: SeoLabRun): readonly SeoLabDiffRow[] {
+export function labDiffRows(run: SeoLabRun, { text }: SeoWords = ENGLISH_WORDS): readonly SeoLabDiffRow[] {
   const diff = run.diff;
+  const labels = labLabels(text);
   if (!diff) return [];
   return LAB_GRID.flatMap((metric) => {
     const after = run.metrics[metric];
@@ -383,7 +391,7 @@ export function labDiffRows(run: SeoLabRun): readonly SeoLabDiffRow[] {
     return [
       {
         metric,
-        label: LAB_LABELS[metric],
+        label: labels[metric],
         before: formatSpeed(metric, after - delta),
         after: formatSpeed(metric, after),
         worse: delta > 0,

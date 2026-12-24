@@ -3,6 +3,8 @@
  * The list and detail are the shared Collection; search, the filter funnel and its tokens are the Collection's own.
  * Deploy diff is the same discipline over one deploy's changes.
  */
+import { useSeoWords } from './useSeoWords.js';
+import { pagesText } from './model.js';
 import * as React from 'react';
 import { Image } from 'react-native';
 import {
@@ -27,6 +29,7 @@ import {
   usePluginTheme,
   type CollectionAnatomy,
   type CollectionFilter,
+  usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import {
   HappierSocialCardPreview,
@@ -41,7 +44,7 @@ import type {
   SeoSeverity,
   SeoTagRow,
 } from './model.js';
-import { SeverityDot, SeverityGlyph, SuccessDot } from './parts.js';
+import { severityWord, SeverityDot, SeverityGlyph, SuccessDot } from './parts.js';
 
 export type SeoAuditMode = 'audit' | 'diff';
 export type SeoPageAction = 'open' | 'preview' | 'fix';
@@ -102,30 +105,21 @@ export type SeoAuditProps = Readonly<{
 }>;
 
 const SEVERITIES: readonly SeoSeverity[] = ['Critical', 'Warning', 'Info'];
-const GROUPS = [
-  { key: 'Critical', title: 'Critical' },
-  { key: 'Warning', title: 'Warnings' },
-  { key: 'Info', title: 'Info' },
-];
 const SEVERITY_FIELD = 'severity';
-const MODES = [
-  { value: 'audit', label: 'Site audit' },
-  { value: 'diff', label: 'Deploy diff' },
-] as const;
-
 /** The one Severity condition, bound to the Collection's filter model (funnel, menu and token line). */
 function useSeverityFilter(
   severity: readonly SeoSeverity[] | null,
   onChange: (next: readonly SeoSeverity[] | null) => void,
 ): CollectionFilter {
+  const text = usePluginTranslation();
   const labels = useCollectionConditionEditorLabels();
   return React.useMemo(() => {
     const field = {
       id: SEVERITY_FIELD,
-      label: 'Severity',
+      label: text('plugins.seo.ui.severity', 'Severity'),
       kind: 'set' as const,
       operators: ['is' as const],
-      valueOptions: SEVERITIES.map((value) => ({ value, label: value })),
+      valueOptions: SEVERITIES.map((value) => ({ value, label: severityWord(value, text) })),
     };
     const rows = severity?.length
       ? [
@@ -152,7 +146,7 @@ function useSeverityFilter(
         onChange(values.length ? values : null);
       },
     };
-  }, [labels, onChange, severity]);
+  }, [labels, onChange, severity, text]);
 }
 
 function SourceToken(props: Readonly<{ source: string }>) {
@@ -165,6 +159,7 @@ function SharePreview(
     pages: number;
   }>,
 ) {
+  const text = usePluginTranslation();
   const theme = usePluginTheme();
   const [network, setNetwork] = React.useState<HappierSocialNetwork>('x');
   const { share } = props;
@@ -181,7 +176,7 @@ function SharePreview(
               card={{
                 ...share.card,
                 ...(share.card.imageUrl ? { image: <Image source={{ uri: share.card.imageUrl }}
-                  style={{ width: '100%', height: '100%' }} accessibilityLabel="Page share image" /> } : {}),
+                  style={{ width: '100%', height: '100%' }} accessibilityLabel={text('plugins.seo.ui.pageShareImage', 'Page share image')} /> } : {}),
               }}
               form={form}
               network={network}
@@ -193,12 +188,12 @@ function SharePreview(
   );
   return (
     <ItemGroup
-      title="How a share looks"
+      title={text('plugins.seo.ui.howAShareLooks', 'How a share looks')}
       surface="none"
-      description={share.author ? `The same post from ${share.author.handle}, linking a page that sends no card.` : 'The same post, linking a page that sends no card.'}
+      description={share.author ? text('plugins.seo.ui.theSamePostFromLinking', 'The same post from {handle}, linking a page that sends no card.', { handle: share.author.handle }) : text('plugins.seo.ui.theSamePostLinkingA', 'The same post, linking a page that sends no card.')}
       action={
         <Select
-          label="Network"
+          label={text('plugins.seo.ui.network', 'Network')}
           presentation="segmented"
           value={network}
           onChange={(value) => setNetwork(value as HappierSocialNetwork)}
@@ -215,8 +210,8 @@ function SharePreview(
           <Stack gap="small">
             <Row gap="xsmall" align="center">
               <SeverityDot severity="Warning" />
-              <Text variant="meta" emphasis="semiBold" value="Today" />
-              <Text variant="meta" tone="secondary" value="A bare link" />
+              <Text variant="meta" emphasis="semiBold" value={text('plugins.seo.ui.today', 'Today')} />
+              <Text variant="meta" tone="secondary" value={text('plugins.seo.ui.aBareLink', 'A bare link')} />
             </Row>
             {post('bare')}
           </Stack>
@@ -228,7 +223,7 @@ function SharePreview(
               <Text
                 variant="meta"
                 emphasis="semiBold"
-                value="With a social card"
+                value={text('plugins.seo.ui.withASocialCard', 'With a social card')}
               />
               <Text variant="meta" tone="secondary" value="1200 × 630" />
             </Row>
@@ -249,6 +244,7 @@ function IssueDetailBody(
     onPageAction: SeoAuditProps['onPageAction'];
   }>,
 ) {
+  const text = usePluginTranslation();
   const { issue, detail } = props;
   return (
     <Stack gap="large" testID="seo-issue-detail">
@@ -257,13 +253,13 @@ function IssueDetailBody(
         <SharePreview share={detail.share} pages={issue.pages.length} />
       ) : null}
       {detail.tags ? (
-        <ItemGroup title="What the pages send" surface="none">
+        <ItemGroup title={text('plugins.seo.ui.whatThePagesSend', 'What the pages send')} surface="none">
           <DataTable
-            label="What the pages send"
+            label={text('plugins.seo.ui.whatThePagesSend', 'What the pages send')}
             columns={[
-              { label: 'Tag' },
-              { label: 'State' },
-              { label: 'Pages', priority: 'secondary' },
+              { label: text('plugins.seo.ui.tag', 'Tag') },
+              { label: text('plugins.seo.ui.state', 'State') },
+              { label: text('plugins.seo.ui.pages', 'Pages'), priority: 'secondary' },
             ]}
             rows={detail.tags.map((row) => [row.tag, row.reading, row.count])}
           />
@@ -271,28 +267,28 @@ function IssueDetailBody(
       ) : null}
       {detail.bots ? (
         <ItemGroup
-          title="Crawlers in robots.txt"
+          title={text('plugins.seo.ui.crawlersInRobotsTxt', 'Crawlers in robots.txt')}
           surface="none"
-          description="Review which crawlers the site allows for search, retrieval and training."
+          description={text('plugins.seo.ui.reviewWhichCrawlersTheSite', 'Review which crawlers the site allows for search, retrieval and training.')}
         >
           <DataTable
-            label="Crawlers in robots.txt"
+            label={text('plugins.seo.ui.crawlersInRobotsTxt', 'Crawlers in robots.txt')}
             columns={[
-              { label: 'Crawler' },
-              { label: 'Used for' },
+              { label: text('plugins.seo.ui.crawler', 'Crawler') },
+              { label: text('plugins.seo.ui.usedFor', 'Used for') },
               { label: 'robots.txt' },
             ]}
             rows={detail.bots.map((bot) => [
               bot.agent,
-              ({ search: 'AI search', ai_search: 'AI search', traditional_search: 'Traditional search',
-                user_retrieval: 'User retrieval', training: 'Training' })[bot.purpose],
-              bot.allowed ? 'Allowed' : 'Blocked',
+              ({ search: text('plugins.seo.ui.aiSearch', 'AI search'), ai_search: text('plugins.seo.ui.aiSearch', 'AI search'), traditional_search: text('plugins.seo.ui.traditionalSearch', 'Traditional search'),
+                user_retrieval: text('plugins.seo.ui.userRetrieval', 'User retrieval'), training: text('plugins.seo.ui.training', 'Training') })[bot.purpose],
+              bot.allowed ? text('plugins.seo.ui.allowed', 'Allowed') : text('plugins.seo.ui.blocked', 'Blocked'),
             ])}
           />
         </ItemGroup>
       ) : null}
       <ItemGroup
-        title={`Affected pages ${detail.pages.length}`}
+        title={text('plugins.seo.ui.affectedPages', 'Affected pages {count}', { count: detail.pages.length })}
         testID="seo-affected-pages"
       >
         {detail.pages.map((page) => (
@@ -306,17 +302,17 @@ function IssueDetailBody(
             accessory={
               <Row gap="none">
                 <IconButton
-                  accessibilityLabel={`Open ${page.path}`}
+                  accessibilityLabel={text('plugins.seo.ui.open', 'Open {path}', { path: page.path })}
                   icon={<Icon name="external" size="small" />}
                   onPress={() => props.onPageAction('open', page.url)}
                 />
                 <IconButton
-                  accessibilityLabel={`Preview the card of ${page.path}`}
+                  accessibilityLabel={text('plugins.seo.ui.previewTheCardOf', 'Preview the card of {path}', { path: page.path })}
                   icon={<Icon name="preview" size="small" />}
                   onPress={() => props.onPageAction('preview', page.url)}
                 />
                 <IconButton
-                  accessibilityLabel={`Fix ${page.path} with agent`}
+                  accessibilityLabel={text('plugins.seo.ui.fixWithAgent', 'Fix {path} with agent', { path: page.path })}
                   icon={<Icon name="generate" size="small" />}
                   onPress={() => props.onPageAction('fix', page.url)}
                 />
@@ -328,7 +324,7 @@ function IssueDetailBody(
       <DetailsPaneFooter>
         <Row gap="medium" align="center" wrap>
           <Button
-            title={`Fix ${issue.pages.length} ${issue.pages.length === 1 ? 'page' : 'pages'} with agent`}
+            title={issue.pages.length === 1 ? text('plugins.seo.ui.fix1PageWithAgent', 'Fix 1 page with agent') : text('plugins.seo.ui.fixPagesWithAgent', 'Fix {count} pages with agent', { count: issue.pages.length })}
             icon={<Icon name="generate" size="small" />}
             onPress={() => props.onFix(issue, issue.pages)}
           />
@@ -336,7 +332,7 @@ function IssueDetailBody(
             <Text
               variant="meta"
               tone="secondary"
-              value={`Drafts one pull request in ${props.projectName}`}
+              value={text('plugins.seo.ui.draftsOnePullRequestIn', 'Drafts one pull request in {projectName}', { projectName: props.projectName })}
             />
           ) : null}
         </Row>
@@ -346,6 +342,8 @@ function IssueDetailBody(
 }
 
 function SiteAudit(props: SeoAuditProps) {
+  const words = useSeoWords();
+  const { text } = words;
   const filter = useSeverityFilter(props.severity, props.onSeverityChange);
   const [infoOpen, setInfoOpen] = React.useState(false);
   const query = props.search.trim().toLowerCase();
@@ -360,7 +358,7 @@ function SiteAudit(props: SeoAuditProps) {
               issue.reason ?? '',
               issue.source ?? '',
               ...issue.pages,
-            ].some((text) => text.toLowerCase().includes(query))),
+            ].some((value) => value.toLowerCase().includes(query))),
       ),
     [props.issues, props.severity, query],
   );
@@ -369,7 +367,11 @@ function SiteAudit(props: SeoAuditProps) {
     keyOf: (issue) => issue.id,
     openKey: props.openIssueId,
     onOpenChange: props.onOpenIssue,
-    groups: { axis: GROUPS, groupOf: (issue) => issue.severity },
+    groups: { axis: [
+        { key: 'Critical', title: severityWord('Critical', text) },
+        { key: 'Warning', title: text('plugins.seo.ui.warnings', 'Warnings') },
+        { key: 'Info', title: severityWord('Info', text) },
+      ], groupOf: (issue) => issue.severity },
   });
   const anatomy = React.useMemo<CollectionAnatomy<SeoIssue>>(
     () => ({
@@ -387,20 +389,20 @@ function SiteAudit(props: SeoAuditProps) {
         <Text
           variant="meta"
           tone="secondary"
-          value={`${issue.pages.length} ${issue.pages.length === 1 ? 'page' : 'pages'}`}
+          value={pagesText(issue.pages.length, words)}
         />
       ),
       accessibilityLabel: (issue) =>
-        `${issue.severity}: ${issue.title}, ${issue.pages.length} pages`,
-      columnTitles: { title: 'Issue', titleMeta: 'Pages' },
+        `${severityWord(issue.severity, text)}: ${issue.title}, ${pagesText(issue.pages.length, words)}`,
+      columnTitles: { title: text('plugins.seo.ui.issue', 'Issue'), titleMeta: text('plugins.seo.ui.pages', 'Pages') },
     }),
-    [],
+    [text],
   );
   const byId = (key: string) => props.issues.find((issue) => issue.id === key);
   return (
     <Collection
       testID="seo-audit"
-      accessibilityLabel="Site audit"
+      accessibilityLabel={text('plugins.seo.ui.siteAudit', 'Site audit')}
       model={model}
       anatomy={anatomy}
       presentation="list"
@@ -413,14 +415,14 @@ function SiteAudit(props: SeoAuditProps) {
       groupAction={(key) =>
         key === 'Info'
           ? {
-              label: infoOpen ? 'Fold' : 'Show',
+              label: infoOpen ? text('plugins.seo.ui.fold', 'Fold') : text('plugins.seo.ui.show', 'Show'),
               onPress: () => setInfoOpen((open) => !open),
             }
           : null
       }
       search={{
-        label: 'Search issues and pages',
-        placeholder: 'Search issues and pages',
+        label: text('plugins.seo.ui.searchIssuesAndPages', 'Search issues and pages'),
+        placeholder: text('plugins.seo.ui.searchIssuesAndPages', 'Search issues and pages'),
         value: props.search,
         onValueChange: props.onSearchChange,
         conditions: filter,
@@ -430,8 +432,8 @@ function SiteAudit(props: SeoAuditProps) {
           tone="secondary"
           value={
             props.search || props.severity
-              ? 'No issues match.'
-              : 'No issues. Every page reads well.'
+              ? text('plugins.seo.ui.noIssuesMatch', 'No issues match.')
+              : text('plugins.seo.ui.noIssuesEveryPageReads', 'No issues. Every page reads well.')
           }
         />
       }
@@ -441,8 +443,7 @@ function SiteAudit(props: SeoAuditProps) {
           title: issue?.title ?? '',
           ...(issue
             ? {
-                subtitle:
-                  issue.severity === 'Warning' ? 'Warning' : issue.severity,
+                subtitle: severityWord(issue.severity, text),
               }
             : {}),
         };
@@ -464,6 +465,7 @@ function SiteAudit(props: SeoAuditProps) {
 }
 
 function DeployDiff(props: SeoAuditProps) {
+  const text = usePluginTranslation();
   const { diff } = props;
   const filter = useSeverityFilter(props.severity, props.onSeverityChange);
   const query = props.search.trim().toLowerCase();
@@ -501,9 +503,9 @@ function DeployDiff(props: SeoAuditProps) {
           </Row>
         ) : null,
       accessibilityLabel: (row) => `${row.severity}: ${row.path} ${row.title}`,
-      columnTitles: { title: 'Change', titleMeta: 'Before and after' },
+      columnTitles: { title: text('plugins.seo.ui.change', 'Change'), titleMeta: text('plugins.seo.ui.beforeAndAfter', 'Before and after') },
     }),
-    [],
+    [text],
   );
   return (
     <Stack gap="large" testID="seo-deploy-diff">
@@ -512,7 +514,7 @@ function DeployDiff(props: SeoAuditProps) {
         <Text variant="label" emphasis="semiBold" value={diff.deploy} />
         {diff.comparedWith ? (
           <>
-            <Text variant="body" tone="secondary" value="compared with" />
+            <Text variant="body" tone="secondary" value={text('plugins.seo.ui.comparedWith', 'compared with')} />
             <Text variant="label" value={diff.comparedWith} />
           </>
         ) : null}
@@ -529,13 +531,13 @@ function DeployDiff(props: SeoAuditProps) {
       {diff.summary !== null ? (
         <Stack gap="small">
           <ItemGroup
-            title="What changed"
-            description={`${diff.summary} Page detail compared from both crawls.`}
+            title={text('plugins.seo.ui.whatChanged', 'What changed')}
+            description={`${diff.summary} ${text('plugins.seo.ui.pageDetailComparedFromBoth', 'Page detail compared from both crawls.')}`}
             surface="none"
           />
           <Collection
             testID="seo-diff"
-            accessibilityLabel="What changed"
+            accessibilityLabel={text('plugins.seo.ui.whatChanged', 'What changed')}
             model={model}
             anatomy={anatomy}
             presentation="list"
@@ -544,29 +546,29 @@ function DeployDiff(props: SeoAuditProps) {
             minDetailWidth={320}
             preferredListRatio={1}
             search={{
-              label: 'Search changed pages',
-              placeholder: 'Search changed pages',
+              label: text('plugins.seo.ui.searchChangedPages', 'Search changed pages'),
+              placeholder: text('plugins.seo.ui.searchChangedPages', 'Search changed pages'),
               value: props.search,
               onValueChange: props.onSearchChange,
               conditions: filter,
             }}
-            empty={<Text tone="secondary" value="No changes match." />}
+            empty={<Text tone="secondary" value={text('plugins.seo.ui.noChangesMatch', 'No changes match.')} />}
           />
         </Stack>
       ) : null}
       {diff.impact?.length ? (
         <ItemGroup
-          title="Search impact"
+          title={text('plugins.seo.ui.searchImpact', 'Search impact')}
           surface="none"
-          description={`Impressions in the 7 days before and after this deploy, from Search Console final data.${diff.impactWindow ? ` ${diff.impactWindow}` : ''}`}
+          description={[text('plugins.seo.ui.impressionsInThe7Days', 'Impressions in the 7 days before and after this deploy, from Search Console final data.'), diff.impactWindow].filter(Boolean).join(' ')}
         >
           <DataTable
-            label="Search impact"
+            label={text('plugins.seo.ui.searchImpact', 'Search impact')}
             columns={[
-              { label: 'Page' },
-              { label: 'Before' },
-              { label: 'After' },
-              { label: 'Change' },
+              { label: text('plugins.seo.ui.page', 'Page') },
+              { label: text('plugins.seo.ui.before', 'Before') },
+              { label: text('plugins.seo.ui.after', 'After') },
+              { label: text('plugins.seo.ui.change', 'Change') },
             ]}
             rows={diff.impact.map((row) => [
               row.path,
@@ -579,7 +581,7 @@ function DeployDiff(props: SeoAuditProps) {
       ) : null}
       <Row gap="medium" align="center">
         <Button
-          title="Investigate and draft fix PR"
+          title={text('plugins.seo.ui.investigateAndDraftFixPr', 'Investigate and draft fix PR')}
           icon={<Icon name="generate" size="small" />}
           onPress={diff.onInvestigate}
         />
@@ -594,13 +596,17 @@ function DeployDiff(props: SeoAuditProps) {
 }
 
 export function SeoAudit(props: SeoAuditProps) {
+  const text = usePluginTranslation();
   return (
     <Stack gap="medium" grow testID="seo-audit-tab">
       <Row gap="small" align="center" wrap>
         <Select
-          label="Audit view"
+          label={text('plugins.seo.ui.auditView', 'Audit view')}
           presentation="segmented"
-          options={MODES}
+          options={[
+            { value: 'audit', label: text('plugins.seo.ui.siteAudit', 'Site audit') },
+            { value: 'diff', label: text('plugins.seo.ui.deployDiff', 'Deploy diff') },
+          ]}
           value={props.mode}
           onChange={(value) => props.onModeChange(value as SeoAuditMode)}
         />

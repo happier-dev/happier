@@ -1,3 +1,4 @@
+import { useSeoWords } from './useSeoWords.js';
 import { formatSeoNumber } from './seoIntlCache.js';
 /**
  * Crawl and indexation: the graph-backed findings at a glance (opening each in the Audit list), AI and other
@@ -17,12 +18,13 @@ import {
   Stack,
   Text,
   usePluginTheme,
+  usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import {
-  FINDING_GROUP_TITLES,
-  LLMS_STATUS,
-  PURPOSE_LINES,
-  PURPOSE_TITLES,
+  findingGroupTitles,
+  llmsStatus,
+  purposeLines,
+  purposeTitles,
   botsByPurpose,
   receiptLine,
   type SeoFindingSummary,
@@ -30,7 +32,7 @@ import {
   type SeoInspection,
   type SeoLlmsDocument,
 } from './crawlModel.js';
-import { SOURCE_SETUP } from './sources.js';
+import { sourceSetup } from './sources.js';
 
 export function SeoLinkGraph(
   props: Readonly<{
@@ -39,27 +41,29 @@ export function SeoLinkGraph(
     onOpenIssue: (id: string) => void;
   }>,
 ) {
+  const words = useSeoWords();
+  const { text } = words;
   return (
     <ItemGroup
-      title="Links, rendering and structured data"
+      title={text('plugins.seo.ui.linksRenderingAndStructuredData', 'Links, rendering and structured data')}
       description={
         props.pages === null
-          ? 'Crawl the site to check its links.'
-          : `Read from the ${formatSeoNumber(props.pages)} pages already crawled. Checking links costs no new requests.`
+          ? text('plugins.seo.ui.crawlTheSiteToCheck', 'Crawl the site to check its links.')
+          : text('plugins.seo.ui.readFromThePagesAlready', 'Read from the {count} pages already crawled. Checking links costs no new requests.', { count: formatSeoNumber(props.pages, words.locale) })
       }
       testID="seo-link-graph"
     >
       {props.summary.map(({ group, issues }) => (
         <Item
           key={group}
-          title={FINDING_GROUP_TITLES[group]}
+          title={findingGroupTitles(text)[group]}
           subtitle={
             issues.length
               ? issues
                   .slice(0, 3)
                   .map((issue) => issue.title)
                   .join(' · ')
-              : 'Nothing found'
+              : text('plugins.seo.ui.nothingFound', 'Nothing found')
           }
           detail={issues.length ? String(issues.length) : undefined}
           {...(issues.some((issue) => issue.severity === 'Critical')
@@ -99,20 +103,21 @@ export function SeoAiBots(
     llms: SeoLlmsDocument | null;
   }>,
 ) {
+  const text = usePluginTranslation();
   return (
     <Stack gap="large" testID="seo-ai-bots">
       {botsByPurpose(props.bots).map(({ purpose, rows }) => (
         <ItemGroup
           key={purpose}
-          title={PURPOSE_TITLES[purpose]}
-          description={PURPOSE_LINES[purpose]}
+          title={purposeTitles(text)[purpose]}
+          description={purposeLines(text)[purpose]}
           testID={`seo-bots-${purpose}`}
         >
           {rows.length === 0 ? (
             <Text
               variant="meta"
               tone="secondary"
-              value="No crawler for this purpose in this crawl."
+              value={text('plugins.seo.ui.noCrawlerForThisPurpose', 'No crawler for this purpose in this crawl.')}
             />
           ) : (
             rows.map((row) => (
@@ -121,7 +126,7 @@ export function SeoAiBots(
                 title={row.agent}
                 subtitle={row.vendor}
                 icon={<VendorMark vendor={row.vendor} />}
-                detail={row.allowed ? 'Allowed' : 'Blocked'}
+                detail={row.allowed ? text('plugins.seo.ui.allowed', 'Allowed') : text('plugins.seo.ui.blocked', 'Blocked')}
                 {...(!row.allowed && purpose === 'ai_search'
                   ? { detailTone: 'warning' as const }
                   : {})}
@@ -132,19 +137,19 @@ export function SeoAiBots(
       ))}
       <ItemGroup
         title="llms.txt"
-        description="A short guide to the site for AI assistants. No search engine promises to read it."
-        action={<Badge tone="secondary">Experimental</Badge>}
+        description={text('plugins.seo.ui.aShortGuideToThe', 'A short guide to the site for AI assistants. No search engine promises to read it.')}
+        action={<Badge tone="secondary">{text('plugins.seo.ui.experimental', 'Experimental')}</Badge>}
         testID="seo-llms"
       >
         <Item
-          title="Status"
+          title={text('plugins.seo.ui.status', 'Status')}
           detail={
-            props.llms ? LLMS_STATUS[props.llms.status] : 'Not checked yet'
+            props.llms ? llmsStatus(text)[props.llms.status] : text('plugins.seo.ui.notCheckedYet', 'Not checked yet')
           }
         />
         {props.llms?.brokenLinks.length ? (
           <Item
-            title="Links that returned errors"
+            title={text('plugins.seo.ui.linksThatReturnedErrors', 'Links that returned errors')}
             detail={String(props.llms.brokenLinks.length)}
             detailTone="warning"
           />
@@ -170,11 +175,12 @@ export function SeoUrlInspection(
     onFixCanonical: () => void;
   }>,
 ) {
+  const text = usePluginTranslation();
   const { inspection } = props;
   return (
     <DetailsPane
       open
-      title="Inspect in Search Console"
+      title={text('plugins.seo.ui.inspectInSearchConsole', 'Inspect in Search Console')}
       subtitle={props.url}
       onClose={props.onClose}
     >
@@ -197,7 +203,7 @@ export function SeoUrlInspection(
               surface="none"
               description={
                 inspection.canonicalDiffers
-                  ? 'Google chose a different canonical.'
+                  ? text('plugins.seo.ui.googleChoseADifferentCanonical', 'Google chose a different canonical.')
                   : (inspection.coverage ?? undefined)
               }
             >
@@ -206,7 +212,7 @@ export function SeoUrlInspection(
                   <Text
                     variant="meta"
                     tone="secondary"
-                    value="Declared canonical"
+                    value={text('plugins.seo.ui.declaredCanonical', 'Declared canonical')}
                   />
                   <Text
                     variant="label"
@@ -218,7 +224,7 @@ export function SeoUrlInspection(
                   <Text
                     variant="meta"
                     tone="secondary"
-                    value="Google-selected canonical"
+                    value={text('plugins.seo.ui.googleSelectedCanonical', 'Google-selected canonical')}
                   />
                   <Text
                     variant="label"
@@ -229,7 +235,7 @@ export function SeoUrlInspection(
                 </Stack>
               </Row>
             </ItemGroup>
-            <ItemGroup title="Crawl" surface="none">
+            <ItemGroup title={text('plugins.seo.ui.crawl', 'Crawl')} surface="none">
               {inspection.facts.map((fact) => (
                 <Stack key={fact.label} gap="none">
                   <Text variant="meta" tone="secondary" value={fact.label} />
@@ -242,19 +248,19 @@ export function SeoUrlInspection(
           <Text
             variant="meta"
             tone="secondary"
-            value="Reading Search Console"
+            value={text('plugins.seo.ui.readingSearchConsole', 'Reading Search Console')}
           />
         )}
         <Text
           variant="meta"
           tone="secondary"
-          value="Google has no API to request indexing of a normal page. Fix the page or its canonical; the next crawl picks it up."
+          value={text('plugins.seo.ui.googleHasNoApiTo', 'Google has no API to request indexing of a normal page. Fix the page or its canonical; the next crawl picks it up.')}
         />
       </Stack>
       {inspection?.canonicalDiffers ? (
         <DetailsPaneFooter>
           <Button
-            title="Fix canonical with agent"
+            title={text('plugins.seo.ui.fixCanonicalWithAgent', 'Fix canonical with agent')}
             onPress={props.onFixCanonical}
           />
         </DetailsPaneFooter>
@@ -282,12 +288,14 @@ export function SeoSearchSources(
     onRetry: (deploymentId: string, host: string, receiptRevision?: number) => void;
   }>,
 ) {
+  const words = useSeoWords();
+  const { text } = words;
   const { sources } = props;
   return (
     <Stack gap="large" testID="seo-search-sources">
       <ItemGroup
-        title="Search sources"
-        description="Where positions and clicks come from, and who hears about changed pages."
+        title={text('plugins.seo.ui.searchSources', 'Search sources')}
+        description={text('plugins.seo.ui.wherePositionsAndClicksCome', 'Where positions and clicks come from, and who hears about changed pages.')}
       >
         <Item
           title="Google Search Console"
@@ -295,18 +303,18 @@ export function SeoSearchSources(
             sources.gsc
               ? [
                   sources.gsc.property,
-                  sources.gsc.through && `data through ${sources.gsc.through}`,
+                  sources.gsc.through && text('plugins.seo.ui.dataThrough', 'data through {date}', { date: sources.gsc.through }),
                 ]
                   .filter(Boolean)
                   .join(' · ')
-              : SOURCE_SETUP.gsc.line
+              : sourceSetup(text).gsc.line
           }
           {...(sources.gsc
-            ? { detail: 'Connected' }
+            ? { detail: text('plugins.seo.ui.connected', 'Connected') }
             : {
                 accessory: (
                   <Button
-                    title="Connect"
+                    title={text('plugins.seo.ui.connect', 'Connect')}
                     variant="secondary"
                     size="small"
                     onPress={() => props.onConnect('gsc')}
@@ -319,14 +327,14 @@ export function SeoSearchSources(
           subtitle={
             sources.bing
               ? sources.bing.property
-              : 'Not connected. Import your sites from Search Console, or paste an API key; it is kept in Secrets. Bing columns show a dash until then, never 0.'
+              : text('plugins.seo.ui.notConnectedImportYourSites', 'Not connected. Import your sites from Search Console, or paste an API key; it is kept in Secrets. Bing columns show a dash until then, never 0.')
           }
           {...(sources.bing
-            ? { detail: 'Connected' }
+            ? { detail: text('plugins.seo.ui.connected', 'Connected') }
             : {
                 accessory: (
                   <Button
-                    title="Connect Bing"
+                    title={text('plugins.seo.ui.connectBing', 'Connect Bing')}
                     variant="secondary"
                     size="small"
                     onPress={() => props.onConnect('bing')}
@@ -335,17 +343,17 @@ export function SeoSearchSources(
               })}
         />
         <Item
-          title="IndexNow after each deploy"
-          subtitle="Tells Bing and others which pages changed. Google doesn't read IndexNow; it uses your sitemap."
-          detail={sources.indexNow ? 'On' : 'Off'}
+          title={text('plugins.seo.ui.indexnowAfterEachDeploy', 'IndexNow after each deploy')}
+          subtitle={text('plugins.seo.ui.tellsBingAndOthersWhich', "Tells Bing and others which pages changed. Google doesn't read IndexNow; it uses your sitemap.")}
+          detail={sources.indexNow ? text('plugins.seo.ui.on', 'On') : text('plugins.seo.ui.off', 'Off')}
           onPress={props.onEditIndexNow}
           showChevron
         />
       </ItemGroup>
       {sources.indexNow ? (
         <ItemGroup
-          title="Receipts"
-          description="Changed pages only, never the whole site. Accepted means accepted for processing, not indexed."
+          title={text('plugins.seo.ui.receipts', 'Receipts')}
+          description={text('plugins.seo.ui.changedPagesOnlyNeverThe', 'Changed pages only, never the whole site. Accepted means accepted for processing, not indexed.')}
           testID="seo-indexnow-receipts"
           {...(props.submit
             ? {
@@ -362,12 +370,12 @@ export function SeoSearchSources(
             : {})}
         >
           {props.receipts === null ? (
-            <Text variant="meta" tone="secondary" value="Reading receipts" />
+            <Text variant="meta" tone="secondary" value={text('plugins.seo.ui.readingReceipts', 'Reading receipts')} />
           ) : props.receipts.length === 0 ? (
             <Text
               variant="meta"
               tone="secondary"
-              value="Receipts appear after the next deploy."
+              value={text('plugins.seo.ui.receiptsAppearAfterTheNext', 'Receipts appear after the next deploy.')}
             />
           ) : (
             props.receipts.map((receipt) => (
@@ -377,11 +385,11 @@ export function SeoSearchSources(
                   <Text
                     variant="label"
                     tone="secondary"
-                    value="Nothing changed, not sent"
+                    value={text('plugins.seo.ui.nothingChangedNotSent', 'Nothing changed, not sent')}
                   />
                 ) : (
                   receipt.hosts.map((host) => {
-                    const line = receiptLine(host);
+                    const line = receiptLine(host, words);
                     return (
                       <Row
                         key={host.host}
@@ -399,7 +407,7 @@ export function SeoSearchSources(
                         />
                         {line.retry && receipt.retryable ? (
                           <Button
-                            title="Retry"
+                            title={text('plugins.seo.ui.retry', 'Retry')}
                             variant="plain"
                             size="small"
                             busy={

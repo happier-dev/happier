@@ -1054,7 +1054,7 @@ describe('the site surface', () => {
     for (const fact of [
       'fathom.dev',
       'History on dev-box-2',
-      'Search Console through Nov 29',
+      'Search Console through 29 Nov',
       '11.7k',
       '462k',
       '398',

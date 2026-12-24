@@ -3,6 +3,10 @@
  * live through the `history` Resource (pushed when a crawl or sync commits), maps every read through `model.ts`, and
  * turns "… with agent" into a New Session through the host. Pages below it take typed props only.
  */
+import { useSeoWords } from './useSeoWords.js';
+import type { PluginTranslate } from '@happier-dev/plugin-ui';
+import { formatSeoNumber } from './seoIntlCache.js';
+import { inSentence } from './words.js';
 import * as React from 'react';
 import {
   defineUiSurface,
@@ -14,6 +18,7 @@ import {
   Row,
   Stack,
   Text,
+  usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import type { RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import type { SeoDeployComparisonReport } from '../gsc.js';
@@ -38,6 +43,7 @@ import {
   shareTags,
   overviewKpis,
   pagePath,
+  pagesText,
   queryRow,
   searchPageRow,
   siteHealth,
@@ -73,7 +79,7 @@ import { SeoKeywordLibrarySurface, SeoSiteKeywordsSurface } from './KeywordsSurf
 import { SeoSiteReferrals } from './ReferralsSurface.js';
 import { SeoSiteSpeed } from './SpeedSurface.js';
 import { SeoSiteLearning } from './Learning.js';
-import { SOURCE_SETUP } from './sources.js';
+import { sourceSetup } from './sources.js';
 
 const action = (localId: string) => ({ pluginId: SEO_PLUGIN_ID, localId });
 export { SEO_HISTORY_RESOURCE } from './historyReads.js';
@@ -92,12 +98,12 @@ function MoreSeoRows({ title, paging }: Readonly<{
 }
 
 /** What `indexnow/submit` answered when it sent nothing, in words. */
-const INDEXNOW_NOTES: Readonly<Record<string, string>> = {
-  disabled: 'IndexNow is off for this site. Add its key in Edit site.',
-  crawl_unavailable: 'That deploy has no finished crawl yet. Crawl the site, then submit again.',
-  no_baseline: 'There is no earlier crawl to compare with, so no changed pages to send yet.',
-  no_changes: 'No public pages changed in that deploy, so nothing was sent.',
-};
+const indexNowNotes = (text: PluginTranslate): Readonly<Record<string, string>> => ({
+  disabled: text('plugins.seo.ui.indexnowIsOffForThis', 'IndexNow is off for this site. Add its key in Edit site.'),
+  crawl_unavailable: text('plugins.seo.ui.thatDeployHasNoFinished', 'That deploy has no finished crawl yet. Crawl the site, then submit again.'),
+  no_baseline: text('plugins.seo.ui.thereIsNoEarlierCrawl', 'There is no earlier crawl to compare with, so no changed pages to send yet.'),
+  no_changes: text('plugins.seo.ui.noPublicPagesChangedIn', 'No public pages changed in that deploy, so nothing was sent.'),
+});
 
 function parseHistory(content: Readonly<{ bytes: Uint8Array }> | undefined): SeoCrawlList | null {
   if (!content) return null;
@@ -112,24 +118,28 @@ function DeploySearchImpact({ crawlId, read }: Readonly<{
   crawlId: string;
   read: (crawlId: string, signal: AbortSignal) => Promise<SeoDeployComparisonReport['deployComparison']>;
 }>) {
+  const words = useSeoWords();
+  const { text } = words;
   const [comparison, retry] = useSeoRead(signal => read(crawlId, signal), [read, crawlId], true);
-  if (comparison.kind === 'loading') return <LoadingState title="Reading Search impact" />;
-  if (comparison.kind === 'failed') return <ErrorState title="Search impact could not be read"
+  if (comparison.kind === 'loading') return <LoadingState title={text('plugins.seo.ui.readingSearchImpact', 'Reading Search impact')} />;
+  if (comparison.kind === 'failed') return <ErrorState title={text('plugins.seo.ui.searchImpactCouldNotBe', 'Search impact could not be read')}
     description={comparison.message} details={comparison.code} onRetry={retry} />;
   const value = comparison.value;
   if (value?.status !== 'comparable') {
-    return <Text value="Final Search Console data is still needed for both comparison periods." />;
+    return <Text value={text('plugins.seo.ui.finalSearchConsoleDataIs', 'Final Search Console data is still needed for both comparison periods.')} />;
   }
   return (
     <Stack gap="small">
-      <Text variant="meta" value={`${formatDay(value.before.startDate)} – ${formatDay(value.before.endDate)} compared with ${formatDay(value.after.startDate)} – ${formatDay(value.after.endDate)}`} />
-      {value.incomplete ? <Text variant="meta" value="At least one period contains only the reported top pages." /> : null}
-      {value.changes.length === 0 ? <Text value="No declines in impressions were observed on the compared pages." /> : null}
+      <Text variant="meta" value={text('plugins.seo.ui.comparedWith3', '{before} compared with {after}', {
+        before: `${formatDay(value.before.startDate, words.locale)} – ${formatDay(value.before.endDate, words.locale)}`,
+        after: `${formatDay(value.after.startDate, words.locale)} – ${formatDay(value.after.endDate, words.locale)}` })} />
+      {value.incomplete ? <Text variant="meta" value={text('plugins.seo.ui.atLeastOnePeriodContains', 'At least one period contains only the reported top pages.')} /> : null}
+      {value.changes.length === 0 ? <Text value={text('plugins.seo.ui.noDeclinesInImpressionsWere', 'No declines in impressions were observed on the compared pages.')} /> : null}
       {value.changes.map(change => (
         <Row key={change.url} gap="small" wrap>
           <Text variant="label" value={pagePath(change.url)} />
-          <Text variant="meta" value={change.impressionsDelta === null ? 'Outside the reported top pages'
-            : `−${Math.abs(change.impressionsDelta).toLocaleString()} impressions`} />
+          <Text variant="meta" value={change.impressionsDelta === null ? text('plugins.seo.ui.outsideTheReportedTopPages', 'Outside the reported top pages')
+            : text('plugins.seo.ui.impressions2', '{count} impressions', { count: `−${formatSeoNumber(Math.abs(change.impressionsDelta), words.locale)}` })} />
         </Row>
       ))}
     </Stack>
@@ -140,6 +150,8 @@ function DeploySearchImpact({ crawlId, read }: Readonly<{
 export function SeoSiteSurface(
   props: Readonly<{ siteId: string; initialSite?: Site; now?: number }>,
 ) {
+  const words = useSeoWords();
+  const { text } = words;
   const hostApi = usePluginHostApi();
   const { siteId, initialSite } = props;
   const now = props.now ?? Date.now();
@@ -279,7 +291,7 @@ export function SeoSiteSurface(
   const audit = React.useMemo(() => baselineAudit?.crawl && extensions?.crawl?.crawlId === baselineAudit.crawl.crawlId
     ? { ...baselineAudit, extensions: extensions.extensions, sourceErrors: extensions.sourceErrors }
     : baselineAudit, [baselineAudit, extensions]);
-  const issues = React.useMemo(() => audit ? auditIssues(audit) : [], [audit]);
+  const issues = React.useMemo(() => audit ? auditIssues(audit, words) : [], [audit, words]);
   const openCard = issues.find(issue => issue.id === openIssueId && issue.code === 'missing_og_card');
   const auditedCrawlId = audit?.crawl?.crawlId;
   const cardPaging = useSeoPagedRead<CrawlPages, string>(
@@ -375,10 +387,10 @@ export function SeoSiteSurface(
     }} /> : null;
 
   if (!site) return inventory.error || inventory.value
-    ? <ErrorState title="This site could not be read" details={inventory.error ? errorCode(inventory.error) : 'seo_site_not_found'} />
-    : <LoadingState title="Reading the site" />;
+    ? <ErrorState title={text('plugins.seo.ui.thisSiteCouldNotBe', 'This site could not be read')} details={inventory.error ? errorCode(inventory.error) : 'seo_site_not_found'} />
+    : <LoadingState title={text('plugins.seo.ui.readingTheSite', 'Reading the site')} />;
   const machineName = machineRead.kind === 'ready' && machineRead.value.status === 'ready'
-    ? machineRead.value.displayName : 'its home Machine';
+    ? machineRead.value.displayName : text('plugins.seo.ui.itsHomeMachine', 'its home Machine');
   const offline =
     [reportRead, auditRead].some(
       (read) => read.kind === 'failed' && read.code === OFFLINE_CODE,
@@ -389,39 +401,40 @@ export function SeoSiteSurface(
     machineName,
     machineOnline: !offline,
     latestFinalDate: report?.latestFinalDate ?? null,
-  });
+  }, words);
   const hasSelection = device !== 'all' || country !== null;
   const chartReport = hasSelection && filteredReport.kind === 'ready' ? filteredReport.value : report;
-  const days = chartReport ? chartDays(chartReport.daily, period) : [];
+  const days = chartReport ? chartDays(chartReport.daily, period, words) : [];
   const history: SeoOverviewHistory = chartReport
     ? {
         kind: 'ready',
-        kpis: overviewKpis(chartReport.daily, period),
+        kpis: overviewKpis(chartReport.daily, period, words),
         days,
-        markers: deployMarkers(chartReport, days, { now }),
-        finalThrough: chartReport.latestFinalDate ? formatDay(chartReport.latestFinalDate) : null,
+        markers: deployMarkers(chartReport, days, { now }, words),
+        finalThrough: chartReport.latestFinalDate ? formatDay(chartReport.latestFinalDate, words.locale) : null,
         health: audit ? siteHealth(audit, issues) : null,
         ...(auditRead.kind === 'failed' ? { healthRead: { kind: 'failed' as const, details: auditRead.code, onRetry: retryAudit } }
           : auditRead.kind === 'loading' ? { healthRead: { kind: 'loading' as const } } : {}),
         crawlsAfterDeploy: Boolean(site.environmentId && site.crawlAfterDeploy),
         ...(offline ? { offlineCrawlMachine: machineName } : {}),
-        healthLine: latest ? `From the crawl of ${formatMoment(latest.startedAt, now).toLowerCase()}. ${latest.pagesTotal} pages.`
-          : offline ? '' : 'No finished crawl yet.',
-        crawls: crawlRows(crawls?.items ?? [], { now }),
+        healthLine: latest ? text('plugins.seo.ui.fromTheCrawlOf', 'From the crawl of {time}. {pages}.', {
+          time: inSentence(formatMoment(latest.startedAt, now, words), words.locale), pages: pagesText(latest.pagesTotal, words) })
+          : offline ? '' : text('plugins.seo.ui.noFinishedCrawlYet2', 'No finished crawl yet.'),
+        crawls: crawlRows(crawls?.items ?? [], { now }, words),
       }
     : offline
       ? { kind: 'offline', machine: machineName, lastSeen: null }
     : reportRead.kind === 'failed'
       ? {
           kind: 'failed',
-          title: 'Search history could not be read',
+          title: text('plugins.seo.ui.searchHistoryCouldNotBe', 'Search history could not be read'),
           details: reportRead.code,
           onRetry: retryReport,
         }
       : auditRead.kind === 'failed'
         ? {
             kind: 'failed',
-            title: 'The latest crawl could not be read',
+            title: text('plugins.seo.ui.theLatestCrawlCouldNot', 'The latest crawl could not be read'),
             details: auditRead.code,
             onRetry: retryAudit,
           }
@@ -452,14 +465,14 @@ export function SeoSiteSurface(
 
   const connectSearch = (source: 'gsc' | 'bing') => openAgent({
     skill: 'seo-growth',
-    title: source === 'gsc' ? 'Connect Search Console' : 'Connect Bing Webmaster',
+    title: source === 'gsc' ? text('plugins.seo.ui.connectSearchConsole', 'Connect Search Console') : text('plugins.seo.ui.connectBingWebmaster', 'Connect Bing Webmaster'),
     prompt: source === 'gsc'
       ? `Use the seo-growth skill to connect Google Search Console to ${header.name} and set its property.`
       : `Use the seo-growth skill to connect Bing Webmaster Tools to ${header.name} and set its property.`,
   });
   if (showSources) {
     const deploys = report?.deploys ?? [];
-    const receipts = receiptsRead.kind === 'ready' ? indexNowReceipts(receiptsRead.value.items, deploys) : null;
+    const receipts = receiptsRead.kind === 'ready' ? indexNowReceipts(receiptsRead.value.items, deploys, words) : null;
     const sendIndexNow = async (input: Record<string, unknown>, target: string) => {
       setIndexNowNote(null);
       setIndexNowTarget(target);
@@ -470,23 +483,23 @@ export function SeoSiteSurface(
       if (status === 'settled') {
         retryReceipts();
         if (checkLatestDeploy) retryLatestReceipts();
-      } else setIndexNowNote(INDEXNOW_NOTES[status] ?? 'Nothing was sent to IndexNow.');
+      } else setIndexNowNote(indexNowNotes(text)[status] ?? text('plugins.seo.ui.nothingWasSentToIndexnow', 'Nothing was sent to IndexNow.'));
     };
     const indexNowError = indexNow.execution.status === 'error' || indexNow.execution.status === 'outcomeUnknown'
       ? indexNow.execution : null;
     return (
       <Stack gap="medium">
-        <Button title="Back to the site" variant="plain" size="small" onPress={() => setShowSources(false)} />
-        {receiptsRead.kind === 'failed' && site.indexNowKey ? <ErrorState title="IndexNow receipts could not be read"
+        <Button title={text('plugins.seo.ui.backToTheSite', 'Back to the site')} variant="plain" size="small" onPress={() => setShowSources(false)} />
+        {receiptsRead.kind === 'failed' && site.indexNowKey ? <ErrorState title={text('plugins.seo.ui.indexnowReceiptsCouldNotBe', 'IndexNow receipts could not be read')}
           description={receiptsRead.message} details={receiptsRead.code} onRetry={retryReceipts} /> : null}
-        {checkLatestDeploy && latestReceipts.kind === 'failed' ? <ErrorState title="The latest deploy’s IndexNow receipt could not be read"
+        {checkLatestDeploy && latestReceipts.kind === 'failed' ? <ErrorState title={text('plugins.seo.ui.theLatestDeploysIndexnowReceipt', 'The latest deploy’s IndexNow receipt could not be read')}
           description={latestReceipts.message} details={latestReceipts.code} onRetry={retryLatestReceipts} /> : null}
         {indexNowError ? <ErrorState title={indexNowError.message} details={indexNowError.code} /> : null}
         {indexNowNote ? <ErrorState kind="unavailable" layout="line" title={indexNowNote} /> : null}
         <SeoSearchSources
           sources={{
             gsc: site.gscProperty
-              ? { property: site.gscProperty, through: report?.latestFinalDate ? formatDay(report.latestFinalDate) : null }
+              ? { property: site.gscProperty, through: report?.latestFinalDate ? formatDay(report.latestFinalDate, words.locale) : null }
               : null,
             bing: site.bingProperty ? { property: site.bingProperty } : null,
             indexNow: Boolean(site.indexNowKey),
@@ -497,8 +510,8 @@ export function SeoSiteSurface(
             && (!receiptPaging.hasMore || (latestReceipts.kind === 'ready' && latestReceipts.value.items.length === 0))
             ? {
                 title: latestDeploy.commitSha
-                  ? `Submit changed pages from ${latestDeploy.commitSha.slice(0, 7)}`
-                  : 'Submit changed pages from the latest deploy',
+                  ? text('plugins.seo.ui.submitChangedPagesFrom', 'Submit changed pages from {version}', { version: latestDeploy.commitSha.slice(0, 7) })
+                  : text('plugins.seo.ui.submitChangedPagesFromThe', 'Submit changed pages from the latest deploy'),
                 busy: indexNowTarget === 'submit',
                 onPress: () => void sendIndexNow({ deploymentId: latestDeploy.deploymentId }, 'submit'),
               }
@@ -509,7 +522,7 @@ export function SeoSiteSurface(
             void sendIndexNow({ deploymentId, host, retry: true,
               ...(receiptRevision === undefined ? {} : { receiptRevision }) }, `${deploymentId}:${host}`)}
         />
-        <MoreSeoRows title="Load more receipts" paging={receiptPaging} />
+        <MoreSeoRows title={text('plugins.seo.ui.loadMoreReceipts', 'Load more receipts')} paging={receiptPaging} />
         {siteFormSheet}
       </Stack>
     );
@@ -518,21 +531,21 @@ export function SeoSiteSurface(
   const speedMarkers = (report?.deploys ?? []).map((deploy) => ({
     id: deploy.crawlId,
     at: deploy.deploymentObservedAt ?? deploy.startedAt,
-    version: deploy.commitSha?.slice(0, 7) ?? 'Deploy',
+    version: deploy.commitSha?.slice(0, 7) ?? text('plugins.seo.ui.deploy', 'Deploy'),
   }));
   const inspection = inspectUrl ? (
     <SeoUrlInspection
       url={inspectUrl}
-      inspection={inspectionRead.kind === 'ready' ? inspectionView(inspectionRead.value.inspectionResult) : null}
+      inspection={inspectionRead.kind === 'ready' ? inspectionView(inspectionRead.value.inspectionResult, words) : null}
       unavailable={!connectedAccount
-        ? { line: SOURCE_SETUP.gsc.line, action: { title: SOURCE_SETUP.gsc.action, onPress: () => connectSearch('gsc') } }
+        ? { line: sourceSetup(text).gsc.line, action: { title: sourceSetup(text).gsc.action, onPress: () => connectSearch('gsc') } }
         : inspectionRead.kind === 'failed'
-          ? { line: inspectionRead.message, action: { title: 'Retry', onPress: retryInspection } }
+          ? { line: inspectionRead.message, action: { title: text('plugins.seo.ui.retry', 'Retry'), onPress: retryInspection } }
           : null}
       onClose={() => setInspectUrl(null)}
       onFixCanonical={() => openAgent({
         skill: 'seo-regressions',
-        title: `Fix canonical for ${pagePath(inspectUrl, site.baseUrl)}`,
+        title: text('plugins.seo.ui.fixCanonicalFor', 'Fix canonical for {page}', { page: pagePath(inspectUrl, site.baseUrl) }),
         prompt: `Use the seo-regressions skill to fix the canonical of ${inspectUrl} on ${header.name}: Google selected a different canonical than the page declares.`,
       })}
     />
@@ -547,12 +560,12 @@ export function SeoSiteSurface(
       tab={tab}
       onTabChange={setTab}
       menu={[
-        { id: 'edit', label: 'Edit site' },
-        { id: 'add', label: 'Add a site' },
-        { id: 'sources', label: 'Search sources' },
-        { id: 'move', label: 'Move site' },
-        ...(connectedAccount && site.gscProperty ? [{ id: 'sync', label: 'Sync Search Console now', disabled: offline || sync.execution.status === 'pending' }] : []),
-        { id: 'remove', label: 'Remove site', destructive: true, disabled: remove.execution.status === 'pending' },
+        { id: 'edit', label: text('plugins.seo.ui.editSite', 'Edit site') },
+        { id: 'add', label: text('plugins.seo.ui.addASite', 'Add a site') },
+        { id: 'sources', label: text('plugins.seo.ui.searchSources', 'Search sources') },
+        { id: 'move', label: text('plugins.seo.ui.moveSite', 'Move site') },
+        ...(connectedAccount && site.gscProperty ? [{ id: 'sync', label: text('plugins.seo.ui.syncSearchConsoleNow', 'Sync Search Console now'), disabled: offline || sync.execution.status === 'pending' }] : []),
+        { id: 'remove', label: text('plugins.seo.ui.removeSite', 'Remove site'), destructive: true, disabled: remove.execution.status === 'pending' },
       ]}
       onMenuSelect={onSiteAction}
       crawling={crawl.execution.status === 'pending'}
@@ -571,7 +584,7 @@ export function SeoSiteSurface(
       learning={tab === 'learning' ? <SeoSiteLearning site={site} machineName={machineName} connectedAccount={connectedAccount} /> : null}
       overview={
         <Stack gap="medium">
-        {hasSelection && filteredReport.kind === 'failed' ? <ErrorState title="Search filter could not be applied"
+        {hasSelection && filteredReport.kind === 'failed' ? <ErrorState title={text('plugins.seo.ui.searchFilterCouldNotBe', 'Search filter could not be applied')}
           description={filteredReport.message} details={filteredReport.code} onRetry={retryFilteredReport} /> : null}
         <SeoOverview
           period={period}
@@ -582,11 +595,11 @@ export function SeoSiteSurface(
           country={country}
           onCountryChange={setCountry}
           countries={[]}
-          {...(chartReport && comparisonWindow(chartReport.daily, period) ? { comparedWith: comparisonWindow(chartReport.daily, period)! } : {})}
+          {...(chartReport && comparisonWindow(chartReport.daily, period, words) ? { comparedWith: comparisonWindow(chartReport.daily, period, words)! } : {})}
           history={history}
           running={
             crawl.execution.status === 'pending'
-              ? { label: 'Crawling', done: null, total: null }
+              ? { label: text('plugins.seo.ui.crawling', 'Crawling'), done: null, total: null }
               : null
           }
           onOpenDeployDiff={(crawlId) => {
@@ -611,22 +624,22 @@ export function SeoSiteSurface(
             setAuditMode('diff');
             setTab('audit');
           }}
-          onFixCritical={() => openAgent(fixCriticalIntent({ id: siteId, name: header.name }, critical))}
+          onFixCritical={() => openAgent(fixCriticalIntent({ id: siteId, name: header.name }, critical, words))}
           onRecrawl={crawlNow}
         />
         </Stack>
       }
       audit={
         <Stack gap="medium">
-        {auditMode === 'audit' && audit?.crawl ? <Button title="Run additional audit checks" variant="secondary"
+        {auditMode === 'audit' && audit?.crawl ? <Button title={text('plugins.seo.ui.runAdditionalAuditChecks', 'Run additional audit checks')} variant="secondary"
           busy={enrichAudit.execution.status === 'pending'} onPress={async () => {
             const result = await enrichAudit.execute({ siteId, includeExtensions: true });
             if (result.status === 'success') setExtensions(result.result as SeoAuditRead);
           }} /> : null}
         {auditMode === 'audit' && audit?.sourceErrors?.map(({ source, code }, index) => (
-          <ErrorState key={`${source}:${index}`} title={`Audit checks unavailable from ${source}`} details={code} />
+          <ErrorState key={`${source}:${index}`} title={text('plugins.seo.ui.auditChecksUnavailableFrom', 'Audit checks unavailable from {source}', { source })} details={code} />
         ))}
-        {auditMode === 'diff' && diffRead.kind === 'failed' ? <ErrorState title="Crawl comparison could not be read"
+        {auditMode === 'diff' && diffRead.kind === 'failed' ? <ErrorState title={text('plugins.seo.ui.crawlComparisonCouldNotBe', 'Crawl comparison could not be read')}
           details={diffRead.code} description={diffRead.message} onRetry={retryDiff} /> : null}
         <SeoAudit
           mode={auditMode}
@@ -634,8 +647,8 @@ export function SeoSiteSurface(
           projectName={null}
           crawledLine={
             auditViewCrawl
-              ? `Crawled ${formatMoment(auditViewCrawl.startedAt, now).toLowerCase()} · ${auditViewCrawl.pagesTotal} pages`
-              : auditMode === 'audit' ? 'Not crawled yet' : null
+              ? `${text('plugins.seo.ui.crawled', 'Crawled {time}', { time: inSentence(formatMoment(auditViewCrawl.startedAt, now, words), words.locale) })} · ${pagesText(auditViewCrawl.pagesTotal, words)}`
+              : auditMode === 'audit' ? text('plugins.seo.ui.notCrawledYet', 'Not crawled yet') : null
           }
           issues={issues}
           openIssueId={openIssueId}
@@ -656,45 +669,45 @@ export function SeoSiteSurface(
                   description: sample.ogDescription ?? sample.metaDescription ?? undefined,
                   imageUrl: sample.ogImage ?? undefined },
               } : null,
-              tags: cardPages?.length ? shareTags(cardPages) : null,
+              tags: cardPages?.length ? shareTags(cardPages, words) : null,
               bots: issue.code === 'ai_search_bot_blocked' && audit?.crawl ? (audit.robots?.bots ?? null) : null,
               pages: issue.pages.map((url) => {
                 const page = cardPages?.find((entry) => entry.url === url);
-                return { url, path: pagePath(url, site!.baseUrl), reason: (page && missingTags(page)) ?? issue.reason ?? issue.title, impressions: null };
+                return { url, path: pagePath(url, site!.baseUrl), reason: (page && missingTags(page, words)) ?? issue.reason ?? issue.title, impressions: null };
               }),
             };
           }}
           onFix={(issue, pages) =>
-            openAgent(fixIssueIntent({ id: siteId, name: header.name }, issue, pages))
+            openAgent(fixIssueIntent({ id: siteId, name: header.name }, issue, pages, words))
           }
           onPageAction={(kind, url) => {
             if (kind === 'fix') {
               const issue = issues.find((entry) => entry.id === openIssueId);
-              if (issue) openAgent(fixIssueIntent({ id: siteId, name: header.name }, issue, [url]));
+              if (issue) openAgent(fixIssueIntent({ id: siteId, name: header.name }, issue, [url], words));
             } else void hostApi.openExternalLink(url);
           }}
           diff={{
             deploy: diff
-              ? (diffCrawl?.commitSha?.slice(0, 7) ?? 'This crawl')
-              : 'Latest crawl',
-            comparedWith: diff?.previousCrawlId ? 'the crawl before' : null,
-            banners: diff ? diffBanners(diff.banners) : [],
-            rows: diff ? changeRows(diff, site!.baseUrl) : [],
+              ? (diffCrawl?.commitSha?.slice(0, 7) ?? text('plugins.seo.ui.thisCrawl', 'This crawl'))
+              : text('plugins.seo.ui.latestCrawl', 'Latest crawl'),
+            comparedWith: diff?.previousCrawlId ? text('plugins.seo.ui.theCrawlBefore', 'the crawl before') : null,
+            banners: diff ? diffBanners(diff.banners, words) : [],
+            rows: diff ? changeRows(diff, site!.baseUrl, words) : [],
             summary:
               diff &&
               !diff.banners.includes('detail_pruned') &&
               !diff.banners.includes('first_crawl')
-                ? `${diff.counts.critical} critical, ${diff.counts.warning} warnings, ${diff.counts.info} info.`
+                ? text('plugins.seo.ui.criticalWarningsInfo', '{critical} critical, {warning} warnings, {info} info.', { critical: diff.counts.critical, warning: diff.counts.warning, info: diff.counts.info })
                 : null,
             provenance: diff
-              ? `Crawl ${diff.crawlId}`
-              : `${counts.critical} critical, ${counts.warning} warnings`,
-            onInvestigate: () => openAgent(fixCriticalIntent({ id: siteId, name: header.name }, critical)),
+              ? text('plugins.seo.ui.crawl2', 'Crawl {id}', { id: diff.crawlId })
+              : text('plugins.seo.ui.criticalWarnings', '{critical} critical, {warning} warnings', { critical: counts.critical, warning: counts.warning }),
+            onInvestigate: () => openAgent(fixCriticalIntent({ id: siteId, name: header.name }, critical, words)),
             onRecrawl: crawlNow,
           }}
         />
-        {auditMode === 'diff' ? <MoreSeoRows title="Load more changes" paging={diffPaging} /> : null}
-        {auditMode === 'audit' && openCard ? <MoreSeoRows title="Load more social previews" paging={cardPaging} /> : null}
+        {auditMode === 'diff' ? <MoreSeoRows title={text('plugins.seo.ui.loadMoreChanges', 'Load more changes')} paging={diffPaging} /> : null}
+        {auditMode === 'audit' && openCard ? <MoreSeoRows title={text('plugins.seo.ui.loadMoreSocialPreviews', 'Load more social previews')} paging={cardPaging} /> : null}
         {auditMode === 'audit' && audit?.crawl && !openIssueId ? (
           <>
             <SeoLinkGraph
@@ -715,29 +728,29 @@ export function SeoSiteSurface(
             onSearchChange={setGrowthSearch}
             filters={filters}
             onFiltersChange={setFilters}
-            view={report ? growthView(report, { filters, baseUrl: site.baseUrl, keywordMetrics }) : null}
-            reportFeedback={reportRead.kind === 'failed' ? <ErrorState title="Search history could not be read"
+            view={report ? growthView(report, { filters, baseUrl: site.baseUrl, keywordMetrics }, words) : null}
+            reportFeedback={reportRead.kind === 'failed' ? <ErrorState title={text('plugins.seo.ui.searchHistoryCouldNotBe', 'Search history could not be read')}
               details={reportRead.code} onRetry={retryReport} /> : report ? null
-              : <LoadingState title="Reading Search Console" rows={6} />}
-            keywordSource={keywordMetrics ? 'DataForSEO (US, English)' : null}
+              : <LoadingState title={text('plugins.seo.ui.readingSearchConsole', 'Reading Search Console')} rows={6} />}
+            keywordSource={keywordMetrics ? text('plugins.seo.ui.dataforseoUsEnglish', 'DataForSEO (US, English)') : null}
             onReadKeyword={readKeyword}
             keywordBusy={keyword.execution.status === 'pending'}
             keywordFeedback={keyword.execution.status === 'error' || keyword.execution.status === 'outcomeUnknown'
               ? <ErrorState title={keyword.execution.message} details={keyword.execution.code} />
-              : keywordMissing ? <ErrorState title="No keyword metrics returned" description="Check the DataForSEO account binding or try another query." /> : null}
-            queries={report && growthTab === 'queries' ? report.queries.map(row => queryRow(row, keywordMetrics?.[row.key])) : []}
-            searchPages={report && growthTab === 'pages' ? report.pages.map(row => searchPageRow(row, site.baseUrl)) : []}
+              : keywordMissing ? <ErrorState title={text('plugins.seo.ui.noKeywordMetricsReturned', 'No keyword metrics returned')} description={text('plugins.seo.ui.checkTheDataforseoAccountBinding', 'Check the DataForSEO account binding or try another query.')} /> : null}
+            queries={report && growthTab === 'queries' ? report.queries.map(row => queryRow(row, keywordMetrics?.[row.key], words)) : []}
+            searchPages={report && growthTab === 'pages' ? report.pages.map(row => searchPageRow(row, site.baseUrl, words)) : []}
             crawledPages={growthTab === 'crawled' && crawlPagesRead.kind === 'ready'
               ? crawlPagesRead.value.items.map(page => crawledPageRow(page, site.baseUrl)) : null}
             crawlPagesFeedback={latestCrawlId && growthTab === 'crawled' && crawlPagesRead.kind === 'loading'
-              ? <LoadingState title="Reading crawled pages" rows={4} />
+              ? <LoadingState title={text('plugins.seo.ui.readingCrawledPages', 'Reading crawled pages')} rows={4} />
               : crawlPagesRead.kind === 'failed' ? <ErrorState title={crawlPagesRead.message}
                   details={crawlPagesRead.code} onRetry={retryCrawlPages} /> : growthTab === 'crawled'
-                ? <MoreSeoRows title="Load more crawled pages" paging={crawlPaging} /> : null}
+                ? <MoreSeoRows title={text('plugins.seo.ui.loadMoreCrawledPages', 'Load more crawled pages')} paging={crawlPaging} /> : null}
             onOptimize={(row) =>
               openAgent({
                 skill: 'seo-growth',
-                title: `Optimize for "${row.query}"`,
+                title: text('plugins.seo.ui.optimizeFor', 'Optimize for "{query}"', { query: row.query }),
                 prompt: `Use the seo-growth skill to move "${row.query}" (position ${row.position}) onto page one for ${header.name}.`,
               })
             }
@@ -758,7 +771,7 @@ export function SeoSiteSurface(
               onEditContext: () =>
                 openAgent({
                   skill: 'product-marketing',
-                  title: 'Product context',
+                  title: text('plugins.seo.ui.productContext', 'Product context'),
                   prompt: `Use the product-marketing skill to draft or update ${PRODUCT_CONTEXT_PATH} for ${header.name}.`,
                 }),
             }}
@@ -776,20 +789,21 @@ export function SeoSiteSurface(
 
 /** Landing view when Growth opens from the rail with no siteId: picks the first site or shows the first-run scene. */
 function SeoGrowthLanding({ removedSiteId }: Readonly<{ removedSiteId?: string }> = {}) {
+  const text = usePluginTranslation();
   const hostApi = usePluginHostApi();
   const [adding, setAdding] = React.useState(false);
   const [selectedId, setSelectedId] = React.useState<string>();
   const { value: sites, refresh } = useSeoSites();
   if (!sites.value && !sites.error) {
-    return <LoadingState title="Reading sites" rows={4} />;
+    return <LoadingState title={text('plugins.seo.ui.readingSites', 'Reading sites')} rows={4} />;
   }
   if (!sites.value) {
     return (
       <ErrorState
-        title="Sites could not be read"
-        description={errorMessage(sites.error)}
+        title={text('plugins.seo.ui.sitesCouldNotBeRead', 'Sites could not be read')}
+        description={errorMessage(sites.error, text)}
         details={errorCode(sites.error)}
-        retryLabel="Retry"
+        retryLabel={text('plugins.seo.ui.retry', 'Retry')}
         onRetry={() => void refresh()}
       />
     );
@@ -806,7 +820,7 @@ function SeoGrowthLanding({ removedSiteId }: Readonly<{ removedSiteId?: string }
         onAddSite={() => setAdding(true)}
         onConnectDeployments={() =>
           void hostApi.openNewSession({
-            sessionName: 'Connect Deployments to Growth',
+            sessionName: text('plugins.seo.ui.connectDeploymentsToGrowth', 'Connect Deployments to Growth'),
             prompt:
               'Use the seo-growth skill to link a deployment environment to an SEO site and enable post-deploy crawls.',
             skills: ['seo-growth'],

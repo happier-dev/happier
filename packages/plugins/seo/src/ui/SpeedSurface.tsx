@@ -1,4 +1,6 @@
 /** Speed reads hosted Web Vitals for a linked deployment environment and keeps Chrome field data and lab runs independent. */
+import { useSeoWords } from './useSeoWords.js';
+import type { PluginTranslate } from '@happier-dev/plugin-ui';
 import * as React from 'react';
 import {
   ErrorState,
@@ -9,7 +11,7 @@ import {
 import type { Site } from '../sites.js';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import { PERIOD_DAYS, type SeoAgentIntent, type SeoPeriod } from './model.js';
-import { optionalFailure, SOURCE_SETUP, type SeoOptional } from './sources.js';
+import { optionalFailure, sourceSetup, type SeoOptional } from './sources.js';
 import {
   speedLanes,
   type SeoCwvMetric,
@@ -49,18 +51,18 @@ type SeoSpeedNote = Readonly<{
   action?: Readonly<{ title: string; onPress: () => unknown }>;
 }>;
 
-const LAB_REFUSALS: Readonly<Record<string, string>> = {
-  unsupported_lab_form_factor: 'Lab runs measure phone or desktop only.',
-  hosted_psi_setup_required: 'PageSpeed Insights is unavailable on this Home. Ask the Home administrator to configure it.',
-};
+const labRefusals = (text: PluginTranslate): Readonly<Record<string, string>> => ({
+  unsupported_lab_form_factor: text('plugins.seo.ui.labRunsMeasurePhoneOr', 'Lab runs measure phone or desktop only.'),
+  hosted_psi_setup_required: text('plugins.seo.ui.pagespeedInsightsIsUnavailableOn', 'PageSpeed Insights is unavailable on this Home. Ask the Home administrator to configure it.'),
+});
 
 /** What `cwv/sync` answered when it brought no new periods, in words. */
-const FIELD_NOTES: Readonly<Record<string, string>> = {
-  crux_key_required: 'Chrome field data needs a CrUX API key on this Machine.',
-  hosted_crux_key_required: 'Chrome field data is unavailable on this Home. Ask the Home administrator to configure it.',
-  rate_limited: 'CrUX is busy right now. Try again in a minute.',
-  no_field_data: 'Chrome has no 28-day data for this page yet. It appears once enough Chrome users visit.',
-};
+const fieldNotes = (text: PluginTranslate): Readonly<Record<string, string>> => ({
+  crux_key_required: text('plugins.seo.ui.chromeFieldDataNeedsA', 'Chrome field data needs a CrUX API key on this Machine.'),
+  hosted_crux_key_required: text('plugins.seo.ui.chromeFieldDataIsUnavailable', 'Chrome field data is unavailable on this Home. Ask the Home administrator to configure it.'),
+  rate_limited: text('plugins.seo.ui.cruxIsBusyRightNow', 'CrUX is busy right now. Try again in a minute.'),
+  no_field_data: text('plugins.seo.ui.chromeHasNo28Day', 'Chrome has no 28-day data for this page yet. It appears once enough Chrome users visit.'),
+});
 
 function SpeedNote(props: Readonly<{ note: SeoSpeedNote }>) {
   const { note } = props;
@@ -86,6 +88,8 @@ export function SeoSiteSpeed(
     onAgent: (intent: SeoAgentIntent) => void;
   }>,
 ) {
+  const words = useSeoWords();
+  const { text } = words;
   const { site, now } = props;
   const host = usePluginHostApi();
   const [metric, setMetric] = React.useState<SeoCwvMetric>('lcp');
@@ -194,14 +198,14 @@ export function SeoSiteSpeed(
       setOpenRunId(result.run.id);
       retryCwv();
     } else if (result.status === 'rate_limited') {
-      setLabNote({ line: 'PageSpeed Insights is busy right now. Try again in a minute.' });
+      setLabNote({ line: text('plugins.seo.ui.pagespeedInsightsIsBusyRight', 'PageSpeed Insights is busy right now. Try again in a minute.') });
     } else if (result.cause === 'lighthouse_missing' || result.cause === 'chrome_missing') {
       // The same page and device can still run on PageSpeed Insights.
       setLabNote({
-        line: result.cause === 'chrome_missing' ? SOURCE_SETUP.lab.line
-          : 'Install Lighthouse on this Machine to measure with Local Chrome.',
+        line: result.cause === 'chrome_missing' ? sourceSetup(text).lab.line
+          : text('plugins.seo.ui.installLighthouseOnThisMachine', 'Install Lighthouse on this Machine to measure with Local Chrome.'),
         action: {
-          title: SOURCE_SETUP.lab.action,
+          title: sourceSetup(text).lab.action,
           onPress: () => {
             setLabSelection((current) => ({ ...current, runner: 'psi' }));
             return runLab('psi');
@@ -209,7 +213,7 @@ export function SeoSiteSpeed(
         },
       });
     } else {
-      setLabNote({ line: LAB_REFUSALS[result.cause] ?? 'The lab run did not start.' });
+      setLabNote({ line: labRefusals(text)[result.cause] ?? text('plugins.seo.ui.theLabRunDidNot', 'The lab run did not start.') });
     }
   }
 
@@ -226,20 +230,20 @@ export function SeoSiteSpeed(
       return;
     }
     if (result.status === 'up_to_date') {
-      setFieldNote({ line: 'Chrome field data is up to date.' });
+      setFieldNote({ line: text('plugins.seo.ui.chromeFieldDataIsUp', 'Chrome field data is up to date.') });
       return;
     }
     const cause = result.status === 'unavailable' ? result.cause : result.status;
     setFieldNote({
-      line: FIELD_NOTES[cause] ?? 'Chrome field data could not be refreshed.',
+      line: fieldNotes(text)[cause] ?? text('plugins.seo.ui.chromeFieldDataCouldNot', 'Chrome field data could not be refreshed.'),
       ...(cause === 'crux_key_required'
         ? {
             action: {
-              title: 'Set up with agent',
+              title: text('plugins.seo.ui.setUpWithAgent', 'Set up with agent'),
               onPress: () =>
                 props.onAgent({
                   skill: 'seo-growth',
-                  title: 'Add a CrUX API key',
+                  title: text('plugins.seo.ui.addACruxApiKey', 'Add a CrUX API key'),
                   prompt: `Use the seo-growth skill to add a CrUX API key (HAPPIER_SEO_CRUX_API_KEY) to the Happier daemon on the Machine that keeps ${site.displayName}'s history, then refresh its Chrome field data.`,
                 }),
             },
@@ -255,7 +259,7 @@ export function SeoSiteSpeed(
     <Stack gap="medium">
       {cwvRead.kind === 'failed' ? (
         <ErrorState
-          title="Speed history could not be read"
+          title={text('plugins.seo.ui.speedHistoryCouldNotBe', 'Speed history could not be read')}
           description={cwvRead.message}
           details={cwvRead.code}
           onRetry={retryCwv}
@@ -274,7 +278,7 @@ export function SeoSiteSpeed(
           setFormFactor(value);
           setLabSelection((current) => ({ ...current, formFactor: value }));
         }}
-        lanes={speedLanes({ metric, rum, cwv, running, now })}
+        lanes={speedLanes({ metric, rum, cwv, running, now }, words)}
         axis={Array.from(
           { length: windowDays },
           (_, index) => since + index * DAY,
@@ -292,7 +296,7 @@ export function SeoSiteSpeed(
           if (lane === 'rum')
             props.onAgent({
               skill: 'seo-growth',
-              title: 'Add Happier Analytics',
+              title: text('plugins.seo.ui.addHappierAnalytics', 'Add Happier Analytics'),
               prompt: `Use the seo-growth skill to add Happier Analytics Web Vitals to ${site.displayName} and link the site to its deployment environment.`,
             });
           else if (lane === 'crux') void syncField();
@@ -300,7 +304,7 @@ export function SeoSiteSpeed(
         onFixWithAgent={(run) =>
           props.onAgent({
             skill: 'seo-regressions',
-            title: `Speed up ${pathOf(run.url)}`,
+            title: text('plugins.seo.ui.speedUp', 'Speed up {page}', { page: pathOf(run.url) }),
             prompt: `Use the seo-regressions skill to fix the lab run ${run.id} for ${run.url} (${run.strategy}). Blocking time stands in for INP in the lab; check LCP, blocking time and CLS against the previous deploy.`,
           })
         }

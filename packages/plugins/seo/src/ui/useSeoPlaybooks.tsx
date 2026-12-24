@@ -1,5 +1,5 @@
 import { useDeferredValue, useState } from 'react';
-import { ErrorState, Text, useExecutePluginAction, usePluginHostApi } from '@happier-dev/plugin-ui';
+import { ErrorState, Text, useExecutePluginAction, usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { REGISTRY_ITEMS_LIST_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import type { SeoPlaybook, SeoPlaybooksProps } from './Growth.js';
 import { errorCode, errorMessage, useSeoRead } from './useSeoRead.js';
@@ -7,6 +7,7 @@ import { errorCode, errorMessage, useSeoRead } from './useSeoRead.js';
 const skillKey = (sourceId: string, itemId: string) => JSON.stringify([sourceId, itemId]);
 
 export function useSeoPlaybooks(enabled: boolean): Omit<SeoPlaybooksProps, 'siteName' | 'context' | 'onRun' | 'onEditContext'> {
+  const text = usePluginTranslation();
   const host = usePluginHostApi();
   const [source, setSource] = useState<string | null>(null);
   const [search, setSearch] = useState('');
@@ -52,12 +53,12 @@ export function useSeoPlaybooks(enabled: boolean): Omit<SeoPlaybooksProps, 'site
     if (libraryRead.kind === 'failed') retryLibrary();
   };
   const feedback = readFailure?.kind === 'failed' || sourceFailure
-    ? <ErrorState title="Some playbooks could not be read" description={readFailure?.message}
-        details={readFailure?.code ?? sourceFailure?.status.state} retryLabel="Retry" onRetry={retry} />
+    ? <ErrorState title={text('plugins.seo.ui.somePlaybooksCouldNotBe', 'Some playbooks could not be read')} description={readFailure?.message}
+        details={readFailure?.code ?? sourceFailure?.status.state} retryLabel={text('plugins.seo.ui.retry', 'Retry')} onRetry={retry} />
     : failure
       ? <ErrorState title={failure.message} details={failure.code} />
       : visible.some(page => page.nextCursor !== null)
-        ? <Text tone="secondary" value="Narrow your search to see more playbooks." />
+        ? <Text tone="secondary" value={text('plugins.seo.ui.narrowYourSearchToSee', 'Narrow your search to see more playbooks.')} />
         : undefined;
 
   async function onInstall(item: SeoPlaybook) {
@@ -75,11 +76,11 @@ export function useSeoPlaybooks(enabled: boolean): Omit<SeoPlaybooksProps, 'site
       if (result.status === 'success') {
         if ('skillIds' in result.result && result.result.skillIds.length) retryLibrary();
         if ('incomplete' in result.result && result.result.incomplete?.length) {
-          setFailure({ message: 'The playbook was added, but its setup is incomplete.' });
+          setFailure({ message: text('plugins.seo.ui.thePlaybookWasAddedBut', 'The playbook was added, but its setup is incomplete.') });
         }
       }
     } catch (error) {
-      setFailure({ code: errorCode(error), message: errorMessage(error) });
+      setFailure({ code: errorCode(error), message: errorMessage(error, text) });
     } finally {
       setInstalling(null);
     }
@@ -91,11 +92,11 @@ export function useSeoPlaybooks(enabled: boolean): Omit<SeoPlaybooksProps, 'site
     setFailure(null);
     try {
       await host.openNewSession({
-        sessionName: 'Add a playbook from a URL',
+        sessionName: text('plugins.seo.ui.addAPlaybookFromA', 'Add a playbook from a URL'),
         prompt: 'Ask me for the playbook URL. Preview the skills at that URL with skills.install in dry-run mode, then help me install the skill I choose.',
       });
     } catch (error) {
-      setFailure({ code: errorCode(error), message: errorMessage(error) });
+      setFailure({ code: errorCode(error), message: errorMessage(error, text) });
     } finally {
       setAddingUrl(false);
     }

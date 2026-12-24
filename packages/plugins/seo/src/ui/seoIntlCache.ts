@@ -96,6 +96,11 @@ export function formatSeoWeekdayDayUtc(at: number, locale = 'en-US'): string {
   return formatter ? formatter.format(at) : new Date(at).toISOString().slice(0, 10);
 }
 
+export function formatSeoDateUtc(at: number, locale = 'en-US'): string {
+  const formatter = getDateTimeFormatter(`date:${locale}`, locale, { dateStyle: 'medium', timeZone: 'UTC' });
+  return formatter ? formatter.format(at) : new Date(at).toISOString().slice(0, 10);
+}
+
 export function formatSeoNumber(value: number, locale = 'en-US'): string {
   const formatter = getNumberFormatter(locale);
   return formatter ? formatter.format(value) : String(value);

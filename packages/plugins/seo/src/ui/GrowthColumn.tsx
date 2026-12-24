@@ -4,7 +4,7 @@
  * owner, NavigationList.
  */
 import type { ReactNode } from 'react';
-import { IconButton, Icon, NavigationList, type IconName } from '@happier-dev/plugin-ui';
+import { IconButton, Icon, NavigationList, type IconName, usePluginTranslation } from '@happier-dev/plugin-ui';
 import type { SeoSiteRow } from './model.js';
 import { SiteMark } from './parts.js';
 
@@ -42,17 +42,18 @@ export type SeoGrowthColumnProps = Readonly<{
 }>;
 
 export function SeoGrowthColumn(props: SeoGrowthColumnProps) {
+  const text = usePluginTranslation();
   const query = props.search.trim().toLowerCase();
   const sites = query
     ? props.sites.filter((site) => site.name.toLowerCase().includes(query))
     : props.sites;
   return (
     <NavigationList
-      title="Growth"
+      title={text('plugins.seo.ui.growth', 'Growth')}
       testID="seo-growth-column"
       headerAction={props.onAddSite ? (
         <IconButton
-          accessibilityLabel="Add a site"
+          accessibilityLabel={text('plugins.seo.ui.addASite', 'Add a site')}
           icon={<Icon name="add" />}
           onPress={props.onAddSite}
         />
@@ -60,14 +61,14 @@ export function SeoGrowthColumn(props: SeoGrowthColumnProps) {
       search={{
         value: props.search,
         onValueChange: props.onSearchChange,
-        label: 'Search sites, pages, queries',
+        label: text('plugins.seo.ui.searchSitesPagesQueries', 'Search sites, pages, queries'),
       }}
     >
       <NavigationList.Group
-        title="Sites"
+        title={text('plugins.seo.ui.sites', 'Sites')}
         first
         {...(props.sites.length === 0
-          ? { empty: 'Sites you add appear here with their health and search trend.' }
+          ? { empty: text('plugins.seo.ui.sitesYouAddAppearHere', 'Sites you add appear here with their health and search trend.') }
           : {})}
       >
         {sites.map((site) => (
@@ -92,13 +93,13 @@ export function SeoGrowthColumn(props: SeoGrowthColumnProps) {
         ))}
       </NavigationList.Group>
       {props.keywords ? (
-        <NavigationList.Group title="Keywords">
+        <NavigationList.Group title={text('plugins.seo.ui.keywords', 'Keywords')}>
           <NavigationList.Row
-            title="All lists"
+            title={text('plugins.seo.ui.allLists', 'All lists')}
             icon="book"
             detail={String(props.keywords.lists.length)}
             selected={props.keywords.selectedId === null}
-            accessibilityLabel={`All keyword lists, ${props.keywords.lists.length}`}
+            accessibilityLabel={text('plugins.seo.ui.allKeywordLists', 'All keyword lists, {count}', { count: props.keywords.lists.length })}
             onPress={() => props.keywords!.onSelect(null)}
           />
           {props.keywords.lists.map((list) => (
@@ -108,7 +109,7 @@ export function SeoGrowthColumn(props: SeoGrowthColumnProps) {
               icon="list"
               detail={String(list.terms)}
               selected={props.keywords!.selectedId === list.id}
-              accessibilityLabel={`${list.name}, ${list.terms} keywords`}
+              accessibilityLabel={text('plugins.seo.ui.keywords2', '{name}, {count} keywords', { name: list.name, count: list.terms })}
               onPress={() => props.keywords!.onSelect(list.id)}
             />
           ))}

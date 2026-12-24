@@ -4,6 +4,7 @@
  * Reads and writes go through `seo/keywords/list|save|remove`; this module only shapes what those return.
  */
 import type { Site } from '../sites.js';
+import { ENGLISH_WORDS, type SeoWords } from './words.js';
 
 export const normalizeKeyword = (value: string) => value.trim().toLowerCase().replace(/\s+/g, ' ');
 
@@ -29,18 +30,17 @@ export type SeoKeywordList = Readonly<{
   terms: readonly SeoKeywordTerm[];
 }>;
 
-export const KEYWORD_SOURCE_NAMES: Readonly<Record<SeoKeywordSource, string>> =
-  {
-    manual: 'You',
-    gsc: 'Search Console',
-    bing: 'Bing',
-    dataforseo: 'DataForSEO',
-    agent: 'Agent',
-  };
+export const keywordSourceNames = (text: SeoWords['text']): Readonly<Record<SeoKeywordSource, string>> => ({
+  manual: text('plugins.seo.ui.you', 'You'),
+  gsc: 'Search Console',
+  bing: 'Bing',
+  dataforseo: 'DataForSEO',
+  agent: text('plugins.seo.ui.agent', 'Agent'),
+});
 
 /** Priority as a word; the Action stores a number where higher leads. */
-export function priorityWord(priority: number): 'High' | 'Medium' | 'Low' {
-  return priority >= 3 ? 'High' : priority === 2 ? 'Medium' : 'Low';
+export function priorityWord(priority: number, { text }: SeoWords = ENGLISH_WORDS): string {
+  return priority >= 3 ? text('plugins.seo.ui.high', 'High') : priority === 2 ? text('plugins.seo.ui.medium', 'Medium') : text('plugins.seo.ui.low', 'Low');
 }
 
 export type SeoListAttachment = Readonly<{
@@ -84,16 +84,19 @@ export function libraryRows(
   }));
 }
 
-export function attachmentLine(attachment: SeoListAttachment): string {
-  const targets = `${attachment.targets} target page${attachment.targets === 1 ? '' : 's'} set`;
+export function attachmentLine(attachment: SeoListAttachment, { text }: SeoWords = ENGLISH_WORDS): string {
+  const targets = attachment.targets === 1 ? text('plugins.seo.ui.1TargetPageSet', '1 target page set')
+    : text('plugins.seo.ui.targetPagesSet', '{count} target pages set', { count: attachment.targets });
   return attachment.unassigned
-    ? `Site · ${targets}, ${attachment.unassigned} unassigned`
-    : `Site · ${targets}`;
+    ? `${text('plugins.seo.ui.site', 'Site')} · ${targets}, ${text('plugins.seo.ui.unassigned3', '{count} unassigned', { count: attachment.unassigned })}`
+    : `${text('plugins.seo.ui.site', 'Site')} · ${targets}`;
 }
 
-export function aiAdditionLine(added: readonly SeoKeywordTerm[]): string {
+export function aiAdditionLine(added: readonly SeoKeywordTerm[], { text }: SeoWords = ENGLISH_WORDS): string {
   const clusters = new Set(added.map((term) => term.cluster ?? '')).size;
-  return `Added ${added.length} keyword${added.length === 1 ? '' : 's'} in ${clusters} cluster${clusters === 1 ? '' : 's'}`;
+  if (added.length === 1) return text('plugins.seo.ui.added1KeywordIn1', 'Added 1 keyword in 1 cluster');
+  return clusters === 1 ? text('plugins.seo.ui.addedKeywordsIn1Cluster', 'Added {keywords} keywords in 1 cluster', { keywords: added.length })
+    : text('plugins.seo.ui.addedKeywordsInClusters', 'Added {keywords} keywords in {clusters} clusters', { keywords: added.length, clusters });
 }
 
 export type SeoSiteKeywordRow = Readonly<{

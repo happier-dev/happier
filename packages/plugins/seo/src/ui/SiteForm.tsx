@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Button, ErrorState, Field, FlowSheet, LoadingState, ModalCardFooterActions, Row, Select, Stack, TextField, Toggle,
-  useExecutePluginAction, usePluginHostApi, usePluginResource } from '@happier-dev/plugin-ui';
+  useExecutePluginAction, usePluginHostApi, usePluginResource, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { SavedSecretChoiceList, type SavedSecretChoiceSelection } from '@happier-dev/plugin-ui/components';
 import { SharedSavedSecretReferenceSelectionV1Schema } from '@happier-dev/plugin-sdk';
 import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
@@ -31,6 +31,7 @@ export function SeoSiteForm({ site, onSave, onCancel }: Readonly<{
   onSave: (site: Site) => void;
   onCancel: () => void;
 }>) {
+  const text = usePluginTranslation();
   const host = usePluginHostApi();
   const save = useExecutePluginAction({ pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.siteSave });
   const [name, setName] = useState(site?.displayName ?? '');
@@ -102,7 +103,7 @@ export function SeoSiteForm({ site, onSave, onCancel }: Readonly<{
     try {
       await host.executeAction('workspace.tabs.open', { href: '/settings/machines/add' });
     } catch (error) {
-      setFailure({ code: errorCode(error), message: errorMessage(error) });
+      setFailure({ code: errorCode(error), message: errorMessage(error, text) });
     }
   }
 
@@ -112,18 +113,18 @@ export function SeoSiteForm({ site, onSave, onCancel }: Readonly<{
       const selected = await host.openConnectedAccounts({ service: gscServiceRef, ...(gscAccount ? { accountId: gscAccount } : {}) });
       if (selected?.kind === 'connected' || selected?.kind === 'selected') setGscAccount(selected.account.accountId);
     } catch (error) {
-      setFailure({ code: errorCode(error), message: errorMessage(error) });
+      setFailure({ code: errorCode(error), message: errorMessage(error, text) });
     }
   }
 
   function chooseCloudSecret(selection: SavedSecretChoiceSelection) {
     if (!SharedSavedSecretReferenceSelectionV1Schema.safeParse(selection).success) {
-      setFailure({ code: 'cloud_credential_missing', message: 'Choose a shared Saved Secret for Cloud sync.' });
+      setFailure({ code: 'cloud_credential_missing', message: text('plugins.seo.ui.chooseASharedSavedSecret', 'Choose a shared Saved Secret for Cloud sync.') });
       return;
     }
     const ref = parseSavedSecretRefV1(selection.ref);
     if (ref.kind !== 'shared_resource') {
-      setFailure({ code: 'cloud_credential_missing', message: 'Choose a shared Saved Secret for Cloud sync.' });
+      setFailure({ code: 'cloud_credential_missing', message: text('plugins.seo.ui.chooseASharedSavedSecret', 'Choose a shared Saved Secret for Cloud sync.') });
       return;
     }
     setFailure(null);
@@ -134,24 +135,24 @@ export function SeoSiteForm({ site, onSave, onCancel }: Readonly<{
   const pending = execution.status === 'pending';
   const refusal = failure ?? (execution.status === 'error' || execution.status === 'outcomeUnknown'
     ? { code: execution.code, message: execution.code === 'seo_deploy_watcher_unavailable'
-      ? 'This Machine cannot watch the selected Environment for deploys.' : execution.message } : null);
+      ? text('plugins.seo.ui.thisMachineCannotWatchThe', 'This Machine cannot watch the selected Environment for deploys.') : execution.message } : null);
   const wantsDeployCrawl = Boolean(environmentId && crawlAfterDeploy);
-  const missing = !name.trim() ? 'Name the site to add it.'
-    : !url.trim() ? 'Enter the site\u2019s address to add it.'
-    : !machine ? 'Choose the Machine that keeps its history.'
-    : !keyValid ? 'Fix the IndexNow key to save.'
-    : !goalValid ? 'Enter a valid conversion event name.'
-    : !directory.trim() && wantsDeployCrawl ? 'Enter the project directory to crawl after each deploy.'
-    : !directory.trim() && syncGscDaily ? 'Enter the project directory to sync Search Console daily.'
-    : syncGscDaily && (!gscAccount || !gscProperty.trim()) ? 'Choose a Search Console account and enter its property to sync daily.'
+  const missing = !name.trim() ? text('plugins.seo.ui.nameTheSiteToAdd', 'Name the site to add it.')
+    : !url.trim() ? text('plugins.seo.ui.enterTheSitesAddressTo', 'Enter the site’s address to add it.')
+    : !machine ? text('plugins.seo.ui.chooseTheMachineThatKeeps', 'Choose the Machine that keeps its history.')
+    : !keyValid ? text('plugins.seo.ui.fixTheIndexnowKeyTo', 'Fix the IndexNow key to save.')
+    : !goalValid ? text('plugins.seo.ui.enterAValidConversionEvent', 'Enter a valid conversion event name.')
+    : !directory.trim() && wantsDeployCrawl ? text('plugins.seo.ui.enterTheProjectDirectoryTo', 'Enter the project directory to crawl after each deploy.')
+    : !directory.trim() && syncGscDaily ? text('plugins.seo.ui.enterTheProjectDirectoryToSync', 'Enter the project directory to sync Search Console daily.')
+    : syncGscDaily && (!gscAccount || !gscProperty.trim()) ? text('plugins.seo.ui.chooseASearchConsoleAccount', 'Choose a Search Console account and enter its property to sync daily.')
     : null;
   const canSave = missing === null;
   return (
     <FlowSheet
       open
       onOpenChange={open => { if (!open && !pending) onCancel(); }}
-      title={site ? 'Edit site' : 'Add a site'}
-      subtitle={site ? site.baseUrl : 'Any site works. Its history stays on the Machine you choose.'}
+      title={site ? text('plugins.seo.ui.editSite', 'Edit site') : text('plugins.seo.ui.addASite', 'Add a site')}
+      subtitle={site ? site.baseUrl : text('plugins.seo.ui.anySiteWorksItsHistory', 'Any site works. Its history stays on the Machine you choose.')}
       testID="seo-site-form"
       footer={
         <ModalCardFooterActions
@@ -160,31 +161,31 @@ export function SeoSiteForm({ site, onSave, onCancel }: Readonly<{
           noteTone={refusal ? 'danger' : 'secondary'}
           noteTestID="seo-site-form-note"
         >
-          <Button title={site ? 'Save changes' : 'Add site'} variant="primary" onPress={submit}
+          <Button title={site ? text('plugins.seo.ui.saveChanges', 'Save changes') : text('plugins.seo.ui.addSite', 'Add site')} variant="primary" onPress={submit}
             disabled={!canSave} busy={pending} testID="seo-site-form-save" />
         </ModalCardFooterActions>
       }
     >
       <Stack gap="medium">
-        <TextField label="Site URL" value={url} onChange={setUrl} keyboardType="url" placeholder="https://example.com"
+        <TextField label={text('plugins.seo.ui.siteUrl', 'Site URL')} value={url} onChange={setUrl} keyboardType="url" placeholder="https://example.com"
           autoCapitalize="none" autoCorrect={false} required />
-        <TextField label="Site name" value={name} onChange={setName} placeholder="Example" required />
-        {!site && (machines.kind === 'loading' ? <LoadingState title="Reading Machines" rows={1} />
+        <TextField label={text('plugins.seo.ui.siteName', 'Site name')} value={name} onChange={setName} placeholder={text('plugins.seo.ui.example', 'Example')} required />
+        {!site && (machines.kind === 'loading' ? <LoadingState title={text('plugins.seo.ui.readingMachines', 'Reading Machines')} rows={1} />
           : machines.kind === 'failed' ? <ErrorState title={machines.message} details={machines.code} onRetry={retryMachines} />
-          : choices.length === 0 ? <Field label="History Machine" description="Add a Machine, then refresh this list to select it.">
+          : choices.length === 0 ? <Field label={text('plugins.seo.ui.historyMachine', 'History Machine')} description={text('plugins.seo.ui.addAMachineThenRefresh', 'Add a Machine, then refresh this list to select it.')}>
             <Row gap="small" align="center" wrap>
-              <Button title="Add a machine" variant="secondary" size="small" onPress={openMachineSetup} />
-              <Button title="Refresh machines" variant="plain" size="small" onPress={retryMachines} />
+              <Button title={text('plugins.seo.ui.addAMachine', 'Add a machine')} variant="secondary" size="small" onPress={openMachineSetup} />
+              <Button title={text('plugins.seo.ui.refreshMachines', 'Refresh machines')} variant="plain" size="small" onPress={retryMachines} />
             </Row>
           </Field>
-          : <Select label="History Machine" presentation="field" options={choices.map(item => ({ value: item.machineId, label: item.label }))}
+          : <Select label={text('plugins.seo.ui.historyMachine', 'History Machine')} presentation="field" options={choices.map(item => ({ value: item.machineId, label: item.label }))}
               value={machineId} onChange={value => setMachineId(String(value))} />)}
-        {home && (environments.error ? <ErrorState title="Environments could not be read" details={environments.error.code} onRetry={() => void retryEnvironments()} />
-          : !environments.value ? <LoadingState title="Reading deployment Environments" rows={1} />
-          : environmentId || environmentOptions.length ? <Select label="Deployment Environment" presentation="field"
-            options={[{ value: '', label: 'None' },
+        {home && (environments.error ? <ErrorState title={text('plugins.seo.ui.environmentsCouldNotBeRead', 'Environments could not be read')} details={environments.error.code} onRetry={() => void retryEnvironments()} />
+          : !environments.value ? <LoadingState title={text('plugins.seo.ui.readingDeploymentEnvironments', 'Reading deployment Environments')} rows={1} />
+          : environmentId || environmentOptions.length ? <Select label={text('plugins.seo.ui.deploymentEnvironment', 'Deployment Environment')} presentation="field"
+            options={[{ value: '', label: text('plugins.seo.ui.none', 'None') },
               ...(environmentId && !environmentOptions.some(item => item.id === environmentId)
-                ? [{ value: environmentId, label: 'Current Environment' }] : []),
+                ? [{ value: environmentId, label: text('plugins.seo.ui.currentEnvironment', 'Current Environment') }] : []),
               ...environmentOptions.map(item => ({ value: item.id, label: item.label })),
             ]}
             value={environmentId ?? ''} onChange={value => {
@@ -193,39 +194,40 @@ export function SeoSiteForm({ site, onSave, onCancel }: Readonly<{
               setEnvironmentId(next);
               setConversionGoal(next === site?.environmentId ? site?.conversionGoalEvent ?? '' : '');
             }} /> : null)}
-        {environmentId ? <Field label="Conversion goal event"
-          description="Enter the exact custom event name sent to Happier Analytics."
-          issue={goalValid ? undefined : 'Enter a valid conversion event name.'}>
-          <TextField label="Conversion goal event" value={conversionGoal} onChange={setConversionGoal}
+        {environmentId ? <Field label={text('plugins.seo.ui.conversionGoalEvent', 'Conversion goal event')}
+          description={text('plugins.seo.ui.enterTheExactCustomEvent', 'Enter the exact custom event name sent to Happier Analytics.')}
+          issue={goalValid ? undefined : text('plugins.seo.ui.enterAValidConversionEvent', 'Enter a valid conversion event name.')}>
+          <TextField label={text('plugins.seo.ui.conversionGoalEvent', 'Conversion goal event')} value={conversionGoal} onChange={setConversionGoal}
             autoCapitalize="none" autoCorrect={false} />
         </Field> : null}
-        {environmentId ? <Field label="Crawl after each deploy">
-          <Toggle label="Crawl after each deploy" value={crawlAfterDeploy} onChange={setCrawlAfterDeploy} />
+        {environmentId ? <Field label={text('plugins.seo.ui.crawlAfterEachDeploy', 'Crawl after each deploy')}>
+          <Toggle label={text('plugins.seo.ui.crawlAfterEachDeploy', 'Crawl after each deploy')} value={crawlAfterDeploy} onChange={setCrawlAfterDeploy} />
         </Field> : null}
-        <TextField label="Project directory" value={directory} onChange={setDirectory} placeholder="~/code/example"
+        <TextField label={text('plugins.seo.ui.projectDirectory', 'Project directory')} value={directory} onChange={setDirectory} placeholder="~/code/example"
           autoCapitalize="none" autoCorrect={false} />
-        <Field label="Search Console property"
-          description={gscAccount ? 'Reads clicks and queries for the property below.' : 'Optional. Adds clicks and queries to the crawl.'}>
+        <Field label={text('plugins.seo.ui.searchConsoleProperty', 'Search Console property')}
+          description={gscAccount ? text('plugins.seo.ui.readsClicksAndQueriesFor', 'Reads clicks and queries for the property below.') : text('plugins.seo.ui.optionalAddsClicksAndQueries', 'Optional. Adds clicks and queries to the crawl.')}>
           <Stack gap="small">
-            <TextField label="Search Console property" value={gscProperty} onChange={setGscProperty}
+            <TextField label={text('plugins.seo.ui.searchConsoleProperty', 'Search Console property')} value={gscProperty} onChange={setGscProperty}
               placeholder="sc-domain:example.com" autoCapitalize="none" autoCorrect={false} />
             <Row gap="small" align="center">
-              <Button title={gscAccount ? 'Change account' : 'Choose account'} variant="secondary" size="small" onPress={chooseSearchAccount} />
+              <Button title={gscAccount ? text('plugins.seo.ui.changeAccount', 'Change account') : text('plugins.seo.ui.chooseAccount', 'Choose account')} variant="secondary" size="small" onPress={chooseSearchAccount} />
             </Row>
           </Stack>
         </Field>
-        <Field label="Sync Search Console daily"
-          description={syncGscDaily ? 'For Cloud daily sync, choose a Saved Secret you permit this Home to read and use while your devices are offline. Revoke that permission in Saved Secrets to stop Cloud use.' : undefined}>
-          <Toggle label="Sync Search Console daily" value={syncGscDaily} onChange={setSyncGscDaily} testID="seo-gsc-daily" />
+        <Field label={text('plugins.seo.ui.syncSearchConsoleDaily', 'Sync Search Console daily')}
+          description={syncGscDaily ? text('plugins.seo.ui.forCloudDailySyncChoose', 'For Cloud daily sync, choose a Saved Secret you permit this Home to read and use while your devices are offline. Revoke that permission in Saved Secrets to stop Cloud use.') : undefined}>
+          <Toggle label={text('plugins.seo.ui.syncSearchConsoleDaily', 'Sync Search Console daily')} value={syncGscDaily} onChange={setSyncGscDaily} testID="seo-gsc-daily" />
         </Field>
         {syncGscDaily ? <SavedSecretChoiceList testIDPrefix="seo-gsc-cloud-secret"
             selectedRef={cloudGscSecret ? formatSharedSavedSecretRefV1(cloudGscSecret.resourceId) : null}
             onSelect={chooseCloudSecret} /> : null}
-        <Field label="IndexNow key" issue={keyValid ? undefined : 'Use 8 to 128 letters, digits or dashes.'}
+        <Field label={text('plugins.seo.ui.indexnowKey', 'IndexNow key')} issue={keyValid ? undefined : text('plugins.seo.ui.use8To128Letters', 'Use 8 to 128 letters, digits or dashes.')}
           description={keyLocation
-            ? `Serve the key at ${keyLocation} so IndexNow can confirm the site is yours.${wantsDeployCrawl ? ' Changed pages are submitted after each deploy.' : ''}`
-            : 'Tells Bing and others which pages changed after each deploy. Leave it empty to keep IndexNow off.'}>
-          <TextField label="IndexNow key" value={indexNowKey} onChange={setIndexNowKey}
+            ? [text('plugins.seo.ui.serveTheKeyAtSo', 'Serve the key at {url} so IndexNow can confirm the site is yours.', { url: keyLocation }),
+              wantsDeployCrawl ? text('plugins.seo.ui.changedPagesAreSubmittedAfter', 'Changed pages are submitted after each deploy.') : null].filter(Boolean).join(' ')
+            : text('plugins.seo.ui.tellsBingAndOthersWhichPages', 'Tells Bing and others which pages changed after each deploy. Leave it empty to keep IndexNow off.')}>
+          <TextField label={text('plugins.seo.ui.indexnowKey', 'IndexNow key')} value={indexNowKey} onChange={setIndexNowKey}
             autoCapitalize="none" autoCorrect={false} />
         </Field>
       </Stack>

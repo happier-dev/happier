@@ -18,6 +18,7 @@ export function BrokenBacklinksSheet({ site, onClose }: Readonly<{
   site: Site;
   onClose: () => void;
 }>) {
+  const text = usePluginTranslation();
   const translate = usePluginTranslation();
   const research = useExecutePluginAction(dataForSeoBrokenBacklinksRef);
   const [accountId, setAccountId] = useState<string | null>(null);
@@ -25,7 +26,7 @@ export function BrokenBacklinksSheet({ site, onClose }: Readonly<{
   const { result, run: runResearch } = useDataForSeoResearch(
     [accountId, site.id, site.baseUrl],
     decodeBacklinks,
-    'The backlink research result could not be read.',
+    text('plugins.seo.ui.theBacklinkResearchResultCould', 'The backlink research result could not be read.'),
   );
   const { body } = dataForSeoBrokenBacklinksConfirmation;
   const review = result?.status === 'success' ? result.data : null;
@@ -43,27 +44,27 @@ export function BrokenBacklinksSheet({ site, onClose }: Readonly<{
 
   return (
     <FlowSheet open onOpenChange={open => { if (!open && !pending) onClose(); }}
-      title="Broken backlinks" subtitle={site.baseUrl}>
+      title={text('plugins.seo.ui.brokenBacklinks', 'Broken backlinks')} subtitle={site.baseUrl}>
       <Stack gap="medium">
         <DataForSeoAccountPicker accountId={accountId} disabled={pending}
           onSelect={selected => { setAccountFailure(null); setAccountId(selected); }}
           onFailure={setAccountFailure} />
         <Text value={translate(body.key, body.fallback)} tone="secondary" />
-        <Button title="Find broken backlinks" disabled={!accountId || pending} busy={pending} onPress={run} />
+        <Button title={text('plugins.seo.ui.findBrokenBacklinks', 'Find broken backlinks')} disabled={!accountId || pending} busy={pending} onPress={run} />
         {failure ? <ErrorState title={failure.message} details={failure.code} /> : null}
-        {review?.redirectEvidenceError ? <ErrorState title="Crawl evidence for redirect suggestions could not be read"
+        {review?.redirectEvidenceError ? <ErrorState title={text('plugins.seo.ui.crawlEvidenceForRedirectSuggestions', 'Crawl evidence for redirect suggestions could not be read')}
           details={review.redirectEvidenceError} /> : null}
         {review?.redirects.length ? (
-          <ItemGroup title="Suggested 301 redirects">
+          <ItemGroup title={text('plugins.seo.ui.suggested301Redirects', 'Suggested 301 redirects')}>
             {review.redirects.map(row => (
               <Stack key={row.source} gap="small">
-                <Item title={row.source} subtitle={row.destination ?? 'No destination suggested'} />
-                <Text value="Referring pages" tone="secondary" />
+                <Item title={row.source} subtitle={row.destination ?? text('plugins.seo.ui.noDestinationSuggested', 'No destination suggested')} />
+                <Text value={text('plugins.seo.ui.referringPages', 'Referring pages')} tone="secondary" />
                 {row.referringUrls.map(url => <Text key={url} value={url} />)}
               </Stack>
             ))}
           </ItemGroup>
-        ) : review ? <Text value="No broken backlinks found." tone="secondary" /> : null}
+        ) : review ? <Text value={text('plugins.seo.ui.noBrokenBacklinksFound', 'No broken backlinks found.')} tone="secondary" /> : null}
       </Stack>
     </FlowSheet>
   );

@@ -3,7 +3,9 @@
  * every number the page says (a KPI, a deploy marker, an issue's page count) is decided here once and tested here.
  * The read shapes stay owned by the daemon modules; this file only imports their types.
  */
-import { seoCheck, seoPageChangeTitle } from '../checkRegistry.js';
+import { seoCheck } from '../checkRegistry.js';
+import { seoCheckWords, seoPageChangeWords } from './checkWords.js';
+import { ENGLISH_WORDS, inSentence, type SeoWords } from './words.js';
 import type { Site } from '../sites.js';
 import type { KeywordMetric } from '@happier-dev/seo-protocol/v1';
 import type { Finding } from '../checks.js';
@@ -69,17 +71,18 @@ export function searchDay(at: number): string {
 export function formatMoment(
   at: number,
   now: number,
-  locale = 'en-US',
+  words: SeoWords = ENGLISH_WORDS,
 ): string {
+  const { text, locale } = words;
   const time = formatSeoTimeUtc(at, locale);
-  if (searchDay(at) === searchDay(now)) return `Today, ${time}`;
+  if (searchDay(at) === searchDay(now)) return text('plugins.seo.ui.today2', 'Today, {time}', { time });
   const day = formatSeoWeekdayDayUtc(at, locale);
   return `${day} · ${time}`;
 }
 
 const shortSha = (sha: string | null) => (sha ? sha.slice(0, 7) : null);
-const plural = (count: number, one: string, many: string) =>
-  `${formatSeoNumber(count)} ${count === 1 ? one : many}`;
+export const pagesText = (count: number, { text, locale }: SeoWords) =>
+  count === 1 ? text('plugins.seo.ui.1Page', '1 page') : text('plugins.seo.ui.pages2', '{count} pages', { count: formatSeoNumber(count, locale) });
 
 /** A page as a path when it is on the site, so rows read `/pricing` rather than the whole URL. */
 export function pagePath(url: string, baseUrl?: string): string {
@@ -113,16 +116,17 @@ export const siteMark = (name: string) =>
 export function siteRows(
   sites: readonly Site[],
   criticalBySite: Readonly<Record<string, number>> = {},
+  { text }: SeoWords = ENGLISH_WORDS,
 ): SeoSiteRow[] {
   return sites.map((site) => {
     const critical = criticalBySite[site.id] ?? 0;
     const state: SeoStateWord | null =
       critical > 0
-        ? { text: `${critical} critical`, tone: 'danger' }
+        ? { text: text('plugins.seo.ui.critical', '{count} critical', { count: critical }), tone: 'danger' }
         : !site.gscProperty
-          ? { text: 'No Search Console', tone: 'secondary' }
+          ? { text: text('plugins.seo.ui.noSearchConsole', 'No Search Console'), tone: 'secondary' }
           : !site.environmentId
-            ? { text: 'Weekly crawl', tone: 'secondary' }
+            ? { text: text('plugins.seo.ui.weeklyCrawl', 'Weekly crawl'), tone: 'secondary' }
             : null;
     return {
       id: site.id,
@@ -152,6 +156,7 @@ export function siteHeader(
     machineOnline: boolean;
     latestFinalDate?: string | null;
   }>,
+  { locale }: SeoWords = ENGLISH_WORDS,
 ): SeoSiteHeader {
   const environment = [facts.environmentName, facts.projectName]
     .filter(Boolean)
@@ -163,7 +168,7 @@ export function siteHeader(
     machine: facts.machineName,
     machineOnline: facts.machineOnline,
     searchThrough: facts.latestFinalDate
-      ? formatDay(facts.latestFinalDate)
+      ? formatDay(facts.latestFinalDate, locale)
       : null,
   };
 }
@@ -236,6 +241,7 @@ function relative(current: number, previous: number) {
 export function overviewKpis(
   daily: readonly Daily[],
   period: SeoPeriod,
+  { text }: SeoWords = ENGLISH_WORDS,
 ): SeoKpi[] {
   const days = PERIOD_DAYS[period];
   const ordered = [...daily].sort((a, b) => compareIsoDate(a.date, b.date));
@@ -256,29 +262,29 @@ export function overviewKpis(
   return [
     {
       id: 'clicks',
-      label: 'Clicks',
+      label: text('plugins.seo.ui.clicks', 'Clicks'),
       value: current.length ? formatCompact(now.clicks) : '—',
       ...pct(now.clicks, before?.clicks),
       spark: spark((row) => row.clicks),
     },
     {
       id: 'impressions',
-      label: 'Impressions',
+      label: text('plugins.seo.ui.impressions', 'Impressions'),
       value: current.length ? formatCompact(now.impressions) : '—',
       ...pct(now.impressions, before?.impressions),
       spark: spark((row) => row.impressions),
     },
     {
       id: 'ctr',
-      label: 'Avg. CTR',
+      label: text('plugins.seo.ui.avgCtr', 'Avg. CTR'),
       value: now.ctr === null ? '—' : `${(now.ctr * 100).toFixed(1)}%`,
-      change: ctrDelta === null ? null : `${Math.abs(ctrDelta).toFixed(1)} pt`,
+      change: ctrDelta === null ? null : text('plugins.seo.ui.pt', '{count} pt', { count: Math.abs(ctrDelta).toFixed(1) }),
       improved: ctrDelta === null ? null : ctrDelta >= 0,
       spark: spark(row => row.impressions ? row.ctr : null),
     },
     {
       id: 'position',
-      label: 'Avg. position',
+      label: text('plugins.seo.ui.avgPosition', 'Avg. position'),
       value: now.position?.toFixed(1) ?? '—',
       change:
         positionDelta === null ? null : Math.abs(positionDelta).toFixed(1),
@@ -289,23 +295,24 @@ export function overviewKpis(
 }
 
 /** The days the KPI changes are compared with ("Oct 5 – Nov 1"); null without a full previous period. */
-export function comparisonWindow(daily: readonly Daily[], period: SeoPeriod): string | null {
+export function comparisonWindow(daily: readonly Daily[], period: SeoPeriod, { locale }: SeoWords = ENGLISH_WORDS): string | null {
   const days = PERIOD_DAYS[period];
   const previous = [...daily].sort((a, b) => compareIsoDate(a.date, b.date)).slice(-2 * days, -days);
   if (previous.length < days) return null;
-  return `${formatDay(previous[0]!.date)} – ${formatDay(previous.at(-1)!.date)}`;
+  return `${formatDay(previous[0]!.date, locale)} – ${formatDay(previous.at(-1)!.date, locale)}`;
 }
 
 export function chartDays(
   daily: readonly Daily[],
   period: SeoPeriod,
+  { locale }: SeoWords = ENGLISH_WORDS,
 ): SeoChartDay[] {
   return [...daily]
     .sort((a, b) => compareIsoDate(a.date, b.date))
     .slice(-PERIOD_DAYS[period])
     .map((row) => ({
       id: row.date,
-      label: formatDay(row.date),
+      label: formatDay(row.date, locale),
       clicks: row.clicks,
       impressions: row.impressions,
     }));
@@ -320,7 +327,9 @@ export function deployMarkers(
     critical?: Readonly<Record<string, number>>;
     now: number;
   }>,
+  words: SeoWords = ENGLISH_WORDS,
 ): SeoDeployMarker[] {
+  const { text } = words;
   const index = new Map(days.map((day, at) => [day.id, at]));
   return report.deploys.flatMap((deploy) => {
     // The day the deploy went out, as gsc.report compares it: the receipt's settle time, else the crawl's start.
@@ -334,10 +343,10 @@ export function deployMarkers(
       {
         id: deploy.crawlId,
         day,
-        version: label?.version ?? shortSha(deploy.commitSha) ?? 'Deploy',
+        version: label?.version ?? shortSha(deploy.commitSha) ?? text('plugins.seo.ui.deploy', 'Deploy'),
         title: label?.title ?? null,
         commit: shortSha(deploy.commitSha),
-        when: formatMoment(deployedAt, options.now),
+        when: formatMoment(deployedAt, options.now, words),
         critical: options.critical?.[deploy.crawlId] ?? null,
         impressionsChange:
           change === null
@@ -368,7 +377,7 @@ const SEVERITY_RANK: Readonly<Record<SeoSeverity, number>> = {
 };
 
 /** One issue per check (and contributing source), its pages merged; most severe and widest first. */
-export function auditIssues(audit: SeoAuditRead): SeoIssue[] {
+export function auditIssues(audit: SeoAuditRead, { text }: SeoWords = ENGLISH_WORDS): SeoIssue[] {
   const issues = new Map<
     string,
     { finding: Finding; source: string | null; pages: Set<string> }
@@ -387,7 +396,7 @@ export function auditIssues(audit: SeoAuditRead): SeoIssue[] {
   for (const finding of audit.extensions) add(finding, finding.source);
   return [...issues.entries()]
     .map(([id, { finding, source, pages }]) => {
-      const check = seoCheck(finding.code);
+      const check = seoCheckWords(finding.code, text);
       return {
         id,
         code: finding.code,
@@ -471,11 +480,11 @@ export type SeoCrawlRow = Readonly<{
   state: SeoStateWord | null;
 }>;
 
-const FAILURE_WORDS: Readonly<Record<string, string>> = {
-  site_unreachable: 'Site did not answer',
-  robots_disallowed: 'robots.txt disallows crawling',
-  inconclusive: 'Inconclusive',
-};
+const failureWords = (text: SeoWords['text']): Readonly<Record<string, string>> => ({
+  site_unreachable: text('plugins.seo.ui.siteDidNotAnswer', 'Site did not answer'),
+  robots_disallowed: text('plugins.seo.ui.robotsTxtDisallowsCrawling', 'robots.txt disallows crawling'),
+  inconclusive: text('plugins.seo.ui.inconclusive', 'Inconclusive'),
+});
 
 export function crawlRows(
   crawls: readonly SeoCrawl[],
@@ -484,11 +493,14 @@ export function crawlRows(
     critical?: Readonly<Record<string, number>>;
     now: number;
   }>,
+  words: SeoWords = ENGLISH_WORDS,
 ): SeoCrawlRow[] {
+  const { text } = words;
   return crawls.map((crawl) => {
     const label = crawl.deploymentId
       ? options.labels?.[crawl.deploymentId]
       : undefined;
+    const crawledVersion = label?.version ?? shortSha(crawl.commitSha);
     const kind =
       crawl.trigger === 'deploy'
         ? 'deploy'
@@ -497,13 +509,13 @@ export function crawlRows(
           : 'manual';
     const title =
       kind === 'deploy'
-        ? `After ${label?.version ?? shortSha(crawl.commitSha) ?? 'a'} deploy`
+        ? crawledVersion ? text('plugins.seo.ui.afterDeploy', 'After {version} deploy', { version: crawledVersion }) : text('plugins.seo.ui.afterADeploy', 'After a deploy')
         : kind === 'schedule'
-          ? 'Scheduled crawl'
-          : 'Crawl';
+          ? text('plugins.seo.ui.scheduledCrawl', 'Scheduled crawl')
+          : text('plugins.seo.ui.crawl', 'Crawl');
     const subtitle = [
-      formatMoment(crawl.startedAt, options.now),
-      plural(crawl.pagesTotal, 'page', 'pages'),
+      formatMoment(crawl.startedAt, options.now, words),
+      pagesText(crawl.pagesTotal, words),
       shortSha(crawl.commitSha),
     ]
       .filter(Boolean)
@@ -511,17 +523,17 @@ export function crawlRows(
     const critical = options.critical?.[crawl.crawlId];
     const state: SeoStateWord | null =
       crawl.state === 'running'
-        ? { text: 'Crawling', tone: 'secondary' }
+        ? { text: text('plugins.seo.ui.crawling', 'Crawling'), tone: 'secondary' }
         : crawl.state === 'failed'
           ? {
-              text: FAILURE_WORDS[crawl.failureCode ?? ''] ?? 'Crawl failed',
+              text: failureWords(text)[crawl.failureCode ?? ''] ?? text('plugins.seo.ui.crawlFailed', 'Crawl failed'),
               tone: 'danger',
             }
           : critical === undefined
             ? null
             : critical > 0
-              ? { text: `${critical} critical`, tone: 'danger' }
-              : { text: 'No changes', tone: 'secondary' };
+              ? { text: text('plugins.seo.ui.critical', '{count} critical', { count: critical }), tone: 'danger' }
+              : { text: text('plugins.seo.ui.noChanges', 'No changes'), tone: 'secondary' };
     return { id: crawl.crawlId, kind, title, subtitle, state };
   });
 }
@@ -536,30 +548,30 @@ export type SeoBanner = Readonly<{
 }>;
 
 /** The four diff banners (plan §3.2), each said once; a pruned or first crawl is never shown as "0 changes". */
-export function diffBanners(banners: readonly string[]): SeoBanner[] {
+export function diffBanners(banners: readonly string[], { text }: SeoWords = ENGLISH_WORDS): SeoBanner[] {
   const copy: Readonly<Record<string, Omit<SeoBanner, 'id'>>> = {
     first_crawl: {
       tone: 'info',
-      title: 'First crawl of this site',
-      description: 'Changes show from the next crawl on.',
+      title: text('plugins.seo.ui.firstCrawlOfThisSite', 'First crawl of this site'),
+      description: text('plugins.seo.ui.changesShowFromTheNext', 'Changes show from the next crawl on.'),
     },
     detail_pruned: {
       tone: 'info',
-      title: 'Page detail for this older crawl is no longer kept',
+      title: text('plugins.seo.ui.pageDetailForThisOlder', 'Page detail for this older crawl is no longer kept'),
       description:
-        'Its summary stays. Compare a newer crawl to see page changes.',
+        text('plugins.seo.ui.itsSummaryStaysCompareA', 'Its summary stays. Compare a newer crawl to see page changes.'),
     },
     truncated: {
       tone: 'warning',
-      title: 'Crawl stopped at the page limit',
+      title: text('plugins.seo.ui.crawlStoppedAtThePage', 'Crawl stopped at the page limit'),
       description:
-        'This site has no sitemap, so missing pages are shown as Info, not Critical.',
+        text('plugins.seo.ui.thisSiteHasNoSitemap', 'This site has no sitemap, so missing pages are shown as Info, not Critical.'),
     },
     sitemap_disappeared: {
       tone: 'warning',
-      title: 'The sitemap disappeared',
+      title: text('plugins.seo.ui.theSitemapDisappeared', 'The sitemap disappeared'),
       description:
-        'Pages were found through links instead, so pages missing from the sitemap are not counted as lost.',
+        text('plugins.seo.ui.pagesWereFoundThroughLinks', 'Pages were found through links instead, so pages missing from the sitemap are not counted as lost.'),
     },
   };
   return banners.flatMap((id) => (copy[id] ? [{ id, ...copy[id] }] : []));
@@ -576,7 +588,7 @@ export type SeoChangeRow = Readonly<{
   after: string | null;
 }>;
 
-export function changeRows(diff: SeoDiff, baseUrl?: string): SeoChangeRow[] {
+export function changeRows(diff: SeoDiff, baseUrl?: string, { text }: SeoWords = ENGLISH_WORDS): SeoChangeRow[] {
   return diff.changes.map((change) => {
     const pair = (
       pick: (page: NonNullable<typeof change.current>) => string | null,
@@ -606,7 +618,7 @@ export function changeRows(diff: SeoDiff, baseUrl?: string): SeoChangeRow[] {
       id: `${change.url}:${change.code}`,
       severity: change.severity,
       path: pagePath(change.url, baseUrl),
-      title: seoPageChangeTitle(change.code) ?? change.code,
+      title: seoPageChangeWords(change.code, text) ?? change.code,
       before,
       after,
     };
@@ -628,7 +640,7 @@ export type SeoCardPage = Pick<
 >;
 
 /** For the pages an issue names: how many send each card tag, read from their crawled tags. */
-export function shareTags(pages: readonly SeoCardPage[]): SeoTagRow[] {
+export function shareTags(pages: readonly SeoCardPage[], { text }: SeoWords = ENGLISH_WORDS): SeoTagRow[] {
   const total = pages.length;
   const count = (has: (page: SeoCardPage) => boolean) => pages.filter(has).length;
   const image = count((page) => Boolean(page.ogImage));
@@ -639,38 +651,38 @@ export function shareTags(pages: readonly SeoCardPage[]): SeoTagRow[] {
       ? {
           tag,
           state: 'present',
-          reading: 'Present',
-          count: `${total} of ${total}`,
+          reading: text('plugins.seo.ui.present', 'Present'),
+          count: text('plugins.seo.ui.of', '{part} of {total}', { part: total, total }),
         }
       : fallback
         ? {
             tag,
             state: 'fallback',
             reading: fallback,
-            count: `${total - present} of ${total}`,
+            count: text('plugins.seo.ui.of', '{part} of {total}', { part: total - present, total }),
           }
         : {
             tag,
             state: 'missing',
-            reading: 'Missing',
-            count: `${total - present} of ${total}`,
+            reading: text('plugins.seo.ui.missing', 'Missing'),
+            count: text('plugins.seo.ui.of', '{part} of {total}', { part: total - present, total }),
           };
   return [
     row('og:image', image),
     row('og:description', description),
-    row('twitter:card', image, 'Falls back to summary'),
+    row('twitter:card', image, text('plugins.seo.ui.fallsBackToSummary', 'Falls back to summary')),
     row('og:title', title),
   ];
 }
 
 /** Which tags one page is missing, said as the row's reason ("No og:image, og:description"). */
-export function missingTags(page: SeoCardPage): string | null {
+export function missingTags(page: SeoCardPage, { text }: SeoWords = ENGLISH_WORDS): string | null {
   const missing = [
     !page.ogImage && 'og:image',
     !page.ogDescription && 'og:description',
     !page.ogTitle && 'og:title',
   ].filter(Boolean);
-  return missing.length ? `No ${missing.join(', ')}` : null;
+  return missing.length ? text('plugins.seo.ui.no2', 'No {tags}', { tags: missing.join(', ') }) : null;
 }
 
 // ─── Growth ─────────────────────────────────────────────────────────────────────────────────────────
@@ -705,21 +717,24 @@ export type SeoGrowth = Readonly<{
   keywordMetrics: boolean;
 }>;
 
-export function queryRow(row: SeoReport['queries'][number], metric?: SeoKeywordMetric): SeoQueryRow {
+export function queryRow(row: SeoReport['queries'][number], metric?: SeoKeywordMetric,
+  { text, locale }: SeoWords = ENGLISH_WORDS): SeoQueryRow {
   return {
     id: row.key,
     query: row.key,
     position: row.position.toFixed(1),
     impressions: formatCompact(row.impressions),
-    clicks: formatSeoNumber(row.clicks),
-    volume: metric?.volume != null ? `${formatCompact(metric.volume)}/mo` : null,
+    clicks: formatSeoNumber(row.clicks, locale),
+    volume: metric?.volume != null ? text('plugins.seo.ui.mo', '{count}/mo', { count: formatCompact(metric.volume) }) : null,
     difficulty: metric?.difficulty ?? null,
   };
 }
 
-export function searchPageRow(row: SeoReport['pages'][number], baseUrl?: string): SeoPageRow {
+export function searchPageRow(row: SeoReport['pages'][number], baseUrl?: string,
+  { text }: SeoWords = ENGLISH_WORDS): SeoPageRow {
   return { id: row.key, path: pagePath(row.key, baseUrl),
-    detail: `${formatCompact(row.impressions)} impressions`, fact: `${(row.ctr * 100).toFixed(1)}% CTR` };
+    detail: text('plugins.seo.ui.impressions2', '{count} impressions', { count: formatCompact(row.impressions) }),
+    fact: text('plugins.seo.ui.ctr', '{percent}% CTR', { percent: (row.ctr * 100).toFixed(1) }) };
 }
 
 export type SeoCrawledPage = SeoCardPage & Pick<Page, 'statusCode' | 'fetchError'>;
@@ -736,7 +751,9 @@ export function growthView(
     keywordMetrics?: Readonly<Record<string, SeoKeywordMetric>>;
     baseUrl?: string;
   }>,
+  words: SeoWords = ENGLISH_WORDS,
 ): SeoGrowth {
+  const { text } = words;
   const metrics = options.keywordMetrics;
   const { minImpressions, maxDifficulty } = options.filters;
   const striking = report.opportunities.strikingDistance
@@ -757,13 +774,13 @@ export function growthView(
     { clicks: 0, impressions: 0 },
   );
   return {
-    closeToPageOne: striking.map((row) => queryRow(row, metrics?.[row.key])),
+    closeToPageOne: striking.map((row) => queryRow(row, metrics?.[row.key], words)),
     closeToPageOneTotal: striking.length,
-    lowCtr: report.opportunities.lowCtr.slice(0, 3).map((row) => searchPageRow(row, options.baseUrl)),
+    lowCtr: report.opportunities.lowCtr.slice(0, 3).map((row) => searchPageRow(row, options.baseUrl, words)),
     notFound: report.opportunities.zeroImpressions.slice(0, 3).map((url) => ({
       id: url,
       path: pagePath(url, options.baseUrl),
-      detail: 'In sitemap · indexable · 200',
+      detail: text('plugins.seo.ui.inSitemapIndexable200', 'In sitemap · indexable · 200'),
       fact: '',
     })),
     notFoundTotal: report.opportunities.zeroImpressions.length,
@@ -790,16 +807,20 @@ const issueAdvice = (issue: SeoIssue): string[] => {
   return check ? [`${check.why} ${check.fix}`] : [];
 };
 
+/** The Agent reads the check's own English name, whatever language the page is shown in. */
+const issueName = (issue: SeoIssue) => seoCheck(issue.code)?.title ?? issue.title;
+
 export function fixIssueIntent(
   site: SeoIntentSite,
   issue: SeoIssue,
   pages: readonly string[] = issue.pages,
+  { text, locale }: SeoWords = ENGLISH_WORDS,
 ): SeoAgentIntent {
   return {
     skill: 'seo-growth',
-    title: `Fix ${issue.title.toLowerCase()} on ${site.name}`,
+    title: text('plugins.seo.ui.fixOn', 'Fix {issue} on {site}', { issue: inSentence(issue.title, locale), site: site.name }),
     prompt: [
-      `Use the seo-growth skill to fix "${issue.title}" on ${site.name} (site ${site.id}, ${issue.severity}, check ${issue.code}).`,
+      `Use the seo-growth skill to fix "${issueName(issue)}" on ${site.name} (site ${site.id}, ${issue.severity}, check ${issue.code}).`,
       ...issueAdvice(issue),
       `Pages: ${pages.join(', ')}.`,
       ...(issue.code === 'missing_og_card' ? [
@@ -815,13 +836,14 @@ export function fixIssueIntent(
 export function fixCriticalIntent(
   site: SeoIntentSite,
   issues: readonly SeoIssue[],
+  { text }: SeoWords = ENGLISH_WORDS,
 ): SeoAgentIntent {
   return {
     skill: 'seo-regressions',
-    title: `Fix ${issues.length} critical on ${site.name}`,
+    title: text('plugins.seo.ui.fixCriticalOn', 'Fix {count} critical on {site}', { count: issues.length, site: site.name }),
     prompt: [
       `Use the seo-regressions skill to fix the critical search issues on ${site.name} (site ${site.id}):`,
-      ...issues.map((issue) => [`- ${issue.title}: ${issue.pages.join(', ')}.`, ...issueAdvice(issue)].join(' ')),
+      ...issues.map((issue) => [`- ${issueName(issue)}: ${issue.pages.join(', ')}.`, ...issueAdvice(issue)].join(' ')),
       'Open one draft pull request with the fixes.',
     ].join('\n'),
   };

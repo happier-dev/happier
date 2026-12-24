@@ -10,7 +10,8 @@ import type { Site } from '../sites.js';
 import { SeoKeywordLibrary } from './Keywords.js';
 import { SeoReferrals, type SeoReferralColumn } from './Referrals.js';
 import { SeoLearning, teamSeatLine } from './Learning.js';
-import { speedLanes, LAB_INP_NOTE } from './speedModel.js';
+import { speedLanes, labInpNote } from './speedModel.js';
+import { ENGLISH_WORDS } from './words.js';
 import { inspectionView } from './crawlModel.js';
 import { measured, unknown } from './sources.js';
 import type { SeoKeywordList } from './keywordModel.js';
@@ -88,7 +89,7 @@ describe('Speed tab', () => {
     const detail = mounted.byTestId('seo-lab-detail')!.textContent ?? '';
     expect(detail).toContain('Total blocking time');
     expect(detail).toContain('410 ms');
-    expect(detail).toContain(LAB_INP_NOTE);
+    expect(detail).toContain(labInpNote(ENGLISH_WORDS.text));
     expect(detail).not.toMatch(/Interaction to next paint/u);
     expect(detail).toContain('Since the last deploy');
     expect(detail).toContain('230 ms');
@@ -499,7 +500,7 @@ describe('Learning and Always-On', () => {
         ]}
         onToggle={() => undefined}
         offer={offer}
-        seatLine={teamSeatLine(plan.offers.teams, 'en-US')}
+        seatLine={teamSeatLine(plan.offers.teams)}
         machineName="dev-box-2"
         takeaways={{
           title: 'Deploy impact takeaways',

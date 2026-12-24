@@ -28,6 +28,8 @@ import { beginHistoryImport, exportHistory, finishHistoryImport, historyExportIn
 // Site IDs are required strings, so unattended work proceeds unless a saved Ask policy applies.
 const writesLocal = { ...global, dangerLevel: 'writesLocal' as const, confirmationWhen: { op: 'eq' as const, path: 'siteId', value: null } };
 const SEO_RESOURCE_ID = 'history';
+const translationLocales = ['en', 'ru', 'pl', 'es', 'fr', 'it', 'pt', 'ca', 'zh-Hans', 'zh-Hant', 'ja', 'de'] as const;
+const translations = translationLocales.map(locale => ({ locale, resourceId: `i18n-${locale.toLowerCase()}` }));
 const listeners = new Map<string, Set<() => void>>();
 
 function publish(siteId: string) {
@@ -225,6 +227,7 @@ export const plugin = definePlugin({
     contributionPoints: { ...accountDefinition.contributionPoints, 'search-performance': searchPerformanceProtocol.point() },
     workflows: { [CRAWL_AFTER_DEPLOY]: crawlAfterDeploy, [SEO_DEPLOY_IMPACT_LEARNING]: deployImpactLearning },
     ui: {
+        translations,
         views: [{
             id: 'growth', container: 'appPage', target: { kind: 'app' },
             title: { key: 'bundledPlugins.seo.growth.title', fallback: 'Growth' }, icon: 'chart',
@@ -249,7 +252,9 @@ export const plugin = definePlugin({
         'site-audit-playbooks': { title: { key: 'bundledPlugins.seo.text.siteAuditPlaybooks', fallback: 'Site audit playbooks' }, format: 'git', kinds: ['skill'], url: 'https://github.com/AgriciDaniel/claude-seo', path: 'skills' },
         'search-playbooks': { title: { key: 'bundledPlugins.seo.text.searchPlaybooks', fallback: 'Search playbooks' }, format: 'git', kinds: ['skill'], url: 'https://github.com/iannuttall/seo', path: 'skills' },
     },
-    resources: { ...accountDefinition.resources, [SEO_RESOURCE_ID]: {
+    resources: { ...accountDefinition.resources, ...Object.fromEntries(translations.map(({ locale, resourceId }) => [resourceId, {
+        kind: 'asset' as const, path: `src/i18n/${locale}.json`, contentType: 'application/json',
+    }])), [SEO_RESOURCE_ID]: {
         source: 'dynamic', kind: 'config', contentType: 'application/json', scope: 'surface', execution: { target: 'daemon' },
         runtime: {
             read: unavailableResource,
