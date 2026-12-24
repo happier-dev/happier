@@ -3647,8 +3647,12 @@ export function resolveExternalActionServerRequestHeaders(input: Readonly<{
         ?? ('credentialId' in binding && authorization.requesterHttpProjection ? binding.target : undefined)
       : undefined);
   if (!target) return refuse('target_missing');
+  // Before a memory change is proposed, its reader reads who can already see that memory. Nothing is
+  // approved yet, so this signs for the proposal's own root, which Home admits for this read only.
+  const proposalExposureRead = input.effectActionId === 'artifact.access.grants.list'
+    && input.method.toUpperCase() === 'GET' && input.body === undefined && !input.context?.approvedActionReplay;
   if (binding.actionId === 'approval.request.create' && binding.actionId !== input.effectActionId
-    && 'authentication' in binding) {
+    && 'authentication' in binding && !proposalExposureRead) {
     // The proposal proof remains approval provenance, not an effect credential.
     // Replay has reopened the original requester's private custody. Spend that
     // Account at Home, as a direct Account Action does; never borrow the daemon.
