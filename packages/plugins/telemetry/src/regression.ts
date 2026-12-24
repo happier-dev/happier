@@ -1,6 +1,6 @@
 import { computeCanonicalDomainSeparatedDigest, PluginError, type PluginInvocationContext, type ProtocolActionSchemaInput } from '@happier-dev/plugin-sdk';
 import { withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
-import { projectNativeJsonValueForTransport, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
+import { deploymentSettledReceiptStateV1, projectNativeJsonValueForTransport, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 import { TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1, TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1, databaseActionMetadata, isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { resolveDeploymentTelemetryFunnelsV1 } from '@happier-dev/plugin-sdk/database';
@@ -167,7 +167,7 @@ export const telemetryRegressionActions = {
                 code: 'ok' in receipt ? receipt.error : 'approval_required',
             }), { phase: 'telemetry.regressions.receipt', causeKind: 'native_failure', error: receipt });
             const deployment = receipt.deployment;
-            if (deployment.environmentId !== input.environmentId || deployment.state !== 'succeeded' || deployment.settledAtMs === undefined) {
+            if (deployment.environmentId !== input.environmentId || deploymentSettledReceiptStateV1(deployment.state) !== 'succeeded' || deployment.settledAtMs === undefined) {
                 throw new PluginError({ code: 'deployment_unavailable', message: 'A successful finished deployment is required.' });
             }
             return { kind: 'schedule', enabled: true,

@@ -10,7 +10,7 @@ export function deploymentRegressionHistory(context: ActionReadContext, address:
     return {
         async readPage(cursor: string | undefined) {
             const result = await context.services.actions.execute('deployments.receipts.list', {
-                ...address, state: 'succeeded', orderBy: 'settledAt', ...(cursor ? { cursor } : {}),
+                ...address, orderBy: 'settledAt', ...(cursor ? { cursor } : {}),
             }, options);
             if (!('ok' in result) || !result.ok) throw withActionFailureDiagnostic(new PluginError({
                 code: 'ok' in result ? result.error : 'approval_required',

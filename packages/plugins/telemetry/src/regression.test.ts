@@ -246,7 +246,9 @@ describe('retained regression Actions', () => {
         let fixedFinish: number | null = null;
         let metricsEnabled = true;
         let windowMs = 1000;
-        const actions = { execute: async (id: string, input: { cursor?: string; orderBy?: string; deploymentId?: string; projection?: string }) => {
+        // The live release has no health check; Home keeps that apart from a checked success.
+        const settledState = (id: string) => id === 'live' ? 'running_unverified' : 'succeeded';
+        const actions = { execute: async (id: string, input: { cursor?: string; state?: string; orderBy?: string; deploymentId?: string; projection?: string }) => {
             calls.push(id);
             if (id === 'deployments.receipts.get') {
                 expect(input.projection).toBe('investigation');
@@ -266,7 +268,8 @@ describe('retained regression Actions', () => {
             ].sort((a, b) => input.orderBy === 'settledAt' ? b.settledAtMs - a.settledAtMs : b.requestedAtMs - a.requestedAtMs);
             const pages = [releases.slice(0, -2), releases.slice(-2, -1), releases.slice(-1)];
             const page = input.cursor === undefined ? 0 : Number(input.cursor);
-            return { ok: true, items: pages[page]!.map(receipt => ({ ...receipt, state: 'succeeded', operation: 'deploy' })),
+            return { ok: true, items: pages[page]!.map(receipt => ({ ...receipt, state: settledState(receipt.id), operation: 'deploy' }))
+                    .filter(receipt => input.state === undefined || receipt.state === input.state),
                 nextCursor: page < pages.length - 1 ? String(page + 1) : null };
         } } as unknown as PluginServices['actions'];
         const deploymentDatabases = { admitTelemetryRead: async () => ({
@@ -425,6 +428,10 @@ describe('retained regression Actions', () => {
         try {
             expect(await host.invokeAction('capture/regressions/schedule', input))
                 .toEqual({ kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: 3000 } });
+            // An app without a health check settles as running, not checked. The trigger still counts it as deployed.
+            receiptState = 'running_unverified';
+            expect(await host.invokeAction('capture/regressions/schedule', input))
+                .toMatchObject({ schedule: { kind: 'once', scheduledAt: 3000 } });
             receiptState = 'failed';
             await expect(host.invokeAction('capture/regressions/schedule', input))
                 .rejects.toMatchObject({ code: 'deployment_unavailable' });

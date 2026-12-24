@@ -1,5 +1,5 @@
 import type { HealthCheckResultV1 } from '@happier-dev/plugin-sdk';
-import { areDeploymentSourceLabelsEqualV1 } from '@happier-dev/plugin-sdk/protocol';
+import { areDeploymentSourceLabelsEqualV1, deploymentSettledReceiptStateV1 } from '@happier-dev/plugin-sdk/protocol';
 import { compareDatabaseEvidenceWindowsV1 } from '@happier-dev/databases/stats-comparisons';
 import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { pageview } from './analytics/attribution.js';
@@ -24,7 +24,8 @@ async function* successfulDeployments(readPage: ReadPage): AsyncGenerator<Settle
     do {
         const { items, nextCursor } = await readPage(cursor);
         for (const item of items) {
-            if (item.operation !== 'teardown' && item.settledAtMs !== undefined) yield { id: item.id, settledAtMs: item.settledAtMs };
+            if (item.operation !== 'teardown' && item.settledAtMs !== undefined
+                && deploymentSettledReceiptStateV1(item.state) === 'succeeded') yield { id: item.id, settledAtMs: item.settledAtMs };
         }
         cursor = nextCursor ?? undefined;
     } while (cursor);
