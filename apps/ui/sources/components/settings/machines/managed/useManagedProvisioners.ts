@@ -98,7 +98,7 @@ export function useManagedConfigurationProvisioners(input: Readonly<{
 }>) {
     const { serverId, provisionerKey, catalogContributionKey, controllerCandidate, presetOnly, standalone, pooled } = input;
     const source = useManagedProvisionerCatalogSource(serverId, catalogContributionKey, input.enabled, true);
-    const accountHost = useManagedProvisionerRuntimeHost({ serverId, accountScope: presetOnly ? undefined : source.binding?.scope });
+    const accountHost = useManagedProvisionerRuntimeHost({ serverId, accountScope: source.binding?.scope });
     const { accountReader, contribution } = source;
     // A named controller may have its own installed version of the contribution. Only an automatic fallback can be skipped.
     const preferAccount = input.enabled && standalone && !pooled && !input.controllerIsNamed;
@@ -133,12 +133,19 @@ export function useManagedConfigurationProvisioners(input: Readonly<{
         true, catalogContributionKey, catalogController, input.onApprovalPending);
     const catalogProvisioner = catalog.provisionersByKey.get(provisionerKey);
     const hostAvailability = directAccountPlacement ?? (presetOnly || pooled ? null : readHostPlacement(accountHost, catalogProvisioner, controllerCandidate));
+    // A preset is written down, not created, so its page needs no place to create from. It reads the provider's sizes and
+    // prices where this device can ask: with the Account's own sign-in, or through the present controller.
+    // What a computer would be installed with doesn't matter for reading.
+    const presetReads = presetOnly && !pooled && catalogProvisioner !== undefined && (catalogController !== undefined
+        || catalogProvisioner.acquireExecutionTarget === 'account' && accountHost !== null && accountHost !== 'unavailable'
+        && readMachineProvisionerHostAvailability({ host: accountHost.host, provisioner: catalogProvisioner.descriptor,
+            acquireExecutionTarget: 'account' }).available);
     const discoveredTarget = catalogProvisioner?.acquireExecutionTarget === 'daemon' ? 'daemon' : hostAvailability?.executionTarget;
     const adoptDiscovery = standalone && !directAccountPlacement && discoveredTarget !== undefined && accountAcquire !== (discoveredTarget === 'account');
     React.useEffect(() => {
         if (adoptDiscovery) setDiscoveredAccountPlacement(discoveredTarget === 'account');
     }, [adoptDiscovery, discoveredTarget]);
-    return { ...catalog, current: catalog.current && !adoptDiscovery, provisioner: catalogProvisioner, accountHost, hostAvailability, accountAcquire,
+    return { ...catalog, current: catalog.current && !adoptDiscovery, provisioner: catalogProvisioner, accountHost, hostAvailability, presetReads, accountAcquire,
         placementPending: hostPlacementPending || adoptDiscovery, requestedController, catalogController, catalogPlacementAvailable };
 }
 

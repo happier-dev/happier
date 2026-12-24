@@ -3475,6 +3475,15 @@ describe('reachable preset detail', () => {
       expect(saved()[3]).toMatchObject({ hostedProviderSecretRef: { resourceId: secrets[0]!.resourceId, resourceRevision: 1 } });
       expect(secrets).toHaveLength(1);
     } finally { await screen.unmount(); }
+    // Its edit page names the same rule.
+    const editor = await renderSettingsView(<ManagedMachineConfigurationView serverId={serverId} presetId={preset.id}
+      provisioner={buildQualifiedPluginContributionKey(launch.provider)} presetOnly />);
+    try {
+      const { MachineConfigurationReceipt } = await import('./MachineConfigurationReceipt');
+      const keep = () => editor.tree.findAllByType(MachineConfigurationReceipt)[0]?.props.model.keep;
+      await waitForHomeGovernance(() => expect(keep(), editor.getTextContent()).toMatchObject({ inherited: true,
+        policy: { retention: { kind: 'unused', afterMs: 3_600_000, effect: 'stop' } } }));
+    } finally { await editor.unmount(); }
   });
 
   it('moves a personal cloud preset from a computer to its Home and back, and keeps the rest of the preset', async () => {

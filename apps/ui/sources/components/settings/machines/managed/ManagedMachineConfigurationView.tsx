@@ -28,7 +28,7 @@ import { ConnectedAccountActionFormSelectionV1Schema, qualifiedPurposeKey } from
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readInputPath } from '@happier-dev/protocol/inputs';
 import { seedInputByFieldHints, writeInputPath } from '@happier-dev/protocol/inputs/inputFieldRuntime';
-import { isMachineRetainedWakeEligibleV1, resolveMachineRetentionPolicyV1, supportedMachineRetentionEffectsV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
+import { isMachineRetainedWakeEligibleV1, resolveHomeMadeMachineRetentionV1, resolveMachineRetentionPolicyV1, supportedMachineRetentionEffectsV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { isMachineVisibleForSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { useIsMachineListSettled, useMachineListForServerSelection } from '@/sync/store/hooks';
@@ -102,7 +102,7 @@ import { useQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/
 import type { ManagedReceiptModel } from './MachineConfigurationReceipt';
 import { createManagedConfiguratorDraft, refreshManagedConfiguratorOptions, refreshManagedConfiguratorProvisioner, beginManagedConfiguratorRead, settleManagedConfiguratorRead,
     managedConfiguratorFacts, managedConfiguratorPresetLaunch, managedConfiguratorProjection, managedConfiguratorStoredChoices, managedConfiguratorMissingDimension, managedConfiguratorOneOffSelection, managedConfiguratorAcquireInput, resolveManagedConfiguratorAcquireDraft, managedConfiguratorOptionsSelectors, setManagedConfiguratorOptionsSelectors, setManagedConfiguratorCredentials, managedConfiguratorCredentialSelections, managedConfiguratorCapabilities,
-    managedConfiguratorRefusedSelectorPath, isBlankInput, type ManagedConfiguratorDraft } from './managedConfiguratorModel';
+    managedConfiguratorRefusedSelectorPath, isBlankInput, type ManagedConfiguratorDimension, type ManagedConfiguratorDraft } from './managedConfiguratorModel';
 import { describeKeepCosts, describeRetentionConsequence } from './managedRetentionPresentation';
 import { useAgentSignInTargets } from '@/components/settings/connectedServices/defaults/useAgentSignInTargets';
 import { countryName } from './managedMachineDisplay';
@@ -310,7 +310,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         presetOnly: props.presetOnly === true, standalone: !props.presetOnly && !props.presetId, pooled: pooledDraft,
         enabled: !setupOnlyEdit && !delegatedPreset && (!props.presetId || !!creationPreset),
         controllerCandidate, controllerIsNamed: scope.controllerIsNamed });
-    const { accountAcquire, accountHost, hostAvailability, requestedController, catalogController, catalogPlacementAvailable,
+    const { accountAcquire, accountHost, hostAvailability, presetReads, requestedController, catalogController, catalogPlacementAvailable,
         provisioner: catalogProvisioner } = catalog;
     // A page that names its controller (deep link, reload, handoff) before the Home's machine list has synced
     // has not been refused anything: it waits for the list that will either contain the controller or not.
@@ -477,10 +477,11 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     [props.presetOnly, optionsInput, provisioner?.descriptor.launchSchema, optionPresentation.hints]);
     const launchPresentationPending = !delegatedPreset && !optionHints && !presentation.projectionReady && !presentation.projectionFailed;
     // Settled without the form: say so with a re-read, rather than offering a size nobody can edit (R93).
-    const launchFormUnreadable = optionPresentation.missing && !launchPresentationPending;
+    // A preset's form is its launch declaration, which this page has.
+    const launchFormUnreadable = !props.presetOnly && optionPresentation.missing && !launchPresentationPending;
     const selectors = React.useMemo(() => draft && optionsInput.kind === 'ready'
-        ? managedConfiguratorOptionsSelectors(draft, optionsInput.schema, optionHints) : null,
-        [draft?.optionsSelectors, draft?.selected, draft?.preset, optionsInput, optionHints]);
+        ? managedConfiguratorOptionsSelectors(draft, optionsInput.schema, optionHints, props.presetOnly) : null,
+        [draft?.optionsSelectors, draft?.selected, draft?.preset, optionsInput, optionHints, props.presetOnly]);
     const selectorKey = JSON.stringify(selectors);
     // A form that doesn't parse names the field whose own value the provider refuses, so that is said once, by name.
     const refusedSelectorPath = React.useMemo(() => selectors === null && draft?.optionsSelectors && optionsInput.kind === 'ready'
@@ -504,6 +505,19 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         }
         return seedInputByFieldHints({ inputHints: optionHints }, base);
     }, [props.presetOnly, draft?.optionsSelectors, draft?.selected, draft?.options?.base?.launch, draft?.preset, draft?.choicesSchema, selectorKey, optionHints]);
+    // A preset keeps every choice its launch declares, also those its provider is never asked with, so an edit isn't
+    // answered by a new read: only the operands of the options query start one.
+    const authorLaunch = (current: ManagedConfiguratorDraft, launch: Readonly<Record<string, unknown>>) => {
+        const next = setManagedConfiguratorOptionsSelectors(current, launch);
+        return props.presetOnly ? { ...next, optionStatus: current.optionStatus } : next;
+    };
+    const chooseDimension = (current: ManagedConfiguratorDraft, dimension: ManagedConfiguratorDimension, id: string) => {
+        if (!props.presetOnly) return selectManagedConfiguratorDimension(current, dimension, id,
+            optionsInput.kind === 'ready' ? optionsInput.schema : undefined);
+        const next = selectManagedConfiguratorDimension({ ...current, optionsSelectors: fieldInput }, dimension, id,
+            current.provisioner.descriptor.launchSchema);
+        return { ...next, optionStatus: current.optionStatus };
+    };
     // Fields the provider fills with its own defaults (a store, an image location, a driver) are reviewed rarely: they
     // fold into one Advanced disclosure. The set is decided once, when the provider first answers, so no field moves
     // while the person types; a required field it left blank stays in view.
@@ -589,7 +603,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const presetQuery = useMachinePresetQuery({ serverId: props.serverId, homeId: catalog.homeId, presetId: props.presetId,
         binding: catalog.binding, resolution: catalog.resolution, read: readPreset, refreshRevision: readRevision, onApprovalPending,
         onAccessLost: clearProtectedPreset, onInvalidated: retry });
-    const fieldOptions = useInputFieldOptions({ requests: fieldRequests, enabled: !props.presetOnly && catalogCurrent && presetQuery.sameScope && !!draft && credentialsReady && optionsInput.kind === 'ready',
+    const fieldOptions = useInputFieldOptions({ requests: fieldRequests, enabled: (!props.presetOnly || presetReads) && catalogCurrent && presetQuery.sameScope && !!draft && credentialsReady && optionsInput.kind === 'ready',
         serverId: catalog.binding?.serverId ?? props.serverId, machineId: controller?.machineId, accountLifetime: catalog.binding });
     const teamDenied = !!props.presetId && (preset?.owner.kind === 'team' || !!teamId) && team.kind === 'bound'
         && (team.state.kind === 'ready' && !team.state.team.capabilities.viewTeam
@@ -705,7 +719,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const readOptions = React.useCallback(() => {
         optionsAbort.current?.abort();
         const binding = catalog.binding;
-        if (props.presetOnly || delegatedPreset || poolUnavailableAtReview || !catalogCurrent || !presetQuery.sameScope || !binding || !catalog.homeId || !catalog.client) return;
+        // Without an account, or where this device can't ask, a preset is still written by its plain fields.
+        if (props.presetOnly && !(presetReads && credentialsReady) || delegatedPreset || poolUnavailableAtReview || !catalogCurrent || !presetQuery.sameScope || !binding || !catalog.homeId || !catalog.client) return;
         // A provider this device reaches only through a machine is asked nothing until that machine is chosen: a read
         // sent without one can only fail (owner 2026-12-07: Boat's raw outcome_unknown, SSH's offline controller).
         if (accountHostPending || accountHostUnreadable || needsApp || requiresControllerSelection) return;
@@ -722,7 +737,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         setDraft(current => current ? beginManagedConfiguratorRead(current,
             optionsInput.kind === 'unavailable' ? 'unavailable' : 'loading') : current);
         const credentials = requiredCredentialSelections;
-        const input = { homeId: catalog.homeId, ...(controller ? { controller } : {}), contribution: catalogProvisioner.contribution, ...(credentials.length ? { credentials } : {}) };
+        const reader = props.presetOnly ? catalogController : controller;
+        const input = { homeId: catalog.homeId, ...(reader ? { controller: reader } : {}), contribution: catalogProvisioner.contribution, ...(credentials.length ? { credentials } : {}) };
         void readManagedConfiguration({ binding, client: catalog.client, nativeInput: input, occurrenceId: catalogProvisioner.occurrenceId,
             provisioner: catalogProvisioner.descriptor,
             ...(optionsInput.kind === 'ready' && readSelectors !== null ? { selectors: readSelectors } : {}),
@@ -737,7 +753,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                             : t('managedMachines.options.unavailable')) ?? undefined : undefined, undefined, result.failure, credentials,
                 result.failure ? { binding, controller: input.controller, occurrenceId: catalogProvisioner.occurrenceId } : undefined);
         });
-    }, [props.presetOnly, catalogCurrent, presetQuery.sameScope, catalog.binding, catalog.homeId, catalog.client, catalogProvisioner, catalogController, catalogPlacementAvailable, controller?.machineId, controller?.installationId,
+    }, [props.presetOnly, presetReads, catalogCurrent, presetQuery.sameScope, catalog.binding, catalog.homeId, catalog.client, catalogProvisioner, catalogController, catalogPlacementAvailable, controller?.machineId, controller?.installationId,
         draft?.credentials, draft?.provisioner, credentialsReady, optionsInput, readSelectorKey, delegatedPreset, pooledDraft, poolUnavailableAtReview,
         accountHostPending, accountHostUnreadable, needsApp, requiresControllerSelection]);
 
@@ -1164,6 +1180,10 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         // From Settings there is no Session to start in: Start names the machine (REREVIEW-E-1208 #5).
         ? t('managedOneOff.startPrimaryMachine', { kind: presentation.kindTitle ?? '' })
         : presentation.kindTitle ? t('managedOneOff.startPrimary', { provider: title, kind: presentation.kindTitle }) : t('managedOneOff.startPrimaryOn', { provider: title });
+    const keepInherited = !draft?.override && (!props.presetOnly || !draft?.preset?.retention && draft?.preset?.wakeOnAcceptedMessage === undefined);
+    // With cloud runs on, the Home makes this preset's computers and keeps them by its own rule.
+    const keepAs = <T extends NonNullable<typeof defaultPolicy | typeof facts>>(policy: T, inherited: boolean): T => cloudRuns
+        ? { ...policy, retention: resolveHomeMadeMachineRetentionV1(inherited ? undefined : policy.retention, preset?.stopWhenQuiet) } : policy;
     const receipt: ManagedReceiptModel = {
         ...(receiptFacts ? buildManagedConfigurationReceipt({ caption: receiptCaption, launch: receiptFacts.launch, reviewedFacts: receiptFacts, providerTitle: title, controllerName: delegatedPreset || pooledDraft ? controllerName : knownControllerName, homeName, mark: receiptMark, localized,
             ...(draft?.preset && presentation.descriptor ? { savedLaunchPresentation: {
@@ -1185,7 +1205,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                     ? { ...draftCost, computer: pooledDraft ? controllerSentence : controllerName, meters: [] }
                     : draftCost }),
         onRename: () => { void rename(); },
-        keep: keepPolicy && defaultPolicy ? { policy: keepPolicy, defaultPolicy, inherited: !draft?.override && (!props.presetOnly || !draft?.preset?.retention && draft?.preset?.wakeOnAcceptedMessage === undefined),
+        keep: keepPolicy && defaultPolicy ? { policy: keepAs(keepPolicy, keepInherited), defaultPolicy: keepAs(defaultPolicy, true), inherited: keepInherited,
             finiteOnly, deadline: !props.presetOnly,
             ...(finiteOnly && draft && provisioner ? { nativeDuration: {
                 value: managedConfiguratorDimensionSelection(draft).duration ?? draft.selected?.nativeFacts?.duration?.id ?? null,
@@ -1194,11 +1214,11 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                     return duration ? [{ id: choice.id, title: localized(provisioner.contribution.pluginId, choice.title),
                         unavailableReason: !selectable || busy || !!preset && !props.presetOnly ? t('managedMachines.options.unavailable') : undefined }] : [];
                 }),
-                onChange: id => setDraft(current => current ? selectManagedConfiguratorDimension(current, 'duration', id, optionsInput.kind === 'ready' ? optionsInput.schema : undefined) : current),
+                onChange: id => setDraft(current => current ? chooseDimension(current, 'duration', id) : current),
                 ...(provisioner.descriptor.nativeDurationInput ? { editor: nativeDurationField ? <ActionInputFields fields={[nativeDurationField]} input={fieldInput}
                     editable={!!catalogProvisioner && catalogPlacementAvailable && !busy && (!preset || props.presetOnly === true)}
                     busy={busy} resolveFieldOptions={fieldOptions.resolveOptions} resolveFieldTestID={field => `managed-config.field:${field.path}`}
-                    onPatch={patch => setDraft(current => current ? setManagedConfiguratorOptionsSelectors(current, { ...fieldInput, ...patch }) : current)} />
+                    onPatch={patch => setDraft(current => current ? authorLaunch(current, { ...fieldInput, ...patch }) : current)} />
                     : <SurfaceStateCard kind="unavailable" size="line" title={t('managedMachines.options.unavailable')} /> } : {}),
             } } : {}),
             ...(nativeExpiry ? { nativeExpiry: t('managedRetention.nativeExpiry', { provider: title,
@@ -1485,7 +1505,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     // A preset's launch is fixed here (only its editor changes it): its choices read as the chosen rows, not as locked fields.
     const presetLocked = !!preset && !props.presetOnly;
     // While its choices load it shows nothing the answer would then take over.
-    const showLaunchFields = !choicesBlocked && launchFields.length > 0 && !awaitsAccount && !(readFailed && awaitsRequiredInput)
+    const showLaunchFields = !choicesBlocked && launchFields.length > 0 && !awaitsAccount && !(readFailed && awaitsRequiredInput && !props.presetOnly)
+        && !(props.presetOnly && presetReads && credentialsReady && !draft?.options && draft?.optionStatus === 'loading')
         && !(presetLocked && !draft?.options);
     // A free-form host (Cua, Lima) sizes itself from its form: at most one size row comes back, echoing what was asked.
     // The form is then the one Size choice; the fields that row assigns move into Size and no echo table is drawn.
@@ -1576,7 +1597,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         <SectionContentRow>
             <ActionInputFields fields={fields} input={fieldInput} editable={launchEditable}
                 busy={busy} resolveFieldOptions={fieldOptions.resolveOptions} resolveFieldTestID={field => `managed-config.field:${field.path}`}
-                onPatch={patch => setDraft(current => current ? setManagedConfiguratorOptionsSelectors(current, { ...fieldInput, ...patch }) : current)} />
+                onPatch={patch => setDraft(current => current ? authorLaunch(current, { ...fieldInput, ...patch }) : current)} />
         </SectionContentRow>
         {invalidNotice && (props.presetOnly ? presetLaunch === null : selectors === null) && !awaitsRequiredInput ? <SurfaceStateCard kind="warning" size="line" title={t('managedMachines.options.unavailable')} diagnosticCode="invalid_parameters" /> : null}
     </>;
@@ -1585,7 +1606,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     // A refusal the page's failure line already names, with its repair, is not said a second time here
     // (DESIGN-ACCEPT-OWNED-1202 §3: "Choose a Vercel project" three times).
     const checkRefusalShown = currentRefusal?.repairAccount !== undefined && currentRefusal.code === draft?.check?.code;
-    const choiceState = props.presetOnly || !draft || choicesBlocked ? null
+    const choiceState = props.presetOnly && !(presetReads && credentialsReady) || !draft || choicesBlocked ? null
         : launchFormUnreadable ? <SurfaceStateCard kind="warning" size="line" testID="managed-config.form-unavailable"
             title={t('managedMachines.options.error')}
             action={{ label: t('common.retry'), onPress: retry, testID: 'managed-config.form-unavailable:action' }} />
@@ -1756,7 +1777,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 disabled={!catalogProvisioner || !catalogController && !accountAcquire || busy || !!preset}
                 billing={selectedCapabilities!.billing} incomplete={!!missingLaunchField}
                 formSize={formSized ? {} : undefined} fields={{ before, size: sizeCells, image: imageCells, location: locationCells, after }}
-                onChange={(dimension, id) => setDraft(current => current ? selectManagedConfiguratorDimension(current, dimension, id, optionsInput.kind === 'ready' ? optionsInput.schema : undefined) : current)} />
+                onChange={(dimension, id) => setDraft(current => current ? chooseDimension(current, dimension, id) : current)} />
                 : <ManagedFlowFields cells={[...before, ...imageCells, ...locationCells, ...after]} />}
             {accountAcquire && !signInNeedsMachine ? <ManagedFlowFactLine testID="managed-config.flow.no-controller" text={billedAccount
                 ? t('managedOneOff.noMachineNeeded', { account: billedAccount, provider: title })
@@ -1851,11 +1872,11 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             {repairs}
         </ItemGroup> : null}
         {/* Drawn once the form is known: before that a form-sized host's one size echo would show and then be replaced. */}
-        {draft && !props.presetOnly && !choicesBlocked && !launchPresentationPending ? <ManagedConfiguratorNativeChoices serverId={props.serverId} draft={draft} localized={localized} compact={compact} computer={controllerSentence} disabled={!catalogProvisioner || !catalogController && !accountAcquire || busy || !!preset && !props.presetOnly}
+        {draft && (!props.presetOnly || presetReads && draft.options) && !choicesBlocked && !launchPresentationPending ? <ManagedConfiguratorNativeChoices serverId={props.serverId} draft={draft} localized={localized} compact={compact} computer={controllerSentence} disabled={!catalogProvisioner || !catalogController && !accountAcquire && !presetReads || busy || !!preset && !props.presetOnly}
             billing={selectedCapabilities!.billing}
             incomplete={!!missingLaunchField}
             formSize={formSized ? { editor: showLaunchFields && sizeFields.length ? launchForm(sizeFields, formFields.length === 0) : undefined } : undefined}
-            onChange={(dimension, id) => setDraft(current => current ? selectManagedConfiguratorDimension(current, dimension, id, optionsInput.kind === 'ready' ? optionsInput.schema : undefined) : current)} /> : null}
+            onChange={(dimension, id) => setDraft(current => current ? chooseDimension(current, dimension, id) : current)} /> : null}
         {draft && showLaunchFields && advancedFields.length ? <ItemGroup header="none">
             <ExpandableItem testID="managed-config.advanced" expanded={advancedOpen || advancedNeedsYou}
                 onExpandedChange={setAdvancedOpen} showDivider={false}

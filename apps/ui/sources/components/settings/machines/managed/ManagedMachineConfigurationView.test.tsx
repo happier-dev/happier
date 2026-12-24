@@ -991,6 +991,105 @@ describe('mounted managed configurator', () => {
     } finally { await screen.unmount(); }
   });
 
+  it('offers a preset the sizes and prices its provider sells now instead of the provider\'s own ids', async () => {
+    const { PLUGIN } = await import('../../../../../../../packages/plugins/machine-hetzner/src/manifest');
+    const { projectHetznerOptions } = await import('../../../../../../../packages/plugins/machine-hetzner/src/machine/options');
+    const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN.manifest);
+    const descriptor = MachineProvisionerContributionV1Schema.parse(manifest.contributes.machineProvisioners?.[0]);
+    const declaration = PluginActionContributionV2Schema.parse(manifest.contributes.actions?.find(action => action.id === descriptor.actions.options));
+    const contribution = { pluginId: manifest.id, localId: descriptor.id };
+    const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://hetzner-preset-author.example.test',
+      serverIdentityId: 'srv_hetzner_preset_author', accountId: 'owner', currentAccount: true });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({ id: 'host', installationId: 'installation' })]);
+    nativeBoundary.rpc.mockImplementation(async (request: { method: string }) =>
+      request.method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ ? { ok: true, inputSchema: declaration.inputSchema }
+        : { ok: false, code: 'unsupported' });
+    const price = (amount: string, unit: 'hour' | 'month') => ({ amount, currency: 'EUR', unit, source: 'https://api.hetzner.cloud/v1/server_types', observedAt: 1 });
+    const size = (id: number, name: string, cores: number, hourly: string) => ({ id, name, architecture: 'x86', cores, memory: cores * 2, disk: 40,
+      prices: ['nbg1', 'fsn1'].map(location => ({ location, hourly: price(hourly, 'hour'), monthly: price('5.00', 'month') })) });
+    const options = projectHetznerOptions({
+      locations: [{ name: 'nbg1', description: 'Nuremberg', country: 'DE' }, { name: 'fsn1', description: 'Falkenstein', country: 'DE' }],
+      sizes: [size(114, 'cx23', 2, '0.0061'), size(115, 'cx33', 4, '0.0099')],
+      images: [[161547269, '24.04'], [103908130, '22.04']].map(([id, version]) => ({ id, name: `ubuntu-${version}`, type: 'system', status: 'available',
+        deprecated: null, architecture: 'x86', os_flavor: 'ubuntu', description: `Ubuntu ${version}` })),
+      primaryIpPrices: [],
+    } as unknown as Parameters<typeof projectHetznerOptions>[0]);
+    // The Account's plugin list has been read and turns nothing on, so the present controller answers.
+    const { replacePluginAccountAvailabilityProjection, clearPluginAccountAvailabilityProjection } =
+      await import('@/sync/domains/plugins/availability/projection');
+    onTestFinished(clearPluginAccountAvailabilityProjection);
+    replacePluginAccountAvailabilityProjection({ scope: { serverId: resolveServerProfileScopeIdForIdentifier(serverId) || serverId, accountId: 'owner' },
+      snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
+    const reads: string[] = [];
+    for (const [actionId, result] of [
+      ['machines.provisioners.list', { controller: defaultController, provisioners: [{ contribution, occurrenceId: 'hetzner-preset',
+        acquireExecutionTarget: 'daemon' as const, descriptor, credentialPurposes: [] }] }],
+      ['machines.provisioners.check', { available: true }], ['machines.provisioners.options', options],
+    ] as const) await answerProvisionerAction(serverId, `/v1/actions/${actionId}`, { select: value => {
+      const request = readProvisionerRequest(value);
+      reads.push(actionId);
+      return { body: { v: 1, actionId, requestId: request.requestId, execution: { ok: true, result } } };
+    } });
+    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
+      provisioner={buildQualifiedPluginContributionKey(contribution)} presetOnly initialController={defaultController} />);
+    try {
+      await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.sizes:115'), screen.getTextContent()).not.toBeNull());
+      expect(screen.getTextContent()).toContain('0.0099');
+      // The choices stand in place of the provider's own ids.
+      for (const path of ['serverTypeId', 'imageId', 'locationId', 'publicNetworking']) {
+        expect(screen.findByTestId(`managed-config.field:${path}`)).toBeNull();
+      }
+      expect(screen.findByTestId('managed-config.create')?.props.disabled).toBe(true);
+      await screen.pressByTestIdAsync('managed-config.sizes:115');
+      await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.create')?.props.disabled, screen.getTextContent()).toBe(false));
+      // Save writes the chosen size with the image and place offered for it.
+      const draft = screen.tree.findAll(node => node.props.draft?.optionsSelectors)[0]?.props.draft;
+      expect(draft.optionsSelectors).toMatchObject({ serverTypeId: '115', imageId: '161547269', locationId: 'nbg1' });
+      // Choosing asks the provider nothing again.
+      expect(reads.filter(actionId => actionId === 'machines.provisioners.options')).toHaveLength(1);
+    } finally { await screen.unmount(); }
+  });
+
+  it('asks the provider with the chosen account and no computer, and keeps the plain fields when it gets no answer', async () => {
+    runtimeHost.current = 'native';
+    const { PLUGIN } = await import('../../../../../../../packages/plugins/machine-hetzner/src/manifest');
+    const { ACCOUNT_ID } = await import('../../../../../../../packages/plugins/machine-hetzner/src/account');
+    const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN.manifest);
+    const contribution = { pluginId: manifest.id, localId: manifest.contributes.machineProvisioners![0]!.id };
+    const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://hetzner-preset-unanswered.example.test',
+      serverIdentityId: 'srv_hetzner_preset_unanswered', accountId: 'owner', currentAccount: true });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, []);
+    await publishPresetEditorDeclaration(serverId, manifest);
+    const account = { service: { pluginId: manifest.id, localId: ACCOUNT_ID }, accountId: 'hetzner-preset-account' };
+    const { QualifiedConnectedAccountListResponseV4Schema } = await import('@happier-dev/protocol/connect/qualified-connected-account-projections');
+    harness.answer(serverId, '/v4/connect/qualified/accounts', { body: QualifiedConnectedAccountListResponseV4Schema.parse({ service: account.service, accounts: [{
+      ref: account, status: 'connected', authenticationModeId: 'token', configurationReady: true,
+      configurationRevision: 'selected-config', revisionSemantics: 'revisioned',
+      credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', scopes: [],
+    }] }) });
+    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+    const { ActionInputFields } = await import('@/components/sessions/actions/ActionInputFields');
+    const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
+      provisioner={buildQualifiedPluginContributionKey(contribution)} presetOnly />);
+    const failure = () => screen.tree.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'managed-config.error');
+    try {
+      const readPicker = () => screen.tree.findAllByType(ActionInputFields).find(node => node.props.fields.some(
+        (field: { path: string }) => node.props.resolveFieldTestID?.(field) === 'managed-config.credential:cloud-api'));
+      await waitForHomeGovernance(() => expect(readPicker(), screen.getTextContent()).toBeDefined());
+      await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.field:serverTypeId')).not.toBeNull());
+      expect(failure()).toBeUndefined();
+      await act(async () => readPicker()!.props.onPatch({ '0': account }));
+      await waitForHomeGovernance(() => expect(failure()?.props.diagnosticCode, screen.getTextContent()).toEqual(expect.any(String)));
+      for (const [path, value] of Object.entries({ serverTypeId: '114', imageId: '161547269', locationId: 'nbg1' })) {
+        await act(async () => screen.changeTextByTestId(`managed-config.field:${path}`, value));
+        expect(screen.findByTestId(`managed-config.field:${path}`)).not.toBeNull();
+      }
+      expect(nativeBoundary.rpc).not.toHaveBeenCalled();
+    } finally { await screen.unmount(); }
+  });
+
   it.each(['launch', 'credential', 'cloud-runs', 'metadata-only'] as const)('authors a complete Agent37 preset launch without executable or native discovery (%s)', async mode => {
     const { PLUGIN_MANIFEST } = await import('../../../../../../../packages/plugins/machine-agent37/src/manifest');
     const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);

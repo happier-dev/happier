@@ -232,8 +232,11 @@ function withoutBlankOptionalFields(input: Readonly<Record<string, unknown>>, hi
     return next;
 }
 /** Saved launches use the existing persistence projection; current edits remain strictly admitted. */
-export function managedConfiguratorOptionsSelectors(draft: ManagedConfiguratorDraft, inputSchema: PluginJsonSchemaV2, hints?: InputHints) {
-    const schema = createPluginJsonSchemaZodValueAdapter(inputSchema);
+export function managedConfiguratorOptionsSelectors(draft: ManagedConfiguratorDraft, inputSchema: PluginJsonSchemaV2, hints?: InputHints,
+    authorsLaunch = false) {
+    const declared = createPluginJsonSchemaZodValueAdapter(inputSchema);
+    // A preset's form holds the whole launch; the provider is asked only with the operands its options query declares.
+    const schema = authorsLaunch ? createStoredReadSchema(declared) : declared;
     // A fresh launch starts from the provider's declared field defaults; a saved one reads only what it stored.
     const seeded = (value: Readonly<Record<string, unknown>>) => hints ? seedInputByFieldHints({ inputHints: hints }, value) : value;
     const parsed = draft.optionsSelectors !== undefined ? schema.safeParse(withoutBlankOptionalFields(seeded(draft.optionsSelectors), hints))
