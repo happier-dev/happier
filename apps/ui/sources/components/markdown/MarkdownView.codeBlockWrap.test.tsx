@@ -12,15 +12,21 @@ afterEach(() => {
     storage.getState().applySettingsLocal({ showChatCodeBlockWrapControls: true, wrapChatCodeBlocks: false });
 });
 
+/** A wrapped block keeps the same body id for theming, but no longer scrolls sideways. */
+function horizontalScrollers(screen: Awaited<ReturnType<typeof renderScreen>>) {
+    return screen.findAllByTestId('markdown-code-block-scroll')
+        .filter(node => typeof node.type === 'string' && node.props.horizontal === true);
+}
+
 describe('MarkdownView code block wrapping', () => {
     it('hides chat wrap controls while honoring the default independently of file/diff wrapping', async () => {
         storage.getState().applySettingsLocal({ showChatCodeBlockWrapControls: false, wrapChatCodeBlocks: true, wrapLinesInDiffs: false, filesDiffSyntaxHighlightingMode: 'off' });
         const screen = await renderScreen(<MarkdownView markdown={'```\nlong code line\n```'} />);
         expect(screen.findAllByTestId('code-wrap-lines-toggle')).toHaveLength(0);
-        expect(screen.findAllByTestId('markdown-code-block-scroll')).toHaveLength(0);
+        expect(horizontalScrollers(screen)).toHaveLength(0);
         await act(async () => { storage.getState().applySettingsLocal({ wrapChatCodeBlocks: false }); });
         expect(screen.findAllByTestId('code-wrap-lines-toggle')).toHaveLength(0);
-        expect(screen.findAllByTestId('markdown-code-block-scroll').filter(node => typeof node.type === 'string')).toHaveLength(1);
+        expect(horizontalScrollers(screen)).toHaveLength(1);
         expect(storage.getState().settings.wrapLinesInDiffs).toBe(false);
     });
 
@@ -73,8 +79,7 @@ describe('MarkdownView code block wrapping', () => {
         const screen = await renderScreen(<MarkdownView markdown={markdown} />);
         const switches = () => screen.findAllByProps({ accessibilityRole: 'switch' })
             .filter(node => typeof node.type === 'string');
-        const scrollers = () => screen.findAllByTestId('markdown-code-block-scroll')
-            .filter(node => typeof node.type === 'string');
+        const scrollers = () => horizontalScrollers(screen);
 
         expect(switches()).toHaveLength(2);
         expect(switches().map(node => node.props.accessibilityState.checked)).toEqual([false, false]);
@@ -99,7 +104,7 @@ describe('MarkdownView code block wrapping', () => {
         expect(switches()[0]!.props.accessibilityState.checked).toBe(false);
         await pressTestInstanceAsync(switches()[0]!, 'wrap code fence');
         expect(switches()[0]!.props.accessibilityState.checked).toBe(true);
-        expect(screen.findAllByTestId('markdown-code-block-scroll')).toHaveLength(0);
+        expect(horizontalScrollers(screen)).toHaveLength(0);
         await screen.pressByTestIdAsync('markdown-code-block-toggle:diff');
         await screen.pressByTestIdAsync('markdown-code-block-toggle:code');
         expect(switches()[0]!.props.accessibilityState.checked).toBe(true);
@@ -113,6 +118,6 @@ describe('MarkdownView code block wrapping', () => {
         storage.getState().applySettingsLocal({ filesDiffSyntaxHighlightingMode: 'off' });
         const screen = await renderScreen(<MarkdownView markdown={'```diff\n' + content + '\n```'} />);
         await screen.pressByTestIdAsync('code-wrap-lines-toggle');
-        expect(screen.findAllByTestId('markdown-code-block-scroll')).toHaveLength(0);
+        expect(horizontalScrollers(screen)).toHaveLength(0);
     });
 });

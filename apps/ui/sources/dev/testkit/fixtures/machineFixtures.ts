@@ -11,6 +11,7 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import type { BugReportMachineDiagnosticsSnapshot } from '@happier-dev/protocol/diagnostics/bugReportMachineDiagnostics';
+import { projectMachineDoctorSnapshotForAction, type DoctorSnapshot } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
 
 /**
  * A Machine whose presence the presence owner has answered, as a live row is: an unanswered row is only a cold
@@ -51,6 +52,11 @@ export function createMachineDiagnosticsFixture(overrides: Partial<BugReportMach
         stackContext: null,
         ...overrides,
     };
+}
+
+/** What a current daemon answers to the Doctor read: the health fields with the full snapshot beside them. */
+export function createMachineDoctorReplyFixture<Snapshot extends DoctorSnapshot>(snapshot: Snapshot) {
+    return { ...projectMachineDoctorSnapshotForAction(snapshot), doctorSnapshot: snapshot };
 }
 
 /** Current HTTP batch wire, backed by the same explicit external rows as exact reads. */

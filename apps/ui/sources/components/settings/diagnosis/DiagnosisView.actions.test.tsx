@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { createMachineDiagnosticsFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineDiagnosticsFixture, createMachineDoctorReplyFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { installBrowserClipboardBoundary } from '@/dev/testkit/harness/browserClipboardBoundary';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -94,11 +94,11 @@ it.each(['diagnostics.daemons.check', 'diagnostics.diagnosis.run'] as const)('ex
         createMachineFixture({ id: 'replaced-daemon', activeAt: Date.now(), replacedByMachineId: 'recovering-daemon' }),
     ], true, { sourceServerId: serverId });
     recordMachineRequestFailed({ serverId, accountId: 'alice', machineId: 'recovering-daemon', observedAtMs: Date.now() });
-    rpc.machine.mockImplementation(async () => ({ ...createMachineDiagnosticsFixture(), doctorSnapshot: {
+    rpc.machine.mockImplementation(async () => createMachineDoctorReplyFixture({
         capturedAt: new Date().toISOString(), machineId: 'recovering-daemon', accountId: 'alice',
         server: { activeServerId: serverId, serverUrl: 'https://daemon-check-recovery.test', publicServerUrl: 'https://daemon-check-recovery.test', webappUrl: 'https://app.test' },
         settings: { activeServerId: serverId, servers: [], knownAccountIds: ['alice'] },
-    } }));
+    }));
     await renderScreen(actionId === 'diagnostics.daemons.check' ? <SystemStatusView /> : <DiagnosisView />);
     let result: Awaited<ReturnType<ReturnType<typeof createDefaultActionExecutor>['execute']>> | undefined;
     await act(async () => { result = await createDefaultActionExecutor().execute(actionId, {}, { surface: 'ui', serverId }); });
@@ -147,12 +147,11 @@ it('checks the incumbent System status sample through the doctor owner without e
     const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
     getStorage().getState().applyMachines(Array.from({ length: 4 }, (_, index) =>
         createMachineFixture({ id: `diagnostic-machine-${index}`, activeAt: Date.now() })), true, { sourceServerId: serverId });
-    rpc.machine.mockImplementation(async ({ machineId }: { machineId: string }) => ({
-        ...createMachineDiagnosticsFixture(),
-        doctorSnapshot: { capturedAt: new Date().toISOString(), machineId, accountId: 'alice',
-            server: { activeServerId: serverId, serverUrl: 'https://daemon-check-action.test',
-                publicServerUrl: 'https://daemon-check-action.test', webappUrl: 'https://app.test' },
-            settings: { activeServerId: serverId, servers: [], knownAccountIds: ['alice'] } },
+    rpc.machine.mockImplementation(async ({ machineId }: { machineId: string }) => createMachineDoctorReplyFixture({
+        capturedAt: new Date().toISOString(), machineId, accountId: 'alice',
+        server: { activeServerId: serverId, serverUrl: 'https://daemon-check-action.test',
+            publicServerUrl: 'https://daemon-check-action.test', webappUrl: 'https://app.test' },
+        settings: { activeServerId: serverId, servers: [], knownAccountIds: ['alice'] },
         privateLogs: 'native-secret',
     }));
     await renderScreen(<SystemStatusView />);

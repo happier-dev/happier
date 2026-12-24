@@ -162,7 +162,7 @@ it('distinguishes clearing a replacement request policy from leaving it alone', 
         actionArgs={getActionSpec(actionId).inputSchema.parse({ resourceId, expectedRevision: 1, replacement })}
         preview={null} status="open" serverId={null} testID="credential-replacement-clear" />;
     const screen = await renderScreen(review({ enabled: false }));
-    const clear = t('approvals.clearsField', { field: 'Request policy' });
+    const clear = t('approvals.cleared');
     try {
         expect(screen.getTextContent()).not.toContain(clear);
         await screen.update(review({ enabled: false, requestPolicy: null }));

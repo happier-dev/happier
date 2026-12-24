@@ -42,6 +42,19 @@ vi.mock('expo-modules-core', async importOriginal => ({
         : null,
 }));
 
+// The physical WebView is the boundary. It keeps the identity its document is bound to, which every answer repeats.
+const pdfDocument = vi.hoisted(() => ({ id: null as string | null }));
+vi.mock('react-native-webview', async () => {
+    const React = await import('react');
+    return { WebView: React.forwardRef(function WebView(props: Record<string, unknown>, ref) {
+        React.useImperativeHandle(ref, () => ({ injectJavaScript(script: string) {
+            const bound = /__pdfBind\(("[^"]*")\)/.exec(script);
+            if (bound) pdfDocument.id = JSON.parse(bound[1]!) as string;
+        } }), []);
+        return React.createElement('WebView', props);
+    }) };
+});
+
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit');
     return createModalModuleMock({ renderCustomModals: true }).module;
@@ -51,6 +64,7 @@ vi.mock('@/text', async () => {
     return createTextModuleMock();
 });
 
+import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { ArtifactBinaryBody, useArtifactBinaryActions } from './ArtifactBinaryBody';
 
 let home: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>>;
@@ -62,7 +76,7 @@ beforeEach(async () => {
     await import('expo-file-system');
     nativeBoundary.filesystem!.files.clear();
     const { storage } = await import('@/sync/domains/state/storage');
-    const settings = { filesImagePreviewCacheMaxEntries: 0, filesImagePreviewMaxBytes: 1_000_000 };
+    const settings = { filesImagePreviewMaxBytes: 1_000_000 };
     storage.getState().applySettingsLocal(settings);
     blobRequests.clear();
     const serverUrl = 'https://binary-body.test';
@@ -124,7 +138,11 @@ describe('ArtifactBinaryBody', () => {
             failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'custodian_only', httpStatus: 403 },
         }, 'Unavailable');
         expect(JSON.stringify(shown.context)).not.toContain('private_document_identifier');
-        expect(shown.context).toMatchObject({ requestId: 'document-request', effectAttempted: 'false', causeCode: 'custodian_only' });
+        // The cause repeats the failure's own code, so the details name that code once.
+        expect(shown.code).toBe('custodian_only');
+        expect(shown.context).toMatchObject({ requestId: 'document-request', effectAttempted: 'false',
+            causePhase: 'rpc.admission.machine', httpStatus: '403' });
+        expect(shown.context).not.toHaveProperty('causeCode');
     });
     it('presents the authenticated binary read cause without replacing it with a renderer failure', async () => {
         const source = binarySource('denied-preview', 'application/pdf');
@@ -189,8 +207,11 @@ describe('ArtifactBinaryBody', () => {
             expect(text()).toContain('files.kind.pdf');
             expect(text()).toContain('8\u00A0B');
             expect(text()).not.toContain('files.viewer.pdfPageCount');
+            const webView = () => screen!.tree.root.findByType('WebView');
+            await act(async () => { webView().props.onLoadEnd(); });
+            await vi.waitFor(() => expect(pdfDocument.id).not.toBeNull());
             await act(async () => {
-                screen!.tree.root.findByType('WebView').props.onMessage({ nativeEvent: { data: JSON.stringify({ type: 'ready', pages: 3 }) } });
+                webView().props.onMessage({ nativeEvent: { data: JSON.stringify({ type: 'ready', pages: 3, documentId: pdfDocument.id }) } });
             });
             await vi.waitFor(() => expect(text()).toContain('files.viewer.pdfPageCount'));
             expect(text()).toContain('3');
@@ -323,6 +344,8 @@ describe('ArtifactBinaryBody', () => {
             expect(blobs[0]!.type).toBe(mime);
             expect(new Uint8Array(await blobs[0]!.arrayBuffer())).toEqual(source.bytes);
             await screen.unmount();
+            // An open Account keeps its preview for the next look; leaving the Account removes it.
+            retireActiveServerAccountScopeLifetime();
             expect(revoke).toHaveBeenCalledWith('blob:artifact-preview');
         } finally { Object.defineProperty(Platform, 'OS', { configurable: true, value: previous }); }
     });
@@ -426,7 +449,7 @@ describe('ArtifactBinaryBody', () => {
         } finally { Object.defineProperty(Platform, 'OS', { configurable: true, value: previous }); }
     });
 
-    it('shows private image bytes and releases the temporary preview on unmount', async () => {
+    it('shows private image bytes and removes the kept preview when its Account leaves', async () => {
         const previous = Platform.OS;
         Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
         const source = binarySource('image', 'image/png');
@@ -447,6 +470,7 @@ describe('ArtifactBinaryBody', () => {
             await screen.unmount();
             await flushHookEffects();
             expect(Modal.show).toHaveBeenCalledOnce();
+            retireActiveServerAccountScopeLifetime();
             expect(revoke).toHaveBeenCalledWith('blob:private-image');
         } finally {
             Object.defineProperty(Platform, 'OS', { configurable: true, value: previous });

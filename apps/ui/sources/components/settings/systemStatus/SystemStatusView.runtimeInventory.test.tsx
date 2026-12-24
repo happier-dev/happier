@@ -11,7 +11,7 @@ import {
     renderHook,
     standardCleanup,
 } from '@/dev/testkit';
-import { createMachineDiagnosticsFixture, createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineDoctorReplyFixture, createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import {
     clearCachedMachineDoctorSnapshot,
     writeCachedMachineDoctorSnapshot,
@@ -202,127 +202,124 @@ describe('SystemStatusView runtime inventory', () => {
         machineCollectBugReportDiagnosticsMock.mockReset();
         clearCachedMachineDoctorSnapshot({ serverId: 'srv_1', machineId: 'machine-1' });
         clearCachedMachineDoctorSnapshot({ serverId: 'srv_2', machineId: 'machine-1' });
-        machineCollectBugReportDiagnosticsMock.mockResolvedValue({
-            ...createMachineDiagnosticsFixture(),
-            doctorSnapshot: {
-                capturedAt: '2026-04-07T10:11:12.000Z',
+        machineCollectBugReportDiagnosticsMock.mockResolvedValue(createMachineDoctorReplyFixture({
+            capturedAt: '2026-04-07T10:11:12.000Z',
+            server: {
+                activeServerId: 'srv_1',
+                serverUrl: 'https://api.happier.dev',
+                publicServerUrl: 'https://api.happier.dev',
+                webappUrl: 'https://app.happier.dev',
+            },
+            accountId: 'acct_1',
+            settings: {
+                activeServerId: 'srv_1',
+                servers: [],
+                knownAccountIds: ['acct_1'],
+            },
+            daemonStatus: {
                 server: {
                     activeServerId: 'srv_1',
                     serverUrl: 'https://api.happier.dev',
+                    localServerUrl: 'http://127.0.0.1:3005',
                     publicServerUrl: 'https://api.happier.dev',
                     webappUrl: 'https://app.happier.dev',
+                    comparableKey: 'https://api.happier.dev',
                 },
-                accountId: 'acct_1',
-                settings: {
-                    activeServerId: 'srv_1',
-                    servers: [],
-                    knownAccountIds: ['acct_1'],
+                daemon: {
+                    running: true,
+                    pid: 4321,
+                    httpPort: 3005,
+                    startedWithCliVersion: '1.2.0',
+                    startedWithPublicReleaseChannel: 'stable',
                 },
-                daemonStatus: {
-                    server: {
-                        activeServerId: 'srv_1',
-                        serverUrl: 'https://api.happier.dev',
-                        localServerUrl: 'http://127.0.0.1:3005',
-                        publicServerUrl: 'https://api.happier.dev',
-                        webappUrl: 'https://app.happier.dev',
-                        comparableKey: 'https://api.happier.dev',
-                    },
-                    daemon: {
-                        running: true,
-                        pid: 4321,
-                        httpPort: 3005,
-                        startedWithCliVersion: '1.2.0',
-                        startedWithPublicReleaseChannel: 'stable',
-                    },
-                    service: { installed: true, running: true },
-                    auth: {
-                        authenticated: true,
-                        machineRegistered: true,
-                        machineId: 'machine-1',
-                        needsAuth: false,
-                        accountId: 'acct_1',
-                    },
+                service: { installed: true, running: true },
+                auth: {
+                    authenticated: true,
+                    machineRegistered: true,
+                    machineId: 'machine-1',
+                    needsAuth: false,
+                    accountId: 'acct_1',
                 },
-                installations: {
-                    happier: {
-                        activeInvocation: {
-                            path: '/opt/happier/bin/happier',
-                            realPath: '/opt/happier/bin/happier',
-                            invokerName: 'happier',
+            },
+            installations: {
+                happier: {
+                    activeInvocation: {
+                        path: '/opt/happier/bin/happier',
+                        realPath: '/opt/happier/bin/happier',
+                        invokerName: 'happier',
+                        ring: 'preview',
+                        version: '1.2.3',
+                        installationId: 'managed:preview:/opt/happier/cli-preview/current',
+                    },
+                    installations: [
+                        {
+                            id: 'managed:preview:/opt/happier/cli-preview/current',
+                            source: 'firstPartyManaged',
+                            components: ['happier-cli', 'happier-daemon'],
                             ring: 'preview',
                             version: '1.2.3',
-                            installationId: 'managed:preview:/opt/happier/cli-preview/current',
+                            path: '/opt/happier/cli-preview/current',
+                            realPath: '/opt/happier/cli-preview/current',
+                            shimName: 'hprev',
+                            onPath: true,
+                            managedRoot: '/opt/happier/cli-preview',
                         },
-                        installations: [
-                            {
-                                id: 'managed:preview:/opt/happier/cli-preview/current',
-                                source: 'firstPartyManaged',
-                                components: ['happier-cli', 'happier-daemon'],
-                                ring: 'preview',
-                                version: '1.2.3',
-                                path: '/opt/happier/cli-preview/current',
-                                realPath: '/opt/happier/cli-preview/current',
-                                shimName: 'hprev',
-                                onPath: true,
-                                managedRoot: '/opt/happier/cli-preview',
-                            },
-                            {
-                                id: 'pathBinary:/usr/local/bin/happier',
-                                source: 'pathBinary',
-                                components: ['happier-cli', 'happier-daemon'],
-                                ring: 'stable',
-                                version: '1.0.0',
-                                path: '/usr/local/bin/happier',
-                                realPath: '/usr/local/bin/happier',
-                                shimName: 'happier',
-                                onPath: true,
-                                managedRoot: null,
-                            },
-                        ],
-                    },
+                        {
+                            id: 'pathBinary:/usr/local/bin/happier',
+                            source: 'pathBinary',
+                            components: ['happier-cli', 'happier-daemon'],
+                            ring: 'stable',
+                            version: '1.0.0',
+                            path: '/usr/local/bin/happier',
+                            realPath: '/usr/local/bin/happier',
+                            shimName: 'happier',
+                            onPath: true,
+                            managedRoot: null,
+                        },
+                    ],
                 },
-                services: {
-                    happier: {
-                        services: [
-                            {
-                                id: 'daemon:com.happier.cli.daemon.preview.machine-1',
-                                serviceType: 'daemon',
-                                platform: 'darwin',
-                                backend: 'launchd',
-                                label: 'com.happier.cli.daemon.preview.machine-1',
-                                verification: 'verified',
-                                ring: 'preview',
-                                targetMode: 'default-following',
-                                instanceId: 'machine-1',
-                                scope: 'user',
-                                definitionPath: '/Users/tester/Library/LaunchAgents/com.happier.cli.daemon.preview.machine-1.plist',
-                                executablePath: '/opt/happier/cli-preview/current/happier',
-                                installed: true,
-                                running: true,
-                            },
-                        ],
-                    },
-                },
-                repairSummary: {
-                    schemaVersion: 1,
-                    status: 'needs_attention',
-                    findingCounts: {
-                        total: 1,
-                        warning: 1,
-                        actionable: 1,
-                    },
-                    findingKinds: ['multiple_happier_installations_on_path'],
-                },
-                warnings: [
-                    {
-                        code: 'MULTIPLE_HAPPIER_INSTALLATIONS_ON_PATH',
-                        severity: 'warning',
-                        message: 'Multiple Happier CLI installations were detected on PATH.',
-                        repairCommands: ['happier doctor --json'],
-                    },
-                ],
             },
-        });
+            services: {
+                happier: {
+                    services: [
+                        {
+                            id: 'daemon:com.happier.cli.daemon.preview.machine-1',
+                            serviceType: 'daemon',
+                            platform: 'darwin',
+                            backend: 'launchd',
+                            label: 'com.happier.cli.daemon.preview.machine-1',
+                            verification: 'verified',
+                            ring: 'preview',
+                            targetMode: 'default-following',
+                            instanceId: 'machine-1',
+                            scope: 'user',
+                            definitionPath: '/Users/tester/Library/LaunchAgents/com.happier.cli.daemon.preview.machine-1.plist',
+                            executablePath: '/opt/happier/cli-preview/current/happier',
+                            installed: true,
+                            running: true,
+                        },
+                    ],
+                },
+            },
+            repairSummary: {
+                schemaVersion: 1,
+                status: 'needs_attention',
+                findingCounts: {
+                    total: 1,
+                    warning: 1,
+                    actionable: 1,
+                },
+                findingKinds: ['multiple_happier_installations_on_path'],
+            },
+            warnings: [
+                {
+                    code: 'MULTIPLE_HAPPIER_INSTALLATIONS_ON_PATH',
+                    severity: 'warning',
+                    message: 'Multiple Happier CLI installations were detected on PATH.',
+                    repairCommands: ['happier doctor --json'],
+                },
+            ],
+        }));
     });
 
     it.each([undefined, 'loading', 'error', 'signedOut'] as const)('keeps an unanswered Machine inventory distinct from confirmed empty (status=%s)', async status => {
@@ -513,7 +510,7 @@ describe('SystemStatusView runtime inventory', () => {
         await checkDaemons(screen);
 
         expect(machineCollectBugReportDiagnosticsMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ machineId: 'machine-1',
-            timeoutMs: 4000,
+            signal: expect.any(AbortSignal),
             serverId: 'srv_1',
         }));
     });
@@ -521,52 +518,49 @@ describe('SystemStatusView runtime inventory', () => {
     it('does not flag daemon attribution mismatch for loopback-equivalent Relay URLs', async () => {
         await home.addHome({ name: 'Local Home', serverUrl: 'http://localhost:34567',
             serverIdentityId: 'srv_1', accountId: 'acct_1', currentAccount: true });
-        machineCollectBugReportDiagnosticsMock.mockResolvedValueOnce({
-            ...createMachineDiagnosticsFixture(),
-            doctorSnapshot: {
-                capturedAt: '2026-04-07T10:11:12.000Z',
+        machineCollectBugReportDiagnosticsMock.mockResolvedValueOnce(createMachineDoctorReplyFixture({
+            capturedAt: '2026-04-07T10:11:12.000Z',
+            server: {
+                activeServerId: 'srv_1',
+                serverUrl: 'http://127.0.0.1:34567',
+                publicServerUrl: 'http://127.0.0.1:34567',
+                webappUrl: 'http://localhost:34567',
+            },
+            accountId: 'acct_1',
+            settings: {
+                activeServerId: 'srv_1',
+                servers: [],
+                knownAccountIds: ['acct_1'],
+            },
+            daemonStatus: {
                 server: {
                     activeServerId: 'srv_1',
                     serverUrl: 'http://127.0.0.1:34567',
+                    localServerUrl: 'http://127.0.0.1:34567',
                     publicServerUrl: 'http://127.0.0.1:34567',
                     webappUrl: 'http://localhost:34567',
+                    comparableKey: 'http://localhost:34567',
                 },
-                accountId: 'acct_1',
-                settings: {
-                    activeServerId: 'srv_1',
-                    servers: [],
-                    knownAccountIds: ['acct_1'],
+                daemon: {
+                    running: true,
+                    pid: 4321,
+                    httpPort: 59949,
+                    startedWithCliVersion: '1.2.0',
+                    startedWithPublicReleaseChannel: 'stable',
                 },
-                daemonStatus: {
-                    server: {
-                        activeServerId: 'srv_1',
-                        serverUrl: 'http://127.0.0.1:34567',
-                        localServerUrl: 'http://127.0.0.1:34567',
-                        publicServerUrl: 'http://127.0.0.1:34567',
-                        webappUrl: 'http://localhost:34567',
-                        comparableKey: 'http://localhost:34567',
-                    },
-                    daemon: {
-                        running: true,
-                        pid: 4321,
-                        httpPort: 59949,
-                        startedWithCliVersion: '1.2.0',
-                        startedWithPublicReleaseChannel: 'stable',
-                    },
-                    service: { installed: false, running: false },
-                    auth: {
-                        authenticated: true,
-                        machineRegistered: true,
-                        machineId: 'machine-1',
-                        needsAuth: false,
-                        accountId: 'acct_1',
-                    },
+                service: { installed: false, running: false },
+                auth: {
+                    authenticated: true,
+                    machineRegistered: true,
+                    machineId: 'machine-1',
+                    needsAuth: false,
+                    accountId: 'acct_1',
                 },
-                installations: { happier: { installations: [] } },
-                services: { happier: { services: [] } },
-                warnings: [],
             },
-        });
+            installations: { happier: { installations: [] } },
+            services: { happier: { services: [] } },
+            warnings: [],
+        }));
 
         const screen = await renderStatus();
 
@@ -600,7 +594,7 @@ describe('SystemStatusView runtime inventory', () => {
         await flushHookEffects({ cycles: 2, turns: 2 });
 
         expect(machineCollectBugReportDiagnosticsMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ machineId: 'fleet-19',
-            timeoutMs: 4000,
+            signal: expect.any(AbortSignal),
             serverId: 'srv_1',
         }));
         expect(screen.getTextContent()).toContain('machine.runtimeInventory');
@@ -618,6 +612,7 @@ describe('SystemStatusView runtime inventory', () => {
         writeCachedMachineDoctorSnapshot({
             serverId: 'srv_1',
             machineId: 'machine-1',
+            accountId: 'acct_1',
             cachedAt: 1,
             snapshot: {
                 capturedAt: '2026-04-07T10:11:12.000Z',
@@ -674,6 +669,7 @@ describe('SystemStatusView runtime inventory', () => {
         writeCachedMachineDoctorSnapshot({
             serverId: 'srv_2',
             machineId: 'machine-1',
+            accountId: 'acct_1',
             cachedAt: 2,
             snapshot: {
                 capturedAt: '2026-04-07T10:11:12.000Z',
