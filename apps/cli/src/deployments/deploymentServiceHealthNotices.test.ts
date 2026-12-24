@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from '@/api/client/credentialAxios';
+import { logger } from '@/ui/logger';
 import { createDeploymentHealthAggregateLeaseV1 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { buildDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
@@ -961,6 +962,11 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
             expect(await read()).toBe(`Field Guide ${environment.content!.name}`);
             http.project.name = environment.content!.name.toUpperCase();
             expect(await read()).toBe(environment.content!.name);
+            const warn = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+            vi.spyOn(axios, 'request').mockResolvedValueOnce({ status: 200, data: { ok: false, error: 'source_access_denied' } });
+            expect(await read()).toBe(environment.content!.name);
+            expect(JSON.stringify(warn.mock.calls)).toContain('source_access_denied');
+            warn.mockRestore();
             vi.spyOn(axios, 'request').mockRejectedValue(new Error('Home unreachable'));
             expect(await read()).toBe(environment.content!.name);
         } finally {

@@ -18,7 +18,7 @@ export async function readDeploymentNoticeSubject(
         const read = await createCliProjectSourceActionDeps({ serverHttpBaseUrl: host.serverHttpBaseUrl, admitAccount: () => null,
             resolveRequestHeaders: () => ({ Authorization: `Bearer ${host.credentials.token}` }) })
             .projectSourcesRead!({ serverId: environment.serverId, sourceId: environment.projectSourceId }, { signal });
-        if (!read.ok) throw createActionExecuteFailureError('errorCode' in read ? read : read.error);
+        if (!read.ok) throw createActionExecuteFailureError('errorCode' in read ? read : { ok: false, errorCode: read.error, error: read.error });
         const project = read.source.name;
         return project.localeCompare(name, undefined, { sensitivity: 'accent' }) === 0 ? name : `${project} ${name}`;
     } catch (error) {

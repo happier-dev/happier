@@ -1269,10 +1269,8 @@ export async function bootstrapMachineSyncRuntime(
       listProviderConnectedAccountProfiles: params.listProviderConnectedAccountProfiles,
       readConnectedPoolBrokerSelection: params.readConnectedPoolBrokerSelection,
       ...(storedCredentials ? { readPoolTeamModels: async request => {
-        const [{ readPoolTeamModels }, { createAccountServerActionDeps }] = await Promise.all([
-          import('@/session/services/poolTeamCredentialLaunch'), import('@/api/accountServerActionDeps')]);
-        return await readPoolTeamModels({ ...request, token: storedCredentials.token, homeDomainAction: createAccountServerActionDeps({
-          token: storedCredentials.token, credentials: storedCredentials, serverHttpBaseUrl: readProviderHomeServerUrl() }).homeDomainAction! });
+        const { readPoolTeamModels } = await import('@/session/services/poolTeamCredentialLaunch');
+        return await readPoolTeamModels({ ...request, credentials: storedCredentials, serverHttpBaseUrl: readProviderHomeServerUrl() });
       } } : {}),
       observeConnectedAccountTargetAvailability: params.observeConnectedAccountTargetAvailability,
       ...(params.connectedAccountUsage ? { connectedAccountUsage: params.connectedAccountUsage } : {}),

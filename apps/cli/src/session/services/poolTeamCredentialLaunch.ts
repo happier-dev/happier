@@ -9,10 +9,12 @@ import type { QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/pro
 import type { SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams';
 import type { TeamCredentialResourceRefV1 } from '@happier-dev/protocol/teams/credentials/resourceRefV1';
 
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { SessionTeamCredentialBindingRejectedError } from '@/api/session/sessionCreationInitialAccess';
 import { readActiveTeamCredentialGroupMember } from '@/daemon/connectedServices/accountGroups/switching/buildConnectedServiceAuthGroupSwitchState';
 import { createSpawnBindingAccountApi } from '@/daemon/connectedServices/spawnBindingAccountApi';
 import { prepareSessionTeamCredentialLaunch } from '@/daemon/startup/prepareSessionTeamCredentialLaunch';
+import type { StoredCredentials } from '@/persistence';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { projectAgentProviderBrokerApplications } from '@/providers/broker/applicationProjection';
@@ -88,20 +90,25 @@ async function readPoolTeamCredential(token: string, pool: Pick<PoolTarget, 'ser
 
 /** The models the shared account active in a pool offers, or null while one of the pool's own accounts is active. */
 export async function readPoolTeamModels(input: Parameters<ReadPoolTeamModels>[0] & Readonly<{
-    token: string;
-    homeDomainAction: NonNullable<ActionExecutorDeps['homeDomainAction']>;
+    credentials: StoredCredentials;
+    /** The Home both reads go to. */
+    serverHttpBaseUrl: string;
 }>): ReturnType<ReadPoolTeamModels> {
-    const { homeDomainAction, applications, signal } = input;
-    const active = await readPoolTeamCredential(input.token, input.target, signal);
-    if (!active) return null;
-    try {
-        const [resource] = await readSessionTeamCredentialResourceCatalog({ homeDomainAction, applications,
-            teamIds: [active.teamId], resourceId: active.resourceId, signal });
-        return resource?.providerModels ?? [];
-    } catch (error) {
-        if (error instanceof SessionTeamCredentialBindingRejectedError) return [];
-        throw error;
-    }
+    const { credentials, applications, signal } = input;
+    return await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, async () => {
+        const active = await readPoolTeamCredential(credentials.token, input.target, signal);
+        if (!active) return null;
+        const { createAccountServerActionDeps } = await import('@/api/accountServerActionDeps');
+        const homeDomainAction = createAccountServerActionDeps({ token: credentials.token, credentials }).homeDomainAction!;
+        try {
+            const [resource] = await readSessionTeamCredentialResourceCatalog({ homeDomainAction, applications,
+                teamIds: [active.teamId], resourceId: active.resourceId, ...(signal ? { signal } : {}) });
+            return resource?.providerModels ?? [];
+        } catch (error) {
+            if (error instanceof SessionTeamCredentialBindingRejectedError) return [];
+            throw error;
+        }
+    });
 }
 
 function readPoolTarget(input: PoolChoice): PurposeTarget | undefined {
