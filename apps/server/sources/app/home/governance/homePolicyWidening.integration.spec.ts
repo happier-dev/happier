@@ -3,6 +3,7 @@ import type { HomeAuthenticationOptionsV1, HomeGovernancePolicySetInputV1 } from
 
 import { resolveEffectiveHomeAuthMethodsInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import { readHomeConfigEnv, readStoredHomeSettingsForStartup } from "@/app/home/settings/homeSettings";
+import { applyStartupHomeEnvToProcess, clearRuntimeHomeBaseEnv, freezeRuntimeHomeBaseEnv, loadStartupHomeEnv } from "@/app/home/settings/startupHomeEnv";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -215,5 +216,34 @@ describe("Home policy in both directions", () => {
 
         const locked = await authenticationOptions(owner, { ...env, [STORAGE_POLICY_KEY]: "required_e2ee" });
         expect(locked.storagePolicy).toEqual({ running: "required_e2ee", pending: null, fixedBy: STORAGE_POLICY_KEY });
+    });
+
+    it("keeps a stored storage policy editable after the restart that applied it", async () => {
+        const owner = await createOwner();
+        const deploymentEnv: NodeJS.ProcessEnv = { ...process.env, ...MTLS_CAPABLE_ENV };
+        delete deploymentEnv[STORAGE_POLICY_KEY];
+        await save(owner, deploymentEnv, {
+            expectedRevision: 0,
+            confirmWidening: true,
+            authenticationPolicy: { v: 1, storagePolicy: "optional" },
+        });
+
+        try {
+            const startup = await loadStartupHomeEnv({
+                env: deploymentEnv, readStored: () => readStoredHomeSettingsForStartup(), log: () => {},
+            });
+            const running = { ...deploymentEnv };
+            applyStartupHomeEnvToProcess(startup, running);
+            const requestEnv = await readHomeConfigEnv(freezeRuntimeHomeBaseEnv(running)) as NodeJS.ProcessEnv;
+
+            const options = await authenticationOptions(owner, requestEnv);
+            expect(options.storagePolicy).toEqual({ running: "optional", pending: null, fixedBy: null });
+            await expect(save(owner, requestEnv, {
+                expectedRevision: 1,
+                authenticationPolicy: { v: 1, storagePolicy: "plaintext_only" },
+            })).resolves.toEqual({ status: "widening_unconfirmed" });
+        } finally {
+            clearRuntimeHomeBaseEnv();
+        }
     });
 });

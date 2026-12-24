@@ -4,7 +4,7 @@ import { type HomeAuthenticationPolicyReadV1 } from '@happier-dev/protocol/home/
 import { type ServerConfigValue } from '@happier-dev/protocol/serverConfig/serverConfigEntry';
 
 import { composeHomeConfigEnv, readHomeConfigEnvOrigin } from "@/app/home/settings/homeConfigOverlay";
-import { readHomeDeploymentEnv } from "@/app/home/settings/startupHomeEnv";
+import { readHomeDeploymentEnv, readRuntimeHomeBaseEnv } from "@/app/home/settings/startupHomeEnv";
 import { homeAuthenticationPolicyConfigValues } from "@/app/home/settings/startupHomeSettingsRead";
 export { homeAuthenticationPolicyConfigValues };
 import { SERVER_CONFIG_REGISTRY } from "@/config/serverConfigRegistry";
@@ -60,11 +60,12 @@ export function applyHomeAuthenticationPolicyToEnv(
 
 /**
  * The env whose explicit values are the deployment's locks: the overlay's base, and for the
- * process environment the snapshot taken at start (before applied Home values were written into it).
+ * process environment, or the copy a running server freezes from it, the snapshot taken at start
+ * (before applied Home values were written into it).
  */
 export function readHomeAuthenticationLockEnv(env: ServerConfigEnv): ServerConfigEnv {
     const base = readHomeConfigEnvOrigin(env)?.base ?? env;
-    return base === process.env ? readHomeDeploymentEnv() : base;
+    return base === process.env || base === readRuntimeHomeBaseEnv() ? readHomeDeploymentEnv() : base;
 }
 
 /** The deployment key that fixes `key`, or `null` when the Home decides it. */
