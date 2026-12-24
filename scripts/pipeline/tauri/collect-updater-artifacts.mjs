@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
+import { gunzipSync } from 'node:zlib';
 import { parseArgs } from 'node:util';
 import { formatPublicReleaseChannelChoices, normalizePublicReleaseChannel } from '../release/lib/public-release-rings.mjs';
 import { isLinuxDesktopPackage } from './linux-desktop-artifact-policy.mjs';
@@ -99,6 +100,23 @@ function resolveArtifactExt(artifactFilename) {
   if (artifactFilename.endsWith('.appimage.tar.gz')) return '.appimage.tar.gz';
   if (artifactFilename.includes('.')) return `.${artifactFilename.split('.').pop()}`;
   return '';
+}
+
+/**
+ * The installed app's updater cannot unpack AppleDouble (`._*`) entries. macOS tar hides them when it
+ * lists or extracts an archive, so read the entry names from the tar headers.
+ * @param {string} artifactPath
+ */
+function rejectAppleDoubleEntries(artifactPath) {
+  const archive = gunzipSync(fs.readFileSync(artifactPath));
+  for (let offset = 0; offset + 512 <= archive.length && archive[offset] !== 0;) {
+    const name = archive.toString('utf8', offset, offset + 100).replace(/\0.*$/su, '');
+    if (path.posix.basename(name).startsWith('._')) {
+      throw new Error(`The updater archive contains an AppleDouble file the installed app cannot unpack: ${name}`);
+    }
+    const size = Number.parseInt(archive.toString('latin1', offset + 124, offset + 136), 8) || 0;
+    offset += 512 + Math.ceil(size / 512) * 512;
+  }
 }
 
 /** @param {string} artifactPath @param {string} platformKey @param {string} mainBinaryName */
@@ -214,6 +232,7 @@ function main() {
       fail(`Missing updater artifact for signature: ${rel(sigPath)}`);
     }
     if (platformKey.startsWith('darwin-')) {
+      rejectAppleDoubleEntries(artifactPath);
       validateMacosUpdaterArchitecture(artifactPath, platformKey,
         readTauriMainBinaryName({ environment, tauriDir: path.join(absUiDir, 'src-tauri') }));
     }

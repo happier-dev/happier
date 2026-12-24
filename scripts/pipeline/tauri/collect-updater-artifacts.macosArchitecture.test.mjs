@@ -38,7 +38,7 @@ process.stdout.write(fs.readFileSync(process.argv[3], 'utf8'));
     fs.writeFileSync(path.join(macosDir, 'happier-desktop-preview'), appArch);
     if (helperArch !== null) fs.writeFileSync(path.join(macosDir, 'hsetup'), helperArch);
     const archive = path.join(bundleDir, 'Happier.app.tar.gz');
-    execFileSync('tar', ['-czf', archive, '-C', bundleDir, 'Happier (preview).app']);
+    execFileSync('tar', ['-czf', archive, '-C', bundleDir, 'Happier (preview).app'], { env: { ...process.env, COPYFILE_DISABLE: '1' } });
     fs.writeFileSync(`${archive}.sig`, 'signature');
     const result = spawnSync(process.execPath, [script, '--environment', 'preview', '--platform-key', platformKey,
       '--ui-version', '0.2.12', '--tauri-target', triple, '--ui-dir', uiDir], {
@@ -51,4 +51,24 @@ process.stdout.write(fs.readFileSync(process.argv[3], 'utf8'));
       assert.equal(fs.existsSync(path.join(fixtureRoot, 'dist', 'tauri', 'updates', platformKey)), false);
     }
   }
+});
+
+test('collection rejects a macOS updater carrying AppleDouble files the installed app cannot unpack', { skip: process.platform === 'win32' }, (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tauri-macos-appledouble-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const uiDir = path.join(root, 'ui');
+  const bundleDir = path.join(uiDir, 'src-tauri', 'target', 'aarch64-apple-darwin', 'release', 'bundle', 'macos');
+  fs.mkdirSync(path.join(bundleDir, 'Happier.app', 'Contents'), { recursive: true });
+  fs.writeFileSync(path.join(uiDir, 'src-tauri', 'tauri.preview.conf.json'), JSON.stringify({ mainBinaryName: 'happier-desktop-preview' }));
+  // A minimal AppleDouble header, as macOS tar writes for a file with extended attributes.
+  fs.writeFileSync(path.join(bundleDir, '._Happier.app'), Buffer.concat([Buffer.from('0005160700020000', 'hex'), Buffer.alloc(18)]));
+  const archive = path.join(bundleDir, 'Happier.app.tar.gz');
+  execFileSync('tar', ['-czf', archive, '-C', bundleDir, '._Happier.app', 'Happier.app'], { env: { ...process.env, COPYFILE_DISABLE: '1' } });
+  fs.writeFileSync(`${archive}.sig`, 'signature');
+  const result = spawnSync(process.execPath, [new URL('./collect-updater-artifacts.mjs', import.meta.url).pathname,
+    '--environment', 'preview', '--platform-key', 'darwin-aarch64', '--ui-version', '0.2.12',
+    '--tauri-target', 'aarch64-apple-darwin', '--ui-dir', uiDir], { cwd: root, encoding: 'utf8' });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /AppleDouble/);
+  assert.equal(fs.existsSync(path.join(root, 'dist', 'tauri', 'updates', 'darwin-aarch64')), false);
 });
