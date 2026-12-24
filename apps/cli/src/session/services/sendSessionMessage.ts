@@ -1775,6 +1775,11 @@ export async function sendSessionMessage(
     mode: sessionTarget.mode,
     ...(params.callerInputAuthorization ? { callerInputAuthorization: params.callerInputAuthorization } : {}),
   });
+  // The computer's connection acts for its own Account. Without a signed start only this answer of Home names the person.
+  if (requiresMachineAdmission && !params.callerInputAuthorization
+    && sessionTarget.rawSession.effectiveAccess?.capabilities.submitAgentInput === false) {
+    return { ok: false, code: 'admission_rejected', admissionResult: { status: 'rejected', code: 'session_access_forbidden' } };
+  }
   if (params.recovery && (!requiresMachineAdmission || executionRunRecipient)) {
     return { ok: false, code: 'admission_rejected', admissionResult: { status: 'rejected', code: 'session_input_invalid' } };
   }

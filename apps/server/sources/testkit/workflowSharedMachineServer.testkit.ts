@@ -54,6 +54,27 @@ export async function startWorkflowSharedMachineServer(input: Readonly<{ content
                 if (!result.run) throw new Error('shared_workflow_fixture_claim_unavailable');
                 return { runId: result.run.id, attempt: result.run.attempt, revision: result.run.revision };
             },
+            /** The computer's owner shares one of their Sessions there with the guest. */
+            shareSession: async (machineId: string, accessLevel: 'view' | 'edit') => {
+                const machine = server.machines.find(item => item.id === machineId);
+                if (!machine) throw new Error('unknown_shared_workflow_machine');
+                const { id: sessionId } = await db.session.create({ data: { accountId: server.accountId, tag: randomUUID(),
+                    encryptionMode: 'plain', metadataLayoutVersion: 1, metadata: JSON.stringify({ v: 1 }),
+                    ownerMetadata: JSON.stringify({ t: 'plain', v: { v: 1 } }), agentState: null } });
+                await db.session.update({ where: { id: sessionId }, data: { runtimeMachineTarget: { homeId: server.homeId,
+                    accountId: server.accountId, sessionId, machineId, installationId: machine.installationId } } });
+                await db.accessKey.create({ data: { accountId: server.accountId, machineId, sessionId, data: 'opaque' } });
+                await db.sessionGrant.create({ data: { principalKind: 'account', sessionId, accountId: guest.id, accessLevel,
+                    createdByAccountId: server.accountId } });
+                return sessionId;
+            },
+            /** A whole daemon announces this once its own parts are up; a test that assembles only some of them says it here. */
+            announceMessageDelivery: async (machineId: string) => {
+                await db.machine.update({ where: { id: machineId }, data: { operationProtocolCapabilitiesRevision: { increment: 1 },
+                    operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2, 3] },
+                        sessionMessageReply: { protocolVersions: [1] } } } });
+            },
+            countSessionMessages: (sessionId: string) => db.sessionPendingMessage.count({ where: { sessionId } }),
             revokeGuest: (machineId: string) => inTx(tx => removeMachineAccessGrantInTx(tx, {
                 actorAccountId: server.accountId, machineId, principal: { kind: 'account', accountId: guest.id },
             })),

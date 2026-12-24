@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
-import { afterEach, expect, it, onTestFailed, vi } from 'vitest';
+import { afterAll, afterEach, expect, it, onTestFailed, vi } from 'vitest';
 import {
     type AutomationAccountCurrentnessWitnessV1, type WorkflowDefinitionV1, type SessionTurnV1,
     SessionPendingEnqueueByMachineRequestV1Schema, SessionPendingEnqueueByMachineResponseV1Schema,
@@ -31,10 +31,12 @@ import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions/e
 import { createUnavailableActionTransportDeps } from '../../../../apps/cli/src/testkit/actionTransportDeps';
 import { createWorkflowRunStorageClient } from '../../../../apps/cli/src/daemon/workflows/workflowRunStorageClient';
 import { createProductionWorkflowRunCoordinator } from '../../../../apps/cli/src/daemon/workflows/production';
-import { createWorkflowAcceptedAuthorizationCurrentness } from '../../../../apps/cli/src/daemon/workflows/daemonRuntime';
+import { createProductionDaemonWorkflowRuntime, createWorkflowAcceptedAuthorizationCurrentness } from '../../../../apps/cli/src/daemon/workflows/daemonRuntime';
 import { resolveWorkflowSessionConversation } from '../../../../apps/cli/src/daemon/workflows/invocationRecoveryObserver';
 import { prepareWorkflowSessionRequester, runObservedWorkflowSessionStartup } from '../../../../apps/cli/src/daemon/workflows/workflowSessionStartup';
 import { createWorkflowRunMachineTransport } from '../../../../apps/cli/src/daemon/workflows/workflowMachineTransport';
+import { pluginReloadController } from '../../../../apps/cli/src/plugins/runtime/reload/singleton';
+import { resolveExecutablePluginRuntimeRegistry } from '../../../../apps/cli/src/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { RpcHandlerManager } from '../../../../apps/cli/src/api/rpc/RpcHandlerManager';
 import { registerActionOperationRpcHandlers } from '../../../../apps/cli/src/daemon/actionOperations/actionOperationRpcHandlers';
 import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
@@ -67,7 +69,7 @@ vi.mock('../../../../apps/cli/src/configuration', async importOriginal => {
     }) };
 });
 
-type Machine = Readonly<{ id: string; installationId: string; keys: tweetnacl.SignKeyPair }>;
+type Machine = Readonly<{ id: string; installationId: string; keys: tweetnacl.SignKeyPair; token: string }>;
 interface SharedServer {
     readonly accountId: string;
     readonly custodianAccountId: string;
@@ -81,6 +83,9 @@ interface SharedServer {
     publisherHeader(input: { machineId: string; path: string; body: unknown }): string;
     claimGuestRun(machineId: string): Promise<{ runId: string; attempt: number; revision: number }>;
     revokeGuest(machineId: string): Promise<unknown>;
+    shareSession(machineId: string, accessLevel: 'view' | 'edit'): Promise<string>;
+    announceMessageDelivery(machineId: string): Promise<void>;
+    countSessionMessages(sessionId: string): Promise<number>;
     readEffects(): Promise<{ runs: Array<{ id: string; accountId: string; state: string; errorCode: string | null }>;
         sessions: Array<{ id: string; accountId: string }>;
         keyRecipients: Array<{ runId: string; recipientAccountId: string }> }>;
@@ -95,6 +100,7 @@ afterEach(async () => {
     for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
     localConfiguration.paths = {};
 });
+afterAll(async () => { await pluginReloadController.shutdown(); });
 
 it('settles a scheduled occurrence whose pre-save custody retired during reconnect before the late save committed', async () => {
     const f = await fixture();
@@ -617,4 +623,99 @@ it('runs a guest private Session on a shared Machine; revocation stops the next 
         await expect(axios.get(`${f.server.baseUrl}/v2/sessions/${childId}`, { headers: { Authorization: `Bearer ${token}` } }))
             .rejects.toMatchObject({ response: { status: 404 } });
     }
+});
+
+it.each([['Can steer', 'edit'], ['Can view', 'view']] as const)(
+    'sends a message from a scheduled Run and from "Run now" as a guest with %s may', async (_access, level) => {
+    const f = await fixture();
+    const { home, serverId } = await prepareDaemonHome(f);
+    // The coordinator looks at the Run's folder through the daemon's plugin runtime.
+    const pluginRuntime = await pluginReloadController.acquireRuntimeRegistry({ resolveRuntimeRegistry: () =>
+        resolveExecutablePluginRuntimeRegistry({ pluginIds: ['happier.agent.claude'] }) });
+    await pluginRuntime.release();
+    const attribution = { serverId, accountId: f.server.guest.accountId,
+        machineId: f.machine.id, installationId: f.machine.installationId };
+    const sessionId = await f.server.shareSession(f.machine.id, level);
+    const definition = { version: 1, inputs: [], defaults: f.definition.defaults, blocks: [{ kind: 'action', id: 'send',
+        actionId: 'session.message.send', input: { sessionId: { kind: 'literal', value: sessionId },
+            message: { kind: 'literal', value: 'From the guest Workflow' } } }] } satisfies WorkflowDefinitionV1;
+    const actions = createCliWorkflowTriggerActions({ credentials: f.credentials, serverHttpBaseUrl: f.server.baseUrl,
+        resolveWorkflow: async () => ({ definition }),
+        workflowRequesterCustody: {
+            retain: async ({ scopeId, automationId }) => {
+                await retainWorkflowRequesterCredentials({ happyHomeDir: home, scopeId, ...(automationId ? { automationId } : {}),
+                    credentials: f.credentials, attribution, homeServerIdentityId: f.server.homeId });
+            },
+            retire: async () => {},
+        } });
+    // A few seconds ahead: the Home gives out a Run only once it is due.
+    const dueAt = Date.now() + 5_000;
+    const saved = await actions.add({ target: { kind: 'inline', definition },
+        project: { machineId: f.machine.id, directory: f.directory }, trigger: { kind: 'schedule', enabled: true,
+            schedule: { kind: 'once', scheduledAt: dueAt } } });
+    const scheduleWorkerPath = '../../../../apps/server/sources/app/automations/automationScheduleWorker';
+    const scheduler = await import(scheduleWorkerPath) as { runAutomationScheduleWorkerPass(input: { now: Date }): Promise<{ progressed: boolean }> };
+    await runWithServerHttpBaseUrl(f.server.baseUrl, async () => {
+        // The computer is signed in as its owner. Only its daemon composition is assembled here; Home, the connection,
+        // the claim, the kept guest sign-in, the coordinator and the message Action are the real ones.
+        const machine = new ApiMachineClient(f.machine.token, { id: f.machine.id, encryptionMode: 'plain', metadata: null,
+            metadataVersion: 0, daemonState: null, daemonStateVersion: 0, dataEncryptionKey: 'plain' });
+        cleanups.push(() => machine.shutdown());
+        const online = new Promise<void>(resolve => { machine.onConnectionStateChange(state => { if (state.phase === 'online') resolve(); }); });
+        const receiver = new RpcHandlerManager({ scopePrefix: f.machine.id, encryptionMode: 'plain', logger: () => {} });
+        const worker = startAutomationWorker({ token: f.server.token, credentials: { token: f.server.token, encryption: null },
+            machineId: f.machine.id, requesterHomeServerIdentityId: f.server.homeId,
+            requesterWorkAttributionV1: { ...attribution, accountId: f.server.accountId },
+            env: { ...process.env, HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1' },
+            coordinateWorkflowRun: async (claim, requester) => {
+                if (!requester) throw new Error('worker_requester_custody_missing');
+                const transport = createWorkflowRunMachineTransport({ runId: claim.runId, credentials: requester.credentials,
+                    requesterWorkAttributionV1: requester.attribution, machineAdmission: claim.machineAdmission,
+                    boundary: { serverId, serverHttpBaseUrl: f.server.baseUrl, happyHomeDir: home,
+                        getObservedServerIdentityId: () => f.server.homeId }, isCurrent: async () => true,
+                    transport: { machineId: f.machine.id, invoke: (method, input, options) => receiver.invokeLocal(method, input, options) } });
+                try {
+                    await f.server.announceMessageDelivery(f.machine.id);
+                    const savedSecretOperationContext = await transport.resolveSavedSecretOperationContext();
+                    if (!savedSecretOperationContext) throw new Error('guest_settings_unavailable');
+                    return await createProductionDaemonWorkflowRuntime({ credentials: requester.credentials,
+                        accountId: requester.attribution.accountId, serverId }).createCoordinatorForMachine({
+                        machineId: f.machine.id, serverIdentityId: f.server.homeId, savedSecretOperationContext,
+                        installationIdentity: { installationId: f.machine.installationId, privateKey: f.machine.keys.secretKey },
+                        requesterWorkAttributionV1: requester.attribution,
+                        machineAdmissionTransport: (request, options) => machine.enqueueSessionPendingByMachine(request, options),
+                        machineActionDirectTargetTransport: transport.transport, runActionOperation: transport.runActionOperation,
+                        resolveActionRequesterContext: transport.resolveActionRequesterContext })(claim);
+                } finally { await transport.dispose(); }
+            } });
+        cleanups.push(async () => worker.stop());
+        machine.onUpdate(update => {
+            if (update.body.t !== 'automation-run-updated') return false;
+            worker.handleServerUpdate(update);
+            return true;
+        });
+        machine.connect();
+        await online;
+        const seen = new Set<string>();
+        for (const [road, fire] of [
+            ['schedule', async () => {
+                await new Promise(resolve => setTimeout(resolve, Math.max(0, dueAt - Date.now()) + 1));
+                expect(await scheduler.runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ progressed: true });
+            }],
+            ['Run now', () => actions.runNow({ automationId: saved.set.automationId })],
+        ] as const) {
+            const before = await f.server.countSessionMessages(sessionId);
+            await fire();
+            const fired = async () => (await f.server.readEffects()).runs.filter(run => !seen.has(run.id));
+            await expect.poll(async () => (await fired()).map(run => ['succeeded', 'failed', 'interrupted'].includes(run.state)),
+                { timeout: 20_000 }).toEqual([true]);
+            const [run] = await fired();
+            seen.add(run!.id);
+            // The refusal is what the guest reads on their Run: ask the Session's owner for "Can steer".
+            expect.soft({ road, accountId: run!.accountId, state: run!.state, reason: run!.errorCode,
+                messages: await f.server.countSessionMessages(sessionId) - before }).toEqual({ road, accountId: f.server.guest.accountId,
+                ...(level === 'edit' ? { state: 'succeeded', reason: null, messages: 1 }
+                    : { state: 'interrupted', reason: 'session_access_forbidden', messages: 0 }) });
+        }
+    });
 });
