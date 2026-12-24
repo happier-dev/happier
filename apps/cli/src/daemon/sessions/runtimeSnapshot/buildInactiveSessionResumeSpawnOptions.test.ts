@@ -15,6 +15,8 @@ import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixtu
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 
 import { buildInactiveSessionResumeSpawnOptions, resolveSessionPersistedRuntimeIdentity } from './buildInactiveSessionResumeSpawnOptions';
+import { partitionProviderSessionArgs } from '@/cli/providerSessionArgPartition';
+import { buildHappySessionControlArgs } from '@/daemon/sessionSpawnArgs';
 import { resolvePreparedSessionDirectory } from '@/daemon/startup/resolvePreparedSessionDirectory';
 import { executeNativeSessionDirectoryPreparation } from '@/rpc/handlers/fileSystem/sessionDirectoryEffect';
 
@@ -46,6 +48,21 @@ afterAll(async () => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe('buildInactiveSessionResumeSpawnOptions', () => {
+  it('starts a released 0.2 Codex Session in which no permission mode was ever chosen', () => {
+    // As CLI 0.2.28 stores it: the mode it started with, and zero for "never chosen".
+    const options = buildInactiveSessionResumeSpawnOptions({
+      sessionId: 'released-codex',
+      rawSession: {},
+      metadata: { machineId: 'machine-1', path: '/workspace/project', flavor: 'codex', codexSessionId: 'thread-1',
+        codexBackendMode: 'appServer', startedBy: 'daemon', permissionMode: 'default', permissionModeUpdatedAt: 0 },
+    });
+    if (!options) throw new Error('Released Codex Session was refused before its runner');
+
+    expect(partitionProviderSessionArgs({
+      args: ['codex', ...buildHappySessionControlArgs(options)], providerSubcommand: 'codex',
+    })).toMatchObject({ existingSessionId: 'released-codex', permissionMode: 'default', permissionModeUpdatedAt: 0 });
+  });
+
   it.each(['row_intent', 'metadata_intent', 'both_intent'] as const)(
     'resumes an inactive separate-user home through native directory preparation (%s)', async carrier => {
       const root = await mkdtemp(join(tmpdir(), 'happier-inactive-home-intent-'));

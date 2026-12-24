@@ -47,6 +47,28 @@ describe('partitionProviderSessionArgs', () => {
     }
   });
 
+  it.each([
+    ['--permission-mode-updated-at', 'permissionModeUpdatedAt'],
+    ['--agent-mode-updated-at', 'sessionModeUpdatedAt'],
+    ['--model-updated-at', 'modelUpdatedAt'],
+  ] as const)('reads zero in %s as never chosen and refuses what is no time', (flag, field) => {
+    expect(partitionProviderSessionArgs({ args: ['codex', flag, '0'], providerSubcommand: 'codex' })[field]).toBe(0);
+
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((code?: string | number | null): never => {
+      throw new Error(`exit:${code ?? 0}`);
+    });
+    try {
+      for (const value of ['', '-1', 'soon']) {
+        expect(() => partitionProviderSessionArgs({ args: ['codex', `${flag}=${value}`], providerSubcommand: 'codex' }))
+          .toThrow('exit:1');
+      }
+    } finally {
+      errorSpy.mockRestore();
+      exitSpy.mockRestore();
+    }
+  });
+
   it('presents the cross-provider permission vocabulary when input is invalid', () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation((code?: string | number | null): never => {

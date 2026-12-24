@@ -143,10 +143,11 @@ function readRequiredNext(args: readonly string[], index: number, flag: string, 
   return next;
 }
 
-function parsePositiveTimestamp(raw: string, flag: string): number {
+function parseSessionControlTimestamp(raw: string, flag: string): number {
   const parsedAt = Number(raw);
-  if (!Number.isFinite(parsedAt) || parsedAt <= 0) {
-    console.error(chalk.red(`Invalid ${flag} value: ${raw}. Expected a positive number (unix ms)`));
+  // A stored session control has zero until somebody first chooses it, as released 0.2 writes it.
+  if (!raw.trim() || !Number.isFinite(parsedAt) || parsedAt < 0) {
+    console.error(chalk.red(`Invalid ${flag} value: ${raw}. Expected a non-negative number (unix ms)`));
     process.exit(1);
   }
   return Math.floor(parsedAt);
@@ -361,7 +362,7 @@ export function partitionProviderSessionArgs(
     if (flag === '--permission-mode-updated-at') {
       const raw = equalsValue ?? readRequiredNext(input, i, '--permission-mode-updated-at', 'unix ms timestamp');
       if (!equalsValue) i += 1;
-      permissionModeUpdatedAt = parsePositiveTimestamp(raw, '--permission-mode-updated-at');
+      permissionModeUpdatedAt = parseSessionControlTimestamp(raw, '--permission-mode-updated-at');
       continue;
     }
 
@@ -380,7 +381,7 @@ export function partitionProviderSessionArgs(
     if (flag === '--agent-mode-updated-at') {
       const raw = equalsValue ?? readRequiredNext(input, i, '--agent-mode-updated-at', 'unix ms timestamp');
       if (!equalsValue) i += 1;
-      sessionModeUpdatedAt = parsePositiveTimestamp(raw, '--agent-mode-updated-at');
+      sessionModeUpdatedAt = parseSessionControlTimestamp(raw, '--agent-mode-updated-at');
       continue;
     }
 
@@ -405,7 +406,7 @@ export function partitionProviderSessionArgs(
     if (flag === '--model-updated-at') {
       const raw = equalsValue ?? readRequiredNext(input, i, '--model-updated-at', 'unix ms timestamp');
       if (!equalsValue) i += 1;
-      modelUpdatedAt = parsePositiveTimestamp(raw, '--model-updated-at');
+      modelUpdatedAt = parseSessionControlTimestamp(raw, '--model-updated-at');
       continue;
     }
 
