@@ -91,6 +91,18 @@ it('keeps the settled QR scannable if glyph preparation fails on a browser that 
     await screen.unmount();
 });
 
+it.each([true, false])('draws the finished code over the waiting digits on a still canvas (reduced motion: %s)', async (reducedMotion) => {
+    const browser = canvasBoundary(false);
+    const props = { size: 240, theme: 'light', reducedMotion, pairing: true, machines: [] } satisfies PairingQrMomentCanvasProps;
+    const screen = await renderScreen(<WebCanvas {...props} scene={{ kind: 'making' }} />, browser);
+    await flush();
+    browser.qrDraws.mockClear();
+    await screen.update(<WebCanvas {...props} scene={{ kind: 'assemble', link: 'happier://pair/example', atMs: performance.now() }} />);
+    await flush();
+    expect(browser.qrDraws).toHaveBeenCalled();
+    await screen.unmount();
+});
+
 describe.each([['web', WebCanvas], ['native', NativeCanvas]] as const)('%s pairing moment lifetime', (_platform, Canvas) => {
     it('does not schedule display frames in a retained inactive pane', async () => {
         const browser = canvasBoundary(true);

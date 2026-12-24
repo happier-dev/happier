@@ -456,6 +456,9 @@ export const GlyphSurface = React.memo(function GlyphSurface({
             && lastPaint.readiness === readiness
             && expectedTarget.width === pixelWidth
             && expectedTarget.height === pixelHeight) {
+            // The glyphs are unchanged, but what the caller draws around them may not be.
+            lastPaintRef.current = { ...lastPaint, scene, seconds, digitSeconds };
+            onWebPaintRef.current?.(expectedTarget);
             return;
         }
         let target: HTMLCanvasElement | null = null;
