@@ -1,4 +1,5 @@
 import type { ForwardManagedPluginWebhookOperation } from '@/app/api/socket/managedPluginWebhookDispatcher';
+import { readRetentionDomainDefinitions } from '@/app/retention/config/retentionDomains';
 import type { RetentionPolicy } from '@/app/retention/config/retentionPolicyTypes';
 
 import { resolveSweepLimitTable } from './retentionTierBatches';
@@ -32,6 +33,8 @@ export async function runRetentionSweep(params: {
     const readClockMs = params.readClockMs ?? Date.now;
     const registry = createRetentionRuleRegistry(resolveSweepLimitTable(params.env), params.forwardManagedPluginWebhook)
         .filter(rule => params.scheduled || !rule.scheduledMaintenance);
+    const standingWindowRuleIds = new Set<string>(readRetentionDomainDefinitions()
+        .filter(definition => definition.runsWhenGlobalPolicyIsDisabled).map(definition => definition.id));
     const byRule: Record<string, number> = {};
     const details: Record<string, {
         deleted: number;
@@ -76,11 +79,14 @@ export async function runRetentionSweep(params: {
             if (readClockMs() >= deadline) break;
 
             const batchLimit = Math.max(1, Math.min(params.policy.batchSize, remainingDeletes));
+            // Only an explicit preview holds back what a Home deletes on its own: expired rows, and
+            // records of domains that keep their window while automatic deletion is off.
             const enforceExpiry = params.scheduled && rule.intrinsicExpiry && (!params.policy.dryRun || params.policy.dryRunByDefault);
+            const enforceStandingWindow = params.scheduled && params.policy.dryRunByDefault && standingWindowRuleIds.has(rule.id);
             const result = await rule.run({
                 policy: params.policy,
                 batchSize: rule.scheduledMaintenance ? Math.min(batchLimit, remainingCandidates) : batchLimit,
-                dryRun: !rule.scheduledMaintenance && !enforceExpiry && params.policy.dryRun,
+                dryRun: !rule.scheduledMaintenance && !enforceExpiry && !enforceStandingWindow && params.policy.dryRun,
                 maxDeletesPerRulePerRun: batchLimit,
                 maxCandidatesPerRulePerRun: Math.min(params.policy.batchSize, remainingCandidates),
                 shouldContinue: () => readClockMs() < deadline,

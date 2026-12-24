@@ -54,11 +54,25 @@ describe("publicShareAccessLogs retention", () => {
             select: { id: true },
         });
 
-        const result = await runRetentionSweep({ policy, now });
+        const result = await runRetentionSweep({ policy, now, scheduled: true });
 
         expect(result.byRule.publicShareAccessLogs).toBe(1);
         expect(await db.publicShareAccessLog.findMany({ select: { id: true } })).toEqual([retained]);
         expect(await db.publicShareAccessLog.findUnique({ where: { id: expired.id } })).toBeNull();
+    });
+
+    it("only previews the deletion when the operator asks for a preview", async () => {
+        const now = new Date("2026-11-15T12:00:00.000Z");
+        const policy = readRetentionPolicyFromEnv({ HAPPIER_SERVER_RETENTION__DRY_RUN: "1" });
+        const share = await createPublicSessionShare("public-share-log-preview");
+        await db.publicShareAccessLog.create({
+            data: { publicShareId: share.id, accessedAt: new Date(now.getTime() - 91 * DAY_MS) },
+        });
+
+        const result = await runRetentionSweep({ policy, now, scheduled: true });
+
+        expect(result.byRule.publicShareAccessLogs).toBe(1);
+        expect(await db.publicShareAccessLog.count()).toBe(1);
     });
 
     it("keeps every access log when the operator selects keep_forever", async () => {
