@@ -122,12 +122,18 @@ describe('Certificate first setup', () => {
         expect(screen.findByTestId(`${SHEET}.continue`)?.props.disabled).toBe(true);
         expect(screen.getTextContent()).toContain('homeGovernance.certificate.setupTrustNeedsSingleAddress');
         await act(async () => { screen.changeTextByTestId(`${SHEET}.trust.proxies.item.0`, '10.20.0.4'); });
-        const trust = screen.findByTestId(`${SHEET}.trust.forwarded-trust`);
-        expect(trust?.props.value).toBe(false);
-        // An address alone is not enough: with forwarded certificates off the gateway cannot sign anyone in.
+        // Naming the gateway is the yes to its certificates: nothing else to turn on.
+        const trust = () => screen.findByTestId(`${SHEET}.trust.forwarded-trust`)?.props;
+        expect(trust()?.value).toBe(true);
+        expect(screen.findByTestId(`${SHEET}.continue`)?.props.disabled).not.toBe(true);
+        // Turned off by hand it stays off, also while the address is edited, and the step says what is missing.
+        await act(async () => { trust()?.onValueChange(false); });
+        await act(async () => { screen.changeTextByTestId(`${SHEET}.trust.proxies.item.0`, '10.20.0.5'); });
+        await act(async () => { screen.changeTextByTestId(`${SHEET}.trust.proxies.item.0`, '10.20.0.4'); });
+        expect(trust()?.value).toBe(false);
         expect(screen.findByTestId(`${SHEET}.continue`)?.props.disabled).toBe(true);
         expect(screen.getTextContent()).toContain('homeGovernance.certificate.setupTrustNeedsForwarded(choice=homeGovernance.certificate.forwardedTrustChoice)');
-        await act(async () => { trust?.props.onValueChange(true); });
+        await act(async () => { trust()?.onValueChange(true); });
         expect(screen.findByTestId(`${SHEET}.continue`)?.props.disabled).not.toBe(true);
         await screen.pressByTestIdAsync(`${SHEET}.continue`);
 

@@ -204,7 +204,13 @@ function GatewayTrustPart(props: SectionProps) {
                         monospace
                         values={proxyList}
                         disabled={!canWrite(editor, proxiesEntry)}
-                        onChange={(next) => editor.stage(proxiesEntry.key, stageTrustedProxies(proxiesEntry, next))}
+                        onChange={(next) => {
+                            editor.stage(proxiesEntry.key, stageTrustedProxies(proxiesEntry, next));
+                            // Naming the first gateway is the yes to its certificates; the switch below still turns it off.
+                            if (trust && canWrite(editor, trust) && !proxyList.some((address) => address.trim()) && next.some((address) => address.trim())) {
+                                editor.stage(trust.key, stagedBoolean(trust, true));
+                            }
+                        }}
                         itemLabel={() => t('homeGovernance.certificate.proxyAddress')}
                         removeLabel={() => t('homeGovernance.certificate.removeAddress')}
                         addLabel={t('homeGovernance.certificate.addAddress')}
