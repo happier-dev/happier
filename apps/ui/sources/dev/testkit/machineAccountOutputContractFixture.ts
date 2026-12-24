@@ -236,10 +236,10 @@ export async function executeManagedAccountPowerOutputScenario(
     const mode = await content.resolveAccountMode();
     credential = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ref: selected, authenticationModeId: 'token',
         revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationRevision: 'selected-config',
-        content: content.seal('credential', mode, { v: 1, values: { token: secret } }), metadata: { scopes: [] } });
+        content: await content.seal('credential', mode, { v: 1, values: { token: secret } }), metadata: { scopes: [] } });
     configuration = QualifiedConnectedAccountConfigurationSnapshotV4Schema.parse({ target: { kind: 'account', ref: selected },
         authenticationModeId: 'token', revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
-        configurationRevision: 'selected-config', configurationContent: content.seal('configuration', mode, {
+        configurationRevision: 'selected-config', configurationContent: await content.seal('configuration', mode, {
             values: { teamId: 'team_one', projectId: 'prj_one' }, secretRefs: {},
         }) });
     const { readPluginAccountAvailability, replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');

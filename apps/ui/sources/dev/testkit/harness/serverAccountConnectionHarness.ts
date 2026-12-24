@@ -1,3 +1,4 @@
+import { createEmptyActionAutomationIndexHttpResponse } from '../fixtures/actionAutomationIndex';
 import { vi } from 'vitest';
 import { resolveSocketIoBoundaryHomeUrl } from '../mocks/socketIo';
 import { parseToken } from '@/utils/auth/parseToken';
@@ -368,7 +369,8 @@ export async function restoreServerAccountForTest(params: Readonly<{
         }
         const probe = params.requestOwnsReachabilityProbes ? null : createServerAccountConnectionProbeHttpResponse(requestUrl.pathname);
         if (probe) return probe;
-        return await params.request?.(url, init) ?? undefined;
+        const answer = await params.request?.(url, init);
+        return (!answer || answer.status === 404 ? createEmptyActionAutomationIndexHttpResponse(requestUrl.pathname) : null) ?? answer ?? undefined;
     }, { preferExactSnapshot: true });
     currentRuntimeFetchBoundary = requestBoundary;
     setRuntimeFetch(requestBoundary);

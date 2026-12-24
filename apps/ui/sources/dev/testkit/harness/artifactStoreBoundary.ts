@@ -21,6 +21,7 @@ import type { ArtifactsDomain } from '@/sync/store/domains/artifacts';
 
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
+import { createEmptyActionAutomationIndexHttpResponse } from '../fixtures/actionAutomationIndex';
 import { CoordinationMessageRefV1Schema, type CoordinationMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { ChangesResponseSchema, CurrentCursorResponseSchema, CursorGoneErrorSchema, type ChangeEntry } from '@happier-dev/protocol/changes';
 import { getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
@@ -675,7 +676,8 @@ export async function createPlainArtifactHomeFixture(serverUrl: string, options?
         requests.push({ path, method: init?.method ?? 'GET', ...(projection ? { projection } : {}) });
         const additional = await options?.handleRequest?.(path, init);
         if (additional) return additional;
-        return await boundary.handle(path, init) ?? json({ error: 'not_found' }, 404);
+        return createEmptyActionAutomationIndexHttpResponse(url.pathname) ?? await boundary.handle(path, init)
+            ?? json({ error: 'not_found' }, 404);
     });
     const previousState = storage.getState();
     const previousApplied = applied.getAppliedActiveServerSnapshot();

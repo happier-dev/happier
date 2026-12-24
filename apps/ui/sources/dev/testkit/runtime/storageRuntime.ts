@@ -360,6 +360,7 @@ export function createStorageModuleStub<TOverrides extends object>(
         useActiveServerAccountScope: () => readFixtureAccountLifetime?.()?.scope ?? null,
         useActiveServerAccountScopeLifetime: () => readFixtureAccountLifetime?.() ?? null,
         useSessionLastMobileSurface: () => null,
+        useSessionAcceptedWorkspaceRef: () => null,
         usePersistSessionLastMobileSurface: () => () => undefined,
         useSessionCompanionPreferenceSlot: () => ({ storageKey: null, stored: undefined }),
         useMutateSessionCompanionPreference: () => () => false,

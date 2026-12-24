@@ -81,7 +81,8 @@ export function installSessionFilesViewCommonModuleMocks(
         };
     });
 
-    vi.doMock('@/components/ui/layout/layout', () => ({
+    vi.doMock('@/components/ui/layout/layout', async (importOriginal) => ({
+        ...(await importOriginal<typeof import('@/components/ui/layout/layout')>()),
         layout: { maxWidth: 1024 },
     }));
 }

@@ -183,7 +183,8 @@ vi.mock('@/sync/domains/profiles/profileUtils', () => ({
     getBuiltInProfileDocumentation: () => null,
 }));
 
-vi.mock('@/sync/domains/permissions/permissionTypes', () => ({
+vi.mock('@/sync/domains/permissions/permissionTypes', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/sync/domains/permissions/permissionTypes')>()),
     normalizeProfileDefaultPermissionMode: <T,>(value: T) => value,
 }));
 

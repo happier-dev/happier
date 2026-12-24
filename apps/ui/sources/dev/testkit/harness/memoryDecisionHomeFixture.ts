@@ -24,7 +24,7 @@ export async function createMemoryDecisionHomeFixture(options: Readonly<{
   let decisionRefusal: 'memory_decision_disclosure_denied' | 'memory_decision_source_unavailable' | null = null;
   let coding: Extract<PromptLibraryRecordV1, { key: 'coding' }> = { key: 'coding', value: { v: 1, scope: { kind: 'coding' }, entries: [] } };
   let codingRevision = 1;
-  let source: ProjectSourceV1 = { id: 'qa-writable', revision: 1, name: 'QA Payments', createdByAccountId: 'artifact-account', audience: [], attachments: [],
+  let source: ProjectSourceV1 = { id: 'qa-writable', revision: 1, name: 'QA Payments', owner: { kind: 'account', accountId: 'artifact-account' }, createdByAccountId: 'artifact-account', audience: [], attachments: [],
     repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
       repository: { nameWithOwner: 'qa/payments', visibility: 'private' }, protocol: 'https' } };
   let sessionSource: ProjectSourceV1 = { ...source, id: 'qa-session', name: 'Core payments', attachments: [] };

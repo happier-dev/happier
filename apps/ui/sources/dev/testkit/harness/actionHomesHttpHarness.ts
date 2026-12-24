@@ -1,4 +1,5 @@
 // Restore/Sync also uses device record persistence; browser storage is a system boundary.
+import { createEmptyActionAutomationIndexHttpResponse } from '../fixtures/actionAutomationIndex';
 import 'fake-indexeddb/auto';
 import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
 import { getVitestNodeBuiltin } from '@/dev/vitestNodeBuiltins';
@@ -236,7 +237,8 @@ export async function serveAccountHomes(params: Readonly<{
         }
         const settingsResponse = settingsByHome.get(home)!.handle(url, init);
         if (settingsResponse) return settingsResponse;
-        return await route(request);
+        const answer = await route(request);
+        return (!answer || answer.status === 404 ? createEmptyActionAutomationIndexHttpResponse(target.pathname) : null) ?? answer;
     }, { preferExactSnapshot: true });
     setRuntimeFetch(homeFetch);
     let disposed = false;

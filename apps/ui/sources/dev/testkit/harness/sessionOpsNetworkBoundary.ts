@@ -1,3 +1,4 @@
+import { createEmptyActionAutomationIndexHttpResponse } from '../fixtures/actionAutomationIndex';
 import { vi } from 'vitest';
 import { resolveSocketIoBoundaryHomeUrl } from '../mocks/socketIo';
 import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -174,7 +175,7 @@ export async function installSessionOpsNetworkBoundary() {
             id: decodeURIComponent(url.pathname.slice('/v1/machines/'.length)), accountId,
         }) });
         if (/^\/v2\/sessions\/[^/]+$/.test(url.pathname)) return undefined;
-        return Response.json({ error: 'not_found' }, { status: 404 });
+        return createEmptyActionAutomationIndexHttpResponse(url.pathname) ?? Response.json({ error: 'not_found' }, { status: 404 });
     }, { preferExactSnapshot: true });
     setRuntimeFetch(runtimeFetchBoundary);
     return {
