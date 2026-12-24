@@ -206,6 +206,10 @@ function mapFinalizeErrorToMessage(code: string): string {
             return t('errors.oauthStateMismatch');
         case 'home-link-provisioning-failed':
             return t('errors.operationFailed');
+        case 'provider-already-linked':
+            return t('settingsAccount.certificateElsewhereSummary');
+        case 'not-eligible':
+            return t('settingsAccount.accountServiceOAuth.errors.notAllowed.body');
         default:
             return t('errors.tokenExchangeFailed');
     }

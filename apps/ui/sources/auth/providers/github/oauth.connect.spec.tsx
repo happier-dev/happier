@@ -337,6 +337,27 @@ describe('/oauth/[provider] (connect flow)', () => {
 
     });
 
+    it.each([
+        [409, 'provider-already-linked', 'Already connected to another account. Nothing was changed.'],
+        [403, 'not-eligible', 'The sign-in worked, but this account isn’t among the allowed ones. Ask the administrator to allow it, or start again with another account.'],
+    ])('says why a signed-in person can not add the account they chose (%s %s)', async (status, error, sentence) => {
+        setAuthenticated();
+        replaceSpy.mockReset();
+        modal.alert.mockClear();
+        setPendingExternalConnectState({ provider: 'github', returnTo: '/friends' });
+        localSearchParamsMock.mockReturnValue({ provider: 'github', flow: 'connect', status: 'connected', username: 'octocat', pending: 'p1' });
+        stubFetch(async (url) => {
+            if (url.endsWith('/v1/connect/external/github/finalize')) return { ok: false, status, body: { error, provider: 'github' } };
+            throw new Error(`Unexpected fetch: ${url}`);
+        });
+
+        await runWithOAuthScreen(async () => {
+            await flushOAuthEffects();
+            expect(modal.alert).toHaveBeenCalledWith('Error', sentence);
+            expect(replaceSpy).toHaveBeenCalledWith('/friends');
+        });
+    });
+
     it('re-prompts when the chosen username is taken', async () => {
         setAuthenticated();
         replaceSpy.mockReset();
