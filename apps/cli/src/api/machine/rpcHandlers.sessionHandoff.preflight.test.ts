@@ -26,7 +26,7 @@ import type { RpcHandlerContext } from '@/api/rpc/types';
 import { prepareRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { createTrackedSessionHandoffCoordinator } from '@/daemon/actionOperations/createTrackedSessionHandoffCoordinator';
 import { createWorkspaceSyncHandoffAdapter } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
-import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { logger } from '@/ui/logger';
 
 const filesystem = vi.hoisted(() => ({ root: '' }));
@@ -75,7 +75,7 @@ describe('installed source handoff preflight', () => {
     expect(loadLocalSessionMetadata).not.toHaveBeenCalled();
   });
 
-  it('negotiates both V3 peers and returns missing target state before source stop', async () => {
+  it('asks the source for V3 and the target for its state, and returns missing target state before source stop', async () => {
     filesystem.root = await mkdtemp(join(tmpdir(), 'happier-installed-handoff-preflight-'));
     let stopped = false;
     const visited: string[] = [];
@@ -109,7 +109,6 @@ describe('installed source handoff preflight', () => {
       .toMatchObject({ ok: false, errorCode: 'existing_session_state_unavailable' });
     expect(stopped).toBe(false);
     expect(visited).toContain(`source:${RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET}`);
-    expect(visited).toContain(`target:${RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET}`);
     expect(visited).toContain(`target:${RPC_METHODS.DAEMON_SESSION_HANDOFF_EXISTING_STATE_CHECK_V3}`);
   });
 
@@ -120,7 +119,7 @@ describe('installed source handoff preflight', () => {
     ['target', 'native-refusal'],
     ['target', 'requester-refusal'],
     ['target', 'peer-refusal'],
-    ['target', 'unsupported-peer'],
+    ['source', 'unsupported-peer'],
     ['target', 'missing-target-method'],
     ['target', 'cancelled'],
   ] as const)('admits a tracked existing-state move to %s once before %s', async (targetMachineId, outcome) => {
@@ -275,12 +274,11 @@ describe('installed source handoff preflight', () => {
       expect(events).not.toContain('prepare');
       return;
     }
-    const skipsNative = outcome === 'peer-refusal' || outcome === 'unsupported-peer';
-    expect(events).toEqual(['capability:source', ...(targetMachineId === 'target' ? ['capability:target'] : []),
-      ...(skipsNative ? [] : [`native:${targetMachineId}`]),
+    // Both reads start together; the target's state check also answers whether it supports the move.
+    expect(events).toEqual(['capability:source', `native:${targetMachineId}`,
       ...(outcome === 'prepare' ? ['stop', 'prepare'] : []),
     ]);
-    expect(visitedModes).toEqual(skipsNative ? [] : ['direct']);
+    expect(visitedModes).toEqual(['direct']);
     if (requesterContext) expect(readCredentials).not.toHaveBeenCalled();
   });
 
@@ -316,6 +314,10 @@ describe('installed source handoff preflight', () => {
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
         handoffPreflight: { rootRequestId: root.binding.requestId, rootRequestEnvelopeDigest: root.binding.requestEnvelopeDigest } } } };
     });
+    // Sealing first reads the requester Account's current encryption state from Home.
+    const currentness = createAccountEncryptionCurrentnessRequestFixture({ token: 'member-token', encryption: { type: 'legacy', secret } });
+    vi.spyOn(axios, 'get').mockImplementation(currentness);
+    vi.spyOn(axios, 'request').mockImplementation(currentness);
     const targetCalls: unknown[] = [];
     const preflight = createSessionHandoffPreflightMachineRpc({
       callMachine: async input => { targetCalls.push(input.externalAction?.context.externalActionExecutionAuthorization?.token);
