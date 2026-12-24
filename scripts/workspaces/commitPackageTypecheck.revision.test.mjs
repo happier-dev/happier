@@ -73,3 +73,45 @@ test('named app replay keeps preparation and compiler on its tree while the live
   const rows = (await readFile(observations, 'utf8')).trim().split('\n').map(JSON.parse);
   assert.deepEqual(rows[1], { graph: 'second', declarations: 'second', compiler: 'second', tree: git('rev-parse', `${second}^{tree}`) });
 });
+
+test('an app replay also reports an error only its build compiler sees', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-build-replay-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const repo = join(root, 'repo');
+  await mkdir(repo);
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const write = async (path, content) => {
+    await mkdir(dirname(join(repo, path)), { recursive: true });
+    await writeFile(join(repo, path), content);
+  };
+  git('init', '--quiet');
+  git('config', 'user.name', 'Revision Test');
+  git('config', 'user.email', 'revision@example.invalid');
+  await write('package.json', '{}');
+  await write('apps/cli/package.json', JSON.stringify({ name: '@fixture/cli', scripts: {
+    'typecheck:source:finite': 'node ../../scripts/workspaces/runTypeScriptCli.mjs --project tsconfig.source.json',
+  } }));
+  await write('apps/cli/tsconfig.build.json', '{}');
+  await write('apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs',
+    "import { mkdirSync } from 'node:fs'; mkdirSync('node_modules', { recursive: true });");
+  // The compiler process is the boundary: both programs see one error, only the build's compiler sees the other.
+  await write('scripts/workspaces/runTypeScriptCli.mjs', `
+    console.log("src/both.ts(1,1): error TS2322: seen by both programs.");
+    if (process.argv.includes('tsconfig.build.json') && process.env.HAPPIER_TYPESCRIPT_COMPILER === 'microsoft') {
+      console.log("src/build.ts(2,3): error TS7056: seen by the build only.");
+    }
+    process.exitCode = 2;
+  `);
+  git('add', '.');
+  git('commit', '--quiet', '-m', 'first');
+  const revision = git('rev-parse', 'HEAD');
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL('./commitPackageTypecheck.mjs', import.meta.url)), '--compiler-admitted'], {
+    cwd: repo, encoding: 'utf8', env: { ...process.env,
+      HAPPIER_COMMIT_TYPECHECK_DIR: join(root, 'state'), HAPPIER_COMMIT_TYPECHECK_REPO: repo,
+      HAPPIER_COMMIT_TYPECHECK_REQUEST: JSON.stringify([{ label: 'head', base: revision, tree: revision, scope: 'apps/cli' }]),
+    },
+  });
+  const output = result.stdout + result.stderr;
+  assert.equal(output.match(/src\/build\.ts/gu)?.length, 1, output);
+  assert.equal(output.match(/src\/both\.ts/gu)?.length, 1, output);
+});

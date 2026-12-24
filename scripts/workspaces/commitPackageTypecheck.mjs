@@ -439,15 +439,39 @@ function compileApp(worktree, dir, env) {
       ...(rows ? {} : appCompilerFailure(partitions, { stdout, stderr }, env)) };
   });
 }
-const compileScope = (worktree, dir, env) => (isAppScope(dir) ? compileApp : compilePackage)(worktree, dir, env);
+/**
+ * An app with its own build project is also compiled as its build does: that project's files only, by
+ * the Microsoft compiler, emitting declarations. The source partitions load test and browser types
+ * and may use another compiler, so they missed nine errors that stopped the CLI build (2026-12-23).
+ * Only what the source partitions did not report is added.
+ */
+function compileAppBuild(worktree, dir, env) {
+  const checked = compileApp(worktree, dir, env);
+  const cwd = join(worktree, dir);
+  if (!checked.rows || !existsSync(join(cwd, 'tsconfig.build.json'))) return checked;
+  const started = Date.now();
+  const outDir = mkdtempSync(join(env.TMPDIR || tmpdir(), 'happier-app-build-'));
+  try {
+    const built = runPackageCompiler(worktree, cwd, ['-p', 'tsconfig.build.json', '--noEmit', 'false', '--emitDeclarationOnly',
+      '--singleThreaded', '--outDir', outDir], { ...env, HAPPIER_TYPESCRIPT_COMPILER: 'microsoft' });
+    const buildMs = Date.now() - started;
+    if (!built.rows) return { ...built, ms: checked.ms + buildMs };
+    // The two compilers can word one error differently, so its place and code identify it.
+    const place = ({ file, line, column, code }) => `${file}:${line}:${column}:${code}`;
+    const known = new Set(checked.rows.map(place));
+    return { ...checked, rows: [...checked.rows, ...built.rows.filter(row => !known.has(place(row)))], ms: checked.ms + buildMs };
+  } finally { rmSync(outDir, { recursive: true, force: true }); }
+}
+const compileScope = (worktree, dir, env) => (isAppScope(dir) ? compileAppBuild : compilePackage)(worktree, dir, env);
 
 // Package rows include declaration emit and exclude failed declaration preparation. Older
 // cached package rows may contain resulting diagnostics, so they cannot be used for attribution.
 // The Server and UI programs can both resolve the installed Prisma types.
 // Discard rows recorded before schema-only moves refreshed those inputs.
+// CLI rows include its build program; rows recorded without it cannot show who brought a build error.
 const resultCachePath = (state, treeId, dir, env = process.env) => {
   const suffix = dir === 'apps/server' || dir === 'apps/ui' ? '.prepared-prisma'
-    : isAppScope(dir) ? '' : '.prepared-declarations';
+    : dir === 'apps/cli' ? '.with-build' : isAppScope(dir) ? '' : '.prepared-declarations';
   const compiler = env?.HAPPIER_TYPESCRIPT_COMPILER === 'microsoft' ? '.microsoft' : '';
   return join(state, 'results', treeId, `${dir.replaceAll('/', '__')}${suffix}${compiler}.json`);
 };

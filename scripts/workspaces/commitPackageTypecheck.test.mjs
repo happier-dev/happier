@@ -4930,7 +4930,7 @@ test('rolling CLI publishes the newest current diagnostics while its historical 
   const clean = dirs => new Map(dirs.map(dir => [dir, []]));
   const options = { repo, env, log: () => {}, post: () => {} };
   assert.equal(await runRollingHeadBatches({ ...options, remoteForScope: () => async (_tree, dirs) => clean(dirs) }), 0);
-  await rm(join(state, 'results', tree(baseline), 'apps__cli.json'));
+  await rm(join(state, 'results', tree(baseline), 'apps__cli.with-build.json'));
   const file = 'apps/cli/src/index.ts';
   const older = await commit(file, 'export const value: number = "first";');
   const historyStarted = Promise.withResolvers();
@@ -5338,7 +5338,7 @@ test('rolling HEAD retries only the incomplete workspace on both sides of a glob
   const inherited = { file, line: 1, column: 7, code: 2322, text: 'Inherited diagnostic' };
   const missing = { file: '<global>', line: 0, column: 0, code: 6053, text: 'Missing generated declaration' };
   // A prior worker cached an incomplete comparison alongside its located rows.
-  const old = join(state, 'results', baseTree, 'apps__cli.json');
+  const old = join(state, 'results', baseTree, 'apps__cli.with-build.json');
   await mkdir(dirname(old), { recursive: true });
   await writeFile(old, JSON.stringify({ tree: baseTree, package: dir, rows: [missing, inherited] }));
   const requests = [];
