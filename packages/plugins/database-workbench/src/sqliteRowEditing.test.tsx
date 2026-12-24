@@ -164,3 +164,18 @@ it('changes a JSON value in its row, keeping its exact numbers and refusing text
         expect(read).toMatchObject({ ok: true, result: { rows: [{ cells: [{ type: 'json', value: readable.replace('free', 'team') }] }] } });
     });
 });
+
+it('closes the row it no longer shows when sorting moves that row to another page', async () => {
+    await withSqliteWorkbench(`
+        CREATE TABLE mixed (id INTEGER PRIMARY KEY, note TEXT);
+        WITH RECURSIVE n(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM n WHERE id < 60)
+        INSERT INTO mixed SELECT id, printf('note %03d', 100 - id) FROM n;
+    `, async ({ page }) => {
+        await page.press(await page.findByRole('button', { name: '3' }));
+        await page.findByRole('textbox', { name: 'note' });
+        await page.press(await page.findByRole('button', { name: 'note' }));
+        await vi.waitFor(() => expect(document.body.textContent).toContain('note 040'));
+        await vi.waitFor(() => expect(document.querySelector('[aria-label="Close details"]')).toBeNull());
+        expect(document.body.textContent).not.toContain('"column":"id"');
+    });
+});

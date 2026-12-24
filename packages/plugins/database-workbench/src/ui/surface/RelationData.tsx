@@ -637,7 +637,7 @@ export function RelationData(
   const location = useWorkbenchLocation();
   const page = useRelationPage(location);
   const recovery = useWorkbenchReadRecovery(instance.target(location.targetKey).target, workbenchReadRefusal(page.error), page.refresh);
-  const [openKey, setOpenKey] = React.useState<string | null>(null);
+  const [chosenKey, setOpenKey] = React.useState<string | null>(null);
   const [selectedCell, setSelectedCell] = React.useState<CollectionTableCell | null>(null);
   const [editCell, setEditCell] = React.useState<CollectionTableCell | null>(null);
   const openRow = React.useCallback((key: string | null) => {
@@ -645,6 +645,8 @@ export function RelationData(
     setOpenKey(key);
   }, []);
   const rowsByKey = React.useMemo(() => new Map(page.rows.map(row => [row.rowKey, row] as const)), [page.rows]);
+  // Sorting, filtering or another page can leave the chosen row behind; the pane closes with it instead of standing empty.
+  const openKey = chosenKey !== null && (page.status === 'loading' || rowsByKey.has(chosenKey)) ? chosenKey : null;
   const columnIndexByName = React.useMemo(() => {
     const map = new Map<string, number>();
     for (let index = 0; index < page.columns.length; index += 1) {
@@ -776,7 +778,7 @@ export function RelationData(
   // Pushed (a phone) or in the host pane, the band names the row; beside the table the pane names it itself.
   const detailHeader = React.useCallback((key: string) => {
     const row = rowsByKey.get(key);
-    if (!row) return { title: key };
+    if (!row) return { title: props.relation.name };
     const { title, subtitle } = rowIdentity(row, page.columns, page.uniqueColumns ?? NO_UNIQUE, props.relation, translate);
     return { title, subtitle };
   }, [rowsByKey, page.columns, page.uniqueColumns, props.relation, translate]);
