@@ -256,8 +256,7 @@ function keepRecipientAgent(published: WorkflowDefinitionV1, copy: WorkflowDefin
   const checked = validateWorkflowDefinition(published);
   if (checked.valid) return published;
   const open = new Set(checked.issues.flatMap(issue => issue.code === 'target_unavailable' ? [issue.blockId] : []));
-  const kept = structuredClone(published);
-  kept.defaults = withRecipientChoice(kept.defaults, copy.defaults);
+  const kept = { ...structuredClone(published), defaults: withRecipientChoice(published.defaults, copy.defaults) };
   const chosen = new Map(walkWorkflowBlocks(copy.blocks).flatMap(block =>
     block.kind === 'step' && block.execution ? [[block.id, block.execution] as const] : []));
   for (const block of walkWorkflowBlocks(kept.blocks)) {
