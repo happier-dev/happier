@@ -177,7 +177,7 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
         if (!status || !isAnonymousGitHubRefusal(status)) return response;
         fallbackStatus = status;
       } catch (error) {
-        if (hasFallback && (deps.host === 'web' || source.token) && error instanceof RegistryTransportFailureV1) {
+        if (hasFallback && (deps.host === 'web' || ('token' in source && source.token)) && error instanceof RegistryTransportFailureV1) {
           fallbackStatus = { state: 'unreachable' };
         } else if (error instanceof RegistryFetchErrorV1 && isAnonymousGitHubRefusal(error.status)) {
           fallbackStatus = error.status;
