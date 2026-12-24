@@ -292,25 +292,7 @@ installConnectionStatusControlCommonModuleMocks({
     },
     unistyles: async () => {
         const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
-        return createUnistylesMock({
-            theme: {
-                colors: {
-                    status: {
-                        connected: '#00ff00',
-                        connecting: '#ffcc00',
-                        actionRequired: '#ff9900',
-                        disconnected: '#ff0000',
-                        error: '#ff0000',
-                        default: '#999999',
-                    },
-                    surface: '#000000',
-                    surfaceHigh: '#111111',
-                    divider: '#222222',
-                    text: '#111111',
-                    textSecondary: '#666666',
-                },
-            },
-        });
+        return createUnistylesMock();
     },
     text: async () => {
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
@@ -588,6 +570,13 @@ async function openTechnicalDetails(screen: Awaited<ReturnType<typeof renderScre
     const disclosure = screen.findByTestId('connection-details-disclosure');
     if (!disclosure) throw new Error('expected the Technical details disclosure');
     await act(async () => pressTestInstanceAsync(disclosure));
+}
+
+/** The panel's text with each technical fact whole: a one-line row draws its value in two halves around the ellipsis. */
+function connectionDetailsText(screen: Awaited<ReturnType<typeof renderScreen>>): string {
+    const facts = screen.findAll((node) => String(node.props.testID ?? '').startsWith('connection-transport-')
+        && typeof node.props.subtitle === 'string').map((node) => String(node.props.subtitle));
+    return [screen.getTextContent(), ...facts].join(' ');
 }
 
 /** Presses an inline row button (a RoundButton element passed as the row's `right`). */
@@ -1175,7 +1164,7 @@ describe('ConnectionStatusControl (native popover config)', () => {
             expect(tree!.root.findAllByProps({ testID: 'connection-popover-relay' })).toHaveLength(0);
             expect(tree!.root.findAllByProps({ testID: 'connection-popover-realtime' })).toHaveLength(0);
             expect(tree!.root.findAllByProps({ testID: 'connection-popover-machines' })).toHaveLength(0);
-            expect(screen.getTextContent()).not.toContain('iroh-endpoint-123');
+            expect(connectionDetailsText(screen)).not.toContain('iroh-endpoint-123');
 
             await openStep('connection-details');
 
@@ -1185,8 +1174,8 @@ describe('ConnectionStatusControl (native popover config)', () => {
             expect(tree!.root.findAllByProps({ testID: 'connection-popover-realtime' }).length).toBeGreaterThan(0);
             expect(tree!.root.findAllByProps({ testID: 'connection-popover-machines' }).length).toBeGreaterThan(0);
             await openTechnicalDetails(screen);
-            expect(screen.getTextContent()).toContain('iroh-endpoint-123');
-            expect(screen.getTextContent()).toContain('relay.example.test');
+            expect(connectionDetailsText(screen)).toContain('iroh-endpoint-123');
+            expect(connectionDetailsText(screen)).toContain('relay.example.test');
             expect(screen.getTextContent()).not.toContain('connectionStatus.labels.transport');
             expect(screen.getTextContent()).not.toContain('connectionStatus.labels.connectionMode');
             await act(async () => tree?.unmount());
@@ -2220,12 +2209,12 @@ describe('ConnectionStatusControl (native popover config)', () => {
 
         // The relay's live state shows with the Home's; only the technical facts wait behind the disclosure.
         expect(screen.findByTestId('connection-popover-relay')).toBeTruthy();
-        expect(screen.getTextContent()).not.toContain('iroh-endpoint-123');
+        expect(connectionDetailsText(screen)).not.toContain('iroh-endpoint-123');
 
         await openTechnicalDetails(screen);
 
         expect(screen.findByTestId('connection-details-disclosure')?.props.accessibilityState).toMatchObject({ expanded: true });
-        expect(screen.getTextContent()).toContain('iroh-endpoint-123');
+        expect(connectionDetailsText(screen)).toContain('iroh-endpoint-123');
         const copyButton = screen.findByTestId('connection-copy-diagnostics');
         expect((copyButton?.props.accessibilityRole ?? copyButton?.props.role)).toBe('button');
         await act(async () => screen.tree?.unmount());
@@ -2285,7 +2274,7 @@ describe('ConnectionStatusControl (native popover config)', () => {
         await openStep('connection-details');
         await openTechnicalDetails(screen);
 
-        expect(screen.getTextContent()).toContain('browser-endpoint-123');
+        expect(connectionDetailsText(screen)).toContain('browser-endpoint-123');
         expect(screen.getTextContent()).not.toContain('connectionStatus.labels.effectiveCarrier');
         expect(screen.getTextContent()).not.toContain('Iroh');
         expect(screen.getTextContent()).not.toContain('connectionStatus.labels.currentPath');
@@ -2327,7 +2316,7 @@ describe('ConnectionStatusControl (native popover config)', () => {
         await openStep('connection-details');
         await openTechnicalDetails(screen);
 
-        const joined = screen.getTextContent();
+        const joined = connectionDetailsText(screen);
         expect(joined).toContain('connectionStatus.labels.lastKnownPath');
         expect(joined).toContain('connectionStatus.values.pathRelay');
         expect(joined).not.toContain('connectionStatus.labels.currentPath');
@@ -2412,7 +2401,7 @@ describe('ConnectionStatusControl (native popover config)', () => {
         await openStep('connection-details');
         await openTechnicalDetails(screen);
 
-        const joined = screen.getTextContent();
+        const joined = connectionDetailsText(screen);
         expect(joined).toContain('connectionStatus.labels.canonicalAddress');
         expect(joined).toContain('connectionStatus.labels.endpointId');
         expect(joined).toContain('iroh-endpoint-123');
@@ -2468,7 +2457,7 @@ describe('ConnectionStatusControl (native popover config)', () => {
         await act(async () => pressTestInstanceAsync(screen.findByProps({ accessibilityRole: 'button' })));
         await openStep('connection-details');
         await openTechnicalDetails(screen);
-        expect(screen.getTextContent()).toContain('endpoint-before');
+        expect(connectionDetailsText(screen)).toContain('endpoint-before');
 
         irohDiagnosticsState.values = [{
             homeServerIdentityId,
@@ -2480,8 +2469,8 @@ describe('ConnectionStatusControl (native popover config)', () => {
             React.createElement(ConnectionStatusControl, { variant: 'sidebar', textSize: 13 }),
         );
 
-        expect(screen.getTextContent()).toContain('endpoint-after');
-        expect(screen.getTextContent()).not.toContain('endpoint-before');
+        expect(connectionDetailsText(screen)).toContain('endpoint-after');
+        expect(connectionDetailsText(screen)).not.toContain('endpoint-before');
         await act(async () => screen.tree?.unmount());
     });
 

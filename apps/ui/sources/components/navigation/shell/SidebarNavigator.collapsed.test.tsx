@@ -49,6 +49,10 @@ installNavigationShellCommonModuleMocks({
                 scale: 1,
                 fontScale: 1,
             }),
+            addEventListener: (_type: string, listener: () => void) => {
+                hoistedState.dimensionListeners.add(listener);
+                return { remove: () => { hoistedState.dimensionListeners.delete(listener); } };
+            },
         },
         useWindowDimensions: () => React.useSyncExternalStore(
             (listener) => {
@@ -136,6 +140,7 @@ const mockLocalSettingsStore = (() => {
 
 vi.mock('@/auth/context/AuthContext', () => ({
   useAuth: () => ({ isAuthenticated: true }),
+  useOptionalAuth: () => ({ isAuthenticated: true }),
 }));
 
 vi.mock('./appRail/AppRail', () => ({
