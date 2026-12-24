@@ -3198,10 +3198,12 @@ export async function startDaemon(
       onSimulatorPreviewRoutesReady: simulatorPreview => machineRpcRouteAttachments.attachDevicesRoleRoutes({ simulatorPreview }),
       onMachineAccessLossReceiverReady: machineRpcRouteAttachments.attachMachineAccessLossReceiver,
       cleanupRequesterServiceForwards: async accountId => {
-        await Promise.all([closeRequesterServiceForwards(accountId), serviceExportTunnels?.closeByRequester(accountId)]);
+        await Promise.all([closeRequesterServiceForwards(accountId), serviceExportTunnels?.closeByRequester(accountId),
+          workspaceSyncRuntimeCustody.get()?.endRequesterLinks(accountId)]);
       },
       readRequesterServiceForwardAccountIds: () => [...new Set([
         ...requesterServiceForwards.keys(), ...(serviceExportTunnels?.readRequesterAccountIds() ?? []),
+        ...(workspaceSyncRuntimeCustody.get()?.readRequesterAccountIds() ?? []),
       ])],
       onConnectedServicePoolSelectionReadReady: machineRpcRouteAttachments.attachConnectedServicePoolSelectionRead,
       resolveServerFeaturesSnapshot: () => readServerFeaturesSnapshot(serverFeaturesSnapshotStore, refreshServerFeaturesSnapshot),

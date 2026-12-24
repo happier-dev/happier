@@ -248,6 +248,10 @@ export type WorkspaceSyncTargetAuthority = Readonly<{
   openLocalWorkspaceAgentIngress(request: Parameters<WorkspaceSyncLocalAgentStreamOpen>[0]): Promise<WorkspaceSyncMachineIngress>;
   /** Owner-local, non-wire: release retained relationship fences the Project rows no longer own. */
   reconcileRetainedBootstraps(): Promise<void>;
+  /** Owner-local, non-wire: the Accounts whose links hold a folder here for their own computers. */
+  readLinkedRequesterAccountIds(): readonly string[];
+  /** Owner-local, non-wire: end those links of one Account, their connections included. Files stay. */
+  releaseRequesterLinks(accountId: string): Promise<void>;
   /** Owner-local disposal of one native execution, joining its carrier streams before root release. */
   releaseNativeTargetExecution(request: Readonly<{ target: ManagedWorkspaceRefV2 }>): Promise<void>;
   /** Owner-local, non-wire: release every retained handle on daemon shutdown. */
@@ -1456,6 +1460,10 @@ export function createWorkspaceSyncTargetAuthority(
     }
     throwFailures(failures, 'Workspace sync target ingress cleanup failed');
   };
+  const linkedRequesters = () => [...physicalRetained.entries()].flatMap(([authorityKey, entry]) => {
+    const accountId = entry.relationshipId ? entry.targetRouting?.targetContext.machineAdmission.actorAccountId : undefined;
+    return accountId ? [{ authorityKey, accountId }] : [];
+  });
   const discardRetained = async (authorityKey: string, outcome: 'commit' | 'abort' = 'abort'): Promise<void> => {
     const native = retained.get(authorityKey);
     if (native && 'kind' in native) {
@@ -4337,6 +4345,14 @@ export function createWorkspaceSyncTargetAuthority(
           }
         }
       }
+    },
+
+    readLinkedRequesterAccountIds: () => linkedRequesters().map(link => link.accountId),
+
+    releaseRequesterLinks: async accountId => {
+      const results = await Promise.allSettled(linkedRequesters().filter(link => link.accountId === accountId)
+        .map(({ authorityKey }) => exclusive(authorityKey, () => discardRetained(authorityKey))));
+      throwFailures(results.flatMap(result => result.status === 'rejected' ? [result.reason] : []), 'Workspace sync link cleanup failed');
     },
 
     releaseNativeTargetExecution: async request => {

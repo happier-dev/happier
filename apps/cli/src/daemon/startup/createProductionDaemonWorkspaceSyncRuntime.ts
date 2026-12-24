@@ -249,6 +249,10 @@ export type ProductionDaemonWorkspaceSyncRuntime = Readonly<{
     signal?: AbortSignal;
   }>): Promise<WorkspaceManifest | null>;
   materializeManagedProjectTarget(input: OpenProjectInputV1, context: RpcHandlerContext): Promise<OpenProjectResultV1>;
+  /** The Accounts of other people whose links run on this computer now. */
+  readRequesterAccountIds(): readonly string[];
+  /** A running link is open-ended access: a withdrawn person's links end here, in both directions. */
+  endRequesterLinks(accountId: string): Promise<void>;
   start(): void;
   stop(): Promise<void>;
 }>;
@@ -4150,6 +4154,20 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       }
       if (!retained.execution.nativeSync) throw compositionError('agent_isolation_unavailable', 'Private Sync execution is unavailable');
       return retained.execution.nativeSync.acquireWorkspaceSyncMachineIngress(request);
+    },
+    readRequesterAccountIds: () => [...new Set([...targetAuthority.readLinkedRequesterAccountIds(),
+      ...(executionRegistry()?.list() ?? []).flatMap(value => value.relationshipId ? [value.execution.accountRowsCustody.accountId] : [])])]
+      .filter(accountId => accountId !== installedAccountId),
+    endRequesterLinks: async accountId => {
+      await privateRecovery;
+      const links = (executionRegistry()?.list() ?? []).filter(value => value.relationshipId
+        && value.execution.accountRowsCustody.accountId === accountId);
+      // One link that does not end cleanly never keeps the person's others running.
+      const results = await Promise.allSettled([targetAuthority.releaseRequesterLinks(accountId),
+        ...links.map(link => executionRegistry()?.release(link.input.operationId))]);
+      if (links.length) results.push(...await Promise.allSettled([runtime?.reconcilePrivateRelationships()]));
+      const failures = results.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
+      if (failures.length) throw new AggregateError(failures, 'A sync link could not be ended');
     },
     stop: () => {
       if (stopPromise) return stopPromise;

@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
+import { connect } from 'node:net';
 import { Duplex } from 'node:stream';
 import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
 import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
@@ -904,6 +905,53 @@ it.skipIf(process.platform !== 'linux')('creates a second Worker copy after reco
       committedAtMs: expect.any(Number) }),
   ]));
   expect(await readFile(join(secondPath, 'payload.txt'), 'utf8')).toBe('before quiesce');
+});
+
+it.skipIf(process.platform !== 'linux')('ends a person’s running link at once when they lose access to the computer that runs it', async () => {
+  executionBoundary.member = false;
+  const setup = await createRequesterWorkspaceSyncFixture({ role: 'manage', socketIo, remoteTarget: true,
+    targetCustodianAccountId: 'requester', workerCleanCopy: true, originalActionHomeHttp: true });
+  const created = await setup.executeNativeRelationshipAction();
+  expect(created).toMatchObject({ ok: true, result: { created: true } });
+  const { parent, parentManagedWorkspaceSync: controller } = setup.fixture;
+  expect(await controller.list()).toEqual([expect.objectContaining({ state: 'watching' })]);
+  const [accountId, ...others] = parent.readRequesterAccountIds();
+  expect(others).toEqual([]);
+  await parent.endRequesterLinks('somebody-else');
+  expect(await controller.list()).toHaveLength(1);
+  await parent.endRequesterLinks(accountId!);
+  expect(await controller.list()).toEqual([]);
+  expect(parent.readRequesterAccountIds()).toEqual([]);
+});
+
+it.skipIf(process.platform !== 'linux')('ends the connection a person’s own computer holds to a computer they may no longer use', async () => {
+  executionBoundary.member = false;
+  const setup = await createRequesterWorkspaceSyncFixture({ role: 'manage', sourceCustodianAccountId: 'member-a',
+    remoteTarget: true, targetCustodianAccountId: 'target-owner', socketIo, allowRelationshipAction: true });
+  const created = await setup.executeRelationshipAction();
+  if (!created.ok) throw new Error(`The link was refused: ${JSON.stringify(created)}`);
+  const { relationshipId } = WorkspaceSyncRelationshipCreateResultV1Schema.parse(created.result);
+  const { targetParent: target, sourceRef, targetRef } = setup.fixture;
+  if (!target) throw new Error('The target computer is unavailable');
+  const admitted = { operationId: relationshipId,
+    sourceMachineId: sourceRef.machineId, targetMachineId: targetRef.machineId, actorAccountId: 'member-a' };
+  const { port } = await target.acquireWorkspaceSyncMachineIngress(admitted);
+  const connects = () => new Promise<boolean>(resolve => {
+    const socket = connect(port, '127.0.0.1', () => { socket.destroy(); resolve(true); });
+    socket.once('error', () => resolve(false));
+  });
+  expect(target.readRequesterAccountIds()).toEqual(['member-a']);
+  await target.endRequesterLinks('somebody-else');
+  expect([await connects(), await connects()]).toEqual([true, true]);
+  await target.endRequesterLinks('member-a');
+  expect(await connects()).toBe(false);
+  // A connection grant from just before the loss opens nothing, and the folder is free again.
+  await expect(target.acquireWorkspaceSyncMachineIngress(admitted)).rejects.toMatchObject({ code: 'peer_unavailable' });
+  const root = await setup.fixture.probeTarget();
+  expect(root).not.toHaveProperty('kind');
+  if (!('kind' in root)) await root.release();
+  expect(target.readRequesterAccountIds()).toEqual([]);
+  expect(await readFile(join(setup.targetPath, 'payload.txt'), 'utf8')).toBe('before quiesce');
 });
 
 it.skipIf(process.platform !== 'linux').each(['missing admission', 'withdrawn grant'] as const)(

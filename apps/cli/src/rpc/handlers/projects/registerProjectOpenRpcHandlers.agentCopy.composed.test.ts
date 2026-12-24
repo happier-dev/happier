@@ -37,7 +37,7 @@ import { registerProjectOpenRpcHandlers } from './registerProjectOpenRpcHandlers
 
 const RESERVED = 'c'.repeat(64);
 const membersRoot = vi.hoisted(() => `/tmp/happier-agent-copy-members-${process.pid}`);
-const engine = vi.hoisted(() => ({ source: '', ran: [] as { root: string; as: string }[] }));
+const engine = vi.hoisted(() => ({ source: '', ran: [] as { root: string; as: string; ended: boolean }[] }));
 /** The network between this Account's computers. */
 const network = vi.hoisted(() => ({ call: undefined as undefined | ((input: { machineId: string; method: string; request: unknown; requestId?: string }) => Promise<unknown>) }));
 
@@ -70,9 +70,12 @@ vi.mock('node:child_process', async original => {
     spawn: (command: string, args: readonly string[], options: import('node:child_process').SpawnOptions) => {
       if (command === '/fixture-engine/agent' || args.includes('/fixture-engine/agent')) {
         const root = args.at(-1)!;
-        engine.ran.push({ root, as: workspaceCheckoutNativeBoundary.identity.getStore() ?? 'daemon' });
-        return root === engine.source ? actual.spawn('/bin/cat', [], options)
+        const run = { root, as: workspaceCheckoutNativeBoundary.identity.getStore() ?? 'daemon', ended: false };
+        engine.ran.push(run);
+        const program = root === engine.source ? actual.spawn('/bin/cat', [], options)
           : actual.spawn('/bin/sh', ['-c', 'cp -a -- "$1"/. "$2"/ && exec /bin/cat', 'copy-engine', engine.source, root], options);
+        program.once('exit', () => { run.ended = true; });
+        return program;
       }
       if (command !== 'sudo' || !workspaceCheckoutNativeBoundary.launch) return actual.spawn(command, args, options);
       return spawnWorkspaceCheckoutNativeBoundary(actual.spawn, options);
@@ -261,8 +264,9 @@ async function copy(input: Readonly<{ requester?: 'guest'; action: 'copy_once' |
     targetSync = await startTarget();
     ingress.set('machine', serve('machine', targetSync));
   };
+  const server = () => targetSync;
   const links = async () => (await sourceSync.workspaceSync.controller.listRelationships({})).relationships.map(link => link.status);
-  return { result, target, sourceRoot, restartLaptop, restartServer, links, everything: () => JSON.stringify([result, calls, engine.ran, logged,
+  return { result, target, sourceRoot, restartLaptop, restartServer, server, links, everything: () => JSON.stringify([result, calls, engine.ran, logged,
     String(boundary.childFailure)]) };
 }
 
@@ -290,6 +294,19 @@ describe.skipIf(process.platform !== 'linux')('the copied files an Agent works i
     await opened.restartLaptop();
     await vi.waitFor(async () => expect(await opened.links(), opened.everything()).toEqual([expect.objectContaining({ state: 'watching' })]), { timeout: 20_000, interval: 200 });
     expect(engine.ran.filter(run => run.root === opened.target).map(run => run.as)).not.toContain('daemon');
+  });
+
+  it('stop at once when the guest loses access to the computer', async () => {
+    const opened = await copy({ action: 'create_relationship', requester: 'guest' });
+    expect(opened.result, opened.everything()).toMatchObject({ kind: 'opened' });
+    const running = () => engine.ran.filter(run => run.root === opened.target && !run.ended).length;
+    await vi.waitFor(() => expect(running(), opened.everything()).toBe(1), { timeout: 20_000 });
+    expect(opened.server().readRequesterAccountIds()).toEqual(['guest']);
+    await opened.server().endRequesterLinks('somebody-else');
+    expect(running()).toBe(1);
+    await opened.server().endRequesterLinks('guest');
+    await vi.waitFor(() => expect(running(), opened.everything()).toBe(0));
+    expect(opened.server().readRequesterAccountIds()).toEqual([]);
   });
 
   it('stay with the program’s user on a computer without separate users', async () => {
