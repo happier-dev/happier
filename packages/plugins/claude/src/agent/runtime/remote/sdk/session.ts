@@ -132,6 +132,7 @@ import {
 import { createClaudeAgentSdkRetryProgress } from './retryProgress.js';
 import { readClaudeAgentSdkBoundProviderRetryAuthCause } from './runtimeAuthRetryDecision.js';
 import { buildClaudeSdkQueryLaunchOptions } from './launchOptions.js';
+import { createClaudeLocalTerminalTurn } from './localTerminalTurn.js';
 import { createClaudeSdkCompactionControl } from './compactionControl.js';
 import {
     createClaudeProviderActivityLedger,
@@ -1263,7 +1264,10 @@ export function createClaudeAgentSdkTurnOperations(
         goalStatusTail = createClaudeAgentSdkGoalStatusTail({
             ctx: sessionContext!,
             transcriptPath,
-            observeGoalStatusRow: (row) => goalSource.observeTranscriptMessage(row),
+            observeGoalStatusRow: (row) => {
+                localTerminalTurn.observeTranscriptRow(row);
+                return goalSource.observeTranscriptMessage(row);
+            },
             resetGoalCommandObservation: () => goalSource.resetGoalCommandObservation(),
         });
     }
@@ -1387,6 +1391,12 @@ export function createClaudeAgentSdkTurnOperations(
         finally { currentBinding.acquisition = null; }
     }
 
+    const localTerminalTurn = createClaudeLocalTerminalTurn({
+        nextTurnId: () => `claude-agent-sdk-turn-${turnSequence += 1}`,
+        readSessionId: readRuntimeEventSessionId,
+        publish: publishRuntimeEvent,
+    });
+
     async function observeSessionHook(
         providerSessionId: string,
         payload: Readonly<Record<string, unknown>>,
@@ -1418,6 +1428,7 @@ export function createClaudeAgentSdkTurnOperations(
                 params.ctx.logger.warn('[ClaudeAgentSdk] ordered source transcript baseline failed', { error });
             });
         }
+        if (ownerScope) localTerminalTurn.observeHook(payload);
         const explicitResumeFailure = resumeIdentityOwner?.readExplicitResumeFailure();
         if (explicitResumeFailure) {
             lastTurnCompletionFailure = explicitResumeFailure;
@@ -2907,6 +2918,7 @@ export function createClaudeAgentSdkTurnOperations(
             }
             if (pending) preparedLocalHookBinding = null;
             if (owned) {
+                localTerminalTurn.terminalEnded();
                 if (input.kind === 'provider_stopped' && (input.exitCode !== null || input.signal !== null)) {
                     providerActivityLedger.noteProviderStopped(binding, input);
                 } else {

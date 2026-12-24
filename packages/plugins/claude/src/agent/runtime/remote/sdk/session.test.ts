@@ -578,6 +578,63 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     } finally { await operations.resetOrDisposeRuntime(); }
   });
 
+  it.each([
+    { end: 'Stop', terminal: { kind: 'turn-complete' } },
+    { end: 'StopFailure', terminal: { kind: 'turn-failed' } },
+    { end: 'an interruption', terminal: { kind: 'turn-cancelled' } },
+    { end: 'the terminal closing', terminal: { kind: 'turn-cancelled' } },
+  ] as const)('reports a turn typed in the local terminal as running until $end', async ({ end, terminal }) => {
+    const sessionHooks = createSessionHooksFixture();
+    const follows: TranscriptFileFollowInputV1[] = [];
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
+      sessionHooks: sessionHooks.service,
+      transcripts: {
+        append: vi.fn(async () => undefined),
+        defineSource: vi.fn(async () => ({ id: 'local-turn', dispose: vi.fn(async () => undefined) })),
+        fileFollow: { follow: vi.fn(async (input: TranscriptFileFollowInputV1) => {
+          follows.push(input);
+          return { id: 'local-turn-follow', drainNow: async () => {}, close: async () => {} };
+        }) },
+      },
+    });
+    const operations = createClaudeAgentSdkTurnOperations({
+      nativeOperationsOnly: true, ctx, directory: '/tmp/claude-project', launchEnv: {},
+      permissionMode: 'default', happierSessionId: 'local-turn-session',
+      enableSessionResumability: true, enableSessionWorkState: true,
+    });
+    const turns: Array<Readonly<Record<string, unknown>>> = [];
+    operations.subscribeRuntimeEvents(event => { if (event.kind.startsWith('turn-')) turns.push(event); });
+    try {
+      const { plan } = await operations.prepareTerminalPresentation();
+      await operations.observeTerminalExecution({ kind: 'started', plan });
+      const forward = sessionHooks.service.startServer.mock.calls[0]?.[0].onSessionHook;
+      if (!forward) throw new Error('native session hook server did not start');
+      const native = 'local-turn-native';
+      const hook = async (hook_event_name: string, facts: Readonly<Record<string, unknown>> = {}) =>
+        await forward(native, { hook_event_name, session_id: native, ...facts });
+      const interruption = async (timestamp: string) => {
+        for (const follow of follows) await follow.onLine({ sourcePath: follow.path, sequence: 1, line: JSON.stringify({
+          type: 'user', sessionId: native, timestamp,
+          message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] } }) });
+      };
+      await hook('SessionStart', { source: 'startup', transcript_path: '/tmp/claude-project/local-turn-native.jsonl' });
+      expect(turns).toEqual([]);
+
+      await hook('UserPromptSubmit', { prompt: 'Work for a while' });
+      await hook('UserPromptSubmit', { prompt: 'One more thing' });
+      await hook('Stop', { agent_id: 'child-agent' });
+      await interruption('2020-01-01T00:00:00.000Z');
+      expect(turns).toEqual([expect.objectContaining({ kind: 'turn-start', startedBy: 'provider' })]);
+
+      if (end === 'an interruption') await interruption(new Date(Date.now() + 1_000).toISOString());
+      else if (end === 'the terminal closing') {
+        await operations.observeTerminalExecution({ kind: 'provider_stopped', plan, exitCode: 0, signal: null });
+      } else await hook(end);
+      expect(turns).toHaveLength(2);
+      expect(turns[1]).toMatchObject({ ...terminal, turnId: turns[0]?.turnId });
+    } finally { await operations.resetOrDisposeRuntime(); }
+  });
+
   it.each(['acquire', 'onError', 'drain'] as const)('refuses SDK takeover after a local transcript proof %s failure', async failurePhase => {
     const exec = createSdkExecFixture();
     const sessionHooks = createSessionHooksFixture();
