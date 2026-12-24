@@ -287,8 +287,8 @@ export function sanitizeExecutionRunError(
     safeUxDiagnostic ? { uxDiagnostic: safeUxDiagnostic, details: { ...details, uxDiagnostic: safeUxDiagnostic } } : {});
 }
 
-export function createExecutionRunProviderRefusal(error: ProviderErrorV1): Error & { code: string } {
-  return Object.assign(new Error(error.code), { code: error.code, details: { providerError: error } });
+export function createExecutionRunProviderRefusal(error: ProviderErrorV1, message: string = error.code): Error & { code: string } {
+  return Object.assign(new Error(message), { code: error.code, details: { providerError: error } });
 }
 
 export function createExecutionRunCodedError(code: string, message: string): Error {

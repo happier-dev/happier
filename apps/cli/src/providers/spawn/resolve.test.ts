@@ -1953,7 +1953,8 @@ describe('provider spawn authorization resolver', () => {
       ok: false,
       // The existing two-sided freeform policy still admits the literal id,
       // but without static capabilities it remains unverified and cannot launch.
-      error: { code: 'provider_compatibility_unverified' },
+      // The refusal carries what the loaded list proves: it lacks this model.
+      error: { code: 'provider_compatibility_unverified', failureCause: { errorCode: 'provider_model_not_found' } },
     });
   });
 
@@ -3569,10 +3570,24 @@ describe('provider spawn authorization resolver', () => {
       ok: false,
       error: { code: 'provider_compatibility_unverified' },
     });
-    expect(authorize('freeform-model')).toMatchObject({
+    const unknown = authorize('freeform-model');
+    expect(unknown).toMatchObject({
       ok: false,
       error: { code: 'provider_compatibility_unverified' },
     });
+    // No model list was loaded, so the refusal claims nothing about it.
+    expect(unknown).not.toHaveProperty('error.failureCause');
+    // A Provider that only takes models by name has no list to compare with.
+    const listless = { providersByContributionKey: new Map([[canonicalContributionKey, { ...contribution,
+      definition: ProviderContributionV1Schema.parse({ ...definition, catalog: { source: 'manual', manualModelPolicy: 'allowed' } }) }]]) };
+    const byName = grantedSettings(listless);
+    const typed = resolveProviderSpawnAuthorization(withSavedSecretMaterializer({
+      selection: { v: 1, updatedAt: 1, ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: connectionId, modelId: 'typed-model' } },
+      machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex', agentId: 'codex', accountSettings: accountSettings(byName),
+      providerSettings: byName, registry: listless, dnsEvidenceByEndpointUrl: dns, lease: lease(),
+    }));
+    expect(typed).toMatchObject({ ok: false, error: { code: 'provider_compatibility_unverified' } });
+    expect(typed).not.toHaveProperty('error.failureCause');
   });
 
   it('never reads inherited manual-model rows for legal prototype-name connection ids', () => {

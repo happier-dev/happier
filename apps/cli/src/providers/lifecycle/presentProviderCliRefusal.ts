@@ -7,6 +7,18 @@ import type { SavedSecretOperationAdmissionFailureReasonV1 } from '@happier-dev/
 
 const MODEL_SELECTION_GUIDANCE = 'Choose an available Provider model.';
 
+/** What the Provider's resolver attaches to a refusal when the Provider's loaded model list lacks the chosen model. */
+export const MODEL_NOT_IN_PROVIDER_LIST_CAUSE = Object.freeze({
+  phase: 'providers.model_list', errorClass: 'Error', errorCode: 'provider_model_not_found', httpStatus: null,
+} as const);
+
+/** The full sentence, where the names are known; undefined when no loaded list proves it. */
+export function presentModelNotInProviderList(error: ProviderErrorV1, names: Readonly<{ modelId: string; providerName: string | undefined }>): string | undefined {
+  if (error.failureCause?.phase !== MODEL_NOT_IN_PROVIDER_LIST_CAUSE.phase || !error.connectionId) return undefined;
+  return `The Provider ${JSON.stringify(names.providerName ?? error.connectionId)} has no model ${JSON.stringify(names.modelId)} in its model list. `
+    + `See its models in Settings > Providers, with "happier providers models ${error.connectionId}", or with the Action providers.models.list.`;
+}
+
 const ERROR_SUMMARIES = {
   connected_service_credential_reconnect_required: 'The selected Connected Account needs reconnecting. Reconnect the profile, or ask its source owner to reconnect it.',
   model_not_granted: 'The selected model is not included in the access grant.',
@@ -143,8 +155,9 @@ function presentBoundedCliContext(label: string, value: string): string {
  * It never accepts transport prose or arbitrary payload fields.
  */
 export function presentProviderCliRefusal(error: ProviderErrorV1): readonly string[] {
+  const notListed = error.failureCause?.phase === MODEL_NOT_IN_PROVIDER_LIST_CAUSE.phase;
   return Object.freeze([
-    `${ERROR_SUMMARIES[error.code]} (${error.code})`,
+    `${notListed ? 'The Provider’s model list does not include this model.' : ERROR_SUMMARIES[error.code]} (${error.code})`,
     error.code === 'provider_run_credential_selection_required'
       ? 'Select a Team credential explicitly for this Run.'
       : error.code === 'runner_entrypoint_unavailable'

@@ -1,5 +1,6 @@
 import { createPersonalSessionModelSelection, isSessionModelRefSourceBound, readSessionModelRefProviderConnectionId, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { prepareProviderSettingsForCli } from '@/providers/settings/hydrate';
+import { presentModelNotInProviderList } from '@/providers/lifecycle/presentProviderCliRefusal';
 import { join } from 'node:path';
 
 import { createExecutionRunProviderRefusal } from '../errors';
@@ -312,7 +313,13 @@ export async function prepareExecutionRunProviderLaunch(input: Readonly<{
     });
 
     if (!direct.ok) {
-        throw createExecutionRunProviderRefusal(direct.error);
+        const snapshot = input.readAccountSettingsSnapshot?.() ?? input.accountSettingsSnapshot;
+        const catalog = snapshot?.providerConnectionsCatalog;
+        throw createExecutionRunProviderRefusal(direct.error, input.selection && presentModelNotInProviderList(direct.error, {
+            modelId: input.selection.modelId,
+            providerName: catalog?.status === 'ready'
+                ? catalog.catalog.connections.find(({ id }) => id === direct.error.connectionId)?.displayName : undefined,
+        }));
     }
     if (direct.kind === 'native') return nativeLaunch;
     if (direct.kind === 'backgroundTask') return Object.freeze({ ...nativeLaunch,

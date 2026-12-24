@@ -96,5 +96,9 @@ describe('inherited child Provider admission', () => {
         });
         expect(materialize).not.toHaveBeenCalled();
         expect(release).not.toHaveBeenCalled();
+        const { message } = await prepareExecutionRunProviderLaunch(input).then(() => ({ message: '' }), (error: Error) => error);
+        // A person reading the failed Run learns which model is missing on which Provider.
+        if (modelId === 'missing-model') expect(message).toMatch(/Inherited.*missing-model.*pc_inherited/u);
+        else expect(message).toBe(providerErrorCode);
     });
 });

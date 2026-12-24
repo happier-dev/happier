@@ -1,3 +1,4 @@
+import { MODEL_NOT_IN_PROVIDER_LIST_CAUSE } from '@/providers/lifecycle/presentProviderCliRefusal';
 import { SessionModelRefSchema, readSessionModelRefProviderConnectionId, readSessionModelSelectionProviderConnectionId, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { AgentProviderRequirementsV1Schema } from '@happier-dev/protocol/providers/compatibility/v1';
 import { SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
@@ -817,7 +818,7 @@ function resolveProviderCatalogModel(input: Readonly<{
   supportsFreeformModelIds: boolean;
   runtimeProbe?: ProviderModelDescriptorV1;
   runtimeCatalogSnapshotExists: boolean;
-}>): ProviderModelDescriptorV1 | null {
+}>): Readonly<{ model: ProviderModelDescriptorV1 | null; listed: boolean }> {
   const runtimeProbe = input.runtimeProbe
     ? ProviderModelDescriptorV1Schema.parse(input.runtimeProbe)
     : null;
@@ -860,14 +861,14 @@ function resolveProviderCatalogModel(input: Readonly<{
     manualModelPolicy: input.catalog.manualModelPolicy,
     agentSupportsFreeformModelIds: input.supportsFreeformModelIds,
   });
-  if (resolution.status === 'listed') return resolution.row.descriptor;
+  if (resolution.status === 'listed') return { model: resolution.row.descriptor, listed: true };
   if (resolution.status === 'not_currently_listed') {
-    return ProviderModelDescriptorV1Schema.parse({
+    return { listed: false, model: ProviderModelDescriptorV1Schema.parse({
       ...resolution.descriptor,
       name: resolveModelDisplayName(resolution.descriptor, input.modelNameCatalog ?? []),
-    });
+    }) };
   }
-  return null;
+  return { model: null, listed: false };
 }
 
 function selectedModel(input: Readonly<{
@@ -879,7 +880,7 @@ function selectedModel(input: Readonly<{
   supportsFreeformModelIds: boolean;
   runtimeProbe?: ProviderModelDescriptorV1;
   runtimeCatalogSnapshotExists: boolean;
-}>): ProviderModelDescriptorV1 | null {
+}>): ReturnType<typeof resolveProviderCatalogModel> {
   return resolveProviderCatalogModel({
     modelNameCatalog: input.modelNameCatalog,
     modelId: input.modelId,
@@ -993,7 +994,7 @@ export function resolveProviderSpawnDefinitiveRejection(input: Readonly<{
   // manifest never listed, so an unlisted id is not proven invalid here and the
   // launch owner decides it against the live catalog observation instead.
   if (!('probes' in catalog)) {
-    const model = resolveProviderCatalogModel({
+    const { model } = resolveProviderCatalogModel({
       modelId: selection.data.modelId,
       connectionId,
       catalog,
@@ -1004,7 +1005,8 @@ export function resolveProviderSpawnDefinitiveRejection(input: Readonly<{
     if (!model) {
       return {
         ok: false,
-        error: createProviderErrorV1('provider_model_not_found', { connectionId }),
+        error: createProviderErrorV1('provider_model_not_found', { connectionId,
+          ...(catalog.source === 'static' ? { failureCause: MODEL_NOT_IN_PROVIDER_LIST_CAUSE } : {}) }),
       };
     }
   }
@@ -1075,7 +1077,7 @@ export function resolveProviderSpawnSelection(
   if (!adapter) return { ok: false, error: createProviderErrorV1('provider_incompatible_with_agent', errorContext) };
   const facts = resolveProviderSourceFacts(record);
   const modelNameCatalog = readProviderModelNameCatalog(input.registry);
-  const model = selectedModel({
+  const { model, listed } = selectedModel({
     modelNameCatalog,
     modelId: input.selection.ref.modelId,
     record,
@@ -1089,7 +1091,10 @@ export function resolveProviderSpawnSelection(
       ? { runtimeProbe: input.runtimeModelDescriptor }
       : {}),
   });
-  if (!model) return { ok: false, error: createProviderErrorV1('provider_model_not_found', errorContext) };
+  // A static manifest is the whole list; a probed one only once its catalog was loaded. Models named by hand are no list.
+  const modelListLoaded = facts.catalog.source === 'static' || input.runtimeCatalogSnapshotExists === true;
+  const modelErrorContext = !listed && modelListLoaded ? { ...errorContext, failureCause: MODEL_NOT_IN_PROVIDER_LIST_CAUSE } : errorContext;
+  if (!model) return { ok: false, error: createProviderErrorV1('provider_model_not_found', modelErrorContext) };
   const configuredModelSettings = record.connection.modelSettings?.[model.id];
   const { requestRouting, ...generationSettings } = configuredModelSettings ?? {};
   const hasGenerationSettings = generationSettings.temperature != null || generationSettings.maxTokens != null;
@@ -1122,7 +1127,7 @@ export function resolveProviderSpawnSelection(
     return { ok: false, error: createProviderErrorV1(providerBindingIncompatibilityCodeV1(compatibilityResult), errorContext) };
   }
   if (compatibilityResult.status === 'experimental' && !compatibility.confirmed) {
-    return { ok: false, error: createProviderErrorV1('provider_compatibility_unverified', errorContext) };
+    return { ok: false, error: createProviderErrorV1('provider_compatibility_unverified', modelErrorContext) };
   }
   const personalRequestRouting = input.teamCredentialResource ? undefined : readConfiguredProviderRequestRoutingV1(requestRouting);
   let requestRoutingFormat: AgentProviderBindingResolvedFacts['requestRoutingFormat'];
@@ -1241,7 +1246,7 @@ function completeProviderSpawnAuthorization(
       const runtimeProbe = modelId === model.id
         ? input.runtimeModelDescriptor
         : input.runtimeAdditionalModelDescriptors?.find((candidate) => candidate.id === modelId);
-      const helperModel = selectedModel({
+      const { model: helperModel } = selectedModel({
         modelNameCatalog,
         modelId,
         record,
