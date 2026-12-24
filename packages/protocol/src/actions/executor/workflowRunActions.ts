@@ -2200,6 +2200,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           error: "A limited API token can't start an Agent on your own computer. Use a full-access token for this Workflow.",
           details: { reason: 'run_agent_start_not_granted' satisfies ApiTokenGrantDenialReasonV1 } });
       }
+      // A step that would be refused refuses the start, before the steps ahead of it do half the work. An Action whose
+      // answer depends on its input is asked only when that input is already known; the step itself asks it otherwise.
+      for (const { kind, actionId, actionInput } of materialized.snapshot.materializedLeaves) {
+        const action = kind === 'action' ? ActionIdSchema.safeParse(actionId).data : undefined;
+        if (!action || (typeof getActionSpec(action).changesAccount === 'function'
+          && (actionInput === undefined || hasUnresolvedWorkflowValueV1(actionInput)))) continue;
+        const refusal = readActionAccountChangeRefusalV1(action, actionInput, args.context);
+        if (refusal) throw createActionExecuteFailureError({ ...refusal, effectAttempted: false });
+      }
       if (executionSeed?.kind === 'test_step') {
         const locate = createWorkflowAuthoredOccurrenceLocatorV1(materialized.snapshot.authoredDefinition, materialized.snapshot.frozenChildren);
         if (!resolveWorkflowExecutionSeedTargetV1(locate, executionSeed.fromOccurrencePath, executionSeed.kind)) {

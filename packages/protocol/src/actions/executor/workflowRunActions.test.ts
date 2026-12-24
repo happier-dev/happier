@@ -1120,6 +1120,25 @@ definition:
       expect(withSecret.accepted).toContain('"secretReferenceOverlay":{"v":1,"bindings":{"API_KEY":{"ref":"saved"');
       expect(await start(team, 'trusted', 'guest', source)).toMatchObject({ outcome: 'started', accepted: expect.stringContaining('"primaryTeamId":"team"') });
     });
+
+    it.each([['the file', direct], ['an inline Workflow that points to it', nested]])('refuses another person who starts %s when one of its own steps would be refused', async (_name, source) => {
+      const action = (actionId: string, input: string) => step(`{ kind: action, id: change, actionId: ${actionId}, input: ${input} }`);
+      const claim = action('tasks.internal.transition', "{ taskId: { kind: literal, value: task }, expectedVersion: { kind: literal, value: 1 }, state: { kind: literal, value: started } }");
+      const later = step(`{ kind: if, id: maybe, when: { kind: exists, value: { kind: result, producer: { blockId: work, scope: { kind: current } }, path: [] } }, then: [{ kind: action, id: change, actionId: tasks.internal.delete, input: { taskId: { kind: literal, value: task } } }], otherwise: [] }`)
+        .replace('blocks:', `blocks:
+    - ${work('').split('    - ')[1]}`);
+      const deletion = action('session.delete', "{ sessionId: { kind: literal, value: old } }");
+      for (const yaml of [claim, later, deletion]) {
+        expect(await start(yaml, 'trusted', 'guest', source), yaml).toEqual({ outcome: 'permission_denied', accepted: 'null' });
+        expect(await start(yaml, 'trusted', 'account-1', source), yaml).toMatchObject({ outcome: 'started' });
+      }
+      // The secret and its address are the author's; an answer that depends on the input is given only where the input is known.
+      for (const yaml of [request, action('session.delete', "{ sessionId: { kind: result, producer: { blockId: work, scope: { kind: current } }, path: [] } }")
+        .replace('blocks:', `blocks:
+    - ${work('').split('    - ')[1]}`)]) {
+        expect(await start(yaml, 'trusted', 'guest', source), yaml).toMatchObject({ outcome: 'started' });
+      }
+    });
   });
 
   it('rejects retired repo_file start requests and accepted sources in favor of digest-reviewed repo sources', () => {

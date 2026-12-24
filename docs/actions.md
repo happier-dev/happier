@@ -10094,8 +10094,10 @@ Which existing Discussion such work may write in is decided with the Session's s
 came from. That covers posts, replies, document comments and suggestions, a Workflow's step and a filed Ask; a post
 that would open a Discussion on a Task is refused.
 Starting a Workflow inline, or from a Project file that the owner hasn't approved (`workflowRunActions.ts`), is `true`
-when one of its steps makes a start that would be, or uses a Saved Secret; saved Workflows and approved files stay
-free. Starting a Session is `true` only when it also saves a trigger, lets other people in or hands over Saved
+when one of its steps makes a start that would be, or uses a Saved Secret. A saved Workflow and an approved file may
+do both, because the owner chose them. Every Workflow start, also of a saved or built-in one, is refused when one of its
+Action steps would be refused, conditional steps included, so no Run stops halfway. A step whose answer depends on input
+that only the Run will know, and a plugin Action, still answers at the step. Starting a Session is `true` only when it also saves a trigger, lets other people in or hands over Saved
 Secrets. The shared readers are in `actions/specs/accountChangingInput.ts`.
 A step that a Workflow itself starts carries a host-only fact, so what the Workflow bound to it is not
 counted as the requester's change.
