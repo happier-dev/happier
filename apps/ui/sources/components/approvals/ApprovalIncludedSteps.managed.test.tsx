@@ -8,6 +8,8 @@ import {
 import { renderScreen } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { buildManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
+import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import { PluginMachineMaterializationV1Schema, PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readIndexedBundledDeclarationManifest } from '../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
@@ -90,17 +92,26 @@ describe('included retention step (P41-R31)', () => {
       accountId: 'account',
       serverIdentityId: 'srv_deploy',
     });
+    const launch = {
+      provider: { pluginId: 'fixture.compute', localId: 'vm' },
+      schemaVersion: 1,
+      name: 'API guest',
+      choices: {},
+    };
     const machine = ManagedMachineV1Schema.parse({
       id: 'managed-api',
       homeId: 'srv_deploy',
       custodianAccountId: 'account',
       controller: { machineId: 'controller', installationId: 'installed' },
-      launch: {
-        provider: { pluginId: 'fixture.compute', localId: 'vm' },
-        schemaVersion: 1,
-        name: 'API guest',
-        choices: {},
-      },
+      launch,
+      reviewedFacts: buildManagedConfigurationFactsV1({
+        choicesSchema: PluginJsonValueV2Schema,
+        launch,
+        optionStatus: 'current',
+        prerequisites: [],
+        billing: { location: 'cloud', stoppedBilling: 'billed' },
+        retentionCapabilities: { supportedIntents: [] },
+      }),
       allocation: 'bound',
       creationState: 'active',
       desired: 'start',
@@ -158,6 +169,8 @@ describe('included retention step (P41-R31)', () => {
         }),
       }),
     );
+    // A cloud machine bills for as long as it stays: the review says so before the person approves.
+    expect(text).toContain(t('managedRetention.consequence.untilDeleteBilled'));
     expect(text).not.toContain('managed-api');
   });
 });

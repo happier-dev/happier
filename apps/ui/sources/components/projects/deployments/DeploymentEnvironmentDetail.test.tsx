@@ -1679,6 +1679,8 @@ describe('Project deployments page', () => {
       await waitForContent(screen, 'project-deployments.environment.menu.move');
       await screen.pressByTestIdAsync('project-deployments.environment.menu.move');
       await waitForContent(screen, 'project-deployments.move');
+      // What keeps running on the old Machine may keep costing: the review says so before the move.
+      expect(screen.findByTestId('project-deployments.move.costs')).not.toBeNull();
       const confirm = () => screen!.findAllByType(RoundButton).find(button => button.props.testID === 'project-deployments.move.confirm')!;
       expect(confirm().props.disabled).toBe(true);
       const { SessionMachineField } = await import('@/components/sessions/new/placement/SessionPlacementChips');

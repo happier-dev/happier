@@ -143,6 +143,8 @@ export function DeploymentMoveSheet(props: DeploymentMoveSheetInput & CustomModa
                     machines={destinations} machineId={destinationId}
                     title={t('projects.deployments.move.destination')} awayMachinesChoosable
                     onSelectMachine={machine => setDestinationId(machine.id)} />
+                {sourceId ? <Item testID="project-deployments.move.costs" title={t('projects.deployments.factCosts')} mode="info"
+                    subtitle={t('projects.deployments.factCostsValue', { machine: name(sourceId) })} subtitleLines={0} showChevron={false} /> : null}
                 <Item testID="project-deployments.move.stateless" title={t('projects.deployments.move.stateless')}
                     disabled={busy} rightElement={<Switch value={stateless} onValueChange={setStateless} disabled={busy} />} />
             </ItemGroup>

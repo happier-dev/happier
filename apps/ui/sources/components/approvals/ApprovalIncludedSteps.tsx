@@ -15,7 +15,7 @@ import { ActionApprovalFieldsCard, type ApprovalFieldsPresentation } from './Act
 import { readApprovalActionTitle } from './approvalRequestTitle';
 import { describeDeploymentRemovalStepTitle, NamedMachines, readDeploymentReviewApproval, readDeploymentReviewMachineIds } from './DeploymentReviewApprovalFacts';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
-import { describeRetention } from '@/components/settings/machines/managed/managedRetentionPresentation';
+import { describeRetention, describeRetentionConsequence } from '@/components/settings/machines/managed/managedRetentionPresentation';
 
 /**
  * `machineIds` null: the step has no input yet (its domain owner supplies it at deploy time). `keepsOn`: the step
@@ -188,8 +188,8 @@ const IncludedStepFields = React.memo(function IncludedStepFields(props: Readonl
 
 /**
  * The retention step, with the finite rule it replaces read from the allocation itself ("Now: Stop after 1 h
- * unused"), so the person sees what changes. Until the allocation is read, or when it is already always on,
- * the outcome stands alone.
+ * unused"), so the person sees what changes, and with what staying on costs when the provider bills for it. Until the
+ * allocation is read, or when it is already always on, the outcome stands alone.
  */
 const KeepsOnStep = React.memo(function KeepsOnStep(props: Readonly<{
   title: string;
@@ -201,7 +201,10 @@ const KeepsOnStep = React.memo(function KeepsOnStep(props: Readonly<{
   const managed = useManagedMachineInventory(props.serverId ? [props.serverId] : [], props.managedId);
   const row = props.serverId ? managed.machinesByServerId[props.serverId]?.find((machine) =>
     machine.id === props.managedId && machine.homeId === props.homeId) : undefined;
-  const now = row && row.retention.kind !== 'until-delete'
-    ? t('approvals.includedStepRetentionNow', { policy: describeRetention(row.retention) }) : undefined;
-  return <Item title={props.title} subtitle={now} mode="info" showChevron={false} testID={props.testID} />;
+  const billing = row?.reviewedFacts?.billing;
+  const facts = row && row.retention.kind !== 'until-delete' ? [
+    t('approvals.includedStepRetentionNow', { policy: describeRetention(row.retention) }),
+    ...(billing ? [describeRetentionConsequence({ kind: 'until-delete' }, { ...billing, provider: '' })] : []),
+  ].join('\n') : undefined;
+  return <Item title={props.title} subtitle={facts} subtitleLines={0} mode="info" showChevron={false} testID={props.testID} />;
 });
