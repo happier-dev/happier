@@ -10852,29 +10852,40 @@ the accepted decision. Requests created without the field use the existing
 decision rules. Use matching development clients, daemon and SDK declarations
 for the closed request shape.
 
-When a daemon changes the power of a managed computer by itself, for example to start it
-for a waiting message, it runs `machines.managed.power.set` through this same
-approval (`executeManagedMachinePolicyAction`). On the person's own computer their
-saved Allow for that Action on the CLI surface answers it, and no Ask appears.
-Without a saved choice, or with Ask first, the Action asks and only a person may
-answer. The saved Allow never answers for Delete, for a computer made for another
-Account, or for one that uses a Team credential or has no recorded launch. The
-computer is made for the Account in `enrollmentAccountId`, or for its custodian
-when that is absent.
+When a daemon changes the power of a managed computer by itself, it runs
+`machines.managed.power.set` through this same approval
+(`executeManagedMachinePolicyAction`).
+
+Accepted work starts the person's own computer without an Ask, whoever sent it:
+a message in a Session its sender may write in, a new Session's first message, a
+channel, a webhook, an Automation or a returned answer. The Home says so with
+`acceptedWork` when it prepares the policy (`admitManagedWakeOriginInTx`). Two
+choices win over it. When waking for accepted messages is off for the computer
+(`wakeOnAcceptedMessage`), it isn't started for the work. A saved Ask first for
+the Action on the CLI surface asks. Starting the computer doesn't widen what the
+Agent may do for the sender: the message keeps its own limits.
+
+A message from an Embed's visitor (`sentByEmbedVisitor`, see [Embed](embed.md))
+isn't accepted work.
+
+Without `acceptedWork`, the person's saved Allow for that Action on the CLI
+surface answers it when the owner caused the work (`causedByCustodian`), for
+example with a waiting command of theirs. The saved Allow also covers the
+computer's own retention rule. Everything else asks, and only a person may
+answer.
+
+Both rules hold only for the person's own computer. Delete, a computer made for
+another Account and one that uses a Team credential or has no recorded launch
+always ask. The computer is made for the Account in `enrollmentAccountId`, or for
+its custodian when that is absent.
 
 Three changes don't ask, because the person already decided them: the Stop or
 Suspend that an unused rule sets, the Delete that Archive starts for a computer
 kept only for that Session, and the cleanup after a cancelled creation.
 
-The saved Allow also counts only for work the owner caused: their own message,
-their own Workflow Run or waiting command, and the computer's own retention rule.
-The Home says so with `causedByCustodian` when it prepares the policy
-(`admitManagedWakeOriginInTx`). Without it the Action asks. That covers a guest's
-message, a message another computer passed on without a verified author, text from
-a followed Session, and a webhook call.
-Who caused the start is the Home's word: a dishonest Home could start or stop such
-a computer under a saved Allow. That costs money or time; it opens no content and
-gives out no key.
+What caused the start is the Home's word: a dishonest Home could start such a
+computer, or stop it under a saved Allow. That costs money or time; it opens no
+content and gives out no key.
 
 ### Database access in 0.3 development
 

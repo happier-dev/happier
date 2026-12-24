@@ -30,6 +30,11 @@ const WAKE_MACHINE_SELECT = {
 } as const;
 type WakeMachine = Prisma.MachineGetPayload<{ select: typeof WAKE_MACHINE_SELECT }>;
 
+/** The commands that bring a message: a Send, or a new Session's first one. */
+export function isManagedWakeMessageActionId(actionId: string | undefined): boolean {
+    return actionId !== undefined && (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 || isSessionSpawnNewActionIdV1(actionId));
+}
+
 /** Ordinary Sends honor the wake preference; explicit power authority remains role-based. */
 export function hasManagedWakeAuthority(controllerRole: 'manage' | 'use' | null, wakeOnAcceptedMessage: boolean,
     origin: ManagedWakeTargetV1['origin']['kind'], finiteActionId?: string): boolean {
@@ -39,7 +44,7 @@ export function hasManagedWakeAuthority(controllerRole: 'manage' | 'use' | null,
     return controllerRole === 'manage' || wakeOnAcceptedMessage && (origin === 'session-input'
         || origin === 'webhook-delivery'
         || origin === 'reply-handoff'
-        || origin === 'finite-command' && finiteActionId !== undefined && isSessionSpawnNewActionIdV1(finiteActionId));
+        || origin === 'finite-command' && isManagedWakeMessageActionId(finiteActionId));
 }
 
 function projectWakeBinding(homeId: string, row: StoredManagedMachine | undefined, guest: WakeMachine | undefined,

@@ -43,6 +43,9 @@ import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/
 import { auth } from "@/app/auth/auth";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
+import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
+import { readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import {
     blockPendingDelivery,
     deletePendingMessage as deletePendingMessageWithAuthentication,
@@ -9240,7 +9243,14 @@ describe("pendingMessageService (shared sessions)", () => {
         expect(await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } })).toMatchObject({ desired: 'start' });
     });
 
-    it.each(['owner', 'guest', 'unknown'] as const)('tells the controller whether the computer\'s own Account wrote the waiting message (%s)', async author => {
+    it.each([
+        { author: 'owner', causedByCustodian: true, acceptedWork: true },
+        { author: 'guest', causedByCustodian: false, acceptedWork: true },
+        { author: 'unknown', causedByCustodian: false, acceptedWork: true },
+        { author: 'embed visitor', causedByCustodian: true, acceptedWork: false },
+        { author: 'embed key itself', causedByCustodian: true, acceptedWork: true },
+        { author: 'automation key', causedByCustodian: true, acceptedWork: true },
+    ] as const)('tells the controller who wrote the waiting message and whether it starts the computer by itself ($author)', async ({ author, ...expected }) => {
         const { owner, session, homeId, controller, guest, managed } = await createManagedPendingFixture();
         const provisioner = LUME_PLUGIN.manifest.contributes.machineProvisioners[0]!;
         const launch = { provider: { pluginId: 'fixture.compute', localId: 'compute' }, schemaVersion: 1, name: 'Guest', choices: {} };
@@ -9253,6 +9263,12 @@ describe("pendingMessageService (shared sessions)", () => {
             await expect(enqueuePendingMessageByAuthenticatedMachine({ accountId: owner.id, sourceMachineId: controller.id,
                 targetMachineId: guest.id, sessionId: session.id, localId, content: { t: 'encrypted', c: 'private-input' },
                 requestedAction: { v: 1, kind: 'send_now' } })).resolves.toMatchObject({ status: 'accepted' });
+        } else if (author !== 'owner' && author !== 'guest') {
+            const authentication = readSessionAccessAuthenticationFromRequest({ authAuthority: 'account_automation', authTokenKind: 'api_token',
+                apiTokenPrincipal: { grant: API_TOKEN_FULL_GRANT_V1, parentTokenId: author === 'embed visitor' ? 'embed-key' : null,
+                    embedConfig: author !== 'automation key' ? { v: 1, ui: { attachments: true }, newChat: null, organization: { folderId: null, tagIds: [] }, style: null } : null } });
+            await expect(enqueuePendingMessageWithAction({ actorUserId: owner.id, sessionId: session.id, localId, targetMachineId: guest.id, messageRole: 'user',
+                content: { t: 'encrypted', c: 'private-input' }, requestedAction: { v: 1, kind: 'send_now' }, authentication })).resolves.toMatchObject({ ok: true });
         } else {
             const sender = author === 'owner' ? owner : await createAccount('managed-input-guest');
             if (author === 'guest') await shareSession({ sessionId: session.id, ownerId: owner.id, participantId: sender.id, accessLevel: 'edit' });
@@ -9270,7 +9286,19 @@ describe("pendingMessageService (shared sessions)", () => {
             controller: { machineId: controller.id, installationId: controller.installationId! },
             purpose: { kind: 'accepted-input-start', target } } });
         expect(prepared).toMatchObject({ machine: { desired: 'start' }, replayed: false });
-        expect('causedByCustodian' in prepared && prepared.causedByCustodian).toBe(author === 'owner');
+        expect({ causedByCustodian: 'causedByCustodian' in prepared, acceptedWork: 'acceptedWork' in prepared }).toEqual(expected);
+        if (author === 'guest') {
+            // Starting the computer doesn't widen what the Agent may do for this sender.
+            const { inputAdmissionReceipt } = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId } } });
+            const limits = readStoredSessionInputAdmissionReceipt(inputAdmissionReceipt)?.callerInputConstraints;
+            expect(limits?.permissionModes).toContain('default');
+            expect(limits?.permissionModes).not.toContain('yolo');
+        }
+        await db.managedMachine.update({ where: { id: managed.id }, data: { wakeOnAcceptedMessage: false } });
+        await expect(prepareManagedPolicy({ custodianAccountId: owner.id, input: { homeId, managedId: managed.id,
+            expectedIntentRevision: managed.intentRevision, requestId: `opted-out-${localId}`,
+            controller: { machineId: controller.id, installationId: controller.installationId! },
+            purpose: { kind: 'accepted-input-start', target } } })).rejects.toMatchObject({ code: 'intent_changed' });
     });
 
     it("reports a definite managed activation failure only from its exact authenticated current controller", async () => {

@@ -90,7 +90,7 @@ import { emitPendingChanged } from '@/app/session/pending/publishPendingMutation
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { preparePlainAccountApiTokenLabel, prepareCurrentE2eeAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
-import { reportManagedIntent } from './managedMutations';
+import { prepareManagedPolicy, reportManagedIntent } from './managedMutations';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 
 describe('finite managed wake original Action authority (real storage)', () => {
@@ -1662,6 +1662,36 @@ describe('finite managed wake original Action authority (real storage)', () => {
         }
         expect.soft(forwardRpc).toHaveBeenCalledTimes(allowed ? 1 : 0);
         expect(result.kind).toBe(allowed ? 'ready' : 'unavailable');
+    });
+
+    it.each([
+        { command: 'a message', actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, acceptedWork: true },
+        { command: 'a new Session', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, acceptedWork: true },
+        { command: 'a new Session with waking off', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, wakeOnAcceptedMessage: false, acceptedWork: false },
+        { command: 'an Embed visitor\'s message', actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, embed: 'visitor', acceptedWork: false },
+        { command: 'a message with the Embed\'s own key', actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, embed: 'key', acceptedWork: true },
+        { command: 'another command', actionId: 'projects.script.run', acceptedWork: false },
+    ] as const)('tells the controller whether $command starts the computer by itself', async ({ actionId, acceptedWork, ...given }) => {
+        const test = await setup();
+        await publishWakeDeclaration(test);
+        const wakeOnAcceptedMessage = 'wakeOnAcceptedMessage' in given ? given.wakeOnAcceptedMessage : true;
+        await db.managedMachine.update({ where: { id: test.row.id }, data: { wakeOnAcceptedMessage } });
+        const label = await preparePlainAccountApiTokenLabel(test.account.id, 'Key');
+        let key = await auth.createApiToken({ accountId: test.account.id, tokenId: randomUUID(), grant: API_TOKEN_FULL_GRANT_V1,
+            label, ...('embed' in given ? { embedConfig: { v: 1 as const,
+                ui: { attachments: true }, newChat: null, organization: { folderId: null, tagIds: [] }, style: null } } : {}) });
+        if ('embed' in given && given.embed === 'visitor') key = await auth.createApiToken({ accountId: test.account.id, tokenId: randomUUID(),
+            grant: API_TOKEN_FULL_GRANT_V1, label, parentTokenId: key.tokenId, expiresAt: new Date(Date.now() + 600_000) });
+        const actionOrigin = await auth.mintExternalActionExecutionAuthorization({ accountId: test.account.id,
+            principalId: test.account.id, credentialId: key.tokenId, grant: API_TOKEN_FULL_GRANT_V1, serverIdentityId: homeId,
+            machineId: test.guest.id, actionId, requestId: test.requestId, requestEnvelopeDigest: 'e'.repeat(43),
+            ...(actionId === 'projects.script.run' ? {} : { machineRuntimeDemand: 'required' as const }),
+            target: { kind: 'machine', machineId: test.guest.id } });
+        const prepared = await prepareManagedPolicy({ custodianAccountId: test.account.id, actionOrigin, input: { homeId, managedId: test.row.id,
+            controller: test.target.controller, expectedIntentRevision: test.row.intentRevision, requestId: randomUUID(),
+            purpose: { kind: 'accepted-input-start', target: test.target } } });
+        expect(prepared).toMatchObject({ causedByCustodian: true });
+        expect('acceptedWork' in prepared).toBe(acceptedWork);
     });
 
     it('retains the exact original finite PAT grant and mode instead of requiring a native power grant', async () => {

@@ -278,6 +278,9 @@ export async function openManagedPresetAdmission(params: Readonly<{
     const hydrator = createManagedPresetHydrator(params.input);
     return await openManagedPresetAdmissionWithHydrator({ ...params, hydrator });
 }
+/** What the Home said about the work behind a Start. */
+export type ManagedPolicyStartCause = Readonly<{ causedByCustodian?: true; acceptedWork?: true }>;
+
 export type ManagedMachineExecutionOptions = Readonly<{
     requestId: string;
     /** Receiving-daemon placement stops at native resource binding. */
@@ -307,7 +310,7 @@ export type ManagedMachineExecutionOptions = Readonly<{
     actionOrigin?: ExternalActionExecutionAuthorizationV1;
     /** The installed Action owner evaluates current policy/Ask at effect time. */
     runPolicyAction?: (machine: ManagedMachineFullV1, runApproved: (context: ActionExecutorContext) => Promise<ManagedMachineFullV1>,
-        reviewedMachineRead?: ManagedMachineReadV1, causedByCustodian?: true) => Promise<ManagedMachineFullV1>;
+        reviewedMachineRead?: ManagedMachineReadV1, cause?: ManagedPolicyStartCause) => Promise<ManagedMachineFullV1>;
     /** Ordinary fresh Session admission retained only by its initiating host. */
     runAgentStart?: (input: Readonly<{ machine: ManagedMachineFullV1; projectFiles?: SessionProjectFilesV1 }>) => Promise<void>;
     /** Original admitted Workflow continuation on its ordinary enrolled Machine. */
@@ -1330,7 +1333,7 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                 };
                 const settled = await (options.runPolicyAction ? options.runPolicyAction(preview, runApproved,
                     previewCarrier ? reviewRead(previewCarrier.machine, 'presetContent' in previewCarrier ? previewCarrier.presetContent : undefined)
-                        : undefined, previewCarrier?.causedByCustodian) : runApproved());
+                        : undefined, previewCarrier) : runApproved());
                 if (purpose.kind === 'accepted-input-start' && (settled.observation?.power !== 'running'
                     || settled.observation.availability !== 'present' || settled.observation.storage === 'lost')) {
                     throw new ManagedMachineControllerError('native_intent_unconfirmed');

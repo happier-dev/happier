@@ -317,7 +317,7 @@ describe('executeManagedMachinePolicyAction', () => {
     const teamCredential = { purpose: { kind: 'plugin', consumer: { pluginId: 'fixture.compute', localId: 'vm' }, purpose: 'default' },
       teamId: 'team', selection: { kind: 'automatic' } };
 
-    async function runPolicy(input: Readonly<{ settings: unknown; own?: boolean; causedByCustodian?: false; machine?: Record<string, unknown>; retention?: true }>) {
+    async function runPolicy(input: Readonly<{ settings: unknown; own?: boolean; causedByCustodian?: false; acceptedWork?: true; machine?: Record<string, unknown>; retention?: true }>) {
       const { machine: base, target } = buildFixture();
       const machine = { ...base, ...input.machine } as typeof base;
       const runApproved = vi.fn(async () => machine);
@@ -329,6 +329,7 @@ describe('executeManagedMachinePolicyAction', () => {
         context: { runtimeAccountId: 'owner', serverIdentityId: 'srv_home', signal: new AbortController().signal,
           operationAcceptance: { operationId: 'op', accept() {} }, operationOwnerUpdate: { update() {} } },
         ...(input.causedByCustodian === false || input.retention ? {} : { causedByCustodian: true as const }),
+        ...(input.acceptedWork ? { acceptedWork: true as const } : {}),
         ...(input.own === false ? {} : { readOwnActionsSettings: () => settings }),
         createExecutor: overrides => createActionExecutor({ ...createUnavailableActionTransportDeps(), ...overrides,
           readActionsSettings: () => settings, isApprovalExecutionOriginCurrent: async () => true,
@@ -350,7 +351,22 @@ describe('executeManagedMachinePolicyAction', () => {
     });
 
     it.each([
-      ['no setting', { settings: { v: 1 } }],
+      ['their own', {}],
+      ['somebody else\'s', { causedByCustodian: false }],
+      ['somebody else\'s with a saved Allow', { causedByCustodian: false, settings: allowPower }],
+      ['one that resumes it', { machine: { desired: 'resume' } }],
+    ] as const)('starts the person\'s own computer for an accepted message without a question (%s)', async (_name, input) => {
+      const { asks, runApproved } = await runPolicy({ settings: { v: 1 }, acceptedWork: true, ...input });
+      expect(asks).toEqual([]);
+      expect(runApproved).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+      ['an accepted message with a saved Ask', { acceptedWork: true, settings: { v: 1, actions: { 'machines.managed.power.set': { approvalRequiredSurfaces: ['cli'] } } } }],
+      ['an accepted message on another person\'s computer', { settings: allowPower, acceptedWork: true, own: false }],
+      ['an accepted message on a computer made for a Team member', { settings: allowPower, acceptedWork: true, machine: { enrollmentAccountId: 'member' } }],
+      ['an accepted message on a computer a Team pays for', { settings: allowPower, acceptedWork: true, machine: { launch: { ...buildFixture().machine.launch, credentials: [teamCredential] } } }],
+      ['other work with no setting', { settings: { v: 1 } }],
       ['a saved Ask', { settings: { v: 1, actions: { 'machines.managed.power.set': { approvalRequiredSurfaces: ['cli'] } } } }],
       ['Delete with a saved Allow', { settings: allow('machines.managed.delete'), machine: { desired: 'delete' }, retention: true }],
       ['a message somebody else wrote, or whose author isn\'t known', { settings: allowPower, causedByCustodian: false }],

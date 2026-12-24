@@ -21,6 +21,8 @@ export async function executeManagedMachinePolicyAction<Machine extends ManagedM
     reviewedMachineRead?: ManagedMachineReadV1;
     /** The Home verified that this Account itself caused the start. */
     causedByCustodian?: true;
+    /** The Home verified accepted work that this computer is set to wake for. */
+    acceptedWork?: true;
     purpose: ManagedPolicyPurposeV1;
     context: ActionExecutorContext;
     serverId: string;
@@ -65,14 +67,16 @@ export async function executeManagedMachinePolicyAction<Machine extends ManagedM
         ?? (machine.controller ? { kind: 'machine' as const, machineId: machine.controller.machineId } : undefined);
     // The daemon starts this itself; its Action settings are those of the CLI surface.
     const surface = context.surface ?? 'cli';
+    // Accepted work starts the person's own computer unless they saved Ask.
     // The person's saved Allow answers a power change of their own computer that they caused themselves; an
     // idle rule is theirs. Delete, a Team's or another person's computer, and work somebody else caused or
     // whose author isn't known stay a question that only a person may answer.
     const causedByOwner = input.purpose.kind === 'retention' || input.causedByCustodian === true;
-    const ownSettings = causedByOwner && actionId === MANAGED_POWER_SET_ACTION_ID_V1 && isOwnManagedMachine(machine)
+    const ownSettings = (causedByOwner || input.acceptedWork) && actionId === MANAGED_POWER_SET_ACTION_ID_V1 && isOwnManagedMachine(machine)
         ? input.readOwnActionsSettings?.() : undefined;
-    const allowedBySetting = ownSettings !== undefined
-        && readExplicitActionApprovalPreferenceV1(actionId, ownSettings, { surface }) === false;
+    const savedPreference = ownSettings && readExplicitActionApprovalPreferenceV1(actionId, ownSettings, { surface });
+    if (ownSettings && input.acceptedWork && savedPreference !== true) return await input.runApproved(context);
+    const allowedBySetting = causedByOwner && savedPreference === false;
     let settledMachine: Machine | undefined;
     let approvedFailure: Readonly<{ error: unknown }> | undefined;
     const result = await input.createExecutor({

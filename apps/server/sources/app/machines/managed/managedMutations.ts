@@ -127,6 +127,8 @@ export async function requireManagedPolicyPurposeInTx(tx: Tx, row: StoredManaged
     intent: 'start' | 'resume' | 'stop' | 'suspend' | 'delete';
     /** The accepted work comes from the computer's own Account. */
     causedByCustodian?: true;
+    /** Accepted work starts this computer by itself. */
+    acceptedWork?: true;
 }>> {
     const machine = projectManagedMachine(row);
     const pendingCleanup = purpose.kind === 'creation-cleanup' && await hasPendingManagedCleanupTargetInTx(tx, row);
@@ -147,9 +149,10 @@ export async function requireManagedPolicyPurposeInTx(tx: Tx, row: StoredManaged
     if (purpose.kind === 'accepted-input-start') {
         if ((!machine.wakeOnAcceptedMessage && purpose.target.origin.kind !== 'finite-command')
             || machine.desired === 'delete') throw new ManagedMachineError('intent_changed');
-        const causedBy = await admitManagedWakeOriginInTx(tx, { row, target: purpose.target, actionOrigin: options.actionOrigin });
+        const { causedByAccountId, acceptedWork } = await admitManagedWakeOriginInTx(tx, { row, target: purpose.target, actionOrigin: options.actionOrigin });
         if (options.admission && purpose.target.expectedIntentRevision !== row.intentRevision) throw new ManagedMachineError('intent_changed');
-        const cause = causedBy === row.custodianAccountId ? { causedByCustodian: true as const } : {};
+        const cause = { ...(causedByAccountId === row.custodianAccountId ? { causedByCustodian: true as const } : {}),
+            ...(acceptedWork ? { acceptedWork: true as const } : {}) };
         if (isStoredOpaquePresetMachine(row)) return { intent: machine.desired === 'resume' ? 'resume' : 'start', ...cause };
         const declaration = await resolveManagedRowDeclarationInTx(tx, row);
         if (!options.admission && machine.desired === 'resume' && declaration?.retention.supportedIntents.includes('resume')) return { intent: 'resume', ...cause };
@@ -239,12 +242,12 @@ async function readOrAdmitManagedPolicy(params: Readonly<{ custodianAccountId: s
         }
         await requireManagedControllerInTx(tx, { ...input, custodianAccountId: params.custodianAccountId });
         if (row.intentRevision !== input.expectedIntentRevision) throw new ManagedMachineError('intent_changed');
-        const { intent, causedByCustodian } = await requireManagedPolicyPurposeInTx(tx, row, input.purpose, { admission: true, actionOrigin: params.actionOrigin });
+        const { intent, ...cause } = await requireManagedPolicyPurposeInTx(tx, row, input.purpose, { admission: true, actionOrigin: params.actionOrigin });
         const machine = projectManagedMachine(row);
         const declaration = await resolveManagedRowDeclarationInTx(tx, row);
         if (!isStoredOpaquePresetMachine(row) && !declaration?.retention.supportedIntents.includes(intent)) throw new ManagedMachineError('provider_unavailable');
         if (!admit) return { ...projectManagedAdmissionCarrier(row, { ...machine, desired: intent, desiredWhen: 'now' as const, desiredAfterMs: undefined }),
-            requestId: input.requestId, replayed: false, ...(causedByCustodian ? { causedByCustodian } : {}) };
+            requestId: input.requestId, replayed: false, ...cause };
         const changed = await tx.managedMachine.updateMany({ where: { id: row.id, intentRevision: input.expectedIntentRevision,
             controllerMachineId: row.controllerMachineId, controllerInstallationId: row.controllerInstallationId, admittedInput: { equals: readManagedJsonEqualityOperand(row.admittedInput) } },
             data: { desired: intent, desiredWhen: 'now', desiredAfterMs: null, intentRevision: { increment: 1 },

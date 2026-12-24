@@ -12808,6 +12808,8 @@ export async function startDaemonSessionControlRuntime(
       ? { homeMachineHost: homeHost.machineName, controllerMachineHost: params.currentMachineHost }
       : undefined;
   };
+  const readOwnActionsSettings = () => createActionSettingsProvider({
+    scopeKey: resolveForegroundAccountSettingsScopeKey(params.credentials) }).getActionsSettings();
   const managedMachinePolicyAdapter = createDaemonManagedMachineActionAdapter({
     preparationShutdownSignal: shutdownCancellationDomains.daemonWorkSignal,
     readGuestHomeHostIdentity,
@@ -12853,10 +12855,9 @@ export async function startDaemonSessionControlRuntime(
       ? { readTargetCurrent: params.readManagedMachineTargetCurrent }
       : {}),
     acquireRuntimeRegistryLease: acquireDaemonPluginRuntimeRegistryLease,
-    executeManagedPolicyAction: (machine, context, runApproved, purpose, _actionOrigin, reviewedMachineRead, causedByCustodian) => executeManagedMachinePolicyAction({
-      machine, reviewedMachineRead, causedByCustodian, purpose, context, runApproved, serverId: params.serverId,
-      readOwnActionsSettings: () => createActionSettingsProvider({
-        scopeKey: resolveForegroundAccountSettingsScopeKey(params.credentials) }).getActionsSettings(),
+    executeManagedPolicyAction: (machine, context, runApproved, purpose, _actionOrigin, reviewedMachineRead, cause) => executeManagedMachinePolicyAction({
+      machine, reviewedMachineRead, causedByCustodian: cause?.causedByCustodian, acceptedWork: cause?.acceptedWork, purpose, context, runApproved, serverId: params.serverId,
+      readOwnActionsSettings,
       createExecutor: overrides => createExternalActionExecutor(params.credentials, undefined, undefined, undefined, undefined, overrides),
     }),
     waitForActionOperationCompletion: async (...args: Parameters<ApiMachineClient['waitForActionOperationCompletion']>) => {
@@ -13006,10 +13007,11 @@ export async function startDaemonSessionControlRuntime(
                         rpcContext: requesterAccountOperationContext(apiMachine, admitted, signal),
                       });
                     },
-                    executeManagedPolicyAction: (machine, context, runApproved, purpose, actionOrigin, reviewedMachineRead) => {
+                    executeManagedPolicyAction: (machine, context, runApproved, purpose, actionOrigin, reviewedMachineRead, cause) => {
                       const requester = readRequesterAccountActionContext(actionOrigin) ?? admitted;
                       return executeManagedMachinePolicyAction({
-                        machine, reviewedMachineRead, purpose, context, runApproved, serverId: params.serverId,
+                        machine, reviewedMachineRead, acceptedWork: cause?.acceptedWork, purpose, context, runApproved, serverId: params.serverId,
+                        readOwnActionsSettings,
                         createExecutor: overrides => createExternalActionExecutor(requester.credentials,
                           undefined, undefined, undefined, undefined, overrides, requester),
                       });
