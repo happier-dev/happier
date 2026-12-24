@@ -726,8 +726,13 @@ describe('captured Account Action response decoding', () => {
             secretBindings: Object.fromEntries(defaults.map(({ name, ref }) => [name, ref])),
             definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: profileId,
                 name: 'Restricted fixture', createdAt: 1, updatedAt: 2,
-                envVarRequirements: defaults.map(({ name }) => ({ name, required: true })) } },
+                envVarRequirements: defaults.map(({ name }) => ({ name, required: true })),
+                extraEnvironmentVariables: [{ name: 'TYPED_TOKEN', value: 'typed-into-the-preset', isSecret: true }] } },
         });
+        const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+        homes.answer(serverId, 'GET /v4/connect/qualified/group', { body: { group: { v: 1, ref: { service, groupId: 'pool-1' },
+            incarnation: 'pool-incarnation', displayName: 'Pool', policy: { v: 2 }, activeConnectedAccountId: 'account-now',
+            generation: 1, runtimeStateRevision: 1, state: { v: 1 }, createdAt: 1, updatedAt: 1, members: [] } } });
         homes.answer(serverId, `POST ${PROFILE_RECORD_READ_ROUTE_V1}`, { body: {
             row: { status: 'present', revision: 4, content: { t: 'plain', v: profile } },
             transferControl: { status: 'present', revision: 1, content: { t: 'plain', v: {
@@ -760,14 +765,17 @@ describe('captured Account Action response decoding', () => {
             const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             expect(envelope).toMatchObject({ input: { secretReferenceOverlay: { v: 1,
                 bindings: Object.fromEntries(defaults.map(({ name, ref, revision }) => [name, { ref, revision }])),
-            } } });
-            expect(JSON.stringify(envelope)).not.toContain('synthetic-value:');
+            }, connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
+                source: 'connected', selection: 'profile', profileId: 'account-now' } } } } });
+            expect(JSON.stringify(envelope)).not.toMatch(/synthetic-value:|typed-into-the-preset/u);
             return { status: 403, body: { error: 'credential_scope_denied' } };
         } });
         const start = (requestId: string) => executeOriginalAccountMachineAction({
             account: account!, actionId, requestId, authority: 'present_user', machineId,
             input: projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
                 creationKey: requestId, executionTarget: { serverId, machineId }, profileId,
+                connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
+                    source: 'connected', selection: 'group', groupId: 'pool-1' } } },
                 directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
                 agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
             })),
@@ -2250,6 +2258,14 @@ describe('captured Account Action response decoding', () => {
             expect(body).toEqual({ data: expect.any(String) });
             return { body: { success: true } };
         } });
+        const presetId = 'typed-secret-preset';
+        if (recipient === 'shared') homes.answer(serverId, `POST ${PROFILE_RECORD_READ_ROUTE_V1}`, { body: {
+            row: { status: 'present', revision: 4, content: { t: 'plain', v: ProfileRecordV1Schema.parse({ v: 1, id: presetId, enabled: true,
+                promptStack: [], secretBindings: {}, definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: presetId,
+                    name: 'Typed secret', createdAt: 1, updatedAt: 2, envVarRequirements: [],
+                    extraEnvironmentVariables: [{ name: 'TYPED_TOKEN', value: 'typed-into-the-preset', isSecret: true }] } } }) } },
+            transferControl: { status: 'present', revision: 1, content: { t: 'plain', v: {
+                v: 1, phase: 'active', sourceSettingsVersion: 4, migratedLogicalRevision: 4, inventory: [] } } } } });
         const selectedReference = 'happier:shared-secret:v1:selected-for-session';
         const grantPath = '/v1/sessions/created-session/machine-secret-grants';
         homes.answer(serverId, '/v1/account/saved-secrets/resources/materials?resourceId=selected-for-session&expectedRevision=2', {
@@ -2263,13 +2279,13 @@ describe('captured Account Action response decoding', () => {
             const grantRequest = SessionSecretGrantRequestV1Schema.parse(body);
             expect(grantRequest).toMatchObject({ operation: 'set', machineId: row.id, installationId: row.installationId, sessionId: 'created-session' });
             if (grantRequest.operation !== 'set') throw new Error('Expected requester grant publication');
-            expect(grantRequest.grants).toHaveLength(1);
-            const [grant] = grantRequest.grants;
-            expect(grant.credential).toEqual({ kind: 'savedSecret', resourceId: 'selected-for-session', resourceRevision: 2 });
-            await expect(openMachineSessionSecretGrantV1({ sessionCipher: null,
+            expect(grantRequest.grants.map(({ credential }) => credential)).toEqual([
+                { kind: 'savedSecret', resourceId: 'selected-for-session', resourceRevision: 2 }, { kind: 'startEnvironment' }]);
+            await expect(Promise.all(grantRequest.grants.map(grant => openMachineSessionSecretGrantV1({ sessionCipher: null,
                 issuer: { homeId: binding.serverIdentityId, accountId: binding.accountId },
                 grant, machineId: row.id, installationId: row.installationId, sessionId: 'created-session', installationXWingSeed: guestSeed,
-            })).resolves.toEqual({ kind: 'savedSecret', value: 'launch-only-value' });
+            })))).resolves.toEqual([{ kind: 'savedSecret', value: 'launch-only-value' },
+                { kind: 'startEnvironment', values: { TYPED_TOKEN: 'typed-into-the-preset' } }]);
             return { body: { ok: true, grants: [] } };
         } });
         const run = () => executeOriginalAccountMachineAction({ account: account!, actionId, requestId: binding.requestId,
@@ -2284,6 +2300,7 @@ describe('captured Account Action response decoding', () => {
                 selection: { kind: 'named', name: 'test' } } : projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
                 creationKey: 'shared-guest-spawn', executionTarget: { serverId, machineId: row.id },
                 ...(recipient === 'shared' ? { sessionPlacement: { kind: 'machine', target: { serverId, machineId: row.id } },
+                    profileId: presetId,
                     secretReferenceOverlay: { v: 1, bindings: { LAUNCH_SECRET: { ref: selectedReference, revision: 2 } } } } : {}),
                 ...(recipient === 'preset' ? { sessionPlacement: { kind: 'preset', homeId: binding.serverIdentityId, presetId: 'selected-preset' } } : {}),
                 directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
@@ -2324,6 +2341,7 @@ describe('captured Account Action response decoding', () => {
             if (recipient === 'shared') {
                 expect(authorization).not.toHaveProperty('requesterAccountContext');
                 expect(authorization).not.toHaveProperty('managedFiniteWake');
+                expect(JSON.stringify(effect?.input)).not.toContain('typed-into-the-preset');
                 expect(result).toMatchObject({ ok: true, result: { sessionId: 'created-session' } });
                 expect(homes.requestsFor(accessKeyPath)).toHaveLength(1);
                 expect(homes.requestsFor(grantPath)).toHaveLength(1);

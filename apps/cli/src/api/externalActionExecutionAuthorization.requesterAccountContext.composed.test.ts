@@ -2916,10 +2916,11 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const record = ProfileRecordV1Schema.parse({ v: 1, id, enabled: true, promptStack: [],
       secretBindings: Object.fromEntries(secrets.map(({ name, ref }) => [name, ref])),
       definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id, name: 'Restricted fixture',
-        createdAt: 1, updatedAt: 2, envVarRequirements: secrets.map(({ name }) => ({ name, required: true })) } },
+        createdAt: 1, updatedAt: 2, envVarRequirements: secrets.map(({ name }) => ({ name, required: true })),
+        extraEnvironmentVariables: [{ name: 'TYPED_TOKEN', value: 'typed-into-the-preset', isSecret: true }] } },
     });
-    const content = sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }),
-      mode: 'plain', material: null, record });
+    // The typed value comes from a row saved before such values had to become saved secrets.
+    const content = { t: 'plain' as const, v: record };
     const transfer = ProfileTransferRowReadResponseV1Schema.parse({ status: 'present', revision: 1,
       content: { t: 'plain', v: { v: 1, phase: 'active', sourceSettingsVersion: 0, migratedLogicalRevision: 0,
         inventory: [{ kind: 'account_row', id, revision: 4 }] } },
@@ -2959,14 +2960,15 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
           const request = SessionSecretGrantRequestV1Schema.parse(body);
           if (request.operation !== 'set') throw new Error('Expected only exact Saved Secret grant publication');
           expect(request).toMatchObject({ sessionId: 'created-session', machineId: 'alice-machine' });
-          expect(request.grants.map(({ credential }) => credential)).toEqual(secrets.map(({ resourceId, revision }) => ({
+          expect(request.grants.map(({ credential }) => credential)).toEqual([...secrets.map(({ resourceId, revision }) => ({
             kind: 'savedSecret', resourceId, resourceRevision: revision,
-          })));
+          })), { kind: 'startEnvironment' }]);
           const opened = await Promise.all(request.grants.map(grant => openMachineSessionSecretGrantV1({ sessionCipher: null,
             issuer: { homeId: homeIdentityId, accountId: 'bob' }, grant, machineId: 'alice-machine',
             installationId: 'alice-installation', sessionId: 'created-session', installationXWingSeed,
           })));
-          expect(opened).toEqual(secrets.map(({ resourceId }) => ({ kind: 'savedSecret', value: `fixture-value:${resourceId}` })));
+          expect(opened).toEqual([...secrets.map(({ resourceId }) => ({ kind: 'savedSecret', value: `fixture-value:${resourceId}` })),
+            { kind: 'startEnvironment', values: { TYPED_TOKEN: 'typed-into-the-preset' } }]);
         },
       },
     });
@@ -2987,6 +2989,8 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       expect(events).toEqual(['home-authorized', 'dispatch', 'requester-access-key', 'requester-selected-grants']);
     }
     expect(postBirthReads).toEqual([['first-resource', 'second-resource']]);
+    // Home and the other computer's start input never see the typed value.
+    expect(JSON.stringify(target.readReceived())).not.toContain('typed-into-the-preset');
   });
   it('starts on another person\'s Machine with an account of their own', async () => {
     const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');

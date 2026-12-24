@@ -11,7 +11,10 @@ import { AiLaunchProfileV1Schema, isLaunchProfileV2, type AiLaunchProfile } from
 import { listSecretReferenceOverlayV1BindingNames, readLaunchValuesPresetIdV1, readSecretReferenceOverlayV1Reference,
   type AdmittedPresetSecretBindingsV1, type SavedSecretReferenceV1, type SecretReferenceOverlayV1 } from '../../profiles/secretReferenceOverlayV1.js';
 import { SECRET_ENVIRONMENT_VARIABLE_NAME_PATTERN } from '../../profiles/environmentVariables.js';
-import { listValueRefSecretIdsV1 } from '../../valueRefs/valueRefV1.js';
+import { listValueRefSecretIdsV1, resolveValueRefPlaintextV1 } from '../../valueRefs/valueRefV1.js';
+import type { ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
+import type { QualifiedConnectedAccountRef } from '../../connect/qualifiedConnectedAccountPersistence.js';
+import { parseQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
 
 type ProfileEnvironmentVariable = Readonly<{ name: string; value: string; isSecret?: boolean | undefined }>;
 
@@ -37,6 +40,7 @@ const PROFILE_SOURCE_FIELDS = ['artifactId', 'secretBindings', 'shared', 'viewOn
  * What a Session on another person's Machine can't read from its requester's Account: the selected custom
  * Agent's catalog entry, the selected launch profile and the selected Provider connection. None carries a
  * secret value; the connection names its keys by reference, and selected secrets reach the Session as its own grants.
+ * The Machine keeps these values to run the Session again.
  */
 export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strictObject({
   agent: z.optional(AcpCatalogDefinitionV1Schema.check(z.refine(
@@ -48,6 +52,8 @@ export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strict
     z.refine(profile => !listProfileEnvironmentVariables(profile).some(isLiteralSecret), 'Start values carry no secret value'))),
   provider: z.optional(SelectedProviderConnectionV1Schema.check(
     z.refine(selected => selected.credentials === undefined, 'Start values carry no secret value'))),
+  /** Which variables the Session's `startEnvironment` grant brings. */
+  secretEnvironmentNames: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
 }));
 export type RestrictedSessionStartValuesV1 = Readonly<z.infer<typeof RestrictedSessionStartValuesV1Schema>>;
 
@@ -56,17 +62,20 @@ export type PreparedRestrictedSessionStartV1 = Readonly<{
   startValues?: RestrictedSessionStartValuesV1;
   /** The complete secret selection of this start, with the defaults its profile and Agent name. */
   secretReferenceOverlay?: SecretReferenceOverlayV1;
+  /** Secret values that are not one saved secret of their own. They leave this device only as the Session's `startEnvironment` grant. */
+  secretEnvironment?: Readonly<Record<string, string>>;
+  /** The start's account choices with each Pool replaced by the account it uses now. Present only when it named a Pool. */
+  connectedServices?: ConnectedServiceBindingsV2;
 }>;
 
 function refuse(errorCode: string, error: string, details: Readonly<Record<string, unknown>>): ActionExecuteFailure {
   return { ok: false, errorCode, error, effectAttempted: false, details };
 }
 
-function refuseSavedSecret(name: string, reason: 'not_shareable' | 'unavailable' | 'literal' | 'conflict' | 'missing'): ActionExecuteFailure {
+function refuseSavedSecret(name: string, reason: 'not_shareable' | 'unavailable' | 'conflict' | 'missing'): ActionExecuteFailure {
   const errors = {
     not_shareable: `The saved secret for '${name}' can't be sent to another person's Machine. Save it again in Saved Secrets, then select it.`,
     unavailable: `The saved secret for '${name}' is unavailable.`,
-    literal: `'${name}' is a secret written as plain text. Use a saved secret for it to start on another person's Machine.`,
     conflict: `The preset and the Agent select different saved secrets for '${name}'.`,
     missing: `Select a saved secret for '${name}' to start on another person's Machine.`,
   };
@@ -84,6 +93,7 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
     secretReferenceOverlay?: SecretReferenceOverlayV1 | undefined;
     environmentVariables?: Readonly<Record<string, string>> | undefined;
     modelSelection?: SessionModelSelection | undefined;
+    connectedServices?: ConnectedServiceBindingsV2 | null | undefined;
   }>;
   /** The references this start was admitted with. They name the Preset when it is a Crew row's. */
   admittedPreset?: AdmittedPresetSecretBindingsV1 | undefined;
@@ -93,9 +103,16 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
   selectProviderConnection?(connectionId: string): Promise<ReturnType<typeof selectProviderConnectionForActionV1>>;
   /** One fresh observation of the selected Profile and Agent defaults. Unavailable resources are absent. */
   readSavedSecretRevisions(resourceIds: readonly string[]): Promise<ReadonlyMap<string, number>>;
+  /** The values of saved secrets that the Agent uses inside a longer value. Unavailable ones are absent. */
+  readSavedSecretValues(refs: readonly string[]): Promise<ReadonlyMap<string, string>>;
+  /** The account a Pool of this person uses now. */
+  readPoolAccount(pool: Readonly<{ service: QualifiedConnectedAccountRef['service']; groupId: string }>): Promise<string | null>;
 }>): Promise<PreparedRestrictedSessionStartV1 | ActionExecuteFailure> {
   const { spawnInput } = input;
   const bindings: Record<string, SavedSecretReferenceV1> = {};
+  /** The Agent's values that hold a secret without being one saved secret. Their plaintext is read below, at once. */
+  const agentSecrets = new Map<string, AcpCatalogDefinitionV1['env'][string]>();
+  let profileSecrets: readonly ProfileEnvironmentVariable[] = [];
   const overlay = spawnInput.secretReferenceOverlay;
   for (const name of overlay ? listSecretReferenceOverlayV1BindingNames(overlay) : []) {
     const reference = readSecretReferenceOverlayV1Reference(overlay!, name)!;
@@ -111,6 +128,8 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
     defaults.set(name, { ref, resourceId: parsed.resourceId });
     return null;
   };
+  const readSelectedRef = (name: string): string | undefined => (Object.hasOwn(bindings, name) ? bindings[name]!.ref : undefined)
+    ?? defaults.get(name)?.ref;
 
   let refusal: ActionExecuteFailure | null = null;
   let launchProfile: AiLaunchProfile | undefined;
@@ -123,11 +142,10 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
     if (libraryParts.length > 0) {
       return refuseProfile(`Preset '${selected.name}' adds ${libraryParts.join(' and ')} from your library, which another person's Machine can't read.`);
     }
-    const literal = listProfileEnvironmentVariables(selected).find(isLiteralSecret);
-    if (literal) return refuseSavedSecret(literal.name, 'literal');
+    profileSecrets = listProfileEnvironmentVariables(selected).filter(isLiteralSecret);
     for (const requirement of selected.envVarRequirements ?? []) {
       const { name } = requirement;
-      if ((requirement.kind ?? 'secret') !== 'secret' || Object.hasOwn(bindings, name) || defaults.has(name)) continue;
+      if ((requirement.kind ?? 'secret') !== 'secret' || readSelectedRef(name) !== undefined) continue;
       const ref = selected.secretBindings?.[name];
       if (ref) {
         refusal = selectDefault(name, ref);
@@ -138,6 +156,9 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
     }
     launchProfile = Object.fromEntries(Object.entries(selected).filter(([field]) =>
       !PROFILE_SOURCE_FIELDS.some(source => source === field))) as AiLaunchProfile;
+    if (profileSecrets.length > 0) launchProfile = isLaunchProfileV2(launchProfile)
+      ? { ...launchProfile, extraEnvironmentVariables: launchProfile.extraEnvironmentVariables.filter(variable => !isLiteralSecret(variable)) }
+      : { ...launchProfile, environmentVariables: launchProfile.environmentVariables.filter(variable => !isLiteralSecret(variable)) };
   }
 
   let agent: AcpCatalogDefinitionV1 | undefined;
@@ -153,11 +174,12 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
       } else {
         const env: AcpCatalogDefinitionV1['env'] = {};
         for (const [name, value] of Object.entries(definition.env)) {
-          if (isLiteralAgentSecret(name, value)) { refusal = refuseSavedSecret(name, 'literal'); break; }
-          if (listValueRefSecretIdsV1(value).length === 0) { env[name] = value; continue; }
-          // The grant arrives as the variable itself, so a secret inside a longer value has no carrier.
-          if (value.t !== 'savedSecret') { refusal = refuseSavedSecret(name, 'not_shareable'); break; }
-          const existingRef = Object.hasOwn(bindings, name) ? bindings[name]!.ref : defaults.get(name)?.ref;
+          if (value.t !== 'savedSecret' && (isLiteralAgentSecret(name, value) || listValueRefSecretIdsV1(value).length > 0)) {
+            agentSecrets.set(name, value);
+            continue;
+          }
+          if (value.t !== 'savedSecret') { env[name] = value; continue; }
+          const existingRef = readSelectedRef(name);
           if (existingRef) {
             if (existingRef !== value.secretId) { refusal = refuseSavedSecret(name, 'conflict'); break; }
             continue;
@@ -207,8 +229,34 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
   if (refusal) return refusal;
   if (agentReadFailure) throw agentReadFailure.error;
 
+  const secretEnvironment: Record<string, string> = {};
+  for (const { name, value } of profileSecrets) {
+    if (readSelectedRef(name) === undefined && !Object.hasOwn(spawnInput.environmentVariables ?? {}, name)) secretEnvironment[name] = value;
+  }
+  const refs = new Set([...agentSecrets.values()].flatMap(listValueRefSecretIdsV1));
+  const values = refs.size > 0 ? await input.readSavedSecretValues([...refs]) : null;
+  for (const [name, ref] of agentSecrets) {
+    const value = resolveValueRefPlaintextV1(ref, secretId => values?.get(secretId) ?? null);
+    if (value === null) return refuseSavedSecret(name, 'unavailable');
+    secretEnvironment[name] = value;
+  }
+  const secretEnvironmentNames = Object.keys(secretEnvironment);
+
+  let connectedServices: ConnectedServiceBindingsV2 | undefined;
+  for (const [serviceId, binding] of Object.entries(spawnInput.connectedServices?.bindingsByServiceId ?? {})) {
+    if (binding.source !== 'connected' || binding.selection !== 'group') continue;
+    const service = parseQualifiedPluginContributionKey(serviceId);
+    const profileId = service && await input.readPoolAccount({ service: { pluginId: service.pluginId, localId: service.localId }, groupId: binding.groupId });
+    if (!profileId) return refuse('connected_account_not_lendable', 'The selected Pool has no account to use now.', { serviceId });
+    connectedServices = { v: 2, bindingsByServiceId: { ...(connectedServices ?? spawnInput.connectedServices!).bindingsByServiceId,
+      [serviceId]: { source: 'connected', selection: 'profile', profileId } } };
+  }
+
   return { ok: true,
-    ...(agent || launchProfile || provider ? { startValues: RestrictedSessionStartValuesV1Schema.parse({
-      ...(agent ? { agent } : {}), ...(launchProfile ? { launchProfile } : {}), ...(provider ? { provider } : {}) }) } : {}),
+    ...(connectedServices ? { connectedServices } : {}),
+    ...(secretEnvironmentNames.length > 0 ? { secretEnvironment } : {}),
+    ...(agent || launchProfile || provider || secretEnvironmentNames.length > 0 ? { startValues: RestrictedSessionStartValuesV1Schema.parse({
+      ...(agent ? { agent } : {}), ...(launchProfile ? { launchProfile } : {}), ...(provider ? { provider } : {}),
+      ...(secretEnvironmentNames.length > 0 ? { secretEnvironmentNames } : {}) }) } : {}),
     ...(Object.keys(bindings).length > 0 ? { secretReferenceOverlay: { v: 1, bindings } } : {}) };
 }

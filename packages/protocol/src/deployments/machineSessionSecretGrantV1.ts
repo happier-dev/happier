@@ -49,6 +49,8 @@ export const MachineSessionSecretGrantContentV1Schema = lazyZodSchema(() => z.di
     }).check(z.refine(content => content.payload.secretRefs === undefined)),
     /** Direct Team material already opened and checked by the member's own device; never brokered. */
     z.strictObject({ kind: z.literal('teamCredential'), payload: TeamCredentialDirectMaterialPayloadV1Schema }),
+    /** Secret values with no resource of their own: typed into the Preset or Agent, or inside a longer value. */
+    z.strictObject({ kind: z.literal('startEnvironment'), values: z.record(z.string().check(z.minLength(1)), z.string()) }),
 ]));
 export type MachineSessionSecretGrantContentV1 = z.infer<typeof MachineSessionSecretGrantContentV1Schema>;
 const envelopeSchema = z.strictObject({ subject: MachineSessionSecretGrantSubjectV1Schema, content: MachineSessionSecretGrantContentV1Schema });

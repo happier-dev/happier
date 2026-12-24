@@ -62,5 +62,23 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
       return await readExactSavedSecretResourceRevisionsForOperation({ credentials, serverHttpBaseUrl,
         resourceIds, signal, isCurrent: input.isCurrent });
     },
+    readSavedSecretValues: async refs => {
+      const operationContext = await readOperation();
+      const [{ readSavedSecretMaterializerForOperation }, { resolveAccountSettingsScopeKey }] = await Promise.all([
+        import('@/settings/secrets/savedSecretCatalogRead'), import('@/settings/accountSettings/accountSettingsScopeKey')]);
+      const { materializer } = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readSavedSecretMaterializerForOperation({
+        expectedScopeKey: resolveAccountSettingsScopeKey(credentials), operationContext, signal,
+        references: refs.map(ref => ({ ref, required: false })) }));
+      return new Map(refs.flatMap(ref => {
+        const resolved = materializer.resolve(ref);
+        return resolved.status === 'ready' ? [[ref, resolved.value] as const] : [];
+      }));
+    },
+    readPoolAccount: async group => {
+      const { readQualifiedConnectedAccountGroupV4 } = await import('@/api/client/qualifiedConnectedAccountApi');
+      const pool = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readQualifiedConnectedAccountGroupV4({
+        token: credentials.token, group, signal }));
+      return pool?.activeConnectedAccountId ?? null;
+    },
   });
 }

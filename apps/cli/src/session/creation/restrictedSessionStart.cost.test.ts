@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { AUTHORING_MEMORY_ROUTE_V1 } from '@happier-dev/protocol/account/authoringMemory';
 import { PROFILE_ROWS_ROUTE_V1, ProfileRecordV1Schema, ProfileRowsListResponseV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema } from '@happier-dev/protocol/profiles/profileTransferV1';
@@ -27,6 +28,10 @@ it.each([[2, 1], [400, 3]])('pins %i Profile secret revisions in %i selected req
       envVarRequirements: selections.map(({ name }) => ({ name, required: true })) } },
   });
   const content = { t: 'plain', v: profile };
+  const agentCatalog = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{ id: 'review', name: 'review', title: 'Review',
+    launch: { kind: 'command', command: 'review-agent', args: [] }, createdAt: 1, updatedAt: 2, env: { AGENT_HEADER: { t: 'template',
+      template: 'Bearer {token}', vars: { token: { t: 'savedSecret', secretId: selections[0]!.ref } } } }, capabilities: {
+      supportsLoadSession: true, supportsModes: 'unknown', supportsModels: 'unknown', supportsConfigOptions: 'unknown', promptImageSupport: 'no' } }] });
   const transferControl = ProfileTransferRowReadResponseV1Schema.parse({ status: 'present', revision: 1,
     content: { t: 'plain', v: { v: 1, phase: 'active', sourceSettingsVersion: 7, migratedLogicalRevision: 7,
       inventory: [{ kind: 'account_row', id: profileId, revision: 4 }] } },
@@ -49,6 +54,11 @@ it.each([[2, 1], [400, 3]])('pins %i Profile secret revisions in %i selected req
     expect(url.origin).toBe(serverHttpBaseUrl);
     expect(config?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
     if (url.pathname === '/v2/account/settings') return { status: 200, data: { version: 7, content: { t: 'plain', v: {} } } };
+    if (url.pathname === ACP_CATALOG_ROWS_ROUTE_V1) return { status: 200, data: { status: 'present', revision: 4, content: { t: 'plain', v: agentCatalog } } };
+    if (url.pathname === '/v4/connect/qualified/group') return { status: 200, data: { group: { v: 1,
+      ref: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, groupId: 'pool-1' }, incarnation: 'pool-incarnation',
+      displayName: 'Pool', policy: { v: 2 }, activeConnectedAccountId: 'account-now', generation: 1, runtimeStateRevision: 1,
+      state: { v: 1 }, createdAt: 1, updatedAt: 1, members: [] } } };
     if (url.pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
     if (url.pathname === '/v1/account/encryption/currentness') return { status: 200, data: {
       mode: 'plain', version: 1, settingsVersion: 7, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
@@ -75,19 +85,30 @@ it.each([[2, 1], [400, 3]])('pins %i Profile secret revisions in %i selected req
   expect(prepared).toMatchObject({ ok: true, secretReferenceOverlay: { v: 1,
     bindings: Object.fromEntries(selections.map(({ name, ref, revision }) => [name, { ref, revision }])) } });
   expect(JSON.stringify(prepared)).not.toContain('synthetic-value:');
+  expect(materialRequests).toHaveLength(readsPerStart);
+  expect(materialRequests.flat()).toEqual(selections.map(({ resourceId }) => resourceId));
   const last = selections.at(-1)!;
+  materialRequests.length = 0;
+  // Read here, on this person's device: a secret their Agent uses inside a longer value, and the account a Pool uses now.
+  await expect(prepareRestrictedSessionStart({ credentials, serverHttpBaseUrl, isCurrent: async () => true, spawnInput: {
+    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'review' },
+    connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: 'pool-1' } } },
+  } })).resolves.toEqual({ ok: true, startValues: { agent: { ...agentCatalog.definitions[0], env: {} }, secretEnvironmentNames: ['AGENT_HEADER'] },
+    secretEnvironment: { AGENT_HEADER: `Bearer synthetic-value:${selections[0]!.resourceId}` },
+    connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'account-now' } } } });
+  expect(materialRequests).toEqual([[selections[0]!.resourceId]]);
+  materialRequests.length = 0;
   removedResourceId = last.resourceId;
   await expect(prepare()).resolves.toMatchObject({ ok: false, errorCode: 'saved_secret_unavailable',
     effectAttempted: false, details: { name: last.name, reason: 'unavailable' } });
   const selected = selections.map(({ resourceId }) => resourceId);
-  expect(materialRequests).toHaveLength(2 * readsPerStart);
-  expect(materialRequests.slice(0, readsPerStart).flat()).toEqual(selected);
-  expect(materialRequests.slice(readsPerStart).flat()).toEqual(selected);
+  expect(materialRequests).toHaveLength(readsPerStart);
+  expect(materialRequests.flat()).toEqual(selected);
 
   if (count > 2) {
     removedResourceId = null;
     failResourceId = last.resourceId;
     await expect(prepare()).rejects.toThrow('saved_secret_catalog_http_503');
-    expect(materialRequests.slice(2 * readsPerStart).flat()).toEqual(selected);
+    expect(materialRequests.slice(readsPerStart).flat()).toEqual(selected);
   }
 });

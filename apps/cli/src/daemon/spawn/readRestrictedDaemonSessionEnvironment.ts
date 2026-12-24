@@ -27,7 +27,7 @@ export type RestrictedDaemonSessionTeamGrant = Readonly<{
   content: Extract<MachineSessionSecretGrantContentV1, { kind: 'teamCredential' }>;
 }>;
 
-/** What a Restricted birth's own grants carry: Saved Secret values by name, each picked connected account's credential by service, and each direct Team pick's material. */
+/** What a Restricted birth's own grants carry: secret values by name, each picked connected account's credential by service, and each direct Team pick's material. */
 export type RestrictedDaemonSessionGrants = Readonly<{
   environment: Readonly<Record<string, string>>;
   connectedServices: ReadonlyMap<string, RestrictedDaemonSessionConnectedServiceGrant>;
@@ -45,15 +45,19 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
   connectedSelection: NonNullable<ReturnType<typeof readRestrictedSpawnConnectedServiceSelectionV1>>;
   /** The member's direct Team picks, delivered as this Session's own grants. */
   teamSelection: readonly TeamDirectSelection[];
+  /** The variables whose values the start itself brought, delivered as this Session's own grant. */
+  suppliedSecretNames: readonly string[];
   /** Opens this Session with the key its grants were made with. */
   openSession: () => ReturnType<typeof openRestrictedDaemonSession>;
   onReadiness?: ApiMachineClient['onRestrictedSessionBirthReadiness'];
   remainingStartupMs?: () => number;
   signal?: AbortSignal;
 }>): Promise<RestrictedDaemonSessionGrants | Readonly<{ withheld: SessionSecretGrantWithheldV1['reason'] }> | null> {
-  const { binding, token, authority, sessionId, selection, connectedSelection, teamSelection, signal } = input;
+  const { binding, token, authority, sessionId, selection, connectedSelection, teamSelection, suppliedSecretNames, signal } = input;
   const { custodianAccountId, machineId, installationId, serverIdentityId: homeId } = binding;
-  const credentials = [...selection, ...connectedSelection, ...teamSelection].map(({ credential }) => credential);
+  const startEnvironment = { kind: 'startEnvironment' as const };
+  const credentials = [...[...selection, ...connectedSelection, ...teamSelection].map(({ credential }) => credential),
+    ...(suppliedSecretNames.length > 0 ? [startEnvironment] : [])];
   const readSelectedGrants = (grants: ReadonlyMap<string, MachineSessionSecretGrantContentV1>): RestrictedDaemonSessionGrants | null => {
     const open = (credential: (typeof credentials)[number]) =>
       grants.get(machineSecretGrantSubjectKey({ v: 1, kind: 'session', sessionId, machineId, installationId, credential }));
@@ -62,6 +66,15 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
       const content = open(credential);
       if (content?.kind !== 'savedSecret') return null;
       environment[name] = content.value;
+    }
+    if (suppliedSecretNames.length > 0) {
+      const content = open(startEnvironment);
+      if (content?.kind !== 'startEnvironment') return null;
+      for (const name of suppliedSecretNames) {
+        const value = content.values[name];
+        if (value === undefined) return null;
+        environment[name] = value;
+      }
     }
     const connectedServices = new Map<string, RestrictedDaemonSessionConnectedServiceGrant>();
     for (const { serviceId, credential } of connectedSelection) {

@@ -878,6 +878,7 @@ export async function executeSpawnSessionRequest(
                     registry: appliedPluginRuntimeLease.registry, connectedServices: prepared.connectedServices,
                     environmentVariables: profileLaunchEnvironment, suppliedProvider: Boolean(suppliedProvider),
                     grantedSecrets: normalizedExistingSessionId ? undefined : options.secretReferenceOverlay,
+                    suppliedSecretNames: normalizedExistingSessionId ? undefined : suppliedStart?.secretEnvironmentNames,
                     startsSession: !normalizedExistingSessionId,
                     teamCredentialBindings: options.teamCredentialBindings });
                 if (refusal) return await refuseSpawn(refusal);

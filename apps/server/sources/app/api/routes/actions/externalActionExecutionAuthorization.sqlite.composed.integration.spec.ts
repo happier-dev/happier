@@ -4785,12 +4785,17 @@ describe("external Action execution authorization", () => {
                         credential: { kind: 'connectedService', service, accountId: 'work' } },
                     content: { kind: 'connectedService', authenticationModeId: 'token', credentialRevision: `csr_${'a'.repeat(22)}`,
                         payload: { v: 1, values: { token: 'member-token' } } } });
+                // Values typed into the start itself go the same way.
+                const typedGrant = await sealMachineSessionSecretGrantV1({ sessionCipher: null, randomBytes,
+                    issuer: { homeId, accountId: requester.accountId }, installationXWingPublicKey: shared.installation.publicKey,
+                    subject: { v: 1, kind: 'session', sessionId, machineId, installationId, credential: { kind: 'startEnvironment' } },
+                    content: { kind: 'startEnvironment', values: { PRESET_KEY: 'typed-into-the-preset' } } });
                 const grant = (accountBearer: string, proof?: string) => app.inject({ method: 'POST', url: `/v1/sessions/${sessionId}/machine-secret-grants`,
-                    payload: { operation: 'set', sessionId, machineId, installationId, grants: [connectedGrant] },
+                    payload: { operation: 'set', sessionId, machineId, installationId, grants: [connectedGrant, typedGrant] },
                     headers: { authorization: `Bearer ${accountBearer}`, ...(proof ? { [RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER]: proof } : {}) } });
                 expect((await grant(bearer)).json()).toEqual({ ok: false, error: 'machine_unavailable' });
                 const granted = await grant(bearer, authorization.token);
-                expect(granted.json(), granted.body).toEqual({ ok: true, grants: [connectedGrant] });
+                expect(granted.json(), granted.body).toEqual({ ok: true, grants: [connectedGrant, typedGrant] });
                 expect(await db.machineSecretGrant.count({ where: { sessionId, connectedAccountId: 'work' } })).toBe(1);
 
                 // A Team credential goes the same way. The Machine's birth named no pick, so the person's own request records it.
@@ -4850,10 +4855,12 @@ describe("external Action execution authorization", () => {
                             effectActionId: spawnAction, method: 'POST', path: grantsPath, body: signedRead, privateKey: fixture.keyPair.secretKey }) } })).json();
                 };
                 const released = await readTeam();
-                expect(released).toMatchObject({ ok: true, grants: expect.arrayContaining([teamGrant, connectedGrant]) });
+                expect(released).toMatchObject({ ok: true, grants: expect.arrayContaining([teamGrant, connectedGrant, typedGrant]) });
                 expect(released).not.toHaveProperty('withheld');
                 await db.teamMembership.delete({ where: { id: credentialTeam.membership.id } });
-                expect(await readTeam()).toEqual({ ok: true, grants: [connectedGrant], withheld: [{ subject: teamSubject, reason: 'access_removed' }] });
+                const withoutTeam = await readTeam();
+                expect(withoutTeam).toEqual({ ok: true, grants: expect.arrayContaining([connectedGrant, typedGrant]), withheld: [{ subject: teamSubject, reason: 'access_removed' }] });
+                expect(withoutTeam.grants).toHaveLength(2);
 
                 // Another person with Use on the same Machine reaches neither the Session nor its grants.
                 const other = await auth.createToken(classic.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
@@ -5882,7 +5889,10 @@ describe("external Action execution authorization", () => {
                 subject: { v: 1, kind: 'session', ...target, credential: { kind: 'connectedService', ...mail } }, content: lentContent });
             const issuerBearer = await auth.createToken(requester.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
             const grantPath = `/v1/sessions/${sessionId}/machine-secret-grants`;
-            const setGrant = { operation: 'set' as const, ...target, grants: [grant, lent] };
+            const startContent = { kind: 'startEnvironment' as const, values: { PRESET_KEY: 'typed-into-the-preset' } };
+            const startSecrets = await sealMachineSessionSecretGrantV1({ sessionCipher: null, issuer, installationXWingPublicKey, randomBytes,
+                subject: { v: 1, kind: 'session', ...target, credential: { kind: 'startEnvironment' } }, content: startContent });
+            const setGrant = { operation: 'set' as const, ...target, grants: [grant, lent, startSecrets] };
             const publicationProof = { authorization: `Bearer ${issuerBearer}`,
                 'x-happier-restricted-spawn-publication-proof': executionAuthorization.token };
             const notices: { room: string; payload: unknown; committed: Promise<number> }[] = [];
@@ -5897,6 +5907,9 @@ describe("external Action execution authorization", () => {
             const unsignedAccount = await app.inject({ method: 'POST', url: grantPath, payload: setGrant,
                 headers: { authorization: `Bearer ${issuerBearer}` } });
             expect(unsignedAccount.json()).toEqual({ ok: false, error: 'grant_invalid' });
+            const unsignedValues = await app.inject({ method: 'POST', url: grantPath, payload: { ...setGrant, grants: [startSecrets] },
+                headers: { authorization: `Bearer ${issuerBearer}` } });
+            expect(unsignedValues.json()).toEqual({ ok: false, error: 'grant_invalid' });
             const siblingPublication = await app.inject({ method: 'POST', url: `/v1/sessions/${sibling.id}/machine-secret-grants`,
                 payload: { ...setGrant, sessionId: sibling.id, grants: [] }, headers: publicationProof });
             expect(siblingPublication.statusCode, siblingPublication.body).toBe(200);
@@ -5904,7 +5917,7 @@ describe("external Action execution authorization", () => {
             const issued = await app.inject({ method: 'POST', url: grantPath, payload: setGrant,
                 headers: publicationProof });
             expect(issued.statusCode, issued.body).toBe(200);
-            expect(SessionSecretGrantResultV1Schema.parse(issued.json())).toEqual({ ok: true, grants: [grant, lent] });
+            expect(SessionSecretGrantResultV1Schema.parse(issued.json())).toEqual({ ok: true, grants: [grant, lent, startSecrets] });
             expect(notices.map(({ room, payload }) => ({ room, payload }))).toEqual([{
                 room: getMachineInstallationSocketRoom(fixture.account.id, machineId, installationId),
                 payload: { type: 'machine-session-birth-published', sessionId },
@@ -5937,8 +5950,9 @@ describe("external Action execution authorization", () => {
             if (!decoded.ok) throw new Error('Expected the selected grants');
             const opened = await Promise.all(decoded.grants.map(async read => [read.credential.kind,
                 await openMachineSessionSecretGrantV1({ sessionCipher: null, issuer, ...target, grant: read, installationXWingSeed })]));
-            expect(Object.fromEntries(opened)).toEqual({ savedSecret: { kind: 'savedSecret', value: selectedValue }, connectedService: lentContent });
-            expect(decoded.grants).toHaveLength(2);
+            expect(Object.fromEntries(opened)).toEqual({ savedSecret: { kind: 'savedSecret', value: selectedValue }, connectedService: lentContent,
+                startEnvironment: startContent });
+            expect(decoded.grants).toHaveLength(3);
             const wrongGrantSigner = await installed('POST', grantPath, grantRead(sessionId, requester.id));
             expect(wrongGrantSigner.statusCode, wrongGrantSigner.body).toBe(403);
             expect(wrongGrantSigner.json()).toEqual({ ok: false, error: 'machine_unavailable' });
@@ -5963,7 +5977,8 @@ describe("external Action execution authorization", () => {
             }))).toMatchObject({ ok: true, value: { revision: 2 } });
             const retiredGrant = await installed('POST', grantPath, grantRead(sessionId));
             expect(retiredGrant.statusCode, retiredGrant.body).toBe(200);
-            expect(SessionSecretGrantResultV1Schema.parse(retiredGrant.json())).toEqual({ ok: true, grants: [lent] });
+            const remaining = SessionSecretGrantResultV1Schema.parse(retiredGrant.json());
+            expect(remaining.ok && remaining.grants.map(({ credential }) => credential.kind).sort()).toEqual(['connectedService', 'startEnvironment']);
             const archivedAt = new Date();
             await db.session.update({ where: { id: sessionId }, data: { archivedAt } });
             for (const refused of [await installed('POST', '/v1/sessions', birth), await installed('GET', envelopePath),

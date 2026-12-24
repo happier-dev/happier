@@ -43,8 +43,9 @@ const connectorSubject = z.strictObject({ ...recipient, kind: z.literal('connect
 /**
  * One credential selected when a Session starts, delivered to its admitted Machine
  * installation for that Session only: an exact Saved Secret revision, one
- * qualified connected-service account, or one Team credential resource revision
- * the member receives by direct delivery. A second Session gets its own subject.
+ * qualified connected-service account, one Team credential resource revision
+ * the member receives by direct delivery, or the secret values the start itself
+ * brought (`startEnvironment`, once per Session). A second Session gets its own subject.
  */
 const sessionCredential = z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('savedSecret'), resourceId: id, resourceRevision: revision }),
@@ -52,6 +53,7 @@ const sessionCredential = z.discriminatedUnion('kind', [
         service: z.strictObject({ pluginId: id, localId: id }), accountId: id }),
     z.extend(TeamCredentialResourceRefV1Schema, { kind: z.literal('teamCredential'),
         resourceRevision: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)) }),
+    z.strictObject({ kind: z.literal('startEnvironment') }),
 ]);
 const sessionSubject = z.strictObject({ ...recipient, kind: z.literal('session'), sessionId: id,
     credential: sessionCredential });
@@ -100,6 +102,7 @@ export function machineSecretGrantSubjectKey(subject: MachineSecretGrantSubjectS
                 subject.credential.service.pluginId, subject.credential.service.localId, subject.credential.accountId]);
             case 'teamCredential': return JSON.stringify([...recipientKey, subject.sessionId, subject.credential.kind,
                 subject.credential.teamId, subject.credential.resourceId, subject.credential.resourceRevision]);
+            case 'startEnvironment': return JSON.stringify([...recipientKey, subject.sessionId, subject.credential.kind]);
         }
     }
 }

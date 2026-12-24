@@ -437,6 +437,15 @@ describe('commitDaemonLaunchSession', () => {
           expect(lent.content.payload.values).not.toHaveProperty('refreshToken');
           connectedContent = lent.content;
         }
+        // Secret values the start itself brought: the encrypted start names them, the grant carries them.
+        const startSecret = mode === 'e2ee' && fixture === 'exact grant' ? { PRESET_KEY: 'typed-into-the-preset' } : undefined;
+        const startValues = startSecret ? { secretEnvironmentNames: Object.keys(startSecret) } : undefined;
+        const startEnvironmentGrant = startSecret && await sealMachineSessionSecretGrantV1({
+          issuer: { homeId, accountId }, sessionCipher,
+          subject: { v: 1, kind: 'session', sessionId, machineId, installationId, credential: { kind: 'startEnvironment' } },
+          installationXWingPublicKey: decodeBase64(installed.installationXWingPk, 'base64url'),
+          content: { kind: 'startEnvironment', values: startSecret }, randomBytes,
+        });
         const connectedGrant = await sealMachineSessionSecretGrantV1({
           issuer: { homeId, accountId }, sessionCipher,
           subject: { v: 1, kind: 'session', sessionId, machineId, installationId,
@@ -501,13 +510,13 @@ describe('commitDaemonLaunchSession', () => {
           const birth = { ...encryptedBirth, sessionId, sessionDataKey: encodeBase64(dataKey) };
           const { requesterAccountContext } = sealManagedControllerActionCodecV1({
             authorization: admittedStart,
-            material: { type: 'dataKey', machineKey: new Uint8Array(randomBytes(32)) }, restrictedSessionBirth: birth,
+            material: { type: 'dataKey', machineKey: new Uint8Array(randomBytes(32)) }, restrictedSessionBirth: birth, ...(startValues ? { startValues } : {}),
             invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } },
             installationPublicKey: decodeBase64(installed.installationEd25519Pk, 'base64url'),
             installationXWing: { publicKey: decodeBase64(installed.installationXWingPk, 'base64url'), kem: await loadXWingDraft11() }, randomBytes,
           });
           authorization = { ...authorization, requesterAccountContext };
-          retainRestrictedSessionBirthCarrier(authorization, { birth });
+          retainRestrictedSessionBirthCarrier(authorization, { birth, startValues });
           const sealSessionKey = async (key: Uint8Array) => {
             const sealed = await sealMachineInstallationDataKeyEnvelopeV1({ dataKey: key, binding: paired,
               expected: pairedRecipient, accountMlDsa65Pk, scope: { purpose: 'session', sessionId }, randomBytes });
@@ -547,7 +556,7 @@ describe('commitDaemonLaunchSession', () => {
           expect(body).toMatchObject({ operation: 'read', sessionId, machineId, installationId });
           order.push('grant read');
           return { status: 200, data: { ok: true, grants: !published || fixture === 'withdrawn selection' ? []
-            : connected ? [grant, connectedGrant] : [grant] } };
+            : connected ? [grant, connectedGrant] : [grant, ...(startEnvironmentGrant ? [startEnvironmentGrant] : [])] } };
         });
         const detail = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
           const request = new URL(String(url));
@@ -630,7 +639,7 @@ describe('commitDaemonLaunchSession', () => {
             // Saved Secrets and connected accounts arrive in the same one grant read, and the Session's own key opens them.
             expect(order).toEqual(['birth', 'receipt', 'grant read', 'grant read', ...(mode === 'e2ee' ? ['placed attach'] : []), 'placed attach', 'socket proof']);
             expect(result).toMatchObject({ ok: true, session: { sessionId,
-              restrictedEnvironment: { PROVIDER_KEY: 'selected-launch-value' },
+              restrictedEnvironment: { PROVIDER_KEY: 'selected-launch-value', ...startSecret },
               attachPayload: { encryptionMode: mode, restrictedSessionRuntime: { sessionId, machineId, accountId, serverIdentityId: homeId, machineBearer: token, proof: socketProof, detailProof },
                 snapshot: { metadataLayoutVersion: 1, agentState: { controlledByUser: false } } },
             } });
@@ -657,6 +666,7 @@ describe('commitDaemonLaunchSession', () => {
               const requester = readScopedSessionRequester({ token, options: { spawnActionContext: { externalActionExecutionAuthorization: authorization },
                 secretReferenceOverlay: { v: 1, bindings: { PROVIDER_KEY: { ref: formatSharedSavedSecretRefV1(resourceId), revision: 7 } } }, ...startLimits } });
               if (!requester) throw new Error('Expected the kept start');
+              expect(JSON.stringify(requester)).not.toContain('typed-into-the-preset');
               const trackingKey = legacyPidSessionTrackingKey(12_351);
               await writeSessionMarker({ trackingKey, pid: 12_351, processStartTimeMs: 1, happySessionId: sessionId,
                 respawn: { version: 1, directory: '/repo' }, scopedSessionRequester: requester });
@@ -676,7 +686,7 @@ describe('commitDaemonLaunchSession', () => {
                 expect(failedStarts).toHaveLength(5);
                 const reopened = await reopen(seal(ownKey));
                 expect(reopened).toMatchObject({ ok: true, session: { sessionId, created: false,
-                  restrictedEnvironment: { PROVIDER_KEY: 'selected-launch-value' } } });
+                  restrictedEnvironment: { PROVIDER_KEY: 'selected-launch-value', ...startSecret } } });
                 if (reopened?.ok) expect(await runnerSettings(reopened.session.attachPayload)).toMatchObject(startLimits);
                 // Their Resume without a message starts it the same way.
                 expect(await reopen(seal(ownKey, SESSION_OPEN_REQUEST_V1))).toMatchObject({ ok: true, session: { sessionId, created: false } });

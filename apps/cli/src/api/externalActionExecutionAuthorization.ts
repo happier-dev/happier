@@ -1818,6 +1818,8 @@ async function prepareOriginalAccountAction(
   }
   const restrictedSpawnBeforeActionSelection = encryptedRestrictedSpawn ? input.restrictedSpawnBeforeActionSelection : undefined;
   let restrictedStart: PreparedRestrictedSessionStartV1 | undefined;
+  // A Pool goes to the other Machine as the account it uses now.
+  let startConnectedServices = sessionInput?.success ? sessionInput.data.connectedServices : undefined;
   if (restrictedSpawn && sessionInput?.success) {
     try {
       const { prepareRestrictedSessionStart } = await import('@/session/creation/restrictedSessionStart');
@@ -1826,6 +1828,7 @@ async function prepareOriginalAccountAction(
         admittedPreset: input.invocation?.admittedPresetSecretBindingsV1, isCurrent, ...(input.signal ? { signal: input.signal } : {}) }));
       if (!prepared.ok) return prepared;
       restrictedStart = prepared;
+      startConnectedServices = prepared.connectedServices ?? startConnectedServices;
     } catch (error) {
       input.signal?.throwIfAborted();
       return parseActionExecuteFailure(error) ?? fail('requester_account_material_unavailable', 'dispatch.restricted_session_start');
@@ -1999,7 +2002,8 @@ async function prepareOriginalAccountAction(
     // The Session's key and grants are published on the Machine's accepted receipt, so a scoped start always asks for it.
     const envelopeInput = restrictedStart
       ? projectNativeJsonValueForTransport({ ...readRecord(requestedInput), observeSessionCommit: true,
-        ...(restrictedStart.secretReferenceOverlay ? { secretReferenceOverlay: restrictedStart.secretReferenceOverlay } : {}) })
+        ...(restrictedStart.secretReferenceOverlay ? { secretReferenceOverlay: restrictedStart.secretReferenceOverlay } : {}),
+        ...(restrictedStart.connectedServices ? { connectedServices: restrictedStart.connectedServices } : {}) })
       : requestedInput;
     const sessionSpawnFirstInputCreationTag = actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
       && !workflow && !pendingSessionResume && !sessionPresetAcquisition && !automationCeiling
@@ -2249,7 +2253,7 @@ async function prepareOriginalAccountAction(
         const { ownerMetadata } = buildSessionMetadataEnvelopeCreateFields({
           credentials: input.credentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
           preparedFinalSessionId: sessionId,
-          metadata: buildScopedSessionBirthMetadata(root.machineId, { ...sessionInput.data, directory: sessionSpawnAdmission.directory }), agentState: null,
+          metadata: buildScopedSessionBirthMetadata(root.machineId, { ...sessionInput.data, connectedServices: startConnectedServices, directory: sessionSpawnAdmission.directory }), agentState: null,
           writePolicy: account.admittedWritePolicy,
           encryptionKey: key.encryptionKey, encryptionVariant: key.encryptionVariant,
         });
@@ -2265,7 +2269,7 @@ async function prepareOriginalAccountAction(
       if (!sessionInput?.success) return fail('admission_unavailable', 'dispatch.restricted_spawn_recipient');
       // Each account picked for this start, read once as this person and cut to what its mode may lend,
       // before anything starts on the other Machine.
-      const picked = readRestrictedSpawnConnectedServiceSelectionV1({ connectedServices: sessionInput.data.connectedServices });
+      const picked = readRestrictedSpawnConnectedServiceSelectionV1({ connectedServices: startConnectedServices });
       if (!picked) return fail('invalid_parameters');
       for (const { credential } of picked) {
         const { readQualifiedConnectedAccountCredentialMaterial } = await import('@/daemon/connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner');
@@ -2282,7 +2286,7 @@ async function prepareOriginalAccountAction(
         lentConnectedServices.push({ credential, open: async () => content });
       }
       const teamPicks = readRestrictedSpawnTeamDirectSelectionV1({
-        connectedServices: sessionInput.data.connectedServices, teamCredentialBindings: sessionInput.data.teamCredentialBindings });
+        connectedServices: startConnectedServices, teamCredentialBindings: sessionInput.data.teamCredentialBindings });
       if (!teamPicks) return fail('invalid_parameters');
       teamDirectPicks.push(...teamPicks);
       if (!await isCurrent()) return fail('admission_unavailable', 'dispatch.lent_connected_accounts');
@@ -2446,6 +2450,7 @@ async function prepareOriginalAccountAction(
             await checkCurrent();
             const overlay = restrictedStart?.secretReferenceOverlay;
             const selection = overlay ? readRestrictedSpawnSavedSecretSelectionV1(overlay) : [];
+            const startSecrets = restrictedStart?.secretEnvironment;
             if (!selection) throw new Error('Expected revision-pinned Saved Secrets for the installed Session');
             const { withExactSavedSecretResourcesForOperation } = await import('@/settings/secrets/savedSecretCatalogRead');
             const readSelectedMaterials = () => withExactSavedSecretResourcesForOperation({
@@ -2466,7 +2471,9 @@ async function prepareOriginalAccountAction(
                 const material = (await (selectedMaterials ??= readSelectedMaterials())).get(credential.resourceId);
                 await checkCurrent();
                 return material ? { kind: 'savedSecret' as const, value: material.value } : null;
-              } })), ...lentConnectedServices, ...teamDirectPicks.map(({ pick, disclosedMember, credential }) => ({ credential, open: async () => {
+              } })), ...(startSecrets ? [{ credential: { kind: 'startEnvironment' as const },
+                open: async () => ({ kind: 'startEnvironment' as const, values: startSecrets }) }] : []),
+              ...lentConnectedServices, ...teamDirectPicks.map(({ pick, disclosedMember, credential }) => ({ credential, open: async () => {
                 await checkCurrent();
                 const { createRequesterTeamCredentialDirectMaterialClient } = await import('@/daemon/connectedServices/directMaterial/teamCredentialDirectMaterialClient');
                 const teamMaterial = createRequesterTeamCredentialDirectMaterialClient({ credentials: input.credentials,

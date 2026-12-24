@@ -116,6 +116,8 @@ export async function resolveScopedSessionCredentialRefusal(input: Readonly<{
   suppliedProvider: boolean;
   /** Grants are opened only by a Session birth; a reopening has none to read. */
   grantedSecrets: SpawnSessionOptions['secretReferenceOverlay'];
+  /** The variables whose values the start itself brings as its own grant. */
+  suppliedSecretNames?: readonly string[] | undefined;
   /** A new Session gets each account the person picked, their own or a direct Team pick, as its own grant; a reopening has none to read. */
   startsSession: boolean;
   /** The member's Team picks; a direct pick for a purpose arrives as its own grant, sealed by the member's device. */
@@ -143,7 +145,7 @@ export async function resolveScopedSessionCredentialRefusal(input: Readonly<{
   const signInNames = [...readAgentCredentialEnvironmentNames(agent),
     ...entry?.connectedAccountEnvironmentUses?.filter(use => use.signsIn).map(use => use.environmentKey) ?? []];
   const selected = input.suppliedProvider || signInNames.some(name => Boolean(input.environmentVariables[name]?.trim())
-    || Object.hasOwn(input.grantedSecrets?.bindings ?? {}, name));
+    || Object.hasOwn(input.grantedSecrets?.bindings ?? {}, name) || input.suppliedSecretNames?.includes(name));
   const observesLocalCredentials = !selected && (await entry?.getCliAuthSpec?.())?.observesLocalCredentials;
   if (!selected && !(agent?.identity && isCustomAcpAgentContributionIdentityV1(agent.identity)) && !observesLocalCredentials) {
     const errorCode = SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT;

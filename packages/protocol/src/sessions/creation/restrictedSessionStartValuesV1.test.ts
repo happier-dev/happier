@@ -16,14 +16,16 @@ const profile = (fields: Record<string, unknown> = {}, source: Partial<AiLaunchP
   ...LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'profile-1', name: 'Work', createdAt: 1, updatedAt: 1, ...fields }), ...source });
 
 function prepare(input: Readonly<{
-  agent?: ReturnType<typeof agentEntry> | null; profile?: AiLaunchProfile | null; revision?: number | null;
+  agent?: ReturnType<typeof agentEntry> | null; profile?: AiLaunchProfile | null; revision?: number | null; poolAccount?: string;
   spawnInput?: Partial<Parameters<typeof prepareRestrictedSessionStartV1>[0]['spawnInput']>;
 }>) {
   const reads = { readAgentDefinition: vi.fn(async () => input.agent ?? null), readLaunchProfile: vi.fn(async () => input.profile ?? null),
     readSavedSecretRevisions: vi.fn(async (resourceIds: readonly string[]) => {
       const revision = input.revision === undefined ? 4 : input.revision;
       return new Map(revision === null ? [] : resourceIds.map(resourceId => [resourceId, revision]));
-    }) };
+    }),
+    readSavedSecretValues: vi.fn(async (refs: readonly string[]) => new Map(input.revision === null ? [] : refs.map(ref => [ref, `value-of-${ref}`]))),
+    readPoolAccount: vi.fn(async () => input.poolAccount ?? null) };
   return { reads, result: prepareRestrictedSessionStartV1({ ...reads, spawnInput: {
     ...(input.agent !== undefined ? { agentTarget } : {}), ...(input.profile !== undefined ? { profileId: 'profile-1' } : {}), ...input.spawnInput } }) };
 }
@@ -55,7 +57,8 @@ describe('start values for another person\'s Machine', () => {
     const readLaunchProfile = vi.fn(async () => profile({ extraEnvironmentVariables: [{ name: 'REGION', value: 'eu' }] }));
     const prepared = await prepareRestrictedSessionStartV1({ spawnInput: { profileId: 'lead-profile' },
       admittedPreset: { presetId: 'profile-1', requirements: [], bindings: {} },
-      readAgentDefinition: async () => null, readLaunchProfile, readSavedSecretRevisions: async () => new Map() });
+      readAgentDefinition: async () => null, readLaunchProfile, readSavedSecretRevisions: async () => new Map(),
+      readSavedSecretValues: async () => new Map(), readPoolAccount: async () => null });
     expect(readLaunchProfile).toHaveBeenCalledExactlyOnceWith('profile-1');
     expect(prepared).toMatchObject({ ok: true, startValues: { launchProfile: { id: 'profile-1' } } });
   });
@@ -72,6 +75,7 @@ describe('start values for another person\'s Machine', () => {
         AGENT_TOKEN: { t: 'savedSecret', secretId: agentOnly },
       }),
       readSavedSecretRevisions,
+      readSavedSecretValues: async () => new Map(), readPoolAccount: async () => null,
     });
     expect(prepared).toMatchObject({ ok: false, errorCode: 'saved_secret_unavailable',
       effectAttempted: false, details: { name: 'AGENT_TOKEN', reason: 'unavailable' } });
@@ -87,17 +91,51 @@ describe('start values for another person\'s Machine', () => {
   });
 
   it.each([
-    { refused: 'a personal secret picked for the start', name: 'MY_TOKEN', reason: 'not_shareable', input: { spawnInput: { secretReferenceOverlay: { v: 1 as const, bindings: { MY_TOKEN: { ref: 'personal-1' } } } } } },
-    { refused: 'a secret inside a longer value', name: 'AGENT_HEADER', reason: 'not_shareable', input: { agent: agentEntry({ AGENT_HEADER: { t: 'template', template: 'Bearer {token}', vars: { token: { t: 'savedSecret', secretId: shared } } } }) } },
     { refused: 'a deleted secret', name: 'AGENT_TOKEN', reason: 'unavailable', input: { revision: null, agent: agentEntry({ AGENT_TOKEN: { t: 'savedSecret', secretId: shared } }) } },
-    { refused: 'a secret typed into the Agent entry', name: 'AGENT_API_KEY', reason: 'literal', input: { agent: agentEntry({ AGENT_API_KEY: { t: 'literal', v: 'sk-typed' } }) } },
-    { refused: 'a marked secret typed into the profile', name: 'PLAIN_NAME', reason: 'literal', input: { profile: profile({ extraEnvironmentVariables: [{ name: 'PLAIN_NAME', value: 'sk-typed', isSecret: true }] }) } },
-    { refused: 'an unmarked secret typed into the profile', name: 'MY_API_KEY', reason: 'literal', input: { profile: profile({ extraEnvironmentVariables: [{ name: 'MY_API_KEY', value: 'sk-typed' }] }) } },
+    { refused: 'a deleted secret inside a longer value', name: 'AGENT_HEADER', reason: 'unavailable', input: { revision: null, agent: agentEntry({ AGENT_HEADER: { t: 'template', template: 'Bearer {token}', vars: { token: { t: 'savedSecret', secretId: shared } } } }) } },
+    { refused: 'a personal secret picked for the start', name: 'MY_TOKEN', reason: 'not_shareable', input: { spawnInput: { secretReferenceOverlay: { v: 1 as const, bindings: { MY_TOKEN: { ref: 'personal-1' } } } } } },
     { refused: 'a required secret nobody selected', name: 'PROFILE_TOKEN', reason: 'missing', input: { profile: profile({ envVarRequirements: [{ name: 'PROFILE_TOKEN' }] }) } },
   ])('names the variable when it refuses $refused', async ({ name, reason, input }) => {
     const refusal = await prepare(input).result;
     expect(refusal).toMatchObject({ ok: false, errorCode: 'saved_secret_unavailable', effectAttempted: false, details: { name, reason } });
-    expect(JSON.stringify(refusal)).not.toContain('sk-typed');
+  });
+
+  it.each([
+    { sent: 'a secret inside a longer value', name: 'AGENT_HEADER', value: `Bearer value-of-${shared}`,
+      input: { agent: agentEntry({ AGENT_HEADER: { t: 'template', template: 'Bearer {token}', vars: { token: { t: 'savedSecret', secretId: shared } } } }) } },
+    { sent: 'a secret typed into the Agent entry', name: 'AGENT_API_KEY', value: 'sk-typed', input: { agent: agentEntry({ AGENT_API_KEY: { t: 'literal', v: 'sk-typed' } }) } },
+    { sent: 'a marked secret typed into the profile', name: 'PLAIN_NAME', value: 'sk-typed', input: { profile: profile({ extraEnvironmentVariables: [{ name: 'PLAIN_NAME', value: 'sk-typed', isSecret: true }] }) } },
+    { sent: 'an unmarked secret typed into the profile', name: 'MY_API_KEY', value: 'sk-typed', input: { profile: profile({ extraEnvironmentVariables: [{ name: 'MY_API_KEY', value: 'sk-typed' }] }) } },
+  ])('hands over $sent apart from the start values, which only name it', async ({ name, value, input }) => {
+    const prepared = await prepare(input).result;
+    if (!prepared.ok) throw new Error(JSON.stringify(prepared));
+    const { secretEnvironment, ...published } = prepared;
+    expect(secretEnvironment).toEqual({ [name]: value });
+    expect(published.startValues?.secretEnvironmentNames).toEqual([name]);
+    expect(published.secretReferenceOverlay).toBeUndefined();
+    expect(JSON.stringify(published)).not.toMatch(/sk-typed|value-of-/u);
+  });
+
+  it('keeps what the start itself sets over a secret typed into the profile', async () => {
+    const picked = { ref: shared, revision: 9 };
+    const prepared = await prepare({ profile: profile({ extraEnvironmentVariables: [
+      { name: 'PICKED_TOKEN', value: 'sk-typed' }, { name: 'SET_TOKEN', value: 'sk-typed' }] }),
+      spawnInput: { secretReferenceOverlay: { v: 1, bindings: { PICKED_TOKEN: picked } }, environmentVariables: { SET_TOKEN: 'set' } } }).result;
+    expect(prepared).toMatchObject({ ok: true, secretReferenceOverlay: { bindings: { PICKED_TOKEN: picked } } });
+    expect(prepared.ok && prepared.secretEnvironment).toBeUndefined();
+    expect(JSON.stringify(prepared)).not.toContain('sk-typed');
+  });
+
+  it('starts with the account the picked Pool uses now, and refuses a Pool without one', async () => {
+    const serviceId = 'happier.agent.claude/anthropic';
+    const pool = { source: 'connected' as const, selection: 'group' as const, groupId: 'work-pool' };
+    const connectedServices = { v: 2 as const, bindingsByServiceId: { [serviceId]: pool } };
+    const { reads, result } = prepare({ poolAccount: 'account-2', spawnInput: { connectedServices } });
+    await expect(result).resolves.toEqual({ ok: true, connectedServices: { v: 2,
+      bindingsByServiceId: { [serviceId]: { source: 'connected', selection: 'profile', profileId: 'account-2' } } } });
+    expect(reads.readPoolAccount).toHaveBeenCalledExactlyOnceWith({ service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, groupId: 'work-pool' });
+    await expect(prepare({ spawnInput: { connectedServices } }).result).resolves.toMatchObject({ ok: false,
+      errorCode: 'connected_account_not_lendable', effectAttempted: false });
   });
 
   it('sends a value the person marked as not secret', async () => {
@@ -125,6 +163,7 @@ describe('start values for another person\'s Machine', () => {
     expect(accepts({ agent: agentEntry({ AGENT_TOKEN: { t: 'savedSecret', secretId: shared } }) })).toBe(false);
     expect(accepts({ agent: agentEntry({ AGENT_TOKEN: { t: 'literal', v: 'sk-typed' } }) })).toBe(false);
     expect(accepts({ launchProfile: profile({ extraEnvironmentVariables: [{ name: 'MY_API_KEY', value: 'sk-typed' }] }) })).toBe(false);
+    expect(accepts({ secretEnvironmentNames: ['AGENT_TOKEN'] })).toBe(true);
     expect(accepts({ launchProfile: profile({}, { secretBindings: { PROFILE_TOKEN: shared } }) })).toBe(false);
   });
 });

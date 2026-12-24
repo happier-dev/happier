@@ -88,6 +88,7 @@ import { MachinePublishedRowV1Schema, type MachinePublishedRowV1 } from '@happie
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { getCachedServerFeaturesSnapshot, getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
+import { getQualifiedConnectedAccountGroupV4 } from '@/sync/api/account/apiQualifiedConnectedAccountsV4';
 import { readSavedSecretReferenceInContext, readSelectedSavedSecretRevisionsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot } from '@happier-dev/cli-common/connectedAccounts/sessionPurposeBindingProjection';
 import { createUiTeamDirectMaterialClient } from '@/sync/ops/connectedAccounts/teamDirectMaterial';
@@ -879,6 +880,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         ? admitSessionSpawnNewTargetedAuthoringInputV2(admitted?.spawnInput ?? projectSessionSpawnHome(SessionSpawnNewMachineActionInputV2Schema.parse(input),
             { serverId: binding.serverIdentityId, machineId: binding.target.machineId })) : null;
     let restrictedStartValues: RestrictedSessionStartValuesV1 | undefined;
+    let startSecrets: Readonly<Record<string, string>> | undefined;
     if (foreignSessionSpawn && spawnInput && binding.target.kind === 'machine') {
         const spawnMachineId = binding.target.machineId;
         const prepared = await prepareRestrictedSessionStartV1({ spawnInput,
@@ -891,14 +893,22 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             selectProviderConnection: async connectionId => selectProviderConnectionForActionV1({ connectionId,
                 machineId: spawnMachineId, snapshot: await readProviderCatalogForAction(account.accountLifetime.scope, params.signal) }),
             readSavedSecretRevisions: resourceIds => readSelectedSavedSecretRevisionsInContext(account, resourceIds, params.signal),
+            readSavedSecretValues: async refs => new Map((await Promise.all(refs.map(async ref => {
+                const material = await readSavedSecretReferenceInContext(account, ref, params.signal);
+                return material.ok ? [[ref, material.value] as const] : [];
+            }))).flat()),
+            readPoolAccount: async group => (await getQualifiedConnectedAccountGroupV4(account.credentials, { group,
+                request: account.request, signal: params.signal, retry: 'none' })).group.activeConnectedAccountId ?? null,
         });
         account.assertCurrent();
         params.signal?.throwIfAborted();
         if (!prepared.ok) return prepared;
         restrictedStartValues = prepared.startValues;
+        startSecrets = prepared.secretEnvironment;
         // The Session's key and grants are published on the Machine's accepted receipt, so this start always asks for it.
         const published = { observeSessionCommit: true as const,
-            ...(prepared.secretReferenceOverlay ? { secretReferenceOverlay: prepared.secretReferenceOverlay } : {}) };
+            ...(prepared.secretReferenceOverlay ? { secretReferenceOverlay: prepared.secretReferenceOverlay } : {}),
+            ...(prepared.connectedServices ? { connectedServices: prepared.connectedServices } : {}) };
         spawnInput = { ...spawnInput, ...published };
         input = projectNativeJsonValueForTransport({ ...readRecord(input), ...published });
     }
@@ -1441,6 +1451,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 const overlay = spawnInput?.secretReferenceOverlay;
                 const selection = overlay ? readRestrictedSpawnSavedSecretSelectionV1(overlay) : [];
                 if (!selection) throw new Error('Expected revision-pinned Saved Secrets for the installed Session');
+                const values = startSecrets;
                 await publishRestrictedSpawnSessionV1({
                     authorization, installation, sessionId,
                     dataKey: restrictedSessionDataKey, createSessionCipher: createSessionDataKeyCipher, randomBytes: getRandomBytes,
@@ -1451,7 +1462,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         const material = await readSavedSecretReferenceInContext(current, ref, publishSignal,
                             { expectedRevision: revision, requireManage: false });
                         return material.ok && material.revision === revision ? { kind: 'savedSecret' as const, value: material.value } : null;
-                    } })), ...lentConnectedServices, ...teamDirectPicks.map(({ pick, disclosedMember, credential }) => ({ credential, open: async () => {
+                    } })), ...(values ? [{ credential: { kind: 'startEnvironment' as const },
+                        open: async () => ({ kind: 'startEnvironment' as const, values }) }] : []),
+                    ...lentConnectedServices, ...teamDirectPicks.map(({ pick, disclosedMember, credential }) => ({ credential, open: async () => {
                         const teamMaterial = createUiTeamDirectMaterialClient({ request: current.request, readOwnerMaterial: async () =>
                             (await resolveActionAccountOwnerCrypto(current, publishSignal, 'fresh-authority')).material });
                         const opened = await teamMaterial.open({ teamId: credential.teamId, resourceId: credential.resourceId,

@@ -318,9 +318,19 @@ entry and the selected launch profile's body. The Machine can't read either from
 the requester's Account. They hold no Saved Secret reference and no secret
 value, with one exception: a secret typed into a custom Agent's command
 arguments travels with that Agent, because arguments have no name to judge by. Selected secrets, including the defaults that the profile or the
-Agent names, reach the Session as its own grants. These selections are refused
-by name before anything is created: a personal or unreadable Saved Secret, a
-secret typed as plain text into the profile or the custom Agent, and a profile
+Agent names, reach the Session as its own grants. A secret without a shared resource
+of its own travels from the requester's device in one more grant of that
+Session, `startEnvironment`: a secret inside a longer value, and one typed as
+plain text into the profile or the custom Agent.
+`startValues.secretEnvironmentNames` names its variables. Changing, replacing or
+deleting such a secret doesn't withdraw it from a Session that has started:
+stopping that Session ends its use until a Resume, and archiving it deletes the
+grant. A Pool in the start is replaced by the account it uses now. A Machine,
+Home or device from before this change refuses the new grant or field; load
+matching builds. No migration.
+
+These selections are refused by name before anything is created: a personal or
+unreadable Saved Secret, a Pool without a usable account of the requester, and a profile
 that adds instructions or skills from the requester's library. A variable counts
 as a secret by its name unless the profile marks it otherwise, as in the editor.
 

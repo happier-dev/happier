@@ -47,10 +47,12 @@ function storedSessionGrant(row: GrantRow): MachineSessionSecretGrantV1 | null {
         v: 1, kind: row.kind, machineId: row.machineId, installationId: row.installationId, sessionId: row.sessionId,
         credential: row.teamCredentialResourceId !== null
             ? { kind: 'teamCredential', teamId: row.teamId, resourceId: row.teamCredentialResourceId, resourceRevision: row.resourceRevision }
-            : row.connectedAccountId === null
-                ? { kind: 'savedSecret', resourceId: row.resourceId, resourceRevision: row.resourceRevision }
-                : { kind: 'connectedService', service: { pluginId: row.providerPluginId, localId: row.providerLocalId },
-                    accountId: row.connectedAccountId },
+            : row.connectedAccountId !== null
+                ? { kind: 'connectedService', service: { pluginId: row.providerPluginId, localId: row.providerLocalId },
+                    accountId: row.connectedAccountId }
+                : row.resourceId !== null
+                    ? { kind: 'savedSecret', resourceId: row.resourceId, resourceRevision: row.resourceRevision }
+                    : { kind: 'startEnvironment' },
         sealedContent: row.contentEnvelope,
     });
     return parsed.success && machineSecretGrantStorageKey(parsed.data) === row.subjectKey ? parsed.data : null;
@@ -198,14 +200,16 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
                     toUpdate.push({ subjectKey, contentEnvelope: grant.sealedContent });
                 } else {
                     const { credential } = grant;
-                    // Exactly one locator per row: the Protocol arm decides which.
+                    // At most one locator per row: the Protocol arm decides which. A start's own values have none.
                     const locator = credential.kind === 'savedSecret'
                         ? { resourceId: credential.resourceId, resourceRevision: credential.resourceRevision }
                         : credential.kind === 'teamCredential'
                             ? { teamId: credential.teamId, teamCredentialResourceId: credential.resourceId,
                                 resourceRevision: credential.resourceRevision }
-                            : { providerPluginId: credential.service.pluginId, providerLocalId: credential.service.localId,
-                                connectedAccountId: credential.accountId };
+                            : credential.kind === 'connectedService'
+                                ? { providerPluginId: credential.service.pluginId, providerLocalId: credential.service.localId,
+                                    connectedAccountId: credential.accountId }
+                                : {};
                     toCreate.push({
                         subjectKey, kind: 'session', ...target, ...locator, contentEnvelope: grant.sealedContent,
                     });
