@@ -114,7 +114,7 @@ function createBaseSession(overrides: Partial<Session> = {}): Session {
 }
 
 describe('getSessionStatus', () => {
-    it('shows a primary failure rather than background activity without altering the background ledger', async () => {
+    it('shows the background work that goes on after a failed turn, and the failure once it has ended', async () => {
         const { getSessionStatus } = await import('./sessionUtils');
         const session = createBaseSession({
             activeAt: 1_000,
@@ -129,10 +129,10 @@ describe('getSessionStatus', () => {
             runtimeActivityObservedAt: 1_000,
         });
         const status = getSessionStatus(session, 1_000, 0);
-        expect(status.state).toBe('failed');
+        expect(status.state).toBe('background_active');
         expect(status.shouldShowStatus).toBe(true);
-        expect(status.isPulsing).toBe(false);
-        expect(session.runtimeActivityActiveCount).toBe(2);
+        expect(getSessionStatus({ ...session, runtimeActivityState: 'idle', runtimeActivityActiveCount: 0 }, 1_000, 0).state)
+            .toBe('failed');
     });
     it('exports the shared runtime status freshness budget and helper', async () => {
         const statusModule = await import('./sessionUtils');

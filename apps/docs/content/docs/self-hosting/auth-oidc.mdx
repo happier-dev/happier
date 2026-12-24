@@ -82,7 +82,9 @@ Notes:
 - `tokenExchange` (default: absent, exchange off): lets machines trade an access token for a Happier token. See [Token exchange for headless machines](#token-exchange-for-headless-machines).
 - `ui` provides optional UI hints only (no security impact).
 
-In development server builds, `storeRefreshToken: true` for the Google issuer (`https://accounts.google.com`) requests offline access and shows the Google consent screen on each interactive authorization. Existing users who linked Google before offline access was requested need to connect Google again from their signed-in Happier account and grant consent. See [offboarding and eligibility checks](/self-hosting/auth#offboarding--eligibility-checks) for the allowlist settings.
+In development server builds, `storeRefreshToken: true` for the Google issuer (`https://accounts.google.com`) requests offline access and shows the Google consent screen on each interactive authorization. Existing users can sign in again with the same Google identity and grant consent to enable offline access.
+
+After the provider restores access, signing in again with the same OIDC identity and receiving a fresh refresh token clears a previous offboarding denial. See [offboarding and eligibility checks](/self-hosting/auth#offboarding--eligibility-checks) for the allowlist settings.
 
 ## Client secret from an environment variable
 

@@ -32,6 +32,9 @@ import { ConnectedServiceQuotasCoordinator } from '../quotas/ConnectedServiceQuo
 import { createConnectedServiceSessionAuthSwitchCore } from '../runtimeAuth/connectedServiceSessionAuthSwitchCore';
 import { prepareConnectedServiceAuthGroupCandidateForSwitch } from './prepareConnectedServiceAuthGroupCandidateForSwitch';
 import { handleConnectedServiceRuntimeAuthFailureForSession } from '../runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
+import { createDaemonControlApp } from '@/daemon/controlServer';
+import { ConnectedServiceRuntimeAuthSwitchAttemptTracker } from '../runtimeAuth/ConnectedServiceRuntimeAuthSwitchAttemptTracker';
 
 const { spawnSpy } = vi.hoisted(() => ({
   spawnSpy: vi.fn(),
@@ -74,6 +77,16 @@ function revisionedExternalCredentialUpdate<
     },
     executionAuthority: 'passive_projection',
   };
+}
+
+/** A scheduled check doesn't wait for its hand-out; these tests look at what the hand-out left behind. */
+async function checkAndHandOut(coordinator: ConnectedServiceRefreshCoordinator): Promise<void> {
+  await coordinator.tickOnce();
+  const running = coordinator as unknown as Readonly<{
+    inFlightRefreshes: ReadonlyMap<string, unknown>;
+    scheduledHandOuts: ReadonlySet<string>;
+  }>;
+  await vi.waitFor(() => expect(running.inFlightRefreshes.size + running.scheduledHandOuts.size).toBe(0), { timeout: 5_000 });
 }
 
 describe('ConnectedServiceRefreshCoordinator', () => {
@@ -267,7 +280,7 @@ afterEach(() => {
       materializationKey: 'session-1',
     });
 
-    await coordinator.tickOnce();
+    await checkAndHandOut(coordinator);
 
     expect(api.acquireConnectedServiceRefreshLease).toHaveBeenCalledTimes(1);
     expect(api.registerConnectedServiceCredentialSealed).toHaveBeenCalledTimes(1);
@@ -362,7 +375,7 @@ afterEach(() => {
       materializationKey: 'session-plain',
     });
 
-    await coordinator.tickOnce();
+    await checkAndHandOut(coordinator);
 
     const typedApi = api as unknown as {
       getConnectedServiceCredentialPlain: ReturnType<typeof vi.fn>;
@@ -515,7 +528,7 @@ afterEach(() => {
       materializationKey: 'session-plain-fallback',
     });
 
-    await coordinator.tickOnce();
+    await checkAndHandOut(coordinator);
 
     const typedApi = api as unknown as {
       getConnectedServiceCredentialPlain: ReturnType<typeof vi.fn>;
@@ -627,7 +640,7 @@ afterEach(() => {
       materializationKey: 'session-sealed-fallback',
     });
 
-    await coordinator.tickOnce();
+    await checkAndHandOut(coordinator);
 
     const typedApi = api as unknown as {
       getConnectedServiceCredentialPlain: ReturnType<typeof vi.fn>;
@@ -750,7 +763,7 @@ afterEach(() => {
         materializationKey: 'session-1',
       });
 
-      await coordinator.tickOnce();
+      await checkAndHandOut(coordinator);
 
       const codexHome = resolveCodexHomeForMaterialization(activeServerDir);
       const auth = JSON.parse(await readFile(join(codexHome, 'auth.json'), 'utf8'));
@@ -847,7 +860,7 @@ afterEach(() => {
       materializationKey: 'session-1',
     });
 
-    await coordinator.tickOnce();
+    await checkAndHandOut(coordinator);
 
     expect(onAuthUpdated).toHaveBeenCalledWith(expect.objectContaining({
       binding: { serviceId: 'openai-codex', profileId: 'work' },
@@ -1484,7 +1497,7 @@ afterEach(() => {
       preserveNewerExistingCredential: false,
     });
 
-    await coordinator.tickOnce();
+    await checkAndHandOut(coordinator);
 
     expect(api.acquireConnectedServiceRefreshLease).not.toHaveBeenCalled();
     expect(api.registerConnectedServiceCredentialSealed).not.toHaveBeenCalled();
@@ -1723,7 +1736,7 @@ afterEach(() => {
       preserveNewerExistingCredential: false,
     });
 
-    await coordinator.tickOnce();
+    await checkAndHandOut(coordinator);
 
     expect(api.acquireConnectedServiceRefreshLease).not.toHaveBeenCalled();
     expect(api.registerConnectedServiceCredentialSealed).not.toHaveBeenCalled();
@@ -1741,7 +1754,9 @@ afterEach(() => {
   // member binding must neither treat the active token as stale nor write its own credential into
   // the shared home (live incident 2026-07-08: member-vs-active fingerprint confusion caused a
   // cross-account clobber of the pool home plus a 30s restart loop).
-  async function buildGroupHomeOwnershipHarness() {
+  async function buildGroupHomeOwnershipHarness(
+    overrides: Partial<ConstructorParameters<typeof ConnectedServiceRefreshCoordinator>[0]> = {},
+  ) {
     const baseDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-group-owner-'));
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-server-group-owner-'));
     const sourceHomeDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-source-group-owner-'));
@@ -1833,6 +1848,7 @@ afterEach(() => {
       now: () => clock,
       processEnv: { HOME: sourceHomeDir },
       onAuthUpdated,
+      ...overrides,
     });
     // Target A: session spawned when the canonical active (workA) matched its snapshot.
     const selectionA = {
@@ -2412,7 +2428,7 @@ afterEach(() => {
       preserveNewerExistingCredential: false,
     });
 
-    await harness.coordinator.tickOnce();
+    await checkAndHandOut(harness.coordinator);
 
     // The repair must write the group's CANONICAL active credential — never a snapshot's — and
     // must converge in ONE repair (no ping-pong between divergent-snapshot sessions).
@@ -2424,6 +2440,40 @@ afterEach(() => {
     harness.onAuthUpdated.mockClear();
     await harness.coordinator.tickOnce();
     expect(harness.onAuthUpdated).not.toHaveBeenCalled();
+  });
+
+  it('hands a renewed credential to the remaining sessions when the pool moves during the hand-out', async () => {
+    let movePool: (() => void) | null = null;
+    // Read once per session, right after its pool state and before the shared home is written.
+    const harness = await buildGroupHomeOwnershipHarness({ accountSettingsProvider: () => {
+      movePool?.();
+      movePool = null;
+      return null;
+    } });
+    harness.setCanonicalGroupState('workA', 4);
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ access_token: 'renewed-access', refresh_token: 'renewed-refresh', expires_in: 3600 }),
+    })) as unknown as typeof fetch);
+    const sessionIds = ['hand-out-1', 'hand-out-2', 'hand-out-3'];
+    sessionIds.forEach((sessionId, index) => harness.coordinator.registerSpawnTarget({
+      pid: 127 + index, agentId: 'claude', sessionId, sessionDirectory: tmpdir(), materializationKey: sessionId,
+      connectedServicesBindingsRaw: { v: 1, bindingsByServiceId: {
+        'claude-subscription': { source: 'connected', selection: 'group', groupId: 'pool', profileId: 'workA' } } },
+      connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
+        kind: 'group', serviceId: 'claude-subscription', groupId: 'pool', activeProfileId: 'workA', fallbackProfileId: 'workB', generation: 4 }]) },
+    }));
+    movePool = () => harness.setCanonicalGroupState('workB', 5);
+
+    await harness.coordinator.refreshConnectedServiceCredentialForSpawnPreflight({
+      serviceId: 'claude-subscription', profileId: 'workA', force: true });
+
+    // Only the session being written at that moment is left to the pool's own switch.
+    await vi.waitFor(() => expect(harness.onAuthUpdated.mock.calls
+      .flatMap(([event]) => event.affectedTargets.map((target: { sessionId: string }) => target.sessionId)))
+      .toEqual(['hand-out-2', 'hand-out-3']));
+    const credential = JSON.parse(await readFile(join(harness.groupConfigDir, '.credentials.json'), 'utf8'));
+    expect(credential.claudeAiOauth.accessToken).toBe('member-access');
   });
 
   it('uses the canonical active credential when distributing from a stale member binding', async () => {
@@ -2523,6 +2573,238 @@ afterEach(() => {
     await rematerialize.rematerializeTargetsForBindingDetailed({ serviceId: 'claude-subscription', profileId: 'workA' });
     const credential = JSON.parse(await readFile(join(harness.groupConfigDir, '.credentials.json'), 'utf8'));
     expect(credential.claudeAiOauth.accessToken).toBe('member-access');
+  });
+
+  describe('credentials refused by the provider and reported by running Sessions', () => {
+    const sessionIds = ['session-group-owner-a', 'session-group-owner-b'];
+
+    async function createRefusedSessions(options: Readonly<{ vendorSignedOut?: boolean; renewedForSeconds?: number; vendorAnswers?: Promise<void>;
+      coordinator?: Partial<ConstructorParameters<typeof ConnectedServiceRefreshCoordinator>[0]> }> = {}) {
+      const runtimeRegistry = new ConnectedServiceRuntimeRegistry();
+      const harness = await buildGroupHomeOwnershipHarness({ runtimeRegistry, ...options.coordinator });
+      const currentRevision = async () => {
+        const stored = await harness.api.getConnectedServiceCredentialSealed({ serviceId: 'claude-subscription', profileId: 'workA' });
+        if (!stored || !('credentialRevision' in stored) || !stored.credentialRevision) throw new Error('fixture');
+        return stored.credentialRevision;
+      };
+      const issuedRevision = await currentRevision();
+      const sessions = sessionIds.map((happySessionId, index) => ({ startedBy: 'daemon', pid: 127 + index, happySessionId }));
+      for (const { pid, happySessionId } of sessions) {
+        harness.coordinator.registerSpawnTarget({
+          pid, agentId: 'claude', sessionId: happySessionId, sessionDirectory: tmpdir(), materializationKey: happySessionId,
+          connectedServicesBindingsRaw: { v: 1, bindingsByServiceId: {
+            'claude-subscription': { source: 'connected', selection: 'group', groupId: 'pool', profileId: 'workA' } } },
+          connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
+            kind: 'group', serviceId: 'claude-subscription', groupId: 'pool', activeProfileId: 'workA',
+            fallbackProfileId: 'workB', generation: 4, credentialRevision: issuedRevision }]) },
+        });
+      }
+      // The vendor: every accepted renewal issues the next token and ends the one before it.
+      const renewals = vi.fn();
+      vi.stubGlobal('fetch', vi.fn(async (_input: unknown, init?: RequestInit) => {
+        if (init?.method !== 'POST') return { ok: true, status: 200, json: async () => ({}) };
+        renewals();
+        const next = renewals.mock.calls.length;
+        await options.vendorAnswers;
+        if (options.vendorSignedOut) {
+          return { ok: false, status: 400, text: async () => JSON.stringify({ error: 'invalid_grant' }), json: async () => ({ error: 'invalid_grant' }) };
+        }
+        return { ok: true, status: 200, json: async () => ({ access_token: `renewed-access-${next}`, refresh_token: `renewed-refresh-${next}`,
+          scope: 'user:inference user:profile user:sessions:claude_code', expires_in: options.renewedForSeconds ?? 8 * 3_600 }) };
+      }) as unknown as typeof fetch);
+
+      const switchCore = createConnectedServiceSessionAuthSwitchCore();
+      // A running Session takes the credential over only when it acknowledges the update.
+      let acknowledges = false;
+      const updatedSessions: string[] = [];
+      harness.onAuthUpdated.mockImplementation(async (event: Readonly<{
+        affectedTargets: ReadonlyArray<Readonly<{ sessionId?: string | null; runtimeIdentityKey: string }>>;
+      }>) => {
+        // As in the daemon, a Session takes an update under its own switch lock.
+        for (const target of event.affectedTargets) {
+          await switchCore.run({ sessionId: target.sessionId ?? '', reason: 'automatic_runtime_failure',
+            execute: async () => { updatedSessions.push(target.sessionId ?? ''); } });
+        }
+        return { appliedRuntimeIdentityKeys: new Set(acknowledges ? event.affectedTargets.map((target) => target.runtimeIdentityKey) : []) };
+      });
+      const heldBinding = (sessionId: string) => runtimeRegistry.getBySessionId(sessionId)?.activeBindings
+        .find((candidate) => candidate.serviceId === 'claude-subscription') ?? null;
+      const switchAfterClassifiedFailure = vi.fn(async () => ({
+        status: 'no_eligible_member' as const, generation: 4, groupExhausted: true as const, retryAtMs: null, excluded: [] }));
+      const switchAttemptTracker = new ConnectedServiceRuntimeAuthSwitchAttemptTracker({ nowMs: () => harness.now, windowMs: 60_000 });
+      const app = createDaemonControlApp({
+        getChildren: () => sessions, machineId: 'machine', controlToken: 'token',
+        stopSession: async () => ({ status: 'not_found' as const }),
+        spawnSession: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'unused' }),
+        requestShutdown: () => {}, onHappySessionWebhook: () => {},
+        handleConnectedServiceRuntimeAuthFailure: async (input) => await handleConnectedServiceRuntimeAuthFailureForSession({
+          ...input, getChildren: () => sessions, switchCoordinator: { switchAfterClassifiedFailure }, switchAttemptTracker, switchCore,
+          credentialRefreshService: harness.coordinator,
+          resolveRegisteredRuntimeAuthFailureSource: ({ sessionId }) => heldBinding(sessionId),
+        }),
+      });
+      const reportRefusal = async (sessionId: string, known: Readonly<Record<string, unknown>>) => {
+        const response = await app.inject({ method: 'POST', url: '/connected-service-runtime-auth/failure',
+          headers: { 'x-happier-daemon-token': 'token' }, payload: { sessionId, classification: { kind: 'auth_expired',
+            serviceId: 'claude-subscription', groupId: 'pool', profileId: 'workA', groupGeneration: 4, resetsAtMs: null,
+            planType: null, rateLimits: null, source: 'structured_provider_error', ...known } } });
+        return response.json();
+      };
+      // A Session start answers as soon as the credential is ready; wait for the hand-out behind it.
+      const renew = async () => {
+        const result = await harness.coordinator.refreshConnectedServiceCredentialForSpawnPreflight({
+          serviceId: 'claude-subscription', profileId: 'workA', force: true });
+        await vi.waitFor(() => expect(updatedSessions).toHaveLength(sessionIds.length));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        return result;
+      };
+      return { ...harness, app, renewals, issuedRevision, currentRevision, updatedSessions, heldBinding, reportRefusal, renew,
+        switchAfterClassifiedFailure, switchCore, acknowledge: () => { acknowledges = true; } };
+    }
+
+    it.each([
+      { evidence: 'credential revision', known: (issued: string) => ({ credentialRevision: issued }) },
+      { evidence: 'token fingerprint', known: (issued: string) => ({ credentialRevision: issued,
+        failingAccessTokenFingerprint: computeConnectedServiceAccessTokenFingerprint('active-access') }) },
+      { evidence: 'nothing but the Session binding', known: () => ({}) },
+    ])('hands the current credential to Sessions refused with its predecessor ($evidence)', async ({ known }) => {
+      const h = await createRefusedSessions();
+      try {
+        expect((await h.renew()).status).toBe('refreshed');
+        h.updatedSessions.length = 0;
+        vi.mocked(h.api.updateConnectedServiceCredentialHealth).mockClear();
+        h.acknowledge();
+
+        const reports = await Promise.all(sessionIds.map((id) => h.reportRefusal(id, known(h.issuedRevision))));
+
+        expect(h.renewals).toHaveBeenCalledTimes(1);
+        expect(reports.map((report) => report.result?.status)).toEqual(['credential_refreshed', 'credential_refreshed']);
+        expect([...h.updatedSessions].sort()).toEqual(sessionIds);
+        const current = await h.currentRevision();
+        expect(current).not.toBe(h.issuedRevision);
+        expect(sessionIds.map((id) => h.heldBinding(id)?.credentialRevision)).toEqual([current, current]);
+        expect(h.switchAfterClassifiedFailure).not.toHaveBeenCalled();
+        for (const [update] of vi.mocked(h.api.updateConnectedServiceCredentialHealth).mock.calls) {
+          expect(update.health.status).toBe('connected');
+        }
+      } finally { await h.app.close(); }
+    });
+
+    it('renews once when Sessions without token evidence are refused one after another', async () => {
+      const h = await createRefusedSessions();
+      try {
+        expect((await h.reportRefusal(sessionIds[0]!, {})).result.status).toBe('credential_refreshed');
+        h.acknowledge();
+        expect((await h.reportRefusal(sessionIds[1]!, {})).result.status).toBe('credential_refreshed');
+        expect(h.renewals).toHaveBeenCalledTimes(1);
+        expect(h.switchAfterClassifiedFailure).not.toHaveBeenCalled();
+      } finally { await h.app.close(); }
+    });
+
+    it('renews the current credential exactly once when both Sessions were refused with it', async () => {
+      const h = await createRefusedSessions();
+      try {
+        h.acknowledge();
+        const reports = await Promise.all(sessionIds.map((id) => h.reportRefusal(id, { credentialRevision: h.issuedRevision })));
+        expect(reports.map((report) => report.result?.status)).toEqual(['credential_refreshed', 'credential_refreshed']);
+        expect(h.renewals).toHaveBeenCalledTimes(1);
+      } finally { await h.app.close(); }
+    });
+
+    it('keeps checking other accounts while the renewal of one account is still running', async () => {
+      let vendorAnswers!: () => void;
+      const logRefreshDiagnostic = vi.fn();
+      const h = await createRefusedSessions({
+        vendorAnswers: new Promise<void>((resolve) => { vendorAnswers = resolve; }),
+        coordinator: { logRefreshDiagnostic, projectedPoolProfilesProvider: () => [{ serviceId: 'claude-subscription',
+          profileId: 'workB', status: 'connected', expiresAt: 1_000_000 + 30_000, credentialRevision: null }] as never },
+      });
+      const renewal = h.renew();
+      try {
+        await vi.waitFor(() => expect(h.renewals).toHaveBeenCalled());
+        let checked = false;
+        const tick = h.coordinator.tickOnce().then(() => { checked = true; });
+        await vi.waitFor(() => expect(checked).toBe(true), { timeout: 3_000 });
+        expect(logRefreshDiagnostic).toHaveBeenCalledWith(expect.objectContaining({ profileId: 'workB', reason: 'scheduled' }));
+        vendorAnswers();
+        await Promise.all([tick, renewal]);
+        expect(h.renewals).toHaveBeenCalledTimes(1);
+      } finally { vendorAnswers(); await renewal; await h.app.close(); }
+    });
+
+    it.each([
+      { handedOut: 'a renewed credential', refreshWindowMs: 2 * 3_600_000, renewals: 2 },
+      { handedOut: 'the credential of a stale home', refreshWindowMs: 60_000, renewals: 0 },
+    ])('checks the other accounts while $handedOut waits for a busy Session', async ({ refreshWindowMs, renewals }) => {
+      const checkedProfiles: string[] = [];
+      const h = await createRefusedSessions({ coordinator: {
+        refreshWindowMs,
+        logRefreshDiagnostic: (diagnostic) => { checkedProfiles.push(diagnostic.profileId); },
+        projectedPoolProfilesProvider: () => [{ serviceId: 'claude-subscription',
+          profileId: 'workB', status: 'connected', expiresAt: 1_000_000 + 30_000, credentialRevision: null }] as never,
+        resolveLifecycleDescriptor: async () => ({ serviceIds: ['claude-subscription'], materializedHomeMaintenance: {
+          hasStaleMaterializedHomeForBinding: async ({ binding }: { binding: { profileId: string } }) => binding.profileId === 'workA' } }) as never,
+      } });
+      let endSwitch!: () => void;
+      const busy = h.switchCore.run({ sessionId: sessionIds[0]!, reason: 'manual',
+        execute: () => new Promise<void>((resolve) => { endSwitch = resolve; }) });
+      await vi.waitFor(() => expect(endSwitch).toBeTypeOf('function'));
+      let checked = false;
+      const tick = h.coordinator.tickOnce().then(() => { checked = true; });
+      try {
+        await vi.waitFor(() => expect(checked).toBe(true), { timeout: 3_000 });
+        await vi.waitFor(() => expect(checkedProfiles).toContain('workB'), { timeout: 3_000 });
+        expect(h.renewals).toHaveBeenCalledTimes(renewals);
+        expect(h.updatedSessions).not.toContain(sessionIds[0]);
+        await h.coordinator.tickOnce();
+        expect(h.renewals).toHaveBeenCalledTimes(renewals);
+        endSwitch();
+        await vi.waitFor(() => expect([...h.updatedSessions].sort()).toEqual(expect.arrayContaining(sessionIds)));
+      } finally { endSwitch(); await Promise.all([busy, tick]); await h.app.close(); }
+    });
+
+    it('hands a credential out again at the next check when the first hand-out failed', async () => {
+      const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+      const h = await createRefusedSessions({ coordinator: {
+        resolveLifecycleDescriptor: async () => ({ serviceIds: ['claude-subscription'], materializedHomeMaintenance: {
+          hasStaleMaterializedHomeForBinding: async ({ binding }: { binding: { profileId: string } }) => binding.profileId === 'workA' } }) as never,
+      } });
+      h.onAuthUpdated.mockImplementationOnce(async () => { throw new Error('hand-out failed'); });
+      try {
+        await checkAndHandOut(h.coordinator);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('could not be applied'), expect.anything());
+        expect(h.updatedSessions).toEqual([]);
+        await checkAndHandOut(h.coordinator);
+        expect([...h.updatedSessions].sort()).toEqual(sessionIds);
+        expect(h.renewals).not.toHaveBeenCalled();
+      } finally { warn.mockRestore(); await h.app.close(); }
+    });
+
+    it('still renews an ending credential for a Session start while another Session takes it over', async () => {
+      const h = await createRefusedSessions({ renewedForSeconds: 30 });
+      try {
+        await h.renew();
+        h.acknowledge();
+        const [, start] = await Promise.all([
+          h.coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure({ serviceId: 'claude-subscription',
+            profileId: 'workA', sessionId: sessionIds[0]!, refusedCredential: { credentialRevision: h.issuedRevision } }),
+          h.coordinator.refreshConnectedServiceCredentialForSpawnPreflight({ serviceId: 'claude-subscription', profileId: 'workA' }),
+        ]);
+        expect(h.renewals).toHaveBeenCalledTimes(2);
+        expect(start.credential?.oauth?.accessToken).toBe('renewed-access-2');
+      } finally { await h.app.close(); }
+    });
+
+    it('still asks to sign in again when the vendor ended the account', async () => {
+      const h = await createRefusedSessions({ vendorSignedOut: true });
+      try {
+        const report = await h.reportRefusal(sessionIds[0]!, { credentialRevision: h.issuedRevision });
+        expect(h.renewals).toHaveBeenCalledTimes(1);
+        expect(report.result).toMatchObject({ status: 'recovery_action_required', action: { kind: 'reconnect_profile' } });
+        expect(h.api.updateConnectedServiceCredentialHealth).toHaveBeenCalledWith(expect.objectContaining({
+          health: expect.objectContaining({ status: 'needs_reauth', reconnectRequired: true }) }));
+      } finally { await h.app.close(); }
+    });
   });
 
   it('reports runtime-auth refresh as failed when the failing active Claude home cannot be rematerialized', async () => {
@@ -5944,7 +6226,7 @@ afterEach(() => {
       materializationKey: 'session-1',
     });
 
-    await expect(coordinator.tickOnce()).resolves.toBeUndefined();
+    await checkAndHandOut(coordinator);
     expect(api.listConnectedServiceProfiles).not.toHaveBeenCalled();
 
     expect(api.acquireConnectedServiceRefreshLease).toHaveBeenCalledTimes(1);
@@ -6611,7 +6893,7 @@ afterEach(() => {
 
     coordinator.registerSpawnTarget(targetRegistration);
 
-    await coordinator.tickOnce();
+    await checkAndHandOut(coordinator);
 
     expect(api.getConnectedServiceCredentialSealed).toHaveBeenCalledWith({
       serviceId: 'openai-codex',
@@ -7388,7 +7670,7 @@ afterEach(() => {
     };
 
     // Even if only projectedPoolProfilesProvider advances (before or after boundary event), tickOnce invalidates Revision A reprobe state
-    await coordinator.tickOnce();
+    await checkAndHandOut(coordinator);
 
     expect((api as any).registerConnectedServiceCredentialPlain).toHaveBeenCalledTimes(1);
 
@@ -7402,7 +7684,7 @@ afterEach(() => {
     };
     const readsAfterRevisionBRefresh = (api as any).getConnectedServiceCredentialPlain.mock.calls.length;
     now += 30_000;
-    await coordinator.tickOnce();
+    await checkAndHandOut(coordinator);
     expect((api as any).getConnectedServiceCredentialPlain).toHaveBeenCalledTimes(readsAfterRevisionBRefresh);
 
     // Replace with Revision C expiring soon via handleProjectedCredentialBoundariesChanged while verifiedScheduledExpiryByKey is populated for Revision B
@@ -7441,7 +7723,7 @@ afterEach(() => {
         },
       },
     ]);
-    await coordinator.tickOnce();
+    await checkAndHandOut(coordinator);
     expect((api as any).registerConnectedServiceCredentialPlain).toHaveBeenCalledTimes(2);
   });
 

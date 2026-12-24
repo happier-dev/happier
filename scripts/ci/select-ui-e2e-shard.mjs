@@ -85,7 +85,17 @@ function listUiE2eSpecs(repoRoot) {
 }
 
 function main() {
-  const { current, total } = parseArgs(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  const { current, total } = parseArgs(argv);
+  const specsIndex = argv.indexOf('--specs');
+  if (specsIndex >= 0) {
+    // A chosen subset may be smaller than the shard count; later shards then have nothing to run.
+    const specs = (argv[specsIndex + 1] ?? '').split(',').filter(Boolean);
+    const shardTotal = Math.min(total, new Set(specs).size);
+    const selected = current <= shardTotal ? partitionUiE2eSpecs({ specs, shardTotal })[current - 1] : [];
+    process.stdout.write(selected.map((spec) => `${spec}\n`).join(''));
+    return;
+  }
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
   const partitions = partitionUiE2eSpecs({ specs: listUiE2eSpecs(repoRoot), shardTotal: total });
   process.stdout.write(`${partitions[current - 1].join('\n')}\n`);

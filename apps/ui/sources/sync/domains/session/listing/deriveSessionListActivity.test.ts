@@ -130,6 +130,17 @@ describe('deriveSessionListAttentionState', () => {
         }))).toBe('failed');
     });
 
+    it('shows background work that goes on after a failed turn the way the person chose', () => {
+        const worksOn = {
+            sessionState: 'background_active',
+            latestTurnStatus: 'failed',
+            lastRuntimeIssue: runtimeIssue,
+            hasUnreadMessages: true,
+        } as const;
+        expect(deriveSessionListAttentionState(input(worksOn))).toBe('thinking');
+        expect(deriveSessionListAttentionState(input({ ...worksOn, backgroundWorkAttentionMode: 'showUnread' }))).toBe('unread');
+    });
+
     it('treats resuming sessions as active attention before generic pending activity', () => {
         expect(deriveSessionListAttentionState(input({
             pendingCount: 2,
@@ -232,7 +243,7 @@ describe('deriveSessionListAttentionState', () => {
         }))).toBe('failed');
     });
 
-    it('does not hide the failed primary projection behind a thinking signal', () => {
+    it('shows a new turn after a failed one as working', () => {
         expect(deriveSessionListAttentionState(input({
             sessionState: 'thinking',
             latestTurnStatus: 'failed',
@@ -242,7 +253,7 @@ describe('deriveSessionListAttentionState', () => {
             seq: 10,
             latestReadyEventSeq: null,
             lastViewedSessionSeq: 9,
-        }))).toBe('failed');
+        }))).toBe('thinking');
     });
 
     it('does not treat stale in-progress projection as working attention without fresh session status thinking', () => {

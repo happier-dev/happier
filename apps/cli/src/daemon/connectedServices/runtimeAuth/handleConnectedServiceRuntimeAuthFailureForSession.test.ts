@@ -1029,6 +1029,7 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
       serviceId: 'claude-subscription',
       profileId: 'current-live-profile',
       sessionId: tracked.happySessionId,
+      refusedCredential: { credentialRevision: 'csr_bbbbbbbbbbbbbbbbbbbbbb', accessTokenFingerprint: null },
     });
   });
 
@@ -2938,6 +2939,7 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
       serviceId: 'openai-codex',
       profileId: 'primary',
       sessionId: 'sess_1',
+      refusedCredential: { credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', accessTokenFingerprint: null },
     });
     expect(restartSession).not.toHaveBeenCalled();
     expect(switchAfterClassifiedFailure).not.toHaveBeenCalled();
@@ -3487,6 +3489,7 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
       serviceId: 'openai-codex',
       profileId: 'primary',
       sessionId: 'sess_1',
+      refusedCredential: { credentialRevision: null, accessTokenFingerprint: null },
     });
     expect(switchAfterClassifiedFailure).toHaveBeenCalledTimes(1);
     expect(continueAfterRuntimeAuthSwitch).not.toHaveBeenCalled();
@@ -4697,6 +4700,7 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
       serviceId: 'openai-codex',
       profileId: 'primary',
       sessionId: 'sess_1',
+      refusedCredential: { credentialRevision: null, accessTokenFingerprint: null },
     });
     expect(restartSession).not.toHaveBeenCalled();
     expect(switchAfterClassifiedFailure).not.toHaveBeenCalled();
@@ -4762,6 +4766,7 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
       serviceId: 'openai-codex',
       profileId: 'primary',
       sessionId: 'sess_1',
+      refusedCredential: { credentialRevision: null, accessTokenFingerprint: null },
     });
     expect(switchAfterClassifiedFailure).toHaveBeenCalledOnce();
   });
@@ -4921,6 +4926,7 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
       serviceId: 'openai-codex',
       profileId: 'primary',
       sessionId: 'sess_1',
+      refusedCredential: { credentialRevision: null, accessTokenFingerprint: null },
     });
     expect(switchAfterClassifiedFailure).not.toHaveBeenCalled();
   });
@@ -6292,6 +6298,7 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
       serviceId: 'claude-subscription',
       profileId: 'healthy-member',
       sessionId: 'sess_1',
+      refusedCredential: { credentialRevision: null, accessTokenFingerprint: null },
     });
     expect(continueAfterRuntimeAuthSwitch).toHaveBeenCalledWith(expect.objectContaining({
       normalizedBindings: {
@@ -6473,6 +6480,7 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
       serviceId: 'claude-subscription',
       profileId: 'member-a',
       sessionId: 'sess_profile_member',
+      refusedCredential: { credentialRevision: null, accessTokenFingerprint: null },
     });
     expect(switchAfterClassifiedFailure).not.toHaveBeenCalled();
     expect(restartSession).not.toHaveBeenCalled();

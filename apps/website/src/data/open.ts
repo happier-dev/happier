@@ -46,7 +46,7 @@ export const OPEN_PROMISES = [
         title: 'No “Enterprise” edition holding features back.',
         body: plansRelease.teamsLive
             ? 'Teams, automations, end-to-end encryption and self-hosting are all in the same MIT-licensed product. There is no open-core tier where the parts companies need wait behind a sales call.'
-            : 'Automations, end-to-end encryption and self-hosting are all in the same MIT-licensed product, and teams join them with Happier 0.3. There is no open-core tier where the parts companies need wait behind a sales call.',
+            : 'Automations, end-to-end encryption and self-hosting are all in the same MIT-licensed product. There is no open-core tier where the parts companies need wait behind a sales call.',
     },
     {
         id: 'self-host',
@@ -75,7 +75,7 @@ export const OPEN_FUNDING = {
             title: 'Happier Cloud',
             body: plansRelease.teamsLive
                 ? 'Convenience, if you want it. We run the server, and Plus keeps more of your history on it. Teams bigger than three pay for their extra seats.'
-                : 'Convenience, if you want it. We run the server, and Plus keeps more of your history on it. With Happier 0.3, teams bigger than three will pay for their extra seats.',
+                : 'Convenience, if you want it. We run the server, and Plus keeps more of your history on it.',
             links: [{ label: 'See the plans', href: '/plans' }],
         },
         {

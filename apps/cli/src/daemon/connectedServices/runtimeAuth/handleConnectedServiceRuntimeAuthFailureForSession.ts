@@ -8,6 +8,7 @@ import type {
   ConnectedServiceCredentialRefreshResult,
   ConnectedServiceRuntimeAuthCredentialRefreshResult,
 } from '../refresh/ConnectedServiceRefreshCoordinator';
+import type { RefusedRuntimeCredential } from '../refresh/refreshTypes';
 import type { AcceptedConnectedServiceAccountVerificationByServiceId } from '../accountTransitions/acceptedConnectedServiceAccountVerification';
 
 import {
@@ -64,6 +65,8 @@ type RuntimeCredentialRefreshService = Readonly<{
     serviceId: ConnectedServiceId;
     profileId: string;
     sessionId: string;
+    /** Lets the renewal owner tell a refused predecessor from a refused current credential. */
+    refusedCredential?: RefusedRuntimeCredential;
   }>): Promise<ConnectedServiceRuntimeAuthCredentialRefreshResult>;
 }>;
 
@@ -1651,6 +1654,10 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
       serviceId: attempt.serviceId,
       profileId: attempt.profileId,
       sessionId: attempt.sessionId,
+      refusedCredential: {
+        credentialRevision: classification.credentialRevision ?? null,
+        accessTokenFingerprint: classification.failingAccessTokenFingerprint ?? null,
+      },
     });
     tracker?.recordCredentialRefreshAttempt(attempt, operation);
     refreshResult = await operation;

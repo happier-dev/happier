@@ -2438,6 +2438,10 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         working: '正在工作...',
         workingRetained: '工作中，等待更新…',
         keptInAttention: '已保留在需要注意',
+        lastTurnFailed: '上一輪失敗',
+        lastTurnFailedBecause: ({ reason }: { reason: string }) => `上一輪失敗：${reason}`,
+        failureSignInRequired: '需要登入',
+        failureUsageLimit: '已達使用量上限',
         archiving: '正在封存…',
         backgroundActive: ({ count }: { count: number }) => `背景執行 ${count} 項`,
         activityUnknown: '活動狀態無法使用',
@@ -5166,6 +5170,9 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     sessionHandoff: sessionHandoffTranslationExtensions['zh-Hant'],
 
       session: {
+          sharing: {
+              canEditDescription: '可傳送訊息。代理會在你的電腦上以你的存取權限執行這些訊息，因此請只與你信任的人分享。',
+          },
           inputPlaceholder: '輸入訊息...',
           transcriptNavigation: {
               title: '導覽',

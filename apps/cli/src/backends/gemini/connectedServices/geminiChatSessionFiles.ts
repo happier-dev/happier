@@ -1,7 +1,7 @@
 import { copyFile, mkdir, open, readdir, readFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 
+import { resolveGeminiConfigPaths } from '@/backends/gemini/utils/resolveGeminiConfigPaths';
 import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
 
 /**
@@ -40,11 +40,6 @@ function readRecord(value: unknown): Record<string, unknown> | null {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown>
     : null;
-}
-
-export function resolveGeminiDirForEnv(env: Readonly<Record<string, string | undefined>>): string {
-  const home = asNonEmptyString(env.GEMINI_CLI_HOME) ?? asNonEmptyString(env.HOME) ?? homedir();
-  return join(home, '.gemini');
 }
 
 async function readGeminiProjectsMap(geminiDir: string): Promise<Record<string, string>> {
@@ -185,7 +180,7 @@ export async function importGeminiChatSessionForResume(params: Readonly<{
   const sessionId = asNonEmptyString(params.vendorResumeId);
   if (!sessionId) return { imported: false, reason: 'no_vendor_resume_id' };
   const cwd = asNonEmptyString(params.cwd);
-  const targetGeminiDir = join(params.targetHomeDir, '.gemini');
+  const { geminiDir: targetGeminiDir } = resolveGeminiConfigPaths({ GEMINI_CLI_HOME: params.targetHomeDir });
 
   const existing = await findGeminiChatSessionFile({ geminiDir: targetGeminiDir, sessionId, cwd });
   if (existing) {
@@ -201,7 +196,7 @@ export async function importGeminiChatSessionForResume(params: Readonly<{
   }
   if (!sourceFilePath) {
     const sourceMatch = await findGeminiChatSessionFile({
-      geminiDir: resolveGeminiDirForEnv(params.sourceEnv),
+      geminiDir: resolveGeminiConfigPaths(params.sourceEnv).geminiDir,
       sessionId,
       cwd,
     });

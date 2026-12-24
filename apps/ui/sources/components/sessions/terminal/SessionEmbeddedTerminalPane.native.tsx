@@ -6,12 +6,12 @@ import { EmbeddedTerminalPane } from '@/components/terminal/embedded/EmbeddedTer
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { t } from '@/text';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useLocalSettingMutable } from '@/sync/domains/state/storage';
 
 import {
-    closeEmbeddedTerminalOutsideDockLocation,
-    openEmbeddedTerminalInDockLocation,
+    moveEmbeddedTerminalToDockLocation,
     type EmbeddedTerminalDockLocation,
 } from './embeddedTerminalDocking';
 import type { EmbeddedTerminalRendererHandle } from './embeddedTerminalRendererHandle';
@@ -81,9 +81,9 @@ export const SessionEmbeddedTerminalPane = React.memo(function SessionEmbeddedTe
             const next = id as EmbeddedTerminalDockLocation;
             setDockMenuOpen(false);
             if (next === props.currentDockLocation) return;
-            setDockLocationSetting(next);
-            closeEmbeddedTerminalOutsideDockLocation({ pane, dockLocation: next });
-            openEmbeddedTerminalInDockLocation({ pane, dockLocation: next });
+            fireAndForget(moveEmbeddedTerminalToDockLocation({
+                pane, dockLocation: next, saveDockLocation: setDockLocationSetting,
+            }), { tag: 'SessionEmbeddedTerminalPane.moveDockLocation' });
         },
         [pane, props.currentDockLocation, setDockLocationSetting],
     );

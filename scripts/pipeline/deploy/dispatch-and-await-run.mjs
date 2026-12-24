@@ -59,30 +59,32 @@ export async function readHostedRun(run, { repository, command, attempt }) {
 }
 
 function isCiSummaryReportingLaneFailure(job) {
-  return job.name === 'CI result summary (all lanes)' && job.conclusion === 'failure'
+  return (job.name === 'CI result summary (all lanes)' || job.name?.endsWith(' / CI result summary (all lanes)')) && job.conclusion === 'failure'
     && job.runner_id > 0
     && job.steps?.some(({ name, conclusion }) => name === 'Collect every lane conclusion' && conclusion === 'failure')
     && job.steps?.some(({ name, conclusion }) => name === 'Upload machine-readable CI summary' && conclusion === 'success')
     && job.steps.filter(({ conclusion }) => conclusion === 'failure').length === 1;
 }
 
-async function rerunUnacquiredJob(run, { repository, request, readChecks, resolveRerunCommand, ciSummary }) {
+/** GitHub cancels a job that gets no hosted runner within its limit. Such a job ran nothing, so it can run again. */
+async function rerunUnacquiredJobs(run, attempt, { repository, request, readChecks, resolveRerunCommand, ciSummary }) {
   const route = `repos/${repository}`;
-  const pages = JSON.parse(await request(['api', '--paginate', '--slurp', `${route}/actions/runs/${run.id}/attempts/1/jobs?per_page=100`]));
+  const pages = JSON.parse(await request(['api', '--paginate', '--slurp', `${route}/actions/runs/${run.id}/attempts/${attempt}/jobs?per_page=100`]));
   const failed = pages.flatMap(({ jobs }) => jobs).filter(({ conclusion }) => conclusion !== 'success' && conclusion !== 'skipped');
-  // The collector is re-run by GitHub as a dependent of the failed CI job.
+  // The collector is re-run by GitHub as a dependent of the failed CI jobs.
   const work = ciSummary ? failed.filter((job) => !isCiSummaryReportingLaneFailure(job)) : failed;
-  const [job] = work;
-  if (work.length !== 1 || job.run_id !== run.id || job.status !== 'completed' || job.conclusion !== 'cancelled'
-    || job.runner_id !== 0 || !Array.isArray(job.steps) || job.steps.length !== 0
-    || !Number.isSafeInteger(job.id) || job.id <= 0) return false;
-  const checkId = job.check_run_url?.match(/\/check-runs\/([1-9]\d*)$/u)?.[1];
-  if (!checkId) return false;
-  const annotations = JSON.parse(await readChecks(['api', '--paginate', '--slurp', `${route}/check-runs/${checkId}/annotations?per_page=100`])).flat();
-  if (!annotations.some(({ message }) => message === 'The job was not acquired by Runner of type hosted even after multiple attempts')) return false;
+  if (work.length === 0) return false;
+  for (const job of work) {
+    if (job.run_id !== run.id || job.status !== 'completed' || job.conclusion !== 'cancelled'
+      || job.runner_id !== 0 || !Array.isArray(job.steps) || job.steps.length !== 0) return false;
+    const checkId = job.check_run_url?.match(/\/check-runs\/([1-9]\d*)$/u)?.[1];
+    if (!checkId) return false;
+    const annotations = JSON.parse(await readChecks(['api', '--paginate', '--slurp', `${route}/check-runs/${checkId}/annotations?per_page=100`])).flat();
+    if (!annotations.some(({ message }) => message === 'The job was not acquired by Runner of type hosted even after multiple attempts')) return false;
+  }
   const rerun = resolveRerunCommand ? await resolveRerunCommand() : request;
-  await rerun(['api', '--method', 'POST', `${route}/actions/jobs/${job.id}/rerun`]);
-  console.log(`[release] Requeued job ${job.id} in ${run.url} after hosted runner acquisition failed`);
+  await rerun(['api', '--method', 'POST', `${route}/actions/runs/${run.id}/rerun-failed-jobs`]);
+  console.log(`[release] Requeued ${work.length} job(s) in ${run.url} after hosted runner acquisition failed`);
   return true;
 }
 
@@ -109,9 +111,9 @@ export async function awaitHostedRun(run, { repository, env, command, resolveCom
     }
     if (current.status === 'completed') {
       if (current.conclusion === 'success') return { ...run, conclusion: current.conclusion };
-      if (!requeuedAttempt && current.run_attempt === 1 && runnerRetry) {
+      if (runnerRetry) {
         try {
-          if (await rerunUnacquiredJob(run, { repository, request: activeCommand, ...runnerRetry })) {
+          if (await rerunUnacquiredJobs(run, current.run_attempt, { repository, request: activeCommand, ...runnerRetry })) {
             requeuedAttempt = current.run_attempt + 1;
             continue;
           }

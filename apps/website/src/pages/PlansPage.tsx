@@ -66,11 +66,13 @@ export function PlansPage() {
                 </div>
             </div>
 
-            <Prose id="teams" heading={PLANS_PAGE.teamsHeading} rhythm="chapter" data-section="plans-teams">
-                <p className="max-w-[720px] text-[16px] leading-[1.65] [text-wrap:pretty]" style={{ color: 'var(--muted)' }}>
-                    {PLANS_PAGE.teamsBody}
-                </p>
-            </Prose>
+            {PLANS_PAGE.teamsHeading ? (
+                <Prose id="teams" heading={PLANS_PAGE.teamsHeading} rhythm="chapter" data-section="plans-teams">
+                    <p className="max-w-[720px] text-[16px] leading-[1.65] [text-wrap:pretty]" style={{ color: 'var(--muted)' }}>
+                        {PLANS_PAGE.teamsBody}
+                    </p>
+                </Prose>
+            ) : null}
 
             <Prose id="questions" heading={PLANS_PAGE.faqHeading} rhythm="chapter" data-section="plans-faq">
                 <FaqList variant="compact" items={PLANS_FAQ} defaultOpenId={PLANS_FAQ[0].id} />

@@ -175,7 +175,7 @@ import { trackMessageSent, trackVoiceSessionError, trackVoiceSessionToggled } fr
 import { isRunningOnMac } from '@/utils/platform/platform';
 import { randomUUID } from '@/platform/randomUUID';
 import { useDeviceType, useIsLandscape, useIsTablet } from '@/utils/platform/responsive';
-import { getSessionAvatarId, getSessionName, listPendingPermissionRequests, shouldReadTranscriptForPendingRequests, shouldShowAbortButtonForSessionState, useSessionStatus, type PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
+import { describeSessionLastTurnFailure, getSessionAvatarId, getSessionName, listPendingPermissionRequests, shouldReadTranscriptForPendingRequests, shouldShowAbortButtonForSessionState, useSessionStatus, type PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
 import { deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
 import { runAfterInteractionsWithFallback } from '@/utils/timing/runAfterInteractionsWithFallback';
 import { isVersionSupported, MINIMUM_CLI_VERSION } from '@/utils/system/versionUtils';
@@ -1369,6 +1369,8 @@ const SessionAgentInputRuntimeStatusBoundary = React.memo(function SessionAgentI
         subscribeToSession: false,
         subscribeToTranscript: false,
     });
+    const worksOn = sessionStatus.state === 'thinking' || sessionStatus.state === 'background_active';
+    const lastTurnFailureText = worksOn ? describeSessionLastTurnFailure(sessionRuntimeStatusSource) : null;
     const connectionStatus = React.useMemo(() => ({
         text: connectedServicesRestartState?.status === 'restarting'
             || connectedServicesRestartState?.status === 'pending_confirmation'
@@ -1379,7 +1381,8 @@ const SessionAgentInputRuntimeStatusBoundary = React.memo(function SessionAgentI
             ? t('session.resuming')
             : sessionStatus.state === 'archiving'
             ? sessionStatus.statusText
-            : (inactiveStatusText || sessionStatus.statusText),
+            : inactiveStatusText
+            || (lastTurnFailureText ? `${sessionStatus.statusText} · ${lastTurnFailureText}` : sessionStatus.statusText),
         color: sessionStatus.statusColor,
         dotColor: sessionStatus.statusDotColor,
         isPulsing: connectedServicesRestartState?.status === 'restarting'
@@ -1388,6 +1391,7 @@ const SessionAgentInputRuntimeStatusBoundary = React.memo(function SessionAgentI
     }), [
         connectedServicesRestartState?.status,
         inactiveStatusText,
+        lastTurnFailureText,
         sessionStatus.isPulsing,
         sessionStatus.state,
         sessionStatus.statusColor,

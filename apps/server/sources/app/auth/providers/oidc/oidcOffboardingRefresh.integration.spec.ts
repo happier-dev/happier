@@ -1,12 +1,13 @@
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { generateKeyPairSync, createSign, randomBytes } from "node:crypto";
+import { generateKeyPairSync, createHash, createSign, randomBytes } from "node:crypto";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 import tweetnacl from "tweetnacl";
 import * as privacyKit from "privacy-kit";
 
 import { db } from "@/storage/db";
+import { decryptString } from "@/modules/encrypt";
 import { connectRoutes } from "@/app/api/routes/connect/connectRoutes";
 import { auth } from "@/app/auth/auth";
 import { enforceLoginEligibility } from "@/app/auth/enforceLoginEligibility";
@@ -74,6 +75,7 @@ describe("OIDC offboarding refresh (integration)", () => {
     let privateKeyPem: string;
     const kid = "k1";
     let groupsForTokens: string[] = ["eng"];
+    let authorizationRefreshToken: string | undefined = "rt_1";
     let refreshInvalidGrant = false;
     let refreshServerError = false;
     let refreshSubjectOverride: string | null = null;
@@ -186,7 +188,7 @@ describe("OIDC offboarding refresh (integration)", () => {
                         access_token: grantType === "refresh_token" ? "at_2" : "at_1",
                         token_type: "Bearer",
                         expires_in: 600,
-                        refresh_token: grantType === "refresh_token" ? "rt_2" : "rt_1",
+                        refresh_token: grantType === "refresh_token" ? "rt_2" : authorizationRefreshToken,
                         id_token: idToken,
                     }),
                 );
@@ -217,6 +219,7 @@ describe("OIDC offboarding refresh (integration)", () => {
         globalThis.fetch = originalFetch;
         authCodes.clear();
         groupsForTokens = ["eng"];
+        authorizationRefreshToken = "rt_1";
         refreshInvalidGrant = false;
         refreshServerError = false;
         refreshSubjectOverride = null;
@@ -313,7 +316,7 @@ describe("OIDC offboarding refresh (integration)", () => {
         await app.close();
     });
 
-    it("fails closed when refresh token grant returns invalid_grant and restrictions are configured", async () => {
+    it.each(["keyed", "keyless"])("keeps a denied grant ineligible until fresh %s authorization", async (mode) => {
         applyOidcOffboardingEnv([
             {
                 id: "okta",
@@ -329,66 +332,84 @@ describe("OIDC offboarding refresh (integration)", () => {
             },
         ]);
 
-        const seed = new Uint8Array(32).fill(2);
-        const kp = tweetnacl.sign.keyPair.fromSeed(seed);
-        const publicKey = privacyKit.encodeBase64(new Uint8Array(kp.publicKey));
+        if (mode === "keyless") {
+            applyEnvValues({
+                HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_ENABLED: "1",
+                HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_PROVIDERS: "okta",
+                HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_AUTO_PROVISION: "1",
+                HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",
+                HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+                HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: "plain",
+            });
+        }
 
+        const kp = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(2));
+        const publicKey = privacyKit.encodeBase64(new Uint8Array(kp.publicKey));
         const app = createTestApp();
-        connectRoutes(app as any);
+        connectRoutes(app);
         await app.ready();
 
-        const paramsRes = await app.inject({
-            method: "GET",
-            url: `/v1/auth/external/okta/params?publicKey=${encodeURIComponent(publicKey)}`,
-        });
-        expect(paramsRes.statusCode).toBe(200);
-        const paramsUrl = new URL((paramsRes.json() as { url: string }).url);
+        async function signIn(expectedStatus = 200) {
+            const proof = randomBytes(32).toString("hex");
+            const proofHash = createHash("sha256").update(proof).digest("hex");
+            const query = mode === "keyless" ? `mode=keyless&proofHash=${proofHash}` : `publicKey=${encodeURIComponent(publicKey)}`;
+            const paramsRes = await app.inject({ method: "GET", url: `/v1/auth/external/okta/params?${query}` });
+            expect(paramsRes.statusCode).toBe(200);
+            const authRes = await fetch((paramsRes.json() as { url: string }).url, { redirect: "manual" });
+            expect(authRes.status).toBe(302);
+            const callback = new URL(authRes.headers.get("location")!);
+            const callbackRes = await app.inject({ method: "GET", url: `${callback.pathname}${callback.search}` });
+            expect(callbackRes.statusCode).toBe(302);
+            const pending = new URL(String(callbackRes.headers.location)).searchParams.get("pending");
+            expect(pending).toBeTruthy();
 
-        const authRes = await fetch(paramsUrl.toString(), { redirect: "manual" });
-        expect(authRes.status).toBe(302);
-        const location = authRes.headers.get("location");
-        expect(location).toBeTruthy();
+            const challenge = randomBytes(32);
+            const finalizeRes = await app.inject({
+                method: "POST",
+                url: `/v1/auth/external/okta/${mode === "keyless" ? "finalize-keyless" : "finalize"}`,
+                payload: mode === "keyless" ? { pending, proof } : {
+                    pending,
+                    publicKey,
+                    challenge: privacyKit.encodeBase64(challenge),
+                    signature: privacyKit.encodeBase64(new Uint8Array(tweetnacl.sign.detached(challenge, kp.secretKey))),
+                },
+            });
+            expect(finalizeRes.statusCode).toBe(expectedStatus);
+        }
 
-        const callback = new URL(location!);
-        const callbackRes = await app.inject({
-            method: "GET",
-            url: `${callback.pathname}${callback.search}`,
-        });
-        expect(callbackRes.statusCode).toBe(302);
-        const redirect = new URL(callbackRes.headers.location as string);
-        const pending = redirect.searchParams.get("pending");
-        expect(pending).toBeTruthy();
-
-        const challenge = randomBytes(32);
-        const signature = tweetnacl.sign.detached(challenge, kp.secretKey);
-
-        const finalizeRes = await app.inject({
-            method: "POST",
-            url: "/v1/auth/external/okta/finalize",
-            payload: {
-                pending,
-                publicKey,
-                challenge: privacyKit.encodeBase64(new Uint8Array(challenge)),
-                signature: privacyKit.encodeBase64(new Uint8Array(signature)),
-            },
-        });
-        expect(finalizeRes.statusCode).toBe(200);
-
-        const account = await db.account.findFirst({ where: { publicKey: privacyKit.encodeHex(new Uint8Array(kp.publicKey)) } });
-        expect(account).toBeTruthy();
-
-        const first = await enforceLoginEligibility({ accountId: account!.id, env: process.env, now: new Date() });
-        expect(first.ok).toBe(true);
+        await signIn();
+        const identity = await db.accountIdentity.findFirstOrThrow({ where: { provider: "okta", providerUserId: "user_1" } });
+        const accountId = identity.accountId;
+        const checkEligibility = () => enforceLoginEligibility({ accountId, env: process.env });
+        await expect(checkEligibility()).resolves.toEqual({ ok: true });
 
         // Force re-check, but make refresh token grant fail with invalid_grant.
         refreshInvalidGrant = true;
         await db.accountIdentity.updateMany({
-            where: { accountId: account!.id, provider: "okta" },
+            where: { id: identity.id },
             data: { eligibilityNextCheckAt: new Date(0) },
         });
 
-        const second = await enforceLoginEligibility({ accountId: account!.id, env: process.env, now: new Date() });
-        expect(second).toEqual({ ok: false, statusCode: 403, error: "not-eligible" });
+        const denial = { ok: false, statusCode: 403, error: "not-eligible" };
+        await expect(checkEligibility()).resolves.toEqual(denial);
+        await expect(checkEligibility()).resolves.toEqual(denial);
+
+        authorizationRefreshToken = undefined;
+        await signIn(403);
+        await expect(checkEligibility()).resolves.toEqual(denial);
+
+        refreshInvalidGrant = false;
+        refreshServerError = true;
+        await db.accountIdentity.update({ where: { id: identity.id }, data: { eligibilityNextCheckAt: new Date(0) } });
+        await expect(checkEligibility()).resolves.toEqual(denial);
+
+        refreshServerError = false;
+        authorizationRefreshToken = "rt_reauthorized";
+        await signIn();
+        const recovered = await db.accountIdentity.findUniqueOrThrow({ where: { id: identity.id } });
+        expect(recovered).toMatchObject({ accountId, providerUserId: "user_1", eligibilityStatus: "eligible", eligibilityReason: null });
+        expect(decryptString(["user", accountId, "okta", "refresh_token"], recovered.token!)).toBe("rt_reauthorized");
+        await expect(checkEligibility()).resolves.toEqual({ ok: true });
 
         await app.close();
     });

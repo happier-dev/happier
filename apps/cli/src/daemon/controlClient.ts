@@ -272,6 +272,14 @@ export async function inspectDaemonRunningStateAndCleanupStaleState(): Promise<D
   return { status: 'starting', state };
 }
 
+/** Undici reports every transport failure as `fetch failed`; its cause names the reason. */
+function describeDaemonPostFailure(error: unknown): string {
+  if (!(error instanceof Error)) return 'Unknown error';
+  if (!(error.cause instanceof Error)) return error.message;
+  const code = (error.cause as NodeJS.ErrnoException).code;
+  return `${error.message} (${[code, error.cause.message].filter(Boolean).join(': ')})`;
+}
+
 async function daemonPost(path: string, body?: any, options: DaemonPostOptions = {}): Promise<{ error?: string } | any> {
   const state = await readDaemonState();
   if (!state?.httpPort) {
@@ -345,7 +353,7 @@ async function daemonPost(path: string, body?: any, options: DaemonPostOptions =
     
     return parsedBody ?? {};
   } catch (error) {
-    const errorMessage = `Request failed: ${path}, ${error instanceof Error ? error.message : 'Unknown error'}`;
+    const errorMessage = `Request failed: ${path}, ${describeDaemonPostFailure(error)}`;
     logger.debug(`[CONTROL CLIENT] ${errorMessage}`);
     return {
       error: errorMessage

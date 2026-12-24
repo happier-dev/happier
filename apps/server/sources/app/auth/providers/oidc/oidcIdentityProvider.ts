@@ -1,4 +1,4 @@
-import type { IdentityProvider } from "@/app/auth/providers/identityProviders/types";
+import type { IdentityConnection, IdentityProvider } from "@/app/auth/providers/identityProviders/types";
 import type { Context } from "@/context";
 import type { AuthPolicy } from "@/app/auth/authPolicy";
 import type { LoginEligibilityResult } from "@/app/auth/loginEligibilityResult";
@@ -6,6 +6,7 @@ import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import type { OidcAuthProviderInstanceConfig } from "@/app/auth/providers/oidc/oidcProviderConfig";
 import { decryptString, encryptString } from "@/modules/encrypt";
+import type { Prisma } from "@prisma/client";
 import * as oidcClient from "openid-client";
 import { discoverOidcConfiguration } from "@/app/oauth/providers/oidc/oidcDiscovery";
 
@@ -130,83 +131,100 @@ function isEligible(params: {
 export function createOidcIdentityProvider(instance: OidcAuthProviderInstanceConfig): IdentityProvider {
     const providerId = instance.id.toString().trim().toLowerCase();
 
+    const connect = async (params: IdentityConnection & { existingIdentityId?: string }) => {
+        const userId = params.ctx.uid;
+        const providerUserId = extractSub(params.profile);
+        if (!providerUserId) {
+            throw new Error("invalid_profile");
+        }
+
+        const eligibility = isEligible({ instance, profile: params.profile });
+        if (!eligibility.ok) {
+            throw new Error("not-eligible");
+        }
+
+        const providerLogin = extractLogin(params.profile, instance.claims);
+        const preferredUsername = params.preferredUsername?.toString().trim().toLowerCase() || null;
+        const refreshToken = params.refreshToken?.toString?.().trim?.() ?? "";
+        const tokenToPersist = instance.storeRefreshToken && refreshToken
+            ? encryptString(["user", userId, providerId, "refresh_token"], refreshToken)
+            : null;
+        const where = { accountId_provider: { accountId: userId, provider: providerId } };
+
+        const alreadyLinked = await db.accountIdentity.findFirst({
+            where: {
+                provider: providerId,
+                providerUserId,
+                NOT: { accountId: userId },
+            },
+            select: { id: true },
+        });
+        if (alreadyLinked) {
+            throw new Error("provider-already-linked");
+        }
+
+        await inTx(async (tx) => {
+            const refreshTokenMissing = instance.storeRefreshToken && !refreshToken;
+            if (params.existingIdentityId || refreshTokenMissing) {
+                const existing = await tx.accountIdentity.findUnique({
+                    where,
+                    select: { id: true, providerUserId: true, eligibilityStatus: true },
+                });
+                const sameSubject = existing?.providerUserId === providerUserId;
+                if (params.existingIdentityId && (!sameSubject || existing?.id !== params.existingIdentityId)) {
+                    throw new Error("not-eligible");
+                }
+                if (refreshTokenMissing) {
+                    if (sameSubject && existing?.eligibilityStatus === "ineligible") throw new Error("not-eligible");
+                    if (params.existingIdentityId) return;
+                }
+            }
+
+            const account = await tx.account.findUnique({
+                where: { id: userId },
+                select: { username: true },
+            });
+            if (!account) throw new Error("account-not-found");
+
+            const existingUsername = account.username?.toString().trim() || null;
+            let usernameToSet: string | null = null;
+            if (!existingUsername && preferredUsername) {
+                const taken = await tx.account.findFirst({
+                    where: { username: preferredUsername, NOT: { id: userId } },
+                    select: { id: true },
+                });
+                if (!taken) usernameToSet = preferredUsername;
+            }
+
+            const identity = {
+                providerUserId,
+                providerLogin,
+                profile: params.profile as Prisma.InputJsonValue,
+                token: tokenToPersist,
+                eligibilityStatus: "eligible" as const,
+                eligibilityReason: null,
+                eligibilityCheckedAt: new Date(),
+                eligibilityNextCheckAt: null,
+            };
+            await tx.accountIdentity.upsert({
+                where,
+                update: identity,
+                create: { ...identity, accountId: userId, provider: providerId },
+            });
+
+            if (usernameToSet) {
+                await tx.account.update({
+                    where: { id: userId },
+                    data: { username: usernameToSet },
+                });
+            }
+        });
+    };
+
     return Object.freeze({
         id: providerId,
-        connect: async (params: { ctx: Context; profile: unknown; accessToken: string; refreshToken?: string; preferredUsername?: string | null }) => {
-            const userId = params.ctx.uid;
-            const providerUserId = extractSub(params.profile);
-            if (!providerUserId) {
-                throw new Error("invalid_profile");
-            }
-
-            const eligibility = isEligible({ instance, profile: params.profile });
-            if (!eligibility.ok) {
-                throw new Error("not-eligible");
-            }
-
-            const providerLogin = extractLogin(params.profile, instance.claims);
-            const preferredUsername = params.preferredUsername?.toString().trim().toLowerCase() || null;
-            const refreshToken = params.refreshToken?.toString?.().trim?.() ?? "";
-            const tokenToPersist =
-                instance.storeRefreshToken && refreshToken
-                    ? (encryptString(["user", userId, providerId, "refresh_token"], refreshToken) as any)
-                    : null;
-
-            const alreadyLinked = await db.accountIdentity.findFirst({
-                where: {
-                    provider: providerId,
-                    providerUserId,
-                    NOT: { accountId: userId },
-                },
-                select: { id: true },
-            });
-            if (alreadyLinked) {
-                throw new Error("provider-already-linked");
-            }
-
-            await inTx(async (tx) => {
-                const account = await tx.account.findUnique({
-                    where: { id: userId },
-                    select: { username: true },
-                });
-                if (!account) throw new Error("account-not-found");
-
-                const existingUsername = account.username?.toString().trim() || null;
-                let usernameToSet: string | null = null;
-                if (!existingUsername && preferredUsername) {
-                    const taken = await tx.account.findFirst({
-                        where: { username: preferredUsername, NOT: { id: userId } },
-                        select: { id: true },
-                    });
-                    if (!taken) usernameToSet = preferredUsername;
-                }
-
-                await tx.accountIdentity.upsert({
-                    where: { accountId_provider: { accountId: userId, provider: providerId } },
-                    update: {
-                        providerUserId,
-                        providerLogin,
-                        profile: params.profile as any,
-                        token: tokenToPersist,
-                    },
-                    create: {
-                        accountId: userId,
-                        provider: providerId,
-                        providerUserId,
-                        providerLogin,
-                        profile: params.profile as any,
-                        token: tokenToPersist,
-                    },
-                });
-
-                if (usernameToSet) {
-                    await tx.account.update({
-                        where: { id: userId },
-                        data: { username: usernameToSet },
-                    });
-                }
-            });
-        },
+        connect,
+        reauthorize: connect,
         disconnect: async (params: { ctx: Context }) => {
             const userId = params.ctx.uid;
             await db.accountIdentity.deleteMany({
@@ -231,7 +249,6 @@ export function createOidcIdentityProvider(instance: OidcAuthProviderInstanceCon
                     profile: true,
                     token: true,
                     eligibilityStatus: true,
-                    eligibilityCheckedAt: true,
                     eligibilityNextCheckAt: true,
                 },
             });
@@ -239,9 +256,9 @@ export function createOidcIdentityProvider(instance: OidcAuthProviderInstanceCon
 
             const now = params.now ?? new Date();
 
-            const evaluateCurrent = () => isEligible({ instance, profile: identity.profile });
-            const currentEligibility = evaluateCurrent();
-            if (!currentEligibility.ok) return { ok: false, statusCode: 403, error: "not-eligible" };
+            const denied = { ok: false, statusCode: 403, error: "not-eligible" } as const;
+            const cachedEligibility = identity.eligibilityStatus === "ineligible" ? denied : { ok: true } as const;
+            if (!isEligible({ instance, profile: identity.profile }).ok) return denied;
 
             const restrictionsConfigured =
                 instance.allow.usersAllowlist.length > 0 ||
@@ -249,20 +266,30 @@ export function createOidcIdentityProvider(instance: OidcAuthProviderInstanceCon
                 instance.allow.groupsAny.length > 0 ||
                 instance.allow.groupsAll.length > 0;
 
-            const shouldRefresh =
-                Boolean(params.policy.offboarding.enabled) &&
-                Boolean(instance.storeRefreshToken) &&
-                Boolean(identity.token) &&
-                (!identity.eligibilityNextCheckAt || identity.eligibilityNextCheckAt.getTime() <= now.getTime());
+            if (!params.policy.offboarding.enabled || !instance.storeRefreshToken || !identity.token ||
+                (identity.eligibilityNextCheckAt && identity.eligibilityNextCheckAt > now)) {
+                return cachedEligibility;
+            }
 
-            if (!shouldRefresh) return { ok: true };
+            const activeToken = identity.token;
+            const recordRefresh = async (data: Prisma.AccountIdentityUpdateManyMutationInput = {}) => {
+                // A refresh started before reauthorization must not overwrite the replacement grant or its eligibility.
+                await db.accountIdentity.updateMany({
+                    where: { id: identity.id, providerUserId: identity.providerUserId, token: activeToken },
+                    data: {
+                        eligibilityCheckedAt: now,
+                        eligibilityNextCheckAt: new Date(now.getTime() + params.policy.offboarding.intervalSeconds * 1000),
+                        ...data,
+                    },
+                });
+            };
 
             let refreshedProfile: unknown | null = null;
             let refreshedLogin: string | null = null;
-            let refreshedTokenBytes: any = null;
+            let refreshedTokenBytes = activeToken;
 
             try {
-                const refreshToken = decryptString(["user", accountId, providerId, "refresh_token"], identity.token as any);
+                const refreshToken = decryptString(["user", accountId, providerId, "refresh_token"], new Uint8Array(activeToken));
                 const cfg = await discoverOidcConfiguration(instance);
 
                 const tokens = await oidcClient.refreshTokenGrant(cfg, refreshToken);
@@ -282,9 +309,7 @@ export function createOidcIdentityProvider(instance: OidcAuthProviderInstanceCon
 
                 const newRefreshToken = (tokens as any).refresh_token?.toString?.() ?? "";
                 if (newRefreshToken) {
-                    refreshedTokenBytes = encryptString(["user", accountId, providerId, "refresh_token"], newRefreshToken) as any;
-                } else {
-                    refreshedTokenBytes = identity.token as any;
+                    refreshedTokenBytes = encryptString(["user", accountId, providerId, "refresh_token"], newRefreshToken);
                 }
 
                 if (refreshedProfile) {
@@ -295,87 +320,50 @@ export function createOidcIdentityProvider(instance: OidcAuthProviderInstanceCon
                 const isInvalidGrant = code === "invalid_grant" || code === "invalid_token";
 
                 if (restrictionsConfigured && isInvalidGrant) {
-                    await db.accountIdentity.update({
-                        where: { id: identity.id },
-                        data: {
-                            eligibilityStatus: "ineligible",
-                            eligibilityReason: "eligibility-refresh-invalid-grant",
-                            eligibilityCheckedAt: now,
-                            eligibilityNextCheckAt: new Date(now.getTime() + params.policy.offboarding.intervalSeconds * 1000),
-                        },
+                    await recordRefresh({
+                        eligibilityStatus: "ineligible",
+                        eligibilityReason: "eligibility-refresh-invalid-grant",
                     });
-                    return { ok: false, statusCode: 403, error: "not-eligible" };
+                    return denied;
                 }
 
                 if (restrictionsConfigured && params.policy.offboarding.strict) {
-                    await db.accountIdentity.update({
-                        where: { id: identity.id },
-                        data: {
-                            eligibilityStatus: "unknown",
-                            eligibilityReason: "eligibility-refresh-error",
-                            eligibilityCheckedAt: now,
-                            eligibilityNextCheckAt: new Date(now.getTime() + params.policy.offboarding.intervalSeconds * 1000),
-                        },
-                    });
-                    return { ok: false, statusCode: 403, error: "not-eligible" };
+                    await recordRefresh(cachedEligibility.ok ? {
+                        eligibilityStatus: "unknown",
+                        eligibilityReason: "eligibility-refresh-error",
+                    } : {});
+                    return denied;
                 }
 
-                // Best-effort refresh failures: preserve current profile and eligibility.
-                await db.accountIdentity.update({
-                    where: { id: identity.id },
-                    data: {
-                        eligibilityCheckedAt: now,
-                        eligibilityNextCheckAt: new Date(now.getTime() + params.policy.offboarding.intervalSeconds * 1000),
-                    },
-                });
-                return { ok: true };
+                // A temporary outage cannot reverse the last definitive eligibility result.
+                await recordRefresh();
+                return cachedEligibility;
             }
 
             if (!refreshedProfile) {
-                await db.accountIdentity.update({
-                    where: { id: identity.id },
-                    data: {
-                        eligibilityCheckedAt: now,
-                        eligibilityNextCheckAt: new Date(now.getTime() + params.policy.offboarding.intervalSeconds * 1000),
-                    },
-                });
-                return { ok: true };
+                await recordRefresh();
+                return cachedEligibility;
             }
 
             const refreshedProviderUserId = extractSub(refreshedProfile);
             const linkedProviderUserId = identity.providerUserId?.toString?.().trim?.() ?? "";
             if (!refreshedProviderUserId || refreshedProviderUserId !== linkedProviderUserId) {
-                await db.accountIdentity.update({
-                    where: { id: identity.id },
-                    data: {
-                        eligibilityStatus: "ineligible",
-                        eligibilityReason: "eligibility-refresh-sub-mismatch",
-                        eligibilityCheckedAt: now,
-                        eligibilityNextCheckAt: new Date(now.getTime() + params.policy.offboarding.intervalSeconds * 1000),
-                    },
+                await recordRefresh({
+                    eligibilityStatus: "ineligible",
+                    eligibilityReason: "eligibility-refresh-sub-mismatch",
                 });
-                return { ok: false, statusCode: 403, error: "not-eligible" };
+                return denied;
             }
 
             const refreshedEligibility = isEligible({ instance, profile: refreshedProfile });
-            await db.accountIdentity.update({
-                where: { id: identity.id },
-                data: {
-                    providerLogin: refreshedLogin ?? identity.providerLogin,
-                    profile: refreshedProfile as any,
-                    token: refreshedTokenBytes,
-                    eligibilityStatus: refreshedEligibility.ok ? "eligible" : "ineligible",
-                    eligibilityReason: refreshedEligibility.ok ? null : "not-eligible",
-                    eligibilityCheckedAt: now,
-                    eligibilityNextCheckAt: new Date(now.getTime() + params.policy.offboarding.intervalSeconds * 1000),
-                },
+            await recordRefresh({
+                providerLogin: refreshedLogin ?? identity.providerLogin,
+                profile: refreshedProfile as Prisma.InputJsonValue,
+                token: refreshedTokenBytes,
+                eligibilityStatus: refreshedEligibility.ok ? "eligible" : "ineligible",
+                eligibilityReason: refreshedEligibility.ok ? null : "not-eligible",
             });
-
-            if (!refreshedEligibility.ok) {
-                return { ok: false, statusCode: 403, error: "not-eligible" };
-            }
-
-            return { ok: true };
+            return refreshedEligibility.ok ? { ok: true } : denied;
         },
     });
 }

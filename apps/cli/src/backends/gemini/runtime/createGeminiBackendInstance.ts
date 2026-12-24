@@ -7,6 +7,7 @@ import type { GeminiBackendOptions, GeminiBackendResult } from '@/backends/gemin
 
 export async function createGeminiBackendInstance(params: {
   cwd: string;
+  happierSessionId: string;
   processEnv: NodeJS.ProcessEnv;
   mcpServers: Record<string, McpServerConfig>;
   permissionHandler: ProviderEnforcedPermissionHandler;
@@ -22,6 +23,7 @@ export async function createGeminiBackendInstance(params: {
     permissionHandler: params.permissionHandler,
     currentUserEmail: params.currentUserEmail,
     permissionMode: params.permissionMode,
+    happierSessionId: params.happierSessionId,
     // If undefined, backend resolves from local config/env/default.
     // If null, backend skips local config and resolves from env/default.
     model: params.model,

@@ -252,25 +252,28 @@ describe('projectSessionListPlacement', () => {
         });
     });
 
-    it('keeps terminal turn projection authoritative over fresh legacy thinking evidence', () => {
+    it('places a failed session by the background work that goes on, and as failed once it has ended', () => {
         const nowMs = 10_000;
+        const session = makeSession({
+            active: true,
+            activeAt: nowMs - 1_000,
+            presence: 'online',
+            thinking: true,
+            thinkingAt: nowMs - 1_000,
+            latestTurnStatus: 'failed',
+            latestTurnStatusObservedAt: nowMs - 5_000,
+            lastRuntimeIssue: usageLimitIssue,
+            runtimeActivityState: 'active',
+            runtimeActivityActiveCount: 1,
+            runtimeActivityObservedAt: nowMs - 1_000,
+            runtimeActivityRevision: 1,
+        });
 
+        expect(projectSessionListPlacement({ nowMs, session })).toMatchObject({ kind: 'working', timestamp: null });
+        // Fresh thinking evidence alone doesn't outrank the failed turn.
         expect(projectSessionListPlacement({
             nowMs,
-            session: makeSession({
-                active: true,
-                activeAt: nowMs - 1_000,
-                presence: 'online',
-                thinking: true,
-                thinkingAt: nowMs - 1_000,
-                latestTurnStatus: 'failed',
-                latestTurnStatusObservedAt: nowMs - 5_000,
-                lastRuntimeIssue: usageLimitIssue,
-                runtimeActivityState: 'active',
-                runtimeActivityActiveCount: 1,
-                runtimeActivityObservedAt: nowMs - 1_000,
-                runtimeActivityRevision: 1,
-            }),
+            session: { ...session, runtimeActivityState: 'idle', runtimeActivityActiveCount: 0 },
         })).toEqual({
             kind: 'failed',
             timestamp: 100,

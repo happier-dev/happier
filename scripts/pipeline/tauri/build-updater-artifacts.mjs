@@ -406,6 +406,8 @@ export function resolveTauriCliInvocation(opts) {
 }
 
 function main() {
+  // The shipped app keeps these modes, so a private umask on the build machine must not reach it.
+  process.umask(0o022);
   const repoRoot = path.resolve(process.cwd());
   const { values } = parseArgs({
     options: {
