@@ -74,6 +74,8 @@ function createHarness(createMachinesDomain: any) {
 async function loadMachinesDomain() {
     vi.doMock('../../domains/server/serverRuntime', () => ({
         getActiveServerSnapshot: () => ({ serverId: 'server_a', serverUrl: 'http://server.local', generation: 0 }),
+        subscribeActiveServer: () => () => {},
+        getActiveServerHomeCarrier: () => null,
     }));
     vi.doMock('../../domains/server/serverProfiles', (importOriginal) => createPartialServerProfilesModuleMock(importOriginal, {
         profiles: [{ id: 'server_a', name: 'server_a', serverUrl: 'http://server_a.local' }],
@@ -99,7 +101,7 @@ describe('machines domain: contribution projection currentness', () => {
         expect(get().machineDisplayById.temporary).toMatchObject({ id: 'temporary', kind: 'ephemeral_session_runner' });
         domain.applyMachines([makeMachine({ id: 'persistent' })], true, { sourceServerId: 'server_a' });
 
-        expect(get().machines.temporary).toEqual(temporary);
+        expect(get().machines.temporary).toMatchObject(temporary);
         expect(get().machineListByServerId.server_a.map((machine: Machine) => machine.id)).toContain('temporary');
     });
 

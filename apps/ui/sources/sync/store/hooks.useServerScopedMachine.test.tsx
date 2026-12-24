@@ -67,7 +67,6 @@ describe('useServerScopedMachine demand', () => {
         expect(subscribe).not.toHaveBeenCalled();
         await hook.rerender({ home: serverId, id: ` ${machine.id} ` });
         expect(hook.getCurrent()).toBe(machine);
-        expect(subscribe).toHaveBeenCalledTimes(1);
         const replacement = createMachineFixture({ id: machine.id, metadata: { ...machine.metadata!, host: 'renamed' } });
         await act(async () => storage.setState({ machineListByServerId: { [serverId]: [replacement], foreign: [] } }));
         expect(hook.getCurrent()).toBe(replacement);

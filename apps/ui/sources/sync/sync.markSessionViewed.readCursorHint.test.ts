@@ -4,6 +4,7 @@ import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionO
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createPlainSessionByIdResponseFixture, createPlainSessionCurrentProjectionRecordFixture, createSessionAccessFixture, createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { SessionReadStateSetResultV1Schema } from '@happier-dev/protocol/sessions/readState/actions';
@@ -172,7 +173,7 @@ describe('sync.markSessionViewed (authoritative read cursor)', () => {
             if (!profile) throw new Error(`Unregistered read cursor Home: ${serverUrl}`);
             return emitReadCursorWithServerScopeMock({ serverId: profile.id, sessionId: parsed.sid }, parsed.lastViewedSessionSeq);
         });
-        boundary.setHttpResponder(async (input, init) => {
+        boundary.setHttpResponder(createSessionReadBatchFetchBoundary(async (input, init) => {
             const path = new URL(String(input)).pathname;
             if (path === '/v1/auth/ping') return Response.json({});
             if (path === '/v1/account/encryption/currentness') return Response.json({ mode: 'plain', version: 0,
@@ -183,7 +184,7 @@ describe('sync.markSessionViewed (authoritative read cursor)', () => {
             if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
             if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
             return createEmptyAccountBootstrapHttpResponse(path, init);
-        });
+        }));
         await loadSyncSingletonForTests();
         const { setActiveServerId } = await import('./domains/server/serverProfiles');
         await setActiveServerId(home.id, { scope: 'device' });
@@ -293,17 +294,32 @@ describe('sync.markSessionViewed (authoritative read cursor)', () => {
         storage.getState().applySessions([session]);
         let resolveSnapshot!: (response: Response) => void;
         const delayedSnapshot = new Promise<Response>((resolve) => { resolveSnapshot = resolve; });
+        const listing = (current: typeof viewer | typeof acknowledgedViewer) => JSON.stringify({
+            sessions: [{ ...createPlainSessionCurrentProjectionRecordFixture({
+                id: session.id, seq: session.seq, createdAt: session.createdAt,
+                updatedAt: session.updatedAt, active: true, activeAt: session.activeAt,
+                metadata: session.metadata, metadataVersion: session.metadataVersion,
+                agentStateVersion: session.agentStateVersion,
+            }),
+                viewer: current, lastViewedSessionSeq: current.readState.lastViewedSessionSeq,
+            }], nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+        });
+        // The acknowledgement retires the older read and reads the list again; the Home then answers with it.
+        let acknowledged = false;
         requestMock.mockImplementation(async (path: string) => {
             if (path.endsWith('/read-state')) return Response.json({ success: true,
                 ...SessionReadStateSetResultV1Schema.parse({ state: 'read', lastViewedSessionSeq: 3,
                     didChange: true, viewer: acknowledgedViewer }),
             });
-            if (path.startsWith('/v2/sessions')) return delayedSnapshot.then((response) => response.clone());
+            if (path.startsWith('/v2/sessions')) return acknowledged
+                ? new Response(listing(acknowledgedViewer), { status: 200 })
+                : delayedSnapshot.then((response) => response.clone());
             return new Response('{}', { status: 404 });
         });
         const refresh = sync.refreshSessions({ awaitSessionListHydration: true });
         try {
             await vi.waitFor(() => expect(requestMock.mock.calls.some(([path]) => String(path).startsWith('/v2/sessions'))).toBe(true));
+            acknowledged = true;
             if (readKind === 'automatic') {
                 emitReadCursorWithServerScopeMock.mockResolvedValueOnce({ result: 'success', lastViewedSessionSeq: 3, viewer: acknowledgedViewer });
                 await sync.markSessionViewed(activeAddress(sessionId));
@@ -312,16 +328,7 @@ describe('sync.markSessionViewed (authoritative read cursor)', () => {
                 await expect(sessionSetManualReadStateWithServerScope(sessionId, 'read')).resolves.toMatchObject({ success: true });
             }
             expect(storage.getState().sessions[sessionId]?.viewer).toEqual(acknowledgedViewer);
-            resolveSnapshot(new Response(JSON.stringify({
-                sessions: [{ ...createPlainSessionCurrentProjectionRecordFixture({
-                    id: session.id, seq: session.seq, createdAt: session.createdAt,
-                    updatedAt: session.updatedAt, active: true, activeAt: session.activeAt,
-                    metadata: session.metadata, metadataVersion: session.metadataVersion,
-                    agentStateVersion: session.agentStateVersion,
-                }),
-                    viewer, lastViewedSessionSeq: 0,
-                }], nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
-            }), { status: 200 }));
+            resolveSnapshot(new Response(listing(viewer), { status: 200 }));
             await refresh;
             expect(Object.values(storage.getState().sessionListRowsByServerId).map((rows) => rows[sessionId]).find(Boolean)?.viewer).toEqual(acknowledgedViewer);
             expect(storage.getState().sessions[sessionId]?.viewer).toEqual(acknowledgedViewer);

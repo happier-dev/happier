@@ -46,8 +46,10 @@ const translateOverride = vi.hoisted(() => ({
 // catalog, which this composer harness does not install. Stub it so the send
 // button's own contract — the accessible name, and which mark it draws — is
 // what the test exercises.
-vi.mock('@/agents/registry/AgentIcon', () => ({
+vi.mock('@/agents/registry/AgentIcon', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/agents/registry/AgentIcon')>()),
     AgentIcon: (props: Record<string, unknown>) => React.createElement('AgentIcon', props),
+    AgentGlyphSlotMark: (props: Record<string, unknown>) => React.createElement('AgentGlyphSlotMark', props),
 }));
 
 installAgentInputCommonModuleMocks({
@@ -487,12 +489,11 @@ describe('AgentInput (send button accessibility)', () => {
         // Placed references render inline as chips; the complete authored paragraph still reads through.
         expect(screen.getTextContent()).toContain(document.text.slice(document.text.indexOf('\n') + 1));
         const card = screen.findByTestId('agent-input-material-surface');
-        expect(flattenTestStyle(card?.props.style)).toMatchObject({ width: '100%', alignSelf: 'stretch' });
-        expect(flattenTestStyle(card?.props.style).borderWidth).toBeGreaterThan(0);
+        // Embedded in a step, the host card owns the edge: the document adds no line of its own.
+        expect(flattenTestStyle(card?.props.style)).toMatchObject({ width: '100%', alignSelf: 'stretch', borderWidth: 0 });
         expect(flattenTestStyle(prompt?.props.style)).toMatchObject({ textAlign: 'left' });
-        if (kind === 'agent') {
-            expect(screen.findByTestId('agent-input-agent-chip')).not.toBeNull();
-        }
+        // Who runs the step is the card header's engine chip; the prompt itself carries none.
+        expect(screen.findByTestId('agent-input-agent-chip')).toBeNull();
         expect(screen.getTextContent()).toContain('Frozen issue #42');
         expect(screen.getTextContent()).toContain('Attached issue #42');
         expect(screen.root.findAll((node) => String(node.type) === 'MultiTextInput')).toHaveLength(0);
@@ -943,15 +944,19 @@ describe('AgentInput (send button accessibility)', () => {
         await screen.unmount();
     });
 
-    it('submits an armed model change without requiring text', async () => {
+    // An armed model changes with the next message (7a7fe09ae97), so it needs one to send.
+    it('sends an armed model change with the next message, not with an empty composer', async () => {
         const { AgentInput } = await import('./AgentInput');
         const onSend = vi.fn();
-        const screen = await renderScreen(<AgentInput
-            sessionId="session-1" value="" placeholder="Type"
+        const composer = (value: string) => <AgentInput
+            sessionId="session-1" value={value} placeholder="Type"
             onChangeText={() => {}} onSend={onSend}
             armedRouteContinuation={{ modelLabel: 'Other model' }}
             autocompleteKinds={[]} autocompleteSuggestions={async () => []}
-        />);
+        />;
+        const screen = await renderScreen(composer(''));
+        expect(screen.findByTestId('session-composer-send')?.props.disabled).toBe(true);
+        await screen.update(composer('hello'));
         expect(screen.findByTestId('session-composer-send')?.props.disabled).toBe(false);
         await screen.pressByTestIdAsync('session-composer-send');
         expect(onSend).toHaveBeenCalled();
@@ -998,7 +1003,7 @@ describe('AgentInput (send button accessibility)', () => {
 
         const chip = screen.findByTestId('agent-input-agent-chip');
         if (!chip) throw new Error('agent-input-agent-chip not found');
-        expect(chip.findAllByType('AgentIcon' as any).map((node) => node.props?.agentId)).toEqual(['claude']);
+        expect(chip.findAllByType('AgentGlyphSlotMark' as any).map((node) => node.props?.agentId)).toEqual(['claude']);
         expect(chip.findAllByType('Text' as any)
             .flatMap((node) => (typeof node.props?.children === 'string' ? [node.props.children] : [])))
             .toContain('Sonnet 4.6');
@@ -1029,7 +1034,7 @@ describe('AgentInput (send button accessibility)', () => {
 
         const chip = screen.findByTestId('agent-input-agent-chip');
         if (!chip) throw new Error('agent-input-agent-chip not found');
-        expect(chip.findAllByType('AgentIcon' as any).map((node) => node.props?.agentId)).toEqual(['claude']);
+        expect(chip.findAllByType('AgentGlyphSlotMark' as any).map((node) => node.props?.agentId)).toEqual(['claude']);
         expect(chip.findAllByType('Text' as any)
             .flatMap((node) => (typeof node.props?.children === 'string' ? [node.props.children] : [])))
             .toContain('Sonnet 4.6');
@@ -1158,7 +1163,7 @@ describe('AgentInput (send button accessibility)', () => {
 
         const chip = screen.findByTestId('agent-input-agent-chip');
         if (!chip) throw new Error('agent-input-agent-chip not found');
-        expect(chip.findAllByType('AgentIcon' as any).map((node) => node.props?.agentId)).toEqual(['codex']);
+        expect(chip.findAllByType('AgentGlyphSlotMark' as any).map((node) => node.props?.agentId)).toEqual(['codex']);
         const labels = chip.findAllByType('Text' as any)
             .flatMap((node) => (typeof node.props?.children === 'string' ? [node.props.children] : []));
         expect(labels).not.toContain('Sonnet 4.6');

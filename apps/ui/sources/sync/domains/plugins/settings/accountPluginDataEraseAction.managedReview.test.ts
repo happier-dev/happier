@@ -5,6 +5,7 @@ import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernance
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createEmptyActionAutomationIndexHttpResponse } from '@/dev/testkit/fixtures/actionAutomationIndex';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { upsertServerProfile, setServerProfileIdentityForUrl, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
@@ -104,6 +105,8 @@ describe('Account plugin erase managed responsibility frontdoor', () => {
                 return Response.json({ content: { t: 'plain', v: persistedSettings.get(url.origin) }, version: settingsVersions.get(url.origin) });
             }
             if (url.pathname === '/v1/artifacts') return Response.json([]);
+            const automationIndex = createEmptyActionAutomationIndexHttpResponse(url.pathname);
+            if (automationIndex) return automationIndex;
             if (url.pathname === '/v1/plugins/data/account-erase') {
                 expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer ' + createAccountTokenForTests(accountFor(url.origin), { currentAccount: true }));
                 erases.push(url.origin);
@@ -191,7 +194,9 @@ describe('Account plugin erase managed responsibility frontdoor', () => {
                 settings: { status: 'completed', changed: true }, data: { status: 'completed', changed: true } } });
             expect(settingsWrites).toEqual([targetUrl]);
             expect(effects).toEqual(['data', 'settings']);
-            expect(persistedSettings.get(targetUrl)).not.toHaveProperty('pluginSecretBindingsV1');
+            // The plugin's binding is gone; the setting keeps an empty record.
+            expect(persistedSettings.get(targetUrl)).toMatchObject({ pluginSecretBindingsV1: {} });
+            expect(Object.keys((persistedSettings.get(targetUrl) as { pluginSecretBindingsV1: object }).pluginSecretBindingsV1)).toEqual([]);
             expect(persistedSettings.get(otherUrl)).toEqual(settings);
             return;
         }

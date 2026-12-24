@@ -15,7 +15,7 @@ describe('useSessionRowFacts', () => {
     it('reads the Sessions only when they change, and not at all while off', async () => {
         const previous = storage.getState();
         try {
-            await act(async () => { storage.getState().applySessions([createSessionFixture({ id: 's1' }), createSessionFixture({ id: 's2' })]); });
+            await act(async () => { storage.setState({ isDataReady: true }); storage.getState().applySessions([createSessionFixture({ id: 's1' }), createSessionFixture({ id: 's2' })]); });
             let projected = 0;
             const project = (session: Session) => { projected += 1; return session.id === 's1' ? [session.id] as const : null; };
             const hook = await renderHook(() => useSessionRowFacts(project));

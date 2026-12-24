@@ -246,18 +246,19 @@ describe('execution-origin projection identity', () => {
                 )) as Readonly<Record<string, Readonly<Record<string, unknown>>>>,
             }) };
         });
-        const descriptor = Object.getOwnPropertyDescriptors;
+        const ownKeys = Reflect.ownKeys;
         const stackTraceLimit = Error.stackTraceLimit;
         Error.stackTraceLimit = 30;
         let admittedComparisonWalks = 0;
         let ingressWalks = 0;
-        const descriptors = vi.spyOn(Object, 'getOwnPropertyDescriptors').mockImplementation(value => {
+        // The strict walk reads every object's own keys once.
+        const keyReads = vi.spyOn(Reflect, 'ownKeys').mockImplementation(value => {
             const stack = new Error().stack ?? '';
             if (stack.includes('walkStrictPluginJsonValue')) {
                 if (/readDeclarationComparisonSnapshot|readMaterializationDeclarationComparison/.test(stack)) admittedComparisonWalks++;
                 else ingressWalks++;
             }
-            return descriptor(value);
+            return ownKeys(value);
         });
         try {
             const owner = createPluginUiProjectionUnionPublication();
@@ -266,7 +267,7 @@ describe('execution-origin projection identity', () => {
             // New raw supply envelopes still cross their real origin/custody
             // ingress. They must not inherit a declaration's admission proof.
             expect(ingressWalks).toBeGreaterThan(0);
-        } finally { descriptors.mockRestore(); Error.stackTraceLimit = stackTraceLimit; }
+        } finally { keyReads.mockRestore(); Error.stackTraceLimit = stackTraceLimit; }
     });
 
     it('publishes each supply once when a 148-Machine union selects a different origin', () => {
