@@ -501,14 +501,15 @@ export function observeTeamMembers(scope: ServerAccountScope, address: TeamAddre
     return target ? membersLoader.observe(target) : () => {};
 }
 
-export async function refreshTeamMembers(scope: ServerAccountScope, address: TeamAddress, filter: TeamMembersListFilterV1, query?: string): Promise<void> {
+export async function refreshTeamMembers(scope: ServerAccountScope, address: TeamAddress, filter: TeamMembersListFilterV1, query?: string,
+    signal?: AbortSignal): Promise<void> {
     const target = membersTargetFor(scope, address, filter, query);
     if (!target) return;
     const status = getTeamMembersSnapshot(scope, address, target.queryKey)?.status;
     // A read already at the Home predates this explicit refresh. Owe one
     // deciding pass, while same-turn refreshes before loading begins still join.
-    if (status === 'loading' || status === 'loading_more') await membersLoader.invalidate(target);
-    else await membersLoader.refresh(target);
+    if (status === 'loading' || status === 'loading_more') await membersLoader.invalidate(target, signal);
+    else await membersLoader.refresh(target, signal);
 }
 
 export async function loadMoreTeamMembers(scope: ServerAccountScope, address: TeamAddress, filter: TeamMembersListFilterV1, query?: string): Promise<void> {

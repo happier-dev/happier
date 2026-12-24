@@ -37,7 +37,7 @@ export type ScopedSnapshotLoader<TTarget extends ScopedLoadTarget> = Readonly<{
     /** Finite read that reuses a settled snapshot while its invalidation subscription is current. */
     readIfNeeded: (target: TTarget, signal?: AbortSignal) => Promise<void>;
     /** Invalidates now and awaits the newest load, including a required trailing reload. */
-    invalidate: (target: TTarget) => Promise<void>;
+    invalidate: (target: TTarget, signal?: AbortSignal) => Promise<void>;
     /** A cursor read shares its observed sequence's cancellation lifetime. */
     readContinuation: (target: TTarget, read: (signal: AbortSignal) => Promise<void>) => Promise<void>;
     resetForTests: () => void;
@@ -444,11 +444,11 @@ export function createScopedSnapshotLoader<TTarget extends ScopedLoadTarget>(par
         }
     }
 
-    async function refresh(target: TTarget, signal?: AbortSignal): Promise<void> {
+    async function readForCaller(target: TTarget, read: () => Promise<void>, signal?: AbortSignal): Promise<void> {
         throwIfAborted(signal);
         try {
             await withFiniteDemand(target, () => {
-                const pending = loadOnce(target);
+                const pending = read();
                 return signal ? new Promise<void>((resolve, reject) => {
                     const cleanup = () => signal.removeEventListener('abort', onAbort);
                     const onAbort = () => {
@@ -464,10 +464,19 @@ export function createScopedSnapshotLoader<TTarget extends ScopedLoadTarget>(par
         } finally {
             const demand = lifetimes.get(target.key);
             if (signal?.aborted && !observed.has(target.key) && demand?.finiteReads === 0) {
-                if (inFlight.has(target.key)) revalidateOnNextObserve.set(target.key, 'observer-gap');
+                if (inFlight.has(target.key)) {
+                    // Nobody waits for this read any more: withdraw it as the last observer leaving would.
+                    revalidateOnNextObserve.set(target.key, 'observer-gap');
+                    params.invalidateTarget(target, 'observer-gap');
+                    reloadAfterInFlight.delete(target.key);
+                }
                 demand.controller.abort();
             }
         }
+    }
+
+    async function refresh(target: TTarget, signal?: AbortSignal): Promise<void> {
+        await readForCaller(target, () => loadOnce(target), signal);
     }
 
     function invalidate(target: TTarget): Promise<void> {
@@ -632,8 +641,8 @@ export function createScopedSnapshotLoader<TTarget extends ScopedLoadTarget>(par
                 && !inFlight.has(target.key) && !params.shouldLoadOnObserve(target)) return;
             await refresh(target, signal);
         },
-        async invalidate(target) {
-            await withFiniteDemand(target, () => invalidate(target));
+        async invalidate(target, signal) {
+            await readForCaller(target, () => invalidate(target), signal);
         },
         async readContinuation(target, read) {
             const demand = lifetimes.get(target.key) ?? { controller: new AbortController(), finiteReads: 0 };

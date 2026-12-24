@@ -35,6 +35,8 @@ const { useMachineNetworkReview } = await import('./useMachineNetworkReview');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const baseline = storage.getState();
 let serverId: string;
+// A Machine only knows the Home by its own identity, never by this device's profile id.
+const homeIdentity = 'srv_network_review';
 const requests: Array<Readonly<{ actionId: string; input: unknown }>> = [];
 const executions: Record<string, unknown> = {};
 
@@ -54,7 +56,7 @@ beforeEach(async () => {
   serverId = await homes.addHome({
     name: 'Network review',
     serverUrl: 'https://network-review.test',
-    serverIdentityId: 'srv_network_review',
+    serverIdentityId: homeIdentity,
     accountId: 'network-owner',
     currentAccount: true,
   });
@@ -83,7 +85,7 @@ beforeEach(async () => {
             v: 1,
             token: 'network-action-proof',
             binding: {
-              serverIdentityId: 'srv_network_review',
+              serverIdentityId: homeIdentity,
               accountId: 'network-owner',
               authentication: { kind: 'account', tokenEpoch: 0 },
               actionId,
@@ -168,7 +170,7 @@ describe('Machine → Network reviewed change', () => {
     const hook = await renderHook(() => useMachineNetworkReview({ serverId, machineId: 'network-machine' }));
     try {
       await act(async () => { await hook.getCurrent().prepare(initial, null); });
-      expect(requests[0]?.input).toEqual({ serverId, machineId: 'network-machine', change: initial });
+      expect(requests[0]?.input).toEqual({ serverId: homeIdentity, machineId: 'network-machine', change: initial });
       expect(hook.getCurrent().review).toMatchObject({ kind: 'review', plan: reviewedPlan });
     } finally { await hook.unmount(); }
   });
@@ -202,8 +204,8 @@ describe('Machine → Network reviewed change', () => {
       await act(async () => { hook.getCurrent().cancel(); });
       await act(async () => { await hook.getCurrent().prepare(draft); });
       expect(requests.map(request => request.input)).toEqual([
-        { serverId, machineId: 'network-machine', change: next },
-        { serverId, machineId: 'network-machine', change: next },
+        { serverId: homeIdentity, machineId: 'network-machine', change: next },
+        { serverId: homeIdentity, machineId: 'network-machine', change: next },
       ]);
       expect(draft.posture.revision).toBe(0);
     } finally { await hook.unmount(); }
@@ -246,7 +248,7 @@ describe('Machine → Network reviewed change', () => {
       expect(requests).toEqual([
         {
           actionId: 'machines.reachability.inspect',
-          input: { serverId, machineId: 'network-machine', change: proposedChange },
+          input: { serverId: homeIdentity, machineId: 'network-machine', change: proposedChange },
         },
       ]);
 
@@ -316,7 +318,7 @@ describe('Machine → Network reviewed change', () => {
       initialPostureReview: {
         kind: 'required',
         configureInput: {
-          serverId,
+          serverId: homeIdentity,
           machineId: 'network-machine',
           change,
           reviewedPlanDigest: plan.reviewedPlanDigest,
@@ -338,7 +340,7 @@ describe('Machine → Network reviewed change', () => {
       expect(requests).toEqual([
         {
           actionId: 'machines.reachability.inspect',
-          input: { serverId, machineId: 'network-machine', reviewCurrentPosture: true },
+          input: { serverId: homeIdentity, machineId: 'network-machine', reviewCurrentPosture: true },
         },
       ]);
       expect(hook.getCurrent().review).toEqual({ kind: 'review', plan });

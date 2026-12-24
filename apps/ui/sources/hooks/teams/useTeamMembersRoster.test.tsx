@@ -5,12 +5,12 @@ import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions
 
 import { createDeferred, renderHook, standardCleanup, teamMembershipFixture } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
+import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
 
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 const { useTeamMembersRoster } = await import('./useTeamMembersRoster');
-const { refreshTeamMembers, resetTeamsDirectoryEngineForTests } = await import('@/sync/engine/teams/teamsDirectoryEngine');
+const { resetTeamsDirectoryEngineForTests } = await import('@/sync/engine/teams/teamsDirectoryEngine');
 const { getTeamMembersSnapshot, resetTeamsSnapshotsForTests, teamMembersQueryKey } = await import('@/sync/store/teams/teamsSnapshots');
 const { resetTeamActionClientForTests } = await import('@/sync/ops/teams/teamActionClient');
 const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
@@ -44,17 +44,18 @@ async function setupRoster() {
 describe('Team member roster demand', () => {
     it('releases an obsolete Ask-first read so reobservation needs only its own approval', async () => {
         const { serverId, scope, address, path, rows, input } = await setupRoster();
+        const obsolete = holdNativeConfirmation();
         await home.requireUiApproval(serverId, 'teams.members.list');
         home.answer(serverId, path, { body: { items: rows, nextCursor: null } });
         const first = await renderHook(() => useTeamMembersRoster(input));
-        await waitForHomeGovernance(() => expect(home.artifacts(serverId).list().length).toBe(1));
+        await waitForHomeGovernance(() => expect(obsolete.presented).toHaveLength(1));
         expect(home.requestsFor(path)).toHaveLength(0);
         await first.unmount();
+        const current = holdNativeConfirmation();
         const second = await renderHook(() => useTeamMembersRoster(input));
-        await waitForHomeGovernance(() => expect(home.artifacts(serverId).list().length).toBe(2));
+        await waitForHomeGovernance(() => expect(current.presented).toHaveLength(1));
         expect(home.requestsFor(path)).toHaveLength(0);
-        const current = home.artifacts(serverId).list()[1]!;
-        await act(async () => { await decideApprovalAsInbox(serverId, current.id, 'approve'); });
+        await act(async () => { current.settle(true); });
         await waitForHomeGovernance(() => expect(second.getCurrent().rows).toEqual(rows));
         expect(getTeamMembersSnapshot(scope, address, teamMembersQueryKey('all'))?.stale).toBe(false);
         expect(home.requestsFor(path)).toHaveLength(1);
@@ -63,16 +64,17 @@ describe('Team member roster demand', () => {
 
     it('keeps a shared Ask-first read alive until its last observer leaves', async () => {
         const { serverId, path, rows, input } = await setupRoster();
+        const confirmation = holdNativeConfirmation();
         await home.requireUiApproval(serverId, 'teams.members.list');
         home.answer(serverId, path, { body: { items: rows, nextCursor: null } });
         const first = await renderHook(() => useTeamMembersRoster(input));
         const second = await renderHook(() => useTeamMembersRoster(input));
-        await waitForHomeGovernance(() => expect(home.artifacts(serverId).list().length).toBe(1));
+        await waitForHomeGovernance(() => expect(confirmation.presented).toHaveLength(1));
         await first.unmount();
-        await act(async () => { await decideApprovalAsInbox(serverId, home.artifacts(serverId).list()[0]!.id, 'approve'); });
+        await act(async () => { confirmation.settle(true); });
         await waitForHomeGovernance(() => expect(second.getCurrent().rows).toEqual(rows));
         expect(home.requestsFor(path)).toHaveLength(1);
-        expect(home.artifacts(serverId).list().length).toBe(1);
+        expect(confirmation.presented).toHaveLength(1);
         await second.unmount();
     });
 
@@ -224,7 +226,7 @@ describe('Team member roster demand', () => {
             { initialProps: { query: 'Alice' } });
         await waitForHomeGovernance(() => expect(home.requestsFor(path)).toHaveLength(1));
         let oldRead!: Promise<void>;
-        await act(async () => { oldRead = refreshTeamMembers(input.scope, input.address, 'all', 'Alice'); });
+        await act(async () => { oldRead = list.getCurrent().reload(); });
         await list.rerender({ query: 'Bob' });
         await waitForHomeGovernance(() => expect(list.getCurrent().rows.map(row => row.id)).toEqual(['member-2']));
         expect(getTeamMembersSnapshot(input.scope, input.address, teamMembersQueryKey('all', 'Alice'))).toBeNull();
@@ -250,7 +252,7 @@ describe('Team member roster demand', () => {
         expect(getTeamMembersSnapshot(input.scope, input.address, teamMembersQueryKey('all'))).toBeNull();
         await act(async () => { held.resolve(); await oldRead; });
         expect(list.getCurrent().rows).toEqual([]);
-        expect(getTeamMembersSnapshot(input.scope, input.address, teamMembersQueryKey('all'))).toMatchObject({ data: null, status: 'error' });
+        expect(getTeamMembersSnapshot(input.scope, input.address, teamMembersQueryKey('all'))).toBeNull();
         expect(home.requestsFor(path)).toHaveLength(1);
     });
 });

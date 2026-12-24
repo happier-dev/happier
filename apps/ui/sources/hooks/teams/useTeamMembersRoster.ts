@@ -35,8 +35,12 @@ export function useTeamMembersRoster(params: Readonly<{
     const { scope, address } = params;
     const active = params.enabled && serverId !== '' && accountId !== '' && teamId !== '' && serverId === addressServerId;
     const queryKey = teamMembersQueryKey(filter, query);
+    const shown = React.useRef<AbortController | null>(null);
     React.useEffect(() => {
-        if (active) return observeTeamMembers({ serverId, accountId }, { serverId: addressServerId, teamId }, filter, query);
+        if (!active) return;
+        const release = observeTeamMembers({ serverId, accountId }, { serverId: addressServerId, teamId }, filter, query);
+        const lifetime = shown.current = new AbortController();
+        return () => { release(); lifetime.abort(); };
     }, [active, serverId, accountId, addressServerId, teamId, filter, query]);
     const subscribe = React.useCallback((listener: () => void) =>
         subscribeTeamsSnapshots(listener, { scopes: scope ? [scope] : [], slices: ['members'] }), [scope]);
@@ -46,7 +50,11 @@ export function useTeamMembersRoster(params: Readonly<{
         if (active) await loadMoreTeamMembers({ serverId, accountId }, { serverId: addressServerId, teamId }, filter, query);
     }, [active, serverId, accountId, addressServerId, teamId, filter, query]);
     const reload = React.useCallback(async () => {
-        if (active) await refreshTeamMembers({ serverId, accountId }, { serverId: addressServerId, teamId }, filter, query);
+        const signal = shown.current?.signal;
+        if (!active || !signal || signal.aborted) return;
+        // A reload ends with the list that asked for it; leaving isn't a failure to report.
+        await refreshTeamMembers({ serverId, accountId }, { serverId: addressServerId, teamId }, filter, query, signal)
+            .catch(error => { if (!signal.aborted) throw error; });
     }, [active, serverId, accountId, addressServerId, teamId, filter, query]);
     return React.useMemo(() => ({
         rows: snapshot?.data ?? NO_MEMBERS,
