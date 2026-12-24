@@ -1302,6 +1302,41 @@ describe('consented native accounting collector', () => {
             expect((await collector.get(source.sourceId))[0].consent).toBe('enabled');
         } finally { await collector.dispose(); await rm(directory, { recursive: true, force: true }); }
     });
+    it('reads an allowed source again when it is looked for after its reading failed', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-native-failed-read-'));
+        const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
+        const authority = { serverId: 'home', accountId: 'account', machineId: 'machine' };
+        const store = createNativeUsageCaptureStore({ path: join(directory, 'capture.sealed'), authority, storage });
+        let readable = false;
+        let reads = 0;
+        const collector = createNativeUsageCollector({ authority, storage, store,
+            budgetRegistry: new ExecutionBudgetRegistry(),
+            discoverSources: async () => [{ agent: { pluginId: 'fixture.agent', localId: 'agent' },
+                source: { kind: 'fixture' }, sourceKey: 'root', root: directory, supported: true }],
+            resolveRoot: async () => { throw new Error('No root edit'); },
+            // The Agent's reader over a folder whose permissions change is the external boundary.
+            readAccounting: async () => {
+                reads += 1;
+                return { ok: true, value: { outcome: readable ? 'unchanged' : 'read_failed' } };
+            },
+            subscribeSource: async () => ({ dispose() {} }),
+            publishNativeBatch: async () => ({ acknowledgedCount: 0 }),
+            deleteHistory: async () => ({ success: true, deletedEventCount: 0 }),
+        });
+        try {
+            const [source] = await collector.discover();
+            await collector.setConsent(source.sourceId, true);
+            await collector.flushPending();
+            expect((await collector.get(source.sourceId))[0]).toMatchObject({ status: 'error', errorCode: 'read_failed', consent: 'enabled' });
+            readable = true;
+            await collector.discover();
+            await vi.waitFor(async () => expect((await collector.get(source.sourceId))[0]).toMatchObject({ status: 'ready', consent: 'enabled' }));
+            const settled = reads;
+            await collector.discover();
+            await collector.flushPending();
+            expect(reads).toBe(settled);
+        } finally { await collector.dispose(); await rm(directory, { recursive: true, force: true }); }
+    });
     it('corrects imported Claude history once after its declaration changes and keeps the source complete', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-native-claude-declaration-'));
         const projectDir = join(directory, 'projects', 'project');

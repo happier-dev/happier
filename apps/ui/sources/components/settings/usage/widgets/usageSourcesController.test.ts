@@ -123,18 +123,11 @@ describe('Usage Sources consent controller', () => {
             expect(requests).toEqual([]);
         } finally { controller.dispose(); }
     });
-    it.each(['enabled', 'disabled'] as const)('retries failed capture only with existing %s consent and keeps push reads passive', async consent => {
+    it.each(['enabled', 'disabled'] as const)('looks again on Retry with %s consent, never asks to allow it again and keeps push reads passive', async consent => {
         let currentSource: UsageSourceV1 = { ...source, consent, status: 'unavailable', errorCode: 'source_unavailable' };
-        let captures = 0;
-        let reads = 0;
+        const requests: string[] = [];
         const { controller } = harness(async request => {
-            if (request.actionId === 'usage.sources.consent.set') {
-                expect(request.input).toMatchObject({ sourceId: source.sourceId, enabled: true });
-                captures += 1;
-                currentSource = { ...source, consent: 'enabled', status: 'ready', coverage: 'complete', asOfMs: 100 };
-                return { source: currentSource };
-            }
-            reads += 1;
+            requests.push(request.actionId);
             return { sources: [currentSource] };
         });
         try {
@@ -145,13 +138,12 @@ describe('Usage Sources consent controller', () => {
                     publishHomeAccountChange('home', [], { usageSourcesMachineIds: ['machine'] });
                 }
             });
-            expect(captures).toBe(0);
-            const before = reads;
+            expect(requests.slice(1).every(id => id === 'usage.sources.get')).toBe(true);
+            const before = requests.length;
+            currentSource = { ...source, consent, status: consent === 'enabled' ? 'ready' : 'found' };
             await controller.refresh(source.sourceId);
-            expect(captures).toBe(consent === 'enabled' ? 1 : 0);
-            expect(controller.getSnapshot().sources[0]).toMatchObject(consent === 'enabled'
-                ? { status: 'ready', consent: 'enabled', asOfMs: 100 } : { status: 'unavailable', consent: 'disabled' });
-            expect(reads - before).toBe(consent === 'enabled' ? 0 : 1);
+            expect(requests.slice(before)).toEqual(['usage.sources.discover']);
+            expect(controller.getSnapshot().sources[0]).toEqual(currentSource);
             expect(controller.getSnapshot().pending).toEqual([]);
         } finally { controller.dispose(); }
     });

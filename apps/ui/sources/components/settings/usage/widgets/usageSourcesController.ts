@@ -337,11 +337,9 @@ function createUsageSourcesOwner(options: UsageSourcesControllerOptions) {
             discover: callerContext => runMounted(USAGE_SOURCE_DISCOVER_ACTION_ID, target, callerContext),
             refresh: sourceId => {
                 const source = sourceId === undefined ? undefined : snapshot.sources.find(source => source.sourceId === sourceId);
-                // Retry restarts the Machine's consented capture; passive reads never grant consent. A failed folder
-                // nobody counts was only ever looked for, so Retry looks again: its saved record cannot change.
-                if (source && (source.status === 'unavailable' || source.status === 'error')) return source.consent === 'enabled'
-                    ? runMounted(USAGE_SOURCE_CONSENT_SET_ACTION_ID, { ...target, sourceId: source.sourceId, enabled: true })
-                    : runMounted(USAGE_SOURCE_DISCOVER_ACTION_ID, target);
+                // Retry looks again: the Machine then reads an allowed source again, and nobody is asked to allow it twice.
+                // Passive reads never grant consent, and the saved record of a failed source cannot change by itself.
+                if (source && (source.status === 'unavailable' || source.status === 'error')) return runMounted(USAGE_SOURCE_DISCOVER_ACTION_ID, target);
                 return runMounted(USAGE_SOURCE_GET_ACTION_ID, { ...target, ...(sourceId === undefined ? {} : { sourceId }) });
             },
             setConsent: (sourceId, enabled) => runMounted(USAGE_SOURCE_CONSENT_SET_ACTION_ID, { ...target, sourceId, enabled }),

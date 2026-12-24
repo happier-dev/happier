@@ -952,8 +952,10 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                         }
                     }
                 }
+                // Looking again also reads an allowed source again whose last reading failed.
                 const changedConsented = sources.filter(source => source.consented
-                    && (updates.has(source.sourceId) || active.get(source.sourceId)?.subscription?.retirementSignal?.aborted))
+                    && (updates.has(source.sourceId) || active.get(source.sourceId)?.subscription?.retirementSignal?.aborted
+                        || source.error !== undefined && !active.get(source.sourceId)?.task))
                     .map(source => source.sourceId);
                 // A failed look names no folder. Once discovery stops reporting it, it is not a source with custody.
                 const settledRefusals = new Set(sources.filter(source => source.error !== undefined && source.root === null
