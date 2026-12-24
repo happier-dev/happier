@@ -32,7 +32,7 @@ import {
     leasedAutomationRunClaimWhere,
     readAutomationRunClaimEligibilityWhereInTx,
 } from './automationRunClaimEligibility';
-import { readArmedWorkflowStartForRunInTx, readHostedRestrictedWorkflowClaimGrantInTx, verifyRestrictedWorkflowClaimGrantInTx,
+import { endUnbegunArmedWorkflowRunInTx, readArmedWorkflowStartForRunInTx, readHostedRestrictedWorkflowClaimGrantInTx, verifyRestrictedWorkflowClaimGrantInTx,
     type ArmedWorkflowStartInstalledController, type HostedRestrictedWorkflowClaimTarget } from "./automationArmingGrant";
 import { expectedRunTriggerCauseWhere, tryClaimAutomationRunInTx } from './automationRunClaim';
 import {
@@ -1080,6 +1080,7 @@ export async function claimAutomationRun(params: {
         if (!isSignedClaimCurrentAt(now.getTime())) {
             return { run: null, accountCurrentness: null };
         }
+        if (exactRunId) await endUnbegunArmedWorkflowRunInTx(tx, { accountId: params.accountId, runId: exactRunId, machineId: params.machineId, now });
         if (restrictedGrant && !await verifyRestrictedWorkflowClaimGrantInTx(tx, { grant: restrictedGrant, now })) {
             return { run: null, accountCurrentness: null };
         }

@@ -402,22 +402,26 @@ async function prepareHostedEscrowContent(tx: Tx, grant: HostedEscrowRequest, ac
     }
 }
 
-async function selectedResourceRefusalInTx(tx: Tx, accountId: string, selected: AutomationArmingGrantV1['resources']): Promise<
-    'automation_resource_consent_required' | 'automation_rearm_required' | null
-> {
+/** `passing`: only an account's last check or refresh failed for now. The same sign-in can be good again without anybody saving anew. */
+type SelectedResourceRefusal = Readonly<{ code: 'automation_resource_consent_required' | 'automation_rearm_required'; passing?: true }>;
+
+async function selectedResourceRefusalInTx(tx: Tx, accountId: string, selected: AutomationArmingGrantV1['resources']): Promise<SelectedResourceRefusal | null> {
     const saved = selected.filter(resource => resource.kind === 'savedSecret');
     const shared = saved.filter(resource => resource.ownerAccountId !== accountId);
-    if (!await allowSavedSecretAutomationUsesInTx(tx, { accountId, resources: shared })) return 'automation_resource_consent_required';
-    if (!await areSavedSecretRevisionsCurrentInTx(tx, saved)) return 'automation_rearm_required';
+    if (!await allowSavedSecretAutomationUsesInTx(tx, { accountId, resources: shared })) return { code: 'automation_resource_consent_required' };
+    if (!await areSavedSecretRevisionsCurrentInTx(tx, saved)) return { code: 'automation_rearm_required' };
 
     const connected = selected.filter(resource => resource.kind === 'connectedService');
     const owned = connected.filter(resource => resource.teamCredentialResource === undefined);
-    if (owned.some(resource => resource.ownerAccountId !== accountId)) return 'automation_resource_consent_required';
+    if (owned.some(resource => resource.ownerAccountId !== accountId)) return { code: 'automation_resource_consent_required' };
     const identities = await readQualifiedConnectedAccountSourceIdentitiesInTx(tx, owned.map(resource => ({
         accountId, ref: resource.ref,
     })));
-    if (!identities.every((identity, index) => identity?.status === 'connected'
-        && identity.credentialRevision === owned[index]?.credentialRevision)) return 'automation_rearm_required';
+    if (!identities.every((identity, index) => identity && identity.status !== 'needs_reauth'
+        && identity.credentialRevision === owned[index]?.credentialRevision)) return { code: 'automation_rearm_required' };
+
+    const unsettled = { code: 'automation_rearm_required', passing: true } as const;
+    const ownedRefusal = identities.some(identity => identity?.status !== 'connected') ? unsettled : null;
 
     type PinnedTeamConnectedResource = (typeof connected)[number] & Readonly<{
         teamCredentialResource: NonNullable<(typeof connected)[number]['teamCredentialResource']>;
@@ -425,7 +429,7 @@ async function selectedResourceRefusalInTx(tx: Tx, accountId: string, selected: 
     const teamConnected = connected.filter(
         (resource): resource is PinnedTeamConnectedResource => resource.teamCredentialResource !== undefined,
     );
-    if (teamConnected.length === 0) return null;
+    if (teamConnected.length === 0) return ownedRefusal;
 
     const teamCredentialSelect = { ...TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT, sourceBindingJson: true } as const;
     type LoadedTeamCredential = Prisma.TeamCredentialResourceGetPayload<{ select: typeof teamCredentialSelect }>;
@@ -441,16 +445,16 @@ async function selectedResourceRefusalInTx(tx: Tx, accountId: string, selected: 
 
     // Preserve exact left-to-right refusal priority and short-circuit downstream phases.
     const loadedCandidates: Array<Readonly<{ resource: PinnedTeamConnectedResource; credential: LoadedTeamCredential }>> = [];
-    let loadedPhaseRefusal: 'automation_resource_consent_required' | 'automation_rearm_required' | null = null;
+    let loadedPhaseRefusal: SelectedResourceRefusal | null = null;
     for (const resource of teamConnected) {
         const pin = resource.teamCredentialResource;
         const credential = credentialsById.get(pin.resourceId);
         if (!credential || credential.teamId !== pin.teamId || credential.custodianAccountId !== resource.ownerAccountId) {
-            loadedPhaseRefusal = 'automation_resource_consent_required';
+            loadedPhaseRefusal = { code: 'automation_resource_consent_required' };
             break;
         }
         if (credential.revision !== pin.resourceRevision) {
-            loadedPhaseRefusal = 'automation_rearm_required';
+            loadedPhaseRefusal = { code: 'automation_rearm_required' };
             break;
         }
         loadedCandidates.push({ resource, credential });
@@ -471,18 +475,18 @@ async function selectedResourceRefusalInTx(tx: Tx, accountId: string, selected: 
         source: Extract<ReturnType<typeof readTeamCredentialSourceBinding>, { success: true }>['data'];
     }>;
     const sourceCandidates: BoundSourceCandidate[] = [];
-    let entitlementPhaseRefusal: 'automation_resource_consent_required' | 'automation_rearm_required' | null = null;
+    let entitlementPhaseRefusal: SelectedResourceRefusal | null = null;
     for (let index = 0; index < loadedCandidates.length; index += 1) {
         const { resource, credential } = loadedCandidates[index]!;
         const entitlement = entitlements[index]!;
         if (!entitlement.ok || !entitlement.mayBroker) {
-            entitlementPhaseRefusal = 'automation_resource_consent_required';
+            entitlementPhaseRefusal = { code: 'automation_resource_consent_required' };
             break;
         }
         const binding = readTeamCredentialSourceBinding(credential.sourceBindingJson);
         if (!binding.success || binding.data.kind !== 'connected_account'
             || !sameQualifiedConnectedAccountRef(binding.data.target.account, resource.ref)) {
-            entitlementPhaseRefusal = 'automation_rearm_required';
+            entitlementPhaseRefusal = { code: 'automation_rearm_required' };
             break;
         }
         sourceCandidates.push({ resource, credential, source: binding.data });
@@ -496,16 +500,18 @@ async function selectedResourceRefusalInTx(tx: Tx, accountId: string, selected: 
             source,
         })),
     );
+    let sourceRefusal: SelectedResourceRefusal | null = null;
     for (let index = 0; index < sourceCandidates.length; index += 1) {
         const { resource } = sourceCandidates[index]!;
         const current = sources[index]!;
         if (current.status !== 'current' || current.requestPolicyCurrentness.kind !== 'connected_account'
-            || current.requestPolicyCurrentness.identity.status !== 'connected'
+            || current.requestPolicyCurrentness.identity.status === 'needs_reauth'
             || current.requestPolicyCurrentness.identity.credentialRevision !== resource.credentialRevision) {
-            return 'automation_rearm_required';
+            return { code: 'automation_rearm_required' };
         }
+        if (current.requestPolicyCurrentness.identity.status !== 'connected') sourceRefusal = unsettled;
     }
-    return entitlementPhaseRefusal ?? loadedPhaseRefusal;
+    return entitlementPhaseRefusal ?? loadedPhaseRefusal ?? sourceRefusal ?? ownedRefusal;
 }
 
 export async function hasFullControllerInTx(
@@ -655,7 +661,7 @@ export async function prepareArmedWorkflowGrantInTx(tx: Tx, input: Readonly<{
         const account = await readGrantAccountBindingInTx(tx, accountId, grant);
         if (account === null) throw new AutomationValidationError('automation_rearm_required');
         const resourceRefusal = await selectedResourceRefusalInTx(tx, accountId, grant.resources);
-        if (resourceRefusal !== null) throw new AutomationValidationError(resourceRefusal);
+        if (resourceRefusal !== null) throw new AutomationValidationError(resourceRefusal.code);
         await acceptHostedTermsOptInInTx(tx, { accountId, context: 'hosted_secret_delegation',
             acceptance: input.termsAcceptance, env: process.env });
         return { ...grant, accountId, tokenEpoch: account.tokenEpoch, recipientBindingDigest: account.recipientBindingDigest };
@@ -675,7 +681,7 @@ export async function prepareArmedWorkflowGrantInTx(tx: Tx, input: Readonly<{
     const account = await readGrantAccountBindingInTx(tx, accountId, grant);
     if (account === null) throw new AutomationValidationError('automation_rearm_required');
     const resourceRefusal = await selectedResourceRefusalInTx(tx, accountId, grant.resources);
-    if (resourceRefusal !== null) throw new AutomationValidationError(resourceRefusal);
+    if (resourceRefusal !== null) throw new AutomationValidationError(resourceRefusal.code);
 
     if (teamController) {
         const delegation = preset?.controllerMachineId
@@ -772,6 +778,26 @@ export async function withdrawQueuedArmedWorkflowStartsInTx(
         accountId: input.accountId,
         automationIds: [input.automationId],
         now: input.now,
+    });
+}
+
+/** A computer asks again for a Run it took but never began. Once the saved start no longer holds, the Run ends with that reason. */
+export async function endUnbegunArmedWorkflowRunInTx(
+    tx: Tx, input: Readonly<{ accountId: string; runId: string; machineId: string; now: Date }>,
+): Promise<void> {
+    const { accountId, runId, machineId, now } = input;
+    const unbegun = {
+        id: runId, accountId, state: 'claimed', claimedByMachineId: machineId, leaseExpiresAt: { lte: now },
+        workflowCustodyState: 'pending', workflowCheckpointEnvelope: null, producedSessionId: null,
+        automation: { is: { armedWorkflowGrant: { not: prismaRuntime.DbNull } } },
+    } satisfies Prisma.AutomationRunWhereInput;
+    const run = await tx.automationRun.findFirst({ where: unbegun, select: { revision: true } });
+    if (!run) return;
+    const start = await readArmedWorkflowStartForRunInTx(tx, { accountId, runId }, { machineId, now });
+    if (start.status !== rearmRequired.status || 'privateStartRequired' in start) return;
+    await failAutomationRunWithoutContentInTx({
+        tx, accountId, runId, previousState: 'claimed', now, where: { ...unbegun, revision: run.revision },
+        errorCode: rearmRequired.status, settleWorkflowCustody: true,
     });
 }
 
@@ -892,6 +918,7 @@ type TeamControllerArmedWorkflowStart = Readonly<{
     installation: MachineInstallationBindingPayloadV1;
     requesterBinding: AccountPqCurrentBindingProof;
 }>;
+/** No start here now, but the Run keeps waiting: it is another computer's to start, or an account it needs isn't settled. */
 const privateStartRequired = { ...rearmRequired, privateStartRequired: true } as const;
 type PrivateArmedWorkflowStart = typeof privateStartRequired & Readonly<{ privateProvisionArm?: PrivateProvisionBrokerArmV1 }>;
 type AvailableArmedWorkflowStart = Readonly<{
@@ -968,6 +995,12 @@ export async function readArmedWorkflowStartForRunInTx(
     const preset = recipe.recipe.presetTarget;
     if (!preset || preset.homeId !== grant.homeId) return rearmRequired;
 
+    // Decided before anyone waits: a private start whose arm no longer holds would otherwise stay queued without a reason.
+    const binding = await readGrantAccountBindingInTx(tx, accountId, grant);
+    if (!binding || binding.tokenEpoch !== grant.tokenEpoch) return rearmRequired;
+    const resourceRefusal = await selectedResourceRefusalInTx(tx, accountId, grant.resources);
+    if (resourceRefusal) return resourceRefusal.passing ? privateStartRequired : rearmRequired;
+
     const isTeamArm = grant.issuerMode !== 'hosted_escrow' && grant.armingDelegation?.delegate.kind === 'teamController';
     if (isTeamArm) {
         if (row.scopeSessionId !== null) return rearmRequired;
@@ -989,10 +1022,6 @@ export async function readArmedWorkflowStartForRunInTx(
     } else if (placedTarget || !hasExplicitAutomationRunTarget(run.admittedPresetPlacement)) {
         return rearmRequired;
     }
-
-    const binding = await readGrantAccountBindingInTx(tx, accountId, grant);
-    if (!binding || binding.tokenEpoch !== grant.tokenEpoch
-        || await selectedResourceRefusalInTx(tx, accountId, grant.resources) !== null) return rearmRequired;
 
     let teamController: TeamControllerArmedWorkflowStart | undefined;
     if (isTeamArm) {

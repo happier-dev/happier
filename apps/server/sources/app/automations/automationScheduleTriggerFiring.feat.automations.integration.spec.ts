@@ -14,6 +14,10 @@ import { eventRouter } from "@/app/events/eventRouter";
 import { retainMachinePresenceTransitionInTx } from "@/app/presence/machinePresenceTransitions";
 import { cancelWorkflowRunTx } from "@/app/workflows/workflowRunService";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
+import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
+import { readCurrentAccountPqBindingInTx } from "@/app/encryption/accountContentKeyAdmission";
+import { computeAccountPqBindingDigestV1 } from "@happier-dev/protocol/auth/accountRecoveryRotation";
+import { createLegacyCredentialFixtureIdentity } from "@/app/api/routes/connect/testkit/qualifiedConnectedAccountFixtureIdentity";
 import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkflowRecipe";
 import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 
@@ -281,12 +285,31 @@ describe("Automation schedule trigger firing (integration)", () => {
             controllerMachineId: controller.id, controllerInstallationId: controller.installationId });
     });
 
-    it('settles a bound preset first start instead of holding it for its controller', async () => {
+    it.each([
+        { withdrawn: 'the person signed out everywhere', placed: true },
+        { withdrawn: 'the person signed out everywhere', placed: false },
+        { withdrawn: 'the owner took back a shared secret', placed: false },
+        { withdrawn: 'an account needs a new sign-in, after a check that failed for a moment', placed: false },
+        { withdrawn: 'an account needs a new sign-in, after a check that failed for a moment', placed: true },
+    ] as const)('ends a preset first start whose arm no longer holds: $withdrawn (placed: $placed)', async ({ withdrawn, placed }) => {
         const homeId = await getOrCreateServerIdentityId();
-        // The standing arm no longer has a current PQ Account binding. After
-        // acquisition this must settle as rearm-required, never wait for the
-        // controller that has already handed execution to its guest.
-        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const { accountId, tokenEpoch } = await createRotatedE2eeAccount();
+        const account = { id: accountId };
+        const binding = await inTx(tx => readCurrentAccountPqBindingInTx(tx, accountId));
+        if (!binding) throw new Error('Expected the current Account binding');
+        const secretOwner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const secret = await db.savedSecretResource.create({ data: { ownerAccountId: secretOwner.id, displayName: 'Shared key',
+            kind: 'api_key', encryptionMode: 'plain', revision: 1, storedContent: JSON.stringify({ t: 'plain', v: { value: 'fixture' } }) } });
+        await db.savedSecretAccountGrant.create({ data: { resourceId: secret.id, accountId, createdByAccountId: secretOwner.id,
+            allowTeamAutomations: true } });
+        const identity = createLegacyCredentialFixtureIdentity({ serviceId: 'openai-codex', profileId: 'own' });
+        const credentialRevision = `csr_${'a'.repeat(22)}`;
+        const accountMetadata = (status: 'connected' | 'refresh_failed_retryable' | 'needs_reauth') => ({ v: 4, storage: 'stored_envelope_v1',
+            credentialRevision, values: { scopes: [] }, health: { v: 1, status, reconnectRequired: status === 'needs_reauth' } });
+        const connected = await db.serviceAccountToken.create({ data: { accountId, vendor: 'openai-codex', profileId: 'own', ...identity,
+            token: Buffer.from('encrypted'), metadata: accountMetadata('connected') } });
+        const setAccountStatus = (status: Parameters<typeof accountMetadata>[0]) =>
+            db.serviceAccountToken.update({ where: { id: connected.id }, data: { metadata: accountMetadata(status) } });
         const controller = await db.machine.create({ data: { id: randomUUID(), accountId: account.id,
             installationId: randomUUID(), metadata: '{}' } });
         const guest = await db.machine.create({ data: { id: randomUUID(), accountId: account.id,
@@ -294,11 +317,14 @@ describe("Automation schedule trigger firing (integration)", () => {
         const presetId = randomUUID();
         const automationId = randomUUID();
         const armingGrantId = randomUUID();
-        const recipe = { ...executionRecipe(), presetTarget: { homeId, presetId, controllerMachineId: controller.id } };
+        const recipe = { ...executionRecipe(), workflow: { t: 'encrypted' as const, c: 'sealed-fixture-workflow' }, presetTarget: { homeId, presetId, controllerMachineId: controller.id } };
         const scope = { v: 1 as const, homeId, accountId: account.id, automationId,
-            templateVersion: 1, armingGrantId, resources: [] };
-        const grant = AccountArmedWorkflowGrantV1Schema.parse({ ...scope, tokenEpoch: 0,
-            recipientBindingDigest: encodeBase64(new Uint8Array(32), 'base64url'), sealedContent: 'sealed-fixture-arm',
+            templateVersion: 1, armingGrantId,
+            resources: [{ kind: 'savedSecret' as const, ownerAccountId: secretOwner.id, resourceId: secret.id, resourceRevision: secret.revision },
+            { kind: 'connectedService' as const, ownerAccountId: accountId, credentialRevision, ref: { accountId: identity.connectedAccountId,
+                service: { pluginId: identity.servicePluginId, localId: identity.serviceLocalId } } }] };
+        const grant = AccountArmedWorkflowGrantV1Schema.parse({ ...scope, tokenEpoch,
+            recipientBindingDigest: computeAccountPqBindingDigestV1(binding.proof), sealedContent: 'sealed-fixture-arm',
             armingDelegation: { ...scope, presetId, capability: 'restrictedEnrollmentAndFirstRun',
                 delegate: { kind: 'teamController', accountId: account.id, machineId: controller.id,
                     installationId: controller.installationId,
@@ -319,11 +345,23 @@ describe("Automation schedule trigger firing (integration)", () => {
         await expect(claim()).resolves.toMatchObject({ run: null });
         await expect(db.automationRun.findUniqueOrThrow({ where: { id: run.id } }))
             .resolves.toMatchObject({ state: 'queued', errorCode: null });
-        const managed = await db.managedMachine.create({ data: { homeId, custodianAccountId: account.id,
-            controllerMachineId: controller.id, controllerInstallationId: controller.installationId,
-            admittedActionRequestId: run.id, admittedInput: {}, launch: {}, retention: {},
-            wakeOnAcceptedMessage: false, allocation: 'bound', enrolledMachineId: guest.id } });
-        await db.automationRun.update({ where: { id: run.id }, data: { managedCreationId: managed.id } });
+        if (placed) {
+            const managed = await db.managedMachine.create({ data: { homeId, custodianAccountId: account.id,
+                controllerMachineId: controller.id, controllerInstallationId: controller.installationId,
+                admittedActionRequestId: run.id, admittedInput: {}, launch: {}, retention: {},
+                wakeOnAcceptedMessage: false, allocation: 'bound', enrolledMachineId: guest.id } });
+            await db.automationRun.update({ where: { id: run.id }, data: { managedCreationId: managed.id } });
+        }
+        if (withdrawn === 'the owner took back a shared secret') await db.savedSecretAccountGrant.deleteMany({ where: { resourceId: secret.id } });
+        else if (withdrawn === 'the person signed out everywhere') await db.account.update({ where: { id: accountId }, data: { tokenEpoch: { increment: 1 } } });
+        else {
+            // The check may succeed again with the same sign-in, so the Run waits through this.
+            await setAccountStatus('refresh_failed_retryable');
+            await expect(claim()).resolves.toMatchObject({ run: null });
+            await expect(db.automationRun.findUniqueOrThrow({ where: { id: run.id } }))
+                .resolves.toMatchObject({ state: 'queued', errorCode: null });
+            await setAccountStatus('needs_reauth');
+        }
         await expect(claim()).resolves.toMatchObject({ run: null });
         await expect(db.automationRun.findUniqueOrThrow({ where: { id: run.id } }))
             .resolves.toMatchObject({ state: 'failed', errorCode: 'automation_rearm_required' });

@@ -495,10 +495,15 @@ describe('own-controller cold Restricted enrollment', () => {
       await leaseEnds();
     }
     expect((await readRunRow()).workflowAcceptedSnapshotEnvelope).not.toBeNull();
-    // Turned off before the Run has begun: it doesn't begin, although its start was accepted earlier.
+    // Turned off before the Run has begun: it ends with that reason, although its start was accepted earlier.
     await db.automation.update({ where: { id: scope.automationId }, data: { enabled: false } });
+    const taken = await readRunRow();
     expect(await runHere()).toBeNull();
-    expect(await readRunRow()).toMatchObject({ state: 'claimed', workflowCheckpointEnvelope: null });
+    expect(await readRunRow()).toMatchObject({ state: 'failed', errorCode: 'automation_rearm_required',
+      workflowCheckpointEnvelope: null, workflowCustodyState: 'settled' });
+    // The steps below need this Run again.
+    await db.automationRun.update({ where: { id: placement.runId }, data: { state: taken.state, errorCode: null, finishedAt: null,
+      workflowCustodyState: taken.workflowCustodyState, claimedByMachineId: taken.claimedByMachineId, leaseExpiresAt: taken.leaseExpiresAt } });
     await db.automation.update({ where: { id: scope.automationId }, data: { enabled: true } });
     expect(await runHere()).toMatchObject({ state: 'waiting_for_review' });
     expect(await readRunRow()).toMatchObject({ state: 'waiting_for_review', workflowCustodyState: 'pending' });
