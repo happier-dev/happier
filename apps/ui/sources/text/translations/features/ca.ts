@@ -18377,6 +18377,7 @@ const sessionPageTranslations = { ca: translated({
             newRun: {
                 description: 'Inicia una execució d’un subagent des d’aquesta sessió.',
                 transcriptReadOnly: 'Aquest és un historial desat. Torna a connectar-te a aquest Home per continuar la conversa.',
+                sessionStoppedReadOnly: 'Aquesta sessió està aturada. Envia un missatge a la sessió per continuar.',
                 daemonReadOnly: 'Aquest historial prové del procés de l’agent. Torna a connectar-te a aquest Home per continuar la conversa.',
             },
         },

@@ -18380,6 +18380,7 @@ const sessionPageTranslations = { de: translated({
             newRun: {
                 description: 'Starte aus dieser Session einen Lauf eines Sub-Agenten.',
                 transcriptReadOnly: 'Dies ist ein gespeicherter Verlauf. Verbinde dich erneut mit diesem Home, um die Unterhaltung fortzusetzen.',
+                sessionStoppedReadOnly: 'Diese Session ist gestoppt. Sende in der Session eine Nachricht, um weiterzumachen.',
                 daemonReadOnly: 'Dieser Verlauf stammt aus dem Agent-Prozess. Verbinde dich erneut mit diesem Home, um die Unterhaltung fortzusetzen.',
             },
         },

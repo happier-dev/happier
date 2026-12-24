@@ -86,6 +86,7 @@ export const english = {
         newRun: {
             description: 'Start a sub-agent run from this session.',
             transcriptReadOnly: 'This is saved history. Reconnect to this Home to continue the conversation.',
+            sessionStoppedReadOnly: 'This session is stopped. Send a message in the session to continue.',
             daemonReadOnly: 'This history comes from the agent process. Reconnect to this Home to continue the conversation.',
         },
     },

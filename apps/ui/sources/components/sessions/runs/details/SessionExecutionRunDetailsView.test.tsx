@@ -2113,6 +2113,8 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         getStorage().getState().applySessions([{ ...getStorage().getState().sessions.s1!, active: false }]);
         getReply = async () => ({ ok: false, error: 'RPC target unavailable', errorCode: 'target_unavailable' });
         await mount({ presentation }); await loaded();
+        // The Home answers; it is the Session that has stopped.
+        expect(screen.getTextContent()).toContain(t('sessionPages.newRun.sessionStoppedReadOnly'));
         expect(info().run).toMatchObject({ runId: 'run_1', status: 'cancelled' });
         expect(screen.findAllByType(SessionMessageDetailsView)).toHaveLength(1);
         expect(composer()).toHaveLength(0);

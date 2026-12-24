@@ -18371,6 +18371,7 @@ const sessionPageTranslations = { pt: translated({
             newRun: {
                 description: 'Inicie uma execução de um subagente a partir desta sessão.',
                 transcriptReadOnly: 'Este é um histórico guardado. Volte a ligar-se a este Home para continuar a conversa.',
+                sessionStoppedReadOnly: 'Esta sessão está parada. Envie uma mensagem na sessão para continuar.',
                 daemonReadOnly: 'Este histórico vem do processo do Agent. Volte a ligar-se a este Home para continuar a conversa.',
             },
         },

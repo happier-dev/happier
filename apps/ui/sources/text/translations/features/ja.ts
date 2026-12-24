@@ -18323,6 +18323,7 @@ const sessionPageTranslations = { ja: translated({
             newRun: {
                 description: 'このセッションからサブエージェントの実行を開始します。',
                 transcriptReadOnly: 'これは保存された履歴です。この Home に再接続して会話を続けてください。',
+                sessionStoppedReadOnly: 'このセッションは停止しています。続けるにはセッションでメッセージを送信してください。',
                 daemonReadOnly: 'この履歴は Agent プロセスから取得されました。この Home に再接続して会話を続けてください。',
             },
         },

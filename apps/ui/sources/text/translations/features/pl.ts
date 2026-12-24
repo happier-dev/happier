@@ -18409,6 +18409,7 @@ const sessionPageTranslations = { pl: translated({
             newRun: {
                 description: 'Uruchom sub-agenta z tej sesji.',
                 transcriptReadOnly: 'To jest zapisana historia. Połącz się ponownie z tym Home, aby kontynuować rozmowę.',
+                sessionStoppedReadOnly: 'Ta sesja jest zatrzymana. Wyślij wiadomość w sesji, aby kontynuować.',
                 daemonReadOnly: 'Ta historia pochodzi z procesu agenta. Połącz się ponownie z tym Home, aby kontynuować rozmowę.',
             },
         },

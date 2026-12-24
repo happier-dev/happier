@@ -18262,6 +18262,7 @@ const sessionPageTranslations = { 'zh-Hans': translated({
             newRun: {
                 description: '从此会话启动一个子代理运行。',
                 transcriptReadOnly: '这是已保存的历史记录。重新连接到此 Home 以继续对话。',
+                sessionStoppedReadOnly: '此会话已停止。在会话中发送消息即可继续。',
                 daemonReadOnly: '此历史记录来自 Agent 进程。重新连接到此 Home 以继续对话。',
             },
         },

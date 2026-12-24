@@ -716,7 +716,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 ? 'run:unavailable'
                 : `run:${props.runId}:${runStatus}`;
     const fallbackReason = state.status === 'loaded' && state.source !== 'session_rpc'
-        ? state.source === 'transcript_fallback'
+        ? session?.active === false && (session.archivedAt ?? null) === null
+            ? t('sessionPages.newRun.sessionStoppedReadOnly')
+            : state.source === 'transcript_fallback'
             ? t('sessionPages.newRun.transcriptReadOnly')
             : t('sessionPages.newRun.daemonReadOnly')
         : null;

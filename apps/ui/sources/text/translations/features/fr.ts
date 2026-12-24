@@ -18414,6 +18414,7 @@ const sessionPageTranslations = { fr: translated({
             newRun: {
                 description: 'Lance l’exécution d’un sous-agent depuis cette session.',
                 transcriptReadOnly: 'Ceci est un historique enregistré. Reconnecte-toi à ce Home pour poursuivre la conversation.',
+                sessionStoppedReadOnly: 'Cette session est arrêtée. Envoie un message dans la session pour continuer.',
                 daemonReadOnly: 'Cet historique provient du processus de l’agent. Reconnecte-toi à ce Home pour poursuivre la conversation.',
             },
         },

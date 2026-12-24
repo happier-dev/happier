@@ -18282,6 +18282,7 @@ const sessionPageTranslations = { 'zh-Hant': translated({
             newRun: {
                 description: '從此工作階段啟動子代理執行。',
                 transcriptReadOnly: '這是已儲存的歷程。重新連線到此 Home 以繼續對話。',
+                sessionStoppedReadOnly: '此工作階段已停止。在工作階段中傳送訊息即可繼續。',
                 daemonReadOnly: '此歷程來自 Agent 程序。重新連線到此 Home 以繼續對話。',
             },
         },

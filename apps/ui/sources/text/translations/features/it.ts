@@ -18386,6 +18386,7 @@ const sessionPageTranslations = { it: translated({
             newRun: {
                 description: 'Avvia un’esecuzione di un sub-agente da questa sessione.',
                 transcriptReadOnly: 'Questa è una cronologia salvata. Riconnettiti a questo Home per continuare la conversazione.',
+                sessionStoppedReadOnly: 'Questa sessione è ferma. Invia un messaggio nella sessione per continuare.',
                 daemonReadOnly: 'Questa cronologia proviene dal processo dell’Agent. Riconnettiti a questo Home per continuare la conversazione.',
             },
         },
