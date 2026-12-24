@@ -1063,7 +1063,7 @@ describe('isApprovalRequiredByActionsSettings', () => {
     }
   });
 
-  it.each(['usage.recap.deliver', 'usage.recap.private.deliver'] as const)('admits explicit %s gestures directly while automation asks and surface overrides still govern', actionId => {
+  it.each(['usage.recap.deliver', 'usage.recap.private.deliver'] as const)('admits explicit %s gestures directly while an Agent\'s own call asks and surface overrides still govern', actionId => {
     expect(isApprovalRequiredByActionsSettings(actionId, EMPTY_SETTINGS, { surface: 'ui', authority: 'present_user' })).toBe(false);
     for (const surface of ['agent', 'mcp', 'cli'] as const) {
       expect(isApprovalRequiredByActionsSettings(actionId, EMPTY_SETTINGS, { surface, authority: 'account_automation' })).toBe(true);

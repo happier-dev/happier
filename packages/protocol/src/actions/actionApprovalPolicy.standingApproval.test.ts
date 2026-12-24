@@ -71,13 +71,13 @@ describe('Workflow steps under the default question', () => {
   const triggered = { ...run, automation: { automationId: 'automation', cause } };
   const started = { ...run, authenticatedStarterPolicySurface: 'ui' } as const;
   const none = { v: 1, actions: {} } as const;
-  const asks = (actionId: 'machines.command.run' | 'webhooks.call' | 'deployments.deploy' | 'billing.plan.change' | 'billing.plan.cancel' | 'billing.restore',
+  const asks = (actionId: 'machines.command.run' | 'webhooks.call' | 'usage.recap.deliver' | 'usage.recap.private.deliver' | 'deployments.deploy' | 'billing.plan.change' | 'billing.plan.cancel' | 'billing.restore',
     actionCaller: NonNullable<Parameters<typeof resolveActionApprovalRouting>[0]['context']>['actionCaller'],
     settings: Parameters<typeof normalizeActionsSettingsV1>[0] = none, extra: object = {}) =>
     resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId), input: {}, settings: normalizeActionsSettingsV1(settings),
       context: { surface: 'agent', authority: 'account_automation', actionCaller, ...extra } }).required;
 
-  it.each(['machines.command.run', 'webhooks.call'] as const)('runs %s without a question when a person started the Run or a trigger did', actionId => {
+  it.each(['machines.command.run', 'webhooks.call', 'usage.recap.deliver', 'usage.recap.private.deliver'] as const)('runs %s without a question when a person started the Run or a trigger did', actionId => {
     expect(asks(actionId, started)).toBe(false);
     expect(asks(actionId, triggered)).toBe(false);
     // An Agent's own call and a Run an Agent started itself keep the question.
