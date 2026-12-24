@@ -3696,16 +3696,19 @@ describe("pendingMessageService (shared sessions)", () => {
             expect(sent.result).toMatchObject({ ok: true, result: { status: 'accepted' } });
             await accept(second, sent.localId, 'newTurn');
         }
-        // A finished Run starts the source's next turn without an accepted input. That turn stays in
-        // the exchange of the source's latest input, so its update is delivered and counted there.
-        const beforeRun = await person(first);
-        const runStartedTurnId = randomUUID();
-        await db.sessionTurn.create({ data: { sessionId: first.sessionId, turnId: runStartedTurnId, initiator: 'host',
-            status: 'completed', startedAt: 1n, updatedAt: 2n, terminalAt: 2n } });
-        const runStarted = await delivery(first, second, runStartedTurnId);
-        expect(runStarted.result).toMatchObject({ ok: true, result: { status: 'accepted' } });
-        await accept(second, runStarted.localId, 'newTurn');
-        expect(await count(first, beforeRun.localId)).toMatchObject({ ok: true, state: { observedStarts: 1 } });
+        // A finished Run, or a Workflow step that continues this Session (a role's "When a turn ends" prompt),
+        // starts the source's next turn without an accepted input. That turn stays in the exchange of the
+        // source's latest input, so its update is delivered and counted there.
+        for (const initiator of ['host', 'workflow']) {
+            const latest = await person(first);
+            const turnId = randomUUID();
+            await db.sessionTurn.create({ data: { sessionId: first.sessionId, turnId, initiator,
+                status: 'completed', startedAt: 1n, updatedAt: 2n, terminalAt: 2n } });
+            const update = await delivery(first, second, turnId);
+            expect(update.result, initiator).toMatchObject({ ok: true, result: { status: 'accepted' } });
+            await accept(second, update.localId, 'newTurn');
+            expect(await count(first, latest.localId)).toMatchObject({ ok: true, state: { observedStarts: 1 } });
+        }
         // A Session whose Agent could not start accepted no input. The notice about that refused
         // start belongs to the receiver's exchange instead of blocking its queue.
         const unstarted = await register(await createSession(owner.id));

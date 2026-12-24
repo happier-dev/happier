@@ -697,9 +697,10 @@ Blocked input no person wrote, such as a Follow notice or a message an agent
 caused, keeps its row and block reason whatever that reason is, and later input
 continues. A check-in hold keeps its own release rules.
 
-A Follow wake for a turn the host started for a finished Run's update has no
-accepted source input. It continues the exchange of the source Session's latest
-input, so it is delivered and counted there.
+A Follow wake for a turn the host started for a finished Run's update, or for a
+turn a Workflow step started in the Session it continues, has no accepted source
+input. It continues the exchange of the source Session's latest input, so it is
+delivered and counted there.
 
 Run-caused Session wakes use the receiving side's exchange: the most recent
 protected person-written input in that Session is their root, not an inherited
