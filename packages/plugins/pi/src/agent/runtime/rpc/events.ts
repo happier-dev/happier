@@ -208,13 +208,15 @@ function projectToolUpdateEvent(
   if (!base) return [];
   const toolCallId = readString(record.toolCallId);
   if (!toolCallId) return [];
-  const chunk = extractToolText(record.partialResult);
-  if (chunk === null) return [];
+  // Every update repeats the whole output so far.
+  const text = extractToolText(record.partialResult);
+  const toolName = readString(record.toolName);
+  if (text === null || !toolName) return [];
   return [{
     ...base,
     kind: 'tool-progress',
     toolCallId,
-    progress: { _stream: true, stdoutChunk: chunk },
+    progress: { toolName, rawInput: toJson(isRecord(record.args) ? record.args : {}), content: [{ type: 'text', text }] },
   }];
 }
 

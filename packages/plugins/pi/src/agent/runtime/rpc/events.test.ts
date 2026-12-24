@@ -30,6 +30,15 @@ describe('host idle compaction correlation', () => {
   });
 });
 
+it('reports what a running command has printed with the command it belongs to', () => {
+  // Pi repeats the whole output so far in every update (pi-coding-agent docs/rpc.md, 0.81.1 and 1.8.0).
+  const projector = createPiRuntimeEventProjector();
+  const events = projector.project({ type: 'tool_execution_update', toolCallId: 'call-1', toolName: 'bash', args: { command: 'build' },
+    partialResult: { content: [{ type: 'text', text: 'step 1\nstep 2' }], details: {} } }, context);
+  expect(events).toMatchObject([{ kind: 'tool-progress', toolCallId: 'call-1', turnId: 'turn-1',
+    progress: { toolName: 'bash', rawInput: { command: 'build' }, content: [{ type: 'text', text: 'step 1\nstep 2' }] } }]);
+});
+
 function channelTexts(events: ProjectedEvents, channel: 'assistant' | 'reasoning'): string[] {
   return events
     .filter((event) => event.kind === 'message-delta' && event.channel === channel)

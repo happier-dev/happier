@@ -478,6 +478,22 @@ it('retains the native workflow continuation and late child after its parent ter
   });
 });
 
+it('reports what a running command has printed with the command it belongs to', () => {
+  const projection = createMuseEventProjection({ sessionId: 'host-live' });
+  const events = createAgentSessionRuntimeHarness();
+  projection.watch(events.recordRuntimeEvent);
+  const item = { itemId: 'live', kind: 'toolCall', callId: 'live-call', tool: 'bash', args: { command: 'build' }, status: 'running', revision: 1 };
+  projection.observe({ method: 'item/started', params: { item } });
+  projection.observe({ method: 'item/updated', params: { item: { ...item, revision: 2, visibleOutput: 'step 1' } } });
+  expect(events.canonicalEvents()).toContainEqual(expect.objectContaining({
+    kind: 'tool-progress', toolCallId: 'live-call',
+    progress: { toolName: 'Bash', rawInput: { command: 'build' }, status: 'running', content: [{ type: 'text', text: 'step 1' }] },
+  }));
+  events.expectAllEventsValidated();
+  events.dispose();
+  projection.dispose();
+});
+
 // Captured Muse 1.4.15 session/read timeout from cmwdaoglq04idmc752x6gcglh.
 // Identifiers/input are normalized; the native status and output are unchanged.
 // Muse emitted neither failureKind nor failureReason for this timeout.
