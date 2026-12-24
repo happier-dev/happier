@@ -722,7 +722,13 @@ describe('mounted plugin surface feedback and confirmation (§3.4, UI-T21)', () 
         try {
             storage.setState({ profileScope: { serverId: 'home', accountId: 'viewer' }, artifacts: { ...original.artifacts, 'library-home': { id: 'library-home', title: 'Library home', isDecrypted: true } as never } });
             let previous: ReturnType<typeof modalHarness.readConfig> | undefined;
-            for (const [artifactId, name] of [['library-home', 'Library home'], ['not-shared', t('approvals.referenceNameUnavailable')]] as const) {
+            // The Home knows a design this App has not opened yet; one that isn't shared stays unnamed.
+            const { sync } = await import('@/sync/syncEngine');
+            vi.spyOn(sync, 'refreshArtifactsByIds').mockImplementation(async ids => {
+                if (ids.includes('just-drawn')) storage.setState(state => ({ artifacts: { ...state.artifacts,
+                    'just-drawn': { id: 'just-drawn', title: 'Just drawn', isDecrypted: true } as never } }));
+            });
+            for (const [artifactId, name] of [['library-home', 'Library home'], ['just-drawn', 'Just drawn'], ['not-shared', t('approvals.referenceNameUnavailable')]] as const) {
                 const pending = adapter.api.admitAction('draw', { target: { ref: { serverId: 'home', artifactId }, revision: { headerVersion: 1, bodyVersion: 1 } },
                     engines: [engine('flash'), engine('pro')], cursor: { v: 1 } });
                 await openedDialog(previous);

@@ -24,6 +24,7 @@ import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18
 import { readCurrentAppShellPluginUiTranslationRuntime } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { readArtifactTitleProjection } from '@/components/artifacts/useArtifactTitleProjections';
 import { storage } from '@/sync/domains/state/storageStore';
+import { sync } from '@/sync/sync';
 import { readSessionRecordingVisibility } from '@/sync/store/sessionRecordingVisibility';
 import { getPreferredLanguage, t } from '@/text';
 import { readSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
@@ -227,6 +228,18 @@ export async function preparePluginActionConfirmation(input: Readonly<{
         : presentPluginActionApprovalDescription(request.action.description ? readConfirmationText(request.action.description) : null);
     const fields = 'inputFields' in confirmation ? confirmation.inputFields ?? [] : [];
     const rows = reviewedInput ? projectTargetActionApprovalOperandRows(reviewedInput, fields, readConfirmationText) : [];
+    // Saved content this App hasn't opened yet (a design drawn a moment ago) is read first, so the question can name it.
+    const state = storage.getState();
+    const unread = rows.flatMap(row => [row, ...(row.entries ?? [])]).flatMap(({ reference }) => reference?.kind === 'artifact'
+        && readArtifactTitleProjection(state, state.profileScope, reference.id) === undefined ? [reference.id] : []);
+    if (unread.length > 0) {
+        try { await sync.refreshArtifactsByIds(unread, request.signal ? { signal: request.signal } : undefined); }
+        catch { /* The question still says that the name can't be shown. */ }
+        if (!input.isCurrent() || request.signal?.aborted) {
+            scoped?.dispose();
+            return null;
+        }
+    }
     const decision = resolvePluginActionConfirmationDecision(request.action, declaredPresentation, readConfirmationText);
     const composed = input.composedByPerson ? askComposedReviewPublication(reviewedInput?.input, rows) : null;
     if (composed) {
