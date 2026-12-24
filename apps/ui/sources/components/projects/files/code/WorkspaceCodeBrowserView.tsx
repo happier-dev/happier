@@ -443,6 +443,8 @@ const styles = StyleSheet.create((theme) => ({
     // line up with the commit strip and the names above, not with the card's edge.
     footer: {
         flexDirection: 'row',
+        // The link's touch area reaches past this line and would make the whole table scroll by a few pixels.
+        overflow: 'hidden',
         alignItems: 'center',
         gap: 12,
         minHeight: 40,

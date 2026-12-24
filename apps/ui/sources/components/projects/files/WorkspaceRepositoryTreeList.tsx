@@ -1,4 +1,5 @@
 import { FilesystemTreeRowActive, useFilesystemTreeKeyboard } from '@/components/ui/filesystemBrowser/useFilesystemTreeKeyboard';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
 import { useFilesystemTreeScrollAnchor } from '@/components/ui/filesystemBrowser/useFilesystemTreeScrollAnchor';
 import { DiffStat } from '@/components/workspaces/scm/DiffStat';
@@ -752,7 +753,9 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
     const emptyRootState = !changedOnly && props.directoryUnavailable && nodes.length === 0
         ? <RepositoryTreeRootErrorState kind="unavailable" machineName={props.machineName} onRetry={() => props.onRequestRefresh?.()} />
         : rootError && nodes.length === 0 ? (
-            <View testID="workspace-repository-tree-error" style={{ flex: 1 }}>
+            // Between a header and a footer the state sits in their sheet, on the sheet's own inset.
+            <View testID="workspace-repository-tree-error"
+                style={{ flex: 1, paddingHorizontal: props.listHeader || props.listFooter ? PAGE_LIST_METRICS.sheetInsetPx : 0 }}>
                 <RepositoryTreeRootErrorState
                     error={rootError}
                     machineName={props.machineName}
