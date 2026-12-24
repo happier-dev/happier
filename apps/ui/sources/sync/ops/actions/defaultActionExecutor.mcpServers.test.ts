@@ -1,15 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
+import { createEmptyActionAutomationIndexHttpResponse } from '@/dev/testkit/fixtures/actionAutomationIndex';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createDeferred, renderHook } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
+import { resetHttpConditionalCacheForTests } from '@/sync/api/httpConditionalCache';
+import { resetAccountSettingsRawSnapshotsForTests } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
-import { adoptHomeProfile, setActiveServerId } from '@/sync/domains/server/serverProfiles';
+import { adoptHomeProfile, resolveServerProfileScopeIdForIdentifier, setActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { getStorage } from '@/sync/domains/state/storage';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { encodeBase64 } from '@/encryption/base64';
@@ -60,6 +63,8 @@ afterEach(async () => {
     retireActiveServerAccountScopeLifetime();
     resetRuntimeFetch();
     invalidateAccountEncryptionModeCache();
+    resetHttpConditionalCacheForTests();
+    resetAccountSettingsRawSnapshotsForTests();
     resetServerFeaturesClientForTests();
     getStorage().setState(initialState, true);
     clearDaemonMergedProjectionCacheForTests();
@@ -108,7 +113,8 @@ async function prepareToolFactsHome(includeMachine = true, installedAgentIds = O
         metadata: { ...createMachineFixture().metadata!, agentInventory: { checkedAt: Date.now(), installedAgentIds } } })] : [];
     // These rows arrive from a live Machine response, rather than a warm hydration.
     for (const machine of machines) publishMachineActivity(machine, machine, []);
-    getStorage().setState({ machines: Object.fromEntries(machines.map(machine => [machine.id, machine])),
+    getStorage().setState({ settingsScope: { serverId: resolveServerProfileScopeIdForIdentifier(home.id), accountId: 'tool-owner' },
+        machines: Object.fromEntries(machines.map(machine => [machine.id, machine])),
         machineListByServerId: { [home.id]: machines }, machineListStatusByServerId: { [home.id]: 'idle' } });
     if (includeMachine) expect(resolveUiAccountActionFallbackMachineId({ serverId: home.id, accountId: 'tool-owner' })).toBe('facts-machine');
     setRuntimeFetch(async (url, init) => {
@@ -119,7 +125,9 @@ async function prepareToolFactsHome(includeMachine = true, installedAgentIds = O
         if (extra) return extra;
         if (target.pathname === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
         if (target.pathname === '/v1/account/encryption') return Response.json({ mode: catalogState?.mode?.() ?? 'plain', updatedAt: 0 });
-        if (target.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 7 }));
+        if (target.pathname === '/v1/account/encryption/currentness') return Response.json(catalogState?.mode?.() === 'e2ee'
+            ? { mode: 'e2ee', version: 2, settingsVersion: 7, signingKeyFingerprint: 'signing', contentKeyFingerprint: 'content', updatedAt: 2 }
+            : createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 7 }));
         if (target.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: catalogState?.settings?.() ?? {} }, version: 7 });
         if (target.pathname === '/v1/account/entity-rows/mcp') {
             onCatalogRead?.();
@@ -147,8 +155,12 @@ describe('UI MCP per-Agent tool facts', () => {
             remote: { url: 'https://mcp.fixture.test/mcp', headers: {}, auth: { kind: 'oauth' as const } },
             env: {}, createdAt: 1, updatedAt: 1 };
         const home = await prepareToolFactsHome(true, [], undefined, undefined,
-            { catalog: () => ({ v: 1, bindings: [], servers: [server] }) });
-        const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+            { catalog: () => ({ v: 1, bindings: [], servers: [server] }), respond: async target => {
+                if (!target.pathname.startsWith('/v2/connect/connected-account-attempt-transactions/')) return undefined;
+                return Response.json({ kind: 'oauth', revision: 1, content: { t: 'plain', v: {} }, expiresAtMs: Date.now() + 60_000,
+                    scope: { machineId: 'facts-machine', service: MCP_SIGN_IN_CONNECTED_SERVICE_REF_V1, modeId: 'oauth',
+                        intent: 'reconnect', phase: 'awaitingOAuth', createdAtMs: Date.now() } });
+            } });
         const scope = { serverId: resolveServerProfileScopeIdForIdentifier(home.id), accountId: 'tool-owner' };
         const profile = (configurationRevision: string) => QualifiedConnectedAccountProfileV4Schema.parse({
             ref: { service: MCP_SIGN_IN_CONNECTED_SERVICE_REF_V1, accountId: server.id }, status: 'connected',
@@ -597,7 +609,7 @@ describe('UI MCP per-Agent tool facts', () => {
         }
     });
 
-    it('borrows observed admitted tool authority without rereading and revalidates after an observer gap', async () => {
+    it('borrows observed admitted tool authority without rereading and rereads after a change it saw while unobserved', async () => {
         let reads = 0;
         let revision = 3;
         const maintenance = createDeferred<void>();
@@ -621,13 +633,16 @@ describe('UI MCP per-Agent tool facts', () => {
                 });
                 expect(reads).toBe(readsBeforeTools);
             }
+            // The last observer leaving keeps the catalog's change subscription, so it stays current until a change arrives.
             release();
-            expect(getMcpServerCatalogSnapshot(scope)).toMatchObject({ status: 'loading', stale: true, revision: 3 });
+            expect(getMcpServerCatalogSnapshot(scope)).toMatchObject({ status: 'ready', stale: false, revision: 3 });
             revision = 4;
+            publishHomeAccountChange(scope.serverId, ['self']);
+            expect(getMcpServerCatalogSnapshot(scope)).toMatchObject({ stale: true, revision: 3 });
             const changed = await executor.execute('mcp.servers.tools.list', { serverId: 'server' }, context);
             expect(changed).toMatchObject({ ok: true, result: { serverId: 'server', revision: 4 } });
             expect(reads).toBe(readsBeforeTools + 1);
-            expect(getMcpServerCatalogSnapshot(scope).stale).toBe(true);
+            expect(getMcpServerCatalogSnapshot(scope)).toMatchObject({ status: 'ready', stale: false, revision: 4 });
         } finally {
             maintenance.resolve();
             release();
@@ -944,6 +959,8 @@ describe('UI MCP Actions through captured Home persistence', () => {
             }
             if (target.pathname === '/v1/account/entity-rows/profiles/transfer') return Response.json({ status: 'absent' });
             if (target.pathname === '/v2/account/settings/history') return Response.json({ snapshots: [] });
+            const automations = createEmptyActionAutomationIndexHttpResponse(target.pathname);
+            if (automations) return automations;
             return Response.json({ error: 'not_found' }, { status: 404 });
         });
         const executor = createDefaultActionExecutor();

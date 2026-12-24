@@ -241,8 +241,10 @@ it.each(['always', 'reject', 'cannot_resume', 'tray', 'tray_failed', 'tray_accou
     // Each scenario owns its Account row history; a production snapshot must never accept a lower revision
     // just because the HTTP fixture has been reset for the next test.
     const accountId = `capability-owner-${choice}`;
+    // Profiles that name one server identity are one Home, so each scenario's Home has its own.
+    const serverIdentityId = `srv_capability-home-${choice.replaceAll('_', '-')}`;
     const serverId = await homes.addHome({ name: 'Capability Home', serverUrl: `https://capability-approval-${choice}.test`, accountId,
-        serverIdentityId: 'srv_capability-home-identity' });
+        serverIdentityId });
     let itemId = 'linear-id';
     if (skillRevision) {
         const account = await captureLazyActionAccountContext(serverId);
@@ -346,7 +348,7 @@ it.each(['always', 'reject', 'cannot_resume', 'tray', 'tray_failed', 'tray_accou
     const requested = { sessionId, kind: skillRevision ? 'skill' : 'mcp_server', id: itemId, state: 'on', reason: 'Read the project issues' };
     const proposal = await executor.execute('session.capabilities.set', requested, { serverId, surface: 'agent', authority: 'account_automation',
         actionCaller: { kind: 'host' }, defaultSessionId: sessionId, actionRequestId: `enable-linear-${choice}`,
-        defaultSessionMachineId: 'machine', serverIdentityId: 'srv_capability-home-identity' });
+        defaultSessionMachineId: 'machine', serverIdentityId });
     expect(proposal).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
     expect(row.metadataVersion).toBe(1);
     const artifact = homes.artifacts(serverId).list().find(row => row.id !== itemId);
@@ -419,7 +421,9 @@ it.each(['always', 'reject', 'cannot_resume', 'tray', 'tray_failed', 'tray_accou
     } else await act(async () => { await hook.getCurrent().choose?.(choice === 'reject' ? 'reject' : 'always'); });
     if (choice === 'reject' || choice === 'cannot_resume') {
         expect(hook.getCurrent().state?.status).toBe(choice === 'reject' ? 'rejected' : 'decision_failed');
-        expect(revision).toBe(1); expect(row.metadataVersion).toBe(1);
+        expect(revision).toBe(1);
+        // Opening the Session may still repair its display projection; the refused capability itself is never stored.
+        expect(JSON.stringify(row.ownerMetadata)).not.toContain(itemId);
         await hook.unmount();
         hook = await mount(approval);
         await vi.waitFor(() => expect(hook.getCurrent().ready).toBe(true));
@@ -528,7 +532,7 @@ it('restores the acknowledged previous skill rules, retaining Always on a refuse
         decide: async () => true, changeRules: rules.change, undoRules: rules.undoLast });
     await controller.choose('always');
     expect(controller.getSnapshot()).toMatchObject({ status: 'always_saved', errorCode: null });
-    expect(await controller.undoAlways()).toEqual({ ok: false, message: 'conflict' });
+    expect(await controller.undoAlways()).toEqual({ ok: false, code: 'conflict', message: 'conflict' });
     expect(controller.getSnapshot().status).toBe('always_saved');
     undoRefused = false;
     const undo = controller.undoAlways();
