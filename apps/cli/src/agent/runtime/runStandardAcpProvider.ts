@@ -81,6 +81,7 @@ type RuntimeForLoop = {
     identity?: InFlightSteerPromptOptions & Readonly<{
       onProviderPromptAccepted?: () => void;
       onProviderPromptRejected?: () => void;
+      onProviderPromptUnconfirmed?: () => void;
     }>,
   ) => Promise<void>;
   flushTurn: () => void | ProviderTurnCompletionResult | Promise<void | ProviderTurnCompletionResult>;
@@ -409,17 +410,18 @@ export async function runStandardAcpProvider(
             ...(identity?.localId === undefined ? [] : [identity.localId]),
             ...(identity?.localIds ?? []),
           ].map(readPendingLocalId).filter((value): value is string => value !== null))];
+          const observeProviderInputOutcome = providerInputOutcomeObserver;
           const onProviderPromptAccepted = (): void => {
             callbacks?.onProviderPromptAccepted?.();
             if (localIds.length === 1) {
-              providerInputOutcomeObserver?.({ kind: 'accepted', localId: localIds[0] });
+              observeProviderInputOutcome?.({ kind: 'accepted', localId: localIds[0] });
             }
           };
           // A refused steer returns to the pending queue, which redelivers it once steering is safe
           // again or as the next turn.
           const onProviderPromptRejected = (): void => {
             if (localIds.length === 1) {
-              providerInputOutcomeObserver?.({
+              observeProviderInputOutcome?.({
                 kind: 'rejected_before_effect',
                 localId: localIds[0],
                 reason: 'steering_unavailable',
@@ -430,6 +432,11 @@ export async function runStandardAcpProvider(
             ...(identity ?? {}),
             onProviderPromptAccepted,
             onProviderPromptRejected,
+            onProviderPromptUnconfirmed: () => {
+              if (localIds.length === 1) {
+                observeProviderInputOutcome?.({ kind: 'effect_may_have_occurred', localId: localIds[0] });
+              }
+            },
           });
         },
       });

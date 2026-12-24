@@ -101,13 +101,13 @@ function writeSteerableAcpAgentScript(params: { dir: string }): string {
  * first prompt with end_turn at once, the agent keeps working on the combined turn, and the second
  * prompt resolves when that work ends.
  */
-function writeSupersedingSteerAcpAgentScript(params: { dir: string; rejectSteer?: boolean }): string {
+function writeSupersedingSteerAcpAgentScript(params: { dir: string; rejectSteer?: 'before-primary-response' | 'after-primary-response'; waitForCancel?: boolean }): string {
   const scriptPath = join(params.dir, 'fake-acp-agent-superseding-steer.mjs');
-  const rejectSteer = params.rejectSteer === true;
   const src = `
     let buf = '';
     let primaryId = null;
     let primary = '';
+    let steerIdAwaitingCancel = null;
     const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
     const emitMessage = (text) => send({ jsonrpc: '2.0', method: 'session/update', params: {
       sessionId: 'test-session', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } } });
@@ -118,18 +118,33 @@ function writeSupersedingSteerAcpAgentScript(params: { dir: string; rejectSteer?
       for (const line of lines) {
         if (!line.trim()) continue;
         const req = JSON.parse(line);
+        if (req.method === 'session/cancel' && steerIdAwaitingCancel !== null) {
+          setTimeout(() => send({ jsonrpc: '2.0', id: steerIdAwaitingCancel, result: { stopReason: 'cancelled' } }), 250);
+          continue;
+        }
         if (req.id === undefined || typeof req.method !== 'string') continue;
         if (req.method === 'initialize') { send({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: 1, authMethods: [] } }); continue; }
         if (req.method === 'session/new') { send({ jsonrpc: '2.0', id: req.id, result: { sessionId: 'test-session' } }); continue; }
         if (req.method === 'session/prompt') {
           const text = req.params?.prompt?.[0]?.text ?? '';
           if (primaryId === null) { primaryId = req.id; primary = text; continue; }
-          if (${JSON.stringify(rejectSteer)}) {
-            send({ jsonrpc: '2.0', id: req.id, error: { code: -32603, message: 'steer refused' } });
-            setTimeout(() => send({ jsonrpc: '2.0', id: primaryId, result: { stopReason: 'end_turn' } }), 50);
+          const rejectionOrder = ${JSON.stringify(params.rejectSteer ?? null)};
+          if (rejectionOrder) {
+            const rejectSteer = () => send({ jsonrpc: '2.0', id: req.id, error: { code: -32602, message: 'steer refused' } });
+            const endPrimary = () => send({ jsonrpc: '2.0', id: primaryId, result: { stopReason: 'end_turn' } });
+            const [first, second] = rejectionOrder === 'before-primary-response'
+              ? [rejectSteer, endPrimary]
+              : [endPrimary, rejectSteer];
+            first();
+            setTimeout(second, 50);
             continue;
           }
           send({ jsonrpc: '2.0', id: primaryId, result: { stopReason: 'end_turn' } });
+          if (${JSON.stringify(params.waitForCancel === true)}) {
+            steerIdAwaitingCancel = req.id;
+            emitMessage('waiting for cancel');
+            continue;
+          }
           const steerId = req.id;
           setTimeout(() => {
             emitMessage('primary=' + primary + '; steer=' + text);
@@ -206,7 +221,7 @@ function writeSupersedingSteerWithOpenToolAcpAgentScript(params: { dir: string }
  * error and keeps the original turn running: it asks for later permissions and answers the primary
  * prompt when its work ends.
  */
-function writeSteerRejectedDuringPermissionAcpAgentScript(params: { dir: string }): string {
+function writeSteerRejectedDuringPermissionAcpAgentScript(params: { dir: string; response: 'invalid-params' | 'internal-error' | 'refusal' }): string {
   const scriptPath = join(params.dir, 'fake-acp-agent-steer-rejected-during-permission.mjs');
   const src = `
     let buf = '';
@@ -250,7 +265,11 @@ function writeSteerRejectedDuringPermissionAcpAgentScript(params: { dir: string 
           }
           update({ sessionUpdate: 'tool_call', toolCallId: 'tool-b', title: 'Run command', kind: 'execute', status: 'pending', rawInput: { command: 'pwd' } });
           requestPermission('perm-1', 'tool-b');
-          send({ jsonrpc: '2.0', id: req.id, error: { code: -32603, message: 'running prompt is waiting for a permission or question answer' } });
+          if (${JSON.stringify(params.response === 'refusal')}) {
+            send({ jsonrpc: '2.0', id: req.id, result: { stopReason: 'refusal' } });
+          } else {
+            send({ jsonrpc: '2.0', id: req.id, error: { code: ${params.response === 'internal-error' ? -32603 : -32602}, message: 'running prompt is waiting for a permission or question answer' } });
+          }
           continue;
         }
         send({ jsonrpc: '2.0', id: req.id, result: {} });
@@ -376,7 +395,8 @@ describe('createAcpRuntime (in-flight steer, real process)', () => {
       } as any);
       runtime.beginTurn();
       await (runtime as any).startOrLoad({});
-      const primaryPromise = (runtime as any).sendPrompt('hello');
+      const primaryPromise = runtime.sendPrompt('hello');
+      void primaryPromise.catch(() => {});
       await new Promise((r) => setTimeout(r, 10));
       const events: string[] = [];
       const hasPublishedMessage = () => sent.some((m) => m.type === 'message');
@@ -385,28 +405,85 @@ describe('createAcpRuntime (in-flight steer, real process)', () => {
         userMessageSeq: 42,
         onProviderPromptAccepted: () => events.push(hasPublishedMessage() ? 'accepted-after-message' : 'accepted'),
       });
-      // The superseded primary prompt answering is the provider's acknowledgement of the steer;
-      // acceptance must not wait for the steer prompt's own response at the end of the combined turn.
-      await expect.poll(() => events, { timeout: 300 }).toContain('accepted');
+      // A primary response does not acknowledge the outstanding steer.
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(events).toEqual([]);
       await primaryPromise;
       await runtime.flushTurn();
       await expect.poll(
         () => sent.find((m) => m.type === 'message' && typeof (m as any).message === 'string')?.message,
         { timeout: 3_000 },
       ).toContain('primary=hello; steer=steer-now');
-      expect(events).toEqual(['accepted']);
+      expect(events).toEqual(['accepted-after-message']);
     } finally {
       await backend.dispose().catch(() => {});
       rmSync(dir, { recursive: true, force: true });
     }
   }, 15_000);
-  it('does not accept a steer the provider rejected even when the primary prompt then answers', async () => {
+  it('waits for the outstanding steer response on cancellation after the primary already answered', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'happier-acp-steer-supersede-'));
+    const backend = new AcpBackend({
+      agentName: 'test',
+      cwd: dir,
+      command: process.execPath,
+      args: [writeSupersedingSteerAcpAgentScript({ dir, waitForCancel: true })],
+      transportHandler: {
+        agentName: 'test',
+        getInitTimeout: () => 1_000,
+        getToolPatterns: () => [] as ToolPattern[],
+        getIdleTimeout: () => 250,
+      } satisfies TransportHandler,
+    });
+    const sent: Array<{ type: string; [k: string]: unknown }> = [];
+    const session = {
+      keepAlive: () => {},
+      sendAgentMessage: () => {},
+      sendAgentMessageCommitted: async (_provider: string, msg: any) => { sent.push(msg); },
+      sendUserTextMessageCommitted: async () => {},
+      fetchRecentTranscriptTextItemsForAcpImport: async () => [],
+      updateMetadata: () => {},
+    } as any;
+    try {
+      const runtime = createAcpRuntime({
+        provider: 'codex',
+        directory: dir,
+        session,
+        messageBuffer: new MessageBuffer(),
+        mcpServers: {},
+        permissionHandler: createApprovedPermissionHandler(),
+        onThinkingChange: () => {},
+        ensureBackend: async () => backend as any,
+        inFlightSteer: { enabled: true },
+      } as any);
+      runtime.beginTurn();
+      await (runtime as any).startOrLoad({});
+      const primaryPromise = runtime.sendPrompt('hello');
+      void primaryPromise.catch(() => {});
+      await new Promise((r) => setTimeout(r, 10));
+      const onProviderPromptAccepted = vi.fn();
+      const onProviderPromptUnconfirmed = vi.fn();
+      await runtime.steerPrompt('steer-now', {
+        localId: 'steer-at-cancel',
+        onProviderPromptAccepted,
+        onProviderPromptUnconfirmed,
+      });
+      await expect.poll(() => sent.some((message) => message.type === 'message'
+        && message.message === 'waiting for cancel')).toBe(true);
+      await runtime.cancel();
+      expect(onProviderPromptAccepted).not.toHaveBeenCalled();
+      expect(onProviderPromptUnconfirmed).toHaveBeenCalledTimes(1);
+    } finally {
+      await backend.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 15_000);
+  it.each(['before-primary-response', 'after-primary-response'] as const)('returns a rejected steer when the rejection arrives %s', async (rejectSteer) => {
     const dir = mkdtempSync(join(tmpdir(), 'happier-acp-steer-reject-'));
     const backend = new AcpBackend({
       agentName: 'test',
       cwd: dir,
       command: process.execPath,
-      args: [writeSupersedingSteerAcpAgentScript({ dir, rejectSteer: true })],
+      args: [writeSupersedingSteerAcpAgentScript({ dir, rejectSteer })],
       transportHandler: {
         agentName: 'test',
         getInitTimeout: () => 1_000,
@@ -436,16 +513,18 @@ describe('createAcpRuntime (in-flight steer, real process)', () => {
       } as any);
       runtime.beginTurn();
       await (runtime as any).startOrLoad({});
-      const primaryPromise = (runtime as any).sendPrompt('hello').catch(() => undefined);
+      const primaryPromise = runtime.sendPrompt('hello');
       await new Promise((r) => setTimeout(r, 10));
       const onProviderPromptAccepted = vi.fn();
-      await (runtime as any).steerPrompt('steer-now', {
+      const onProviderPromptRejected = vi.fn();
+      await runtime.steerPrompt('steer-now', {
         localId: 'local-steer-3',
         userMessageSeq: 43,
         onProviderPromptAccepted,
-      }).catch(() => undefined);
+        onProviderPromptRejected,
+      });
       await primaryPromise;
-      await new Promise((r) => setTimeout(r, 200));
+      await expect.poll(() => onProviderPromptRejected.mock.calls.length).toBe(1);
       expect(onProviderPromptAccepted).not.toHaveBeenCalled();
     } finally {
       await backend.dispose().catch(() => {});
@@ -506,7 +585,7 @@ describe('createAcpRuntime (in-flight steer, real process)', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 15_000);
-  it('fails only a rejected steer: the steered turn keeps running, keeps its permissions and holds steering', async () => {
+  it.each(['invalid-params', 'internal-error', 'refusal'] as const)('keeps the active primary and its permissions on %s', async (response) => {
     const dir = mkdtempSync(join(tmpdir(), 'happier-acp-steer-rejected-permission-'));
     let runtime: any = null;
     const steerableWhilePermissionPending: boolean[] = [];
@@ -514,7 +593,7 @@ describe('createAcpRuntime (in-flight steer, real process)', () => {
       agentName: 'test',
       cwd: dir,
       command: process.execPath,
-      args: [writeSteerRejectedDuringPermissionAcpAgentScript({ dir })],
+      args: [writeSteerRejectedDuringPermissionAcpAgentScript({ dir, response })],
       permissionHandler: {
         handleToolCall: async () => {
           steerableWhilePermissionPending.push(runtime.supportsInFlightSteer());
@@ -556,11 +635,13 @@ describe('createAcpRuntime (in-flight steer, real process)', () => {
       await new Promise((r) => setTimeout(r, 50));
       const onProviderPromptAccepted = vi.fn();
       const onProviderPromptRejected = vi.fn();
+      const onProviderPromptUnconfirmed = vi.fn();
       await runtime.steerPrompt('steer-now', {
         localId: 'local-steer-5',
         userMessageSeq: 45,
         onProviderPromptAccepted,
         onProviderPromptRejected,
+        onProviderPromptUnconfirmed,
       });
 
       expect(await primaryOutcome).toBe('completed');
@@ -572,7 +653,8 @@ describe('createAcpRuntime (in-flight steer, real process)', () => {
       await expect.poll(messages, { timeout: 3_000 }).toContain('later permission=selected');
       expect(sent.some((m) => m.type === 'turn_failed')).toBe(false);
       expect(onProviderPromptAccepted).not.toHaveBeenCalled();
-      expect(onProviderPromptRejected).toHaveBeenCalledTimes(1);
+      expect(onProviderPromptRejected).toHaveBeenCalledTimes(response === 'invalid-params' ? 1 : 0);
+      expect(onProviderPromptUnconfirmed).toHaveBeenCalledTimes(response === 'invalid-params' ? 0 : 1);
       expect(steerableWhilePermissionPending).toEqual([false, false]);
     } finally {
       await backend.dispose().catch(() => {});
