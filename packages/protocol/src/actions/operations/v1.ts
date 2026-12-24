@@ -801,9 +801,13 @@ export const ActionOperationSnapshotV1Schema: z.ZodMiniObject<{
 })));
 export type ActionOperationSnapshotV1 = Readonly<z.infer<typeof ActionOperationSnapshotV1Schema>>;
 
-/** Lists retain lifecycle facts while the full owner read carries terminal results. */
+/**
+ * Lists retain lifecycle facts while the full owner read carries terminal results.
+ * A refused Session start keeps its result: that typed refusal is the only reason a list row can show.
+ */
 export function projectActionOperationListSnapshotV1(snapshot: ActionOperationSnapshotV1): ActionOperationSnapshotV1 {
   if (snapshot.result === undefined
+    || snapshot.actionId === 'session.spawn_new' && snapshot.state === 'failed'
     || snapshot.state !== 'succeeded' && snapshot.state !== 'failed' && snapshot.state !== 'cancelled') return snapshot;
   const { result: _result, ...summary } = snapshot;
   return summary;

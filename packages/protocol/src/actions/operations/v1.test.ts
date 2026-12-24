@@ -199,13 +199,20 @@ describe('Action operation v1 contract', () => {
   });
 
   it.each(['succeeded', 'failed', 'cancelled'] as const)('omits only terminal result from the %s list projection', state => {
-    const full = { ...baseSnapshot, state, startedAt: 110, settledAt: 120,
+    const full = { ...baseSnapshot, actionId: 'projects.prepare' as const, state, startedAt: 110, settledAt: 120,
       result: { retained: true } };
     const { result: _result, ...summary } = full;
     expect(projectActionOperationListSnapshotV1(full)).toEqual(summary);
     expect(projectActionOperationListSnapshotV1(summary)).toBe(summary);
     const active = { ...full, state: 'running' as const, settledAt: undefined };
     expect(projectActionOperationListSnapshotV1(active)).toBe(active);
+  });
+  it('keeps why a Session could not start in the list projection', () => {
+    const result = { type: 'error', code: 'spawn_failed', retryable: false, launchError: {
+      kind: 'launch_error', code: 'provider_compatibility_unverified', message: 'provider_compatibility_unverified' } };
+    const refused = ActionOperationSnapshotV1Schema.parse({ ...baseSnapshot, actionId: 'session.spawn_new', state: 'failed',
+      startedAt: 110, settledAt: 120, error: { errorCode: 'spawn_failed', error: 'spawn_failed' }, result });
+    expect(projectActionOperationListSnapshotV1(refused).result).toEqual(result);
   });
   it('recovers failed and cancelled restore steps from the retained terminal receipt', () => {
     const result = { steps: [{ id: 'restore', status: 'failed' }],
