@@ -1,7 +1,7 @@
 import { MarkdownSpan } from './parseMarkdown';
 import { Link } from 'expo-router';
 import * as React from 'react';
-import { Platform } from 'react-native';
+import { Platform, type GestureResponderEvent } from 'react-native';
 import { Text } from '../ui/text/Text';
 import { StreamingTextReveal } from './streaming/StreamingTextReveal';
 import { isStreamingIncompleteLinkHref } from './streaming/streamingMarkdownRepairConfig';
@@ -10,7 +10,7 @@ import { FindHighlightedText, sliceFindRanges } from '@/components/ui/text/FindH
 import type { FindTextRange } from '@happier-dev/plugin-ui/presentation';
 import { MarkdownFindDecorationContext, MarkdownSourceMarkKindContext } from './rendering/MarkdownFindDecorationContext';
 import { MarkdownWorkspaceFileLinksContext } from './rendering/MarkdownLinkPolicyContext';
-import { isMarkdownAppLinkUrl, normalizeMarkdownLinkUrl, openMarkdownLinkUrl } from './enriched/enrichedMarkdownLinkHandling';
+import { isExternallyOpenableMarkdownLink, isMarkdownAppLinkUrl, normalizeMarkdownLinkUrl, openMarkdownLinkUrl } from './enriched/enrichedMarkdownLinkHandling';
 import { useMarkdownAppLinkOpener } from './enriched/useMarkdownAppLinkOpener';
 
 export type MarkdownSpansViewProps = {
@@ -27,6 +27,11 @@ export type MarkdownSpansViewProps = {
 
 const INLINE_CODE_DATA_SET = { markdownInlineCode: 'true' } as const;
 const linkedCodeStyle = { textDecorationLine: 'underline' } as const;
+
+function isModifiedLinkClick(event: object): boolean {
+    const click: Partial<Pick<MouseEvent, 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey'>> = event;
+    return Boolean(click.metaKey || click.ctrlKey || click.shiftKey || click.altKey);
+}
 
 export const MarkdownSpansView = React.memo((props: MarkdownSpansViewProps) => {
     const resolveSpanStyle = props.resolveSpanStyle ?? (() => undefined);
@@ -64,14 +69,16 @@ export const MarkdownSpansView = React.memo((props: MarkdownSpansViewProps) => {
                             </Text>
                         );
                     }
-                    if (props.onLinkPress || isMarkdownAppLinkUrl(url!)) {
+                    const openLink = () => {
+                        void openMarkdownLinkUrl(url!, undefined, { openAppHref, onLinkPress: props.onLinkPress });
+                    };
+                    // Only a web address can be an anchor: a workspace path or an App link has no browser address.
+                    if (isMarkdownAppLinkUrl(url!) || (props.onLinkPress && !isExternallyOpenableMarkdownLink(url!))) {
                         return (
                             <Text
                                 key={index}
                                 accessibilityRole="link"
-                                onPress={() => {
-                                    void openMarkdownLinkUrl(url!, undefined, { openAppHref, onLinkPress: props.onLinkPress });
-                                }}
+                                onPress={openLink}
                                 selectable={inlineTextSelectable}
                                 style={linkStyle}
                             >
@@ -89,6 +96,12 @@ export const MarkdownSpansView = React.memo((props: MarkdownSpansViewProps) => {
                             // On web, avoid `asChild` so Expo Router can forward `href`/`target`/`rel` to an anchor-like
                             // element (RN Web `hrefAttrs`). On native, use `asChild` so selection works reliably.
                             asChild={!isWeb}
+                            onPress={props.onLinkPress ? (event: GestureResponderEvent) => {
+                                // The browser keeps "open in a new tab"; a plain press goes to the caller.
+                                if (isWeb && isModifiedLinkClick(event)) return;
+                                event.preventDefault();
+                                openLink();
+                            } : undefined}
                             style={isWeb ? linkStyle : undefined}
                         >
                             {isWeb ? (

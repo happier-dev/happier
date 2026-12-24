@@ -7,10 +7,10 @@ import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 import { lightTheme } from '@/theme';
 
-// The web code field reads the page's editor global; a bare window stands in for the browser host.
-(globalThis as unknown as { window: Window & typeof globalThis }).window ??= {
+// The web code field reads the page's editor global; an event target with a width stands in for the browser host.
+(globalThis as unknown as { window: Window & typeof globalThis }).window ??= Object.assign(new EventTarget(), {
   innerWidth: 1440,
-} as Window & typeof globalThis;
+}) as Window & typeof globalThis;
 
 vi.mock(
   'expo-router',

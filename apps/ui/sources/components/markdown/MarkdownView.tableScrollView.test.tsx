@@ -196,11 +196,18 @@ describe('MarkdownView (tables)', () => {
         expect(textNodes.filter((node) => node.props.children === 'ordinary')).toHaveLength(1);
         expect(findText('ordinary')?.props.selectable).toBe(os !== 'android');
 
-        const docsLink = findText('Docs');
+        // A web address stays an anchor, so the browser can open it in a new tab or copy it.
+        const docsLink = screen.findByType('Link');
         const fileLink = findText('File');
-        expect(docsLink?.props.accessibilityRole).toBe('link');
+        expect(docsLink.props.href).toBe('https://example.com/docs');
         expect(fileLink?.props.accessibilityRole).toBe('link');
-        await pressTestInstanceAsync(docsLink, 'table header link');
+        const preventDefault = vi.fn();
+        await act(async () => docsLink.props.onPress({ metaKey: true, preventDefault }));
+        expect(preventDefault).toHaveBeenCalledTimes(os === 'web' ? 0 : 1);
+        expect(onLinkPress).toHaveBeenCalledTimes(os === 'web' ? 0 : 1);
+        onLinkPress.mockClear();
+        await act(async () => docsLink.props.onPress({ preventDefault }));
+        expect(preventDefault).toHaveBeenCalledTimes(os === 'web' ? 1 : 2);
         await pressTestInstanceAsync(fileLink, 'table body link');
         expect(onLinkPress.mock.calls).toEqual([
             ['https://example.com/docs'],
