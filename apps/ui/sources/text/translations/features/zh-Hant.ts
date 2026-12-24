@@ -10705,7 +10705,6 @@ const zhHant: typeof en = {
         AUTH_ANONYMOUS_SIGNUP_ENABLED: "允許沒有登入提供者的帳戶",
         AUTH_SIGNUP_PROVIDERS: "允許建立帳戶的提供者",
         AUTH_REQUIRED_LOGIN_PROVIDERS: "必須連結的登入提供者",
-        HAPPIER_AUTH_REQUIRE_KEY_CHALLENGE_V2: "金鑰登入時要求使用Home簽發的驗證挑戰",
         HAPPIER_AUTH_PUBLIC_PROVISION_DENY_METHODS: "禁止公開建立帳戶的登入方式",
         HAPPIER_AUTH_PUBLIC_PROVISION_DENY_MODES: "禁止公開建立的帳戶類型",
         HAPPIER_AUTH_PUBLIC_PROVISION_DENY_IP_CLASSES: "禁止公開建立帳戶的用戶端網路",

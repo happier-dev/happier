@@ -378,7 +378,6 @@ describe("API auth-token composition (integration)", () => {
         harness.resetEnv({
             HAPPIER_PUBLIC_SERVER_URL: SERVING_ENDPOINT_URL,
             HAPPIER_SERVER_IDENTITY_ID: "srv_account_service_composition",
-            HAPPIER_AUTH_REQUIRE_KEY_CHALLENGE_V2: "0",
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
             HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: "plain",
         });

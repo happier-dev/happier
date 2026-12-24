@@ -80,7 +80,6 @@ export async function refreshStoredCredentialsForServer(input: Readonly<{
             expectedAccountId: parseToken(stored.token),
             replacesBearer: stored.token,
             requireExistingAccount: true,
-            requireKeyChallengeV2: true,
         });
         const persisted = await TokenStorage.commitHomeKeyChallengeRenewal(input.serverUrl, { serverId: input.serverId }, stored, renewed.token);
         return persisted ? { ...stored, token: renewed.token }

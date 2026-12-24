@@ -10797,7 +10797,6 @@ const de: typeof en = {
         AUTH_ANONYMOUS_SIGNUP_ENABLED: "Konten ohne Anmeldeanbieter erlauben",
         AUTH_SIGNUP_PROVIDERS: "Anbieter, die Konten erstellen dürfen",
         AUTH_REQUIRED_LOGIN_PROVIDERS: "Erforderliche verknüpfte Anmeldeanbieter",
-        HAPPIER_AUTH_REQUIRE_KEY_CHALLENGE_V2: "Bei Anmeldung per Schlüssel eine Prüfung vom Home verlangen",
         HAPPIER_AUTH_PUBLIC_PROVISION_DENY_METHODS: "Für öffentliche Kontoerstellung gesperrte Anmeldemethoden",
         HAPPIER_AUTH_PUBLIC_PROVISION_DENY_MODES: "Für öffentliche Kontoerstellung gesperrte Kontotypen",
         HAPPIER_AUTH_PUBLIC_PROVISION_DENY_IP_CLASSES: "Für öffentliche Kontoerstellung gesperrte Client-Netzwerke",

@@ -1,4 +1,5 @@
 import React from 'react';
+import { createKeyChallengeIssueFixture } from '@/dev/testkit/fixtures/keyChallengeFixtures';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 // Register platform boundaries before the testkit/runtime import graph can load auth storage.
@@ -112,7 +113,7 @@ describe('/restore/manual', () => {
         expect(exactLogin?.props.target).toMatchObject({
             endpointUrl: home.serverUrl, canonicalServerUrl: home.canonicalServerUrl ?? home.serverUrl,
             serverId: home.id, serverIdentityId: fixture.home.homeServerIdentityId,
-            expectedAccountId: 'account-a', requireKeyChallengeV2: true,
+            expectedAccountId: 'account-a',
         });
     });
 
@@ -152,20 +153,25 @@ describe('/restore/manual', () => {
         const token = 'e30.eyJzdWIiOiJhY2NvdW50LWEifQ.signature';
         const secret = encodeBase64(new Uint8Array(32).fill(7), 'base64url');
         const authRequests: RequestInit[] = [];
-        const features = createRootLayoutFeaturesResponse({ capabilities: { auth: { keyChallenge: { v2: false } } } });
+        const { createSealingLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+        const currentness = await createSealingLegacyAccountEncryptionCurrentnessFixture({
+            secret: new Uint8Array(32).fill(7), homeId: 'srv_manual_restore', accountId: 'account-a',
+        });
+        const features = createRootLayoutFeaturesResponse({ capabilities: {
+            serverIdentity: { serverIdentityId: 'srv_manual_restore' }, auth: { keyChallenge: { v2: true } },
+        } });
         setRuntimeFetch(async (input, init) => {
             const path = new URL(String(input)).pathname;
             if (path === '/v1/features') return Response.json(features);
             if (isServerFetchConnectivityProbeRequest(input)) return Response.json({});
+            if (path === '/v1/auth/challenge') return Response.json(createKeyChallengeIssueFixture('https://manual-restore.example.test', 'srv_manual_restore'));
             if (path === '/v1/auth') {
+                if (JSON.parse(String(init?.body)).proofSuite === 'ml-dsa-65') return Response.json({ error: 'Invalid signature' }, { status: 401 });
                 authRequests.push(init ?? {});
                 return Response.json({ token });
             }
             if (path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
-            if (path === '/v1/account/encryption/currentness') return Response.json({
-                mode: 'e2ee', version: 1, signingKeyFingerprint: 'signing', contentKeyFingerprint: 'content',
-                updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' },
-            });
+            if (path === '/v1/account/encryption/currentness') return Response.json(currentness);
             return new Response('{}', { status: 404 });
         });
         const home = await upsertAndActivateServer({ serverUrl: 'https://manual-restore.example.test', scope: 'device' });
@@ -184,10 +190,10 @@ describe('/restore/manual', () => {
         });
         expect(authRequests).toHaveLength(1);
         expect(JSON.parse(String(authRequests[0].body))).toMatchObject({
-            publicKey: expect.any(String), challenge: expect.any(String), signature: expect.any(String),
+            publicKey: expect.any(String), challengeId: 'challenge-srv_manual_restore', signature: expect.any(String),
         });
         expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual({ token, secret });
-        expect(getActiveServerSnapshot().serverId).toBe(home.id);
+        expect(getActiveServerSnapshot().serverId).toBe('srv_manual_restore');
         expect(navigation.back).not.toHaveBeenCalled();
         expect(navigation.replace).not.toHaveBeenCalled();
         expect(navigation.dismissTo).toHaveBeenCalledWith('/');

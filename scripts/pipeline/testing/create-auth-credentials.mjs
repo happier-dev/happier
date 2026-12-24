@@ -6,18 +6,12 @@ import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import nacl from 'tweetnacl';
+
+import { signHomeKeyChallenge } from '../../release/release-assets-e2e/bin/homeKeySignIn.cjs';
 
 function fail(message) {
   console.error(message);
   process.exit(1);
-}
-
-/**
- * @param {Uint8Array} bytes
- */
-function encode64(bytes) {
-  return Buffer.from(bytes).toString('base64');
 }
 
 /**
@@ -117,18 +111,15 @@ async function main() {
   const url = new URL('/v1/auth', serverUrl);
   if (url.hostname === 'localhost') url.hostname = '127.0.0.1';
 
-  const keyPair = nacl.sign.keyPair();
-  const challenge = nacl.randomBytes(32);
-  const signature = nacl.sign.detached(challenge, keyPair.secretKey);
+  const issued = await postJson(new URL('/v1/auth/challenge', url), {});
+  if (issued.statusCode !== 200) {
+    fail(`Failed to get a sign-in challenge: ${issued.statusCode} ${issued.statusMessage} ${issued.body}`.trim());
+  }
 
   // Use the normal /v1/auth flow to create a real account + token.
   // This keeps the daemon E2E lane closer to the real user experience and catches auth regressions.
   // NOTE: This script is intended for CI + local testing only.
-  const res = await postJson(url, {
-    publicKey: encode64(keyPair.publicKey),
-    challenge: encode64(challenge),
-    signature: encode64(signature),
-  });
+  const res = await postJson(url, signHomeKeyChallenge(JSON.parse(issued.body)));
 
   if (res.statusCode < 200 || res.statusCode >= 300) {
     fail(`Failed to create auth token: ${res.statusCode} ${res.statusMessage} ${res.body}`.trim());

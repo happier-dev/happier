@@ -11,6 +11,13 @@ import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
 const scriptPath = path.join(repoRoot, 'scripts', 'pipeline', 'testing', 'create-auth-credentials.mjs');
+const challenge = {
+  challengeId: 'script-challenge',
+  nonce: 'nonce',
+  issuedAt: '2026-08-22T12:00:00.000Z',
+  expiresAt: '2026-08-22T12:05:00.000Z',
+  audience: { origin: null, serverIdentityId: 'srv_script_home' },
+};
 const ambientServerId = 'stack_repo-dev-test__id_default';
 
 /**
@@ -27,6 +34,12 @@ function startAuthServer({ token }) {
 
     const server = http.createServer((req, res) => {
       const { method, url } = req;
+      if (method === 'POST' && url === '/v1/auth/challenge') {
+        res.setHeader('content-type', 'application/json');
+        res.setHeader('connection', 'close');
+        res.end(JSON.stringify(challenge));
+        return;
+      }
       if (method !== 'POST' || url !== '/v1/auth') {
         res.statusCode = 404;
         res.end('not found');
@@ -129,7 +142,7 @@ test('create-auth-credentials writes access.key for repo root and server-scoped 
     assert.equal(res.code, 0, `expected exit 0, got ${res.code} stderr=${res.stderr}`);
     assert.ok(server.requests.length === 1, 'script should call /v1/auth exactly once');
     assert.ok(server.requests[0]?.body?.publicKey, 'request should include publicKey');
-    assert.ok(server.requests[0]?.body?.challenge, 'request should include challenge');
+    assert.equal(server.requests[0]?.body?.challengeId, challenge.challengeId, 'request should answer the issued challenge');
     assert.ok(server.requests[0]?.body?.signature, 'request should include signature');
 
     const rootCredsPath = path.join(homeDir, 'access.key');

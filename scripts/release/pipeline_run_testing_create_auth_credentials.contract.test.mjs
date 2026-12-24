@@ -50,6 +50,18 @@ test('pipeline run exposes testing-create-auth-credentials and writes access key
   const sockets = new Set();
 
   const server = http.createServer((req, res) => {
+    if (req.method === 'POST' && req.url === '/v1/auth/challenge') {
+      res.setHeader('content-type', 'application/json');
+      res.setHeader('connection', 'close');
+      res.end(JSON.stringify({
+        challengeId: 'script-challenge',
+        nonce: 'nonce',
+        issuedAt: '2026-08-22T12:00:00.000Z',
+        expiresAt: '2026-08-22T12:05:00.000Z',
+        audience: { origin: null, serverIdentityId: 'srv_script_home' },
+      }));
+      return;
+    }
     if (req.method !== 'POST' || req.url !== '/v1/auth') {
       res.statusCode = 404;
       res.end('not found');

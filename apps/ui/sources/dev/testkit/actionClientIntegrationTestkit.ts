@@ -616,7 +616,6 @@ async function signInUiPerson(params: UiPersonSignIn): Promise<AuthCredentials> 
         addressAnchorUrl: params.addressAnchorUrl,
         secret: params.accountSecret,
         proofSuite: 'discover',
-        requireKeyChallengeV2: true,
         requireExistingAccount: true,
     });
     return params.accountEncryptionMode === 'plain'

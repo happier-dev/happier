@@ -9,6 +9,7 @@ import { auth } from "@/app/auth/auth";
 import { type Fastify as TypedFastify } from "@/app/api/types";
 import { db } from "@/storage/db";
 import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
+import { createHomeKeySignIn } from "@/testkit/homeKeySignIn";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 import { keyChallengeAuthMethodModule } from "./keyChallengeAuthMethodModule";
@@ -63,7 +64,6 @@ describe("keyChallengeAuthMethodModule Account Directory registration (integrati
             initFiles: false,
             env: {
                 AUTH_REQUIRED_LOGIN_PROVIDERS: "",
-                HAPPIER_AUTH_REQUIRE_KEY_CHALLENGE_V2: "0",
                 HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
                 HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: "plain",
                 HAPPIER_PUBLIC_SERVER_URL: "https://account-service.example.test",
@@ -75,7 +75,6 @@ describe("keyChallengeAuthMethodModule Account Directory registration (integrati
     afterEach(() => {
         harness.resetEnv({
             AUTH_REQUIRED_LOGIN_PROVIDERS: "",
-            HAPPIER_AUTH_REQUIRE_KEY_CHALLENGE_V2: "0",
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
             HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: "plain",
             HAPPIER_PUBLIC_SERVER_URL: "https://account-service.example.test",
@@ -105,8 +104,16 @@ describe("keyChallengeAuthMethodModule Account Directory registration (integrati
             url: "/v1/auth",
             payload: createV1LoginPayload(signing),
         });
-        expect(ordinaryV1.statusCode, ordinaryV1.body).toBe(200);
-        await expect(auth.verifyToken(ordinaryV1.json().token)).resolves.toMatchObject({
+        expect(ordinaryV1.statusCode).toBe(426);
+        expect(ordinaryV1.json()).toEqual({ error: "key_challenge_v2_required" });
+
+        const homeLogin = await app.inject({
+            method: "POST",
+            url: "/v1/auth",
+            payload: await createHomeKeySignIn(app, { signing }),
+        });
+        expect(homeLogin.statusCode, homeLogin.body).toBe(200);
+        await expect(auth.verifyToken(homeLogin.json().token)).resolves.toMatchObject({
             authTokenKind: "account",
             authority: "present_user",
         });

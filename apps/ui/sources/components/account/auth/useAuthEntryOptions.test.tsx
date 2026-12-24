@@ -101,7 +101,6 @@ describe('useAuthEntryOptions', () => {
             execution: { kind: 'oauth', providerId: 'acme', mode: 'keyless' },
             method: expect.objectContaining({ presentation: { displayName: 'Acme Workforce' } }),
         })]);
-        expect(hook.getCurrent().keyChallengeV2Available).toBe(true);
     });
 
     it('renders the active Home cached feature catalog on first paint while live probes are pending', async () => {

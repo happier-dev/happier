@@ -2,9 +2,11 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
+import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
+import tweetnacl from 'tweetnacl';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { createTestAuth } from '../../src/testkit/auth';
 import { writeCliSessionAttachFile } from '../../src/testkit/cliAttachFile';
 import { seedCliAuthForServer } from '../../src/testkit/cliAuth';
 import {
@@ -34,6 +36,29 @@ const run = createRunDirs({ runLabel: 'core' });
 const releasedServerArtifact = resolveReleasedServerV021ArtifactPrerequisite({
   defaultArtifactDir: join(repoRootDir(), '.project/tmp/c1-server-v0.2.1'),
 });
+
+/** The frozen 0.2.1 server knows only its own sign-in, which nothing current sends or accepts any more. */
+async function createReleasedServerAuth(baseUrl: string) {
+  const accountSigningSeed = new Uint8Array(randomBytes(32));
+  const signing = tweetnacl.sign.keyPair.fromSeed(accountSigningSeed);
+  const accountMachineKey = deriveAccountMachineKeyFromRecoverySecret(accountSigningSeed);
+  const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(accountMachineKey).publicKey;
+  const challenge = new Uint8Array(randomBytes(32));
+  const base64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64');
+  const response = await fetchJson<{ token?: string }>(`${baseUrl}/v1/auth`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      publicKey: base64(signing.publicKey), challenge: base64(challenge),
+      signature: base64(tweetnacl.sign.detached(challenge, signing.secretKey)),
+      contentPublicKey: base64(contentPublicKey),
+      contentPublicKeySig: base64(signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey })),
+    }),
+    timeoutMs: 15_000,
+  });
+  if (response.status !== 200 || !response.data?.token) throw new Error(`Released server sign-in failed (status=${response.status})`);
+  return { token: response.data.token, publicKeyBase64: base64(signing.publicKey), accountSigningSeed, accountMachineKey };
+}
 
 function encryptedUserMessage(params: Readonly<{
   localId: string;
@@ -116,7 +141,7 @@ describeReleasedServer(releasedServerSuiteName, () => {
       manifestPath: releasedServerArtifact.manifestPath,
       expectedArchiveSha256: releasedServerArtifact.expectedArchiveSha256,
     });
-    const auth = await createTestAuth(server.baseUrl);
+    const auth = await createReleasedServerAuth(server.baseUrl);
     // @ts-expect-error -- this composed suite's Vitest config maps @/ to UI source; the package-wide TS program maps it to CLI source.
     const { probeServerFeaturesAtUrl } = await import('@/sync/api/capabilities/serverFeaturesClient');
     const {

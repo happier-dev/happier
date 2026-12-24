@@ -375,20 +375,16 @@ export {
   parseRecoveryKey,
 } from './auth/recoveryKey.js';
 export {
-  KeyChallengeAuthRequestSchema,
-  KeyChallengeV1AuthRequestSchema,
   KeyChallengeV2AuthRequestSchema,
   KeyChallengeV2IssueRequestSchema,
   KeyChallengeV2IssueResponseSchema,
   KeyChallengeV2AudienceSchema,
-  createExpectedAccountKeyChallengeSigningInputV1,
+  HomeSignInKeyChallengeIssueResponseSchema,
   canonicalizeKeyChallengeV2AudienceOrigin,
-  isKeyChallengeV2AuthRequest,
-  type KeyChallengeAuthRequest,
-  type KeyChallengeV1AuthRequest,
   type KeyChallengeV2AuthRequest,
   type KeyChallengeV2IssueRequest,
   type KeyChallengeV2IssueResponse,
+  type HomeSignInKeyChallengeIssueResponse,
   type KeyChallengeV2Audience,
 } from './auth/keyChallenge.js';
 export {

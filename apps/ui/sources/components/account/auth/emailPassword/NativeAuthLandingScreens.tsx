@@ -454,7 +454,6 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
                     // address again on the very screen that verified it.
                     {...(verificationContinuation ? { initialEmail: verificationContinuation.normalizedEmail } : {})}
                     homeLabel={landingTarget.homeLabel}
-                    keyChallengeV2Available={false}
                     onAuthenticated={async ({ teamId }) => {
                         if (verificationContinuation) {
                             clearNativeEmailVerificationContinuation(verificationContinuation);

@@ -56,7 +56,6 @@ export function AccountServiceHomeAuthenticationAdapter(props: Readonly<{
         actions={catalog.actions}
         transport={catalog.transport ?? undefined}
         verifiedServerFeatures={catalog.verifiedServerFeatures}
-        keyChallengeV2Available={catalog.keyChallengeV2Available}
         returnTo={props.returnTo}
         accountContinuation={continuation}
         signal={props.input.signal}

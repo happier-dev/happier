@@ -178,7 +178,7 @@ describe('createLocalPersonalHome production adapter', () => {
     boundaries.getRunner.mockReset();
   });
 
-  it.each([false, true])('admits the artifact and preserves seed custody throughout bootstrap with issued proof support %s', async (issuedProof) => {
+  it('admits the artifact and preserves seed custody throughout bootstrap', async () => {
     await withTempDir('happier-local-home-adapter-', async (homeDir) => {
       envScope.patch({
         HAPPIER_HOME_DIR: homeDir,
@@ -230,7 +230,7 @@ describe('createLocalPersonalHome production adapter', () => {
             ...(token === legacyAccountToken ? { homeConnectionDescriptor } : {}),
             capabilities: {
               ...snapshot.features.capabilities,
-              auth: { ...snapshot.features.capabilities.auth, keyChallenge: { v2: issuedProof } },
+              auth: { ...snapshot.features.capabilities.auth, keyChallenge: { v2: true } },
             },
           },
         };
@@ -247,21 +247,19 @@ describe('createLocalPersonalHome production adapter', () => {
       };
       vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
         const url = String(input);
-        if (url.endsWith('/v1/auth/challenge') && issuedProof) return Response.json(challenge);
+        if (url.endsWith('/v1/auth/challenge')) return Response.json(challenge);
         if (url.endsWith('/v1/auth/ping')) return new Response(null, { status: 200 });
         if (url.endsWith('/v1/auth')) {
-          if (issuedProof) {
-            const body = JSON.parse(String(init?.body));
-            if (body.challengeId !== challenge.challengeId || body.proofSuite !== 'ed25519') {
-              return Response.json({ error: 'invalid-proof' }, { status: 400 });
-            }
-            const locator = new Uint8Array(Buffer.from(body.publicKey, 'base64'));
-            const signature = new Uint8Array(Buffer.from(body.signature, 'base64'));
-            const valid = tweetnacl.sign.detached.verify(createKeyChallengeProofSigningInputV3({
-              proofSuite: 'ed25519', purpose: 'account', credentialKind: 'account', locator, challenge,
-            }), signature, locator);
-            expect(valid).toBe(true);
+          const body = JSON.parse(String(init?.body));
+          if (body.challengeId !== challenge.challengeId || body.proofSuite !== 'ed25519') {
+            return Response.json({ error: 'invalid-proof' }, { status: 400 });
           }
+          const locator = new Uint8Array(Buffer.from(body.publicKey, 'base64'));
+          const signature = new Uint8Array(Buffer.from(body.signature, 'base64'));
+          const valid = tweetnacl.sign.detached.verify(createKeyChallengeProofSigningInputV3({
+            proofSuite: 'ed25519', purpose: 'account', credentialKind: 'account', locator, challenge,
+          }), signature, locator);
+          expect(valid).toBe(true);
           authRequests += 1;
           return authRequests === 1
             ? new Response(JSON.stringify({ token: legacyAccountToken }), { status: 200 })
@@ -425,6 +423,11 @@ describe('createLocalPersonalHome production adapter', () => {
       boundaries.fetchFeatures.mockImplementation(async () => readyFeatures(state));
       vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
         const url = String(input);
+        if (url.endsWith('/v1/auth/challenge')) return Response.json({
+          challengeId: 'account-failure-challenge', nonce: 'random-nonce',
+          issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          audience: { origin: canonicalServerUrl, serverIdentityId },
+        });
         if (url.endsWith('/v1/auth')) {
           return new Response(JSON.stringify({ error: 'account-creation-failed' }), { status: 500 });
         }

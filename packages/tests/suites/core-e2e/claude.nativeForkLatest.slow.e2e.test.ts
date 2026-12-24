@@ -48,7 +48,7 @@ describe('an ordinary Claude Session forked at its latest point', () => {
       HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'e2ee' } });
     const { serverId, server: { baseUrl }, sourceOptions } = home;
     const { token } = await authGetTokenAtEndpoint({ endpointUrl: baseUrl, serverId, serverIdentityId: serverId,
-      secret, requireKeyChallengeV2: true });
+      secret });
     const request = (path: string, init?: RequestInit) => fetch(new URL(path, baseUrl), { ...init,
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' } });
     const { id: accountId } = await (await request('/v1/account/profile')).json() as { id: string };

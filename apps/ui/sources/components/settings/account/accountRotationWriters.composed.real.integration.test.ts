@@ -138,7 +138,6 @@ beforeAll(async () => {
     database = await createLightSqliteHarness({ tempDirPrefix: 'pqc-activation-writers-', initAuth: true, initEncrypt: true, initFiles: true,
         env: {
             AUTH_REQUIRED_LOGIN_PROVIDERS: '',
-            HAPPIER_AUTH_REQUIRE_KEY_CHALLENGE_V2: '1',
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
             HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'e2ee',
             HAPPIER_FEATURE_PETS_SYNC__ENABLED: '1',
@@ -227,7 +226,7 @@ async function newAccount() {
     const secret = randomBytes(32);
     const bearer = await authGetTokenAtEndpoint({
         endpointUrl: home.serverUrl, serverId: home.id, serverIdentityId: home.serverIdentityId,
-        secret, requireKeyChallengeV2: true,
+        secret,
     });
     const credentials = withAccountE2eeCustody({ ...bearer, secret: encodeBase64(secret, 'base64url') }, 'active');
     const admission = await homeAuth.verifyToken(credentials.token);
@@ -282,7 +281,7 @@ async function signInWithBackup(accountId: string, backup: string) {
         try {
             const bearer = await authGetTokenAtEndpoint({
                 endpointUrl: homeUrl, serverId: homeId, serverIdentityId: homeId,
-                expectedAccountId: accountId, requireExistingAccount: true, requireKeyChallengeV2: true,
+                expectedAccountId: accountId, requireExistingAccount: true,
                 secret: bytes, locator,
             });
             const legacyContentKey = await readOriginalRecoveryContentKey({

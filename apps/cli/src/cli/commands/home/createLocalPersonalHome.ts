@@ -15,7 +15,7 @@ import { SYSTEM_TASK_PROTOCOL_VERSION } from '@happier-dev/protocol/system/tasks
 import type { HomeConnectionDescriptorV1, SystemTaskSpec } from '@happier-dev/protocol';
 import { resolvePublicReleaseRingIdForLabel } from '@happier-dev/release-runtime/releaseRings';
 
-import { authChallenge, encodeBase64, getRandomBytes } from '@/api/encryption';
+import { encodeBase64, getRandomBytes } from '@/api/encryption';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -61,7 +61,6 @@ async function writeSeed(serverUrl: string, seed: Uint8Array, serverIdentityId?:
 async function requestToken(endpoint: string, secret: Uint8Array, home: {
   canonicalServerUrl: string;
   serverIdentityId: string;
-  keyChallengeV2: boolean;
 }): Promise<string> {
   const baseUrl = endpoint.replace(/\/+$/u, '');
   const post = (path: string, body: unknown) => fetchWithCredentialRedirectRefusal(`${baseUrl}${path}`, {
@@ -72,35 +71,28 @@ async function requestToken(endpoint: string, secret: Uint8Array, home: {
     },
     body: JSON.stringify(body),
   });
+  const issued = await post('/v1/auth/challenge', {});
+  if (!issued.ok) throw new Error(`Personal Home proof challenge returned HTTP ${issued.status}`);
+  const challenge = KeyChallengeV2IssueResponseSchema.parse(await issued.json());
+  if (challenge.audience.origin !== canonicalizeKeyChallengeV2AudienceOrigin(home.canonicalServerUrl)
+    || challenge.audience.serverIdentityId !== home.serverIdentityId) {
+    throw new Error('Personal Home proof challenge did not match the admitted Home');
+  }
+  const pair = tweetnacl.sign.keyPair.fromSeed(secret);
   let response: Response;
-  if (home.keyChallengeV2) {
-    const issued = await post('/v1/auth/challenge', {});
-    if (!issued.ok) throw new Error(`Personal Home proof challenge returned HTTP ${issued.status}`);
-    const challenge = KeyChallengeV2IssueResponseSchema.parse(await issued.json());
-    if (challenge.audience.origin !== canonicalizeKeyChallengeV2AudienceOrigin(home.canonicalServerUrl)
-      || challenge.audience.serverIdentityId !== home.serverIdentityId) {
-      throw new Error('Personal Home proof challenge did not match the admitted Home');
-    }
-    const pair = tweetnacl.sign.keyPair.fromSeed(secret);
-    try {
-      const proofSuite = 'ed25519';
-      const input = createKeyChallengeProofSigningInputV3({
-        proofSuite, purpose: 'account', credentialKind: 'account', locator: pair.publicKey, challenge,
-      });
-      response = await post('/v1/auth', {
-        challengeId: challenge.challengeId,
-        proofSuite,
-        publicKey: encodeBase64(pair.publicKey),
-        signature: encodeBase64(tweetnacl.sign.detached(input, pair.secretKey)),
-      });
-    } finally {
-      pair.secretKey.fill(0);
-    }
-  } else {
-    const { challenge, publicKey, signature } = authChallenge(secret);
-    response = await post('/v1/auth', {
-      challenge: encodeBase64(challenge), publicKey: encodeBase64(publicKey), signature: encodeBase64(signature),
+  try {
+    const proofSuite = 'ed25519';
+    const input = createKeyChallengeProofSigningInputV3({
+      proofSuite, purpose: 'account', credentialKind: 'account', locator: pair.publicKey, challenge,
     });
+    response = await post('/v1/auth', {
+      challengeId: challenge.challengeId,
+      proofSuite,
+      publicKey: encodeBase64(pair.publicKey),
+      signature: encodeBase64(tweetnacl.sign.detached(input, pair.secretKey)),
+    });
+  } finally {
+    pair.secretKey.fill(0);
   }
   const body = await response.json().catch(() => null) as { token?: unknown; error?: unknown } | null;
   if (!response.ok) throw Object.assign(new Error(String(body?.error ?? `Authentication failed (${response.status})`)), { code: body?.error });
@@ -119,7 +111,6 @@ async function probeEndpoint(endpoint: string, token?: string) {
   return {
     status: 'ready' as const,
     serverIdentityId,
-    keyChallengeV2: snapshot.features.capabilities.auth.keyChallenge?.v2 === true,
     storagePolicy: snapshot.features.capabilities.encryption.storagePolicy,
     anonymousSignup: anonymous ? (anonymous.enabled ? 'enabled' as const : 'disabled' as const) : 'unknown' as const,
     ...(descriptor?.homeServerIdentityId === serverIdentityId ? { homeConnectionDescriptor: descriptor } : {}),
@@ -181,7 +172,7 @@ export async function createLocalPersonalHome(
           if (snapshot.status === 'ready') {
             observedServerIdentityId = snapshot.serverIdentityId;
             proofTarget = {
-              serverIdentityId: snapshot.serverIdentityId, keyChallengeV2: snapshot.keyChallengeV2,
+              serverIdentityId: snapshot.serverIdentityId,
               canonicalServerUrl: snapshot.homeConnectionDescriptor?.canonicalServerUrl ?? endpoint,
             };
             if (snapshot.homeConnectionDescriptor) completedDescriptor = snapshot.homeConnectionDescriptor;

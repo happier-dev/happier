@@ -9,7 +9,7 @@ import { AccountPqEnrollmentMutationResponseV1Schema, enrollAccountFromRecoveryS
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 
 import { fetchJson } from './http';
-import { createKeyChallengeProofSigningInputV3, KeyChallengeV2IssueResponseSchema, type KeyChallengeProofSuite } from '@happier-dev/protocol/auth/keyChallenge';
+import { createKeyChallengeProofSigningInputV3, HomeSignInKeyChallengeIssueResponseSchema, type KeyChallengeProofSuite } from '@happier-dev/protocol/auth/keyChallenge';
 
 export type TestSigningAuth = {
   token: string;
@@ -68,6 +68,47 @@ export async function createPqEnrolledTestAccount(baseUrl: string, homeId: strin
   return { auth, terminal };
 }
 
+/** Sign a fresh challenge of this Home and redeem it. The answer is returned as it is, so a caller can expect a refusal. */
+export async function redeemTestHomeKey(baseUrl: string, seed: Uint8Array, input: Readonly<{
+  /** Names the sign-in in a failure. */
+  label?: string;
+  credentialKind?: 'account' | 'terminal';
+  proofSuite?: KeyChallengeProofSuite;
+  requireExistingAccount?: true;
+  expectedOrigin?: string;
+  redirect?: 'error';
+  body?: Readonly<Record<string, unknown>>;
+  requestJson?: typeof fetchJson;
+}> = {}) {
+  const { label = 'Account', credentialKind = 'account', proofSuite = 'ed25519', requestJson = fetchJson } = input;
+  const post = <T>(path: string, body: unknown) => requestJson<T>(`${baseUrl}${path}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), timeoutMs: 15_000,
+    ...(input.redirect ? { redirect: input.redirect } : {}),
+  });
+  const issue = await post<unknown>('/v1/auth/challenge', {});
+  if (issue.status !== 200) throw new Error(`${label} challenge failed (${issue.status})`);
+  const challenge = HomeSignInKeyChallengeIssueResponseSchema.parse(issue.data);
+  if (input.expectedOrigin && challenge.audience.origin !== input.expectedOrigin) throw new Error('Test Account challenge audience mismatch');
+  const binding = input.requireExistingAccount ? { requireExistingAccount: true as const } : {};
+  const signing = tweetnacl.sign.keyPair.fromSeed(seed);
+  let signature: Uint8Array<ArrayBuffer>;
+  try {
+    const signingInput = createKeyChallengeProofSigningInputV3({
+      proofSuite, purpose: 'account', credentialKind, locator: signing.publicKey, challenge: { ...challenge, ...binding },
+    });
+    signature = Uint8Array.from(proofSuite === 'ml-dsa-65'
+      ? await signInitialAccountMlDsa65Proof(signingInput, seed, randomBytes)
+      : tweetnacl.sign.detached(signingInput, signing.secretKey));
+  } finally {
+    signing.secretKey.fill(0);
+  }
+  return post<{ token?: string; error?: string }>('/v1/auth', {
+    proofSuite, challengeId: challenge.challengeId, publicKey: privacyKit.encodeBase64(Uint8Array.from(signing.publicKey)),
+    signature: privacyKit.encodeBase64(signature), ...binding,
+    ...(credentialKind === 'terminal' ? { credentialKind } : {}), ...input.body,
+  });
+}
+
 async function signInTestRecoveryKey<T extends TestSigningAuth>(
   baseUrl: string, auth: T, credentialKind: 'account' | 'terminal',
   proofSuite: KeyChallengeProofSuite = 'ed25519',
@@ -75,30 +116,9 @@ async function signInTestRecoveryKey<T extends TestSigningAuth>(
   options?: Readonly<{ requireExistingAccount: true }>,
 ): Promise<T> {
   const label = credentialKind === 'terminal' ? 'Terminal' : 'Account';
-  const issue = await requestJson<unknown>(`${baseUrl}/v1/auth/challenge`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
-    ...(options ? { redirect: 'error' } : {}),
-  });
-  if (issue.status !== 200) throw new Error(`${label} challenge failed (${issue.status})`);
-  const challenge = KeyChallengeV2IssueResponseSchema.parse(issue.data);
-  if (options && challenge.audience.origin !== new URL(baseUrl).origin) throw new Error('Test Account challenge audience mismatch');
-  const signing = tweetnacl.sign.keyPair.fromSeed(auth.accountSigningSeed);
-  let signature: Uint8Array<ArrayBuffer>;
-  try {
-    const signingInput = createKeyChallengeProofSigningInputV3({
-      proofSuite, purpose: 'account', credentialKind, locator: signing.publicKey, challenge: { ...challenge, ...options },
-    });
-    signature = Uint8Array.from(proofSuite === 'ml-dsa-65'
-      ? await signInitialAccountMlDsa65Proof(signingInput, auth.accountSigningSeed, randomBytes)
-      : tweetnacl.sign.detached(signingInput, signing.secretKey));
-  } finally {
-    signing.secretKey.fill(0);
-  }
-  const response = await requestJson<{ token?: string }>(`${baseUrl}/v1/auth`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    ...(options ? { redirect: 'error' } : {}),
-    body: JSON.stringify({ proofSuite, challengeId: challenge.challengeId, publicKey: auth.publicKeyBase64,
-      signature: privacyKit.encodeBase64(signature), ...options, ...(credentialKind === 'terminal' ? { credentialKind } : {}) }),
+  const response = await redeemTestHomeKey(baseUrl, auth.accountSigningSeed, {
+    label, credentialKind, proofSuite, requestJson,
+    ...(options ? { ...options, redirect: 'error', expectedOrigin: new URL(baseUrl).origin } : {}),
   });
   if (response.status !== 200 || !response.data?.token) throw new Error(`${label} login failed (${response.status})`);
   return { ...auth, token: response.data.token };
@@ -124,28 +144,14 @@ export async function createTestAuth(baseUrl: string, options?: TestAuthProvisio
   const accountSigningSeed = Uint8Array.from(randomBytes(tweetnacl.sign.seedLength));
   if (options?.beforeProvision) await options.beforeProvision(accountSigningSeed);
   const kp = tweetnacl.sign.keyPair.fromSeed(accountSigningSeed);
-  // privacy-kit Bytes is `Uint8Array<ArrayBuffer>`; ensure our buffers are compatible across TS libs.
-  const publicKey = Uint8Array.from(kp.publicKey);
   const secretKey = Uint8Array.from(kp.secretKey);
-  const challenge = Uint8Array.from(randomBytes(32));
-  const signature = Uint8Array.from(tweetnacl.sign.detached(challenge, secretKey));
-  const body = {
-    publicKey: privacyKit.encodeBase64(publicKey),
-    challenge: privacyKit.encodeBase64(challenge),
-    signature: privacyKit.encodeBase64(signature),
-  };
   const create = (binding?: { contentPublicKey: string; contentPublicKeySig: string }) =>
-    fetchJson<{ token?: string; error?: string }>(`${baseUrl}/v1/auth`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...body, ...binding }),
-      timeoutMs: 15_000,
-    });
+    redeemTestHomeKey(baseUrl, accountSigningSeed, { ...(binding ? { body: binding } : {}) });
   const requireToken = (res: Awaited<ReturnType<typeof create>>) => {
     if (res.status !== 200 || typeof res.data?.token !== 'string' || res.data.token.length === 0) {
       throw new Error(`Failed to create test auth token (status=${res.status})`);
     }
-    return { token: res.data.token, publicKeyBase64: body.publicKey, accountSigningSeed };
+    return { token: res.data.token, publicKeyBase64: privacyKit.encodeBase64(Uint8Array.from(kp.publicKey)), accountSigningSeed };
   };
 
   if (options?.allowPlain) {

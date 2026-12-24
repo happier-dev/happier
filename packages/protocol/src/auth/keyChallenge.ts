@@ -93,17 +93,41 @@ export type KeyChallengeV2IssueResponse = z.infer<
   typeof KeyChallengeV2IssueResponseSchema
 >;
 
-const KeyChallengeV2SigningFactsSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(KeyChallengeV2IssueResponseSchema, {
+/**
+ * The answer to a key sign-in to the Home Account. A Home without a configured address says so with
+ * `origin: null` and names itself only by its Home identity. Every other purpose needs an address and
+ * reads `KeyChallengeV2IssueResponseSchema`.
+ */
+export const HomeSignInKeyChallengeIssueResponseSchema = lazyZodSchema(() => z.strictObject({
+    challengeId: ChallengeIdSchema,
+    nonce: ChallengeNonceSchema,
+    issuedAt: ChallengeInstantSchema,
+    expiresAt: ChallengeInstantSchema,
+    audience: z.strictObject({
+      origin: z.nullable(KeyChallengeV2AudienceOriginSchema),
+      serverIdentityId: KeyChallengeV2ServerIdentityIdSchema,
+    }).check(z.refine(({ origin, serverIdentityId }) => origin !== null || serverIdentityId !== undefined,
+      'a challenge without an origin must name its Home identity')),
+  }));
+export type HomeSignInKeyChallengeIssueResponse = z.infer<
+  typeof HomeSignInKeyChallengeIssueResponseSchema
+>;
+
+const KeyChallengeV2SigningFactsSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(HomeSignInKeyChallengeIssueResponseSchema, {
   expectedAccountId: z.optional(ExpectedAccountIdSchema),
   requireExistingAccount: z.optional(z.literal(true)),
 })));
 
-type KeyChallengeV2SigningFacts = KeyChallengeV2IssueResponse & {
+type KeyChallengeV2SigningFacts = HomeSignInKeyChallengeIssueResponse & {
   expectedAccountId?: string;
   requireExistingAccount?: true;
 };
 
-/** Bind the admitted route and credential kind to the issued challenge and stable Account locator. */
+/**
+ * Bind the admitted route and credential kind to the issued challenge and stable Account locator.
+ * Signer and Home both build the bytes here, so this is where a proof without an origin is limited to
+ * the plain key sign-in to the Home Account.
+ */
 export function createKeyChallengeProofSigningInputV3(params: Readonly<{
   proofSuite: KeyChallengeProofSuite;
   purpose: string;
@@ -116,6 +140,9 @@ export function createKeyChallengeProofSigningInputV3(params: Readonly<{
     throw new Error('Invalid Account signing locator');
   }
   const challenge = KeyChallengeV2SigningFactsSchema.parse(params.challenge);
+  if (challenge.audience.origin === null && (params.purpose !== 'account' || params.continuation !== undefined)) {
+    throw new Error('Only a key sign-in to the Home Account may omit the audience origin');
+  }
   return new TextEncoder().encode(createCanonicalJsonSigningInput({
     domain: 'happier:key-challenge-proof:v3',
     proofSuite: params.proofSuite,
@@ -144,23 +171,6 @@ function validateContentKeyPair(
   }
 }
 
-export const KeyChallengeV1AuthRequestSchema = lazyZodSchema(() => z.strictObject({
-    // The released route owns its legacy size/error semantics. Keep the old
-    // fields wire-compatible here and let that boundary apply its existing
-    // limits after parsing.
-    publicKey: z.string(),
-    challenge: z.string(),
-    signature: z.string(),
-    contentPublicKey: z.optional(z.string()),
-    contentPublicKeySig: z.optional(z.string()),
-    expectedAccountId: z.optional(ExpectedAccountIdSchema),
-    admission: z.optional(TeamInvitationAccountAdmissionV1Schema),
-    termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
-  }).check(z.superRefine(validateContentKeyPair)));
-export type KeyChallengeV1AuthRequest = z.infer<
-  typeof KeyChallengeV1AuthRequestSchema
->;
-
 export const KeyChallengeV2AuthRequestSchema = lazyZodSchema(() => z.strictObject({
     challengeId: ChallengeIdSchema,
     publicKey: z.string(),
@@ -183,38 +193,3 @@ export const KeyChallengeV2AuthRequestSchema = lazyZodSchema(() => z.strictObjec
 export type KeyChallengeV2AuthRequest = z.infer<
   typeof KeyChallengeV2AuthRequestSchema
 >;
-
-export const KeyChallengeAuthRequestSchema = lazyZodSchema(() => z.union([
-  KeyChallengeV1AuthRequestSchema,
-  KeyChallengeV2AuthRequestSchema,
-]));
-export type KeyChallengeAuthRequest = z.infer<
-  typeof KeyChallengeAuthRequestSchema
->;
-
-export function isKeyChallengeV2AuthRequest(
-  request: KeyChallengeAuthRequest,
-): request is KeyChallengeV2AuthRequest {
-  return 'challengeId' in request;
-}
-
-const EXPECTED_ACCOUNT_KEY_CHALLENGE_SIGNING_DOMAIN_V1 =
-  'happier.key-challenge.expected-account.v1';
-
-export function createExpectedAccountKeyChallengeSigningInputV1(
-  params: Readonly<{
-    challenge: Uint8Array;
-    expectedAccountId: string;
-  }>,
-): Uint8Array {
-  const expectedAccountId = ExpectedAccountIdSchema.parse(
-    params.expectedAccountId,
-  );
-  return new TextEncoder().encode(
-    createCanonicalJsonSigningInput({
-      domain: EXPECTED_ACCOUNT_KEY_CHALLENGE_SIGNING_DOMAIN_V1,
-      challenge: encodeBase64(params.challenge, 'base64url'),
-      expectedAccountId,
-    }),
-  );
-}

@@ -94,17 +94,6 @@ export const POLICIES_SERVER_CONFIG = defineServerConfigRegistry({
         description: 'Inline JSON array declaring OIDC sign-in providers, including their client secrets.',
         docs: 'self-hosting/env#global-auth-policy',
     },
-    HAPPIER_AUTH_REQUIRE_KEY_CHALLENGE_V2: {
-        type: 'boolean',
-        default: false,
-        sensitivity: 'plain',
-        apply: 'live',
-        editable: 'home',
-        section: 'policies',
-        group: 'signup',
-        description: 'Requires devices using key-based sign-in to sign a server-issued, single-use challenge. Older clients that cannot do this must update.',
-        docs: 'self-hosting/env#built-in-key-challenge-login-route',
-    },
     HAPPIER_AUTH_SIGN_IN_SERVICE_MODE: {
         type: 'enum',
         default: 'disabled',

@@ -7,6 +7,7 @@ import tweetnacl from "tweetnacl";
 import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol";
 
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { createHomeKeySignIn } from "@/testkit/homeKeySignIn";
 import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
@@ -77,8 +78,6 @@ describe("POST /v1/auth HomeGovernancePolicy read-cost contract (sqlite integrat
             accountSigningSecretKey: new Uint8Array(signing.secretKey),
             contentPublicKey,
         });
-        const challenge = new Uint8Array(32).fill(21);
-        const signature = tweetnacl.sign.detached(challenge, signing.secretKey);
 
         const app = createTestApp();
         registerKeyChallengeAuthRoute(app);
@@ -91,17 +90,12 @@ describe("POST /v1/auth HomeGovernancePolicy read-cost contract (sqlite integrat
             //    With request-snapshot reuse + single in-tx read, SQLite runs <= 2 total
             //    (1 requestHomeEnv snapshot + 1 Serializable tx read; on PG17 the snapshot
             //     joins HomeSettings+HomeGovernancePolicy so findUnique is 3 -> 1).
+            let payload = await createHomeKeySignIn(app, { signing, contentPublicKey, contentPublicKeySig });
             const { result: signupRes, summary: signupSql } = await captureSqlTelemetry(() =>
                 app.inject({
                     method: "POST",
                     url: "/v1/auth",
-                    payload: {
-                        publicKey: privacyKit.encodeBase64(new Uint8Array(signing.publicKey)),
-                        challenge: privacyKit.encodeBase64(challenge),
-                        signature: privacyKit.encodeBase64(new Uint8Array(signature)),
-                        contentPublicKey: privacyKit.encodeBase64(contentPublicKey),
-                        contentPublicKeySig: privacyKit.encodeBase64(contentPublicKeySig),
-                    },
+                    payload,
                 }),
             );
             expect(signupRes.statusCode, signupRes.body).toBe(200);
@@ -122,17 +116,12 @@ describe("POST /v1/auth HomeGovernancePolicy read-cost contract (sqlite integrat
 
             // 2) Existing-account login (POST /v1/auth): also bounded to <= 2 SELECTs on SQLite
             //    (1 requestHomeEnv snapshot + 1 in-tx login policy check).
+            payload = await createHomeKeySignIn(app, { signing, contentPublicKey, contentPublicKeySig });
             const { result: loginRes, summary: loginSql } = await captureSqlTelemetry(() =>
                 app.inject({
                     method: "POST",
                     url: "/v1/auth",
-                    payload: {
-                        publicKey: privacyKit.encodeBase64(new Uint8Array(signing.publicKey)),
-                        challenge: privacyKit.encodeBase64(challenge),
-                        signature: privacyKit.encodeBase64(new Uint8Array(signature)),
-                        contentPublicKey: privacyKit.encodeBase64(contentPublicKey),
-                        contentPublicKeySig: privacyKit.encodeBase64(contentPublicKeySig),
-                    },
+                    payload,
                 }),
             );
             expect(loginRes.statusCode, loginRes.body).toBe(200);

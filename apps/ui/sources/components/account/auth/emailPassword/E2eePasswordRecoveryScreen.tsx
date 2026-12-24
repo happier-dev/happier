@@ -175,7 +175,6 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
                 ...target,
                 secret: input.secret,
                 ...(input.locator ? { locator: input.locator } : {}),
-                requireKeyChallengeV2: true,
                 requireExistingAccount: true,
                 signal,
                 isCurrent,

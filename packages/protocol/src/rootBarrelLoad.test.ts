@@ -137,7 +137,7 @@ describe('protocol root barrel', () => {
 
     expect(protocol.TeamInvitationAccountAdmissionV1Schema.parse(admission))
       .toEqual(admission);
-    expect(protocol.KeyChallengeAuthRequestSchema.parse({
+    expect(protocol.KeyChallengeV2AuthRequestSchema.parse({
       challengeId: 'challenge-123',
       publicKey: 'signing-public-key',
       signature: 'signature',

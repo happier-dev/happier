@@ -5,17 +5,16 @@ import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
 
 import {
-    createExpectedAccountKeyChallengeSigningInputV1,
     KeyChallengeV2IssueResponseSchema,
     signAccountContentKeyBindingV1,
 } from "@happier-dev/protocol";
 import { createKeyChallengeProofSigningInputV3 } from "@happier-dev/protocol/auth/keyChallenge";
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
 
+import { createHomeKeySignIn } from "@/testkit/homeKeySignIn";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
-import { setHomeSettings } from "@/app/home/settings/homeSettings";
 import { AUTH_KEY_CHALLENGE_V2_ERROR_CODES } from "@happier-dev/protocol/auth/errors";
 import { digestTeamInvitationToken, mintTeamInvitationToken } from "@/app/teams/invitations/token";
 
@@ -132,44 +131,29 @@ describe("key-challenge v2 policy and stable audience (integration)", () => {
         }
     });
 
-    it("applies the Home owner’s live challenge requirement without restarting the Home", async () => {
+    it.each(["/v1/auth", "/v1/auth/account-directory"])("answers a challenge the client chose itself with the typed update requirement at %s", async (url) => {
         harness.resetEnv({
             AUTH_ANONYMOUS_SIGNUP_ENABLED: "1",
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
             HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: "plain",
         });
-        await auth.init();
-        const owner = await db.account.create({ data: {
-            publicKey: "home-live-key-challenge-policy-owner", homeRole: "owner", status: "active",
-        } });
         const signing = tweetnacl.sign.keyPair();
+        const publicKey = privacyKit.encodeHex(new Uint8Array(signing.publicKey));
+        const account = await db.account.create({ data: { publicKey, encryptionMode: "plain" } });
         const challenge = new Uint8Array(32).fill(7);
-        const signature = tweetnacl.sign.detached(challenge, signing.secretKey);
-        const payload = {
-            publicKey: privacyKit.encodeBase64(new Uint8Array(signing.publicKey)),
-            challenge: privacyKit.encodeBase64(challenge),
-            signature: privacyKit.encodeBase64(new Uint8Array(signature)),
-        };
-
-        const ordinaryApp = createTestApp();
-        registerKeyChallengeAuthRoute(ordinaryApp);
+        const app = createTestApp();
+        registerKeyChallengeAuthRoute(app);
         try {
-            const redeem = () => ordinaryApp.inject({ method: "POST", url: "/v1/auth", payload });
-            const before = await redeem();
-            expect(before.statusCode, before.body).toBe(200);
-            expect(before.json()).toMatchObject({ success: true });
-
-            const applied = await setHomeSettings({
-                actorAccountId: owner.id,
-                write: { expectedRevision: 0, values: { HAPPIER_AUTH_REQUIRE_KEY_CHALLENGE_V2: true } },
-            });
-            expect(applied.status).toBe("applied");
-            const after = await redeem();
-            expect(after.statusCode).toBe(426);
-            expect(after.json()).toEqual({ error: AUTH_KEY_CHALLENGE_V2_ERROR_CODES.required });
+            const response = await app.inject({ method: "POST", url, payload: {
+                publicKey: privacyKit.encodeBase64(new Uint8Array(signing.publicKey)),
+                challenge: privacyKit.encodeBase64(challenge),
+                signature: privacyKit.encodeBase64(new Uint8Array(tweetnacl.sign.detached(challenge, signing.secretKey))),
+            } });
+            expect(response.statusCode, response.body).toBe(426);
+            expect(response.json()).toEqual({ error: AUTH_KEY_CHALLENGE_V2_ERROR_CODES.required });
+            await expect(db.accountSignIn.count({ where: { accountId: account.id } })).resolves.toBe(0);
         } finally {
-            await ordinaryApp.close();
-            await db.homeSettings.deleteMany({});
+            await app.close();
         }
     });
 
@@ -197,8 +181,6 @@ describe("key-challenge v2 policy and stable audience (integration)", () => {
             accountSigningSecretKey: new Uint8Array(signing.secretKey),
             contentPublicKey,
         });
-        const challenge = new Uint8Array(32).fill(19);
-        const signature = tweetnacl.sign.detached(challenge, signing.secretKey);
         const app = createTestApp();
         registerKeyChallengeAuthRoute(app);
         await app.ready();
@@ -207,9 +189,7 @@ describe("key-challenge v2 policy and stable audience (integration)", () => {
                 method: "POST",
                 url: "/v1/auth",
                 payload: {
-                    publicKey: privacyKit.encodeBase64(new Uint8Array(signing.publicKey)),
-                    challenge: privacyKit.encodeBase64(challenge),
-                    signature: privacyKit.encodeBase64(new Uint8Array(signature)),
+                    ...(await createHomeKeySignIn(app, { signing })),
                     contentPublicKey: privacyKit.encodeBase64(contentPublicKey),
                     contentPublicKeySig: privacyKit.encodeBase64(contentPublicKeySig),
                 },
@@ -246,11 +226,6 @@ describe("key-challenge v2 policy and stable audience (integration)", () => {
                 contentPublicKeySig: Buffer.from(contentPublicKeySig),
             },
         });
-        const challenge = new Uint8Array(32).fill(11);
-        const signature = tweetnacl.sign.detached(
-            createExpectedAccountKeyChallengeSigningInputV1({ challenge, expectedAccountId: account.id }),
-            signing.secretKey,
-        );
 
         harness.resetEnv({
             HAPPIER_CANONICAL_SERVER_URL: "https://stable.example.test/base",
@@ -269,10 +244,7 @@ describe("key-challenge v2 policy and stable audience (integration)", () => {
                 method: "POST",
                 url: "/v1/auth",
                 payload: {
-                    publicKey: privacyKit.encodeBase64(new Uint8Array(signing.publicKey)),
-                    challenge: privacyKit.encodeBase64(challenge),
-                    signature: privacyKit.encodeBase64(new Uint8Array(signature)),
-                    expectedAccountId: account.id,
+                    ...(await createHomeKeySignIn(app, { signing, expectedAccountId: account.id })),
                     contentPublicKey: privacyKit.encodeBase64(contentPublicKey),
                     contentPublicKeySig: privacyKit.encodeBase64(contentPublicKeySig),
                 },

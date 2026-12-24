@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
+import { redeemTestHomeKey } from '../../src/testkit/auth';
 import { fetchJson } from '../../src/testkit/http';
 import { waitFor } from '../../src/testkit/timing';
 import { writeTestManifestForServer } from '../../src/testkit/manifestForServer';
@@ -33,21 +34,7 @@ function toPrivacyKitBytes(input: Uint8Array): Uint8Array<ArrayBuffer> {
 }
 
 async function createTokenFromSecretSeed(baseUrl: string, seed: Uint8Array): Promise<string> {
-  const kp = tweetnacl.sign.keyPair.fromSeed(seed);
-  const challenge = Uint8Array.from(randomBytes(32));
-  const signature = tweetnacl.sign.detached(challenge, kp.secretKey);
-  const body = {
-    publicKey: privacyKit.encodeBase64(toPrivacyKitBytes(kp.publicKey)),
-    challenge: privacyKit.encodeBase64(toPrivacyKitBytes(challenge)),
-    signature: privacyKit.encodeBase64(toPrivacyKitBytes(signature)),
-  };
-
-  const res = await fetchJson<{ token?: string }>(`${baseUrl}/v1/auth`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-    timeoutMs: 15_000,
-  });
+  const res = await redeemTestHomeKey(baseUrl, seed);
   if (res.status !== 200 || typeof res.data?.token !== 'string' || res.data.token.length === 0) {
     throw new Error(`Failed to create token from secret (status=${res.status})`);
   }

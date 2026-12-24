@@ -430,7 +430,7 @@ describe('RestoreQrView known-target requester QR', () => {
         const target = { kind: 'saved_profile', profileRef: profileId } as const;
         const options: AuthEntryOptions = {
             homeTarget: target, requestedHomeTarget: target, serverUrlForCopy: descriptor.canonicalServerUrl,
-            authEntryUnavailable: false, keyChallengeV2Available: true, serverAvailability: 'ready', showAuthActions: true,
+            authEntryUnavailable: false, serverAvailability: 'ready', showAuthActions: true,
             retryServerCheck: () => {},
             authenticationActions: [{
                 method: { id: 'github', enabledActions: [{ id: 'login', mode: 'keyless' }] },

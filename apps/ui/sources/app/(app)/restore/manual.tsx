@@ -82,8 +82,7 @@ export default function Restore() {
                 {hasExactTargetRequest ? exactTarget ? (
                     <SecretKeyLoginForm
                         returnTo={completedReturnTo ?? '/'}
-                        target={{ ...exactTarget, ...(expectedAccountId ? { expectedAccountId } : {}),
-                            requireKeyChallengeV2: Boolean(expectedAccountId) }}
+                        target={{ ...exactTarget, ...(expectedAccountId ? { expectedAccountId } : {}) }}
                         onAuthenticated={async () => {
                             const switched = await setActiveServerAndSwitch({
                                 serverId: exactTarget.serverId,

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { createKeyChallengeIssueFixture } from '@/dev/testkit/fixtures/keyChallengeFixtures';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -88,11 +89,12 @@ function network(home: HomeConnectionDescriptorV1, origin: string) {
             return Response.json({ version: 2, enabled: true, complete: true,
                 domains: [{ id: 'toolOutputs', policy: { mode: 'delete_older_than', days: 30 } }] });
         }
+        if (target.endsWith('/v1/auth/challenge')) return Response.json(createKeyChallengeIssueFixture(home.canonicalServerUrl, home.homeServerIdentityId));
         return new Response(JSON.stringify(target.endsWith('/v1/auth') ? { token: 'signed-in-target-token' }
             : createRootLayoutFeaturesResponse({ capabilities: {
                 server: { canonicalServerUrl: home.canonicalServerUrl },
                 serverIdentity: { serverIdentityId: home.homeServerIdentityId },
-                auth: { keyChallenge: { v2: false } },
+                auth: { keyChallenge: { v2: true } },
             } })), { status: 200, headers: { 'content-type': 'application/json' } });
     });
 }
@@ -278,7 +280,7 @@ it.each(['saved-descriptor', 'identity-publication'] as const)('keeps one slow a
         return Response.json(createRootLayoutFeaturesResponse({ capabilities: {
             server: { canonicalServerUrl: target === 'saved-descriptor' ? home.canonicalServerUrl : origin },
             serverIdentity: { serverIdentityId: home.homeServerIdentityId },
-            auth: { keyChallenge: { v2: false } },
+            auth: { keyChallenge: { v2: true } },
         } }));
     });
     vi.useFakeTimers();
@@ -316,7 +318,7 @@ it('uses the descriptor carrier for exact Home discovery and the actual sign-in 
     expect(hook.getCurrent().retentionDisclosure).toMatchObject({ kind: 'summary' });
     expect(await authGetTokenAtEndpoint({
         endpointUrl: home.canonicalServerUrl, serverIdentityId: home.homeServerIdentityId,
-        secret: new Uint8Array(32).fill(3), requireKeyChallengeV2: false,
+        secret: new Uint8Array(32).fill(3),
         ...hook.getCurrent().homeTransport,
         runtimeOrigin: hook.getCurrent().homeTransport?.runtimeOrigin ?? undefined,
     })).toMatchObject({ token: 'signed-in-target-token' });

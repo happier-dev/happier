@@ -39,7 +39,7 @@ import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { parseToken } from '@/utils/auth/parseToken';
 
 export type SecretKeyLoginTarget = Readonly<Pick<AuthGetTokenAtEndpointParams,
-    'endpointUrl' | 'serverId' | 'runtimeOrigin' | 'homeCarrier' | 'certificateEndpoint' | 'signal' | 'requireKeyChallengeV2' | 'expectedAccountId' | 'admission'
+    'endpointUrl' | 'serverId' | 'runtimeOrigin' | 'homeCarrier' | 'certificateEndpoint' | 'signal' | 'expectedAccountId' | 'admission'
 > & { canonicalServerUrl: string; serverIdentityId: string }>;
 
 export type SecretKeyLoginFormProps = Readonly<{
@@ -96,7 +96,6 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
         props.target?.homeCarrier,
         props.target?.certificateEndpoint,
         props.target?.expectedAccountId,
-        props.target?.requireKeyChallengeV2,
         props.target?.admission?.kind,
         props.target?.admission?.token,
         props.target?.signal,
@@ -136,7 +135,6 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
                 }),
                 runtimeOrigin: active.runtimeOrigin,
                 homeCarrier: getActiveServerHomeCarrier() ?? undefined,
-                requireKeyChallengeV2: false,
             };
             if (!selectedTarget.endpointUrl) return { kind: 'home_required' };
             home = selectedTarget.canonicalServerUrl;
@@ -170,7 +168,8 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
             });
             const authenticated = await authGetTokenAtEndpoint({
                 ...(verifiedServerFeaturesSnapshot ? { verifiedServerFeaturesSnapshot } : {}),
-                ...target, secret: input.secret, locator: input.locator, proofSuite: 'discover', signal: cancellation.signal, isCurrent,
+                ...target, secret: input.secret, locator: input.locator, proofSuite: 'discover', acceptsHomeWithoutAddress: true,
+                signal: cancellation.signal, isCurrent,
                 // Restore never provisions: an unknown key comes back as account-not-found, and only the
                 // person's explicit "Create a new Account instead" resubmits through the sign-up path.
                 ...(input.createAccount ? {} : { requireExistingAccount: true as const }),

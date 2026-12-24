@@ -573,6 +573,9 @@ describe('native email and recovery CLI commands', () => {
     { canonicalUrl: 'https://public.account.test', audienceOrigin: 'https://other.account.test', identity: 'srv_home', succeeds: false, failureCode: 'home-address-mismatch' },
     { canonicalUrl: 'https://public.account.test', audienceOrigin: 'https://public.account.test', identity: 'srv_other', succeeds: false, failureCode: 'home-identity-mismatch' },
     { canonicalUrl: 'https://public.account.test', audienceOrigin: 'https://public.account.test', identity: 'srv_home', succeeds: true, failRegistration: true },
+    // A Home without a configured address says so; its identity still has to match.
+    { canonicalUrl: 'https://public.account.test', audienceOrigin: null, identity: 'srv_home', succeeds: true },
+    { canonicalUrl: 'https://public.account.test', audienceOrigin: null, identity: 'srv_other', succeeds: false, failureCode: 'home-identity-mismatch' },
   ].flatMap((scenario, index) => (index === 0
     ? ['canonical', 'stdin', 'inline'] as const
     : index === 2 || index === 5

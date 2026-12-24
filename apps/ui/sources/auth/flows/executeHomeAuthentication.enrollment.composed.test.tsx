@@ -295,7 +295,7 @@ it.each([
             const auth = getCurrentAuth();
             if (!auth) throw new Error('Expected the signed-out App to mount');
             if (method === 'generated-key') {
-                await executeHomeAuthentication({ request, loginWithCredentials: auth.loginWithCredentials, returnTo: '/', keyChallengeV2Available: true });
+                await executeHomeAuthentication({ request, loginWithCredentials: auth.loginWithCredentials, returnTo: '/' });
             }
             await connection.switchConnectionToActiveServer();
         });

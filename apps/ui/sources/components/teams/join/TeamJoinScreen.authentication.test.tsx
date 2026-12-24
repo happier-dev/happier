@@ -1,4 +1,5 @@
 import { teamInvitationPreviewFixture } from '@/dev/testkit/fixtures/teamFixtures';
+import { createKeyChallengeIssueFixture } from '@/dev/testkit/fixtures/keyChallengeFixtures';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { MMKV } from 'react-native-mmkv';
@@ -316,10 +317,11 @@ it.each([
         home.answer(serverId, '/v1/account/profile', { body: AccountProfileSchema.parse({ id: 'new-account' }) });
     }
     const features = createRootLayoutFeaturesResponse({ capabilities: {
-        serverIdentity: { serverIdentityId: identity }, server: { canonicalServerUrl: origin },
+        serverIdentity: { serverIdentityId: identity }, server: { canonicalServerUrl: origin }, auth: { keyChallenge: { v2: true } },
     } });
     tryWriteServerEnabledBitInPlace(features, 'teams', true);
     home.answer(serverId, '/v1/features', { body: features });
+    home.answer(serverId, '/v1/auth/challenge', { body: createKeyChallengeIssueFixture(origin, identity) });
     const token = 'a'.repeat(43);
     home.answer(serverId, '/v1/team-invitations/preview', { body: TeamInvitationPreviewResultV1Schema.parse({
         outcome: 'ok', preview: teamInvitationPreviewFixture({ home: { serverId: identity } }),
@@ -432,10 +434,11 @@ it.each(['key_challenge', 'email_password'] as const)('says a new Account waits 
     await setServerProfileIdentityForUrl(origin, identity);
     await setActiveServerId(identity, { scope: 'device' });
     const features = createRootLayoutFeaturesResponse({ capabilities: {
-        serverIdentity: { serverIdentityId: identity }, server: { canonicalServerUrl: origin },
+        serverIdentity: { serverIdentityId: identity }, server: { canonicalServerUrl: origin }, auth: { keyChallenge: { v2: true } },
     } });
     tryWriteServerEnabledBitInPlace(features, 'teams', true);
     home.answer(serverId, '/v1/features', { body: features });
+    home.answer(serverId, '/v1/auth/challenge', { body: createKeyChallengeIssueFixture(origin, identity) });
     const token = 'a'.repeat(43);
     home.answer(serverId, '/v1/team-invitations/preview', { body: TeamInvitationPreviewResultV1Schema.parse({
         outcome: 'ok', preview: teamInvitationPreviewFixture({ home: { serverId: identity } }),

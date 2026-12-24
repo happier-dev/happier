@@ -10818,7 +10818,6 @@ const pl: typeof en = {
         AUTH_ANONYMOUS_SIGNUP_ENABLED: "Zezwalaj na konta bez dostawcy logowania",
         AUTH_SIGNUP_PROVIDERS: "Dostawcy mogący tworzyć konta",
         AUTH_REQUIRED_LOGIN_PROVIDERS: "Wymagani powiązani dostawcy logowania",
-        HAPPIER_AUTH_REQUIRE_KEY_CHALLENGE_V2: "Wymagaj wyzwania Home przy logowaniu kluczem",
         HAPPIER_AUTH_PUBLIC_PROVISION_DENY_METHODS: "Metody logowania zablokowane przy publicznym tworzeniu kont",
         HAPPIER_AUTH_PUBLIC_PROVISION_DENY_MODES: "Typy kont zablokowane przy publicznym tworzeniu kont",
         HAPPIER_AUTH_PUBLIC_PROVISION_DENY_IP_CLASSES: "Sieci klientów zablokowane przy publicznym tworzeniu kont",

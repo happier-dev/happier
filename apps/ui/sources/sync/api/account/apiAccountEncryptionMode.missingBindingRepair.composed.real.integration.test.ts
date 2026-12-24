@@ -33,7 +33,6 @@ beforeAll(async () => {
     database = await createLightSqliteHarness({ tempDirPrefix: 'missing-binding-repair-', initAuth: true, initEncrypt: true,
         env: {
             AUTH_REQUIRED_LOGIN_PROVIDERS: '',
-            HAPPIER_AUTH_REQUIRE_KEY_CHALLENGE_V2: '1',
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
             HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'e2ee',
             HAPPIER_PUBLIC_SERVER_URL: homeUrl,
@@ -94,7 +93,7 @@ it.each([
 ] as const)('repairs a missing Account content binding from the stored $encoding recovery secret', async ({ encoding, fill }) => {
     const secret = new Uint8Array(32).fill(fill);
     const { token } = await authGetTokenAtEndpoint({ endpointUrl: homeUrl, serverId: homeId, serverIdentityId: homeId,
-        secret, requireKeyChallengeV2: true });
+        secret });
     const accountId = parseToken(token);
     // The persisted Account row is the Home's database boundary: it lost its content binding.
     await db.account.update({ where: { id: accountId }, data: { contentPublicKey: null, contentPublicKeySig: null } });

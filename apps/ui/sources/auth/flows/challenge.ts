@@ -3,14 +3,14 @@ import sodium from '@/encryption/libsodium.lib';
 import {
     createHomeAddressMismatchFailure,
     createHomeIdentityMismatchFailure,
+    createKeySignInUnavailableFailure,
 } from './authenticationFailure';
 import {
     createKeyChallengeProofSigningInputV3,
     type KeyChallengeContinuationV1,
     type KeyChallengeProofSuite,
-    createExpectedAccountKeyChallengeSigningInputV1,
     type KeyChallengeV2Audience,
-    type KeyChallengeV2IssueResponse,
+    type HomeSignInKeyChallengeIssueResponse,
 } from '@happier-dev/protocol/auth/keyChallenge';
 
 export function deriveAccountSigningPublicKey(
@@ -27,30 +27,8 @@ export function signAccountPayload(
     return sodium.crypto_sign_detached(payload, keypair.privateKey);
 }
 
-export function authChallenge(
-    secret: Uint8Array,
-    options?: Readonly<{
-        expectedAccountId: string;
-    }>,
-) {
-    const challenge = getRandomBytes(32);
-    const signingInput =
-        options
-            ? createExpectedAccountKeyChallengeSigningInputV1({
-                challenge,
-                expectedAccountId:
-                    options.expectedAccountId,
-            })
-            : challenge;
-    return {
-        challenge,
-        signature: signAccountPayload(secret, signingInput),
-        publicKey: deriveAccountSigningPublicKey(secret),
-    };
-}
-
 type AccountChallengeParams = Readonly<{
-        challenge: KeyChallengeV2IssueResponse;
+        challenge: HomeSignInKeyChallengeIssueResponse;
         expectedAudience: Required<KeyChallengeV2Audience>;
         expectedAccountId?: string;
         requireExistingAccount?: true;
@@ -63,6 +41,11 @@ type AccountChallengeParams = Readonly<{
          * endpoint issuing this challenge cannot choose for itself.
          */
         acceptAlternateOrigin?: true;
+        /**
+         * Set only by a key sign-in to the Home Account. A Home without a configured address names no origin,
+         * so its proof is not tied to the address the person selected. Every other purpose needs that tie.
+         */
+        acceptsHomeWithoutAddress?: true;
 }>;
 
 function admitChallengeSigningFacts(params: AccountChallengeParams) {
@@ -70,7 +53,11 @@ function admitChallengeSigningFacts(params: AccountChallengeParams) {
     if (params.challenge.audience.serverIdentityId !== params.expectedAudience.serverIdentityId) {
         throw createHomeIdentityMismatchFailure();
     }
-    if (
+    if (params.challenge.audience.origin === null) {
+        if (params.acceptsHomeWithoutAddress !== true) {
+            throw createKeySignInUnavailableFailure('Authentication failed: this Home has no configured address.');
+        }
+    } else if (
         params.acceptAlternateOrigin !== true
         && params.challenge.audience.origin !== params.expectedAudience.origin
     ) {

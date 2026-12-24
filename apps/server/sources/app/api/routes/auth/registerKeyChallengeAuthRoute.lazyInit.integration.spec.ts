@@ -1,4 +1,4 @@
-import { createKeyChallengeProofSigningInputV3 } from "@happier-dev/protocol/auth/keyChallenge";
+import type { HomeSignInKeyChallengeIssueResponse } from "@happier-dev/protocol/auth/keyChallenge";
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
@@ -8,10 +8,10 @@ import tweetnacl from "tweetnacl";
 import crypto from "node:crypto";
 import {
     signAccountContentKeyBindingV1,
-    createExpectedAccountKeyChallengeSigningInputV1,
 } from "@happier-dev/protocol";
 
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { createHomeKeySignIn, signHomeKeyChallenge } from "@/testkit/homeKeySignIn";
 import { registerKeyChallengeAuthRoute } from "./registerKeyChallengeAuthRoute";
 import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
@@ -46,88 +46,10 @@ function createContentKeyBinding(
     });
 }
 
-function createExpectedAccountLoginPayload(params: Readonly<{
-    signing: tweetnacl.SignKeyPair;
-    contentPublicKey: Uint8Array;
-    contentPublicKeySig: Uint8Array;
-    expectedAccountId: string;
-}>): Readonly<Record<string, string>> {
-    const challenge = new Uint8Array(crypto.randomBytes(32));
-    const signingInput =
-        createExpectedAccountKeyChallengeSigningInputV1({
-            challenge,
-            expectedAccountId: params.expectedAccountId,
-        });
-    return {
-        publicKey: privacyKit.encodeBase64(
-            ownedBytes(params.signing.publicKey),
-        ),
-        challenge: privacyKit.encodeBase64(challenge),
-        signature: privacyKit.encodeBase64(
-            ownedBytes(
-                tweetnacl.sign.detached(
-                    signingInput,
-                    ownedBytes(
-                        params.signing.secretKey,
-                    ),
-                ),
-            ),
-        ),
-        contentPublicKey:
-            privacyKit.encodeBase64(
-                ownedBytes(params.contentPublicKey),
-            ),
-        contentPublicKeySig:
-            privacyKit.encodeBase64(
-                ownedBytes(params.contentPublicKeySig),
-            ),
-        expectedAccountId: params.expectedAccountId,
-    };
-}
-
-type KeyChallengeV2IssueResponse = Readonly<{
-    challengeId: string;
-    nonce: string;
-    issuedAt: string;
-    expiresAt: string;
-    audience: Readonly<{
-        origin: string;
-        serverIdentityId?: string;
-    }>;
-}>;
-
-function createKeyChallengeV2LoginPayload(params: Readonly<{
-    challenge: KeyChallengeV2IssueResponse;
-    signing: tweetnacl.SignKeyPair;
-    requireExistingAccount?: true;
-    expectedAccountId?: string;
-    contentPublicKey?: Uint8Array;
-    contentPublicKeySig?: Uint8Array;
-}>): Readonly<Record<string, string | true>> {
-    return {
-        proofSuite: "ed25519",
-        challengeId: params.challenge.challengeId,
-        publicKey: privacyKit.encodeBase64(ownedBytes(params.signing.publicKey)),
-        signature: privacyKit.encodeBase64(
-            ownedBytes(
-                tweetnacl.sign.detached(
-                createKeyChallengeProofSigningInputV3({
-                    proofSuite: "ed25519", purpose: "account", credentialKind: "account", locator: params.signing.publicKey,
-                    challenge: {
-                        ...params.challenge,
-                        ...(params.expectedAccountId ? { expectedAccountId: params.expectedAccountId } : {}),
-                        ...(params.requireExistingAccount ? { requireExistingAccount: true } : {}),
-                    },
-                }),
-                ownedBytes(params.signing.secretKey),
-                ),
-            ),
-        ),
-        ...(params.requireExistingAccount ? { requireExistingAccount: true } : {}),
-        ...(params.expectedAccountId ? { expectedAccountId: params.expectedAccountId } : {}),
-        ...(params.contentPublicKey ? { contentPublicKey: privacyKit.encodeBase64(ownedBytes(params.contentPublicKey)) } : {}),
-        ...(params.contentPublicKeySig ? { contentPublicKeySig: privacyKit.encodeBase64(ownedBytes(params.contentPublicKeySig)) } : {}),
-    };
+function createKeyChallengeV2LoginPayload({ challenge, ...params }: Parameters<typeof signHomeKeyChallenge>[1] & Readonly<{
+    challenge: HomeSignInKeyChallengeIssueResponse;
+}>) {
+    return signHomeKeyChallenge(challenge, params);
 }
 
 describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
@@ -139,6 +61,8 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             initAuth: false,
             initEncrypt: false,
             initFiles: false,
+            // The process keeps the first identity it reads, so every case shares this one.
+            env: { HAPPIER_SERVER_IDENTITY_ID: "srv_challenge_a" },
         });
     }, 120_000);
 
@@ -157,16 +81,12 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
 
         const kp = tweetnacl.sign.keyPair();
         const contentKey = tweetnacl.box.keyPair();
-        const challenge = crypto.randomBytes(32);
-        const signature = tweetnacl.sign.detached(challenge, kp.secretKey);
 
         const res = await app.inject({
             method: "POST",
             url: "/v1/auth",
             payload: {
-                publicKey: privacyKit.encodeBase64(new Uint8Array(kp.publicKey)),
-                challenge: privacyKit.encodeBase64(new Uint8Array(challenge)),
-                signature: privacyKit.encodeBase64(new Uint8Array(signature)),
+                ...(await createHomeKeySignIn(app, { signing: kp })),
                 contentPublicKey: privacyKit.encodeBase64(ownedBytes(contentKey.publicKey)),
                 contentPublicKeySig: privacyKit.encodeBase64(ownedBytes(createContentKeyBinding(kp.secretKey, contentKey.publicKey))),
             },
@@ -189,8 +109,6 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
 
         const signing = tweetnacl.sign.keyPair();
         const contentKey = tweetnacl.box.keyPair();
-        const challenge = crypto.randomBytes(32);
-        const signature = tweetnacl.sign.detached(challenge, signing.secretKey);
 
         const contentSignature = signAccountContentKeyBindingV1({
             accountSigningSecretKey: signing.secretKey,
@@ -201,9 +119,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             method: "POST",
             url: "/v1/auth",
             payload: {
-                publicKey: privacyKit.encodeBase64(new Uint8Array(signing.publicKey)),
-                challenge: privacyKit.encodeBase64(new Uint8Array(challenge)),
-                signature: privacyKit.encodeBase64(new Uint8Array(signature)),
+                ...(await createHomeKeySignIn(app, { signing })),
                 contentPublicKey: privacyKit.encodeBase64(new Uint8Array(contentKey.publicKey)),
                 contentPublicKeySig: privacyKit.encodeBase64(new Uint8Array(contentSignature)),
             },
@@ -254,16 +170,11 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
         });
 
         const signing = tweetnacl.sign.keyPair();
-        const challenge = crypto.randomBytes(32);
         const response = await app.inject({
             method: "POST",
             url: "/v1/auth",
             payload: {
-                publicKey: privacyKit.encodeBase64(ownedBytes(signing.publicKey)),
-                challenge: privacyKit.encodeBase64(new Uint8Array(challenge)),
-                signature: privacyKit.encodeBase64(ownedBytes(
-                    tweetnacl.sign.detached(challenge, signing.secretKey),
-                )),
+                ...(await createHomeKeySignIn(app, { signing })),
                 admission: { kind: "team_invitation", token: invitationToken },
             },
         });
@@ -306,11 +217,8 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
         try {
             const signing = tweetnacl.sign.keyPair();
             const contentKey = tweetnacl.box.keyPair();
-            const challenge = crypto.randomBytes(32);
             const response = await app.inject({ method: "POST", url: "/v1/auth", payload: {
-                publicKey: privacyKit.encodeBase64(ownedBytes(signing.publicKey)),
-                challenge: privacyKit.encodeBase64(new Uint8Array(challenge)),
-                signature: privacyKit.encodeBase64(ownedBytes(tweetnacl.sign.detached(challenge, signing.secretKey))),
+                ...(await createHomeKeySignIn(app, { signing })),
                 contentPublicKey: privacyKit.encodeBase64(ownedBytes(contentKey.publicKey)),
                 contentPublicKeySig: privacyKit.encodeBase64(ownedBytes(signAccountContentKeyBindingV1({
                     accountSigningSecretKey: signing.secretKey, contentPublicKey: contentKey.publicKey,
@@ -341,16 +249,12 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
         const publicKeyB64 = privacyKit.encodeBase64(new Uint8Array(kp.publicKey));
         const publicKeyHex = privacyKit.encodeHex(new Uint8Array(kp.publicKey));
 
-        const challenge1 = crypto.randomBytes(32);
-        const signature1 = tweetnacl.sign.detached(challenge1, kp.secretKey);
 
         const res1 = await app.inject({
             method: "POST",
             url: "/v1/auth",
             payload: {
-                publicKey: publicKeyB64,
-                challenge: privacyKit.encodeBase64(new Uint8Array(challenge1)),
-                signature: privacyKit.encodeBase64(new Uint8Array(signature1)),
+                ...(await createHomeKeySignIn(app, { signing: kp })),
             },
         });
         expect(res1.statusCode).toBe(400);
@@ -364,15 +268,11 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
 
         await new Promise((resolve) => setTimeout(resolve, 25));
 
-        const challenge2 = crypto.randomBytes(32);
-        const signature2 = tweetnacl.sign.detached(challenge2, kp.secretKey);
         const res2 = await app.inject({
             method: "POST",
             url: "/v1/auth",
             payload: {
-                publicKey: publicKeyB64,
-                challenge: privacyKit.encodeBase64(new Uint8Array(challenge2)),
-                signature: privacyKit.encodeBase64(new Uint8Array(signature2)),
+                ...(await createHomeKeySignIn(app, { signing: kp })),
             },
         });
 
@@ -415,8 +315,6 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             select: { id: true, updatedAt: true },
         });
 
-        const challenge = crypto.randomBytes(32);
-        const signature = tweetnacl.sign.detached(challenge, signing.secretKey);
 
         const replacementSignature = signAccountContentKeyBindingV1({
             accountSigningSecretKey: signing.secretKey,
@@ -426,9 +324,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             method: "POST",
             url: "/v1/auth",
             payload: {
-                publicKey: privacyKit.encodeBase64(new Uint8Array(signing.publicKey)),
-                challenge: privacyKit.encodeBase64(new Uint8Array(challenge)),
-                signature: privacyKit.encodeBase64(new Uint8Array(signature)),
+                ...(await createHomeKeySignIn(app, { signing })),
                 contentPublicKey: privacyKit.encodeBase64(new Uint8Array(replacementContentKey.publicKey)),
                 contentPublicKeySig: privacyKit.encodeBase64(new Uint8Array(replacementSignature)),
             },
@@ -469,8 +365,6 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             },
             select: { id: true },
         });
-        const challenge = crypto.randomBytes(32);
-        const signature = tweetnacl.sign.detached(challenge, signing.secretKey);
 
         const contentSignature = signAccountContentKeyBindingV1({
             accountSigningSecretKey: signing.secretKey,
@@ -481,9 +375,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             method: "POST",
             url: "/v1/auth",
             payload: {
-                publicKey: privacyKit.encodeBase64(new Uint8Array(signing.publicKey)),
-                challenge: privacyKit.encodeBase64(new Uint8Array(challenge)),
-                signature: privacyKit.encodeBase64(new Uint8Array(signature)),
+                ...(await createHomeKeySignIn(app, { signing })),
                 contentPublicKey: privacyKit.encodeBase64(new Uint8Array(contentKey.publicKey)),
                 contentPublicKeySig: privacyKit.encodeBase64(new Uint8Array(contentSignature)),
             },
@@ -526,7 +418,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
         const accountBoundResponse = await app.inject({
             method: "POST",
             url: "/v1/auth",
-            payload: createExpectedAccountLoginPayload({
+            payload: await createHomeKeySignIn(app, {
                 signing,
                 contentPublicKey: contentKey.publicKey,
                 contentPublicKeySig,
@@ -548,16 +440,11 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             contentPublicKeySig: null,
         });
 
-        const challenge = new Uint8Array(crypto.randomBytes(32));
         const response = await app.inject({
             method: "POST",
             url: "/v1/auth",
             payload: {
-                publicKey: privacyKit.encodeBase64(ownedBytes(signing.publicKey)),
-                challenge: privacyKit.encodeBase64(challenge),
-                signature: privacyKit.encodeBase64(ownedBytes(
-                    tweetnacl.sign.detached(challenge, ownedBytes(signing.secretKey)),
-                )),
+                ...(await createHomeKeySignIn(app, { signing })),
                 contentPublicKey: privacyKit.encodeBase64(
                     ownedBytes(contentKey.publicKey),
                 ),
@@ -627,25 +514,8 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
                 contentPublicKeySig: true,
             },
         });
-        const challenge =
-            new Uint8Array(crypto.randomBytes(32));
         const ordinaryPayload = {
-            publicKey:
-                privacyKit.encodeBase64(
-                    ownedBytes(signing.publicKey),
-                ),
-            challenge:
-                privacyKit.encodeBase64(challenge),
-            signature: privacyKit.encodeBase64(
-                ownedBytes(
-                    tweetnacl.sign.detached(
-                        challenge,
-                        ownedBytes(
-                            signing.secretKey,
-                        ),
-                    ),
-                ),
-            ),
+            ...(await createHomeKeySignIn(app, { signing })),
             contentPublicKey:
                 privacyKit.encodeBase64(
                     ownedBytes(
@@ -664,7 +534,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
 
         for (const payload of [
             ordinaryPayload,
-            createExpectedAccountLoginPayload({
+            await createHomeKeySignIn(app, {
                 signing,
                 contentPublicKey:
                     contentKey.publicKey,
@@ -726,25 +596,12 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             },
             select: { id: true },
         });
-        const challenge = crypto.randomBytes(32);
-        const signature = tweetnacl.sign.detached(
-            challenge,
-            signing.secretKey,
-        );
 
         const response = await app.inject({
             method: "POST",
             url: "/v1/auth",
             payload: {
-                publicKey: privacyKit.encodeBase64(
-                    new Uint8Array(signing.publicKey),
-                ),
-                challenge: privacyKit.encodeBase64(
-                    new Uint8Array(challenge),
-                ),
-                signature: privacyKit.encodeBase64(
-                    new Uint8Array(signature),
-                ),
+                ...(await createHomeKeySignIn(app, { signing })),
                 contentPublicKey: privacyKit.encodeBase64(
                     new Uint8Array(contentKey.publicKey),
                 ),
@@ -790,7 +647,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
         const response = await app.inject({
             method: "POST",
             url: "/v1/auth",
-            payload: createExpectedAccountLoginPayload({
+            payload: await createHomeKeySignIn(app, {
                 signing,
                 contentPublicKey: contentKey.publicKey,
                 contentPublicKeySig,
@@ -838,7 +695,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
                 contentPublicKeySig: true,
             },
         });
-        const payload = createExpectedAccountLoginPayload({
+        const payload = await createHomeKeySignIn(app, {
             signing,
             contentPublicKey: contentKey.publicKey,
             contentPublicKeySig,
@@ -888,7 +745,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             contentPublicKey: new Uint8Array(contentKey.publicKey),
             contentPublicKeySig: new Uint8Array(contentPublicKeySig),
         } });
-        const payload = createExpectedAccountLoginPayload({
+        const payload = await createHomeKeySignIn(app, {
             signing, contentPublicKey: contentKey.publicKey, contentPublicKeySig, expectedAccountId: account.id,
         });
         const badProof = await app.inject({ method: "POST", url: "/v1/auth", payload: {
@@ -946,7 +803,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
         const response = await app.inject({
             method: "POST",
             url: "/v1/auth",
-            payload: createExpectedAccountLoginPayload({
+            payload: await createHomeKeySignIn(app, {
                 signing,
                 contentPublicKey: contentKey.publicKey,
                 contentPublicKeySig,
@@ -1039,20 +896,20 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             );
         // A wrong Account or signing key gets the answer of a failed proof. Only the proven key learns that the content key is wrong.
         const requests = [
-            createExpectedAccountLoginPayload({
+            await createHomeKeySignIn(app, {
                 signing,
                 contentPublicKey: contentKey.publicKey,
                 contentPublicKeySig,
                 expectedAccountId: `${account.id}-wrong`,
             }),
-            createExpectedAccountLoginPayload({
+            await createHomeKeySignIn(app, {
                 signing,
                 contentPublicKey: replacementContentKey.publicKey,
                 contentPublicKeySig:
                     replacementContentPublicKeySig,
                 expectedAccountId: account.id,
             }),
-            createExpectedAccountLoginPayload({
+            await createHomeKeySignIn(app, {
                 signing: wrongSigning,
                 contentPublicKey:
                     wrongSigningContentKey.publicKey,
@@ -1061,7 +918,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
                 expectedAccountId: account.id,
             }),
             {
-                ...createExpectedAccountLoginPayload({
+                ...await createHomeKeySignIn(app, {
                     signing,
                     contentPublicKey: contentKey.publicKey,
                     contentPublicKeySig,
@@ -1125,8 +982,8 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
         const account = await db.account.create({
             data: { publicKey: privacyKit.encodeHex(ownedBytes(signing.publicKey)), encryptionMode: "plain" },
         });
-        const redeem = (key: typeof signing) => app.inject({ method: "POST", url: "/v1/auth",
-            payload: createExpectedAccountLoginPayload({
+        const redeem = async (key: typeof signing) => await app.inject({ method: "POST", url: "/v1/auth",
+            payload: await createHomeKeySignIn(app, {
                 signing: key, contentPublicKey: contentKey.publicKey,
                 contentPublicKeySig: createContentKeyBinding(key.secretKey, contentKey.publicKey),
                 expectedAccountId: account.id,
@@ -1144,28 +1001,106 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
         harness.resetEnv();
     });
 
-    it("refuses v2 challenge issuance rather than deriving its audience from Host", async () => {
-        harness.resetEnv({
-            HAPPIER_PUBLIC_SERVER_URL: "",
-        });
+    it("names no address in the challenge of a Home without one, and takes nothing from Host", async () => {
+        harness.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: "" });
         const app = createTestApp();
         registerKeyChallengeAuthRoute(app);
         await app.ready();
+        try {
+            const headers = { host: "attacker.example.test" };
+            const issued = await app.inject({ method: "POST", url: "/v1/auth/challenge", headers, payload: {} });
+            expect(issued.statusCode, issued.body).toBe(200);
+            const challenge = issued.json() as HomeSignInKeyChallengeIssueResponse;
+            expect(challenge.audience).toEqual({ origin: null, serverIdentityId: "srv_challenge_a" });
 
-        const response = await app.inject({
-            method: "POST",
-            url: "/v1/auth/challenge",
-            headers: { host: "attacker.example.test" },
-            payload: {},
-        });
+            const signing = tweetnacl.sign.keyPair();
+            const contentKey = tweetnacl.box.keyPair();
+            const payload = createKeyChallengeV2LoginPayload({ challenge, signing, contentPublicKey: contentKey.publicKey,
+                contentPublicKeySig: createContentKeyBinding(signing.secretKey, contentKey.publicKey) });
+            const first = await app.inject({ method: "POST", url: "/v1/auth", headers, payload });
+            expect(first.statusCode, first.body).toBe(200);
+            expect(first.json()).toEqual({ success: true, token: expect.any(String) });
+            const replay = await app.inject({ method: "POST", url: "/v1/auth", headers, payload });
+            expect(replay.statusCode).toBe(401);
+        } finally {
+            await app.close();
+            harness.resetEnv();
+        }
+    });
 
-        expect(response.statusCode).toBe(503);
-        expect(response.json()).toEqual({
-            error: "key_challenge_v2_unavailable",
-        });
+    it.each([
+        { purpose: "the Account directory", url: "/v1/auth/account-directory/challenge", payload: {} },
+        { purpose: "a certificate enrollment", url: "/v1/auth/challenge",
+            payload: { continuation: { kind: "mtls_account_enrollment", digest: "A".repeat(43) } } },
+        { purpose: "a recovery-key replacement", url: "/v1/auth/challenge",
+            payload: { continuation: { kind: "account_recovery_rotation", digest: "A".repeat(43) } } },
+    ])("issues no challenge for $purpose on a Home without an address", async ({ url, payload }) => {
+        harness.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: "" });
+        const app = createTestApp();
+        registerKeyChallengeAuthRoute(app);
+        await app.ready();
+        try {
+            const response = await app.inject({ method: "POST", url, payload });
+            expect(response.statusCode).toBe(503);
+            expect(response.json()).toEqual({ error: "key_challenge_v2_unavailable" });
+        } finally {
+            await app.close();
+            harness.resetEnv();
+        }
+    });
 
-        await app.close();
-        harness.resetEnv();
+    it.each([
+        { name: "a Home with an address refuses a proof signed for no address",
+            issuedAt: "https://server-a.example.test", signedFor: null },
+        { name: "a Home without an address refuses a proof signed for an address",
+            issuedAt: "", signedFor: "https://server-a.example.test" },
+    ])("$name", async ({ issuedAt, signedFor }) => {
+        // A dishonest Home passes on this Home's own challenge and changes only the address in it.
+        harness.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: issuedAt });
+        const app = createTestApp();
+        registerKeyChallengeAuthRoute(app);
+        await app.ready();
+        try {
+            const signing = tweetnacl.sign.keyPair();
+            await db.account.create({ data: {
+                publicKey: privacyKit.encodeHex(ownedBytes(signing.publicKey)), encryptionMode: "plain",
+            } });
+            const issued = await app.inject({ method: "POST", url: "/v1/auth/challenge", payload: {} });
+            expect(issued.statusCode, issued.body).toBe(200);
+            const challenge = issued.json() as HomeSignInKeyChallengeIssueResponse;
+            const response = await app.inject({ method: "POST", url: "/v1/auth", payload: createKeyChallengeV2LoginPayload({
+                challenge: { ...challenge, audience: { ...challenge.audience, origin: signedFor } }, signing,
+            }) });
+            expect(response.statusCode, response.body).toBe(401);
+            expect(response.json()).toEqual({ error: "Invalid signature" });
+            // The same challenge with its own address still signs the person in: only the address was wrong.
+            const honest = await app.inject({ method: "POST", url: "/v1/auth",
+                payload: createKeyChallengeV2LoginPayload({ challenge, signing }) });
+            expect(honest.statusCode, honest.body).toBe(200);
+        } finally {
+            await app.close();
+            harness.resetEnv();
+        }
+    });
+
+    it("refuses a challenge issued before the Home got its address", async () => {
+        harness.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: "" });
+        const app = createTestApp();
+        registerKeyChallengeAuthRoute(app);
+        await app.ready();
+        try {
+            const signing = tweetnacl.sign.keyPair();
+            await db.account.create({ data: {
+                publicKey: privacyKit.encodeHex(ownedBytes(signing.publicKey)), encryptionMode: "plain",
+            } });
+            const payload = await createHomeKeySignIn(app, { signing });
+            harness.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: "https://server-a.example.test" });
+            const response = await app.inject({ method: "POST", url: "/v1/auth", payload });
+            expect(response.statusCode).toBe(401);
+        } finally {
+            await app.close();
+            harness.resetEnv();
+        }
     });
 
     it("issues a canonical origin-bound challenge and rejects its same-server replay", async () => {
@@ -1190,7 +1125,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             payload: {},
         });
         expect(issued.statusCode).toBe(200);
-        const challenge = issued.json() as KeyChallengeV2IssueResponse;
+        const challenge = issued.json() as HomeSignInKeyChallengeIssueResponse;
         expect(challenge).toMatchObject({
             challengeId: expect.any(String),
             nonce: expect.any(String),
@@ -1250,7 +1185,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             payload: {},
         });
         expect(issued.statusCode).toBe(200);
-        const challenge = issued.json() as KeyChallengeV2IssueResponse;
+        const challenge = issued.json() as HomeSignInKeyChallengeIssueResponse;
         const unsignedConstraintResponse = await app.inject({
             method: "POST",
             url: "/v1/auth",
@@ -1290,7 +1225,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             method: "POST",
             url: "/v1/auth",
             payload: createKeyChallengeV2LoginPayload({
-                challenge: retryIssued.json() as KeyChallengeV2IssueResponse,
+                challenge: retryIssued.json() as HomeSignInKeyChallengeIssueResponse,
                 signing,
                 requireExistingAccount: true,
             }),
@@ -1340,7 +1275,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             method: "POST",
             url: "/v1/auth",
             payload: createKeyChallengeV2LoginPayload({
-                challenge: existingIssued.json() as KeyChallengeV2IssueResponse,
+                challenge: existingIssued.json() as HomeSignInKeyChallengeIssueResponse,
                 signing,
                 requireExistingAccount: true,
                 contentPublicKey: contentKey.publicKey, contentPublicKeySig,
@@ -1366,7 +1301,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             const renewed = await app.inject({ method: 'POST', url: '/v1/auth',
                 headers: { authorization: `Bearer ${expiredBearer}` },
                 payload: createKeyChallengeV2LoginPayload({
-                    challenge: renewalChallenge.json() as KeyChallengeV2IssueResponse,
+                    challenge: renewalChallenge.json() as HomeSignInKeyChallengeIssueResponse,
                     signing, requireExistingAccount: true,
                     expectedAccountId: account.id,
                     contentPublicKey: contentKey.publicKey, contentPublicKeySig,
@@ -1381,7 +1316,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             const removed = await app.inject({ method: 'POST', url: '/v1/auth',
                 headers: { authorization: `Bearer ${expiredBearer}` },
                 payload: createKeyChallengeV2LoginPayload({
-                    challenge: removedChallenge.json() as KeyChallengeV2IssueResponse,
+                    challenge: removedChallenge.json() as HomeSignInKeyChallengeIssueResponse,
                     signing, requireExistingAccount: true,
                     expectedAccountId: account.id,
                     contentPublicKey: contentKey.publicKey, contentPublicKeySig,
@@ -1421,7 +1356,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
                     url: "/v1/auth",
                     ...(replacement ? { headers: { authorization: `Bearer ${replacement.token}` } } : {}),
                     payload: createKeyChallengeV2LoginPayload({
-                        challenge: issued.json() as KeyChallengeV2IssueResponse,
+                        challenge: issued.json() as HomeSignInKeyChallengeIssueResponse,
                         signing,
                         contentPublicKey,
                         contentPublicKeySig,
@@ -1487,7 +1422,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             } });
             const issued = await app.inject({ method: "POST", url: "/v1/auth/challenge", payload: {} });
             expect(issued.statusCode).toBe(200);
-            const challenge = issued.json() as KeyChallengeV2IssueResponse;
+            const challenge = issued.json() as HomeSignInKeyChallengeIssueResponse;
             await db.keyChallengeV2.update({ where: { id: challenge.challengeId }, data: operation });
             const response = await app.inject({
                 method: "POST", url: "/v1/auth",
@@ -1538,7 +1473,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             method: "POST",
             url: "/v1/auth",
             payload: createKeyChallengeV2LoginPayload({
-                challenge: issued.json() as KeyChallengeV2IssueResponse,
+                challenge: issued.json() as HomeSignInKeyChallengeIssueResponse,
                 signing,
             }),
         });
@@ -1572,7 +1507,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             payload: {},
         });
         expect(issued.statusCode).toBe(200);
-        const challenge = issued.json() as KeyChallengeV2IssueResponse;
+        const challenge = issued.json() as HomeSignInKeyChallengeIssueResponse;
         await db.keyChallengeV2.update({
             where: { id: challenge.challengeId },
             data: { audienceServerIdentityId: null },
@@ -1618,7 +1553,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             payload: {},
         });
         expect(issued.statusCode).toBe(200);
-        const challenge = issued.json() as KeyChallengeV2IssueResponse;
+        const challenge = issued.json() as HomeSignInKeyChallengeIssueResponse;
         const expiresAt = new Date(Date.now() - 1_000);
         await db.keyChallengeV2.update({
             where: { id: challenge.challengeId },
@@ -1666,7 +1601,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
         });
         expect(issued.statusCode).toBe(200);
         const payload = createKeyChallengeV2LoginPayload({
-            challenge: issued.json() as KeyChallengeV2IssueResponse,
+            challenge: issued.json() as HomeSignInKeyChallengeIssueResponse,
             signing,
         });
 

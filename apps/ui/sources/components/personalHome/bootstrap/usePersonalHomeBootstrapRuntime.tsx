@@ -209,7 +209,6 @@ async function probeAnonymousSignupRefused(endpoint: string): Promise<boolean> {
             canonicalServerUrl: endpoint,
             serverIdentityId: endpointSnapshot.serverIdentityId,
             secret: await getRandomBytesAsync(32),
-            requireKeyChallengeV2: true,
         });
         return false;
     } catch (error) {
@@ -486,7 +485,6 @@ export function usePersonalHomeBootstrapRuntime(): PersonalHomeBootstrapRuntime 
                         canonicalServerUrl,
                         serverIdentityId,
                         secret: seed,
-                        requireKeyChallengeV2: true,
                     });
                 },
                 preparePendingBootstrapSeed: async ({ serverUrl, serverIdentityId, allowCreate }) => {

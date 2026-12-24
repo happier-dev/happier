@@ -1173,8 +1173,9 @@ describe("authRoutes (terminal auth request) (integration)", () => {
             method: "POST",
             url: "/v1/auth",
             payload: {
+                proofSuite: "ed25519",
+                challengeId: "not-issued",
                 publicKey: "not-base64!!",
-                challenge: "not-base64!!",
                 signature: "not-base64!!",
             },
         });

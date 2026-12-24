@@ -1,4 +1,4 @@
-import nacl from 'tweetnacl';
+import { signHomeKeyChallenge } from '../../../../../scripts/release/release-assets-e2e/bin/homeKeySignIn.cjs';
 import { fetchWithCredentialRedirectRefusal as fetch } from '@happier-dev/cli-common/homeTarget';
 
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
@@ -458,19 +458,16 @@ function parseBackupSecretKey(formattedKey) {
 
 async function authenticate(serverUrl, devKey) {
     const seed = parseBackupSecretKey(devKey);
-    const pair = nacl.sign.keyPair.fromSeed(seed);
-    const challenge = crypto.getRandomValues(new Uint8Array(32));
-    const signature = nacl.sign.detached(challenge, pair.secretKey);
-
-    const res = await fetch(`${serverUrl}/v1/auth`, {
+    const post = (path, body) => fetch(`${serverUrl}${path}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-            publicKey: Buffer.from(pair.publicKey).toString('base64'),
-            challenge: Buffer.from(challenge).toString('base64'),
-            signature: Buffer.from(signature).toString('base64'),
-        }),
+        body: JSON.stringify(body),
     });
+    const issued = await post('/v1/auth/challenge', {});
+    if (!issued.ok) {
+        throw new Error(`Authentication failed (${issued.status}): ${await issued.text()}`);
+    }
+    const res = await post('/v1/auth', signHomeKeyChallenge(await issued.json(), seed));
 
     if (!res.ok) {
         throw new Error(`Authentication failed (${res.status}): ${await res.text()}`);

@@ -137,7 +137,7 @@ beforeAll(async () => {
     restoreExecutor = await installRealActionExecutorModuleLoader();
     finishLaunchCurtain();
     database = await createLightSqliteHarness({ tempDirPrefix: 'happier-encryption-settings-', initAuth: true, initEncrypt: true, initFiles: true,
-        env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '', HAPPIER_AUTH_REQUIRE_KEY_CHALLENGE_V2: '1',
+        env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '',
             HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1', HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1',
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
             HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'e2ee', HAPPIER_PUBLIC_SERVER_URL: homeUrl, HAPPIER_SERVER_IDENTITY_ID: homeId } });
@@ -192,7 +192,7 @@ async function withCurrentAccount(run: (fixture: Readonly<{
     let token: string;
     try {
         ({ token } = await authGetTokenAtEndpoint({ endpointUrl: homeUrl, serverId: homeId,
-            serverIdentityId: homeId, secret, requireKeyChallengeV2: true }));
+            serverIdentityId: homeId, secret }));
     } finally {
         if (homeDefaultMode === undefined) delete process.env.HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE;
         else process.env.HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE = homeDefaultMode;
@@ -236,7 +236,7 @@ async function withCurrentAccount(run: (fixture: Readonly<{
             const { bytes, locator } = recovery;
             try {
                 const bearer = await authGetTokenAtEndpoint({ endpointUrl: homeUrl, serverId: homeId, serverIdentityId: homeId,
-                    secret: bytes, locator, expectedAccountId: accountId, requireExistingAccount: true, requireKeyChallengeV2: true });
+                    secret: bytes, locator, expectedAccountId: accountId, requireExistingAccount: true });
                 const legacyContentKey = await readOriginalRecoveryContentKey({ request: requestFor(bearer), homeId, accountId,
                     locator, secret: bytes, assertCurrent: () => {} });
                 credentials = withAccountE2eeCustody({ ...bearer, secret: encodeBase64(bytes, 'base64url'),
@@ -288,7 +288,7 @@ it.each(['common alphabet', 'URL-specific alphabet after replacement'] as const)
                     endpointUrl: homeUrl, serverId: scope.serverId, serverIdentityId: homeId,
                     secret: decodeBase64(stored.secret, 'base64url'),
                     ...(stored.recoveryLocator ? { locator: decodeBase64(stored.recoveryLocator, 'base64url') } : {}),
-                    expectedAccountId: scope.accountId, requireExistingAccount: true, requireKeyChallengeV2: true,
+                    expectedAccountId: scope.accountId, requireExistingAccount: true,
                     proofSuite: 'discover',
                 });
                 expect((await serverAuth.verifyToken(control.token))?.userId === scope.accountId).toBe(true);
@@ -552,7 +552,7 @@ it.each(['Account', 'sign-in', 'encryption material'] as const)(
         }, async () => {
             if (change !== 'Account') return;
             const other = await authGetTokenAtEndpoint({ endpointUrl: homeUrl, serverId: homeId, serverIdentityId: homeId,
-                secret: nacl.randomBytes(32), requireKeyChallengeV2: true });
+                secret: nacl.randomBytes(32) });
             otherAccountToken = other.token;
         });
         expect({ reported: observed.alerts.length > 0, renewed: observed.renewed, custody: observed.custody })

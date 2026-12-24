@@ -796,25 +796,31 @@ challenge material:
    - Response:
      `{ "challengeId", "nonce", "issuedAt", "expiresAt", "audience": { "origin", "serverIdentityId" } }`.
    - The challenge is valid for 5 minutes, is bound to the canonical server
-     origin and the server identity, and can be redeemed exactly once. When
-     the server cannot establish its canonical URL or identity it returns
-     `503 { "error": "key_challenge_v2_unavailable" }`.
+     origin and the server identity, and can be redeemed exactly once.
+   - A Home without a configured address says so: `audience.origin` is `null`,
+     never an address taken from the request, Tailscale or saved settings. Only
+     the plain key sign-in to the Home Account gets such a challenge. Without a
+     canonical URL every other purpose, and without a server identity this one
+     too, returns `503 { "error": "key_challenge_v2_unavailable" }`.
 
 2. **Sign** — the client builds the canonical signing input from the issued
-   facts (domain `happier.key-challenge.v2`, `challengeId`, `nonce`,
-   `issuedAt`, `expiresAt`, `audience`, plus `expectedAccountId` when used)
-   and signs it with the account Ed25519 key. The protocol package owns this
-   encoding (`createKeyChallengeV2SigningInput`); clients do not hand-roll it.
+   facts (domain `happier:key-challenge-proof:v3`, `challengeId`, `nonce`,
+   `issuedAt`, `expiresAt`, `audience`, plus `expectedAccountId` when used),
+   the proof suite, the purpose and the Account locator, and signs it with the
+   Account key. The protocol package owns this encoding
+   (`createKeyChallengeProofSigningInputV3`); clients do not hand-roll it.
 
 3. **Redeem** — `POST /v1/auth`
-   - Body: `{ "challengeId", "publicKey", "signature" }` plus the optional
+   - Body: `{ "challengeId", "proofSuite", "publicKey", "signature" }` plus the optional
      `contentPublicKey`/`contentPublicKeySig` pair and `expectedAccountId`
      (base64 strings; the content-key fields are only ever supplied together).
    - The server rebuilds the expected signing input from the stored challenge,
      verifies the signature, enforces expiry, audience, and expected-account
      correspondence, consumes the challenge atomically, and returns
      `{ success, token }`. A challenge that was already redeemed, expired, or
-     issued for a different audience or account fails with `401`.
+     issued for a different audience or account fails with `401`. A body with a
+     `challenge` of the client's own gets
+     `426 { "error": "key_challenge_v2_required" }`.
 
 **Audience trust model.** The server owns the binding: it stores the challenge
 with its own canonical origin and server identity and rebuilds the signing
@@ -838,6 +844,13 @@ proof. What a client refuses depends on what it already knows about the Home:
   any address the Home answers on is accepted, so one Home stays usable over
   LAN, Tailscale, tunnels, port forwards and dev targets.
 - A challenge issued by a *different* server identity is always refused.
+- **A Home without a configured address** issues `audience.origin: null`. The
+  null is part of the signed bytes, so a Home with an address refuses such a
+  proof, and a Home without one refuses a proof that names an address. A client
+  signs it only for first sign-up, the recovery key and the exchange of a stored
+  0.2 sign-in. Nothing in it names the address the person selected, so a
+  dishonest Home could pass on a sign-in to a Home without an address while it
+  happens. Setting `HAPPIER_CANONICAL_SERVER_URL` closes that.
 - Identity pinning itself stays trust-on-first-use in the feature probe, and a
   later identity change for the same address is refused rather than relearned.
 
@@ -852,9 +865,8 @@ issued audience verbatim.
 
 Account Service key login uses the same canonical v2 encoding through the
 dedicated `POST /v1/auth/account-directory/challenge` and
-`POST /v1/auth/account-directory` endpoints. These routes are always v2-only,
-even when ordinary Home compatibility still permits v1, and they mint only the
-restricted `account_directory` credential kind.
+`POST /v1/auth/account-directory` endpoints. These routes need a configured
+canonical URL and mint only the restricted `account_directory` credential kind.
 
 In 0.3 development source, deliberate Directory-purpose key or OAuth authentication
 on a deployment configured with `HAPPIER_AUTH_SIGN_IN_SERVICE_MODE=self` also ensures
@@ -876,10 +888,11 @@ Home bearer alone does not prove E2EE material readiness: clients must read the 
 Home Account's encryption mode and recover missing material before opening encrypted
 content.
 
-Clients do not advertise their challenge version. A client uses v2 only after
-the ready server capability says `capabilities.auth.keyChallenge.v2` is
-present and true. A network, timeout, malformed, or 5xx capability-probe
-failure does not trigger a v1 downgrade.
+A client signs only after the ready server capability says
+`capabilities.auth.keyChallenge.v2` is present and true. After a network,
+timeout, malformed, or 5xx capability-probe failure, and while a Home is still
+starting, it signs nothing and asks the person to try again. A 0.2 Home does not
+offer this challenge, so a current client makes no new key sign-in there.
 
 ### Terminal and account-link auth
 

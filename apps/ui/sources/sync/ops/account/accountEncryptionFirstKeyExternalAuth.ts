@@ -459,7 +459,7 @@ export async function recoverAccountEncryptionFirstKeyRejectedCredential(
                 endpointUrl: target.serverUrl, canonicalServerUrl: target.serverUrl, serverId: target.serverId,
                 ...(serverIdentityId ? { serverIdentityId } : {}),
                 ...acquired.transport, runtimeOrigin: acquired.transport.runtimeOrigin ?? undefined,
-                secret: seed, expectedAccountId: continuation.accountId, requireKeyChallengeV2: true,
+                secret: seed, expectedAccountId: continuation.accountId,
             });
             if (
                 parseToken(token)
@@ -759,7 +759,7 @@ async function isPendingFirstKeyCommitted(recovery: AccountEncryptionFirstKeyRec
                 endpointUrl: target.serverUrl, canonicalServerUrl: target.serverUrl, serverId: target.serverId,
                 ...(serverIdentityId ? { serverIdentityId } : {}),
                 ...acquired.transport, runtimeOrigin: acquired.transport.runtimeOrigin ?? undefined,
-                secret: decodeBase64(state.secret, 'base64url'), requireExistingAccount: true, requireKeyChallengeV2: true,
+                secret: decodeBase64(state.secret, 'base64url'), requireExistingAccount: true,
             });
             return true;
         } catch (error) {

@@ -121,7 +121,7 @@ async function startRotatedMachine() {
     const sourceOptions = home.sourceOptions;
     const login = (secret: Uint8Array, locator?: Uint8Array, expectedAccountId?: string) =>
       authGetTokenAtEndpoint({ endpointUrl: baseUrl, serverId, serverIdentityId: serverId,
-        secret, locator, expectedAccountId, requireKeyChallengeV2: true });
+        secret, locator, expectedAccountId });
     const original = await login(originalSecret);
     let bearer = original.token;
     const request = (path: string, init?: RequestInit) => {

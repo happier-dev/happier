@@ -201,7 +201,6 @@ export const en = {
         AUTH_ANONYMOUS_SIGNUP_ENABLED: "Allow accounts without a sign-in provider",
         AUTH_SIGNUP_PROVIDERS: "Providers allowed to create accounts",
         AUTH_REQUIRED_LOGIN_PROVIDERS: "Required linked sign-in providers",
-        HAPPIER_AUTH_REQUIRE_KEY_CHALLENGE_V2: "Require a Home-issued challenge for key-based sign-in",
         HAPPIER_AUTH_PUBLIC_PROVISION_DENY_METHODS: "Sign-in methods blocked from public account creation",
         HAPPIER_AUTH_PUBLIC_PROVISION_DENY_MODES: "Account types blocked from public account creation",
         HAPPIER_AUTH_PUBLIC_PROVISION_DENY_IP_CLASSES: "Client networks blocked from public account creation",

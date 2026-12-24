@@ -10827,7 +10827,6 @@ const ru: typeof en = {
         AUTH_ANONYMOUS_SIGNUP_ENABLED: "Разрешить аккаунты без провайдера входа",
         AUTH_SIGNUP_PROVIDERS: "Провайдеры, которым разрешено создавать аккаунты",
         AUTH_REQUIRED_LOGIN_PROVIDERS: "Обязательные связанные провайдеры входа",
-        HAPPIER_AUTH_REQUIRE_KEY_CHALLENGE_V2: "Требовать запрос подтверждения от Home при входе по ключу",
         HAPPIER_AUTH_PUBLIC_PROVISION_DENY_METHODS: "Способы входа, запрещённые для публичного создания аккаунтов",
         HAPPIER_AUTH_PUBLIC_PROVISION_DENY_MODES: "Типы аккаунтов, запрещённые для публичного создания",
         HAPPIER_AUTH_PUBLIC_PROVISION_DENY_IP_CLASSES: "Сети клиентов, запрещённые для публичного создания аккаунтов",

@@ -18,6 +18,7 @@ import { inTx } from "@/storage/inTx";
 import { setAccountStatusInTx } from "@/app/home/governance/accountLifecycle";
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import {
+    issueHomeSignInKeyChallengeV2,
     issueKeyChallengeV2,
     issuePasswordMutationKeyChallengeV1,
     consumePasswordMutationKeyChallengeInTx,
@@ -117,6 +118,22 @@ describe("Key Challenge password mutation (real database)", () => {
         expect(await db.keyChallengeV2.findUnique({ where: { id: prepared.challenge.challengeId } }))
             .toMatchObject({ consumedAt: expect.any(Date) });
         expect(await prepared.consume()).toBe(false);
+    });
+
+    it("never applies a mutation through a challenge without an address, even while the Home has none", async () => {
+        const prepared = await prepare();
+        const where = { id: prepared.challenge.challengeId };
+        const homeUrl = process.env.HAPPIER_PUBLIC_SERVER_URL;
+        process.env.HAPPIER_PUBLIC_SERVER_URL = "";
+        try {
+            const signIn = await issueHomeSignInKeyChallengeV2({ expectedAccountId: prepared.account.id, env: process.env });
+            const stored = await db.keyChallengeV2.findUniqueOrThrow({ where: { id: signIn!.challengeId } });
+            await db.keyChallengeV2.update({ where, data: { audienceOrigin: stored.audienceOrigin } });
+            expect(await prepared.consume()).toBe(false);
+            expect(await db.keyChallengeV2.findUnique({ where })).toMatchObject({ consumedAt: null });
+        } finally {
+            process.env.HAPPIER_PUBLIC_SERVER_URL = homeUrl;
+        }
     });
 
     it("rejects a challenge issued for a different Home before consumption", async () => {

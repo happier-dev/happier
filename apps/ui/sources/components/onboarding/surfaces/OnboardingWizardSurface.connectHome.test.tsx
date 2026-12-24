@@ -85,7 +85,6 @@ vi.mock('@/text', async () => {
 const authEntryOptions = {
     authenticationCatalog: { provenance: 'structured', methods: [] },
     authenticationActions: [],
-    keyChallengeV2Available: false,
     authEntryUnavailable: false,
     serverAvailability: 'ready',
     serverUrlForCopy: '',

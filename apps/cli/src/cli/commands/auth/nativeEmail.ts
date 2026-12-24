@@ -12,7 +12,7 @@ import { NATIVE_AUTH_PASSWORD_RESET_SUBMIT_PATH_V1, PlainPasswordResetSubmitResp
 import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
 import { parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
-import { KeyChallengeV2AuthRequestSchema, KeyChallengeV2IssueResponseSchema, canonicalizeKeyChallengeV2AudienceOrigin, createKeyChallengeProofSigningInputV3 } from '@happier-dev/protocol/auth/keyChallenge';
+import { HomeSignInKeyChallengeIssueResponseSchema, KeyChallengeV2AuthRequestSchema, KeyChallengeV2IssueResponseSchema, canonicalizeKeyChallengeV2AudienceOrigin, createKeyChallengeProofSigningInputV3 } from '@happier-dev/protocol/auth/keyChallenge';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -289,7 +289,9 @@ async function redeemNativePasswordChallenge(input: Readonly<{
   expectedAccountId?: string;
   requireExistingAccount?: true;
   credentialKind?: 'account';
-  challenge: import('@happier-dev/protocol').KeyChallengeV2IssueResponse;
+  challenge: import('@happier-dev/protocol').HomeSignInKeyChallengeIssueResponse;
+  /** Only a person's recovery-key sign-in to the Home Account works on a Home without a configured address. */
+  acceptsHomeWithoutAddress?: true;
   proofSuite?: 'ml-dsa-65';
   secret: Uint8Array;
   locator?: Uint8Array;
@@ -299,7 +301,9 @@ async function redeemNativePasswordChallenge(input: Readonly<{
   if (input.challenge.audience.serverIdentityId !== input.captured.serverIdentityId) {
     throw new NativeEmailCommandError('home-identity-mismatch');
   }
-  if (!expectedOrigin || input.challenge.audience.origin !== expectedOrigin) {
+  if (input.challenge.audience.origin === null) {
+    if (!input.acceptsHomeWithoutAddress) throw new NativeEmailCommandError('challenge_unavailable');
+  } else if (!expectedOrigin || input.challenge.audience.origin !== expectedOrigin) {
     throw new NativeEmailCommandError('home-address-mismatch');
   }
   const keyPair = input.locator ? null : tweetnacl.sign.keyPair.fromSeed(input.secret);
@@ -381,7 +385,7 @@ async function issueExistingAccountRecoveryChallenge(input: Readonly<{
     ...(input.signal ? { signal: input.signal } : {}),
   });
   if (issued.status < 200 || issued.status >= 300) throwNativeResponseFailure(issued.data, 'challenge_unavailable', issued.status);
-  const challenge = KeyChallengeV2IssueResponseSchema.parse(issued.data);
+  const challenge = HomeSignInKeyChallengeIssueResponseSchema.parse(issued.data);
   assertStillCaptured(input.captured);
   return challenge;
 }
@@ -393,6 +397,7 @@ type ExistingAccountRecoverySignIn = Readonly<{
   secret: Uint8Array;
   expectedAccountId?: string;
   locator?: Uint8Array;
+  acceptsHomeWithoutAddress?: true;
   signal?: AbortSignal;
 }>;
 
@@ -469,9 +474,10 @@ async function enrollWhileRecoverySecretHeld(input: Readonly<{
   token: string;
   secret: Uint8Array;
   proofSuite?: 'ml-dsa-65';
+  acceptsHomeWithoutAddress?: true;
   signal?: AbortSignal;
 }>): Promise<void> {
-  const { captured, accountId, token, secret, proofSuite, signal } = input;
+  const { captured, accountId, token, secret, proofSuite, acceptsHomeWithoutAddress, signal } = input;
   const { enrollAccountPqWithRecoverySecret } = await import('@/auth/enrollAccountPqFromStoredCredentials');
   await enrollAccountPqWithRecoverySecret({
     accountId,
@@ -488,7 +494,7 @@ async function enrollWhileRecoverySecretHeld(input: Readonly<{
     acquirePresentUserToken: async () => {
       const challenge = await issueExistingAccountRecoveryChallenge({ captured, expectedAccountId: accountId, signal });
       return Buffer.from(await redeemNativePasswordChallenge({
-        captured, challenge, expectedAccountId: accountId, credentialKind: 'account', secret, proofSuite, signal,
+        captured, challenge, expectedAccountId: accountId, credentialKind: 'account', secret, proofSuite, acceptsHomeWithoutAddress, signal,
       }), 'utf8');
     },
   });
@@ -501,6 +507,7 @@ async function authenticateExistingAccountRecoveryProof(input: ExistingAccountRe
     });
     return await redeemNativePasswordChallenge({
       captured, challenge, expectedAccountId: input.expectedAccountId, secret: input.secret, locator: input.locator, requireExistingAccount: true,
+      ...(input.acceptsHomeWithoutAddress ? { acceptsHomeWithoutAddress: true } : {}),
       ...(input.credentialKind ? { credentialKind: input.credentialKind } : {}),
       ...(proofSuite ? { proofSuite } : {}),
       ...(input.signal ? { signal: input.signal } : {}),
@@ -1212,6 +1219,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
             credentialKind: 'account',
             secret: parsed.bytes,
             locator: parsed.locator,
+            acceptsHomeWithoutAddress: true,
             ...(signal ? { signal } : {}),
           }, captured);
         } catch (error) {
@@ -1273,7 +1281,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
               own: { accountId, xWingPublicKey: await deriveAccountXWingDraft11PublicKey(contentRoot) },
             });
           } else if (currentness?.mode === 'e2ee') {
-            await enrollWhileRecoverySecretHeld({ captured, accountId, token, secret: parsed.bytes, proofSuite, signal });
+            await enrollWhileRecoverySecretHeld({ captured, accountId, token, secret: parsed.bytes, proofSuite, acceptsHomeWithoutAddress: true, signal });
           }
         }
         assertStillCaptured(captured);

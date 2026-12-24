@@ -129,7 +129,6 @@ export async function loginEmailPassword(input: EmailPasswordLoginInput): Promis
             secret,
             locator,
             expectedAccountId: unlocked.expectedAccountId,
-            requireKeyChallengeV2: true,
             ...(unlocked.proofSuite ? { proofSuite: unlocked.proofSuite } : {}),
             ...(input.credentialTarget === 'account_directory'
                 // The unlock challenge is Home-purpose; the directory credential is redeemed at
@@ -151,7 +150,6 @@ export async function loginEmailPassword(input: EmailPasswordLoginInput): Promis
                     ...input.target, secret, locator,
                     issuedChallenge: unlocked.challenge,
                     expectedAccountId: unlocked.expectedAccountId,
-                    requireKeyChallengeV2: true,
                     signal: input.signal,
                     isCurrent: input.isCurrent,
                 })

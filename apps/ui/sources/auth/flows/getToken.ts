@@ -1,4 +1,4 @@
-import { authChallenge, authChallengeProofV3 } from './challenge';
+import { authChallengeProofV3 } from './challenge';
 import { createAuthenticationFailure, createHomeIdentityMismatchFailure, createKeySignInUnavailableFailure } from './authenticationFailure';
 import { discoverAccountProofSuite } from './discoverAccountProofSuite';
 import { confirmAlternateIssuedHomeAddress } from './homeAddressTrust';
@@ -12,8 +12,7 @@ import {
 import * as serverHttp from '@/sync/http/client';
 import type { ServerFetch, ServerFetchOptions } from '@/sync/http/client';
 import { bufferResponse } from '@/sync/http/bufferResponse';
-import { canonicalizeKeyChallengeV2AudienceOrigin, KeyChallengeV2IssueResponseSchema, type KeyChallengeAuthRequest, type KeyChallengeProofSuite, type KeyChallengeV2IssueResponse } from '@happier-dev/protocol/auth/keyChallenge';
-import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
+import { canonicalizeKeyChallengeV2AudienceOrigin, HomeSignInKeyChallengeIssueResponseSchema, type HomeSignInKeyChallengeIssueResponse, type KeyChallengeProofSuite, type KeyChallengeV2AuthRequest, type KeyChallengeV2IssueResponse } from '@happier-dev/protocol/auth/keyChallenge';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import type { TeamInvitationAccountAdmissionV1 } from '@happier-dev/protocol/auth/accountAdmission';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
@@ -63,7 +62,7 @@ type AuthTokenCoreParams = Readonly<{
      */
     issuedChallenge?: KeyChallengeV2IssueResponse;
     proofSuite: KeyChallengeProofSuite | 'discover';
-    requireKeyChallengeV2: boolean;
+    acceptsHomeWithoutAddress?: true;
     credentialTarget: AuthCredentialTarget;
     request: AuthRequest;
     probe: () => Promise<ServerFeaturesSnapshot>;
@@ -122,19 +121,11 @@ type RedeemedKeyProof = Readonly<{ homeId: string; suite: KeyChallengeProofSuite
 async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
     credentials: AuthCredentials;
     admittedTeamId?: string | null;
-    proof?: RedeemedKeyProof;
+    proof: RedeemedKeyProof;
 }>> {
     const authPaths = resolveKeyAuthPaths(params.credentialTarget);
     const serverFeaturesSnapshot = await params.probe();
-    const mayUseReleasedV1Fallback =
-        params.credentialTarget === 'ordinary_home'
-        && params.expectedAccountId === undefined
-        && params.expectedServerIdentityId === undefined
-        && !params.requireKeyChallengeV2;
-    // Only a Home that has no feature answer speaks the released v1 proof. A busy or unreachable
-    // Home would refuse that proof as a wrong signature, so the person is asked to try again.
-    if (serverFeaturesSnapshot.status === 'error'
-        || (serverFeaturesSnapshot.status !== 'ready' && !mayUseReleasedV1Fallback)) {
+    if (serverFeaturesSnapshot.status !== 'ready') {
         throw new HappyError(
             'Authentication failed: server capability probe did not return a valid response.',
             true,
@@ -147,126 +138,95 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
             },
         );
     }
-    const readyServerFeaturesSnapshot = serverFeaturesSnapshot.status === 'ready'
-        ? serverFeaturesSnapshot
-        : null;
-    if (readyServerFeaturesSnapshot) {
-        const observedServerIdentityId = readObservedServerIdentityId(
-            readyServerFeaturesSnapshot,
-        );
-        if (
-            params.expectedServerIdentityId
-            && observedServerIdentityId !== params.expectedServerIdentityId
-        ) {
-            // The address now answers as another Home (for example a reset server): the same
-            // refusal as a challenge from another identity, so sign-in names it instead of failing bare.
-            throw createHomeIdentityMismatchFailure();
-        }
-
-        // Newer servers advertise this gate under the feature payload. Older
-        // servers omit it, and omission remains compatible with v1 login.
-        const keyChallengeEnabledRaw = readNestedBoolean(
-            readyServerFeaturesSnapshot.features,
-            ['features', 'auth', 'login', 'keyChallenge', 'enabled'],
-        );
-        if (keyChallengeEnabledRaw === false) {
-            throw createKeySignInUnavailableFailure('Authentication failed: key-challenge login is disabled on this server.');
-        }
-    }
-
-    const supportsKeyChallengeV2 =
-        readyServerFeaturesSnapshot?.features.capabilities.auth.keyChallenge.v2 === true;
-    const requireKeyChallengeV2 =
-        params.requireKeyChallengeV2
-        || params.credentialTarget === 'account_directory'
-        || params.proofSuite === 'ml-dsa-65';
-    if (requireKeyChallengeV2 && !supportsKeyChallengeV2) {
-        const message = 'Authentication failed: key-challenge v2 is required for Account-bound login.';
+    const observedServerIdentityId = readObservedServerIdentityId(serverFeaturesSnapshot);
+    const offersKeyChallenge = serverFeaturesSnapshot.features.capabilities.auth.keyChallenge.v2 === true;
+    const keyLoginDisabled = readNestedBoolean(
+        serverFeaturesSnapshot.features,
+        ['features', 'auth', 'login', 'keyChallenge', 'enabled'],
+    ) === false;
+    if (!offersKeyChallenge && !keyLoginDisabled && !observedServerIdentityId) {
         // A Home that is still starting has no identity yet and can offer this a moment later.
-        if (!readyServerFeaturesSnapshot || !readObservedServerIdentityId(readyServerFeaturesSnapshot)) throw new Error(message);
-        throw createKeySignInUnavailableFailure(message);
+        throw new HappyError('Authentication failed: this Home is still starting.', true, { kind: 'server' });
+    }
+    if (
+        params.expectedServerIdentityId
+        && observedServerIdentityId !== params.expectedServerIdentityId
+    ) {
+        // The address now answers as another Home (for example a reset server): the same
+        // refusal as a challenge from another identity, so sign-in names it instead of failing bare.
+        throw createHomeIdentityMismatchFailure();
+    }
+    if (keyLoginDisabled) {
+        throw createKeySignInUnavailableFailure('Authentication failed: key-challenge login is disabled on this server.');
+    }
+    if (!offersKeyChallenge) {
+        throw createKeySignInUnavailableFailure('Authentication failed: this server does not offer key-challenge login.');
     }
 
-    const prepareBody = async (proofSuite: KeyChallengeProofSuite): Promise<KeyChallengeAuthRequest> => {
-        if (supportsKeyChallengeV2 && readyServerFeaturesSnapshot) {
-            let issuedChallenge = params.issuedChallenge;
-            if (!issuedChallenge) {
-                const issueResponse = await params.request(authPaths.challenge, {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                    },
-                    body: JSON.stringify(
-                        params.expectedAccountId
-                            ? { expectedAccountId: params.expectedAccountId }
-                            : {},
-                    ),
-                }, { includeAuth: false });
-                if (!issueResponse.ok) {
-                    await throwAuthenticationFailure(issueResponse, params.credentialTarget);
-                }
-                let issuePayload: unknown;
-                try {
-                    issuePayload = await issueResponse.json();
-                } catch {
-                    throw new Error('Authentication failed: invalid key-challenge v2 response.');
-                }
-                const parsedIssue = KeyChallengeV2IssueResponseSchema.safeParse(issuePayload);
-                if (!parsedIssue.success) {
-                    throw new Error('Authentication failed: invalid key-challenge v2 response.');
-                }
-                issuedChallenge = parsedIssue.data;
+    const expectedAudience = params.resolveAudience(serverFeaturesSnapshot);
+    const prepareBody = async (proofSuite: KeyChallengeProofSuite): Promise<KeyChallengeV2AuthRequest> => {
+        let issuedChallenge: HomeSignInKeyChallengeIssueResponse | undefined = params.issuedChallenge;
+        if (!issuedChallenge) {
+            const issueResponse = await params.request(authPaths.challenge, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify(
+                    params.expectedAccountId
+                        ? { expectedAccountId: params.expectedAccountId }
+                        : {},
+                ),
+            }, { includeAuth: false });
+            if (!issueResponse.ok) {
+                await throwAuthenticationFailure(issueResponse, params.credentialTarget);
             }
-            const expectedAudience = params.resolveAudience(readyServerFeaturesSnapshot);
-            const acceptAlternateOrigin =
-                issuedChallenge.audience.origin !== expectedAudience.origin
-                && await confirmAlternateIssuedHomeAddress({
-                    issued: issuedChallenge.audience,
-                    expected: expectedAudience,
-                });
-            const challengeInput = {
-                challenge: issuedChallenge,
-                expectedAudience,
-                ...(acceptAlternateOrigin ? { acceptAlternateOrigin: true as const } : {}),
-                ...(params.expectedAccountId ? { expectedAccountId: params.expectedAccountId } : {}),
-                ...(params.requireExistingAccount ? { requireExistingAccount: true as const } : {}),
-            };
-            const credentialKind = params.credentialTarget === 'account_directory' ? 'account_directory' : 'account';
-            const assertion = await authChallengeProofV3(params.secret, {
-                ...challengeInput, proofSuite, purpose: credentialKind, credentialKind, locator: params.locator,
-            });
-            return {
-                proofSuite,
-                challengeId: issuedChallenge.challengeId,
-                signature: encodeBase64(assertion.signature),
-                publicKey: encodeBase64(assertion.publicKey),
-                ...(params.expectedAccountId ? { expectedAccountId: params.expectedAccountId } : {}),
-                ...(params.admission ? { admission: params.admission } : {}),
-                ...(params.termsAcceptance ? { termsAcceptance: params.termsAcceptance } : {}),
-                ...(params.requireExistingAccount ? { requireExistingAccount: true } : {}),
-            };
+            let issuePayload: unknown;
+            try {
+                issuePayload = await issueResponse.json();
+            } catch {
+                throw new Error('Authentication failed: invalid key-challenge v2 response.');
+            }
+            const parsedIssue = HomeSignInKeyChallengeIssueResponseSchema.safeParse(issuePayload);
+            if (!parsedIssue.success) {
+                throw new Error('Authentication failed: invalid key-challenge v2 response.');
+            }
+            issuedChallenge = parsedIssue.data;
         }
-        const assertion = authChallenge(params.secret, params.expectedAccountId
-            ? { expectedAccountId: params.expectedAccountId }
-            : undefined);
+        const { origin, serverIdentityId } = issuedChallenge.audience;
+        const acceptAlternateOrigin =
+            origin !== null
+            && origin !== expectedAudience.origin
+            && await confirmAlternateIssuedHomeAddress({
+                issued: { origin, serverIdentityId },
+                expected: expectedAudience,
+            });
+        const credentialKind = params.credentialTarget === 'account_directory' ? 'account_directory' : 'account';
+        const assertion = await authChallengeProofV3(params.secret, {
+            challenge: issuedChallenge,
+            expectedAudience,
+            ...(acceptAlternateOrigin ? { acceptAlternateOrigin: true as const } : {}),
+            ...(params.acceptsHomeWithoutAddress ? { acceptsHomeWithoutAddress: true as const } : {}),
+            ...(params.expectedAccountId ? { expectedAccountId: params.expectedAccountId } : {}),
+            ...(params.requireExistingAccount ? { requireExistingAccount: true as const } : {}),
+            proofSuite, purpose: credentialKind, credentialKind, locator: params.locator,
+        });
         return {
-            challenge: encodeBase64(assertion.challenge),
+            proofSuite,
+            challengeId: issuedChallenge.challengeId,
             signature: encodeBase64(assertion.signature),
             publicKey: encodeBase64(assertion.publicKey),
             ...(params.expectedAccountId ? { expectedAccountId: params.expectedAccountId } : {}),
             ...(params.admission ? { admission: params.admission } : {}),
             ...(params.termsAcceptance ? { termsAcceptance: params.termsAcceptance } : {}),
+            ...(params.requireExistingAccount ? { requireExistingAccount: true } : {}),
         };
     };
 
-    // A v2 Home can repair a proven 0.2 Account's missing content-key binding
+    // The Home can repair a proven 0.2 Account's missing content-key binding
     // during ordinary secret-key sign-in, even without content-key sharing.
-    // Retain the released v1 feature negotiation for older Homes.
-    const supportsContentKeys = readyServerFeaturesSnapshot
-        ? readServerEnabledBit(readyServerFeaturesSnapshot.features, 'sharing.contentKeys') === true
-        : false;
-    let contentBinding: Pick<KeyChallengeAuthRequest, 'contentPublicKey' | 'contentPublicKeySig'> = {};
-    if (params.locator === undefined && (supportsContentKeys || supportsKeyChallengeV2 || params.expectedAccountId || params.requireExistingAccount)) {
+    let contentBinding: Pick<KeyChallengeV2AuthRequest, 'contentPublicKey' | 'contentPublicKeySig'> = {};
+    if (params.locator === undefined) {
         const contentPublicKey = await deriveContentPublicKey(params.secret);
 
         const signingKeyPair = sodium.crypto_sign_seed_keypair(params.secret);
@@ -278,11 +238,11 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
         contentBinding = { contentPublicKey: encodeBase64(contentPublicKey), contentPublicKeySig: encodeBase64(contentPublicKeySig) };
     }
 
-    const redeem = async (body: KeyChallengeAuthRequest) => await params.request(authPaths.redeem, {
+    const redeem = async (body: KeyChallengeV2AuthRequest) => await params.request(authPaths.redeem, {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
-            ...(supportsKeyChallengeV2 && params.credentialTarget === 'ordinary_home'
+            ...(params.credentialTarget === 'ordinary_home'
                 && params.requireExistingAccount && params.expectedAccountId && params.replacesBearer
                 ? { Authorization: `Bearer ${params.replacesBearer}` }
                 : {}),
@@ -298,7 +258,7 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
         throw createAuthenticationFailure(answer.status, failure, params.credentialTarget);
     };
     const requestedSuite = params.proofSuite === 'discover' ? 'ml-dsa-65' : params.proofSuite;
-    const { result: response, suite } = supportsKeyChallengeV2 && params.proofSuite === 'discover' && !params.issuedChallenge
+    const { result: response, suite } = params.proofSuite === 'discover' && !params.issuedChallenge
         ? await discoverAccountProofSuite({ redeem: redeemProof, isProofRefusal, knownAccountKey: params.expectedAccountId !== undefined })
         : { result: await redeemProof(requestedSuite), suite: requestedSuite };
     if (!response.ok) {
@@ -308,9 +268,7 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
     return {
         credentials: { token: readAuthToken(payload) },
         admittedTeamId: readAdmittedTeamId(payload),
-        ...(supportsKeyChallengeV2 && readyServerFeaturesSnapshot
-            ? { proof: { homeId: params.resolveAudience(readyServerFeaturesSnapshot).serverIdentityId, suite } }
-            : {}),
+        proof: { homeId: expectedAudience.serverIdentityId, suite },
     };
 }
 
@@ -349,7 +307,11 @@ export type AuthGetTokenAtEndpointParams = Readonly<{
     onAdmittedTeam?: (teamId: string | null) => void;
     secret: Uint8Array;
     locator?: Uint8Array;
-    requireKeyChallengeV2: boolean;
+    /**
+     * Also sign in to a Home without a configured address, whose proof names no origin.
+     * Only for the key sign-in to the Home Account: first sign-up, recovery key, stored 0.2 sign-in.
+     */
+    acceptsHomeWithoutAddress?: true;
     /** Selects the dedicated server-controlled restricted mint route. */
     credentialTarget?: 'account_directory';
     /** Reuse the exact ready snapshot already verified during explicit endpoint discovery. */
@@ -359,7 +321,6 @@ export type AuthGetTokenAtEndpointParams = Readonly<{
 function isReusableVerifiedServerFeaturesSnapshot(params: Readonly<{
     snapshot: (ServerFeaturesSnapshot & { status: 'ready' }) | undefined;
     expectedServerIdentityId: string | null;
-    requireKeyChallengeV2: boolean;
 }>): boolean {
     const snapshot = params.snapshot;
     if (!snapshot || snapshot.status !== 'ready') return false;
@@ -372,22 +333,12 @@ function isReusableVerifiedServerFeaturesSnapshot(params: Readonly<{
     if (readNestedBoolean(snapshot.features, ['features', 'auth', 'login', 'keyChallenge', 'enabled']) === false) {
         return false;
     }
-    if (params.requireKeyChallengeV2 && snapshot.features.capabilities.auth.keyChallenge.v2 !== true) {
-        return false;
-    }
-    return true;
+    return snapshot.features.capabilities.auth.keyChallenge.v2 === true;
 }
 
-function isStaleCapabilityAuthFailure(
-    error: unknown,
-    reusedSnapshot: ServerFeaturesSnapshot & { status: 'ready' },
-): boolean {
-    if (!(error instanceof HappyError) || error.code !== undefined) return false;
-    const usedV2 = reusedSnapshot.features.capabilities.auth.keyChallenge.v2 === true;
-    if (usedV2) {
-        return error.status === 404 || error.status === 405 || error.status === 501;
-    }
-    return error.status === 400 || error.status === 404 || error.status === 405 || error.status === 422;
+function isStaleCapabilityAuthFailure(error: unknown): boolean {
+    return error instanceof HappyError && error.code === undefined
+        && (error.status === 404 || error.status === 405 || error.status === 501);
 }
 
 /**
@@ -429,7 +380,6 @@ export async function authGetTokenAtEndpoint(
     const rotated = params.locator !== undefined;
     if (rotated && params.admission) throw new Error('Rotated recovery key requires an existing Account');
     const credentialTarget: AuthCredentialTarget = params.credentialTarget ?? 'ordinary_home';
-    const requireKeyChallengeV2 = rotated || params.requireKeyChallengeV2;
     const proofSuite = rotated ? 'ml-dsa-65'
         : params.proofSuite ?? (!params.issuedChallenge && (params.requireExistingAccount || params.expectedAccountId)
             ? 'discover'
@@ -450,9 +400,6 @@ export async function authGetTokenAtEndpoint(
     const reusableVerifiedSnapshot = isReusableVerifiedServerFeaturesSnapshot({
         snapshot: params.verifiedServerFeaturesSnapshot,
         expectedServerIdentityId,
-        requireKeyChallengeV2: requireKeyChallengeV2
-            || credentialTarget === 'account_directory'
-            || proofSuite === 'ml-dsa-65',
     }) ? params.verifiedServerFeaturesSnapshot : undefined;
     const runAuthCore = (probe: () => Promise<ServerFeaturesSnapshot>) => authGetTokenCore({
         secret: params.secret,
@@ -464,7 +411,7 @@ export async function authGetTokenAtEndpoint(
         ...(expectedServerIdentityId ? { expectedServerIdentityId } : {}),
         ...(params.issuedChallenge ? { issuedChallenge: params.issuedChallenge } : {}),
         proofSuite,
-        requireKeyChallengeV2,
+        ...(params.acceptsHomeWithoutAddress ? { acceptsHomeWithoutAddress: true } : {}),
         credentialTarget,
         request,
         probe,
@@ -489,7 +436,7 @@ export async function authGetTokenAtEndpoint(
                 !params.issuedChallenge
                 && !params.signal?.aborted
                 && params.isCurrent?.() !== false
-                && isStaleCapabilityAuthFailure(error, reusableVerifiedSnapshot);
+                && isStaleCapabilityAuthFailure(error);
             if (!shouldFallbackToLiveProbe) throw error;
             authResult = await runAuthCore(liveProbe);
         }
@@ -499,6 +446,6 @@ export async function authGetTokenAtEndpoint(
     const { credentials, proof, admittedTeamId } = authResult;
     assertCurrent();
     if (admittedTeamId !== undefined) params.onAdmittedTeam?.(admittedTeamId);
-    if (proof) params.onRedeemedKeyProof?.(proof);
+    params.onRedeemedKeyProof?.(proof);
     return credentials;
 }

@@ -36,7 +36,7 @@ export async function rotateAccountRecoveryKeyAndSignIn(input: Readonly<{
     if (!recovered.ok || !recovered.locator) throw new Error('Rotation omitted the tagged recovery backup');
     const { bytes: secret, locator } = recovered;
     bearer = (await authGetTokenAtEndpoint({ endpointUrl: serverUrl, serverId, serverIdentityId: serverId,
-        secret, locator, expectedAccountId: accountId, requireKeyChallengeV2: true })).token;
+        secret, locator, expectedAccountId: accountId })).token;
     const legacyContentKey = await readOriginalRecoveryContentKey({ request, accountId, homeId: serverId, locator, secret, assertCurrent: () => {} });
     const credentials = withAccountE2eeCustody({ token: bearer, secret: encodeBase64(secret, 'base64url'),
         recoveryLocator: encodeBase64(locator, 'base64url'), legacyContentKey }, 'active');
@@ -53,7 +53,7 @@ export async function recoverHistoricalAccountAndOpenSession(input: Readonly<{
     const previousAccountId = parseToken(input.previousToken);
     let homeId: string | undefined;
     const authenticated = await authGetTokenAtEndpoint({
-        ...target, secret: input.recoverySecret, requireExistingAccount: true, requireKeyChallengeV2: true,
+        ...target, secret: input.recoverySecret, requireExistingAccount: true,
         proofSuite: 'discover', onRedeemedKeyProof: proof => { homeId = proof.homeId; },
     });
     const accountId = parseToken(authenticated.token);

@@ -6,24 +6,6 @@ import { readServerConfig, readServerConfigRaw } from '@happier-dev/protocol/ser
 
 export type AuthOffboardingMode = "per-request-cache";
 
-export type AuthKeyChallengeV2Policy = Readonly<{
-    ordinaryHomeRequired: boolean;
-}>;
-
-export function resolveAuthKeyChallengeV2Policy(
-    env: NodeJS.ProcessEnv,
-): AuthKeyChallengeV2Policy {
-    return Object.freeze({
-        ordinaryHomeRequired: readServerConfig(env, SERVER_CONFIG.HAPPIER_AUTH_REQUIRE_KEY_CHALLENGE_V2),
-    });
-}
-
-export function resolveAuthKeyChallengeV2Requirement(
-    env: NodeJS.ProcessEnv,
-): boolean {
-    return resolveAuthKeyChallengeV2Policy(env).ordinaryHomeRequired;
-}
-
 export type AuthPolicy = Readonly<{
     anonymousSignupEnabled: boolean;
     signupProviders: readonly string[];

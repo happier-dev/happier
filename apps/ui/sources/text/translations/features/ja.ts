@@ -10745,7 +10745,6 @@ const ja: typeof en = {
         AUTH_ANONYMOUS_SIGNUP_ENABLED: "サインインプロバイダーなしのアカウントを許可",
         AUTH_SIGNUP_PROVIDERS: "アカウントを作成できるプロバイダー",
         AUTH_REQUIRED_LOGIN_PROVIDERS: "連携が必須のサインインプロバイダー",
-        HAPPIER_AUTH_REQUIRE_KEY_CHALLENGE_V2: "鍵によるサインインでHome発行のチャレンジを必須にする",
         HAPPIER_AUTH_PUBLIC_PROVISION_DENY_METHODS: "インターネットからのアカウント作成を禁止するサインイン方法",
         HAPPIER_AUTH_PUBLIC_PROVISION_DENY_MODES: "インターネットからの作成を禁止するアカウントの種類",
         HAPPIER_AUTH_PUBLIC_PROVISION_DENY_IP_CLASSES: "インターネットからのアカウント作成を禁止するクライアントネットワーク",

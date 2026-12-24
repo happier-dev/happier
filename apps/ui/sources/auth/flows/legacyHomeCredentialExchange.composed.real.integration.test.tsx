@@ -190,7 +190,6 @@ async function seedReleasedAccount(homeId: string) {
     serverId: homeId,
     serverIdentityId: homeIdentity,
     secret,
-    requireKeyChallengeV2: true,
   });
   const accountId = parseToken(current.token);
   // The Account is from before the upgrade: this Home still accepts its unrecorded sign-ins.
@@ -355,7 +354,7 @@ it('renews an unenrolled Account without replacing its sign-in', async () => {
   const secret = new Uint8Array(32).fill(44);
   const target = { serverId: home.id, serverIdentityId: homeIdentity };
   const current = await authGetTokenAtEndpoint({
-    ...target, endpointUrl: homeUrl, secret, requireKeyChallengeV2: true,
+    ...target, endpointUrl: homeUrl, secret,
   });
   const credentials = { token: current.token, secret: encodeBase64(secret, 'base64url') };
   expect(await TokenStorage.setCredentialsForServerUrl(homeUrl, { serverId: home.id }, credentials)).toBe(true);
@@ -460,6 +459,31 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
     integrationTimeout,
   );
 
+  it(
+    'exchanges, signs up and signs in with the recovery key on a Home without a configured address',
+    async () => {
+      const home = await focusHome();
+      const released = await seedReleasedAccount(home.id);
+      await admitStoredCredential();
+      database.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: '' });
+      expect(await exchangeLegacyHomeCredentialOnce({ serverUrl: homeUrl, serverId: home.id }, released.credentials)).toBe(true);
+      const stored = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: home.id });
+      expect(parseToken(stored!.token)).toBe(released.accountId);
+
+      const target = { endpointUrl: homeUrl, serverId: home.id, serverIdentityId: homeIdentity, secret: nacl.randomBytes(32) };
+      const signedUp = parseToken((await authGetTokenAtEndpoint({ ...target, acceptsHomeWithoutAddress: true })).token);
+      expect(parseToken((await authGetTokenAtEndpoint({
+        ...target, requireExistingAccount: true, acceptsHomeWithoutAddress: true,
+      })).token)).toBe(signedUp);
+
+      // Any other key sign-in still needs the Home's address.
+      requests.length = 0;
+      await expect(authGetTokenAtEndpoint(target)).rejects.toMatchObject({ code: 'key-sign-in-unavailable' });
+      expect(requests.map(({ path }) => path)).not.toContain('/v1/auth');
+    },
+    integrationTimeout,
+  );
+
   it.each(['this device', 'another device'] as const)(
     'upgrades the 0.2 credential when %s enrolls its Account between the two proofs',
     async (enroller) => {
@@ -547,8 +571,8 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
 
   it.each([
     [
-      'a Home without key-challenge v2 (0.2-shaped)',
-      { env: { HAPPIER_PUBLIC_SERVER_URL: '' } },
+      'a 0.2 Home, which offers no sign-in challenge',
+      { offersNoChallenge: true },
     ],
     [
       'a Home that disables key-challenge sign-in',
@@ -572,6 +596,13 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
           path === '/v1/auth'
             ? Response.json({ error: 'internal' }, { status: 500 })
             : null;
+      if ('offersNoChallenge' in failure)
+        intercept = async (path) => {
+          if (path !== '/v1/features') return null;
+          const features = (await app.inject({ method: 'GET', url: path })).json();
+          features.capabilities.auth.keyChallenge.v2 = false;
+          return Response.json(features);
+        };
       if ('offline' in failure)
         intercept = () => {
           throw new TypeError('Failed to fetch');

@@ -962,7 +962,6 @@ describe('first Account key external auth', () => {
                 expectedAccountId: fixture.accountId,
                 endpointUrl: 'https://server.example.test',
                 serverId: 'server-a',
-                requireKeyChallengeV2: true,
             }),
         );
         expect(persistCredentials).toHaveBeenCalledWith(

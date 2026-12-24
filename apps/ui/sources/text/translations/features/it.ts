@@ -10796,7 +10796,6 @@ const it: typeof en = {
         AUTH_ANONYMOUS_SIGNUP_ENABLED: "Consenti account senza provider di accesso",
         AUTH_SIGNUP_PROVIDERS: "Provider che possono creare account",
         AUTH_REQUIRED_LOGIN_PROVIDERS: "Provider di accesso collegati obbligatori",
-        HAPPIER_AUTH_REQUIRE_KEY_CHALLENGE_V2: "Richiedi una verifica dell’Home per l’accesso con chiave",
         HAPPIER_AUTH_PUBLIC_PROVISION_DENY_METHODS: "Metodi di accesso bloccati per la creazione pubblica di account",
         HAPPIER_AUTH_PUBLIC_PROVISION_DENY_MODES: "Tipi di account bloccati per la creazione pubblica di account",
         HAPPIER_AUTH_PUBLIC_PROVISION_DENY_IP_CLASSES: "Reti client bloccate per la creazione pubblica di account",

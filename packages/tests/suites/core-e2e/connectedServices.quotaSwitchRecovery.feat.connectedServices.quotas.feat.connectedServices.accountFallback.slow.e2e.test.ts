@@ -10,7 +10,7 @@ import {
   type ConnectedServiceId,
 } from '@happier-dev/protocol';
 
-import { createTestAuth } from '../../src/testkit/auth';
+import { createTestAuth, redeemTestHomeKey } from '../../src/testkit/auth';
 import {
   createQualifiedConnectedAccountGroup,
   fetchQualifiedConnectedAccountGroup,
@@ -37,29 +37,15 @@ function asRecord(value: unknown): UnknownRecord | null {
 }
 
 function createReusableKeyChallengeAuth() {
-  const kp = tweetnacl.sign.keyPair();
-  const publicKey = Uint8Array.from(kp.publicKey);
-  const secretKey = Uint8Array.from(kp.secretKey);
+  const seed = Uint8Array.from(randomBytes(32));
+  const publicKeyBase64 = privacyKit.encodeBase64(Uint8Array.from(tweetnacl.sign.keyPair.fromSeed(seed).publicKey));
 
   return async (baseUrl: string): Promise<{ token: string; publicKeyBase64: string }> => {
-    const challenge = Uint8Array.from(randomBytes(32));
-    const signature = Uint8Array.from(tweetnacl.sign.detached(challenge, secretKey));
-    const body = {
-      publicKey: privacyKit.encodeBase64(publicKey),
-      challenge: privacyKit.encodeBase64(challenge),
-      signature: privacyKit.encodeBase64(signature),
-    };
-
-    const response = await fetchJson<{ token?: string }>(`${baseUrl}/v1/auth`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-      timeoutMs: 15_000,
-    });
+    const response = await redeemTestHomeKey(baseUrl, seed);
     if (response.status !== 200 || typeof response.data?.token !== 'string' || response.data.token.length === 0) {
       throw new Error(`Failed to mint reusable key-challenge auth token (status=${response.status})`);
     }
-    return { token: response.data.token, publicKeyBase64: body.publicKey };
+    return { token: response.data.token, publicKeyBase64 };
   };
 }
 

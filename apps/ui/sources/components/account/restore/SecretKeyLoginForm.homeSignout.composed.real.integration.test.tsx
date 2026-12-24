@@ -63,7 +63,7 @@ const integrationTimeout = 120_000;
 
 beforeAll(async () => {
     database = await createLightSqliteHarness({ tempDirPrefix: 'happier-r36-restore-', initAuth: true, initEncrypt: true, initFiles: true,
-        env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '', HAPPIER_AUTH_REQUIRE_KEY_CHALLENGE_V2: '1',
+        env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '',
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
             HAPPIER_PUBLIC_SERVER_URL: homeUrl, HAPPIER_SERVER_IDENTITY_ID: homeIdentity } });
     app = createAuthenticatedTestApp({ authentication: 'real' });
@@ -134,7 +134,7 @@ it.each([
     const secret = nacl.randomBytes(32);
     const restoredKey = encodeBase64(secret, 'base64url');
     const issued = await authGetTokenAtEndpoint({ endpointUrl: homeUrl, serverId: home.id,
-        serverIdentityId: homeIdentity, secret, requireKeyChallengeV2: true });
+        serverIdentityId: homeIdentity, secret });
     const originalAccount = await serverAuth.verifyToken(issued.token);
     expect(originalAccount).not.toBeNull();
     const encryption = await Encryption.create(secret);
@@ -275,7 +275,7 @@ it.each([
     const home = await openRestoreHome('e2ee');
     const secret = nacl.randomBytes(32);
     const issued = await authGetTokenAtEndpoint({ endpointUrl: homeUrl, serverId: home.id,
-        serverIdentityId: homeIdentity, secret, requireKeyChallengeV2: true });
+        serverIdentityId: homeIdentity, secret });
     const account = await serverAuth.verifyToken(issued.token);
     if (!account) throw new Error('Expected the existing Account');
     const predecessorInstallations = Array.from({ length: 299 }, (_, index) =>

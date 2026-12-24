@@ -28,6 +28,7 @@ import { registerPublicShareReadRoutes } from '@/app/api/routes/share/registerPu
 import { registerStoredContentPublicShareRoutes } from '@/app/api/routes/share/registerStoredContentPublicShareRoutes';
 import { db, getDbProviderFromEnv, initDbPostgres } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
+import { createHomeKeySignIn } from '@/testkit/homeKeySignIn';
 
 describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('Account/auth/share coherent read owners', () => {
     const applicationName = `c5-account-readers-${randomUUID()}`;
@@ -438,9 +439,6 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
         const signing = tweetnacl.sign.keyPair();
         const publicKey = new Uint8Array(signing.publicKey);
         await db.account.update({ where: { id: owner.id }, data: { publicKey: privacyKit.encodeHex(publicKey) } });
-        const challenge = new Uint8Array(32).fill(23);
-        const payload = { publicKey: privacyKit.encodeBase64(publicKey), challenge: privacyKit.encodeBase64(challenge),
-            signature: privacyKit.encodeBase64(new Uint8Array(tweetnacl.sign.detached(challenge, signing.secretKey))) };
         const http = app(registerKeyChallengeAuthRoute);
         let release!: () => void;
         const released = new Promise<void>(resolve => { release = resolve; });
@@ -454,7 +452,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
         }, { isolationLevel: 'Serializable' });
         const writerOutcome = Promise.allSettled([writer]);
         const login = async () => {
-            const response = await http.inject({ method: 'POST', url: '/v1/auth', payload });
+            const response = await http.inject({ method: 'POST', url: '/v1/auth', payload: await createHomeKeySignIn(http, { signing }) });
             expect(response.statusCode, response.body).toBe(200);
             const token: unknown = response.json().token;
             if (typeof token !== 'string') throw new Error('Key Challenge did not mint a credential');

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { createKeyChallengeIssueFixture } from '@/dev/testkit/fixtures/keyChallengeFixtures';
 import { afterEach, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup, createDeferred, flushHookEffects } from '@/dev/testkit';
 import { installTokenStorageTestIsolation } from '@/auth/storage/tokenStorage.testHelpers';
@@ -54,7 +55,7 @@ it.each(['success', 'refusal', 'leave', 'certificate'] as const)('one First time
             serverIdentity: { serverIdentityId: 'srv_signup_loop' },
             auth: {
                 ...base.capabilities.auth,
-                keyChallenge: { v2: false },
+                keyChallenge: { v2: true },
                 methods: [{ id: 'key_challenge', actions: [{ id: 'provision', enabled: true, mode: 'keyed' }] }],
             },
         },
@@ -77,6 +78,7 @@ it.each(['success', 'refusal', 'leave', 'certificate'] as const)('one First time
             if (!signupStarted) featuresRequestsBeforeSignup.push(usedCertificate ? 'certificate' : 'ordinary');
             return Response.json(features);
         }
+        if (path === '/v1/auth/challenge') return Response.json(createKeyChallengeIssueFixture(profile.serverUrl, 'srv_signup_loop'));
         if (path === '/v1/auth' && init?.method === 'POST') {
             signupStarted = true;
             signupUsedCertificate = usedCertificate;
@@ -146,7 +148,7 @@ it('keeps the entered recovery key when the last-used way moves to the first row
             serverIdentity: { serverIdentityId: identity },
             auth: {
                 ...base.capabilities.auth,
-                keyChallenge: { v2: false },
+                keyChallenge: { v2: true },
                 methods: [
                     { id: 'github', actions: [{ id: 'login', enabled: true, mode: 'keyless' }] },
                     { id: 'key_challenge', actions: [{ id: 'login', enabled: true, mode: 'keyed' }] },
@@ -162,6 +164,7 @@ it('keeps the entered recovery key when the last-used way moves to the first row
         if (url.pathname === '/v1/auth/ping') return Response.json({ ok: true });
         if (url.origin !== origin) return new Response(null, { status: 404 });
         if (url.pathname === '/v1/features') return Response.json(features);
+        if (url.pathname === '/v1/auth/challenge') return Response.json(createKeyChallengeIssueFixture(origin, identity));
         if (url.pathname === '/v1/auth' && init?.method === 'POST') {
             pendingRedemption = true;
             return redeem.promise;

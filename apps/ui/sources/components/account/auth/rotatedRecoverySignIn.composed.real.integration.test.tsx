@@ -149,7 +149,6 @@ beforeAll(async () => {
     env: {
       AUTH_REQUIRED_LOGIN_PROVIDERS: '',
       AUTH_ANONYMOUS_SIGNUP_ENABLED: '1',
-      HAPPIER_AUTH_REQUIRE_KEY_CHALLENGE_V2: '1',
       HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: '1',
       HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
       HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'e2ee',
@@ -411,7 +410,6 @@ async function createAccountWithReplacedKey() {
     serverId: homeId,
     serverIdentityId: homeId,
     secret,
-    requireKeyChallengeV2: true,
   });
   const credentials: AuthCredentials = {
     token: bearer.token,

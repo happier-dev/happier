@@ -261,7 +261,7 @@ async function completeMaterial(input: AccountPostAuthInput, homeServerIdentityI
                             serverIdentityId: homeServerIdentityId, serverId: homeServerIdentityId,
                             ...homeTransportFields(transport),
                             expectedAccountId: parseToken(credentials.token),
-                            secret, ...(locator ? { locator } : {}), requireKeyChallengeV2: true, signal: input.signal,
+                            secret, ...(locator ? { locator } : {}), signal: input.signal,
                         });
                         if (shouldCancel()) return stopped(input);
                         if (parseToken(recovered.token) !== parseToken(credentials.token)) {

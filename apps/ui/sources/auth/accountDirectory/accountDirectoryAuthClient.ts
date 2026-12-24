@@ -635,7 +635,6 @@ export const accountDirectoryAuthClient = {
                 ...target,
                 secret: input.secret,
                 ...(input.locator ? { locator: input.locator } : {}),
-                requireKeyChallengeV2: true,
                 verifiedServerFeaturesSnapshot: input.verifiedServerFeaturesSnapshot,
                 signal: input.signal,
             };

@@ -4,7 +4,7 @@
 const { randomBytes } = require('node:crypto');
 const { mkdirSync, writeFileSync, chmodSync } = require('node:fs');
 const { join } = require('node:path');
-const { generateKeyPairSync, sign } = require('node:crypto');
+const { signHomeKeyChallenge } = require('./homeKeySignIn.cjs');
 
 function argvValue(args, name) {
   const idx = args.indexOf(name);
@@ -30,20 +30,6 @@ function normalizeUrl(raw) {
   } catch {
     return '';
   }
-}
-
-function extractEd25519PublicKeyRawFromSpkiDer(spkiDer) {
-  const buf = Buffer.isBuffer(spkiDer) ? spkiDer : Buffer.from(spkiDer);
-  // Ed25519 SPKI commonly ends with:
-  //   ... 03 21 00 <32 bytes>
-  // where 0x03 = BIT STRING, length 0x21, unused-bits 0x00.
-  const marker = Buffer.from([0x03, 0x21, 0x00]);
-  const idx = buf.lastIndexOf(marker);
-  if (idx === -1) throw new Error('failed to locate SPKI bitstring marker');
-  const start = idx + marker.length;
-  const pk = buf.subarray(start);
-  if (pk.length !== 32) throw new Error(`unexpected ed25519 public key length: ${pk.length}`);
-  return pk;
 }
 
 async function postJson(url, body, headers = {}) {
@@ -83,17 +69,8 @@ async function main() {
   }
 
   // 1) Create an account (anonymous signup) via key-challenge auth.
-  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
-  const spkiDer = publicKey.export({ type: 'spki', format: 'der' });
-  const publicKeyRaw = extractEd25519PublicKeyRawFromSpkiDer(spkiDer);
-  const challenge = randomBytes(32);
-  const signature = sign(null, challenge, privateKey);
-
-  const authRes = await postJson(`${serverUrl}/v1/auth`, {
-    publicKey: publicKeyRaw.toString('base64'),
-    challenge: challenge.toString('base64'),
-    signature: Buffer.from(signature).toString('base64'),
-  });
+  const challenge = await postJson(`${serverUrl}/v1/auth/challenge`, {});
+  const authRes = await postJson(`${serverUrl}/v1/auth`, signHomeKeyChallenge(challenge));
 
   const token = String(authRes?.token ?? '').trim();
   if (!token) {

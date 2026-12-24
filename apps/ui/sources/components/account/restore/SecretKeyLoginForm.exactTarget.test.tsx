@@ -7,6 +7,7 @@ import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createKeyChallengeIssueFixture } from '@/dev/testkit/fixtures/keyChallengeFixtures';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { adoptHomeProfile, getActiveServerId, getActiveServerSnapshot, setActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -27,7 +28,7 @@ import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingD
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
 import { AccountPqEnrollmentMutationRequestV1Schema, verifyAccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
-import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import type { HomeCertificateBindingResolution } from '@/sync/runtime/homeClientCertificates/types';
 
 
@@ -84,8 +85,10 @@ it.each(['focused-unmount', 'exact-unmount', 'exact-retarget'] as const)(
         let requestSignal: AbortSignal | null | undefined;
         boundary.request.mockImplementation(async (_endpoint: string, path: string, init?: RequestInit) => {
             if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({ capabilities: {
+                auth: { keyChallenge: { v2: true } },
                 serverIdentity: { serverIdentityId: identity }, server: { canonicalServerUrl: origin },
             } }));
+            if (path === '/v1/auth/challenge') return Response.json(createKeyChallengeIssueFixture(origin, identity));
             if (path === '/v1/auth') {
                 redemptionStarted = true;
                 requestSignal = init?.signal;
@@ -98,8 +101,7 @@ it.each(['focused-unmount', 'exact-unmount', 'exact-retarget'] as const)(
         const onAuthenticated = vi.fn();
         const onSuccess = vi.fn();
         const target = { endpointUrl: home.serverUrl, canonicalServerUrl: home.serverUrl,
-            serverId: identity, serverIdentityId: identity,
-            requireKeyChallengeV2: false };
+            serverId: identity, serverIdentityId: identity };
         const form = retirement === 'focused-unmount'
             ? <SecretKeyLoginForm onSuccess={onSuccess} />
             : <SecretKeyLoginForm target={target} onAuthenticated={onAuthenticated} />;
@@ -181,7 +183,7 @@ it.each(['plain', 'e2ee', 'plain declined'] as const)('commits exact Home B %s c
     let completed: AuthCredentials | null = null;
     screen = await renderScreen(<AuthProvider initialCredentials={credentialsA}>
         <SecretKeyLoginForm target={{ endpointUrl: homeB.serverUrl, canonicalServerUrl: homeB.serverUrl,
-            serverIdentityId: 'srv_home_b', serverId: 'srv_home_b', expectedAccountId: 'account-b', requireKeyChallengeV2: true }}
+            serverIdentityId: 'srv_home_b', serverId: 'srv_home_b', expectedAccountId: 'account-b' }}
             onAuthenticated={async (credentials) => {
                 expect(await TokenStorage.getCredentialsForServerUrl(homeB.serverUrl, { serverId: 'srv_home_b' })).toEqual(credentials);
                 completed = credentials;
@@ -267,7 +269,7 @@ it.each([
     screen = await renderScreen(<AuthProvider initialCredentials={{ token: fixture.token, secret: key }}>
         {entry === 'welcome' ? <SecretKeyLoginEmbedded /> : (
             <SecretKeyLoginForm target={{ endpointUrl: home.serverUrl, canonicalServerUrl: home.serverUrl,
-                serverIdentityId: identity, serverId: identity, requireKeyChallengeV2: true }}
+                serverIdentityId: identity, serverId: identity }}
                 onAuthenticated={async () => { completed = true; }} />
         )}
     </AuthProvider>);
@@ -336,7 +338,7 @@ it('reopens the original content key after redeeming a tagged backup on the sele
     const onAuthenticated = vi.fn();
     screen = await renderScreen(<AuthProvider initialCredentials={null}>
         <SecretKeyLoginForm target={{ endpointUrl: home.serverUrl, canonicalServerUrl: home.serverUrl,
-            serverId: home.id, serverIdentityId: homeId, requireKeyChallengeV2: true }} onAuthenticated={onAuthenticated} />
+            serverId: home.id, serverIdentityId: homeId }} onAuthenticated={onAuthenticated} />
     </AuthProvider>);
     await act(async () => { screen!.changeTextByTestId('restore-manual-secret-input', formatRecoveryKey(current, locator)); });
     await screen.pressByTestIdAsync('restore-manual-submit');
@@ -373,7 +375,7 @@ it.each([
     const onAuthenticated = vi.fn();
     screen = await renderScreen(<AuthProvider initialCredentials={null}><SecretKeyLoginForm
         target={{ endpointUrl: home.serverUrl, canonicalServerUrl: home.serverUrl, serverId: fixture.home.homeServerIdentityId,
-            serverIdentityId: fixture.home.homeServerIdentityId, requireKeyChallengeV2: true }}
+            serverIdentityId: fixture.home.homeServerIdentityId }}
         onAuthenticated={onAuthenticated} /></AuthProvider>);
     const previous = await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: fixture.home.homeServerIdentityId });
     await act(async () => { screen!.findByTestId('restore-manual-secret-input')!.props.onChangeText('A'.repeat(43)); });
@@ -452,7 +454,7 @@ it.each(['partial', 'unenrolled', 'contradicting'] as const)(
     const onAuthenticated = vi.fn();
     screen = await renderScreen(<AuthProvider initialCredentials={null}><SecretKeyLoginForm
         target={{ endpointUrl: home.serverUrl, canonicalServerUrl: home.serverUrl, serverId: homeId,
-            serverIdentityId: homeId, expectedAccountId: facts.accountId, requireKeyChallengeV2: true }}
+            serverIdentityId: homeId, expectedAccountId: facts.accountId }}
         onAuthenticated={onAuthenticated} /></AuthProvider>);
     await act(async () => { screen!.changeTextByTestId('restore-manual-secret-input', formatRecoveryKey(recoverySecret)); });
     await act(async () => { await screen!.findByTestId('restore-manual-submit')!.props.onPress(); });
@@ -502,7 +504,7 @@ it('refuses an unknown recovery key on a signup-enabled Home and creates an Acco
     const previous = await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: homeId });
     screen = await renderScreen(<AuthProvider initialCredentials={null}><SecretKeyLoginForm
         target={{ endpointUrl: home.serverUrl, canonicalServerUrl: home.serverUrl, serverId: homeId,
-            serverIdentityId: homeId, requireKeyChallengeV2: true }}
+            serverIdentityId: homeId }}
         onAuthenticated={onAuthenticated} /></AuthProvider>);
     await act(async () => { screen!.changeTextByTestId('restore-manual-secret-input', 'A'.repeat(43)); });
     await screen.pressByTestIdAsync('restore-manual-submit');
@@ -541,12 +543,18 @@ it.each([
         descriptorAuthority: 'current_connection_observation',
     });
     await setActiveServerId(home.id, { scope: 'device' });
-    boundary.request.mockImplementation(async (_endpoint: string, path: string) => {
+    boundary.request.mockImplementation(async (_endpoint: string, path: string, init?: RequestInit) => {
         if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({ capabilities: {
+            auth: { keyChallenge: { v2: true } },
             serverIdentity: { serverIdentityId: fixture.home.homeServerIdentityId },
             server: { canonicalServerUrl: home.serverUrl },
         } }));
-        if (path === '/v1/auth') return Response.json({ token: fixture.token });
+        if (path === '/v1/auth/challenge') return Response.json(
+            createKeyChallengeIssueFixture(home.serverUrl, fixture.home.homeServerIdentityId));
+        if (path === '/v1/auth') return JSON.parse(String(init?.body)).proofSuite === 'ml-dsa-65'
+            ? Response.json({ error: 'Invalid signature' }, { status: 401 })
+            : Response.json({ token: fixture.token });
+        if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
         if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
         throw new Error(`Unexpected request: ${path}`);
     });

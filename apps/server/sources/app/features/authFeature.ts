@@ -13,7 +13,6 @@ import {
 import { resolveKeylessAccountsEnabled } from "@/app/features/e2ee/resolveKeylessAccountsEnabled";
 import { resolveKeylessAutoProvisionEligibility } from "@/app/auth/keyless/resolveKeylessAutoProvisionEligibility";
 import { resolveKeylessAccountsAvailability } from "@/app/features/e2ee/resolveKeylessAccountsEnabled";
-import { resolveConfiguredCanonicalServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 import { readCachedServerIdentityIdForHotPath } from "@/app/serverIdentity/serverIdentity";
 import { EMAIL_PASSWORD_AUTH_METHOD_ID } from "@/app/auth/methods/modules/emailPasswordAuthMethodModule";
 
@@ -99,7 +98,6 @@ export function resolveAuthFeature(env: NodeJS.ProcessEnv): FeaturesPayloadDelta
         keyChallengeMethod?.actions?.some((a: any) => a?.id === "login" && a?.enabled === true) === true;
     const keyChallengeV2Available =
         keyChallengeLoginEnabled
-        && resolveConfiguredCanonicalServerUrl(env) !== undefined
         && readCachedServerIdentityIdForHotPath(env) !== null;
 
     const mtlsMethod =

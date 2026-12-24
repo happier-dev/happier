@@ -16,7 +16,6 @@
   {"ruleId": "no-hidden-skip-alias", "filePath": "packages/iroh-native/src/nodeNoPayloadCrossing.test.ts", "signature": "Hidden skip aliases are forbidden in test files."},
   {"ruleId": "no-hidden-skip-alias", "filePath": "packages/plugins/database-workbench/src/mysql.integration.test.ts", "signature": "Hidden skip aliases are forbidden in test files."},
   {"ruleId": "no-hidden-skip-alias", "filePath": "packages/sdk/src/http/undiciHttp.bun.test.ts", "signature": "Hidden skip aliases are forbidden in test files."},
-  {"ruleId": "no-hidden-skip-alias", "filePath": "packages/tests/suites/core-e2e/auth.releasedServerV021.currentUi.slow.e2e.test.ts", "signature": "Hidden skip aliases are forbidden in test files."},
   {"ruleId": "no-hidden-skip-alias", "filePath": "packages/tests/suites/core-e2e/pendingQueue.releasedServerV021.cli.slow.e2e.test.ts", "signature": "Hidden skip aliases are forbidden in test files."},
   {"ruleId": "no-hidden-skip-alias", "filePath": "scripts/testing/runExactTreeSubmission.test.mjs", "signature": "Hidden skip aliases are forbidden in test files."},
   {"ruleId": "no-new-internal-module-mocks", "filePath": "apps/cli/src/agent/acp/runtime/publicSession/createPublicAcpSession.nativeLaunch.test.ts", "signature": "1 internal-module vi.mock call(s), baseline 0; replace internal mocks with composed tests."},

@@ -566,7 +566,6 @@ describe('FO-2a: Welcome verified /v1/features reuse (same Home and while curren
             loginWithCredentials,
             returnTo: '/',
             transport: hook.getCurrent().homeTransport,
-            keyChallengeV2Available: hook.getCurrent().keyChallengeV2Available,
             verifiedServerFeatures: hook.getCurrent().verifiedServerFeatures,
         });
 
@@ -603,7 +602,6 @@ describe('FO-2a: Welcome verified /v1/features reuse (same Home and while curren
             request: createGeneratedKeyRequest(profileB.id),
             loginWithCredentials,
             returnTo: '/',
-            keyChallengeV2Available: true,
             verifiedServerFeatures: homeAVerified,
         });
 
@@ -654,7 +652,6 @@ describe('FO-2a: Welcome verified /v1/features reuse (same Home and while curren
             request: createGeneratedKeyRequest(profileId),
             loginWithCredentials,
             returnTo: '/',
-            keyChallengeV2Available: true,
             verifiedServerFeatures: verified,
         });
         expect(loginWithCredentials).toHaveBeenCalledTimes(1);
@@ -666,7 +663,6 @@ describe('FO-2a: Welcome verified /v1/features reuse (same Home and while curren
             request: createGeneratedKeyRequest(profileId),
             loginWithCredentials,
             returnTo: '/',
-            keyChallengeV2Available: true,
             verifiedServerFeatures: verified,
         });
         expect(featureCalls()).toHaveLength(3);
@@ -737,7 +733,6 @@ describe('FO-2a: Welcome verified /v1/features reuse (same Home and while curren
             request: createGeneratedKeyRequest(profile.id),
             loginWithCredentials,
             returnTo: '/',
-            keyChallengeV2Available: true,
             verifiedServerFeatures: hook.getCurrent().verifiedServerFeatures,
         });
 
@@ -746,10 +741,10 @@ describe('FO-2a: Welcome verified /v1/features reuse (same Home and while curren
         await hook.unmount();
     });
 
-    it('falls back cleanly to a live /v1/features probe when a reused snapshot hits a stale capability mismatch', async () => {
+    it('asks an upgraded Home again when the remembered answer offered no challenge', async () => {
         const homeA = 'https://home-a.example.test';
         let upgradedToV2 = false;
-        network.mockImplementation(async (input, init) => {
+        network.mockImplementation(async (input) => {
             const url = new URL(String(input));
             if (url.pathname === '/health') return json({ status: 'ok' });
             if (url.pathname === '/v1/auth/entry') return new Response('', { status: 404 });
@@ -770,14 +765,7 @@ describe('FO-2a: Welcome verified /v1/features reuse (same Home and while curren
                     audience: { origin: homeA, serverIdentityId: 'srv_home_a' },
                 });
             }
-            if (url.pathname === '/v1/auth') {
-                const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {};
-                if (upgradedToV2 && typeof body.challengeId !== 'string') {
-                    // Upgraded v2-only Home rejects legacy v1 payload shape.
-                    return json({ error: 'v2_challenge_required' }, 400);
-                }
-                return json({ token: bearerFor('acct-upgraded') });
-            }
+            if (url.pathname === '/v1/auth') return json({ token: bearerFor('acct-upgraded') });
             if (url.pathname === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 1 });
             return new Response('', { status: 404 });
         });
@@ -787,19 +775,18 @@ describe('FO-2a: Welcome verified /v1/features reuse (same Home and while curren
         await vi.waitFor(() => expect(hook.getCurrent().serverAvailability).toBe('ready'));
         expect(featureCalls()).toHaveLength(1);
 
-        // Server upgrades from v1 to v2 between Welcome load and clicking Create Account.
+        // The Home is upgraded between Welcome load and clicking Create Account.
         upgradedToV2 = true;
         const loginWithCredentials = vi.fn(async () => ({ kind: 'completed' as const }));
         await executeHomeAuthentication({
             request: createGeneratedKeyRequest(getActiveServerSnapshot().serverId),
             loginWithCredentials,
             returnTo: '/',
-            keyChallengeV2Available: false,
             verifiedServerFeatures: hook.getCurrent().verifiedServerFeatures,
         });
 
         expect(loginWithCredentials).toHaveBeenCalledTimes(1);
-        // 1 initial Welcome probe + 1 fallback live probe after the v1->v2 protocol mismatch.
+        // One initial Welcome probe and one live probe at the click.
         expect(featureCalls()).toHaveLength(2);
         await hook.unmount();
     });
@@ -824,7 +811,6 @@ describe('FO-2a: Welcome verified /v1/features reuse (same Home and while curren
             canonicalServerUrl: homeB,
             serverIdentityId: 'srv_home_b',
             secret: new Uint8Array(32).fill(5),
-            requireKeyChallengeV2: true,
             verifiedServerFeaturesSnapshot: wrongHomeSnapshot,
         });
 
@@ -863,7 +849,6 @@ describe('FO-2a: Welcome verified /v1/features reuse (same Home and while curren
             loginWithCredentials,
             returnTo: '/',
             transport: { runtimeOrigin: originB },
-            keyChallengeV2Available: true,
             verifiedServerFeatures: hook.getCurrent().verifiedServerFeatures,
         });
 
@@ -904,13 +889,12 @@ describe('FO-2a: Welcome verified /v1/features reuse (same Home and while curren
             request: createGeneratedKeyRequest(directProfile.id),
             loginWithCredentials,
             returnTo: '/',
-            keyChallengeV2Available: true,
         });
         expect(loginWithCredentials).toHaveBeenCalledTimes(1);
         expect(featureOrigins()).toEqual([directHome]);
     });
 
-    it('falls back to a live probe on v2->v1 downgrade (404 challenge) but does not retry 403 signup-disabled', async () => {
+    it('asks a downgraded Home again (404 challenge) without signing for it, and does not retry 403 signup-disabled', async () => {
         const homeA = 'https://home-a.example.test';
         let downgraded = false;
         let authPosts = 0;
@@ -960,7 +944,6 @@ describe('FO-2a: Welcome verified /v1/features reuse (same Home and while curren
             request: createGeneratedKeyRequest(getActiveServerSnapshot().serverId),
             loginWithCredentials,
             returnTo: '/',
-            keyChallengeV2Available: false,
             verifiedServerFeatures: verified,
             retryServerCheck,
         });
@@ -968,7 +951,7 @@ describe('FO-2a: Welcome verified /v1/features reuse (same Home and while curren
         expect(retryServerCheck).toHaveBeenCalledTimes(1);
         expect(loginWithCredentials).not.toHaveBeenCalled();
 
-        // v2 -> v1 downgrade (challenge 404) falls back once to live /v1/features and completes v1 auth.
+        // A downgraded Home answers 404 to the challenge: its live answer offers none, so nothing is signed.
         signupDisabled = false;
         downgraded = true;
         const featuresBeforeDowngrade = featureCalls().length;
@@ -976,10 +959,10 @@ describe('FO-2a: Welcome verified /v1/features reuse (same Home and while curren
             request: createGeneratedKeyRequest(getActiveServerSnapshot().serverId),
             loginWithCredentials,
             returnTo: '/',
-            keyChallengeV2Available: false,
             verifiedServerFeatures: verified,
         });
-        expect(loginWithCredentials).toHaveBeenCalledTimes(1);
+        expect(authPosts).toBe(1);
+        expect(loginWithCredentials).not.toHaveBeenCalled();
         expect(featureCalls()).toHaveLength(featuresBeforeDowngrade + 1);
         await hook.unmount();
     });

@@ -52,7 +52,6 @@ type HomeAuthenticationFlowProps = Readonly<{
     actions: readonly HomeAuthenticationAction[];
     transport?: AccountDirectoryAuthTransport;
     verifiedServerFeatures?: ExecuteHomeAuthenticationOptions['verifiedServerFeatures'];
-    keyChallengeV2Available?: boolean;
     returnTo: string;
     /** Optional Team entry context carried into the existing Home OAuth owner. */
     teamAdmission?: ExecuteHomeAuthenticationOptions['teamAdmission'];
@@ -234,7 +233,6 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
             returnTo: props.returnTo,
             transport: props.transport,
             verifiedServerFeatures: props.verifiedServerFeatures,
-            keyChallengeV2Available: props.keyChallengeV2Available,
             accountContinuation: props.accountContinuation,
             teamAdmission: props.teamAdmission,
             signal: cancellation.signal,
@@ -326,7 +324,6 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
                 ...(props.transport?.homeCarrier ? { homeCarrier: props.transport.homeCarrier } : {}),
                 ...(props.transport?.certificateEndpoint ? { certificateEndpoint: props.transport.certificateEndpoint } : {}),
                 signal: cancellation.signal,
-                requireKeyChallengeV2: props.keyChallengeV2Available === true,
                 ...(props.teamAdmission?.invitationToken
                     ? { admission: { kind: 'team_invitation' as const, token: props.teamAdmission.invitationToken } }
                     : {}),

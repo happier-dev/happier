@@ -5,10 +5,9 @@ import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { test, expect, type BrowserContext, type Page } from '@playwright/test';
-import * as privacyKit from 'privacy-kit';
-import tweetnacl from 'tweetnacl';
 import { readHappierCliChoiceSync } from '@happier-dev/cli-common/firstPartyRuntime';
 
+import { redeemTestHomeKey } from '../../src/testkit/auth';
 import { seedCliAuthForServer } from '../../src/testkit/cliAuth';
 import { fetchJson } from '../../src/testkit/http';
 import { fetchMachineIdentities, type MachineIdentityRow } from '../../src/testkit/machineIdentity';
@@ -54,19 +53,7 @@ type SeededAccount = Readonly<{ token: string; secret: Uint8Array; accountId: st
 
 async function createSeededAccount(baseUrl: string): Promise<SeededAccount> {
     const secret = Uint8Array.from(randomBytes(32));
-    const keyPair = tweetnacl.sign.keyPair.fromSeed(secret);
-    const challenge = Uint8Array.from(randomBytes(32));
-    const signature = tweetnacl.sign.detached(challenge, keyPair.secretKey);
-    const auth = await fetchJson<{ token?: string }>(`${baseUrl}/v1/auth`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-            publicKey: privacyKit.encodeBase64(Uint8Array.from(keyPair.publicKey)),
-            challenge: privacyKit.encodeBase64(challenge),
-            signature: privacyKit.encodeBase64(Uint8Array.from(signature)),
-        }),
-        timeoutMs: 15_000,
-    });
+    const auth = await redeemTestHomeKey(baseUrl, secret);
     if (auth.status !== 200 || typeof auth.data?.token !== 'string') throw new Error(`account creation failed (status=${auth.status})`);
     return { token: auth.data.token, secret, accountId: await readAccountId(baseUrl, auth.data.token) };
 }

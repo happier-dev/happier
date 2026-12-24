@@ -241,7 +241,7 @@ it.each([...( ['directory', 'home'] as const).flatMap(journey => (['success', 'c
             __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} } });
         navigation.params = { teamId: 'team-auth-entry', serverId: homeB.id };
         const target = { endpointUrl: homeB.serverUrl, canonicalServerUrl: homeB.serverUrl, addressAnchorUrl: homeB.serverUrl, serverId: homeB.id,
-            serverIdentityId: homeB.serverIdentityId!, requireKeyChallengeV2: true } satisfies EmailPasswordLoginTarget & SecretKeyLoginTarget;
+            serverIdentityId: homeB.serverIdentityId! } satisfies EmailPasswordLoginTarget & SecretKeyLoginTarget;
         secondary = await renderScreen(journey === 'directory'
             ? <AuthenticatedAccountEntryRouteSurface request={{ service: fixture.service, intent: { kind: 'refresh' }, returnTo: '/settings/account' }} routeParams={{}} onExit={() => {}} />
             : <AuthProvider initialCredentials={null}>{journey === 'team' ? <TeamSignInRoute />

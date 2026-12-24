@@ -10685,7 +10685,6 @@ const zhHans: typeof en = {
         AUTH_ANONYMOUS_SIGNUP_ENABLED: "允许无登录提供商的账户",
         AUTH_SIGNUP_PROVIDERS: "允许创建账户的提供商",
         AUTH_REQUIRED_LOGIN_PROVIDERS: "必须关联的登录提供商",
-        HAPPIER_AUTH_REQUIRE_KEY_CHALLENGE_V2: "密钥登录时要求使用Home签发的验证挑战",
         HAPPIER_AUTH_PUBLIC_PROVISION_DENY_METHODS: "禁止公开创建账户的登录方式",
         HAPPIER_AUTH_PUBLIC_PROVISION_DENY_MODES: "禁止公开创建的账户类型",
         HAPPIER_AUTH_PUBLIC_PROVISION_DENY_IP_CLASSES: "禁止公开创建账户的客户端网络",

@@ -70,13 +70,13 @@ type RefusalFixture = Readonly<{
 
 export async function expectColdHomeLaunch(
     destination: 'session' | 'home',
-    connection: 'blocked' | 'reachable' | 'slow' | 'held-settings-machines' | 'dual-carrier' | 'dual-carrier-other-home' | 'dual-carrier-unreadable' | 'token-only-live-opt-in' | 'interrupted-first-key' | 'interrupted-first-key-unanswered' | 'second-tab-key' | 'second-tab-key-revoked' | 'second-tab-home-list' | 'refused-paired' | 'refused-0.2' | 'refused-key' | 'refused-key-request' | 'refused-key-login-off' | 'refused-no-address' | RefusalFixture = 'blocked',
+    connection: 'blocked' | 'reachable' | 'slow' | 'held-settings-machines' | 'dual-carrier' | 'dual-carrier-other-home' | 'dual-carrier-unreadable' | 'token-only-live-opt-in' | 'interrupted-first-key' | 'interrupted-first-key-unanswered' | 'second-tab-key' | 'second-tab-key-revoked' | 'second-tab-home-list' | 'refused-paired' | 'refused-0.2' | 'refused-key' | 'refused-key-request' | 'refused-key-login-off' | 'refused-no-challenge' | RefusalFixture = 'blocked',
 ) {
     const isInterruptedFirstKey = connection === 'interrupted-first-key' || connection === 'interrupted-first-key-unanswered';
     const isSecondTabKey = connection === 'second-tab-key' || connection === 'second-tab-key-revoked';
     const isRefusedKey = connection === 'refused-key' || connection === 'refused-key-request';
     if (connection === 'held-settings-machines' || connection === 'token-only-live-opt-in' || isInterruptedFirstKey || isSecondTabKey || connection === 'second-tab-home-list' || connection === 'refused-paired' || connection === 'refused-0.2'
-        || isRefusedKey || connection === 'refused-key-login-off' || connection === 'refused-no-address') {
+        || isRefusedKey || connection === 'refused-key-login-off' || connection === 'refused-no-challenge') {
         // App boot prepares local draft persistence before rendering the Home composer.
         await import('fake-indexeddb/auto');
         const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
@@ -157,14 +157,14 @@ export async function expectColdHomeLaunch(
             token: createAccountTokenForTests(accountId, { currentAccount: true, signInId: 'paired-device' }), refreshCredential: 'hpr1.paired-device.secret',
             encryption: { publicKey: Buffer.from(tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(7)).publicKey).toString('base64'),
                 machineKey: Buffer.alloc(32, 7).toString('base64') }, custody: 'historical' as const }
-        : { token: isRefusedKey || connection === 'refused-key-login-off' || connection === 'refused-no-address'
+        : { token: isRefusedKey || connection === 'refused-key-login-off' || connection === 'refused-no-challenge'
                 ? createAccountTokenForTests(accountId, { currentAccount: true, signInId: 'recovery-key-device' }) : token,
             secret: Buffer.alloc(32, 7).toString('base64url'),
             ...(typeof connection === 'object' && connection.activeKey ? {} : { custody: 'historical' as const }) };
     const target = destination === 'home' ? { kind: 'home' as const, params: {} }
         : { kind: 'session' as const, params: { id: 'uncached-session' } };
     // This Home offers no sign-in with a recovery key, so a refused one can't be renewed.
-    const keySignInUnavailable = connection === 'refused-key-login-off' || connection === 'refused-no-address';
+    const keySignInUnavailable = connection === 'refused-key-login-off' || connection === 'refused-no-challenge';
     const refusedSignIn = connection === 'refused-paired' || connection === 'refused-0.2' || isRefusedKey || keySignInUnavailable;
     let identityReadStarted = false;
     const carrierAcquisitionStarted = createDeferred<void>();
@@ -837,7 +837,7 @@ export async function expectColdHomeLaunch(
                     await recheck(() => Response.json({ error: 'unauthorized' }, { status: 401 }));
                     await staysOpen('a Home that is still starting');
                     await recheck(() => Response.json({ ok: true }));
-                    publicFeatures = describe(`srv_cold_${connection}`, connection === 'refused-no-address');
+                    publicFeatures = describe(`srv_cold_${connection}`, connection === 'refused-no-challenge');
                 }
                 // Another device revoked this one: the bearer and its renewal are both refused.
                 if (isRefusedKey) {

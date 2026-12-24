@@ -75,11 +75,7 @@ afterEach(() => {
 });
 
 describe('explicit endpoint authentication foundations', () => {
-    it.each([
-        { name: 'identity-pinned (require v2)', serverIdentityId: 'srv_slow_home', requireKeyChallengeV2: true, wire: ['/v1/auth/challenge', '/v1/auth'] },
-        { name: 'identity-pinned (v2 optional)', serverIdentityId: 'srv_slow_home', requireKeyChallengeV2: false, wire: ['/v1/auth/challenge', '/v1/auth'] },
-        { name: 'unbound', serverIdentityId: undefined, requireKeyChallengeV2: false, wire: ['/v1/auth'] },
-    ])('waits for a slow $name endpoint observation before choosing the authentication wire version', async ({ serverIdentityId, requireKeyChallengeV2, wire }) => {
+    it('waits for a slow endpoint observation before asking for a challenge', async () => {
         const { authGetTokenAtEndpoint } = await import('./getToken');
         vi.useFakeTimers();
         const paths: string[] = [];
@@ -88,9 +84,7 @@ describe('explicit endpoint authentication foundations', () => {
             paths.push(new URL(url).pathname);
             if (url.endsWith('/v1/features')) {
                 await new Promise<void>((resolve) => setTimeout(resolve, 1_500));
-                return jsonResponse(serverIdentityId
-                    ? createRootLayoutFeaturesResponse({ capabilities: keyChallengeV2Capabilities(serverIdentityId) })
-                    : { features: {}, capabilities: {} });
+                return jsonResponse(createRootLayoutFeaturesResponse({ capabilities: keyChallengeV2Capabilities('srv_slow_home') }));
             }
             if (url.endsWith('/v1/auth/challenge')) return jsonResponse({
                 challengeId: 'slow-challenge', nonce: 'nonce',
@@ -102,8 +96,8 @@ describe('explicit endpoint authentication foundations', () => {
         });
         let settled = false;
         const result = authGetTokenAtEndpoint({
-            endpointUrl: 'https://slow.example.test', ...(serverIdentityId ? { serverIdentityId } : {}),
-            secret: new Uint8Array(32).fill(7), requireKeyChallengeV2,
+            endpointUrl: 'https://slow.example.test', serverIdentityId: 'srv_slow_home',
+            secret: new Uint8Array(32).fill(7),
         }).then((credentials) => { settled = true; return credentials; }, (error: unknown) => {
             settled = true;
             return error;
@@ -114,11 +108,11 @@ describe('explicit endpoint authentication foundations', () => {
         expect(paths).toEqual(['/v1/features']);
         await vi.advanceTimersByTimeAsync(700);
         await expect(result).resolves.toEqual({ token: 'slow-home-token' });
-        expect(paths).toEqual(['/v1/features', ...wire]);
+        expect(paths).toEqual(['/v1/features', '/v1/auth/challenge', '/v1/auth']);
         const authInit = runtimeFetchMock.mock.calls.find(([input]) => String(input).endsWith('/v1/auth'))?.[1] as RequestInit;
         const authBody = JSON.parse(String(authInit.body)) as Record<string, unknown>;
-        expect(authBody).toHaveProperty(serverIdentityId ? 'challengeId' : 'challenge');
-        expect(authBody).not.toHaveProperty(serverIdentityId ? 'challenge' : 'challengeId');
+        expect(authBody).toHaveProperty('challengeId', 'slow-challenge');
+        expect(authBody).not.toHaveProperty('challenge');
     });
 
     it.each([
@@ -152,7 +146,7 @@ describe('explicit endpoint authentication foundations', () => {
         });
         const credentials = authGetTokenAtEndpoint({
             endpointUrl: 'https://pq.example.test', serverIdentityId: 'srv_pq_home',
-            secret: new Uint8Array(32).fill(54), requireKeyChallengeV2: true, proofSuite: 'discover',
+            secret: new Uint8Array(32).fill(54), proofSuite: 'discover',
         });
         const initial = { proofSuite: 'ml-dsa-65', challengeId: 'pq-challenge-0', signature: expect.stringMatching(/^.{4412}$/) };
         if (shouldRetry) {
@@ -196,7 +190,7 @@ describe('explicit endpoint authentication foundations', () => {
         });
         const result = authGetTokenAtEndpoint({
             endpointUrl: 'https://race.example.test', serverIdentityId: 'srv_race',
-            secret: new Uint8Array(32).fill(7), requireKeyChallengeV2: true, requireExistingAccount: true, proofSuite: 'discover',
+            secret: new Uint8Array(32).fill(7), requireExistingAccount: true, proofSuite: 'discover',
             ...(expectedAccountId ? { expectedAccountId, replacesBearer: 'released-token' } : {}),
         });
         if (refusals.at(-1) === null) await expect(result).resolves.toEqual({ token: 'upgraded-token' });
@@ -223,7 +217,7 @@ describe('explicit endpoint authentication foundations', () => {
         });
         await expect(authGetTokenAtEndpoint({
             endpointUrl: 'https://upgrade.example.test', serverIdentityId: 'srv_upgrade',
-            secret: new Uint8Array(32).fill(7), requireKeyChallengeV2: true,
+            secret: new Uint8Array(32).fill(7),
             expectedAccountId: 'account-a', requireExistingAccount: true, replacesBearer: 'released-token',
         })).resolves.toEqual({ token: 'upgraded-token' });
         expect(authorizations).toEqual(new Map([
@@ -367,7 +361,7 @@ describe('explicit endpoint authentication foundations', () => {
         const { authGetTokenAtEndpoint } = await import('./getToken');
         await expect(authGetTokenAtEndpoint({
             endpointUrl: 'https://home-b.example.test', serverIdentityId: 'srv_home_b',
-            secret: new Uint8Array(32).fill(7), requireKeyChallengeV2: true,
+            secret: new Uint8Array(32).fill(7),
             isCurrent: () => current,
         })).rejects.toMatchObject({ name: 'AbortError' });
         expect(runtimeFetchMock.mock.calls.map(([url]) => String(url))).not.toContain('https://home-b.example.test/v1/auth');
@@ -398,7 +392,6 @@ describe('explicit endpoint authentication foundations', () => {
             canonicalServerUrl: 'https://qr-home.example.test',
             serverIdentityId: 'srv_qr_home',
             secret: new Uint8Array(32).fill(3),
-            requireKeyChallengeV2: true,
         })).resolves.toMatchObject({ token: 'qr-home-token' });
         expect(confirmBoundary).not.toHaveBeenCalled();
     });
@@ -427,7 +420,6 @@ describe('explicit endpoint authentication foundations', () => {
             canonicalServerUrl: 'https://unanchored-home.example.test',
             serverIdentityId: 'srv_unanchored_home',
             secret: new Uint8Array(32).fill(4),
-            requireKeyChallengeV2: true,
         })).rejects.toMatchObject({ kind: 'auth', code: 'home-address-mismatch' });
         expect(confirmBoundary).toHaveBeenCalledTimes(1);
         expect(runtimeFetchMock.mock.calls.map(([url]) => String(url)))
@@ -470,7 +462,6 @@ describe('explicit endpoint authentication foundations', () => {
             canonicalServerUrl: 'https://home-b.example.test/api',
             serverIdentityId: 'srv_home_b',
             secret: new Uint8Array(32).fill(7),
-            requireKeyChallengeV2: true,
             requireExistingAccount: true,
         })).resolves.toEqual({ token: 'home-b-token' });
         expect(runtimeFetchMock.mock.calls.map((call) => String(call[0]))).toEqual([
@@ -518,7 +509,6 @@ describe('explicit endpoint authentication foundations', () => {
             canonicalServerUrl: 'https://home-b.example.test/api',
             serverIdentityId: 'srv_home_b',
             secret: new Uint8Array(32).fill(7),
-            requireKeyChallengeV2: true,
         })).resolves.toEqual({ token: 'home-b-token' });
         const authInit = runtimeFetchMock.mock.calls.find((call) => String(call[0]).endsWith('/v1/auth'))?.[1] as RequestInit;
         expect(JSON.parse(String(authInit.body))).toMatchObject({
@@ -563,7 +553,6 @@ describe('explicit endpoint authentication foundations', () => {
             canonicalServerUrl: 'https://accounts.example.test',
             serverIdentityId: 'srv_directory',
             secret: new Uint8Array(32).fill(9),
-            requireKeyChallengeV2: true,
             credentialTarget: 'account_directory',
         })).resolves.toEqual({ token: 'restricted-directory-token' });
 
@@ -602,7 +591,6 @@ describe('explicit endpoint authentication foundations', () => {
             canonicalServerUrl: 'https://accounts.example.test',
             serverIdentityId: 'srv_directory',
             secret: new Uint8Array(32).fill(9),
-            requireKeyChallengeV2: true,
             credentialTarget: 'account_directory',
             verifiedServerFeaturesSnapshot: {
                 status: 'ready',
@@ -652,7 +640,6 @@ describe('explicit endpoint authentication foundations', () => {
                 createWebSocket: () => ({}),
             },
             secret: new Uint8Array(32).fill(5),
-            requireKeyChallengeV2: true,
         })).resolves.toEqual({ token: 'iroh-home-token' });
 
         expect(carrierRequest.mock.calls.map(([url]) => url)).toEqual([
@@ -663,7 +650,7 @@ describe('explicit endpoint authentication foundations', () => {
         expect(runtimeFetchMock).not.toHaveBeenCalled();
     });
 
-    it.each([true, false])('keeps identity-pinned authentication fail closed when feature discovery is unavailable (require v2: %s)', async (requireKeyChallengeV2) => {
+    it('keeps identity-pinned authentication fail closed when feature discovery is unavailable', async () => {
         runtimeFetchMock.mockRejectedValue(new Error('feature endpoint unavailable'));
 
         const { authGetTokenAtEndpoint } = await import('./getToken');
@@ -672,7 +659,6 @@ describe('explicit endpoint authentication foundations', () => {
             canonicalServerUrl: 'https://home-b.example.test',
             serverIdentityId: 'srv_home_b',
             secret: new Uint8Array(32).fill(7),
-            requireKeyChallengeV2,
         })).rejects.toMatchObject({
             name: 'HappyError',
             canTryAgain: true,
@@ -704,7 +690,6 @@ describe('explicit endpoint authentication foundations', () => {
             endpointUrl: 'https://home-b.example.test',
             serverIdentityId: 'srv_home_b',
             secret: new Uint8Array(32).fill(7),
-            requireKeyChallengeV2: false,
         })).rejects.toMatchObject({
             name: 'HappyError',
             kind: 'auth',
@@ -754,7 +739,7 @@ describe('key-challenge negotiation, typed failures and address trust at an expl
         const call = runtimeFetchMock.mock.calls.find(([input]) => new URL(String(input)).pathname === path);
         return JSON.parse(String((call?.[1] as RequestInit | undefined)?.body)) as Record<string, unknown>;
     }
-    function issuedChallenge(audience: Readonly<{ origin: string; serverIdentityId: string }>): Response {
+    function issuedChallenge(audience: Readonly<{ origin: string | null; serverIdentityId: string }>): Response {
         return jsonResponse({
             challengeId: `challenge-${audience.serverIdentityId}`, nonce: `nonce-${audience.serverIdentityId}`,
             issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
@@ -764,7 +749,7 @@ describe('key-challenge negotiation, typed failures and address trust at an expl
     async function authenticate(params: Partial<AuthGetTokenAtEndpointParams> = {}) {
         const { authGetTokenAtEndpoint } = await import('./getToken');
         return await authGetTokenAtEndpoint({
-            endpointUrl: homeOrigin, secret: new Uint8Array(32).fill(9), requireKeyChallengeV2: false, ...params,
+            endpointUrl: homeOrigin, secret: new Uint8Array(32).fill(9), ...params,
         });
     }
 
@@ -775,43 +760,72 @@ describe('key-challenge negotiation, typed failures and address trust at an expl
     });
 
     it.each([
-        { name: 'has no address to sign for', serverIdentityId: 'srv_named_home', code: 'key-sign-in-unavailable' },
-        { name: 'is still starting and has not named itself', serverIdentityId: null, code: undefined },
-    ])('tells a setting from an outage when a Home $name', async ({ serverIdentityId, code }) => {
+        { name: 'names itself but offers no challenge', serverIdentityId: 'srv_named_home', code: 'key-sign-in-unavailable', canTryAgain: false },
+        { name: 'is still starting and has not named itself', serverIdentityId: null, code: undefined, canTryAgain: true },
+    ])('tells a refusal from an outage when a Home $name', async ({ serverIdentityId, code, canTryAgain }) => {
         serve({ '/v1/features': () => jsonResponse({ features: accountBoundFeatures, capabilities: { serverIdentity: { serverIdentityId } } }) });
-        const failure = await authenticate({ expectedAccountId: 'account-expected', requireKeyChallengeV2: true }).then(() => null, (error: unknown) => error);
-        expect(failure).toBeInstanceOf(Error);
-        expect((failure as { code?: string }).code).toBe(code);
+        await expect(authenticate({ expectedAccountId: 'account-expected' })).rejects.toMatchObject({ name: 'HappyError', code, canTryAgain });
+        expect(requestedPaths()).toEqual(['/v1/features']);
     });
 
-    it.each([
-        {
-            name: 'does not advertise the key-challenge gate (legacy Home)',
-            features: {
-                auth: { recovery: { providerReset: { enabled: false } }, ui: { recoveryKeyReminder: { enabled: true } } },
-                sharing: { contentKeys: { enabled: false } },
-            },
-        },
-        { name: 'enables key-challenge login without the v2 capability', features: keyChallengeEnabled },
-    ])('continues with released v1 login when the Home $name', async ({ features }) => {
+    it('never signs for a Home that offers no challenge', async () => {
         serve({
-            '/v1/features': () => jsonResponse({ features, capabilities: {} }),
-            '/v1/auth': () => jsonResponse({ token: 'released-v1-token' }),
+            '/v1/features': () => jsonResponse({ features: keyChallengeEnabled, capabilities: { serverIdentity: { serverIdentityId: 'srv_older' } } }),
+            '/v1/auth': () => jsonResponse({ token: 'must-not-redeem' }),
         });
-        await expect(authenticate()).resolves.toEqual({ token: 'released-v1-token' });
-        expect(requestedPaths()).toEqual(['/v1/features', '/v1/auth']);
-        expect(requestBody('/v1/auth')).toHaveProperty('challenge');
-        expect(requestBody('/v1/auth')).not.toHaveProperty('challengeId');
+        await expect(authenticate()).rejects.toMatchObject({ code: 'key-sign-in-unavailable' });
+        expect(requestedPaths()).toEqual(['/v1/features']);
     });
 
-    it('refreshes a cached v1 observation of the endpoint before choosing the login assertion', async () => {
-        serve({
-            '/v1/features': () => jsonResponse({ features: keyChallengeEnabled, capabilities: {} }),
-            '/v1/auth': () => jsonResponse({ token: 'released-v1-token' }),
+    describe('a Home without a configured address', () => {
+        const challenge = {
+            challengeId: 'challenge-no-address', nonce: 'nonce-no-address',
+            issuedAt: '2026-08-22T12:00:00.000Z', expiresAt: '2026-08-22T12:05:00.000Z',
+            audience: { origin: null, serverIdentityId: 'srv_no_address' },
+        };
+        const serveWithoutAddress = () => serve({
+            '/v1/features': () => jsonResponse({ features: keyChallengeEnabled, capabilities: keyChallengeV2Capabilities('srv_no_address') }),
+            '/v1/auth/challenge': () => jsonResponse(challenge),
+            '/v1/auth': () => jsonResponse({ token: 'no-address-token' }),
         });
-        await expect(authenticate()).resolves.toEqual({ token: 'released-v1-token' });
+
+        it('signs in to the Home Account with a proof that names no address, without asking', async () => {
+            serveWithoutAddress();
+            await expect(authenticate({ acceptsHomeWithoutAddress: true })).resolves.toEqual({ token: 'no-address-token' });
+            const body = requestBody('/v1/auth');
+            const { createKeyChallengeProofSigningInputV3 } = await import('@happier-dev/protocol/auth/keyChallenge');
+            const { decodeBase64 } = await import('@/encryption/base64');
+            const sodium = (await import('@/encryption/libsodium.lib')).default;
+            const locator = decodeBase64(String(body.publicKey));
+            expect(sodium.crypto_sign_verify_detached(decodeBase64(String(body.signature)),
+                createKeyChallengeProofSigningInputV3({ proofSuite: 'ed25519', purpose: 'account', credentialKind: 'account', locator, challenge }),
+                locator)).toBe(true);
+            expect(confirmBoundary).not.toHaveBeenCalled();
+        });
+
+        it('is refused by every sign-in that did not opt in', async () => {
+            serveWithoutAddress();
+            await expect(authenticate()).rejects.toThrow();
+            expect(requestedPaths()).toEqual(['/v1/features', '/v1/auth/challenge']);
+        });
+
+        it('is refused when it names another Home than the one it announced', async () => {
+            serve({
+                '/v1/features': () => jsonResponse({ features: keyChallengeEnabled, capabilities: keyChallengeV2Capabilities('srv_no_address') }),
+                '/v1/auth/challenge': () => issuedChallenge({ origin: null, serverIdentityId: 'srv_other_home' }),
+                '/v1/auth': () => jsonResponse({ token: 'must-not-redeem' }),
+            });
+            await expect(authenticate({ acceptsHomeWithoutAddress: true })).rejects.toMatchObject({ code: HOME_IDENTITY_MISMATCH_AUTH_CODE });
+            expect(requestedPaths()).not.toContain('/v1/auth');
+        });
+    });
+
+    it('asks an upgraded Home again instead of trusting a cached observation', async () => {
+        serve({
+            '/v1/features': () => jsonResponse({ features: keyChallengeEnabled, capabilities: { serverIdentity: { serverIdentityId: 'srv_upgraded' } } }),
+        });
+        await expect(authenticate()).rejects.toMatchObject({ code: 'key-sign-in-unavailable' });
         runtimeFetchMock.mockClear();
-        // The Home upgraded since the cached observation; login must not sign the released v1 shape.
         serve({
             '/v1/features': () => jsonResponse({ features: keyChallengeEnabled, capabilities: keyChallengeV2Capabilities('srv_upgraded') }),
             '/v1/auth/challenge': () => issuedChallenge({ origin: homeOrigin, serverIdentityId: 'srv_upgraded' }),
@@ -826,23 +840,12 @@ describe('key-challenge negotiation, typed failures and address trust at an expl
     it.each([
         { name: 'cannot be reached', kind: 'network', features: (): Response => { throw new TypeError('network unavailable'); } },
         { name: 'is busy', kind: 'server', features: () => new Response('{}', { status: 429 }) },
-    ])('asks to try again instead of sending an older proof when the Home $name', async ({ features, kind }) => {
+        { name: 'gives an answer that cannot be read', kind: undefined, features: () => new Response('not-json', { headers: { 'Content-Type': 'application/json' } }) },
+        { name: 'has no such answer', kind: undefined, features: () => new Response(null, { status: 404 }) },
+    ])('asks to try again and signs nothing when the Home $name', async ({ features, kind }) => {
         serve({ '/v1/features': features, '/v1/auth': () => jsonResponse({ error: 'Invalid signature' }, 401) });
-        await expect(authenticate()).rejects.toMatchObject({ name: 'HappyError', kind, canTryAgain: true });
+        await expect(authenticate()).rejects.toMatchObject({ name: 'HappyError', ...(kind ? { kind } : {}), canTryAgain: true });
         expect(requestedPaths()).not.toContain('/v1/auth');
-    });
-
-    it.each([
-        { name: 'malformed response', features: () => new Response('not-json', { headers: { 'Content-Type': 'application/json' } }) },
-        { name: 'missing endpoint', features: () => new Response(null, { status: 404 }) },
-    ])('uses the released v1 request shape when an ordinary unbound Home feature probe has a $name', async ({ features }) => {
-        serve({ '/v1/features': features, '/v1/auth': () => jsonResponse({ token: 'released-v1-token' }) });
-        await expect(authenticate()).resolves.toEqual({ token: 'released-v1-token' });
-        expect(requestedPaths()).toEqual(['/v1/features', '/v1/auth']);
-        const body = requestBody('/v1/auth');
-        expect(body).toMatchObject({ challenge: expect.any(String), publicKey: expect.any(String), signature: expect.any(String) });
-        expect(body).not.toHaveProperty('challengeId');
-        expect(body).not.toHaveProperty('contentPublicKey');
     });
 
     it.each([
@@ -862,7 +865,11 @@ describe('key-challenge negotiation, typed failures and address trust at an expl
             failure: { code: undefined, status: 500, kind: 'server', canTryAgain: true },
         },
     ])('$name from the auth endpoint', async ({ response, failure }) => {
-        serve({ '/v1/features': () => jsonResponse({ features: keyChallengeEnabled, capabilities: {} }), '/v1/auth': response });
+        serve({
+            '/v1/features': () => jsonResponse({ features: keyChallengeEnabled, capabilities: keyChallengeV2Capabilities('srv_policy') }),
+            '/v1/auth/challenge': () => issuedChallenge({ origin: homeOrigin, serverIdentityId: 'srv_policy' }),
+            '/v1/auth': response,
+        });
         await expect(authenticate()).rejects.toMatchObject({ name: 'HappyError', ...failure });
     });
 
@@ -875,7 +882,7 @@ describe('key-challenge negotiation, typed failures and address trust at an expl
             '/v1/auth/challenge': () => issuedChallenge({ origin: homeOrigin, serverIdentityId: 'srv_selected' }),
             '/v1/auth': () => jsonResponse({ token: 'recovery-token' }),
         });
-        await expect(authenticate({ serverIdentityId: 'srv_selected', expectedAccountId: 'account-expected', requireKeyChallengeV2: true }))
+        await expect(authenticate({ serverIdentityId: 'srv_selected', expectedAccountId: 'account-expected' }))
             .resolves.toEqual({ token: 'recovery-token' });
         expect(requestBody('/v1/auth/challenge')).toEqual({ expectedAccountId: 'account-expected' });
         const body = requestBody('/v1/auth');
@@ -897,7 +904,7 @@ describe('key-challenge negotiation, typed failures and address trust at an expl
             name: 'pre-current',
             declaration: { v: 1, minimumProtocolVersion: 1, currentProtocolVersion: 1, declarationTransport: 'http-header-and-socket-auth-v1' },
         },
-    ])('does not fall back to v1 for Account-bound login when a ready Home with a $name stored-content declaration lacks the v2 capability', async ({ declaration }) => {
+    ])('sends no Account-bound proof when a ready Home with a $name stored-content declaration offers no challenge', async ({ declaration }) => {
         serve({
             '/v1/features': () => jsonResponse({
                 features: accountBoundFeatures,
@@ -905,8 +912,8 @@ describe('key-challenge negotiation, typed failures and address trust at an expl
             }),
             '/v1/auth': () => jsonResponse({ token: 'must-not-redeem' }),
         });
-        await expect(authenticate({ expectedAccountId: 'account-expected', requireKeyChallengeV2: true }))
-            .rejects.toThrow(/key-challenge v2 is required/i);
+        await expect(authenticate({ expectedAccountId: 'account-expected' }))
+            .rejects.toBeInstanceOf(HappyError);
         expect(requestedPaths()).toEqual(['/v1/features']);
     });
 
@@ -923,7 +930,7 @@ describe('key-challenge negotiation, typed failures and address trust at an expl
             }),
             '/v1/auth': () => jsonResponse({ token: 'must-not-redeem' }),
         });
-        await expect(authenticate({ expectedAccountId: 'account-expected', requireKeyChallengeV2: true }))
+        await expect(authenticate({ expectedAccountId: 'account-expected' }))
             .rejects.toBeInstanceOf(HappyError);
         expect(requestedPaths()).toEqual(['/v1/features']);
     });
@@ -986,7 +993,7 @@ describe('key-challenge negotiation, typed failures and address trust at an expl
 
     it.each([
         { name: 'features of an identity-pinned Home', phase: 'features', serverIdentityId: 'srv_cancelled_home' },
-        // Cancellation must never turn into a released-v1 redeem for an unbound Home.
+        // Cancellation must never turn into a redeem for an unbound Home.
         { name: 'features of an unbound Home', phase: 'features', serverIdentityId: undefined },
         { name: 'auth', phase: 'auth', serverIdentityId: 'srv_cancelled_home' },
     ] as const)('cancels key authentication during $name without accepting a late response', async ({ phase, serverIdentityId }) => {
@@ -1007,7 +1014,7 @@ describe('key-challenge negotiation, typed failures and address trust at an expl
         });
         const controller = new AbortController();
         const result = authenticate({
-            ...(serverIdentityId ? { serverIdentityId, requireKeyChallengeV2: true } : {}),
+            ...(serverIdentityId ? { serverIdentityId } : {}),
             signal: controller.signal,
         }).then((credentials) => ({ credentials }), (error: unknown) => ({ error }));
         try {

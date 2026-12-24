@@ -146,7 +146,6 @@ describe('AccountServiceSelectionForm', () => {
     const authEntryOptions = {
         authenticationCatalog: { provenance: 'structured' as const, methods: [] },
         authenticationActions: [],
-        keyChallengeV2Available: true,
         serverAvailability: 'ready' as const,
         authEntryUnavailable: false,
         serverUrlForCopy: 'https://home.example.test',

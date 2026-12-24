@@ -10,6 +10,7 @@ import { auth } from "@/app/auth/auth";
 import { authRoutes } from "./authRoutes";
 import { encryptString } from "@/modules/encrypt";
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
+import { createHomeKeySignIn } from "@/testkit/homeKeySignIn";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { enableAuthentication } from "../../utils/enableAuthentication";
 import { resolveEffectiveHomeAuthMethods } from "@/app/auth/methods/effectiveHomeAuthMethods";
@@ -28,19 +29,13 @@ function createTestApp() {
     return trackApp(typed);
 }
 
-function createAuthBody(seedByte = 7) {
+function createKeyAccount(seedByte = 7) {
     const seed = new Uint8Array(32).fill(seedByte);
     const kp = tweetnacl.sign.keyPair.fromSeed(seed);
-    const challenge = new Uint8Array(32).fill(9);
-    const signature = tweetnacl.sign.detached(challenge, kp.secretKey);
     return {
         secretSeed: seed,
         publicKeyHex: privacyKit.encodeHex(new Uint8Array(kp.publicKey)),
-        body: {
-            publicKey: privacyKit.encodeBase64(new Uint8Array(kp.publicKey)),
-            challenge: privacyKit.encodeBase64(new Uint8Array(challenge)),
-            signature: privacyKit.encodeBase64(new Uint8Array(signature)),
-        },
+        signIn: (app: Parameters<typeof createHomeKeySignIn>[0]) => createHomeKeySignIn(app, { signing: kp }),
     };
 }
 
@@ -76,7 +71,7 @@ describe("authRoutes (auth policy) (integration)", () => {
             AUTH_ANONYMOUS_SIGNUP_ENABLED: "0",
         });
 
-        const { body } = createAuthBody();
+        const { signIn } = createKeyAccount();
 
         const app = createTestApp();
         authRoutes(app as any);
@@ -85,7 +80,7 @@ describe("authRoutes (auth policy) (integration)", () => {
         const res = await app.inject({
             method: "POST",
             url: "/v1/auth",
-            payload: body,
+            payload: await signIn(app),
         });
 
         expect(res.statusCode).toBe(403);
@@ -138,7 +133,7 @@ describe("authRoutes (auth policy) (integration)", () => {
                 expiresAt: new Date(Date.now() + 60_000),
             },
         });
-        const { body, publicKeyHex } = createAuthBody(31);
+        const { signIn, publicKeyHex } = createKeyAccount(31);
         const app = createTestApp();
         authRoutes(app);
         await app.ready();
@@ -147,7 +142,7 @@ describe("authRoutes (auth policy) (integration)", () => {
             method: "POST",
             url: "/v1/auth",
             payload: {
-                ...body,
+                ...(await signIn(app)),
                 admission: { kind: "team_invitation", token: invitationToken },
             },
         });
@@ -168,7 +163,7 @@ describe("authRoutes (auth policy) (integration)", () => {
             HAPPIER_AUTH_PUBLIC_PROVISION_DENY_METHODS: "key_challenge",
         });
 
-        const { body } = createAuthBody();
+        const { signIn } = createKeyAccount();
 
         const app = createTestApp();
         authRoutes(app as any);
@@ -178,7 +173,7 @@ describe("authRoutes (auth policy) (integration)", () => {
             method: "POST",
             url: "/v1/auth",
             headers: { "x-forwarded-for": "203.0.113.10" },
-            payload: body,
+            payload: await signIn(app),
         });
 
         expect(res.statusCode).toBe(403);
@@ -201,8 +196,6 @@ describe("authRoutes (auth policy) (integration)", () => {
             GITHUB_REDIRECT_URL: "https://example.com/oauth/github/callback",
         });
 
-        const { body } = createAuthBody();
-
         const app = createTestApp();
         authRoutes(app as any);
         await app.ready();
@@ -210,7 +203,12 @@ describe("authRoutes (auth policy) (integration)", () => {
         const res = await app.inject({
             method: "POST",
             url: "/v1/auth",
-            payload: body,
+            payload: {
+                proofSuite: "ed25519",
+                challengeId: "none",
+                publicKey: privacyKit.encodeBase64(new Uint8Array(32).fill(7)),
+                signature: privacyKit.encodeBase64(new Uint8Array(64)),
+            },
         });
 
         expect(res.statusCode).toBe(404);
@@ -231,14 +229,14 @@ describe("authRoutes (auth policy) (integration)", () => {
                 authenticationPolicy: { v: 1, enabledMethodIds: ["email_password"] },
             },
         });
-        const { body, publicKeyHex } = createAuthBody();
+        const { signIn, publicKeyHex } = createKeyAccount();
         await db.account.create({ data: { publicKey: publicKeyHex, encryptionMode: "e2ee" } });
 
         const app = createTestApp();
         authRoutes(app);
         await app.ready();
 
-        const response = await app.inject({ method: "POST", url: "/v1/auth", payload: body });
+        const response = await app.inject({ method: "POST", url: "/v1/auth", payload: await signIn(app) });
         expect(response.statusCode, response.body).toBe(403);
         expect(response.json()).toEqual({ error: "method_not_available" });
         await app.close();
@@ -312,7 +310,7 @@ describe("authRoutes (auth policy) (integration)", () => {
             AUTH_REQUIRED_LOGIN_PROVIDERS: "github",
         });
 
-        const { body, publicKeyHex } = createAuthBody();
+        const { signIn, publicKeyHex } = createKeyAccount();
         await db.account.create({ data: { publicKey: publicKeyHex, encryptionMode: "plain" } });
 
         const app = createTestApp();
@@ -322,7 +320,7 @@ describe("authRoutes (auth policy) (integration)", () => {
         const res = await app.inject({
             method: "POST",
             url: "/v1/auth",
-            payload: body,
+            payload: await signIn(app),
         });
 
         expect(res.statusCode).toBe(403);
@@ -336,7 +334,7 @@ describe("authRoutes (auth policy) (integration)", () => {
             AUTH_REQUIRED_LOGIN_PROVIDERS: "github",
         });
 
-        const { body, publicKeyHex } = createAuthBody();
+        const { signIn, publicKeyHex } = createKeyAccount();
         const account = await db.account.create({ data: { publicKey: publicKeyHex, encryptionMode: "plain" } });
         await db.accountIdentity.create({
             data: {
@@ -355,7 +353,7 @@ describe("authRoutes (auth policy) (integration)", () => {
         const res = await app.inject({
             method: "POST",
             url: "/v1/auth",
-            payload: body,
+            payload: await signIn(app),
         });
 
         expect(res.statusCode).toBe(200);
@@ -374,7 +372,7 @@ describe("authRoutes (auth policy) (integration)", () => {
             HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: "plain",
         });
 
-        const { body, publicKeyHex } = createAuthBody();
+        const { signIn, publicKeyHex } = createKeyAccount();
 
         const app = createTestApp();
         authRoutes(app as any);
@@ -383,7 +381,7 @@ describe("authRoutes (auth policy) (integration)", () => {
         const res = await app.inject({
             method: "POST",
             url: "/v1/auth",
-            payload: body,
+            payload: await signIn(app),
         });
         expect(res.statusCode).toBe(200);
 
@@ -402,7 +400,7 @@ describe("authRoutes (auth policy) (integration)", () => {
             AUTH_GITHUB_ALLOWED_USERS: "bob",
         });
 
-        const { body, publicKeyHex } = createAuthBody();
+        const { signIn, publicKeyHex } = createKeyAccount();
         const account = await db.account.create({ data: { publicKey: publicKeyHex, encryptionMode: "plain" } });
         await db.accountIdentity.create({
             data: {
@@ -421,7 +419,7 @@ describe("authRoutes (auth policy) (integration)", () => {
         const res = await app.inject({
             method: "POST",
             url: "/v1/auth",
-            payload: body,
+            payload: await signIn(app),
         });
 
         expect(res.statusCode).toBe(403);
@@ -436,7 +434,7 @@ describe("authRoutes (auth policy) (integration)", () => {
             AUTH_GITHUB_ALLOWED_USERS: "bob",
         });
 
-        const { body, publicKeyHex } = createAuthBody();
+        const { signIn, publicKeyHex } = createKeyAccount();
         const account = await db.account.create({ data: { publicKey: publicKeyHex, encryptionMode: "plain" } });
         await db.accountIdentity.create({
             data: {
@@ -455,7 +453,7 @@ describe("authRoutes (auth policy) (integration)", () => {
         const res = await app.inject({
             method: "POST",
             url: "/v1/auth",
-            payload: body,
+            payload: await signIn(app),
         });
 
         expect(res.statusCode).toBe(403);
@@ -476,7 +474,7 @@ describe("authRoutes (auth policy) (integration)", () => {
             AUTH_GITHUB_APP_INSTALLATION_ID_BY_ORG: "acme=123",
         });
 
-        const { body, publicKeyHex } = createAuthBody();
+        const { signIn, publicKeyHex } = createKeyAccount();
         const account = await db.account.create({ data: { publicKey: publicKeyHex, encryptionMode: "plain" } });
         await db.accountIdentity.create({
             data: {
@@ -514,7 +512,7 @@ describe("authRoutes (auth policy) (integration)", () => {
         const res = await app.inject({
             method: "POST",
             url: "/v1/auth",
-            payload: body,
+            payload: await signIn(app),
         });
 
         globalThis.fetch = originalFetch;
@@ -533,7 +531,7 @@ describe("authRoutes (auth policy) (integration)", () => {
             GITHUB_STORE_ACCESS_TOKEN: "1",
         });
 
-        const { body, publicKeyHex } = createAuthBody();
+        const { signIn, publicKeyHex } = createKeyAccount();
         const account = await db.account.create({ data: { publicKey: publicKeyHex, encryptionMode: "plain" } });
         await db.accountIdentity.create({
             data: {
@@ -570,7 +568,7 @@ describe("authRoutes (auth policy) (integration)", () => {
         const res = await app.inject({
             method: "POST",
             url: "/v1/auth",
-            payload: body,
+            payload: await signIn(app),
         });
 
         globalThis.fetch = originalFetch;
@@ -591,7 +589,7 @@ describe("authRoutes (auth policy) (integration)", () => {
             GITHUB_STORE_ACCESS_TOKEN: "1",
         });
 
-        const { body, publicKeyHex } = createAuthBody();
+        const { signIn, publicKeyHex } = createKeyAccount();
         const account = await db.account.create({ data: { publicKey: publicKeyHex, encryptionMode: "plain" } });
         await db.accountIdentity.create({
             data: {
@@ -628,7 +626,7 @@ describe("authRoutes (auth policy) (integration)", () => {
         const res = await app.inject({
             method: "POST",
             url: "/v1/auth",
-            payload: body,
+            payload: await signIn(app),
         });
 
         globalThis.fetch = originalFetch;
@@ -649,7 +647,7 @@ describe("authRoutes (auth policy) (integration)", () => {
             HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: "plain",
         });
 
-        const bootstrap = createAuthBody();
+        const bootstrap = createKeyAccount();
 
         const firstApp = createTestApp();
         authRoutes(firstApp as any);
@@ -658,7 +656,7 @@ describe("authRoutes (auth policy) (integration)", () => {
         const signupRes = await firstApp.inject({
             method: "POST",
             url: "/v1/auth",
-            payload: bootstrap.body,
+            payload: await bootstrap.signIn(firstApp),
         });
         expect(signupRes.statusCode).toBe(200);
         const signupJson = signupRes.json() as { success?: boolean; token?: string };
@@ -684,11 +682,11 @@ describe("authRoutes (auth policy) (integration)", () => {
         authRoutes(restartedApp as any);
         await restartedApp.ready();
 
-        const freshSignup = createAuthBody(9);
+        const freshSignup = createKeyAccount(9);
         const refusedRes = await restartedApp.inject({
             method: "POST",
             url: "/v1/auth",
-            payload: freshSignup.body,
+            payload: await freshSignup.signIn(restartedApp),
         });
         expect(refusedRes.statusCode).toBe(403);
         expect(refusedRes.json()).toEqual({ error: "signup-disabled" });
@@ -698,7 +696,7 @@ describe("authRoutes (auth policy) (integration)", () => {
         const loginRes = await restartedApp.inject({
             method: "POST",
             url: "/v1/auth",
-            payload: bootstrap.body,
+            payload: await bootstrap.signIn(restartedApp),
         });
         expect(loginRes.statusCode).toBe(200);
         expect((loginRes.json() as { success?: boolean }).success).toBe(true);

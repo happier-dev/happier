@@ -195,7 +195,6 @@ async function provisionAccount(mode: 'plain' | 'e2ee') {
     request,
     loginWithCredentials: loginWithCredentials as never,
     returnTo: '/',
-    keyChallengeV2Available: true,
   });
   expect(loginWithCredentials).toHaveBeenCalledTimes(1);
   return {
@@ -271,7 +270,7 @@ describe('generated-key provisioning on a Plain Home', () => {
       expect({ features: features.status, entry: entry.kind }).toEqual({ features: 'ready', entry: 'ready' });
       const loginWithCredentials = vi.fn(async (_credentials: AuthCredentials) => ({ kind: 'completed' as const }));
       const completion = executeHomeAuthentication({
-        request, loginWithCredentials, returnTo: '/', transport: acquired.transport, keyChallengeV2Available: true, signal,
+        request, loginWithCredentials, returnTo: '/', transport: acquired.transport, signal,
       });
       try {
         await Promise.race([bodyStarted.promise, completion]);
@@ -447,7 +446,7 @@ describe('generated-key provisioning on a Plain Home', () => {
     vi.mocked(Modal.alert).mockClear();
     const seen: Array<string | null> = [];
     await executeHomeAuthentication({
-      request, loginWithCredentials: loginWithCredentials as never, returnTo: '/', keyChallengeV2Available: true,
+      request, loginWithCredentials: loginWithCredentials as never, returnTo: '/',
       progress: { started: () => seen.push('started'), failed: async (message) => { seen.push(message); return true; } },
     });
     expect(seen).toEqual(['started', null, null]);
@@ -475,7 +474,7 @@ describe('generated-key provisioning on a Plain Home', () => {
     const loginWithCredentials = vi.fn(async (_credentials: AuthCredentials) => ({ kind: 'completed' as const }));
     try {
       await executeHomeAuthentication({
-        request, loginWithCredentials: loginWithCredentials as never, returnTo: '/', keyChallengeV2Available: true,
+        request, loginWithCredentials: loginWithCredentials as never, returnTo: '/',
         progress: { started: () => {}, failed: async () => true },
       });
       expect(loginWithCredentials).toHaveBeenCalledTimes(1);
@@ -492,7 +491,7 @@ describe('generated-key provisioning on a Plain Home', () => {
     const loginWithCredentials = vi.fn();
     const failed = vi.fn(async () => false);
     await executeHomeAuthentication({
-      request, loginWithCredentials: loginWithCredentials as never, returnTo: '/', keyChallengeV2Available: true,
+      request, loginWithCredentials: loginWithCredentials as never, returnTo: '/',
       progress: { started: () => {}, failed },
     });
     expect(failed).toHaveBeenCalledTimes(1);
@@ -544,7 +543,7 @@ describe('generated-key provisioning on a Plain Home', () => {
         return { kind: 'completed' as const };
       };
       expect(enrollmentRequests()).toHaveLength(0);
-      await executeHomeAuthentication({ request, loginWithCredentials, returnTo: '/', keyChallengeV2Available: true });
+      await executeHomeAuthentication({ request, loginWithCredentials, returnTo: '/' });
       expect(enrollmentRequests()).toHaveLength(0);
       finishLaunchCurtain();
       await vi.waitFor(() => expect(home.enrolled()).toBe(true));

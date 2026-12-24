@@ -450,6 +450,13 @@ test('anonymous signup evidence performs a valid fresh-key attempt and requires 
     const evidence = await verifyAnonymousSignupRefused({
         canonicalServerUrl: 'http://127.0.0.1:43123',
         fetchImpl: async (url, init) => {
+            if (String(url).endsWith('/v1/auth/challenge')) {
+                return Response.json({
+                    challengeId: 'personal-home-challenge', nonce: 'nonce',
+                    issuedAt: '2026-08-22T12:00:00.000Z', expiresAt: '2026-08-22T12:05:00.000Z',
+                    audience: { origin: 'http://127.0.0.1:43123', serverIdentityId: 'srv_personal_home' },
+                });
+            }
             observed = { url: String(url), init, body: JSON.parse(String(init.body)) };
             return new Response(JSON.stringify({ error: 'signup-disabled' }), {
                 status: 403,
@@ -460,7 +467,7 @@ test('anonymous signup evidence performs a valid fresh-key attempt and requires 
     assert.equal(observed.url, 'http://127.0.0.1:43123/v1/auth');
     assert.equal(observed.init.method, 'POST');
     assert.equal(Buffer.from(observed.body.publicKey, 'base64').byteLength, 32);
-    assert.equal(Buffer.from(observed.body.challenge, 'base64').byteLength, 32);
+    assert.equal(observed.body.challengeId, 'personal-home-challenge');
     assert.equal(Buffer.from(observed.body.signature, 'base64').byteLength, 64);
     assert.deepEqual(evidence, { refused: true, status: 403 });
 });

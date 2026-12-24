@@ -10788,7 +10788,6 @@ const ca: typeof en = {
         AUTH_ANONYMOUS_SIGNUP_ENABLED: "Permet comptes sense proveïdor d’inici de sessió",
         AUTH_SIGNUP_PROVIDERS: "Proveïdors que poden crear comptes",
         AUTH_REQUIRED_LOGIN_PROVIDERS: "Proveïdors d’inici de sessió vinculats obligatoris",
-        HAPPIER_AUTH_REQUIRE_KEY_CHALLENGE_V2: "Exigeix un repte del Home per iniciar sessió amb clau",
         HAPPIER_AUTH_PUBLIC_PROVISION_DENY_METHODS: "Mètodes d’inici de sessió bloquejats per crear comptes públicament",
         HAPPIER_AUTH_PUBLIC_PROVISION_DENY_MODES: "Tipus de compte bloquejats per crear comptes públicament",
         HAPPIER_AUTH_PUBLIC_PROVISION_DENY_IP_CLASSES: "Xarxes de clients bloquejades per crear comptes públicament",

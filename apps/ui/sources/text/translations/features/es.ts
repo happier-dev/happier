@@ -10683,7 +10683,6 @@ const es: typeof en = {
         AUTH_ANONYMOUS_SIGNUP_ENABLED: "Permitir cuentas sin proveedor de inicio de sesión",
         AUTH_SIGNUP_PROVIDERS: "Proveedores que pueden crear cuentas",
         AUTH_REQUIRED_LOGIN_PROVIDERS: "Proveedores de inicio de sesión vinculados obligatorios",
-        HAPPIER_AUTH_REQUIRE_KEY_CHALLENGE_V2: "Exigir un desafío del Home para iniciar sesión con clave",
         HAPPIER_AUTH_PUBLIC_PROVISION_DENY_METHODS: "Métodos de inicio de sesión bloqueados para crear cuentas públicamente",
         HAPPIER_AUTH_PUBLIC_PROVISION_DENY_MODES: "Tipos de cuenta bloqueados para crear cuentas públicamente",
         HAPPIER_AUTH_PUBLIC_PROVISION_DENY_IP_CLASSES: "Redes de clientes bloqueadas para crear cuentas públicamente",

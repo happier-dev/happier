@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFile } from 'node:child_process';
-import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
@@ -24,6 +24,7 @@ import {
     writeTextArtifact,
 } from './tauriMcpCli.mjs';
 import { appendTauriQaHmrOptOut } from './tauriQaPathing.mjs';
+import { signHomeKeyChallenge } from '../../../../scripts/release/release-assets-e2e/bin/homeKeySignIn.cjs';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const packageRoot = dirname(dirname(scriptDir));
@@ -93,19 +94,15 @@ export async function inspectPersonalHomePreservationEvidence({ env = process.en
 }
 
 export async function verifyAnonymousSignupRefused({ canonicalServerUrl, fetchImpl = fetch }) {
-    const { publicKey, privateKey } = generateKeyPairSync('ed25519');
-    const publicKeyDer = publicKey.export({ format: 'der', type: 'spki' });
-    const challenge = randomBytes(32);
-    const response = await fetchImpl(new URL('/v1/auth', canonicalServerUrl), {
+    const post = (path, body) => fetchImpl(new URL(path, canonicalServerUrl), {
         method: 'POST',
         headers: { accept: 'application/json', 'content-type': 'application/json' },
-        body: JSON.stringify({
-            publicKey: publicKeyDer.subarray(publicKeyDer.length - 32).toString('base64'),
-            challenge: challenge.toString('base64'),
-            signature: sign(null, challenge, privateKey).toString('base64'),
-        }),
+        body: JSON.stringify(body),
         signal: AbortSignal.timeout(10_000),
     });
+    const issued = await post('/v1/auth/challenge', {});
+    if (issued.status !== 200) throw new Error(`Loaded Personal Home issued no sign-in challenge (HTTP ${issued.status}).`);
+    const response = await post('/v1/auth', signHomeKeyChallenge(await issued.json()));
     const payload = await response.json().catch(() => null);
     if (response.status !== 403 || payload?.error !== 'signup-disabled') {
         throw new Error(`Loaded Personal Home accepted or misreported anonymous signup (HTTP ${response.status}).`);

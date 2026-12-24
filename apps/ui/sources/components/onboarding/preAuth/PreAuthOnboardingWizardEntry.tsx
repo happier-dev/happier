@@ -166,7 +166,6 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
             ...(authEntryOptions.verifiedServerFeatures ? { verifiedServerFeatures: authEntryOptions.verifiedServerFeatures } : {}),
             signal: context.signal,
             ...(context.automatic ? { automatic: context.automatic } : {}),
-            keyChallengeV2Available: authEntryOptions.keyChallengeV2Available,
             retryServerCheck: authEntryOptions.retryServerCheck,
             onProvisioned: trackAccountCreated,
             onBrowserHandoff: (handoff) => context.presentOAuthBrowserWait?.({
@@ -246,7 +245,7 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
                 });
             },
         });
-    }, [auth.loginWithCredentials, auth.refreshFromActiveServer, authEntryOptions.homeLabel, authEntryOptions.homeTransport, authEntryOptions.keyChallengeV2Available, authEntryOptions.retryServerCheck, authEntryOptions.verifiedServerFeatures, router, signInEntryReturn]);
+    }, [auth.loginWithCredentials, auth.refreshFromActiveServer, authEntryOptions.homeLabel, authEntryOptions.homeTransport, authEntryOptions.retryServerCheck, authEntryOptions.verifiedServerFeatures, router, signInEntryReturn]);
 
     const resolvedInitialStepId = React.useMemo((): WizardStepId | undefined => {
         if (props.initialStepId) {

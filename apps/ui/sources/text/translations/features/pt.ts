@@ -10782,7 +10782,6 @@ const pt: typeof en = {
         AUTH_ANONYMOUS_SIGNUP_ENABLED: "Permitir contas sem fornecedor de início de sessão",
         AUTH_SIGNUP_PROVIDERS: "Fornecedores que podem criar contas",
         AUTH_REQUIRED_LOGIN_PROVIDERS: "Fornecedores de início de sessão associados obrigatórios",
-        HAPPIER_AUTH_REQUIRE_KEY_CHALLENGE_V2: "Exigir um desafio do Home para iniciar sessão com chave",
         HAPPIER_AUTH_PUBLIC_PROVISION_DENY_METHODS: "Métodos de início de sessão bloqueados para a criação pública de contas",
         HAPPIER_AUTH_PUBLIC_PROVISION_DENY_MODES: "Tipos de conta bloqueados para a criação pública de contas",
         HAPPIER_AUTH_PUBLIC_PROVISION_DENY_IP_CLASSES: "Redes de clientes bloqueadas para a criação pública de contas",

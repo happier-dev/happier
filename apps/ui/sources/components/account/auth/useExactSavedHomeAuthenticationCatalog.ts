@@ -17,7 +17,6 @@ export type ExactSavedHomeAuthenticationCatalog = Readonly<{
     actions: AuthenticationActions;
     transport: HomeAuthTransport | null;
     verifiedServerFeatures?: VerifiedHomeServerFeaturesObservation;
-    keyChallengeV2Available: boolean;
     /** Whether an `unavailable` Home answered as incompatible rather than unreachable. */
     incompatible: boolean;
     /** Another Home answers at the saved address (a reinstalled Home, or a reused address); asking again cannot help. */
@@ -141,7 +140,6 @@ export function useExactSavedHomeAuthenticationCatalog(
             state: 'unavailable',
             actions: NO_ACTIONS,
             transport: null,
-            keyChallengeV2Available: false,
             incompatible: identityConflict || snapshot?.status === 'unsupported' || entry?.kind === 'incompatible'
                 || (entry?.kind === 'ready' && entry.projection.state === 'update_required'),
             differentHome: identityConflict,
@@ -150,14 +148,13 @@ export function useExactSavedHomeAuthenticationCatalog(
         };
     }
     if (!usable || !current) {
-        return { state: 'loading', actions: NO_ACTIONS, transport: null, keyChallengeV2Available: false, incompatible: false, differentHome: false, retry };
+        return { state: 'loading', actions: NO_ACTIONS, transport: null, incompatible: false, differentHome: false, retry };
     }
     return {
         state: 'ready',
         actions: usable.options.authenticationActions,
         transport: current.transport,
         verifiedServerFeatures: current.verifiedServerFeatures,
-        keyChallengeV2Available: usable.options.keyChallengeV2Available,
         incompatible: false,
         differentHome: false,
         retry,

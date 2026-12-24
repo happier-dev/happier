@@ -69,7 +69,6 @@ export type ExecuteHomeAuthenticationOptions = Readonly<{
     /** A chosen method entered from a surface that has not presented its certificate sources. */
     offerCertificateSourceChoice?: true;
     transport?: AccountDirectoryAuthTransport;
-    keyChallengeV2Available?: boolean;
     /** Verified /v1/features observation from Welcome; reused only for the same current Home. */
     verifiedServerFeatures?: VerifiedHomeServerFeaturesObservation;
     accountContinuation?: AccountHomeAuthenticationContinuation;
@@ -389,8 +388,8 @@ async function runExecutableHomeAuthentication(
                         ...homeTransportFields(transport),
                         signal: options.signal,
                         secret,
+                        acceptsHomeWithoutAddress: true,
                         ...(hostedTermsRequired ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),
-                        requireKeyChallengeV2: options.keyChallengeV2Available === true,
                         ...(verifiedServerFeaturesSnapshot ? { verifiedServerFeaturesSnapshot } : {}),
                         ...(options.teamAdmission?.invitationToken
                             ? { admission: { kind: 'team_invitation' as const, token: options.teamAdmission.invitationToken } }

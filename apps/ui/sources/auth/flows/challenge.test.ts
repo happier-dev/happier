@@ -3,13 +3,11 @@ import { describe, expect, it } from 'vitest';
 import sodium from '@/encryption/libsodium.lib';
 
 import {
-    authChallenge,
     authChallengeProofV3,
     deriveAccountSigningPublicKey,
     signAccountPayload,
 } from './challenge';
 import {
-    createExpectedAccountKeyChallengeSigningInputV1,
     createKeyChallengeProofSigningInputV3,
 } from '@happier-dev/protocol/auth/keyChallenge';
 import {
@@ -39,30 +37,22 @@ describe('Account signing', () => {
         ).toBe(true);
     });
 
-    it('binds an expected Account id to the generated key challenge', () => {
-        const secret = new Uint8Array(32).fill(8);
-        const expectedAccountId = 'account-expected';
-        const result = authChallenge(secret, {
-            expectedAccountId,
-        });
-
-        expect(
-            sodium.crypto_sign_verify_detached(
-                result.signature,
-                createExpectedAccountKeyChallengeSigningInputV1({
-                    challenge: result.challenge,
-                    expectedAccountId,
-                }),
-                result.publicKey,
-            ),
-        ).toBe(true);
-        expect(
-            sodium.crypto_sign_verify_detached(
-                result.signature,
-                result.challenge,
-                result.publicKey,
-            ),
-        ).toBe(false);
+    it.each([
+        { name: 'an Account directory sign-in', purpose: 'account_directory', continuation: undefined },
+        { name: 'a certificate enrollment', purpose: 'mtls_account_enrollment', continuation: {
+            operation: { kind: 'mtls_account_enrollment', digest: 'A'.repeat(43) }, credentialKind: 'account',
+        } },
+    ] as const)('never signs $name for a Home without an address, whatever the caller accepts', async ({ purpose, continuation }) => {
+        await expect(authChallengeProofV3(new Uint8Array(32).fill(8), {
+            challenge: {
+                challengeId: 'challenge-123', nonce: 'nonce-abc',
+                issuedAt: '2026-08-22T12:00:00.000Z', expiresAt: '2026-08-22T12:05:00.000Z',
+                audience: { origin: null, serverIdentityId: 'srv_selected' },
+            },
+            expectedAudience: { origin: 'https://selected.example.test', serverIdentityId: 'srv_selected' },
+            acceptsHomeWithoutAddress: true,
+            proofSuite: 'ed25519', purpose, credentialKind: 'account', continuation,
+        })).rejects.toThrow();
     });
 
     it('refuses an issued v2 address the caller has not accepted', async () => {

@@ -4,17 +4,14 @@ import { randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod/mini";
 import { db } from "@/storage/db";
 import { AccountSignInMissingError, auth } from "@/app/auth/auth";
-import {
-    resolveAuthKeyChallengeV2Requirement,
-    resolveAuthPolicyFromEnv,
-} from "@/app/auth/authPolicy";
+import { resolveAuthPolicyFromEnv } from "@/app/auth/authPolicy";
 import { enforceLoginEligibility } from "@/app/auth/enforceLoginEligibility";
 import type { LoginEligibilityResult } from "@/app/auth/loginEligibilityResult";
 import { type Fastify } from "../../types";
 import { readAuthFeatureEnv, readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { AUTH_TOKEN_KIND_AUTHORITIES } from '@happier-dev/protocol/auth/authToken';
 import { AUTH_KEY_CHALLENGE_V2_ERROR_CODES } from '@happier-dev/protocol/auth/errors';
-import { createKeyChallengeProofSigningInputV3, KEY_CHALLENGE_SIGNATURE_MAX_BASE64_LENGTH, KeyChallengeAuthRequestSchema, KeyChallengeV2IssueRequestSchema, KeyChallengeV2IssueResponseSchema, createExpectedAccountKeyChallengeSigningInputV1, isKeyChallengeV2AuthRequest } from '@happier-dev/protocol/auth/keyChallenge';
+import { createKeyChallengeProofSigningInputV3, KEY_CHALLENGE_SIGNATURE_MAX_BASE64_LENGTH, KeyChallengeV2AuthRequestSchema, KeyChallengeV2IssueRequestSchema, KeyChallengeV2IssueResponseSchema, HomeSignInKeyChallengeIssueResponseSchema } from '@happier-dev/protocol/auth/keyChallenge';
 import { resolveEffectiveDefaultAccountEncryptionMode } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { shouldDenyPublicSignupProvisioningAction } from "@/app/integrations/publicUrl/publicSignupProvisioningPolicy";
 import {
@@ -50,6 +47,7 @@ import {
 import { isTeamMembershipAdmissionEnabled } from "@/app/teams/memberships/membershipService";
 
 import {
+    issueHomeSignInKeyChallengeV2,
     issueKeyChallengeV2,
     readKeyChallengeV2ForLogin,
     consumeLoginKeyChallengeV2,
@@ -146,18 +144,17 @@ function registerKeyChallengeAuthRoutesForPurpose(
         schema: {
             body: KeyChallengeV2IssueRequestSchema,
             response: {
-                200: KeyChallengeV2IssueResponseSchema,
+                200: purpose.tokenKind === "account"
+                    ? HomeSignInKeyChallengeIssueResponseSchema : KeyChallengeV2IssueResponseSchema,
                 503: KeyChallengeV2UnavailableResponseSchema,
             },
         },
     }, async (request, reply) => {
         const requestHomeEnv = await readRequestHomeEnv(request);
-        const challenge = await issueKeyChallengeV2({
-            purpose: purpose.tokenKind,
-            expectedAccountId: request.body.expectedAccountId,
-            continuation: request.body.continuation,
-            env: requestHomeEnv,
-        });
+        const { expectedAccountId, continuation } = request.body;
+        const challenge = purpose.tokenKind === "account" && !continuation
+            ? await issueHomeSignInKeyChallengeV2({ expectedAccountId, env: requestHomeEnv })
+            : await issueKeyChallengeV2({ purpose: purpose.tokenKind, expectedAccountId, continuation, env: requestHomeEnv });
         if (!challenge) {
             return reply.code(503).send({ error: AUTH_KEY_CHALLENGE_V2_ERROR_CODES.unavailable });
         }
@@ -169,20 +166,23 @@ function registerKeyChallengeAuthRoutesForPurpose(
         config: {
             rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.keyChallenge.redeem"),
         },
+        // An older client signs a challenge of its own choosing. It gets the typed answer instead of a malformed-body error.
+        preValidation: async (request, reply) => {
+            const body: unknown = request.body;
+            if (typeof body === "object" && body !== null && "challenge" in body && !("challengeId" in body)) {
+                return reply.code(426).send({ error: AUTH_KEY_CHALLENGE_V2_ERROR_CODES.required });
+            }
+        },
         schema: {
-            body: KeyChallengeAuthRequestSchema,
+            body: KeyChallengeV2AuthRequestSchema,
             response: KeyChallengeAuthResponseSchemas,
         },
         errorHandler: accountDirectoryAuthErrorHandler,
     }, async (request, reply) => {
         const requestHomeEnv = await readRequestHomeEnv(request);
         const authRequest = request.body;
-        const isV2AuthRequest = isKeyChallengeV2AuthRequest(authRequest);
-        const tokenKind = purpose.tokenKind === "account" && isV2AuthRequest && authRequest.credentialKind === "terminal"
+        const tokenKind = purpose.tokenKind === "account" && authRequest.credentialKind === "terminal"
             ? "terminal" : purpose.tokenKind;
-        if (!isV2AuthRequest && purpose.tokenKind === "account_directory") {
-            return reply.code(426).send({ error: AUTH_KEY_CHALLENGE_V2_ERROR_CODES.required });
-        }
         const tweetnacl = (await import("tweetnacl")).default;
         if (String(authRequest.publicKey).length > 512) {
             return reply.code(401).send({ error: 'Invalid public key' });
@@ -205,25 +205,22 @@ function registerKeyChallengeAuthRoutesForPurpose(
         if (publicKey.length !== tweetnacl.sign.publicKeyLength) {
             return reply.code(401).send({ error: 'Invalid public key' });
         }
-        const proofSuite = isV2AuthRequest ? authRequest.proofSuite : "ed25519";
-        let signingInput: Uint8Array;
-        let v2ChallengeId: string | null = null;
-        // Server-owned evidence written by a native verifier when it issued this
-        // exact Account-bound challenge. It is not request input, so a caller
-        // holding only the recovery secret cannot mint password provenance.
-        let verifiedNativePasswordEvidence: VerifiedNativePasswordEvidenceV1 | null = null;
-        let challengeExpectedAccountId: string | null = null;
-        if (isV2AuthRequest) {
-            const challenge = await readKeyChallengeV2ForLogin({
-                challengeId: authRequest.challengeId,
-                expectedAccountId: authRequest.expectedAccountId,
-                purpose: purpose.tokenKind,
-                env: requestHomeEnv,
-            });
-            if (!challenge) {
-                return reply.code(401).send({ error: 'Invalid signature' });
-            }
-            const challengeFacts = {
+        const { proofSuite } = authRequest;
+        const challenge = await readKeyChallengeV2ForLogin({
+            challengeId: authRequest.challengeId,
+            expectedAccountId: authRequest.expectedAccountId,
+            purpose: purpose.tokenKind,
+            env: requestHomeEnv,
+        });
+        if (!challenge) {
+            return reply.code(401).send({ error: 'Invalid signature' });
+        }
+        const signingInput = createKeyChallengeProofSigningInputV3({
+            proofSuite,
+            purpose: purpose.tokenKind,
+            credentialKind: tokenKind,
+            locator: publicKey,
+            challenge: {
                 challengeId: challenge.id,
                 nonce: challenge.nonce,
                 issuedAt: challenge.issuedAt.toISOString(),
@@ -238,42 +235,15 @@ function registerKeyChallengeAuthRoutesForPurpose(
                 ...(authRequest.requireExistingAccount
                     ? { requireExistingAccount: true as const }
                     : {}),
-            };
-            signingInput = createKeyChallengeProofSigningInputV3({
-                proofSuite,
-                purpose: purpose.tokenKind,
-                credentialKind: tokenKind,
-                locator: publicKey,
-                challenge: challengeFacts,
-            });
-            v2ChallengeId = challenge.id;
-            verifiedNativePasswordEvidence =
-                decodeVerifiedNativePasswordEvidenceV1(challenge.verifiedNativeMethodId);
-            challengeExpectedAccountId = challenge.expectedAccountId;
-        } else {
-            // COMPAT(key-challenge-v1): retain the raw assertion while an immutable supported
-            // stable/preview client artifact or the current remote-dev predecessor can emit it.
-            // Remove only after that release frontier no longer needs v1; clients do not
-            // advertise their challenge version. Return the typed update requirement here then.
-            if (resolveAuthKeyChallengeV2Requirement(requestHomeEnv)) {
-                return reply.code(426).send({ error: AUTH_KEY_CHALLENGE_V2_ERROR_CODES.required });
-            }
-            if (String(authRequest.challenge).length > 4096) {
-                return reply.code(401).send({ error: 'Invalid signature' });
-            }
-            let challenge: Uint8Array;
-            try {
-                challenge = privacyKit.decodeBase64(authRequest.challenge);
-            } catch {
-                return reply.code(401).send({ error: 'Invalid signature' });
-            }
-            signingInput = authRequest.expectedAccountId
-                ? createExpectedAccountKeyChallengeSigningInputV1({
-                    challenge,
-                    expectedAccountId: authRequest.expectedAccountId,
-                })
-                : challenge;
-        }
+            },
+        });
+        // Server-owned evidence written by a native verifier when it issued this
+        // exact Account-bound challenge. It is not request input, so a caller
+        // holding only the recovery secret cannot mint password provenance.
+        const verifiedNativePasswordEvidence: VerifiedNativePasswordEvidenceV1 | null =
+            decodeVerifiedNativePasswordEvidenceV1(challenge.verifiedNativeMethodId);
+        const challengeId = challenge.id;
+        const challengeExpectedAccountId = challenge.expectedAccountId;
         const publicKeyHex = privacyKit.encodeHex(publicKey);
         const signingAccount = await db.account.findUnique({
             where: { publicKey: publicKeyHex },
@@ -304,24 +274,13 @@ function registerKeyChallengeAuthRoutesForPurpose(
                 || (verifiedPqSigningKey === null
                     ? current.pqSigningPublicKey !== null
                     : current.pqSigningPublicKey === null || !bytesEqual(verifiedPqSigningKey, current.pqSigningPublicKey))
-                || (v2ChallengeId && !await consumeLoginKeyChallengeV2(tx, v2ChallengeId))) {
+                || !await consumeLoginKeyChallengeV2(tx, challengeId)) {
                 throw new InvalidAccountKeyChallengeProof();
             }
             return current;
         }
 
-        const requiredExistingAccount =
-            isV2AuthRequest
-            && authRequest.requireExistingAccount
-            && !authRequest.expectedAccountId
-                ? signingAccount
-                : null;
-        if (
-            isV2AuthRequest
-            && authRequest.requireExistingAccount
-            && !authRequest.expectedAccountId
-            && !requiredExistingAccount
-        ) {
+        if (authRequest.requireExistingAccount && !authRequest.expectedAccountId && !signingAccount) {
             // Restore and refresh carry the existing-Account intent: a proven key that matches
             // no Account here is refused with its typed cause and never provisions one.
             return reply.code(401).send({ error: "account-not-found" });

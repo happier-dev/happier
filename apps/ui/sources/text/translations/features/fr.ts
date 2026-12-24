@@ -10821,7 +10821,6 @@ const fr: typeof en = {
         AUTH_ANONYMOUS_SIGNUP_ENABLED: "Autoriser les comptes sans fournisseur de connexion",
         AUTH_SIGNUP_PROVIDERS: "Fournisseurs autorisés à créer des comptes",
         AUTH_REQUIRED_LOGIN_PROVIDERS: "Fournisseurs de connexion liés obligatoires",
-        HAPPIER_AUTH_REQUIRE_KEY_CHALLENGE_V2: "Exiger un défi du Home pour la connexion par clé",
         HAPPIER_AUTH_PUBLIC_PROVISION_DENY_METHODS: "Méthodes de connexion interdites pour la création publique de comptes",
         HAPPIER_AUTH_PUBLIC_PROVISION_DENY_MODES: "Types de comptes interdits pour la création publique de comptes",
         HAPPIER_AUTH_PUBLIC_PROVISION_DENY_IP_CLASSES: "Réseaux clients interdits pour la création publique de comptes",

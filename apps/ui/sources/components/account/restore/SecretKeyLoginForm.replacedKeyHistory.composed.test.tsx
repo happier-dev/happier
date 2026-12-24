@@ -85,8 +85,7 @@ it('opens a chat from before the key replacement after a recovery-key sign-in on
         const onAuthenticated = vi.fn();
         const focusCredentials = await TokenStorage.getCredentialsForServerUrl(homes.homes.focus!.serverUrl, { serverId: homes.homes.focus!.id });
         screen = await renderScreen(<AuthProvider initialCredentials={focusCredentials}>
-            <SecretKeyLoginForm target={{ endpointUrl: homeUrl, canonicalServerUrl: homeUrl, serverId, serverIdentityId: homeId,
-                requireKeyChallengeV2: true }} onAuthenticated={onAuthenticated} />
+            <SecretKeyLoginForm target={{ endpointUrl: homeUrl, canonicalServerUrl: homeUrl, serverId, serverIdentityId: homeId }} onAuthenticated={onAuthenticated} />
         </AuthProvider>);
         await act(async () => { screen!.changeTextByTestId('restore-manual-secret-input', formatRecoveryKey(currentSecret, rotated.locator)); });
         await screen.pressByTestIdAsync('restore-manual-submit');

@@ -429,7 +429,6 @@ export function renderOnboardingWizardStepBody(params: Readonly<{
                     ...(params.authEntryOptions.homeTransport?.homeCarrier
                         ? { homeCarrier: params.authEntryOptions.homeTransport.homeCarrier }
                         : {}),
-                    requireKeyChallengeV2: params.authEntryOptions.keyChallengeV2Available === true,
                 }} onAuthenticated={() => {}} />;
             }
         }

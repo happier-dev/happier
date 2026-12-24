@@ -881,7 +881,6 @@ async function readReportedAccountEncryptionCurrentness(
                                 addressAnchorUrl: target.serverUrl,
                                 secret,
                                 requireExistingAccount: true,
-                                requireKeyChallengeV2: true,
                                 proofSuite: 'ed25519',
                                 ...(options.signal ? { signal: options.signal } : {}),
                             });

@@ -83,7 +83,7 @@ async function exchange(
       expectedAccountId: accountId,
       requireExistingAccount: true,
       replacesBearer: credentials.token,
-      requireKeyChallengeV2: true,
+      acceptsHomeWithoutAddress: true,
     });
     // A Home that answers with another pre-marker bearer is not upgraded; storing it would
     // only re-arm this exchange under a new credential fingerprint.

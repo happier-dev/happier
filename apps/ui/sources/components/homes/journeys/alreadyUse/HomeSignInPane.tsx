@@ -175,7 +175,6 @@ export function HomeSignInPane(props: Readonly<{
                 certificate={homeCertificate}
                 transport={catalog.transport ?? undefined}
                 verifiedServerFeatures={catalog.verifiedServerFeatures}
-                keyChallengeV2Available={catalog.keyChallengeV2Available}
                 homeLabel={label}
                 returnTo="/"
                 onAuthenticated={() => props.onDone(wayTitle)}
@@ -221,7 +220,6 @@ export function HomeSignInPane(props: Readonly<{
                     chosenCertificateSource={chosen.certificateSource}
                     transport={catalog.transport ?? undefined}
                     verifiedServerFeatures={catalog.verifiedServerFeatures}
-                    keyChallengeV2Available={catalog.keyChallengeV2Available}
                     homeLabel={label}
                     returnTo="/"
                     onAuthenticated={() => props.onDone()}

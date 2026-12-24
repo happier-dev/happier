@@ -6,7 +6,6 @@ import type { AddressInfo } from "node:net";
 import Fastify from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { io as ioClient } from "socket.io-client";
-import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -18,6 +17,7 @@ import {
 import { createIrohTestControllerFromNativeAddon } from "@happier-dev/iroh-native/test-controller";
 import { resolvePersonalHomeRuntimeLayout } from "@happier-dev/cli-common/firstPartyRuntime";
 import { FeaturesResponseSchema, type HomeConnectionDescriptorV1 } from "@happier-dev/protocol";
+import { HomeSignInKeyChallengeIssueResponseSchema } from "@happier-dev/protocol/auth/keyChallenge";
 import {
     createEphemeralTlsServerFixture,
     type EphemeralTlsServerFixture,
@@ -39,6 +39,7 @@ import {
     resetHomeConnectionDescriptorRevisionOwnerForTests,
 } from "@/app/features/homeConnectionDescriptorPublication";
 import { db } from "@/storage/db";
+import { signHomeKeyChallenge } from "@/testkit/homeKeySignIn";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { resolveBoundServerListener } from '@/app/runtime/startupReceipt';
 
@@ -478,16 +479,17 @@ describe("composed Home Iroh application bytes", () => {
 
             const signupSeed = new Uint8Array(32).fill(31);
             const signupKeyPair = tweetnacl.sign.keyPair.fromSeed(signupSeed);
-            const signupChallenge = new Uint8Array(32).fill(17);
-            const signupSignature = tweetnacl.sign.detached(signupChallenge, signupKeyPair.secretKey);
+            const signupChallengeResponse = await fetch(`${runtimeOrigin}/v1/auth/challenge`, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: "{}",
+            });
+            expect(signupChallengeResponse.status).toBe(200);
+            const signupChallenge = HomeSignInKeyChallengeIssueResponseSchema.parse(await signupChallengeResponse.json());
             const signupResponse = await fetch(`${runtimeOrigin}/v1/auth`, {
                 method: "POST",
                 headers: { "content-type": "application/json" },
-                body: JSON.stringify({
-                    publicKey: privacyKit.encodeBase64(new Uint8Array(signupKeyPair.publicKey)),
-                    challenge: privacyKit.encodeBase64(signupChallenge),
-                    signature: privacyKit.encodeBase64(new Uint8Array(signupSignature)),
-                }),
+                body: JSON.stringify(signHomeKeyChallenge(signupChallenge, { signing: signupKeyPair })),
             });
             expect(signupResponse.status).toBe(403);
             await expect(signupResponse.json()).resolves.toEqual({ error: "signup-disabled" });

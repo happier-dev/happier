@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { createKeyChallengeIssueFixture } from '@/dev/testkit/fixtures/keyChallengeFixtures';
 import { act, type ReactTestInstance } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -57,7 +58,7 @@ function buildWelcomeFeaturesResponse() {
             serverIdentity: { serverIdentityId: 'srv_home_a' },
             auth: {
                 ...response.capabilities.auth,
-                keyChallenge: { v2: false },
+                keyChallenge: { v2: true },
                 methods: [{
                     id: 'key_challenge',
                     actions: [{ id: 'provision' as const, enabled: true, mode: 'keyed' as const }],
@@ -552,6 +553,7 @@ describe('PreAuthOnboardingWizardEntry shell integration', () => {
         reactNativeState.height = 720;
         serverFetchMock.mockImplementation(async (path: string) => (
             path === '/v1/features' ? Response.json(buildWelcomeFeaturesResponse())
+                : path === '/v1/auth/challenge' ? Response.json(createKeyChallengeIssueFixture('https://relay.example.test', 'srv_home_a'))
                 : answers[path]?.() ?? new Response(null, { status: 404 })
         ));
         const { PreAuthOnboardingWizardEntry } = await import('./PreAuthOnboardingWizardEntry');

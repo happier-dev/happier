@@ -36,7 +36,7 @@ async function signInWithUnansweredKey(input: Readonly<{
     for (;;) {
         try {
             const { token } = await authGetTokenAtEndpoint({
-                ...input.endpoint, secret, proofSuite: 'ed25519', requireExistingAccount: true, requireKeyChallengeV2: true,
+                ...input.endpoint, secret, proofSuite: 'ed25519', requireExistingAccount: true,
             });
             return token;
         } catch (error) {
@@ -49,7 +49,7 @@ async function signInWithUnansweredKey(input: Readonly<{
     }
 }
 
-type EnrollmentEndpoint = Omit<AuthGetTokenAtEndpointParams, 'secret' | 'requireKeyChallengeV2' | 'requireExistingAccount' | 'proofSuite' | 'signal'>;
+type EnrollmentEndpoint = Omit<AuthGetTokenAtEndpointParams, 'secret' | 'requireExistingAccount' | 'proofSuite' | 'signal'>;
 
 export async function finalizeMtlsKeyedEnrollment(input: Readonly<{
     claim: Readonly<{ code: string; proof: string; admissionReference?: string }>;

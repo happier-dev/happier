@@ -41,7 +41,7 @@ describe("resolveAuthFeature (auth.methods)", () => {
         );
     });
 
-    it("advertises key-challenge v2 only when a canonical public origin is configured", () => {
+    it("advertises key-challenge v2 on a Home without a configured address", () => {
         const feature = resolveAuthFeature({
             AUTH_ANONYMOUS_SIGNUP_ENABLED: "1",
             HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1",
@@ -49,7 +49,7 @@ describe("resolveAuthFeature (auth.methods)", () => {
         } as NodeJS.ProcessEnv);
 
         expect(feature?.features?.auth?.login?.keyChallenge?.enabled).toBe(true);
-        expect(feature?.capabilities?.auth?.keyChallenge?.v2).toBe(false);
+        expect(feature?.capabilities?.auth?.keyChallenge?.v2).toBe(true);
     });
 
     it("advertises key-challenge v2 only when a server identity is available", () => {

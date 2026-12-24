@@ -2,35 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { z } from '../zodRuntimePolicy.js';
 
 import {
-  KeyChallengeAuthRequestSchema,
+  HomeSignInKeyChallengeIssueResponseSchema,
+  KeyChallengeV2AuthRequestSchema,
   KeyChallengeV2IssueResponseSchema,
-  createExpectedAccountKeyChallengeSigningInputV1,
   canonicalizeKeyChallengeV2AudienceOrigin,
   createKeyChallengeProofSigningInputV3,
 } from './keyChallenge.js';
 
 describe('auth/keyChallenge', () => {
-  it('strictly parses the additive expected Account login binding', () => {
-    const request = {
-      publicKey: 'signing-public-key',
-      challenge: 'challenge',
-      signature: 'signature',
-      contentPublicKey: 'content-public-key',
-      contentPublicKeySig: 'content-public-key-signature',
-      expectedAccountId: 'account-123',
-    };
-
-    expect(KeyChallengeAuthRequestSchema.parse(request)).toEqual(request);
-    expect(KeyChallengeAuthRequestSchema.safeParse({
-      ...request,
-      extra: true,
-    }).success).toBe(false);
-    expect(KeyChallengeAuthRequestSchema.safeParse({
-      ...request,
-      expectedAccountId: '',
-    }).success).toBe(false);
-  });
-
   it('accepts the strict v2 redemption envelope without a client-chosen nonce', () => {
     const request = {
       challengeId: 'challenge-123',
@@ -39,12 +18,12 @@ describe('auth/keyChallenge', () => {
       proofSuite: 'ed25519',
     };
 
-    expect(KeyChallengeAuthRequestSchema.parse(request)).toEqual(request);
-    expect(KeyChallengeAuthRequestSchema.parse({ ...request, credentialKind: 'terminal' })).toEqual({
+    expect(KeyChallengeV2AuthRequestSchema.parse(request)).toEqual(request);
+    expect(KeyChallengeV2AuthRequestSchema.parse({ ...request, credentialKind: 'terminal' })).toEqual({
       ...request, credentialKind: 'terminal',
     });
-    expect(KeyChallengeAuthRequestSchema.safeParse({ ...request, credentialKind: 'account' }).success).toBe(false);
-    expect(KeyChallengeAuthRequestSchema.safeParse({
+    expect(KeyChallengeV2AuthRequestSchema.safeParse({ ...request, credentialKind: 'account' }).success).toBe(false);
+    expect(KeyChallengeV2AuthRequestSchema.safeParse({
       ...request,
       nonce: 'client-controlled-nonce',
     }).success).toBe(false);
@@ -59,12 +38,12 @@ describe('auth/keyChallenge', () => {
       requireExistingAccount: true,
     } as const;
 
-    expect(KeyChallengeAuthRequestSchema.parse(request)).toEqual(request);
-    expect(KeyChallengeAuthRequestSchema.safeParse({
+    expect(KeyChallengeV2AuthRequestSchema.parse(request)).toEqual(request);
+    expect(KeyChallengeV2AuthRequestSchema.safeParse({
       ...request,
       requireExistingAccount: false,
     }).success).toBe(false);
-    expect(KeyChallengeAuthRequestSchema.safeParse({
+    expect(KeyChallengeV2AuthRequestSchema.safeParse({
       publicKey: 'signing-public-key',
       challenge: 'challenge',
       signature: 'signature',
@@ -78,8 +57,8 @@ describe('auth/keyChallenge', () => {
       publicKey: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
       signature: 'A'.repeat(86) + '==',
     };
-    expect(KeyChallengeAuthRequestSchema.safeParse(request).success).toBe(false);
-    expect(KeyChallengeAuthRequestSchema.safeParse({ ...request, proofSuite: 'ed25519' }).success).toBe(true);
+    expect(KeyChallengeV2AuthRequestSchema.safeParse(request).success).toBe(false);
+    expect(KeyChallengeV2AuthRequestSchema.safeParse({ ...request, proofSuite: 'ed25519' }).success).toBe(true);
   });
 
   it('admits a full-size ML-DSA-65 proof only on the server-issued challenge envelope', () => {
@@ -90,16 +69,16 @@ describe('auth/keyChallenge', () => {
       signature: 'A'.repeat(4412),
     };
 
-    expect(KeyChallengeAuthRequestSchema.safeParse(request).success).toBe(true);
-    expect(KeyChallengeAuthRequestSchema.safeParse({
+    expect(KeyChallengeV2AuthRequestSchema.safeParse(request).success).toBe(true);
+    expect(KeyChallengeV2AuthRequestSchema.safeParse({
       ...request,
       signature: request.signature + 'A',
     }).success).toBe(false);
-    expect(KeyChallengeAuthRequestSchema.safeParse({
+    expect(KeyChallengeV2AuthRequestSchema.safeParse({
       ...request,
       signature: request.signature.slice(1),
     }).success).toBe(false);
-    expect(KeyChallengeAuthRequestSchema.safeParse({
+    expect(KeyChallengeV2AuthRequestSchema.safeParse({
       publicKey: request.publicKey,
       proofSuite: request.proofSuite,
       signature: request.signature,
@@ -116,12 +95,12 @@ describe('auth/keyChallenge', () => {
       admission: { kind: 'team_invitation', token: 'A'.repeat(43) },
     };
 
-    expect(KeyChallengeAuthRequestSchema.parse(request)).toEqual(request);
-    expect(KeyChallengeAuthRequestSchema.safeParse({
+    expect(KeyChallengeV2AuthRequestSchema.parse(request)).toEqual(request);
+    expect(KeyChallengeV2AuthRequestSchema.safeParse({
       ...request,
       admission: { ...request.admission, destination: '/teams/team-1' },
     }).success).toBe(false);
-    expect(KeyChallengeAuthRequestSchema.safeParse({
+    expect(KeyChallengeV2AuthRequestSchema.safeParse({
       ...request,
       admission: { kind: 'team_invitation', token: 'too-short' },
     }).success).toBe(false);
@@ -226,28 +205,24 @@ describe('auth/keyChallenge', () => {
     expect(() => createKeyChallengeProofSigningInputV3({ ...proof, locator: locator.slice(1) })).toThrow();
   });
 
-  it('binds both the existing challenge and expected Account id in a domain-separated input', () => {
-    const challenge = new Uint8Array([0, 1, 2, 255]);
-    const baseline = createExpectedAccountKeyChallengeSigningInputV1({
-      challenge,
-      expectedAccountId: 'account-123',
-    });
+  it('lets only the plain Home Account sign-in name no address, inside the signed bytes', () => {
+    const challenge = {
+      challengeId: 'challenge-123',
+      nonce: 'nonce-abc',
+      issuedAt: '2026-08-22T12:00:00.000Z',
+      expiresAt: '2026-08-22T12:05:00.000Z',
+      audience: { origin: null, serverIdentityId: 'srv_challenge_1' },
+    } as const;
+    const proof = { proofSuite: 'ed25519', purpose: 'account', credentialKind: 'account', locator: new Uint8Array(32), challenge } as const;
 
-    expect(baseline).not.toEqual(challenge);
-    expect(
-      createExpectedAccountKeyChallengeSigningInputV1({
-        challenge: new Uint8Array([0, 1, 3, 255]),
-        expectedAccountId: 'account-123',
-      }),
-    ).not.toEqual(baseline);
-    expect(
-      createExpectedAccountKeyChallengeSigningInputV1({
-        challenge,
-        expectedAccountId: 'account-456',
-      }),
-    ).not.toEqual(baseline);
-    expect(
-      new TextDecoder().decode(baseline),
-    ).toContain('happier.key-challenge.expected-account.v1');
+    expect(new TextDecoder().decode(createKeyChallengeProofSigningInputV3(proof))).toBe(
+      '{"challenge":{"audience":{"origin":null,"serverIdentityId":"srv_challenge_1"},"challengeId":"challenge-123","expiresAt":"2026-08-22T12:05:00.000Z","issuedAt":"2026-08-22T12:00:00.000Z","nonce":"nonce-abc"},"credentialKind":"account","domain":"happier:key-challenge-proof:v3","locator":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","proofSuite":"ed25519","purpose":"account"}',
+    );
+    expect(() => createKeyChallengeProofSigningInputV3({ ...proof, purpose: 'account_directory' })).toThrow();
+    expect(() => createKeyChallengeProofSigningInputV3({ ...proof, continuation: 'digest-one' })).toThrow();
+
+    expect(HomeSignInKeyChallengeIssueResponseSchema.parse(challenge)).toEqual(challenge);
+    expect(HomeSignInKeyChallengeIssueResponseSchema.safeParse({ ...challenge, audience: { origin: null } }).success).toBe(false);
+    expect(KeyChallengeV2IssueResponseSchema.safeParse(challenge).success).toBe(false);
   });
 });

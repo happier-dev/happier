@@ -85,7 +85,6 @@ describe('0.2 E2EE Accounts survive the one-way 0.3 upgrade', () => {
       PUBLIC_URL: baseUrl,
       HAPPIER_CANONICAL_SERVER_URL: baseUrl,
       METRICS_ENABLED: 'false',
-      HAPPIER_AUTH_REQUIRE_KEY_CHALLENGE_V2: undefined,
       HAPPIER_DB_PROVIDER: 'sqlite',
       HAPPY_DB_PROVIDER: 'sqlite',
       HAPPIER_SERVER_HOST: '127.0.0.1',

@@ -51,7 +51,6 @@ export type AuthEntryOptions = Readonly<{
     authenticationCatalog?: ProjectedAuthenticationCatalog;
     authenticationActions?: readonly HomeAuthenticationAction[];
     automaticAuthenticationAction?: HomeAuthenticationAction;
-    keyChallengeV2Available?: boolean;
     /** Exact ready /v1/features observation verified by Welcome for the current Home. */
     verifiedServerFeatures?: VerifiedHomeServerFeaturesObservation;
     /** The effective Home and this client both admit device pairing. */
@@ -128,7 +127,6 @@ type ObservedAuthEntryOptions = Pick<
     | 'authenticationCatalog'
     | 'authenticationActions'
     | 'automaticAuthenticationAction'
-    | 'keyChallengeV2Available'
     | 'signInServicePolicy'
     | 'observedHomeServerIdentityId'
     | 'retentionDisclosure'
@@ -138,7 +136,6 @@ function createUnobservedAuthEntryOptions(): ObservedAuthEntryOptions {
     return {
         authenticationCatalog: { provenance: 'legacy', methods: [] },
         authenticationActions: [],
-        keyChallengeV2Available: false,
         signInServicePolicy: undefined,
         observedHomeServerIdentityId: undefined,
         authEntryUnavailable: false,
@@ -151,7 +148,6 @@ export type UsableAuthEntryObservation = Readonly<{
     serverAvailability: Extract<AuthEntryServerAvailability, 'ready' | 'legacy'>;
     options: ObservedAuthEntryOptions & Readonly<{
         authenticationActions: readonly HomeAuthenticationAction[];
-        keyChallengeV2Available: boolean;
     }>;
 }>;
 
@@ -185,7 +181,6 @@ export function createUsableAuthEntryObservation(input: Readonly<{
                     action: { id: 'provision', mode: 'keyed' },
                     execution: { kind: 'generated_key' },
                 }],
-                keyChallengeV2Available: false,
                 pairingFeatures: input.features ?? undefined,
                 signInServicePolicy: input.features?.signInService,
                 ...(observedHomeServerIdentityId ? { observedHomeServerIdentityId } : {}),
@@ -202,9 +197,6 @@ export function createUsableAuthEntryObservation(input: Readonly<{
             authenticationActions: authMethodCapabilities.authenticationActions,
             ...(authMethodCapabilities.automaticAuthenticationAction
                 ? { automaticAuthenticationAction: authMethodCapabilities.automaticAuthenticationAction } : {}),
-            // Auth-entry owns the live method/action list. The released feature
-            // contract still owns key-challenge wire-version negotiation.
-            keyChallengeV2Available: input.features?.capabilities?.auth?.keyChallenge?.v2 === true,
             pairingFeatures: input.features ?? undefined,
             signInServicePolicy: input.entryProjection
                 ? input.entryProjection.signInService

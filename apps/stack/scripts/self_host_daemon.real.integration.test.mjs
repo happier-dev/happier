@@ -6,8 +6,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { sanitizeStackTestRunnerEnv } from './utils/test/test_env.mjs';
 
-import nacl from 'tweetnacl';
-
+import { signHomeKeyChallenge } from '../../../scripts/release/release-assets-e2e/bin/homeKeySignIn.cjs';
 import { commandExists, extractBinaryFromArtifact, reserveLocalhostPort, run, waitForHealth } from './self_host_service_e2e_harness.mjs';
 
 const SELF_HOST_INSTALL_TIMEOUT_MS = 420_000;
@@ -55,27 +54,23 @@ async function writeCredentialsForServer({ homeDir, serverUrl, token }) {
 }
 
 async function createAuthToken(serverUrl) {
-  const keyPair = nacl.sign.keyPair();
-  const challenge = nacl.randomBytes(32);
-  const signature = nacl.sign.detached(challenge, keyPair.secretKey);
-  const encode64 = (bytes) => Buffer.from(bytes).toString('base64');
-
   const url = new URL('/v1/auth', String(serverUrl));
   if (url.hostname === 'localhost') url.hostname = '127.0.0.1';
+  const post = async (path, body) => {
+    const res = await fetch(new URL(path, url), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      throw new Error(`[self-host-daemon] ${path} failed: ${res.status} ${res.statusText} ${text}`.trim());
+    }
+    return res;
+  };
 
-  const res = await fetch(url.toString(), {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      publicKey: encode64(keyPair.publicKey),
-      challenge: encode64(challenge),
-      signature: encode64(signature),
-    }),
-  });
-  if (!res.ok) {
-    const text = await res.text().catch(() => '');
-    throw new Error(`[self-host-daemon] /v1/auth failed: ${res.status} ${res.statusText} ${text}`.trim());
-  }
+  const challenge = await (await post('/v1/auth/challenge', {})).json();
+  const res = await post('/v1/auth', signHomeKeyChallenge(challenge));
   const data = await res.json().catch(() => ({}));
   const token = String(data?.token ?? '').trim();
   if (!token) throw new Error('[self-host-daemon] /v1/auth response missing token');
