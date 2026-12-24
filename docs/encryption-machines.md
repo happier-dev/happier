@@ -46,6 +46,33 @@ Home and the next grant starts a fresh record for the selected recipient.
 An older 0.3 development grant can be issued again by the owner on the original
 Share controls.
 
+Somebody with Manage who doesn't own the computer can't seal the record. Their
+App or CLI saves the change at Home, then sends the same change to the computer
+as `machines.ownerShare.change`. The computer's Happier holds the owner's
+content root and writes the record. It accepts the change only when both sides
+agree: the owner record names the caller with Manage, directly or through a
+Team, and Home's saved grants already show that change. Neither Home alone nor
+a caller Home refused (an API token without the right, an Agent without the
+person's permission) can change the record. A call in the owner's name is
+refused, because the owner's own App and CLI write the record. The owner's own
+access can't be changed. The computer then delivers the content key in the same
+request.
+If the computer is offline, or its limited sign-in holds no content root, the
+grant stays saved and pending. The person who shared it reads that it isn't
+finished. Share again completes it later, from them or from the owner. A
+manager whose own sign-in holds no keys reads the same. A program that calls
+Home's access route directly gets only the pending state, and Share again
+finishes it the same way.
+As with every request to a shared Machine, Home says who is calling.
+
+A removed person has no row left to share again. Home refuses them at once, and
+the next change anybody makes to the record also takes out the people and Teams
+Home no longer lists. Home's list can only take entries out, never add one. A
+wrong list could take out somebody the owner still wants; Share again puts them
+back. A role lowered to Use while the computer is off stays Manage in the
+record until that row is changed or shared again. Home applies the lower role
+meanwhile.
+
 A Group grant is sealed as a grant to its Team. Home controls Group membership,
 so it can widen the Group audience within that Team. The grant's Full or
 Restricted setting is also a Home decision. Someone who still has an old

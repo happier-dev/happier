@@ -1779,6 +1779,20 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "manage",
   },
   {
+    "agentMachineReach": "drive",
+    "method": "machines.ownerShare.change",
+    "ownerPacket": "PMS-5",
+    "rationale": "Records an access change Home already saved, for somebody other than the owner whom the owner record names with Manage; the daemon owns metadata compare-and-swap.",
+    "routeClass": "direct_ephemeral",
+    "rpcClassification": "internal_only",
+    "scope": {
+      "accountRequired": true,
+      "machineRequired": true,
+      "serverRequired": false,
+    },
+    "sharedMachineAccess": "manage",
+  },
+  {
     "actionSpecId": "machines.agentIsolation.status",
     "method": "machines.agentIsolation.status",
     "ownerPacket": "PMS-5",

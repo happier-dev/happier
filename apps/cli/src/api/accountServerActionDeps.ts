@@ -1616,28 +1616,38 @@ export function createAccountServerActionDeps(input: Readonly<{
       // Home has already applied the permission change, including removal when the private record is unreadable.
       const editOwnerShare = async () => {
         const credentials = input.credentials;
-        if (!credentials || !serverIdentityId) return;
-        const { readCliMachineOwnerShareMaterial } = await import('@/api/machine/machineOwnerShareMaterial');
-        const material = readCliMachineOwnerShareMaterial(credentials, serverHttpBaseUrl, signal);
-        if (!material) return;
+        if (!credentials) return;
         const { readMachineOwnerShareChangeV1, readMachineOwnerShareRemainingV1, updateMachineOwnerShareStatementV1 } =
           await import('@happier-dev/protocol/machines/machineOwnerShareStatementV1');
         const change = readMachineOwnerShareChangeV1(actionId, actionInput, output);
         if (!change) return;
+        // The row names the owner and the mode without a key.
+        const { readPublishedMachineRow } = await import('@/api/machine/readPublishedMachineRow');
+        const machine = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readPublishedMachineRow(target.machineId, credentials, { signal }));
+        if (machine?.access?.resourceMode !== 'e2ee') return;
+        if (machine.access.custodian.accountId !== readAccountIdFromToken(credentials.token)) {
+          if (machine.access.role !== 'manage') return;
+          if (!credentials.encryption || !serverIdentityId) return 'locked';
+          const [{ callExactMachineRpc }, { MachineOwnerShareChangeResultV1Schema }] = await Promise.all([
+            import('@/session/transport/rpc/machineRpc'), import('@happier-dev/protocol/machines/machineOwnerShareStatementSchemaV1')]);
+          // Only the owner's Happier can seal the record. Home saved this change, and the computer checks both.
+          return MachineOwnerShareChangeResultV1Schema.parse(await callExactMachineRpc({ credentials, machineId: machine.id,
+            serverUrl: serverHttpBaseUrl, method: RPC_METHODS.MACHINES_OWNER_SHARE_CHANGE, request: { machineId: machine.id, ...change }, signal })).status;
+        }
+        const { readCliMachineOwnerShareMaterial } = await import('@/api/machine/machineOwnerShareMaterial');
+        const material = readCliMachineOwnerShareMaterial(credentials, serverHttpBaseUrl, signal);
+        if (!material || !serverIdentityId) return;
+        const { installationId } = machine;
+        if (!installationId) return 'unavailable';
         const { createAccountServerMachineMetadataClient } = await import('@/api/machine/accountServerMachineMetadata');
         const { getRandomBytes } = await import('@/api/encryption');
         const withMetadata = await createAccountServerMachineMetadataClient({
           ...target, credentials, serverHttpBaseUrl, signal, isCredentialCurrent: input.isCredentialCurrent,
         });
-        return await withMetadata(async (port, readMachine) => {
-          const machine = await readMachine();
-          if (!machine || machine.encryptionMode !== 'e2ee' || machine.access?.custodian.accountId !== material.accountId) return;
-          if (!machine.installationId) return 'unavailable';
-          return await updateMachineOwnerShareStatementV1({ ...material, port,
-            identity: { homeId: serverIdentityId, accountId: material.accountId, machineId: machine.id, installationId: machine.installationId },
-            change, randomBytes: getRandomBytes, signal,
-            readRemaining: async () => readMachineOwnerShareRemainingV1(await readGrants(), machine.id, material.accountId) });
-        });
+        return await withMetadata(port => updateMachineOwnerShareStatementV1({ ...material, port,
+          identity: { homeId: serverIdentityId, accountId: material.accountId, machineId: machine.id, installationId },
+          change, randomBytes: getRandomBytes, signal,
+          readRemaining: async () => readMachineOwnerShareRemainingV1(await readGrants(), machine.id, material.accountId) }));
       };
       const shareWrite = await editOwnerShare().catch(() => 'unavailable');
       if (shareWrite !== undefined && shareWrite !== 'applied' && shareWrite !== 'unchanged' && shareWrite !== 'satisfied') {

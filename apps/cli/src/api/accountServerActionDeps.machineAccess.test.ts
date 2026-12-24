@@ -7,9 +7,13 @@ import { ActionsSettingsV1Schema, createActionExecutor, type ActionExecutorDeps 
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { openMachineOwnerShareStatementV1 } from '@happier-dev/protocol/machines/machineOwnerShareStatementV1';
+import { openMachineOwnerShareStatementV1, updateMachineOwnerShareStatementV1 } from '@happier-dev/protocol/machines/machineOwnerShareStatementV1';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
+import type { MachineMetadataFieldPortV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createAccountServerActionDeps } from './accountServerActionDeps';
@@ -544,6 +548,102 @@ describe('Machine access headless Action transport', () => {
     } finally { await socket.close(); }
   });
 
+  it("lets somebody who manages the computer share it through the computer's own check", async () => {
+    const socket = await createRequesterCurrentnessSocketHarness();
+    try {
+      const identity = { homeId: 'srv_manager_share', accountId: 'alice', machineId: 'machine', installationId: 'installation' };
+      const principal = { kind: 'account', accountId: 'bob' } as const;
+      const manager = nacl.box.keyPair();
+      const dataKey = nacl.randomBytes(32);
+      const envelope = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: manager.publicKey, randomBytes: nacl.randomBytes });
+      const callerKey = encodeBase64(envelope);
+      const jwt = (sub: string) => `header.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.signature`;
+      const contentRoot = nacl.randomBytes(32);
+      const base = { host: 'host', platform: 'linux', happyCliVersion: '0.3', homeDir: '/home/alice', happyHomeDir: '/home/alice/.happier' };
+      const stored = createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: dataKey, encryptionVariant: 'dataKey' }).encodeStored(base);
+      let metadata: Record<string, unknown> = base;
+      let metadataVersion = 1;
+      const port: MachineMetadataFieldPortV1 = {
+        read: async () => ({ status: 'ready', metadata, metadataVersion }),
+        compareAndSwap: async input => { metadata = input.metadata; return { status: 'applied', metadata, metadataVersion: ++metadataVersion }; },
+      };
+      const read = () => openMachineOwnerShareStatementV1(metadata.ownerShareStatement, identity, contentRoot);
+      await updateMachineOwnerShareStatementV1({ port, identity, contentRoot, randomBytes: nacl.randomBytes,
+        change: { principal: { kind: 'account', accountId: 'mona' }, role: 'manage' } });
+      const own = { principal: { kind: 'account', accountId: 'mona' }, level: 'admin' };
+      let grants: { principal: { kind: string; accountId: string }; level: string }[] = [own];
+      const custodian = { accountId: identity.accountId, displayName: 'Alice' };
+      const access = { custodian, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' };
+      const listed = () => ({ machineId: identity.machineId, custodian, access, canManage: true, ownDirectGrant: true, ownAccessSources: [],
+        grants: grants.map(grant => ({ machineId: identity.machineId, ...grant, display: { name: 'Bob' }, readiness: 'key_pending',
+          audience: [], removal: { losesAccessAccountIds: [] } })) });
+      let delivered = 0;
+      const { registerDaemonMachineOwnerShareRpcHandlers } = await import('@/rpc/handlers/daemonMachineOwnerShare');
+      const computer = new RpcHandlerManager({ scopePrefix: identity.machineId, localMachineId: identity.machineId,
+        encryptionMode: 'e2ee', encryptionKey: dataKey, encryptionVariant: 'dataKey', logger: () => {},
+        authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, { machineId: identity.machineId,
+          resolveInstallationId: () => identity.installationId, resolveCustodianAccountId: async () => identity.accountId,
+          resolveHomeServerIdentityId: async () => identity.homeId, verifyMachineAdmission: async () => true,
+          readOwnerShareCustody: () => ({ installed: { token: jwt(identity.accountId) }, read: async () => ({
+            accountId: identity.accountId, contentRoot, statement: metadata.ownerShareStatement, metadataVersion }) }),
+        }, source === 'authenticated_home_socket' ? source : undefined) });
+      registerDaemonMachineOwnerShareRpcHandlers(computer, { machineId: identity.machineId, randomBytes: nacl.randomBytes,
+        readOwner: async () => ({ identity, contentRoot }), captureMetadataPort: () => port,
+        readGrants: async () => listed(), deliverKeys: async () => { delivered++; } });
+      let online = true;
+      socket.server.on('connection', connection => {
+        connection.on(SOCKET_RPC_EVENTS.CALL, async (request, ack) => {
+          if (!online) { ack({ ok: false, error: 'RPC method not available', errorCode: 'RPC_METHOD_NOT_AVAILABLE' }); return; }
+          ack({ ok: true, result: await computer.handleRequest({ ...request, machineAdmission: { ...identityStamp, metadataVersion } },
+            undefined, 'authenticated_home_socket') });
+        });
+      });
+      const identityStamp = { machineId: identity.machineId, installationId: identity.installationId, custodianAccountId: identity.accountId,
+        actorAccountId: 'mona', role: 'manage' as const, encryptionMode: 'e2ee' as const };
+      app = fastify();
+      app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }));
+      app.get('/v1/machines/machine', async () => ({ machine: { id: identity.machineId, installationId: identity.installationId, storageMode: 'e2ee',
+        metadata: stored, metadataVersion: 1, daemonState: null, daemonStateVersion: 0, dataEncryptionKey: callerKey,
+        keyBasis: { dataEncryptionKey: callerKey, metadataVersion: 1, daemonStateVersion: 0 }, active: true, activeAt: Date.now(),
+        revokedAt: null, replacedByMachineId: null, access } }));
+      app.get('/v1/machines/machine/access', async () => listed());
+      app.put('/v1/machines/machine/access', async request => {
+        const { level } = request.body as { level: string };
+        grants = [own, { principal, level }];
+        return { kind: 'saved', grant: { machineId: identity.machineId, principal, level }, readiness: 'key_pending', canPrepareKeys: false };
+      });
+      app.delete('/v1/machines/machine/access', async () => { grants = [own]; return { kind: 'removed', effectiveAccess: 'none' }; });
+      await app.ready();
+      const serverHttpBaseUrl = 'http://manager-access.test';
+      restore = installAxiosFastifyAdapter({ app, origin: serverHttpBaseUrl });
+      const token = jwt('mona');
+      const deps = createAccountServerActionDeps({ token,
+        credentials: { token, encryption: { type: 'dataKey', publicKey: manager.publicKey, machineKey: manager.secretKey } },
+        serverId: 'home', serverIdentityId: identity.homeId, serverHttpBaseUrl });
+      const target = { serverId: 'home', machineId: identity.machineId };
+      const context = { surface: 'cli', authority: 'present_user', serverId: 'home' } as const;
+      const set = (level: 'view' | 'admin') => deps.machineAccessAction!({ actionId: 'machines.access.grant.set', input: { ...target, principal, level }, context });
+      expect(await set('view')).toMatchObject({ kind: 'saved' });
+      expect((await read())?.use?.accountIds).toEqual(['bob']);
+      expect((await read())?.manage?.accountIds).toEqual(['mona']);
+      expect(delivered).toBe(1);
+      online = false;
+      expect(await set('admin')).toMatchObject({ ok: false, errorCode: 'machine_owner_share_write_incomplete', effectAttempted: true });
+      expect((await read())?.use?.accountIds).toEqual(['bob']);
+      online = true;
+      expect(await set('admin')).toMatchObject({ kind: 'saved' });
+      expect((await read())?.manage?.accountIds).toEqual(expect.arrayContaining(['mona', 'bob']));
+      expect(await deps.machineAccessAction!({ actionId: 'machines.access.grant.remove', input: { ...target, principal }, context })).toMatchObject({ kind: 'removed' });
+      expect((await read())?.manage?.accountIds).toEqual(['mona']);
+      // Without this Account's keys nobody can ask the computer, so the answer can't be "saved".
+      const keyless = createAccountServerActionDeps({ token, credentials: { token, encryption: null },
+        serverId: 'home', serverIdentityId: identity.homeId, serverHttpBaseUrl });
+      expect(await keyless.machineAccessAction!({ actionId: 'machines.access.grant.set', input: { ...target, principal, level: 'view' }, context }))
+        .toMatchObject({ ok: false, errorCode: 'machine_owner_share_write_incomplete', effectAttempted: true });
+      expect((await read())?.use ?? null).toBeNull();
+    } finally { await socket.close(); }
+  });
+
   it('keeps a foreign Manage grant committed without delivering the Machine owner key', async () => {
     app = fastify();
     const principal = { kind: 'account', accountId: 'bob' } as const;
@@ -588,8 +688,8 @@ describe('Machine access headless Action transport', () => {
       .toEqual({ ok: true, result: { kind: 'pending_holder' } });
     expect(permissionWrites).toBe(0);
     expect(await executor.execute('machines.access.grant.set', { ...target, principal, level: 'view' }, context))
-      .toEqual({ ok: true, result: { kind: 'saved', grant, readiness: 'key_pending', canPrepareKeys: true } });
+      .toMatchObject({ ok: false, errorCode: 'machine_owner_share_write_incomplete' });
     expect(permissionWrites).toBe(1);
-    expect(censusReads).toBe(2);
+    expect(censusReads).toBe(1);
   });
 });

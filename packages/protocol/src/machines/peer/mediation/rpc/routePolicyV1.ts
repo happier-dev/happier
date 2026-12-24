@@ -364,6 +364,7 @@ const DIRECT_EPHEMERAL_POLICIES = Object.freeze([
   directEphemeral(RPC_METHODS.MACHINES_RESOURCES_POLICY_SET, 'Manage resources policy edit; the daemon owns metadata compare-and-swap.', 'manage') satisfies MachineRpcRoutePolicyV1,
   directEphemeral(RPC_METHODS.MACHINES_ROLES_SET, 'Manage Machine roles edit; the daemon owns metadata compare-and-swap.', 'manage') satisfies MachineRpcRoutePolicyV1,
   directEphemeral(RPC_METHODS.MACHINES_ISOLATION_SET, 'Manage Machine isolation edit; the daemon owns reference validation and metadata compare-and-swap.', 'manage') satisfies MachineRpcRoutePolicyV1,
+  directEphemeral(RPC_METHODS.MACHINES_OWNER_SHARE_CHANGE, 'Records an access change Home already saved, for somebody other than the owner whom the owner record names with Manage; the daemon owns metadata compare-and-swap.', 'manage') satisfies MachineRpcRoutePolicyV1,
   directEphemeral(RPC_METHODS.MACHINES_AGENT_ISOLATION_STATUS, 'Own execution protection read under exact requester Use admission; no provisioning or member roster.', 'use'),
   directEphemeral(RPC_METHODS.MACHINES_AGENT_ISOLATION_PREVIEW, 'Manage-admitted exact isolation effect review; no mutation or elevation.', 'manage') satisfies MachineRpcRoutePolicyV1,
   directEphemeral(RPC_METHODS.MACHINES_AGENT_ISOLATION_SET, 'Manage-admitted isolation policy and target-daemon reconciliation.', 'manage') satisfies MachineRpcRoutePolicyV1,

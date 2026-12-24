@@ -61,6 +61,7 @@ import { createApiMachineServicesBinding } from './machine/machineServicesBindin
 import { machineServiceAdmissionFailure } from '@/daemon/local/services/launch/machineServiceFailure';
 import type { MachineServiceActionDirectTargetInvocation } from '@/session/actions/createCliActionDeps';
 import { readAgentIsolationSnapshot, type AgentIsolationSnapshot } from '@/daemon/agentIsolation/agentIsolationPolicy';
+import { registerDaemonMachineOwnerShareRpcHandlers } from '@/rpc/handlers/daemonMachineOwnerShare';
 import { registerDaemonMachineAgentIsolationRpcHandlers } from '@/rpc/handlers/daemonMachineAgentIsolation';
 import { registerDaemonCommittedServiceHealthDeliveryRpcHandler } from '@/notifications/activity/committedServiceHealthDelivery';
 import type { AgentIsolationEffectDependencies } from '@/daemon/agentIsolation/agentIsolationProvisioner';
@@ -199,7 +200,7 @@ import { isWorkspaceSyncRelationshipWriteActionId, SESSION_HANDOFF_ACTION_ID_V1 
 import { OpenProjectInputV1Schema, OpenProjectResultV1Schema, ProjectOpenSyncMaterializationResultV1Schema, type ProjectOpenSyncMaterializationResultV1, type OpenProjectInputV1, type OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import { WorkspaceSyncPrepareBetweenRequestV1Schema, WorkspaceSyncPrepareBetweenResultV1Schema, type WorkspaceSyncPrepareBetweenRequestV1, type WorkspaceSyncPrepareBetweenResultV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import { decodeBase64 } from './encryption';
+import { decodeBase64, getRandomBytes } from './encryption';
 import type { RequesterSessionAccountContextCustody } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import { resolveWorkspaceSyncTransportAddress } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import { readWorkspaceSyncChildMachineFacts } from '@/workspaces/sync/workspaceSyncTargetAuthority';
@@ -1232,7 +1233,8 @@ export class ApiMachineClient {
     }>;
     private readonly lifecycleDependencies: ApiMachineClientLifecycleDependencies;
     private readonly wakeMachineContentRootUpgrades: (own: 'enrolled' | 'delivered' | 'reconnect', signal: AbortSignal) => void;
-    private readonly prepareMachineRecipientEnvelopes: (machineIds: readonly string[], signal: AbortSignal) => Promise<void>;
+    private readonly prepareMachineRecipientEnvelopes: (machineIds: readonly string[], signal: AbortSignal,
+        options?: Readonly<{ startAfterInFlight?: boolean }>) => Promise<void>;
     private readonly prepareSessionRecipientEnvelopes: (sessionIds: readonly string[], signal: AbortSignal) => Promise<void>;
     private machineContentContext: Readonly<{ codec: MachineContentCodec; ready: boolean }>;
     private machineKeyUnconfirmed = false;
@@ -1974,7 +1976,7 @@ export class ApiMachineClient {
                 });
             });
         };
-        this.prepareMachineRecipientEnvelopes = async (machineIds, signal) => {
+        this.prepareMachineRecipientEnvelopes = async (machineIds, signal, options) => {
             if (machineIds.length === 0) return;
             const authority = await captureRecipientPreparationAuthority(signal);
             // Without encryption material this daemon cannot deliver a recipient key.
@@ -2011,7 +2013,7 @@ export class ApiMachineClient {
                         () => prepareMachineAccessKeyEnvelopes({ credentials: credential, serverId: machineRuntimeServerId,
                             serverHttpBaseUrl, machineId, signal, initialMachineRow: machine,
                             serverIdentityId: this.lifecycleDependencies.resolveCurrentServerIdentityId?.() ?? undefined,
-                            isCredentialCurrent: isCurrent, settleOnEmptyFirstPage: true }));
+                            isCredentialCurrent: isCurrent, settleOnEmptyFirstPage: true }), options);
                 }
             }));
         };
@@ -2225,6 +2227,26 @@ export class ApiMachineClient {
                 return custodianAccountId && installationId ? { serverId: this.machineRuntimeServerId,
                     machineId: this.machine.id, installationId, custodianAccountId } : null;
             },
+        });
+        registerDaemonMachineOwnerShareRpcHandlers(this.rpcHandlerManager, {
+            machineId: this.machine.id,
+            randomBytes: getRandomBytes,
+            readOwner: async signal => {
+                const authority = await captureRecipientPreparationAuthority(signal);
+                const material = authority && readCliMachineOwnerShareMaterial(authority.credential, readMachineRuntimeServerHttpBaseUrl(), signal);
+                const homeId = this.lifecycleDependencies.resolveCurrentServerIdentityId?.();
+                const installationId = readInstallationIdentityIfExistsSync()?.installationId;
+                return material && homeId && installationId ? { contentRoot: material.contentRoot, readHistory: material.readHistory,
+                    identity: { homeId, accountId: material.accountId, machineId: this.machine.id, installationId } } : null;
+            },
+            captureMetadataPort: () => this.captureMachineMetadataFieldPort(),
+            readGrants: async signal => (await axios.get<unknown>(
+                `${readMachineRuntimeServerHttpBaseUrl()}/v1/machines/${encodeURIComponent(this.machine.id)}/access`, {
+                    headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${this.token}` },
+                    timeout: configuration.sessionControlHttpTimeoutMs, signal,
+                })).data,
+            // Home's grant may have started a pass that read the record before this change.
+            deliverKeys: signal => this.prepareMachineRecipientEnvelopes([this.machine.id], signal, { startAfterInFlight: true }),
         });
         registerDaemonCommittedServiceHealthDeliveryRpcHandler(this.rpcHandlerManager, {
             target: () => {

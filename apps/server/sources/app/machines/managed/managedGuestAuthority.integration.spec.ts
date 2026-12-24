@@ -382,10 +382,10 @@ describe('managed guest grants and controller Manage', () => {
         expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: creator.id,
             machineId: guest.id, principal, level: 'admin' }))).toMatchObject({ kind: 'saved' });
         expect(await inTx(tx => listMachineAccessGrantsInTx(tx, { actorAccountId: stranger.id, machineId: guest.id })))
-            .toMatchObject({ canManage: false });
-        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: stranger.id,
-            machineId: guest.id, principal: { kind: 'account', accountId: custodian.id }, level: 'view' })))
-            .toMatchObject({ kind: 'refused', code: 'machine_owner_share_required' });
+            .toMatchObject({ canManage: true });
+        // The controller's Manage alone shares nothing: only a direct Manage grant on this computer does.
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id,
+            machineId: guest.id, principal, level: 'view' }))).toMatchObject({ kind: 'refused', code: 'access_denied' });
         await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: creator.id, machineId: guest.id, principal }));
         expect(await access()).toMatchObject({ accessState: 'refused', reason: 'machine_owner_share_required' });
         expect(await queuedWork()).toMatchObject([{ kind: 'admitted' }, { kind: 'denied', code: 'machine_owner_share_required' }]);

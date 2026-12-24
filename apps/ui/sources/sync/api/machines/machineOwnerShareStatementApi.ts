@@ -5,6 +5,8 @@ import { MachineUpdateMetadataResponseSchema } from '@happier-dev/protocol/machi
 import {
     readMachineOwnerShareRemainingV1, updateMachineOwnerShareStatementV1, type MachineShareChange,
 } from '@happier-dev/protocol/machines/machineOwnerShareStatementV1';
+import { MachineOwnerShareChangeResultV1Schema } from '@happier-dev/protocol/machines/machineOwnerShareStatementSchemaV1';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { parseMachinePublishedMetadataV1, StoredMachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
@@ -15,6 +17,7 @@ import { readMachineEncryptionContextInput } from '@/sync/encryption/machineEncr
 import { resolveScopedMachineContentKeyPreparation } from '@/sync/encryption/scopedAccountEncryption';
 import { bindMachineAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions';
 import { createEphemeralServerSocketClient } from '@/sync/runtime/orchestration/serverScopedRpc/createEphemeralServerSocketClient';
+import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import type { ServerAccountRequestAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { createScopedSocketConnectParams } from '@/sync/runtime/orchestration/serverScopedRpc/createScopedSocketConnectParams';
 
@@ -29,9 +32,8 @@ export async function publishMachineOwnerShareChange(params: Readonly<{
     const { scope, context } = authority;
     const encryption = context.encryption;
     const homeId = resolvePortableServerIdentityForRoutingId(scope.serverId);
-    if (!encryption || !homeId) return 'not_required';
-    const generation = captureEncryptionGenerationCurrentness(encryption);
-    const isCurrent = () => !signal.aborted && params.isCurrent() && generation.isCurrent();
+    const generation = encryption && captureEncryptionGenerationCurrentness(encryption);
+    const isCurrent = () => !signal.aborted && params.isCurrent() && (!generation || generation.isCurrent());
     const path = `/v1/machines/${encodeURIComponent(machineId)}`;
     const fetch = async (requestPath: string, init?: RequestInit) => {
         if (!isCurrent()) return null;
@@ -46,7 +48,17 @@ export async function publishMachineOwnerShareChange(params: Readonly<{
     };
     let observed = await readMachine();
     if (!observed) return 'not_required';
-    if (observed.access?.custodian.accountId !== scope.accountId || observed.access.resourceMode !== 'e2ee') return 'not_required';
+    if (observed.access?.resourceMode !== 'e2ee') return 'not_required';
+    if (observed.access.custodian.accountId !== scope.accountId) {
+        if (observed.access.role !== 'manage') return 'not_required';
+        if (!encryption || !homeId) return 'locked';
+        // Only the owner's Happier can seal the record. Home saved this change, and the computer checks both.
+        const payload = { machineId, ...change };
+        return MachineOwnerShareChangeResultV1Schema.parse(await machineRpcWithServerScope<unknown, typeof payload>({
+            serverId: scope.serverId, accountId: scope.accountId, machineId, method: RPC_METHODS.MACHINES_OWNER_SHARE_CHANGE, payload, signal,
+        })).status;
+    }
+    if (!encryption || !homeId) return 'not_required';
     if (!observed.installationId || observed.access.accessState !== 'ready') return 'unavailable';
     const identity = { homeId, machineId, installationId: observed.installationId, accountId: scope.accountId };
     const owner = await resolveScopedMachineContentKeyPreparation({ serverId: scope.serverId,

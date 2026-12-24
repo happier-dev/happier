@@ -71,7 +71,7 @@ export function createMachineShareAdapter(input: Readonly<{
                 {t('machines.sharing.unpublishedMember', { machine, person: member.displayName || t('shareSheet.person') })}
             </Text>)}
             {!row.viewer && row.level.kind === 'editable' && row.operation.kind === 'idle'
-                && controller.model.editable && controller.isCustodian && controller.response?.access.resourceMode === 'e2ee' ?
+                && controller.model.editable && controller.response?.access.resourceMode === 'e2ee' ?
                 <ShareRowAction useHost={useShareGrantRowPresentation} label={t('errors.machineOwnerShareAgain')}
                     testID={`${context.idPrefix}machine-share-again:${row.principal.key}`}
                     onPress={() => controller.actions.setAccessLevel(row.grant, row.level.value)} /> : null}

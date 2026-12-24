@@ -1506,8 +1506,8 @@ export async function listMachineAccessGrantsInTx(tx: Tx, input: MachineActor & 
     const includeSourceClass = (source: typeof sources[number]) =>
         input.includeGrantAccessClass || (input.includeAccessClass && source.principal.kind === 'team');
     const directContentGrant = requiresDirectMachineContentGrant(encryptionMode);
-    const canManage = actorRole === 'manage' && (owned || !directContentGrant);
     const direct = directContentGrant ? buildDirectGrantRoles(sources) : null;
+    const canManage = actorRole === 'manage' && (owned || !direct || direct.get(input.actorAccountId) === 'manage');
     const custodian = { accountId: row.accountId, displayName: resolveAccountDisplayLabelV1(row.account) ?? '' };
     // The existing effective audience owns identity disclosure. This is only a
     // safe display projection for the custodian/Manage roster, never Session
@@ -1754,10 +1754,6 @@ export async function setMachineAccessGrantInTx(tx: Tx, input: MachineActor & Ma
     const row = await managerInTx(tx, input);
     if (!row) return refusal('access_denied');
     if (row.kind !== 'persistent') return refusal('unsupported_operation');
-    const mode = resourceMode(row);
-    if (row.accountId !== input.actorAccountId && requiresDirectMachineContentGrant(mode)) {
-        return refusal(MACHINE_OWNER_SHARE_REQUIRED);
-    }
     const principal = input.principal;
     if (principal.kind === 'account' && principal.accountId === row.accountId) return refusal('custodian_protected');
     const data = { accessLevel: level, createdByAccountId: input.actorAccountId, ...(accessClass === undefined ? {} : { accessClass }) };

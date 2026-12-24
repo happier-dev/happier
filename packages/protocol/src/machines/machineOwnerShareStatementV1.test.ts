@@ -107,6 +107,50 @@ it('preserves both edits when owner devices contend on the same record', async (
   expect(record?.use?.accountIds).toEqual(['alice', 'bob']);
 });
 
+it('takes out people and Teams Home no longer lists on the next change, and never adds or loses anybody else', async () => {
+  const identity = { homeId: 'srv_home', accountId: 'owner', machineId: 'computer', installationId: 'installation' };
+  const contentRoot = randomBytes(32);
+  let metadata: Record<string, unknown> = {};
+  let metadataVersion = 0;
+  const port: MachineMetadataFieldPortV1 = {
+    read: async () => ({ status: 'ready', metadata, metadataVersion }),
+    compareAndSwap: async write => {
+      metadata = write.metadata;
+      return { status: 'applied', metadata, metadataVersion: ++metadataVersion };
+    },
+  };
+  const person = (accountId: string): PrincipalRefV1 => ({ kind: 'account', accountId });
+  const team = (teamId: string): PrincipalRefV1 => ({ kind: 'team', teamId });
+  const listed = { use: [person('kept'), person('raised'), team('crew')], manage: [person('manager')] };
+  const change = (change: Parameters<typeof updateMachineOwnerShareStatementV1>[0]['change'], list: typeof listed | null = listed) =>
+    updateMachineOwnerShareStatementV1({ port, identity, contentRoot, randomBytes, change, readRemaining: async () => list });
+  const record = async () => {
+    const opened = await openMachineOwnerShareStatementV1(metadata.ownerShareStatement, identity, contentRoot);
+    return { use: opened?.use ?? null, manage: opened?.manage ?? null };
+  };
+  await change({ principal: person('manager'), role: 'manage' });
+  await change({ principal: person('kept'), role: 'use' });
+  await change({ principal: person('raised'), role: 'use' });
+  await change({ principal: team('crew'), role: 'use' });
+  listed.use.push(person('gone'), team('left'));
+  await change({ principal: person('gone'), role: 'use' });
+  await change({ principal: team('left'), role: 'use' });
+
+  // Removed at Home while the computer was off. 'raised' got Manage there, and 'unrecorded' was never recorded.
+  listed.use = [person('kept'), person('unrecorded'), team('crew')];
+  listed.manage.push(person('raised'));
+  const before = await record();
+  expect(before.use).toEqual({ v: 1, teamIds: ['crew', 'left'], accountIds: ['kept', 'raised', 'gone'] });
+
+  // A list that can't be read takes nobody out, and the change itself still counts.
+  expect(await change({ principal: person('new'), role: 'use' }, null)).toBe('applied');
+  expect((await record()).use?.accountIds).toEqual(['kept', 'raised', 'gone', 'new']);
+
+  expect(await change({ principal: person('new') })).toBe('applied');
+  expect(await record()).toEqual({ use: { v: 1, teamIds: ['crew'], accountIds: ['kept', 'raised'] },
+    manage: { v: 1, teamIds: [], accountIds: ['manager'] } });
+});
+
 /** One owner's pass over a Team member they named and one they did not. */
 async function ownerKeyPass() {
   const identity = { homeId: 'srv_home', accountId: 'owner', machineId: 'computer', installationId: 'installation' };

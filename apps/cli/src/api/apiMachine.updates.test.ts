@@ -635,6 +635,111 @@ describe('ApiMachineClient updates', () => {
     } finally { await client.shutdown(); }
   });
 
+  it("records a manager's change with the owner's key and then reads a fresh key worklist", async () => {
+    const persistence = await import('@/persistence');
+    const { runWithServerHttpBaseUrl } = await import('./client/serverHttpBaseUrl');
+    const installationStore = await import('@/daemon/identity/store');
+    const { openMachineOwnerShareStatementV1, updateMachineOwnerShareStatementV1 } = await import('@happier-dev/protocol/machines/machineOwnerShareStatementV1');
+    const identity = { homeId: 'fixture-home', accountId: 'olga', machineId: 'olga-computer', installationId: 'olga-installation' };
+    const holder = tweetnacl.box.keyPair();
+    const key = new Uint8Array(32).fill(53);
+    const contentRoot = new Uint8Array(32).fill(59);
+    const installationKey = tweetnacl.sign.keyPair();
+    const token = `header.${Buffer.from(JSON.stringify({ sub: identity.accountId })).toString('base64url')}.signature`;
+    const credential = { token, encryption: { type: 'dataKey' as const, publicKey: holder.publicKey, machineKey: holder.secretKey, contentRoot } };
+    const caller = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: key, recipientPublicKey: holder.publicKey, randomBytes: getRandomBytes }));
+    const base = { host: 'olga', platform: 'linux', happyCliVersion: '0.3', homeDir: '/home/olga', happyHomeDir: '/home/olga/.happier' };
+    let metadata: Record<string, unknown> = base;
+    let metadataVersion = 1;
+    await updateMachineOwnerShareStatementV1({ identity, contentRoot, randomBytes: getRandomBytes, change: { principal: { kind: 'account', accountId: 'mona' }, role: 'manage' },
+      port: { read: async () => ({ status: 'ready', metadata, metadataVersion }),
+        compareAndSwap: async input => { metadata = input.metadata; return { status: 'applied', metadata, metadataVersion }; } } });
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({
+      features: {}, capabilities: { serverIdentity: { serverIdentityId: identity.homeId } } })));
+    vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, installationId: identity.installationId,
+      publicKey: Buffer.from(installationKey.publicKey).toString('base64url'),
+      privateKey: Buffer.from(installationKey.secretKey).toString('base64url'), createdAt: 1 });
+    vi.spyOn(persistence, 'readStoredCredentialsForServerId').mockResolvedValue(credential);
+    let cursor = 0;
+    vi.spyOn(persistence, 'readAccountChangesCursor').mockImplementation(async () => cursor);
+    vi.spyOn(persistence, 'writeAccountChangesCursor').mockImplementation(async (_accountId, next) => { cursor = next; });
+    const custodian = { accountId: identity.accountId, displayName: 'Olga' };
+    const access = { custodian, role: 'manage' as const, resourceMode: 'e2ee' as const, accessState: 'ready' as const };
+    const bob = { kind: 'account', accountId: 'bob' } as const;
+    const encoded = encodeBase64(encrypt(key, 'dataKey', metadata));
+    const row = { id: identity.machineId, storageMode: 'e2ee' as const, installationId: identity.installationId, metadata: encoded, metadataVersion: 1,
+      daemonState: null, daemonStateVersion: 0, dataEncryptionKey: caller, keyBasis: { dataEncryptionKey: caller, metadataVersion: 1, daemonStateVersion: 0 }, managedMachineRef: null, active: true, activeAt: 1, revokedAt: null,
+      replacedByMachineId: null, recipientWorkPending: true, access };
+    vi.mocked(axios.post).mockImplementation(async (url: string) => url.endsWith('/v1/machines/read-batch')
+      ? { status: 200, data: { results: [{ machineId: identity.machineId, status: 'found', machine: row }] } } : { status: 404, data: {} });
+    const recordedAtWorklist: boolean[] = [];
+    let granted = false;
+    let releaseEarlyPass: (() => void) | undefined;
+    vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+      const { pathname } = new URL(url);
+      if (pathname === '/v1/account/profile') return { status: 200, data: { id: identity.accountId } };
+      if (pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+      if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: {
+        mode: 'e2ee', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+      if (pathname === '/v2/changes') return { status: 200, data: { changes: granted && cursor === 0
+        ? [{ cursor: 1, kind: 'machineRecipientAccess', entityId: identity.machineId, changedAt: 1 }] : [], nextCursor: granted ? 1 : 0 } };
+      if (pathname === `/v1/machines/${identity.machineId}`) return { status: 200, data: { machine: row } };
+      if (pathname === `/v1/machines/${identity.machineId}/access`) return { status: 200, data: { machineId: identity.machineId, custodian, access,
+        canManage: true, ownDirectGrant: false, ownAccessSources: [], grants: [{ principal: bob, level: 'view' }, { principal: { kind: 'account', accountId: 'mona' }, level: 'admin' }]
+          .map(grant => ({ machineId: identity.machineId, ...grant, display: { name: 'Somebody' }, readiness: 'key_pending', audience: [], removal: { losesAccessAccountIds: [] } })) } };
+      if (pathname === `/v1/machines/${identity.machineId}/data-key-envelopes`) {
+        recordedAtWorklist.push(metadataVersion > 1);
+        // The grant's own event is already reading its worklist when the manager's request arrives.
+        if (granted && !releaseEarlyPass) await new Promise<void>(resolve => { releaseEarlyPass = resolve; });
+        return { status: 200, data: { machineId: identity.machineId, custodianAccountId: identity.accountId, encryptionMode: 'e2ee',
+          machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(decodeBase64(caller)), callerDataEncryptionKey: caller,
+          nextCursor: null, content: { metadata: encoded, metadataVersion: 1, daemonState: null, daemonStateVersion: 0 }, recipients: [] } };
+      }
+      return { status: 404, data: {} };
+    });
+    const socket = createApiSessionSocketStub();
+    socket.emitWithAck.mockImplementation(async (event: string, payload: unknown) => {
+      if (event !== 'machine-update-metadata') return { result: 'success', version: 1 };
+      const write = payload as { metadata: string };
+      metadata = decrypt(key, 'dataKey', decodeBase64(write.metadata));
+      return { result: 'success', version: ++metadataVersion, metadata: write.metadata };
+    });
+    bindApiSessionSocketSequenceMock(ioMock, [socket, createApiSessionSocketStub()]);
+    const { ApiMachineClient } = await import('./apiMachine');
+    const { RpcHandlerManager } = await import('./rpc/RpcHandlerManager');
+    const client = runWithServerHttpBaseUrl('https://owner-home.test', () => new ApiMachineClient(token, {
+      id: identity.machineId, encryptionMode: 'e2ee', encryptionKey: key, encryptionVariant: 'dataKey', dataEncryptionKey: caller,
+      metadata: metadata as typeof base, metadataVersion: 1, daemonState: null, daemonStateVersion: 0,
+    }, undefined, { resolveCurrentServerIdentityId: () => identity.homeId }));
+    client.onConnectedServicesProjection(async () => {});
+    await seedActiveAccountSnapshot(token);
+    try {
+      runWithServerHttpBaseUrl('https://owner-home.test', () => client.connect());
+      await vi.waitFor(() => expect(recordedAtWorklist.length).toBeGreaterThan(0));
+      await vi.waitFor(() => expect(Reflect.get(client, 'pendingChangesSyncDemand')).toBeNull());
+      granted = true;
+      socket.trigger('update', { id: 'grant', seq: 1, createdAt: 1, body: { t: 'account-change' } });
+      await vi.waitFor(() => expect(releaseEarlyPass).toBeDefined());
+      const manager: unknown = Reflect.get(client, 'rpcHandlerManager');
+      if (!(manager instanceof RpcHandlerManager)) throw new Error('Missing Machine RPC owner');
+      const method = `${identity.machineId}:machines.ownerShare.change`;
+      const content: SocketRpcContent = { mode: 'e2ee', cipher: {
+        encryptRaw: async value => encodeBase64(encrypt(key, 'dataKey', value)),
+        decryptRaw: async value => decrypt(key, 'dataKey', decodeBase64(value)),
+      } };
+      const callId = '0123456789abcdef0123456789abcdef';
+      const answer = manager.handleRequest({ method, params: await socketRpcCodec.encodeParams(content,
+        { machineId: identity.machineId, principal: bob, role: 'use' }, { method, callId }),
+        machineAdmission: { machineId: identity.machineId, installationId: identity.installationId, custodianAccountId: identity.accountId,
+          actorAccountId: 'mona', role: 'manage', encryptionMode: 'e2ee', metadataVersion: 1 } }, undefined, 'authenticated_home_socket');
+      await vi.waitFor(() => expect(metadataVersion).toBe(2));
+      releaseEarlyPass?.();
+      expect(await socketRpcCodec.decodeResult(content, { ok: true, result: await answer }, callId)).toEqual({ status: 'applied' });
+      expect((await openMachineOwnerShareStatementV1(metadata.ownerShareStatement, identity, contentRoot))?.use?.accountIds).toEqual(['bob']);
+      expect(recordedAtWorklist.at(-1)).toBe(true);
+    } finally { releaseEarlyPass?.(); await client.shutdown(); }
+  });
+
   /**
    * The daemon on one Home: connect catch-up reads the feed once, then Account wakes carry the
    * page the server read for this socket. The HTTP feed is the boundary; the consumer stays real.

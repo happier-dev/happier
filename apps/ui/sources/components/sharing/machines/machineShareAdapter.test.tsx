@@ -974,8 +974,9 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             expect(home.requests.filter(request => request.method === 'PUT')).toHaveLength(1);
         } finally { await home.dispose(); }
     });
-    it('lets the encrypted Machine owner share an existing grant again at its saved level', async () => {
-        const snapshot = { ...initial, access: { ...initial.access, resourceMode: 'e2ee' as const } };
+    it.each(['alice', 'olga'])('lets a person who manages an encrypted Machine of %s share an existing grant again at its saved level', async owner => {
+        const custodian = { accountId: owner, displayName: owner };
+        const snapshot = { ...initial, custodian, access: { ...initial.access, custodian, resourceMode: 'e2ee' as const } };
         const writes: unknown[] = [];
         const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-share.test', accountId: 'alice',
             settings: { actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'machines.access.grant.set': ['ui'] } } } }],

@@ -119,6 +119,7 @@
   ["machines.resources.policy.set","manage"],
   ["machines.roles.set","manage"],
   ["machines.isolation.set","manage"],
+  ["machines.ownerShare.change","manage"],
   ["machines.agentIsolation.status","use"],
   ["machines.agentIsolation.preview","manage"],
   ["machines.agentIsolation.set","manage"],

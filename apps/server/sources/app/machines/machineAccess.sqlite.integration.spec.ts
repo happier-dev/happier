@@ -2321,9 +2321,10 @@ describe('Machine current access (real SQLite)', () => {
         expect(await admittedOpening()).toMatchObject({ access: { accessState: 'key_pending' }, callerDataEncryptionKey: null });
         const third = await account('e2ee');
         await createRotatedE2eeAccount({ existingAccountId: third.id });
-        // Only the owner can add somebody to an encrypted computer: the owner's daemon checks their signed share.
-        expect(await grant(recipient.id, f.machine.id, third.id, 'admin')).toEqual({ kind: 'refused', code: 'machine_owner_share_required' });
-        expect(await grant(f.owner.id, f.machine.id, third.id, 'admin')).toMatchObject({ kind: 'saved', readiness: 'key_pending' });
+        // Somebody with Manage shares the computer like its owner does; their own client then asks the computer to record it.
+        expect(await grant(recipient.id, f.machine.id, third.id, 'admin')).toMatchObject({ kind: 'saved', readiness: 'key_pending' });
+        expect(await inTx(tx => access.listMachineAccessGrantsInTx(tx, { actorAccountId: recipient.id, machineId: f.machine.id })))
+            .toMatchObject({ canManage: true, grants: expect.arrayContaining([expect.objectContaining({ principal: { kind: 'account', accountId: third.id }, level: 'admin' })]) });
         expect(await inTx(tx => access.readMachineRecipientCensusInTx(tx, { actorAccountId: recipient.id, machineId: f.machine.id }))).toEqual({ kind: 'refused', code: 'access_denied' });
         expect(await inTx(tx => access.removeMachineAccessGrantInTx(tx, { actorAccountId: recipient.id, machineId: f.machine.id, principal: { kind: 'account', accountId: third.id } }))).toEqual({ kind: 'removed', effectiveAccess: 'none' });
         expect(await grant(f.owner.id, f.machine.id, f.owner.id, 'admin')).toEqual({ kind: 'refused', code: 'custodian_protected' });
@@ -2342,11 +2343,13 @@ describe('Machine current access (real SQLite)', () => {
         expect(foreignCensus).not.toHaveProperty('machineOwnerDataEncryptionKey');
         if ('kind' in foreignCensus) throw new Error(foreignCensus.code);
         expect(foreignCensus.callerDataEncryptionKey).toBe(input.recipientKeyEnvelopes[0].encryptedDataKey);
-        expect(await grant(recipient.id, f.machine.id, third.id, 'admin')).toEqual({ kind: 'refused', code: 'machine_owner_share_required' });
-        expect(await grant(f.owner.id, f.machine.id, third.id, 'admin')).toMatchObject({ kind: 'saved', readiness: 'key_pending' });
+        expect(await grant(recipient.id, f.machine.id, third.id, 'admin')).toMatchObject({ kind: 'saved', readiness: 'key_pending' });
+        expect(await grant(recipient.id, f.machine.id, f.owner.id, 'view')).toEqual({ kind: 'refused', code: 'custodian_protected' });
         const managerCommit = { ...input, actorAccountId: recipient.id, expectedCallerDataEncryptionKey: foreignCensus.callerDataEncryptionKey!,
             recipientKeyEnvelopes: [await sealCurrentRecipientEnvelope(third.id, f.key)] };
         await grant(f.owner.id, f.machine.id, recipient.id, 'view');
+        expect(await grant(recipient.id, f.machine.id, third.id, 'view')).toEqual({ kind: 'refused', code: 'access_denied' });
+        expect(await inTx(tx => access.listMachineAccessGrantsInTx(tx, { actorAccountId: recipient.id, machineId: f.machine.id }))).toMatchObject({ canManage: false });
         expect(await inTx(tx => access.commitMachineRecipientKeyEnvelopesInTx(tx, managerCommit))).toEqual({ kind: 'refused', code: 'access_denied' });
         expect(await db.machineKeyEnvelope.count({ where: { machineId: f.machine.id, recipientAccountId: third.id } })).toBe(0);
         await grant(f.owner.id, f.machine.id, recipient.id, 'admin');
@@ -2543,8 +2546,8 @@ describe('Machine current access (real SQLite)', () => {
         expect(await access.resolveMachineAdmission({ actorAccountId: incompatible.id, machineId: f.machine.id }))
             .toEqual({ kind: 'denied', code: 'recipient_encryption_incompatible' });
         const own = await inTx(tx => access.listMachineAccessGrantsInTx(tx, { actorAccountId: unbound.id, machineId: f.machine.id }));
-        // Managing the computer doesn't include sharing it while it's encrypted.
-        expect(own).toMatchObject({ canManage: false, access: { role: 'manage' } });
+        // Managing the computer includes sharing it.
+        expect(own).toMatchObject({ canManage: true, access: { role: 'manage' } });
         const readyAudience = await readAudience();
         expect(readyAudience.get(eligible.id)).toMatchObject({ role: 'manage', accessState: 'ready', reason: null, canPrepareKeys: false });
         expect(readyAudience.get(incompatible.id)).toMatchObject({ accessState: 'refused', reason: 'recipient_encryption_incompatible' });

@@ -12,7 +12,7 @@ import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { encodeBase64 as encodeCanonicalBase64 } from '@happier-dev/protocol/crypto/base64';
-import { updateMachineOwnerShareStatementV1 } from '@happier-dev/protocol/machines/machineOwnerShareStatementV1';
+import { openMachineOwnerShareStatementV1, updateMachineOwnerShareStatementV1 } from '@happier-dev/protocol/machines/machineOwnerShareStatementV1';
 import type { MachineMetadataFieldPortV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -41,6 +41,7 @@ import { createActionOperationRpcHandlers, registerActionOperationRpcHandlers } 
 
 let harness: LightSqliteHarness;
 const LIST_OPERATIONS = ACTION_OPERATION_RPC_METHODS_V2.list;
+const OWNER_SHARE_CHANGE = 'machines.ownerShare.change';
 beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-machine-team-share-', initAuth: true, initEncrypt: true }); }, 180_000);
 afterAll(async () => { if (harness) await harness.close(); });
 
@@ -49,6 +50,7 @@ it('admits a Team member from the real Home stamp as soon as the owner record re
     const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(ownerKeys.publicKey) } });
     const requesterMaterial = await createRotatedE2eeAccount();
     const requester = { id: requesterMaterial.accountId };
+    const third = { id: (await createRotatedE2eeAccount()).accountId };
     const daemonToken = await auth.createToken(owner.id, undefined, { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
     const signInId = (await auth.verifyToken(daemonToken))?.signIn?.id;
     if (!signInId) throw new Error('Expected the installed daemon sign-in');
@@ -77,20 +79,23 @@ it('admits a Team member from the real Home stamp as soon as the owner record re
             return { status: 'applied', metadata, metadataVersion: ++daemonMetadataVersion };
         },
     };
-    const census = await inTx(tx => machineAccess.readMachineRecipientCensusInTx(tx, { actorAccountId: owner.id, machineId: machine.id }));
-    if ('kind' in census) throw new Error(census.code);
-    const offered = census.recipients.find(recipient => recipient.recipientAccountId === requester.id);
-    const recipient = offered && await resolveVerifiedResourceRecipientV1({ ...offered, homeId: ownerIdentity.homeId, accountId: requester.id });
-    if (!recipient) throw new Error('Expected the signed current guest recipient');
-    const recipientEnvelope = await sealAccountRecipientDataKey({ purpose: 'machine', dataKey,
-        recipient: { kind: 'other', recipient }, randomBytes: tweetnacl.randomBytes });
-    expect(await inTx(tx => machineAccess.commitMachineRecipientKeyEnvelopesInTx(tx, {
-        actorAccountId: owner.id, machineId: machine.id,
-        expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!,
-        expectedCallerDataEncryptionKey: census.callerDataEncryptionKey!,
-        expectedMetadataVersion: census.content.metadataVersion, expectedDaemonStateVersion: census.content.daemonStateVersion,
-        recipientKeyEnvelopes: [recipientEnvelope],
-    }))).toMatchObject({ appliedRecipientAccountIds: [requester.id] });
+    const deliverKey = async (accountId: string) => {
+        const census = await inTx(tx => machineAccess.readMachineRecipientCensusInTx(tx, { actorAccountId: owner.id, machineId: machine.id }));
+        if ('kind' in census) throw new Error(census.code);
+        const offered = census.recipients.find(recipient => recipient.recipientAccountId === accountId);
+        const recipient = offered && await resolveVerifiedResourceRecipientV1({ ...offered, homeId: ownerIdentity.homeId, accountId });
+        if (!recipient) throw new Error('Expected the signed current guest recipient');
+        const recipientEnvelope = await sealAccountRecipientDataKey({ purpose: 'machine', dataKey,
+            recipient: { kind: 'other', recipient }, randomBytes: tweetnacl.randomBytes });
+        expect(await inTx(tx => machineAccess.commitMachineRecipientKeyEnvelopesInTx(tx, {
+            actorAccountId: owner.id, machineId: machine.id,
+            expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!,
+            expectedCallerDataEncryptionKey: census.callerDataEncryptionKey!,
+            expectedMetadataVersion: census.content.metadataVersion, expectedDaemonStateVersion: census.content.daemonStateVersion,
+            recipientKeyEnvelopes: [recipientEnvelope],
+        }))).toMatchObject({ appliedRecipientAccountIds: [accountId] });
+    };
+    await deliverKey(requester.id);
     const actor = { actorAccountId: requester.id, machineId: machine.id };
     const projection = await inTx(async tx => {
         const access = await machineAccess.readAccessibleMachineAccessInTx(tx, actor);
@@ -117,7 +122,7 @@ it('admits a Team member from the real Home stamp as soon as the owner record re
     registerMachineAdmissionRoutes(app);
     startSocket(app as unknown as AppFastify);
     const origin = await app.listen({ port: 0, host: '127.0.0.1' });
-    const manager = new RpcHandlerManager({ scopePrefix: machine.id, localMachineId: machine.id,
+    const rpcManager = new RpcHandlerManager({ scopePrefix: machine.id, localMachineId: machine.id,
         encryptionMode: 'e2ee', encryptionKey: dataKey, encryptionVariant: 'dataKey', logger() {},
         authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, {
             machineId: machine.id, resolveInstallationId: () => machine.installationId,
@@ -136,7 +141,7 @@ it('admits a Team member from the real Home stamp as soon as the owner record re
             title: 'Run', scope: { accountId, machineId: machine.id }, cancellation: 'unsupported', inputIdentity: '{}' });
     }
     const runner = createActionOperationRunner({ store, resolveAction: () => null });
-    registerActionOperationRpcHandlers(manager, createActionOperationRpcHandlers({
+    registerActionOperationRpcHandlers(rpcManager, createActionOperationRpcHandlers({
         store, runner, machineId: machine.id, resolveAccountId: async () => owner.id,
     }));
     let lastAdmission: SocketRpcRequestPayload['machineAdmission'];
@@ -149,23 +154,25 @@ it('admits a Team member from the real Home stamp as soon as the owner record re
         ...currentAccountStoredContentCompatibilitySocketAuth } });
     const socket = connect(origin, { ...options, auth: { token: requesterToken,
         ...currentAccountStoredContentCompatibilitySocketAuth } });
+    const thirdToken = await auth.createToken(third.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+    const thirdSocket = connect(origin, { ...options, auth: { token: thirdToken,
+        ...currentAccountStoredContentCompatibilitySocketAuth } });
     const connected = (client: ReturnType<typeof connect>) => new Promise<void>((resolve, reject) => {
         client.once('connect', resolve); client.once('connect_error', reject); client.connect();
     });
     daemon.on(SOCKET_RPC_EVENTS.REQUEST, async (request: SocketRpcRequestPayload, acknowledge: (result: unknown) => void) => {
         lastAdmission = request.machineAdmission;
-        acknowledge(await manager.handleRequest(request, undefined, 'authenticated_home_socket'));
+        acknowledge(await rpcManager.handleRequest(request, undefined, 'authenticated_home_socket'));
     });
     const content = (key: Uint8Array): SocketRpcContent => ({ mode: 'e2ee', cipher: {
         encryptRaw: async value => encodeBase64(encrypt(key, 'dataKey', value)),
         decryptRaw: async value => decrypt(key, 'dataKey', new Uint8Array(Buffer.from(value, 'base64'))),
     } });
-    const listOperations = () => callSocketRpc({ socket,
+    const listOperations = (caller = socket) => callSocketRpc({ socket: caller,
         target: { kind: 'machine', id: machine.id }, method: LIST_OPERATIONS,
         params: {}, content: content(requesterMachineKey), timeoutMs: 10_000 });
-    try {
-        await connected(daemon);
-        const qualified = `${machine.id}:${LIST_OPERATIONS}`;
+    const register = async (method: string) => {
+        const qualified = `${machine.id}:${method}`;
         const registered = new Promise<void>((resolve, reject) => {
             const receive = (value: { method: string }) => {
                 if (value.method === qualified) { daemon.off(SOCKET_RPC_EVENTS.REGISTERED, receive); resolve(); }
@@ -175,6 +182,10 @@ it('admits a Team member from the real Home stamp as soon as the owner record re
         });
         daemon.emit(SOCKET_RPC_EVENTS.REGISTER, { method: qualified });
         await registered;
+    };
+    try {
+        await connected(daemon);
+        await register(LIST_OPERATIONS);
         await connected(socket);
         await expect(listOperations()).resolves.toMatchObject({ errorCode: 'machine_owner_share_required', effectAttempted: false,
             failureCause: { errorCode: 'machine_owner_share_required' } });
@@ -185,7 +196,35 @@ it('admits a Team member from the real Home stamp as soon as the owner record re
             { operationId: `op-${requester.id}`, scope: { accountId: requester.id } },
         ] });
         expect(lastAdmission).toMatchObject({ actorAccountId: requester.id, role: 'use', admittedTeamIds: [team.id] });
+        // The Team can use the computer. One member can also manage it, and shares it with somebody outside the Team.
+        const manager = { kind: 'account', accountId: requester.id } as const;
+        expect(await inTx(tx => machineAccess.setMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId: machine.id,
+            principal: manager, level: 'admin' }))).toMatchObject({ kind: 'saved' });
+        expect(await updateMachineOwnerShareStatementV1({ port: metadataPort, identity: ownerIdentity, contentRoot,
+            change: { principal: manager, role: 'manage' }, randomBytes: tweetnacl.randomBytes })).toBe('applied');
+        await makeShareEligibleForTest(owner.id, third.id);
+        await makeShareEligibleForTest(requester.id, third.id);
+        const guest = { kind: 'account', accountId: third.id } as const;
+        expect(await inTx(tx => machineAccess.setMachineAccessGrantInTx(tx, { actorAccountId: requester.id, machineId: machine.id,
+            principal: guest, level: 'view' }))).toMatchObject({ kind: 'saved', readiness: 'key_pending' });
+        const { registerDaemonMachineOwnerShareRpcHandlers } = await import('../../../../../../cli/src/rpc/handlers/daemonMachineOwnerShare');
+        registerDaemonMachineOwnerShareRpcHandlers(rpcManager, { machineId: machine.id, randomBytes: tweetnacl.randomBytes,
+            readOwner: async () => ({ identity: ownerIdentity, contentRoot }), captureMetadataPort: () => metadataPort,
+            readGrants: () => inTx(tx => machineAccess.listMachineAccessGrantsInTx(tx, { actorAccountId: owner.id, machineId: machine.id })),
+            deliverKeys: () => deliverKey(third.id) });
+        await register(OWNER_SHARE_CHANGE);
+        const change = (caller: ReturnType<typeof connect>, params: object) => callSocketRpc({ socket: caller,
+            target: { kind: 'machine', id: machine.id }, method: OWNER_SHARE_CHANGE,
+            params: { machineId: machine.id, ...params }, content: content(requesterMachineKey), timeoutMs: 10_000 });
+        expect(await change(socket, { principal: guest, role: 'use' })).toEqual({ status: 'applied' });
+        await connected(thirdSocket);
+        await expect(listOperations(thirdSocket)).resolves.toMatchObject({ items: [] });
+        await expect(change(thirdSocket, { principal: manager })).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN });
+        await inTx(tx => machineAccess.removeMachineAccessGrantInTx(tx, { actorAccountId: requester.id, machineId: machine.id, principal: guest }));
+        expect(await change(socket, { principal: guest })).toEqual({ status: 'applied' });
+        expect((await openMachineOwnerShareStatementV1(daemonMetadata.ownerShareStatement, ownerIdentity, contentRoot))?.use?.accountIds ?? []).not.toContain(third.id);
+        await inTx(tx => machineAccess.removeMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId: machine.id, principal: manager }));
         await inTx(tx => machineAccess.removeMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId: machine.id, principal }));
         await expect(listOperations()).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN });
-    } finally { socket.close(); daemon.close(); await app.close(); }
-}, 30_000);
+    } finally { thirdSocket.close(); socket.close(); daemon.close(); await app.close(); }
+}, 60_000);

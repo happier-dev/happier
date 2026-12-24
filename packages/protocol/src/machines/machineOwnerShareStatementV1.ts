@@ -108,11 +108,15 @@ export async function updateMachineOwnerShareStatementV1(params: Readonly<{
     // Only an explicit grant can start a replacement statement. Removal already reached Home.
     if (!record && params.change.role === undefined) return 'unchanged';
     const recipient = readShareStatementRecipientV1(params.change.principal);
-    const remaining = record && recipient.kind !== 'account'
-      ? await params.readRemaining?.() : undefined;
+    const remaining = record ? await params.readRemaining?.().catch(() => null) : undefined;
     if (record && recipient.kind !== 'account' && !remaining) return 'unavailable';
+    // Whoever Home no longer lists at all leaves with this change. The list never adds anybody.
+    const listed = remaining && [...remaining.use, ...remaining.manage];
+    const retireUnlisted = (statement: ShareStatementV1 | null) => listed ? (statement?.accountIds ?? [])
+      .filter(accountId => !listed.some(principal => principal.kind === 'account' && principal.accountId === accountId))
+      .reduce(removeAccountFromShareStatementV1, retainShareStatementTeamsV1(statement, listed)) : statement;
     const edit = (role: MachineAccessRoleV1): ShareStatementV1 | null => {
-      const original = record?.[role] ?? null;
+      const original = retireUnlisted(record?.[role] ?? null);
       const selected = params.change.role === role;
       const retained = recipient.kind === 'account'
         ? selected ? original : removeAccountFromShareStatementV1(original, recipient.accountId)

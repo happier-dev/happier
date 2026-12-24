@@ -1,3 +1,4 @@
+import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
 import { describe, expect, it, vi } from 'vitest';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -163,6 +164,92 @@ describe('Machine access through the real Action front door', () => {
                 .toMatchObject({ kind: 'removed' });
             expect(await read()).toBeNull();
         } finally { socket.mockRestore(); await home.dispose(); }
+    });
+
+    it("asks the computer to record a change made by somebody who manages it but doesn't own it", async () => {
+        const accountId = 'mona';
+        const machineId = 'machine';
+        const secret = new Uint8Array(32).fill(23);
+        const key = new Uint8Array(32).fill(29);
+        const manager = await Encryption.create(secret);
+        const dataEncryptionKey = encodeBase64(await manager.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'machine' }));
+        const cipher = new AES256Encryption(key);
+        const metadata = encodeBase64((await cipher.encrypt([{ host: 'host', platform: 'linux', happyCliVersion: '0.3',
+            homeDir: '/home/alice', happyHomeDir: '/home/alice/.happier' }]))[0]!);
+        const principal = { kind: 'account', accountId: 'bob' } as const;
+        const home = await serveAccountHomes({ homes: [{ key: 'machine', serverUrl: 'https://manager-share.test',
+            accountId, accountMode: 'e2ee', serverIdentityId: 'srv_manager_share',
+            credentials: { token: createAccountTokenForTests(accountId), secret: encodeBase64(secret) },
+            encryptionCurrentness: () => createLegacyAccountEncryptionCurrentnessFixture({ secret }) }],
+            route: request => {
+                const machine = { id: machineId, installationId: 'installation',
+                    metadata, metadataVersion: 1, daemonState: null, daemonStateVersion: 0, dataEncryptionKey, storageMode: 'e2ee',
+                    keyBasis: { dataEncryptionKey, metadataVersion: 1, daemonStateVersion: 0 },
+                    active: true, activeAt: Date.now(), revokedAt: null, replacedByMachineId: null, managedMachineRef: null,
+                    access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' },
+                };
+                if (request.path === '/v1/machines/machine') return Response.json({ machine });
+                if (request.path === '/v1/machines/read-batch') return Response.json({ results: [{ machineId, status: 'found', machine }] });
+                if (request.path !== '/v1/machines/machine/access') return undefined;
+                if (request.method === 'DELETE') return Response.json({ kind: 'removed', effectiveAccess: 'none' });
+                return Response.json({ kind: 'saved', grant: { machineId, principal, level: 'view' }, readiness: 'key_pending', canPrepareKeys: false });
+            },
+        });
+        const content: SocketRpcContent = { mode: 'e2ee', cipher: {
+            encryptRaw: async value => encodeBase64((await cipher.encrypt([value]))[0]!),
+            decryptRaw: async value => (await cipher.decrypt([decodeBase64(value)]))[0],
+        } };
+        const asked: unknown[] = [];
+        let online = true;
+        const emitWithAck = async (event: string, payload: unknown) => {
+            expect(event).toBe('rpc-call');
+            const call = payload as { method: string; params: string };
+            expect(call.method).toBe('machine:machines.ownerShare.change');
+            if (!online) return { ok: false, error: 'RPC method not available', errorCode: 'RPC_METHOD_NOT_AVAILABLE' };
+            const request = await socketRpcCodec.decodeRequestParams(content, call.params, call.method);
+            asked.push(request.params);
+            return { ok: true, result: await socketRpcCodec.encodeResponse(content, { status: 'applied' }, request.callId) };
+        };
+        const socket = vi.spyOn(scopedSocket, 'createEphemeralServerSocketClient').mockResolvedValue({
+            connected: true, emit: vi.fn(), on: vi.fn(), once: vi.fn(), off: vi.fn(), emitWithAck, disconnect: vi.fn(),
+            timeout: () => ({ emitWithAck }),
+        } as unknown as Awaited<ReturnType<typeof scopedSocket.createEphemeralServerSocketClient>>);
+        try {
+            const scope = { serverId: home.homes.machine!.id, accountId };
+            const input = { serverId: scope.serverId, machineId, principal };
+            expect(await executeMachineAccessHttpAction({ scope, actionId: 'machines.access.grant.set', input: { ...input, level: 'view' } }))
+                .toMatchObject({ kind: 'saved' });
+            expect(await executeMachineAccessHttpAction({ scope, actionId: 'machines.access.grant.remove', input })).toMatchObject({ kind: 'removed' });
+            expect(asked).toEqual([{ machineId, principal, role: 'use' }, { machineId, principal }]);
+            online = false;
+            await expect(executeMachineAccessHttpAction({ scope, actionId: 'machines.access.grant.set', input: { ...input, level: 'view' } }))
+                .rejects.toMatchObject({ code: 'machine_owner_share_write_incomplete' });
+        } finally { socket.mockRestore(); await home.dispose(); }
+    });
+
+    it("says a manager's change isn't finished when this sign-in has no keys to ask the computer with", async () => {
+        const accountId = 'mona';
+        const machineId = 'machine';
+        const principal = { kind: 'account', accountId: 'bob' } as const;
+        const home = await serveAccountHomes({ homes: [{ key: 'machine', serverUrl: 'https://keyless-manager.test', accountId,
+            serverIdentityId: 'srv_keyless_manager' }],
+            route: request => {
+                if (request.path === '/v1/machines/machine') return Response.json({ machine: { id: machineId, installationId: 'installation',
+                    metadata: 'sealed', metadataVersion: 1, daemonState: null, daemonStateVersion: 0, dataEncryptionKey: null, storageMode: 'e2ee',
+                    access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'manage', resourceMode: 'e2ee',
+                        accessState: 'key_pending', reason: 'encryption_setup_required' },
+                } });
+                if (request.path !== '/v1/machines/machine/access') return undefined;
+                return Response.json({ kind: 'saved', grant: { machineId, principal, level: 'view' }, readiness: 'key_pending', canPrepareKeys: false });
+            },
+        });
+        try {
+            const scope = { serverId: home.homes.machine!.id, accountId };
+            await expect(executeMachineAccessHttpAction({ scope, actionId: 'machines.access.grant.set',
+                input: { serverId: scope.serverId, machineId, principal, level: 'view' } }))
+                .rejects.toMatchObject({ code: 'machine_owner_share_write_incomplete' });
+            expect(home.requests.some(request => request.path === '/v1/machines/machine')).toBe(true);
+        } finally { await home.dispose(); }
     });
 
     it('captures the qualified Home and Account for permission-only grants and leave, rejecting Edit before HTTP', async () => {
