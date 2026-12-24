@@ -87,6 +87,7 @@ function ResultRowDetail(props: Readonly<{
 const ResultRows = React.memo(function ResultRows(
   props: Readonly<{
     result: DatabaseStatementResultV1;
+    rowOffset: number;
     translate: PluginTranslate;
   }>,
 ) {
@@ -141,7 +142,7 @@ const ResultRows = React.memo(function ResultRows(
       detailOpenIntent="explicit"
       detailBackLabel={resultLabel}
       detailHeader={key => ({
-        title: props.translate('plugins.database.console.resultRow', 'Result row {number}', { number: String(Number(key) + 1) }),
+        title: props.translate('plugins.database.console.resultRow', 'Result row {number}', { number: String(props.rowOffset + Number(key) + 1) }),
       })}
       renderDetail={key => {
         const row = rows[Number(key)];
@@ -165,7 +166,10 @@ const ResultRows = React.memo(function ResultRows(
         <ContentInset><RunSummary
           translate={props.translate}
           durationMs={props.result.durationMs}
-          label={props.result.completeness.complete
+          label={props.rowOffset > 0
+            ? props.translate('plugins.database.rows.rangeOpen', 'Showing {from}–{to}',
+              { from: String(props.rowOffset + 1), to: String(props.rowOffset + rows.length) })
+            : props.result.completeness.complete
             ? rows.length === 1
               ? props.translate('plugins.database.console.oneRow', '1 row')
               : props.translate('plugins.database.console.rowCount', '{count} rows', { count: String(rows.length) })
@@ -192,6 +196,7 @@ function RunSummary(props: Readonly<{ label: string; durationMs: number | undefi
 function ConsoleResult(
   props: Readonly<{
     result: DatabaseOperationResultV1 | undefined;
+    rowOffset?: number;
     translate: PluginTranslate;
     running?: boolean;
   }>,
@@ -240,7 +245,7 @@ function ConsoleResult(
       </ContentInset>
     );
   }
-  return <ResultRows result={last} translate={props.translate} />;
+  return <ResultRows result={last} rowOffset={props.rowOffset ?? 0} translate={props.translate} />;
 }
 
 const HistoryMenu = React.memo(function HistoryMenu(
@@ -668,7 +673,7 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
                 ) : null}
               </ContentInset>
             ) : null}
-            <ConsoleResult result={sql.result} translate={translate} running={sql.running} />
+            <ConsoleResult result={sql.result} {...(sql.rowOffset ? { rowOffset: sql.rowOffset } : {})} translate={translate} running={sql.running} />
             {sql.canContinue ? (
               <ContentInset>
                 <Row justify="flex-end">

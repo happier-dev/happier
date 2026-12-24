@@ -27,6 +27,7 @@ import { equivalentTargetCatalogue, readTargetCatalogue } from './targetCatalogu
 import { createResource, type WorkbenchResource } from './resource.js';
 import { createKeyedState } from './state.js';
 import { createApplyControl, projectStagedApplyInput } from './apply.js';
+import { CONSOLE_RESULT_PAGE_ROWS } from './surface/pageSize.js';
 import { sameRelation, mergeWorkbenchLocation, foreignKeyNavigation, incomingForeignKeyNavigation, foreignKeyBack, keyEqualityFilter } from './location.js';
 import type {
     DatabaseRelations, DatabaseTargets, WorkbenchApplyOutcome, WorkbenchChange, WorkbenchLocation,
@@ -458,7 +459,7 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
         access: accessResource,
         console(targetKey: string): WorkbenchConsole {
             let held = consoles.get(targetKey);
-            if (!held) { held = createConsole(instance, targetKey, options.cataloguePageRows); consoles.set(targetKey, held); }
+            if (!held) { held = createConsole(instance, targetKey, CONSOLE_RESULT_PAGE_ROWS); consoles.set(targetKey, held); }
             return held;
         },
         async navigate(intent: Partial<WorkbenchLocation>, signal?: AbortSignal) {

@@ -80,6 +80,7 @@ import type { WorkbenchInstance } from '../workbench.js';
 import { DatabaseConsole } from './DatabaseConsole.js';
 import { StagedReview } from './StagedChanges.js';
 import { databaseTargetKey, WORKBENCH_DISPLAY_PAGE_ROWS, useMountedWorkbenchAddress, useWorkbenchMount } from './mount.js';
+import { CONSOLE_RESULT_PAGE_ROWS } from './pageSize.js';
 import { WorkbenchRailList } from './WorkbenchRail.js';
 import * as workbenchRailComponents from './WorkbenchRail.js';
 import { TableDirectory } from './TableDirectory.js';
@@ -281,7 +282,7 @@ it.each(['owner', 'guest'] as const)('opens the mounted Environment Console as %
     await act(async () => control.press('Run'));
     expect(run).toHaveBeenCalledWith(expect.objectContaining({ input: {
       operation: 'statement.run', target, mode: 'read', statement: { sql, parameters: [] },
-      subscriptionId: expect.any(String),
+      subscriptionId: expect.any(String), demand: { rows: CONSOLE_RESULT_PAGE_ROWS },
     } }));
     const write = await page.getByRole('radio', { name: viewer === 'owner' ? 'Write'
       : 'Write, Only this Environment’s database editors can make changes.' });
@@ -327,13 +328,13 @@ it('says an empty schema has no tables instead of leaving its name bare', async 
   } finally { await page.dispose(); }
 });
 
-it('keeps the active Console page available when the next contributed SQL page fails', async () => {
+it.each(['postgresql', 'mysql', 'sqlite', 'clickhouse'] as const)('reads a %s Console result one page at a time and keeps the page when the next one fails', async engine => {
   const target = { kind: 'connection', ownerAccountId: 'owner', connectionId: 'contributed' } as const;
-  const selected: DatabaseDescriptorV1 = { ...descriptor, target, engine: 'clickhouse',
+  const selected: DatabaseDescriptorV1 = { ...descriptor, target, engine,
     access: { canRead: true, canWrite: false }, capabilities: [{ operation: 'statement.run', available: true }] };
   const sql = "SELECT number, 'a;b' FROM numbers(51)";
-  const firstDemand = { rows: WORKBENCH_DISPLAY_PAGE_ROWS };
-  const secondDemand = { ...firstDemand, window: { kind: 'rows' as const, offset: WORKBENCH_DISPLAY_PAGE_ROWS } };
+  const firstDemand = { rows: CONSOLE_RESULT_PAGE_ROWS };
+  const secondDemand = { ...firstDemand, window: { kind: 'rows' as const, offset: CONSOLE_RESULT_PAGE_ROWS } };
   let refuseNext = true;
   const dispatched = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async request => {
     const later = (request.input as { demand?: { window?: unknown } })?.demand?.window !== undefined;
@@ -379,6 +380,8 @@ it('keeps the active Console page available when the next contributed SQL page f
     expect(dispatched).toHaveBeenNthCalledWith(3, expect.objectContaining({ action, input: { ...input, demand: secondDemand } }));
     expect(await page.getByText('201')).toBeTruthy();
     expect(await page.queryByText('101')).toBeUndefined();
+    // The last page says where it stands, never that these are all the rows or the first ones.
+    expect(document.body.textContent).toContain('Showing 1001–1001');
   } finally { await page.dispose(); }
 });
 

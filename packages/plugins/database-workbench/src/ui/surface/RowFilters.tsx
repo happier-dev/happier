@@ -53,11 +53,11 @@ function operatorsFor(
   const empty = [
     {
       value: 'empty' as const,
-      label: translate('plugins.database.filter.empty', 'is empty'),
+      label: translate('plugins.database.filter.empty', 'is NULL'),
     },
     {
       value: 'notEmpty' as const,
-      label: translate('plugins.database.filter.notEmpty', 'is not empty'),
+      label: translate('plugins.database.filter.notEmpty', 'is not NULL'),
     },
   ];
   const is = {
@@ -141,7 +141,7 @@ function anyOf(leaf: DatabaseFilterV1): Readonly<{ column: string; values: reado
 /** A condition's three parts on its token: the column, the typed operator's words and the value (none for a NULL test). */
 function leafParts(leaf: DatabaseFilterV1, translate: PluginTranslate): Readonly<{ column: string; operator: string; value: string }> {
   if (leaf.kind === 'null')
-    return { column: leaf.column, value: '', operator: leaf.isNull ? translate('plugins.database.filter.empty', 'is empty') : translate('plugins.database.filter.notEmpty', 'is not empty') };
+    return { column: leaf.column, value: '', operator: leaf.isNull ? translate('plugins.database.filter.empty', 'is NULL') : translate('plugins.database.filter.notEmpty', 'is not NULL') };
   const text = (value: string) => value || translate('plugins.database.filter.emptyString', 'Empty string');
   const several = anyOf(leaf);
   if (several)
