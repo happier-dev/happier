@@ -10,6 +10,9 @@ import { type ZodTypeProvider } from "fastify-type-provider-zod";
 import * as privacyKit from "privacy-kit";
 import { createHash } from "node:crypto";
 import { db } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
+import { getActivePrismaRuntime } from "@/storage/prisma";
+import { recordTeamIdentityConnectionTestInTx } from "@/app/teams/identity/teamIdentityConnectionLifecycle";
 import { encryptString } from "@/modules/encrypt";
 import { resolveOAuthRuntimeById } from "@/app/auth/providers/identityProviderCatalog";
 import { deleteAccountFixtures } from "@/testkit/deleteAccountFixtures";
@@ -18,6 +21,13 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { registerExternalConnectFinalizeRoute } from "./registerExternalConnectFinalizeRoute";
 import { registerExternalAuthFinalizeRoute } from "./registerExternalAuthFinalizeRoute";
 import { registerExternalAuthFinalizeKeylessRoute } from "./registerExternalAuthFinalizeKeylessRoute";
+import { authRoutes } from "@/app/api/routes/auth/authRoutes";
+import { sessionRoutes } from "@/app/api/routes/session/sessionRoutes";
+import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
+import { registerTeamRoutes } from "@/app/teams/registerTeamRoutes";
+import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
+import { createKeyChallengeProofSigningInputV3, KeyChallengeV2IssueResponseSchema } from "@happier-dev/protocol/auth/keyChallenge";
+import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, signAccountContentKeyBindingV1 } from "@happier-dev/protocol";
 import { auth } from "@/app/auth/auth";
 import type { AuthTokenAuthenticationEvidenceV1 } from "@happier-dev/protocol";
 import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from "@happier-dev/protocol/changes";
@@ -46,6 +56,7 @@ describe("OAuth pending finalization mutation boundary", () => {
         await db.identityProviderInstance.deleteMany();
         await db.team.deleteMany();
         await db.repeatKey.deleteMany();
+        await db.session.deleteMany();
         await deleteAccountFixtures();
     });
     afterAll(async () => { await harness?.close(); });
@@ -575,7 +586,7 @@ describe("OAuth pending finalization mutation boundary", () => {
         await expect(db.repeatKey.findUnique({ where: { key: pending } })).resolves.not.toBeNull();
     });
 
-    it("links a Team-owned provider to the existing Account and retains its current Home authentication evidence", async () => {
+    it("links a Team-owned provider to the existing Account, and the Team can require it across renewals of the credential", async () => {
         const initiatingEvidence = [{ kind: "home_method", methodId: "key_challenge" }] as const;
         const { account, pending } = await fixture("connect", { initiatingEvidence });
         harness!.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test", HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1" });
@@ -627,6 +638,67 @@ describe("OAuth pending finalization mutation boundary", () => {
         ]);
         expect(await db.account.count()).toBe(1);
         expect(await db.accountIdentity.findFirst({ where: { accountId: account.id, provider: provider.id } })).toMatchObject({ providerUserId: "team-subject" });
+
+        // The person's device renews this credential with its key. What the company sign-in proved has to stay with it.
+        const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+        const contentPublicKey = tweetnacl.box.keyPair().publicKey;
+        const contentPublicKeySig = signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey });
+        await db.account.update({ where: { id: account.id }, data: { contentPublicKey: Buffer.from(contentPublicKey), contentPublicKeySig: Buffer.from(contentPublicKeySig) } });
+        await db.teamMembership.updateMany({ where: { teamId: team.id }, data: { role: "owner" } });
+        await inTx(tx => recordTeamIdentityConnectionTestInTx(tx, { id: connection.id, teamId: team.id, expectedRevision: connection.revision,
+            runtimeFingerprint: runtime!.reference.runtimeFingerprint, testedAt: new Date() }));
+        await db.team.update({ where: { id: team.id }, data: { authenticationPolicy: getActivePrismaRuntime().DbNull } });
+        const author = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" } });
+        const session = await db.session.create({ data: { accountId: author.id, tag: crypto.randomUUID(), encryptionMode: "plain", metadataLayoutVersion: 1,
+            metadata: JSON.stringify({ v: 1 }), ownerMetadata: JSON.stringify({ t: "plain", v: { v: 1 } }) } });
+        await db.sessionGrant.create({ data: { principalKind: "team", sessionId: session.id, teamId: team.id, accessLevel: "view", effectiveAt: new Date(0) } });
+        const home = Fastify().withTypeProvider<ZodTypeProvider>();
+        enableSchemaValidation(home);
+        enableAuthentication(home);
+        authRoutes(home);
+        registerTeamRoutes(home);
+        sessionRoutes(home);
+        apps.push(home);
+        const signInWithKey = async (replaces?: string) => {
+            const issued = await home.inject({ method: "POST", url: "/v1/auth/challenge", payload: { expectedAccountId: account.id } });
+            const challenge = KeyChallengeV2IssueResponseSchema.parse(issued.json());
+            const { origin, serverIdentityId } = challenge.audience;
+            const signed = await home.inject({ method: "POST", url: "/v1/auth",
+                ...(replaces ? { headers: { authorization: `Bearer ${replaces}` } } : {}),
+                payload: {
+                    proofSuite: "ed25519", challengeId: challenge.challengeId, expectedAccountId: account.id,
+                    publicKey: privacyKit.encodeBase64(new Uint8Array(signing.publicKey)),
+                    signature: privacyKit.encodeBase64(new Uint8Array(tweetnacl.sign.detached(createKeyChallengeProofSigningInputV3({
+                        proofSuite: "ed25519", purpose: "account", credentialKind: "account", locator: signing.publicKey,
+                        challenge: { ...challenge, audience: { origin, serverIdentityId: serverIdentityId! }, expectedAccountId: account.id },
+                    }), signing.secretKey))),
+                    contentPublicKey: privacyKit.encodeBase64(new Uint8Array(contentPublicKey)),
+                    contentPublicKeySig: privacyKit.encodeBase64(new Uint8Array(contentPublicKeySig)),
+                } });
+            expect(signed.statusCode, signed.body).toBe(200);
+            return signed.json().token as string;
+        };
+        const openSession = async (token: string) => (await home.inject({ method: "GET", url: `/v2/sessions/${session.id}?accessProjectionVersion=1`,
+            headers: { authorization: `Bearer ${token}`,
+                ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) } })).statusCode;
+        const requireCompanySignIn = async (token: string) => await home.inject({ method: "POST",
+            url: homeDomainActionPathForMethod("teams.policy.set", "POST"), headers: { authorization: `Bearer ${token}` },
+            payload: { v: 1, teamId: team.id, previousAuthenticationPolicy: null,
+                authenticationPolicy: { v: 1, mode: "restricted", accepted: [{ kind: "team_connection", connectionId: connection.id }] } } });
+
+        const renewed = await signInWithKey(await signInWithKey(response.json().token));
+        const elsewhere = await signInWithKey();
+        // Another device signed in with the key alone; it did not go through the company.
+        expect((await requireCompanySignIn(elsewhere)).statusCode).not.toBe(200);
+        expect([await openSession(renewed), await openSession(elsewhere)]).toEqual([200, 200]);
+        const saved = await requireCompanySignIn(renewed);
+        expect(saved.statusCode, saved.body).toBe(200);
+        expect([await openSession(renewed), await openSession(await signInWithKey(renewed))]).toEqual([200, 200]);
+        expect(await openSession(elsewhere)).not.toBe(200);
+        // A renewal cannot bring the proof back once the company sign-in is gone.
+        await db.accountIdentity.deleteMany({ where: { accountId: account.id, provider: provider.id } });
+        expect((await auth.verifyToken(await signInWithKey(renewed)))?.authenticationEvidence)
+            .toEqual([{ kind: "home_method", methodId: "key_challenge" }]);
     });
 
     it("refreshes a member's mapped Groups when their company sign-in has to continue with their key", async () => {

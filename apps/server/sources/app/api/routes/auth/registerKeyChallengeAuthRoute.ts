@@ -4,6 +4,7 @@ import { randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod/mini";
 import { db } from "@/storage/db";
 import { AccountSignInMissingError, auth } from "@/app/auth/auth";
+import { mergeCurrentAuthenticationEvidenceInTx } from "@/app/auth/authenticationEvidence";
 import { resolveAuthPolicyFromEnv } from "@/app/auth/authPolicy";
 import { enforceLoginEligibility } from "@/app/auth/enforceLoginEligibility";
 import type { LoginEligibilityResult } from "@/app/auth/loginEligibilityResult";
@@ -377,10 +378,10 @@ function registerKeyChallengeAuthRoutesForPurpose(
             // consumption, expected Account, content-key binding — has already
             // passed, so the stamp records what was actually verified.
             const bearer = readBearerCredential(request.headers.authorization);
-            const incumbent = bearer && purpose.tokenKind === "account" && tokenKind === "account"
-                ? await auth.verifyTokenForRoute(bearer)
-                    ?? await auth.verifyExpiredAccountTokenForKeyChallengeReplacement(bearer)
-                : null;
+            const renewsAccountCredential = bearer !== null && purpose.tokenKind === "account" && tokenKind === "account";
+            const valid = renewsAccountCredential ? await auth.verifyTokenForRoute(bearer) : null;
+            const incumbent = valid
+                ?? (renewsAccountCredential ? await auth.verifyExpiredAccountTokenForKeyChallengeReplacement(bearer) : null);
             if (bearer && (!incumbent || incumbent.userId !== expectedAccount.id || incumbent.authTokenKind !== "account")) {
                 return reply.code(401).send({ error: "Invalid token" });
             }
@@ -422,10 +423,16 @@ function registerKeyChallengeAuthRoutesForPurpose(
                     if (directoryHome) {
                         await ensureSameServiceHomeEntryInTx(tx, { accountId: expectedAccount.id, preparation: directoryHome });
                     }
+                    // A renewal keeps the sign-ins its still valid predecessor proved, a Team's company sign-in among them.
+                    const proved = { kind: "home_method", methodId: verifiedMethodId } as const;
+                    const kept = valid?.authenticationEvidence?.filter(item => item.kind !== "home_method" || item.methodId !== verifiedMethodId) ?? [];
+                    const authenticationEvidence = kept.length === 0 ? [proved] : await mergeCurrentAuthenticationEvidenceInTx(tx, {
+                        env: requestHomeEnv, accountId: expectedAccount.id, initiating: kept, newlyVerified: [proved],
+                    });
                     return auth.createKeyChallengeTokenInTx(tx, expectedAccount.id, undefined, { signIn, signInMethod: verifiedMethodId,
                         kind: tokenKind,
                         authority: AUTH_TOKEN_KIND_AUTHORITIES[tokenKind],
-                        authenticationEvidence: [{ kind: "home_method", methodId: verifiedMethodId }],
+                        authenticationEvidence,
                     });
                 }, {
                     // Credential proof and current Home login policy must describe one token-admission snapshot.
