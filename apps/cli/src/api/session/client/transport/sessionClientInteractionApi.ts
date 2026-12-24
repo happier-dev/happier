@@ -280,9 +280,8 @@ async function reconcileProtectedPendingInput(params: Readonly<{
 }>): Promise<ReconciledPendingInput> {
     const localId = params.message.localId;
     const expectedAddress = params.expectedDiscussionAddressing;
-    if (!localId || !params.message.content) return { status: expectedAddress ? 'rejected' : 'outcomeUnknown' };
     const payload = readPendingStoredPayload(params.message, params.crypto);
-    if (!payload) return { status: expectedAddress ? 'rejected' : 'undecryptable' };
+    if (!localId || !params.message.content || !payload) return { status: expectedAddress ? 'rejected' : 'undecryptable' };
     const meta = payload.meta && typeof payload.meta === 'object' && !Array.isArray(payload.meta)
         ? payload.meta as Record<string, unknown>
         : {};
@@ -463,7 +462,7 @@ async function reconcileProtectedPendingInput(params: Readonly<{
                 c: encryptSessionPayload({ ctx: params.crypto.ctx, payload: finalPayload }),
             }
             : null;
-    if (!finalContent) return { status: 'outcomeUnknown' };
+    if (!finalContent) return { status: 'undecryptable' };
     const validation = buildInputSettlementValidation(request,
         autonomousCheckIn instanceof SessionInputDispatchAdmissionError ? undefined : autonomousCheckIn ?? undefined);
     const result = await settlePendingQueueV2Admission({
@@ -1501,7 +1500,8 @@ export function createSessionClientInteractionApi(
             // withdrawal is neither a provider failure nor a new settlement.
             if (result.status === 'rejected' && result.code === 'session_input_cancelled') return 'withdrawn';
             if (result.status === REQUESTER_ADMITTED_FACTS_UNAVAILABLE) throw result.error;
-            return result.status === 'legacy' ? 'rejected' : result.status === 'undecryptable' ? 'outcomeUnknown' : result.status;
+            // Content this Session can't open is a plain refusal: nothing was sent.
+            return result.status === 'legacy' || result.status === 'undecryptable' ? 'rejected' : result.status;
         },
 
         async popPendingMessage() {

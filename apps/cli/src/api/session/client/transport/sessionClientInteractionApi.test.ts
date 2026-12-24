@@ -633,7 +633,8 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     expect(axiosPostMock).not.toHaveBeenCalled();
   });
 
-  it('classifies a pending row it cannot open as undecryptable once, warns, and stops retrying until the key changes', async () => {
+  it.each(['sealed with another key', 'without content'] as const)(
+    'classifies a pending row it cannot open (%s) as undecryptable once, warns, and stops retrying until the key changes', async kind => {
     const socket = createSocketStub();
     const contractResult = {
       mode: 'session_sync_v2_pending_input_v1' as const,
@@ -648,7 +649,8 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       message: {
         id: null, seq: null, localId: 'sealed-local', messageRole: 'user',
         // Sealed with another key: deterministic failure under this Session's key.
-        content: { t: 'encrypted', c: encodeBase64(encrypt(new Uint8Array(32).fill(7), 'legacy', { role: 'user' })) },
+        content: kind === 'without content' ? null
+          : { t: 'encrypted', c: encodeBase64(encrypt(new Uint8Array(32).fill(7), 'legacy', { role: 'user' })) },
         inputAdmissionReceipt: null, createdAt: 1_000, updatedAt: 1_000, providerAction: 'send',
         deliveryState: { mode: 'provider', unresolved: true },
       },
@@ -1460,6 +1462,19 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     } finally {
       open.mockRestore();
     }
+  });
+
+  it('refuses a retained input it cannot open instead of calling its outcome unknown', async () => {
+    axiosGetMock.mockResolvedValueOnce({ status: 200, data: { message: {
+      id: 'sealed-message', seq: 9, localId: 'sealed-local', messageRole: 'user', createdAt: 1000, updatedAt: 1000,
+      content: { t: 'encrypted', c: encodeBase64(encrypt(new Uint8Array(32).fill(7), 'legacy', { role: 'user' })) },
+    } } });
+    const socket = createSocketStub();
+    const api = createApi({ getSocket: () => socket as never,
+      getStoredContentCryptoContext: () => ({ mode: 'e2ee', ctx: { encryptionKey: new Uint8Array(32), encryptionVariant: 'legacy' } }) });
+    await expect(api.reconcileSessionInputForProviderDispatch({ localId: 'sealed-local', signal: new AbortController().signal }))
+      .resolves.toBe('rejected');
+    expect(socketAckMock).not.toHaveBeenCalled();
   });
 
   it('preserves local cancellation during the retained input lookup', async () => {
