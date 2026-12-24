@@ -33,3 +33,13 @@ it('lists only what a saved Crew still misses, each with its own Set up, and non
     expect(page.findByTestId('crew.needs.software.gh')).toBeTruthy();
     expect(page.findByTestId('crew.needs.software.gh.setUp')).toBeNull();
 });
+
+it('offers software the computer has not reported on, since only Set up can check it', async () => {
+    const page = await renderScreen(<CrewSetupNeeds needs={needs} scope={null} title="Needs" testID="crew.needs" missing={{
+        readiness: { connectedAccounts: {}, software: { gh: 'unknown' }, mcpServers: { search: 'unknown', tickets: 'unknown' } },
+        installing: new Set<string>(), retryAccounts: () => {}, onSetUp: () => {},
+    }} />);
+
+    expect(page.findByTestId('crew.needs.software.gh.setUp')).toBeTruthy();
+    expect(page.findByTestId('crew.needs.mcpServers.search')).toBeNull();
+});

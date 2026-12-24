@@ -46,7 +46,11 @@ export function CrewSetupNeeds({ needs, scope, title, description, connect = fal
         const connected = missing ? false : service && accounts.status === 'ready' ? accounts.accounts.some(({ ref, status }) =>
             status === 'connected' && ref.service.pluginId === service.pluginId && ref.service.localId === service.localId) : null;
         return { key: `${kind}.${need.key}`, kind, icon, need, service, connected };
-    })).filter(({ kind, need }) => !missing || missing.readiness[kind][need.key] === 'missing');
+    })).filter(({ kind, need }) => {
+        const readiness = missing?.readiness[kind][need.key];
+        // A computer only reports software Happier installed there; Set up checks the rest.
+        return !missing || readiness === 'missing' || (kind === 'software' && readiness === 'unknown');
+    });
     if (rows.length === 0) return null;
     return <ItemGroup title={title} description={description} action={onLater
         ? <SectionActionButton testID={`${testID}.later`} title={t('crews.setUpLater')} onPress={onLater} /> : undefined}>

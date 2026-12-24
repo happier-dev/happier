@@ -21,7 +21,8 @@ export function CrewFinishSetup({ crewId, needs, scope, testID }: Readonly<{
     // Software installs on after the request returns; the Machine then reports it and the row goes away.
     const [installing, setInstalling] = React.useState<ReadonlySet<string>>(() => new Set());
     const skipped = setup.softwareChoices?.filter(choice => choice.action === 'skip').map(choice => choice.key) ?? [];
-    return <CrewSetupNeeds needs={{ ...needs, software: needs.software.filter(need => !skipped.includes(need.key)) }}
+    const software = reachability === 'reachable' ? needs.software.filter(need => !skipped.includes(need.key)) : [];
+    return <CrewSetupNeeds needs={{ ...needs, software }}
         scope={scope} connect title={t('botTemplates.finishSetup')} testID={testID}
         missing={{ readiness: setup.readiness, installing, retryAccounts: setup.retryAccounts,
             onSetUp: (kind, key) => showCrewNeedSetupSheet({ crewId, scope, machineId,
