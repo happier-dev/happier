@@ -48,7 +48,7 @@ describe('createActionExecutor (plugin session hooks)', () => {
     expect(doesExternalActionConsumeRequesterAccountContentV1({ actionId, input: { intent: 'passive_inventory' } })).toBe(false);
   });
 
-  it.each(['ui', 'cli', 'mcp', 'api'] as const)('returns the typed managed Session hook outcome on %s', async surface => {
+  it.each(['ui', 'cli', 'mcp'] as const)('returns the typed managed Session hook outcome on %s', async surface => {
     const outcome = { ok: false, diagnostic: { code: 'session_unavailable', retryable: false } };
     const executor = createActionExecutor({
       ...createDeps(),
@@ -59,7 +59,16 @@ describe('createActionExecutor (plugin session hooks)', () => {
     }, { surface, authority: 'present_user' })).resolves.toEqual({ ok: true, result: outcome });
   });
 
-  it('carries an admitted managed Session hook toggle to the Session and preserves the vendor policy refusal', async () => {
+  it('keeps managed Session hooks away from API tokens', async () => {
+    const manageSessionHooks = vi.fn();
+    const executor = createActionExecutor({ ...createDeps(), manageSessionHooks } as unknown as ActionExecutorDeps);
+    await expect(executor.execute(MANAGED_SESSION_HOOKS_ACTION_ID_V1, {
+      sessionId: 'live-session', operation: 'list',
+    }, { surface: 'api', authority: 'present_user' })).resolves.toMatchObject({ ok: false, errorCode: 'action_disabled' });
+    expect(manageSessionHooks).not.toHaveBeenCalled();
+  });
+
+  it('carries the person\'s managed Session hook switch straight to the Session and preserves the vendor policy refusal', async () => {
     const outcome = { ok: false, diagnostic: { code: 'permission_denied', retryable: false } } as const;
     const toggle = vi.fn(async () => outcome);
     const confirm = vi.fn(async () => true);
@@ -69,8 +78,11 @@ describe('createActionExecutor (plugin session hooks)', () => {
       serverId: 'server-one', runtimeAccountId: 'account-one' } as const;
     await expect(executor.execute(MANAGED_SESSION_HOOKS_ACTION_ID_V1, input, context))
       .resolves.toEqual({ ok: true, result: outcome });
-    expect(confirm).toHaveBeenCalledOnce();
+    expect(confirm).not.toHaveBeenCalled();
     expect(toggle).toHaveBeenCalledWith(input, expect.objectContaining({ surface: 'ui' }));
+    const ask = ActionsSettingsV1Schema.parse({ v: 1, actions: { [MANAGED_SESSION_HOOKS_ACTION_ID_V1]: { approvalRequiredSurfaces: ['ui'] } } });
+    await executor.execute(MANAGED_SESSION_HOOKS_ACTION_ID_V1, input, { ...context, actionsSettings: ask });
+    expect(confirm).toHaveBeenCalledOnce();
   });
 
   it.each(['agent', 'mcp'] as const)('presents the exact Machine hook preview for a %s install proposal', async surface => {

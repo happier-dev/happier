@@ -12,11 +12,6 @@ export type SessionHooksCopy = Readonly<{
     changeRefused: string;
     hookGone: string;
     readOnly: string;
-    turnOn: string;
-    turnOff: string;
-    confirmOn: (params: { hook: string }) => string;
-    confirmOff: (params: { hook: string }) => string;
-    confirmBody: string;
     /** The name of an Agent's single setting that turns all its hooks on or off (the host's `kind: 'all_hooks_setting'`). */
     allHooksSetting: string;
     /** Why the host won't change a row here, from its typed `readOnlyReason`; it replaces "Read-only" on that row. */

@@ -2,7 +2,7 @@ import type { SessionHooksCopy } from '../sessionHooksTranslations.shared';
 
 export const sessionHooks: SessionHooksCopy = {
     title: "Hooks",
-    description: "Ordres que l’agent executa pel seu compte en determinats moments.",
+    description: "Ordres que l’agent executa pel seu compte en determinats moments. Un interruptor canvia la configuració de hooks del mateix agent, de manera que també poden canviar altres sessions que la fan servir.",
     restartToApply: "Els canvis s’apliquen quan es reinicia aquesta sessió.",
     empty: "Aquest agent no té cap hook configurat.",
     unsupported: "Aquest agent no comparteix els seus hooks amb Happier.",
@@ -12,11 +12,6 @@ export const sessionHooks: SessionHooksCopy = {
     changeRefused: "L’agent no ha permès aquest canvi.",
     hookGone: "Aquest hook ja no és a la configuració de l’agent.",
     readOnly: "Només lectura",
-    turnOn: "Activa",
-    turnOff: "Desactiva",
-    confirmOn: ({ hook }) => `Vols activar ${hook}?`,
-    confirmOff: ({ hook }) => `Vols desactivar ${hook}?`,
-    confirmBody: "Això canvia la configuració de hooks del mateix agent, de manera que també poden canviar altres sessions que la fan servir.",
     allHooksSetting: "Tots els hooks",
     readOnlyReason: {
         policy: "Bloquejat per un administrador",

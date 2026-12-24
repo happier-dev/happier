@@ -2,7 +2,7 @@ import type { SessionHooksCopy } from '../sessionHooksTranslations.shared';
 
 export const sessionHooks: SessionHooksCopy = {
     title: "Hook",
-    description: "Comandi che l’agente esegue da solo in certi momenti.",
+    description: "Comandi che l’agente esegue da solo in certi momenti. Un interruttore cambia le impostazioni degli hook dell’agente stesso, quindi possono cambiare anche le altre sessioni che le usano.",
     restartToApply: "Le modifiche si applicano dopo il riavvio di questa sessione.",
     empty: "Questo agente non ha hook configurati.",
     unsupported: "Questo agente non condivide i suoi hook con Happier.",
@@ -12,11 +12,6 @@ export const sessionHooks: SessionHooksCopy = {
     changeRefused: "L’agente non ha consentito questa modifica.",
     hookGone: "Questo hook non è più nelle impostazioni dell’agente.",
     readOnly: "Sola lettura",
-    turnOn: "Attiva",
-    turnOff: "Disattiva",
-    confirmOn: ({ hook }) => `Attivare ${hook}?`,
-    confirmOff: ({ hook }) => `Disattivare ${hook}?`,
-    confirmBody: "Questo cambia le impostazioni degli hook dell’agente stesso, quindi possono cambiare anche le altre sessioni che le usano.",
     allHooksSetting: "Tutti gli hook",
     readOnlyReason: {
         policy: "Bloccato da un amministratore",

@@ -2,7 +2,6 @@ import * as React from 'react';
 import { MANAGED_SESSION_HOOKS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isActionApprovalDeclinedErrorCode, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
-    ManagedSessionHookActionInputV1Schema,
     ManagedSessionHookResultV1Schema,
     type ManagedSessionHookFailureV1,
     type ManagedSessionHookInventoryRowV1,
@@ -11,7 +10,6 @@ import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
-import { Modal } from '@/modal';
 import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { t } from '@/text';
@@ -70,23 +68,7 @@ export function useSessionHooks(sessionId: string, serverId: string): SessionHoo
     setEnabled: (hook: ManagedSessionHookInventoryRowV1, enabled: boolean) => Promise<void>;
 }> {
     const [state, setState] = React.useState(INITIAL);
-    const hooksRef = React.useRef(state.hooks);
-    hooksRef.current = state.hooks;
-    const executorOptions = React.useMemo(() => ({
-        presentUserActionConfirmation: async ({ input, context }: Readonly<{ input: unknown; context: Readonly<{ signal?: AbortSignal }> }>) => {
-            const signal = context.signal ? { signal: context.signal } : {};
-            const request = ManagedSessionHookActionInputV1Schema.safeParse(input).data;
-            if (request?.operation !== 'set_enabled') return await Modal.confirm(t('sessionHooks.title'), t('sessionHooks.description'), signal);
-            const hook = hooksRef.current?.find(row => row.id === request.hookId);
-            const name = hook ? sessionHookTitle(hook) : request.hookId;
-            return await Modal.confirm(
-                request.enabled ? t('sessionHooks.confirmOn', { hook: name }) : t('sessionHooks.confirmOff', { hook: name }),
-                t('sessionHooks.confirmBody'),
-                { confirmText: request.enabled ? t('sessionHooks.turnOn') : t('sessionHooks.turnOff'), ...signal },
-            );
-        },
-    }), []);
-    const { executeForPresentation, ready } = useMountedActionExecution(serverId, { executorOptions });
+    const { executeForPresentation, ready } = useMountedActionExecution(serverId);
     // Only the latest read may answer: a read started before a change must not put the old value back.
     const latestRead = React.useRef(0);
     const changing = React.useRef(false);

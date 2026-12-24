@@ -6,7 +6,7 @@ import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { ManagedSessionHookRequestV1Schema, ManagedSessionHookResultV1Schema,
     type ManagedSessionHookResultV1 } from '@happier-dev/protocol/sessions/external/hookManagementV1';
 
-import { createSessionAccessFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createSessionAccessFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
@@ -141,7 +141,7 @@ const pressHook = async (screen: Screen, id: string) => {
     await act(async () => { void (row.props.onPress ?? row.props.onClick)(); });
 };
 
-it('lists the Agent’s hooks when opened, turns one off after the shared confirmation, and reads the same answer when reopened', async () => {
+it('lists the Agent’s hooks when opened, turns one off with its switch alone, and reads the same answer when reopened', async () => {
     const codex = createCodexHost();
     respond = codex.respond;
     const { screen } = await renderSetup();
@@ -156,10 +156,8 @@ it('lists the Agent’s hooks when opened, turns one off after the shared confir
 
     const confirmation = holdNativeConfirmation();
     await pressHook(screen, OWN);
-    await vi.waitFor(() => expect(confirmation.presented).toEqual(['confirm']));
-    expect(codex.writes).toEqual([]);
-    await act(async () => { confirmation.settle(true); });
     await vi.waitFor(() => expect(isOn(screen, OWN)).toBe(false));
+    expect(confirmation.presented).toEqual([]);
     expect(codex.writes).toHaveLength(1);
     // The host's list after the change is read once, so the screen shows what the Agent now has.
     await vi.waitFor(() => expect(hookRpcs()).toEqual(['list', 'set_enabled', 'list']));
@@ -172,22 +170,14 @@ it('lists the Agent’s hooks when opened, turns one off after the shared confir
     expect(alert).not.toHaveBeenCalled();
 });
 
-it('changes nothing when the person declines, and shows the Agent’s refusal beside what it still reports', async () => {
+it('shows the Agent’s refusal beside what it still reports', async () => {
     const codex = createCodexHost();
     respond = codex.respond;
     const { screen } = await renderSetup();
     await pressHooksRow(screen);
     await shown(screen, `session-setup-hooks-row:${OWN}`);
-    const declined = holdNativeConfirmation();
-    await pressHook(screen, OWN);
-    await act(async () => { declined.settle(false); });
-    expect(hookRpcs()).toEqual(['list']);
-    expect(alert).not.toHaveBeenCalled();
-
     codex.vendor.refusesWrite = true;
-    const confirmed = holdNativeConfirmation();
     await pressHook(screen, OWN);
-    await act(async () => { confirmed.settle(true); });
     await vi.waitFor(() => expect(hookRpcs()).toEqual(['list', 'set_enabled', 'list']));
     expect(alert.mock.calls[0]?.[1]).toBe(t('sessionHooks.changeRefused'));
     expect(isOn(screen, OWN)).toBe(true);
@@ -214,29 +204,29 @@ it('shows every row the host changed after one switch, without reopening', async
     const { screen } = await renderSetup();
     await pressHooksRow(screen);
     await shown(screen, 'session-setup-hooks-row:h2');
-    const confirmation = holdNativeConfirmation();
     await pressHook(screen, 'h1');
-    await act(async () => { confirmation.settle(true); });
     await vi.waitFor(() => expect(hookRpcs()).toEqual(['list', 'set_enabled', 'list']));
     await vi.waitFor(() => expect(isOn(screen, 'h2')).toBe(false));
     expect(isOn(screen, 'h1')).toBe(false);
 });
 
-it('holds every switch while one change waits, and frees them when it is declined', async () => {
-    respond = createSharedSwitchHost().respond;
+it('holds every switch while one change waits for the host, and frees them with its answer', async () => {
+    const host = createSharedSwitchHost();
+    const answered = createDeferred<void>();
+    respond = async raw => {
+        if (ManagedSessionHookRequestV1Schema.parse(raw).operation === 'set_enabled') await answered.promise;
+        return host.respond(raw);
+    };
     const { screen } = await renderSetup();
     await pressHooksRow(screen);
     await shown(screen, 'session-setup-hooks-row:h2');
     expect(isHeld(screen, 'h2')).toBe(false);
-    const confirmation = holdNativeConfirmation();
     await pressHook(screen, 'h1');
-    await vi.waitFor(() => expect(confirmation.presented).toEqual(['confirm']));
-    expect(isHeld(screen, 'h1')).toBe(true);
+    await vi.waitFor(() => expect(isHeld(screen, 'h1')).toBe(true));
     expect(isHeld(screen, 'h2')).toBe(true);
-    await act(async () => { confirmation.settle(false); });
+    await act(async () => { answered.resolve(); });
     await vi.waitFor(() => expect(isHeld(screen, 'h2')).toBe(false));
-    expect(hookRpcs()).toEqual(['list']);
-    expect(isOn(screen, 'h1')).toBe(true);
+    expect(isOn(screen, 'h1')).toBe(false);
 });
 
 it('says a change waits for a restart only where the host says so', async () => {

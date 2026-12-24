@@ -102,7 +102,8 @@ function createPluginSessionHookManagementActionSpecsV1() {
     safety: 'safe',
     safetyForInput: input => isManagedHookToggle(input) ? 'danger' : 'safe',
     approval: { result: 'optional', flow: 'deferred' },
-    approvalPolicy: { agentDefaultForInput: isManagedHookToggle, uiConfirmationForInput: isManagedHookToggle },
+    // The person's own switch acts at once; an Agent still asks by default.
+    approvalPolicy: { agentDefaultForInput: isManagedHookToggle, uiConfirmationForInput: () => false },
     sideEffectClass: 'write', changesAccount: false,
     placements: [],
     bindings: {

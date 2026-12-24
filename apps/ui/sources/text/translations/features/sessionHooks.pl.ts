@@ -2,7 +2,7 @@ import type { SessionHooksCopy } from '../sessionHooksTranslations.shared';
 
 export const sessionHooks: SessionHooksCopy = {
     title: "Hooki",
-    description: "Polecenia, które agent sam uruchamia w określonych momentach.",
+    description: "Polecenia, które agent sam uruchamia w określonych momentach. Przełącznik zmienia ustawienia hooków samego agenta, więc inne sesje, które z nich korzystają, też mogą się zmienić.",
     restartToApply: "Zmiany zaczną działać po ponownym uruchomieniu tej sesji.",
     empty: "Ten agent nie ma skonfigurowanych hooków.",
     unsupported: "Ten agent nie udostępnia swoich hooków Happierowi.",
@@ -12,11 +12,6 @@ export const sessionHooks: SessionHooksCopy = {
     changeRefused: "Agent nie zezwolił na tę zmianę.",
     hookGone: "Tego hooka nie ma już w ustawieniach agenta.",
     readOnly: "Tylko do odczytu",
-    turnOn: "Włącz",
-    turnOff: "Wyłącz",
-    confirmOn: ({ hook }) => `Włączyć ${hook}?`,
-    confirmOff: ({ hook }) => `Wyłączyć ${hook}?`,
-    confirmBody: "To zmienia ustawienia hooków samego agenta, więc inne sesje, które z nich korzystają, też mogą się zmienić.",
     allHooksSetting: "Wszystkie hooki",
     readOnlyReason: {
         policy: "Zablokowane przez administratora",

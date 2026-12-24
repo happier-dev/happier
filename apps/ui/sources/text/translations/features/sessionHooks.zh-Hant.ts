@@ -2,7 +2,7 @@ import type { SessionHooksCopy } from '../sessionHooksTranslations.shared';
 
 export const sessionHooks: SessionHooksCopy = {
     title: "掛鉤",
-    description: "代理程式在特定時刻自行執行的命令。",
+    description: "代理程式在特定時刻自行執行的命令。切換開關會變更代理程式本身的掛鉤設定，因此使用這些設定的其他工作階段也可能隨之改變。",
     restartToApply: "變更會在此工作階段重新啟動後生效。",
     empty: "此代理程式沒有設定掛鉤。",
     unsupported: "此代理程式不向 Happier 提供其掛鉤。",
@@ -12,11 +12,6 @@ export const sessionHooks: SessionHooksCopy = {
     changeRefused: "代理程式不允許此變更。",
     hookGone: "此掛鉤已不在代理程式的設定中。",
     readOnly: "唯讀",
-    turnOn: "開啟",
-    turnOff: "關閉",
-    confirmOn: ({ hook }) => `要開啟 ${hook} 嗎？`,
-    confirmOff: ({ hook }) => `要關閉 ${hook} 嗎？`,
-    confirmBody: "這會變更代理程式本身的掛鉤設定，因此使用這些設定的其他工作階段也可能隨之改變。",
     allHooksSetting: "所有掛鉤",
     readOnlyReason: {
         policy: "已被管理員鎖定",
