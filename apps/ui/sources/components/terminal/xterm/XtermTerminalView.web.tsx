@@ -622,10 +622,11 @@ export const XtermTerminalView = React.forwardRef<XtermTerminalHandle, XtermTerm
         fitAddonRef.current = fitAddon;
         term.loadAddon(fitAddon);
         loadXtermWebLinksAddon(term, (uri) => onLinkRef.current?.(uri));
-        let webglAttachment: XtermWebglAttachment | null = tryLoadXtermWebglAddon(term);
 
         replayWritesInFlightRef.current = 0;
         term.open(container);
+        // Only an open terminal activates the renderer at once, so a browser without WebGL2 is caught here.
+        let webglAttachment: XtermWebglAttachment | null = tryLoadXtermWebglAddon(term);
         const cursorPolicy = registerXtermReadOnlyCursorPolicy(term, () => readOnlyRef.current);
         const find = loadXtermSearchAddon(term, resolveXtermFindColors(initialAppearance.find, initialAppearance.surfaceBase));
         findRef.current = find;

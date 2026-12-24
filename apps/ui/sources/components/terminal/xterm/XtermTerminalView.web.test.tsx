@@ -184,7 +184,7 @@ vi.mock('@xterm/addon-web-links', () => ({
 }));
 
 vi.mock('@xterm/addon-webgl', () => ({
-    WebglAddon: class {},
+    WebglAddon: class { rendersWithWebgl = true; },
 }));
 
 // The external renderer boundary has no parsed xterm cells. Matching remains
@@ -294,6 +294,24 @@ describe('XtermTerminalView.web', () => {
         await act(async () => { root.render(<ReturnedOutput />); });
         expect(readyAtCommit).toBe(true);
         expect(replaySubmittedAtCommit).toBe(true);
+    });
+
+    it('asks for the graphics renderer only when the open terminal can report that the browser has none', async () => {
+        // xterm activates an addon that is loaded before open() inside its own open event, where a
+        // browser without WebGL2 becomes an uncaught error instead of the text renderer.
+        const openedWhenAsked: boolean[] = [];
+        loadAddonSpy.mockImplementation((addon: object) => {
+            if (!('rendersWithWebgl' in addon)) return;
+            openedWhenAsked.push(openSpy.mock.calls.length > 0);
+            throw new Error('WebGL2 not supported');
+        });
+        const { XtermTerminalView } = await import('./XtermTerminalView.web');
+        const onReady = vi.fn();
+        await act(async () => {
+            root.render(<XtermTerminalView fontSize={14} onInput={() => {}} onResize={() => {}} onReady={onReady} />);
+        });
+        expect(openedWhenAsked).toEqual([true]);
+        expect(onReady).toHaveBeenCalled();
     });
 
     it('retains output, focus and its renderer handle across pane updates after loading', async () => {
