@@ -1,3 +1,4 @@
+import '@/testkit/async/mockNodeTimers';
 import { plainShareAdmission } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
@@ -22,7 +23,9 @@ import { buildPromptLibraryPhysicalKeyV1, PromptLibraryCatalogKeyV1Schema } from
 import { emptyPromptLibraryRecordV1, readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import * as persistence from '@/persistence';
 import { ApiClient } from '@/api/api';
-import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/rpc/socketTransport';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createHttpStatusError } from '@/api/client/httpStatusError';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
@@ -243,6 +246,9 @@ async function createRefreshingMachineClient(token: string, machine: Machine) {
     return (await ApiClient.create({ token, encryption: { type: 'legacy', secret: machine.encryptionKey } })).machineSyncClient(machine);
 }
 
+/** Free text, not a reason code: a 403 with a code is the Home refusing one request, not a failed sign-in. */
+const SIGN_IN_FAILURE_BODY = { error: 'Invalid authentication token' };
+
 // These are neighboring Home HTTP routes used by the real Account hydrator
 // and connection supervisor. Keep each test's change-feed response independent.
 function mockAccountGet(implementation: (url: string, options?: Readonly<{ signal?: AbortSignal; params?: unknown }>) => unknown) {
@@ -251,7 +257,10 @@ function mockAccountGet(implementation: (url: string, options?: Readonly<{ signa
             return { status: 200, data: SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [] }) };
         }
         if (url.endsWith('/v1/auth/ping')) return { status: 200, data: {} };
-        return await implementation(url, options);
+        // The client writes its query into the address; a case reads it as params either way.
+        const query = Object.fromEntries([...new URL(url).searchParams].map(([key, value]) =>
+            [key, /^\d+$/.test(value) ? Number(value) : value]));
+        return await implementation(url, { ...options, params: { ...query, ...(options?.params as object | undefined) } });
     });
 }
 
@@ -342,7 +351,11 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
                 await client.replayMachineResourceOutcomes([fired, recovered]);
                 expect([...rows.values()].map(row => JSON.parse(Buffer.from(row.value, 'base64').toString())))
                     .toEqual([{ t: 'plain', v: { v: 1, outcomes: [recovered] } }]);
-            } finally { await client.shutdown(); }
+            } finally {
+                await client.shutdown();
+                // A stored sign-in outlives this case and would make every later plugin catalog ask the Home.
+                await storage.removeStoredCredentialsForServerId(configuration.activeServerId);
+            }
         });
     });
 
@@ -1400,10 +1413,12 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             // Replace only Socket.IO delivery. Publication, room selection,
             // payload construction, client registration and catch-up stay real.
             const wakes: unknown[] = [];
+            let settingsSaved = false;
             eventRouter.setIo({ to: room => ({
                 emit: (event, payload) => {
                     if (room !== getAccountStoredContentV3SocketRoom(accountId)) return;
                     wakes.push(payload);
+                    settingsSaved ||= payload.body?.t === 'account-settings-changed';
                     socket.trigger(event, payload);
                 },
                 disconnectSockets: () => {},
@@ -1412,6 +1427,11 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             const detachProjection = client.onConnectedServicesProjection(async () => {});
             const settle = async () => {
                 const { seq } = await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { seq: true } });
+                // A Settings save wakes with its version only and leaves the feed to the next Account wake.
+                if (settingsSaved) {
+                    settingsSaved = false;
+                    socket.trigger('update', { id: 'next-account-wake', seq, createdAt: 1, body: { t: 'account-change' } });
+                }
                 await vi.waitFor(() => expect(acknowledged).toBe(seq));
             };
             return { client, socket, reads, materialReadIds, wakes, changePages, settle, app, headers, detachProjection, getCursor: () => acknowledged,
@@ -1642,7 +1662,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             const account = await db.account.create({ data: { id: 'domain-cost-account', encryptionMode: 'plain' } });
             const session = await db.session.create({ data: { accountId: account.id, tag: 'domain-cost',
                 metadata: '{}', encryptionMode: 'plain' } });
-            const discardedKinds = ['feed', 'friends', 'friend_request', 'friend_accepted', 'kv', 'pet', 'machinePool'];
+            const discardedKinds = ['feed', 'friends', 'friend_request', 'friend_accepted', 'pet', 'machinePool'];
             const irrelevantCount = 1_000;
             await db.accountChange.createMany({ data: Array.from({ length: irrelevantCount }, (_, index) => ({
                 accountId: account.id, cursor: index + 1, kind: discardedKinds[index % discardedKinds.length]!,
@@ -1898,7 +1918,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             if (path === '/v1/account/entity-rows/profiles') return { status: 200, data: {
                 status: 'listed', rows: [{ id: 'focused', revision, content: { t: 'plain', v: ProfileRecordV1Schema.parse({
                     v: 1, id: 'focused', enabled: revision === 1, promptStack: [], secretBindings: {},
-                    definition: { kind: 'inline', profile: { v: 2, id: 'focused', name: 'Focused', createdAt: 1, updatedAt: 1 } },
+                    definition: { kind: 'inline', profile: { v: 3, id: 'focused', name: 'Focused', createdAt: 1, updatedAt: 1 } },
                 }) } }], nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: revision, transferControl: control } };
             if (path === '/v2/changes') return { status: 200, data: { changes: [{ cursor: 4, kind: 'account',
                 entityId: buildProfilePhysicalKey('focused'), changedAt: 1, hint: { profiles: true, id: 'focused', revision } }], nextCursor: 4 } };
@@ -2926,10 +2946,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             machineId: machine.id,
             serverId: 'server-v2-reconnect',
             serverBaseUrl: 'https://account.example.test',
-            credentials: {
-                token: 'token',
-                encryption: { type: 'legacy', secret: machine.encryptionKey },
-            },
+            credentials: { token: 'token', encryption: null },
             daemonSessionMutationCustody: {
                 stageTranscriptEvent: async () => ({ persisted: true, delivered: true }),
                 stageTranscriptMessage: async () => ({ persisted: true, delivered: true }),
@@ -2968,6 +2985,18 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             return socket;
         });
         bindApiSessionSocketMock(mockIo, socket);
+        // Both Sessions are live: their runner answers when the daemon releases held input,
+        // on a connection of its own.
+        mockIo.mockImplementation((_endpoint: unknown, options?: Readonly<{ auth?: Readonly<{ clientType?: string }> }>) =>
+            options?.auth?.clientType === 'machine-scoped' ? socket : createMachineSocket({
+                emitWithAck: (event, payload) => {
+                    const method = payload && typeof payload === 'object' ? String(Reflect.get(payload, 'method')) : '';
+                    if (event !== SOCKET_RPC_EVENTS.CALL || !method.endsWith(`:${SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION}`)) {
+                        throw new Error(`Unexpected Session request ${event} ${method}`);
+                    }
+                    return { ok: true, result: { status: 'cleared' } };
+                },
+            }));
         const client = new ApiMachineClient('token', machine);
         mockAccountGet(async (url: string) => {
             if (url.includes('/v1/account/profile')) return { status: 200, data: projection };
@@ -2995,7 +3024,9 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             if (url.endsWith('/v1/account/encryption/currentness')) return {
                 status: 200, data: createAccountEncryptionCurrentnessFixture(),
             };
-            if (url.includes('/v2/sessions/')) return { status: 404, data: {} };
+            const sessionId = new URL(url).pathname.match(/^\/v2\/sessions\/(sess-shared-[ab])$/)?.[1];
+            if (sessionId) return { status: 200, data: { session: createSessionRecordFixture({ id: sessionId, active: true,
+                encryptionMode: 'plain', metadata: JSON.stringify(createTestMetadata({ flavor: 'claude' })) }) } };
             if (url.includes('/v2/changes')) {
                 return {
                     status: 200,
@@ -3489,6 +3520,13 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
                 const establishedRuntimeOwner = createQualifiedConnectedAccountEstablishedRuntimeOwner({
                     reloadController: admitted.controller, credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
                     getAccountEncryptionMode: async () => 'plain',
+                    mutateCredentialHealth: async ({ patch }) => {
+                        // The first acquisition publishes this declaration's own contract version.
+                        const result = await mutateQualifiedConnectedServiceCredentialHealth({ accountId: custodian.id,
+                            ...QualifiedConnectedAccountCredentialHealthPatchV4Schema.parse(patch) });
+                        if (result.status !== 'written') throw new Error('Fixture export contract did not settle');
+                        return { success: true, credentialRevision: result.credentialRevision, configurationRevision: result.configurationRevision };
+                    },
                     configuration: { read: async () => null, secrets: {
                         admit: async () => undefined, has: async () => false, read: async () => null,
                     } },
@@ -3625,12 +3663,12 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
                     // Explicit source rebind uses the normal resource update route.
                     const transport = homeDomainActionTransportV1('teams.credentials.update');
                     await request('POST', transport.path, { resourceId: resource.id, expectedRevision: resource.revision,
-                        replacement: { enabled: true, displayName: resource.displayName, sessionUsePolicy: 'personal_allowed',
-                            requestPolicy: null, allMembersDeliveryMode: null, groupGrants: [],
-                            memberGrants: [{ teamMembershipId: recipientMembership.id, deliveryMode: 'direct' }],
+                        replacement: { enabled: true, displayName: { content: { t: 'plain', v: resource.displayName }, recipients: [] }, sessionUsePolicy: 'personal_allowed',
+                            requestPolicy: null, allMembersAllowedRoutes: null, groupGrants: [],
+                            memberGrants: [{ teamMembershipId: recipientMembership.id, allowedRoutes: ['direct'] }],
                             usageLimitDelta: { upserts: [], deleteIds: [] },
                             custodian: { source: { ...source, credentialIncarnation: nextIdentity.incarnation },
-                                disclosureCeiling: 'direct_allowed', brokerPlacement: null } } });
+                                deliveryPolicy: { preferredAllowedModes: ['direct'] }, brokerPlacement: null } } });
                     // A recipient explicitly accepts the rebound resource revision.
                     const currentResource = await db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } });
                     await acceptResource(currentResource.revision);
@@ -3925,11 +3963,9 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             client.onConnectedServicesProjection(reconcile);
 
             (client as any).startChangesSyncWithRetry({ reason: 'connect' });
-            await vi.advanceTimersByTimeAsync(0);
-
+            await vi.waitFor(() => expect(writeAccountChangesCursor).toHaveBeenCalledWith('acc-1', 9));
             expect(reconcile).toHaveBeenCalledOnce();
             expect(axiosGet).toHaveBeenCalledWith(expect.stringContaining('/v2/changes'), expect.anything());
-            expect(writeAccountChangesCursor).toHaveBeenCalledWith('acc-1', 9);
 
             await vi.advanceTimersByTimeAsync(60_000);
             expect(reconcile).toHaveBeenCalledOnce();
@@ -3984,7 +4020,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             await vi.advanceTimersByTimeAsync(2_000);
             await vi.waitFor(() => expect(reconcile).toHaveBeenCalledTimes(2));
 
-            expect(writeAccountChangesCursor).toHaveBeenCalledWith('acc-1', 9);
+            await vi.waitFor(() => expect(writeAccountChangesCursor).toHaveBeenCalledWith('acc-1', 9));
             await client.shutdown();
         } finally {
             vi.useRealTimers();
@@ -4440,7 +4476,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
         client.onSessionFollowRulesChanged(onSessionFollowRulesChanged);
         await (client as any).syncChangesOnConnect({ reason: 'reconnect' });
 
-        expect(onSessionFollowRulesChanged).toHaveBeenCalledExactlyOnceWith({ full: true, workflowRunIds: [], continuityReset: true });
+        expect(onSessionFollowRulesChanged).toHaveBeenCalledExactlyOnceWith({ full: true, workflowRunIds: [], continuityReset: true, receiverContinuityLost: true });
         expect(onAccountSettingsVersionHint).toHaveBeenCalledTimes(1);
         expect(onAccountSettingsVersionHint).toHaveBeenCalledWith({
             settingsVersion: null,
@@ -4669,7 +4705,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
 
         expect(applyResourceSessionAccessWitness).toHaveBeenCalledExactlyOnceWith({ accountId: 'acc-1' });
         expect(order).toEqual(['witness', 'cursor']);
-        expect(followChanges).toEqual([{ full: true, workflowRunIds: [], continuityReset: true }]);
+        expect(followChanges).toEqual([{ full: true, workflowRunIds: [], continuityReset: true, receiverContinuityLost: true }]);
     });
 
     it('does not change Session Resource access for a malformed cursor-gone response', async () => {
@@ -5006,8 +5042,8 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             expect(writeAccountChangesCursor).not.toHaveBeenCalled();
             unavailable = false;
             await sync();
-            expect(changed).toEqual([{ sessionId: 'follow-destination', cursor: 12 },
-                { sessionId: 'other-destination', cursor: 14 }]);
+            expect(changed).toEqual([{ sessionId: 'follow-destination', cursor: 12, pushed: {} },
+                { sessionId: 'other-destination', cursor: 14, pushed: {} }]);
             expect(order).toEqual(['changed', 'changed', 'cursor']);
             expect(followChanges).toContainEqual({ full: false, workflowRunIds: [], discussionIds: [],
                 receiverSessionIds: ['follow-destination'] });
@@ -5266,7 +5302,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
                     }],
                 },
             });
-            expect(order).toEqual(['witness', 'cursor']);
+            await vi.waitFor(() => expect(order).toEqual(['witness', 'cursor']));
             await client.shutdown();
         } finally {
             vi.useRealTimers();
@@ -5301,7 +5337,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
                         changesAttempts += 1;
                         return {
                             status,
-                            data: { error: 'not-authenticated' },
+                            data: SIGN_IN_FAILURE_BODY,
                         };
                     }
                     throw new Error(`unexpected url: ${url}`);
@@ -5481,7 +5517,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             if (url.includes('/v2/changes')) {
                 return {
                     status,
-                    data: { error: 'not-authenticated' },
+                    data: SIGN_IN_FAILURE_BODY,
                 };
             }
             throw new Error(`unexpected url: ${url}`);
@@ -5536,7 +5572,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             if (url.includes('/v1/account/profile')) {
                 return {
                     status,
-                    data: { error: 'not-authenticated' },
+                    data: SIGN_IN_FAILURE_BODY,
                 };
             }
             throw new Error(`unexpected url: ${url}`);
@@ -5589,7 +5625,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
                 daemonState: null,
                 daemonStateVersion: 0,
             };
-            axiosGet.mockResolvedValue({ status: 401, data: { error: 'not-authenticated' } });
+            axiosGet.mockResolvedValue({ status: 401, data: SIGN_IN_FAILURE_BODY });
             axiosGet.mockClear();
             writeAccountChangesCursor.mockClear();
             const reportProbeResult = vi.fn();
@@ -5644,7 +5680,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             if (url.includes('/v2/changes')) {
                 return {
                     status,
-                    data: { error: 'not-authenticated' },
+                    data: SIGN_IN_FAILURE_BODY,
                 };
             }
             throw new Error(`unexpected url: ${url}`);

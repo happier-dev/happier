@@ -3,8 +3,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { buildSessionFollowReceiverChangeEntityIdV1 } from '@happier-dev/protocol/sessions/follow/changes';
-import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { buildPromptLibraryPhysicalKeyV1, PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { emptyPromptLibraryRecordV1, readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
+import { MCP_SERVER_CATALOG_ACCOUNT_KEY_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import * as persistence from '@/persistence';
 import type { Machine } from '@/api/types';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -17,16 +18,22 @@ import { subscribePluginAccountAvailabilityChanges } from '@/plugins/runtime/con
 const { mockIo, axiosGet } = vi.hoisted(() => ({ mockIo: vi.fn(), axiosGet: vi.fn() }));
 // Network transports and on-disk credentials are system boundaries; catalog owners remain real.
 vi.mock('socket.io-client', () => ({ io: mockIo }));
-vi.mock('axios', async importOriginal => ({ default: { get: axiosGet, post: vi.fn(), defaults: {}, getUri: (await importOriginal<typeof import('axios')>()).default.getUri, isAxiosError: vi.fn(() => false) }, isAxiosError: vi.fn(() => false) }));
+vi.mock('axios', async importOriginal => ({ default: { get: axiosGet, post: vi.fn(), defaults: {},
+    interceptors: (await importOriginal<typeof import('axios')>()).default.interceptors,
+    getUri: (await importOriginal<typeof import('axios')>()).default.getUri, isAxiosError: vi.fn(() => false) }, isAxiosError: vi.fn(() => false) }));
 vi.mock('@/persistence', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/persistence')>(),
     readAccountChangesCursor: vi.fn(async () => 0),
 }));
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+    vi.restoreAllMocks();
+    // restoreAllMocks leaves vi.fn implementations alone, so one case's cursor would reach the next.
+    vi.mocked(persistence.readAccountChangesCursor).mockReset();
+});
 
 describe('ApiMachineClient Account changes fallbacks', () => {
-    it('refreshes demanded current rows without walking retained Settings history on a live Settings hint', async () => {
+    it('refreshes demanded current rows without walking retained Settings history on a live Settings and row hint', async () => {
         const previous = getActiveAccountSettingsSnapshot();
         const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'current-catalog-account' })).toString('base64url')}.signature`, encryption: null };
         vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
@@ -44,7 +51,9 @@ describe('ApiMachineClient Account changes fallbacks', () => {
             requests.push(path);
             if (path === '/v1/account/profile') return { status: 200, data: { id: 'current-catalog-account' } };
             if (path === '/v2/changes') return { status: 200, data: { changes: pending
-                ? [{ cursor: 1, kind: 'account', entityId: 'self', changedAt: 1, hint: { settingsVersion: 8 } }] : [], nextCursor: 1 } };
+                ? [{ cursor: 1, kind: 'account', entityId: 'self', changedAt: 1, hint: { settingsVersion: 8 } },
+                    { cursor: 2, kind: 'account', entityId: buildPromptLibraryPhysicalKeyV1('coding'), changedAt: 1, hint: null },
+                    { cursor: 3, kind: 'account', entityId: MCP_SERVER_CATALOG_ACCOUNT_KEY_V1, changedAt: 1, hint: null }] : [], nextCursor: 3 } };
             if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
                 mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
             if (path === '/v1/account/entity-rows/prompt-library') return { status: 200, data: {
@@ -133,7 +142,8 @@ describe('ApiMachineClient Account changes fallbacks', () => {
             // Two failed feed reads and one success: the feed is retried, recovery is not.
             expect(requests.filter(path => path === '/v2/changes')).toHaveLength(3);
             expect(reconciliations).toEqual(['reconnect']);
-            expect(machineSnapshots).toBe(1);
+            // Connecting reads the Machine itself; a failed feed read adds no snapshot.
+            expect(machineSnapshots).toBe(0);
             expect(availability).toHaveBeenCalledExactlyOnceWith(resolveAccountSettingsScopeKeyForToken(credentials.token), []);
 
             // A new transport is the next natural boundary: its reconnect reconciles again,
