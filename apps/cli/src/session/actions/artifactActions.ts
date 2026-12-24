@@ -5,6 +5,7 @@ import { CREW_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/sessions/crews/c
 import { getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { artifactActionListSelectionV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { projectMachineActionRpcFailure, readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
 import { PROJECT_SETUP_SET_ACTION_ID_V1, isProjectSetupSetChildActionIdV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { ActionExecutorContext, ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol';
@@ -60,6 +61,8 @@ export function createCliArtifactActions(params: Readonly<{
     const approvedReplayActionId = args.context.approvedActionReplay
       ? args.context.externalActionExecutionAuthorization?.binding.actionId : undefined;
     const setupDecision = args.context.externalActionExecutionAuthorization?.binding.actionId === PROJECT_SETUP_SET_ACTION_ID_V1;
+    // A digest reads the View to show it. Handing its key to the View's recipients stays with opening or sharing the View.
+    const digestRead = args.context.externalActionExecutionAuthorization?.binding.actionId === REPORTS_BOARD_DIGEST_ACTION_ID_V1;
     const useRequesterEffectAuthorization = params.signedPluginArtifact || Boolean(args.context.externalActionCredential)
       || Boolean(args.context.externalActionExecutionAuthorization
         && (args.context.surface !== 'agent' || args.context.approvedActionReplay
@@ -172,7 +175,7 @@ export function createCliArtifactActions(params: Readonly<{
           }
           const artifact = await params.store.read(input.artifactId, { signal, includeSharedAudience: false,
             projectSourceId: input.projectSourceId,
-            ...(params.signedPluginArtifact || setupDecision || 'readOnly' in args && args.readOnly ? { prepareRecipients: false } : {}),
+            ...(params.signedPluginArtifact || setupDecision || digestRead || 'readOnly' in args && args.readOnly ? { prepareRecipients: false } : {}),
             ...(readAuthorization ? { authorizationHeaders: readAuthorization(args.context, args.actionId) } : {}) });
           return { artifact: artifact ? projectArtifactDocumentV1(artifact) : null };
         }
