@@ -65,7 +65,13 @@ describe('declaration-owned permission-changing disclosure', () => {
     expect(resolveActionApprovalRouting({ ...args, context: agent })).toMatchObject({ required: true, deciderRequirement: 'person' });
     expect(resolveActionApprovalRouting({ ...args, context: { ...agent, approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } }))
       .toMatchObject({ required: true, deciderRequirement: 'person' });
-    expect(resolveActionApprovalRouting({ ...args, context: { surface: 'mcp', authority: 'account_automation' } }).required).toBe(false);
+    const mcp = { surface: 'mcp', authority: 'account_automation' } as const;
+    expect(resolveActionApprovalRouting({ ...args, context: mcp }).required).toBe(false);
+    // The waiver is for this Action only: without it, or with one for Agents, MCP asks too.
+    for (const approvalWaivedSurfaces of [{}, { [actionId]: ['agent' as const] }]) {
+      expect(resolveActionApprovalRouting({ ...args, settings: { v: 1, actions: {}, approvalWaivedSurfaces }, context: mcp }))
+        .toMatchObject({ required: true, deciderRequirement: 'person' });
+    }
     expect(resolveActionApprovalRouting({ ...args,
       context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } }).required).toBe(false);
   });

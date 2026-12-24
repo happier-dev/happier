@@ -39,6 +39,7 @@ import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, r
 import { readExplicitActionApprovalPreferenceFromSettingsV1 } from './actionApprovalPreference.js';
 import { APPROVAL_PROFILE_CHOICE_FIELDS_V1 } from './approvalProfileIdV1.js';
 import { PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from './specs/projectSourcesActionIdsV1.js';
+import { TEAM_POLICY_SET_ACTION_ID_V1 } from '../teams/actionIdsV1.js';
 import { asksDespiteTypedCommandV1 } from './typedCommandActionIds.js';
 import { MACHINE_ACCESS_GRANT_SET_ACTION_ID_V1 } from './specs/machine/accessActionIdsV1.js';
 import { isApprovalRuleChangeActionId, SESSION_APPROVAL_PROFILE_SET_ACTION_ID } from './actionPolicyActionIds.js';
@@ -574,6 +575,8 @@ function changesApprovalProfile(args: ResolveActionApprovalRoutingArgs): boolean
 const PROFILE_DECIDED_ELSEWHERE: ReadonlySet<ActionSettingsActionId> = new Set<ActionSettingsActionId>([
   // Compared with the saved Project row, as `approvalProfileChange`.
   PROJECT_SOURCE_UPDATE_ACTION_ID_V1, 'projects.organization.update',
+  // A default for later Sessions. Their own `permissionChangingForInput` asks, and the person's MCP waiver on them answers it.
+  'home.policy.set', TEAM_POLICY_SET_ACTION_ID_V1,
   // Each step of the Run asks when it acts under another profile than its start.
   WORKFLOW_RUN_START_ACTION_ID_V1,
   // Only a plugin may send `source`, its connected source's own configuration; anyone else's is refused.
