@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierField } from '@happier-dev/plugin-ui/presentation';
@@ -199,7 +199,8 @@ export function DirectHomePathPane(props: Readonly<{
     })(), { tag: 'AlreadyUseHappier.certificate' });
     const onChooseCertificate = React.useCallback(() => chooseCertificateRef.current(), []);
     const certificatePrimary = certificateProblem?.action
-        ? t(certificateProblem.action === 'replace' ? 'homesJourneys.certificate.replace' : 'homesJourneys.certificate.importCertificate')
+        ? t(certificateProblem.action === 'replace' ? 'homesJourneys.certificate.replace'
+            : Platform.OS === 'android' ? 'homesJourneys.certificate.use' : 'homesJourneys.certificate.importCertificate')
         : null;
     const onPrimary = certificatePrimary ? onChooseCertificate : submitAddress;
     // A named problem has its own way out; an unclear answer keeps the phrase without claiming it is the cause.

@@ -1,3 +1,5 @@
+import { Platform } from 'react-native';
+
 import type { HomeCertificateRemedy } from '@/components/serverReachability/remediation/providers/homeCertificateReachabilityRemediation';
 import type { HomeClientCertificateFailureCode } from '@/sync/runtime/homeClientCertificates/types';
 import { t } from '@/text';
@@ -55,7 +57,10 @@ export function describeHomeCertificateProblem(remedy: HomeCertificateRemedy | n
     if (!copy) return null;
     switch (remedy.action) {
         case 'choose_certificate':
-            return { ...copy, action: 'choose' };
+            // Android offers only certificates installed on the phone, and closes its picker without a word when there are none.
+            return Platform.OS === 'android' && remedy.code === 'client_certificate_required'
+                ? { title: copy.title, body: t('homesJourneys.certificate.installBody'), action: 'choose' }
+                : { ...copy, action: 'choose' };
         case 'replace_certificate':
             return { ...copy, action: 'replace' };
         case 'certificate_guidance':
