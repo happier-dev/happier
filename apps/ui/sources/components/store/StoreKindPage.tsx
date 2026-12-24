@@ -198,6 +198,14 @@ function KindResults(props: Readonly<{ kind: StoreDirectoryKind; presented: bool
   const browsing = !state.query.trim() && Object.keys(filter.filters).length === 0;
   // Which modes a theme covers narrows the Themes page from its filter row, beside the catalog (lab C1).
   const [themeMode, setThemeMode] = React.useState<ThemeProfileMode | null>(null);
+  // Only a Community Index counts uses, and it answers whole, so ranking the loaded rows ranks all of them.
+  const [mostUsedChosen, setMostUsed] = React.useState(false);
+  const countsUses = React.useMemo(() => registryItems.some(item => item.adoption !== undefined), [registryItems]);
+  const mostUsed = mostUsedChosen && countsUses;
+  const condition = props.kind === 'theme' || countsUses ? <>
+    {props.kind === 'theme' ? <ThemeModeFilter mode={themeMode} onModeChange={setThemeMode} /> : null}
+    {countsUses ? <StoreOrderFilter mostUsed={mostUsed} onMostUsedChange={setMostUsed} /> : null}
+  </> : null;
   const frame = (body: React.ReactNode) => (
     <StoreRegistryIdentityProvider items={registryItems}>
     <StoreKindFrame
@@ -208,7 +216,7 @@ function KindResults(props: Readonly<{ kind: StoreDirectoryKind; presented: bool
       onSourceChange={setSourceId}
       presented={props.presented}
       filter={filter}
-      {...(props.kind === 'theme' ? { condition: <ThemeModeFilter mode={themeMode} onModeChange={setThemeMode} /> } : {})}
+      {...(condition ? { condition } : {})}
     >
       {body}
     </StoreKindFrame>
@@ -234,11 +242,11 @@ function KindResults(props: Readonly<{ kind: StoreDirectoryKind; presented: bool
     case 'designSystem':
     case 'workflow': {
       const list = { designTemplate, designSystem, workflow }[props.kind];
-      if (list) return frame(<RegistryDirectory kind={props.kind} list={list} catalog={state.catalog} query={state.query} browsing={browsing} onSeeSource={setSourceId} />);
+      if (list) return frame(<RegistryDirectory kind={props.kind} mostUsed={mostUsed} list={list} catalog={state.catalog} query={state.query} browsing={browsing} onSeeSource={setSourceId} />);
       break;
     }
     case 'asset':
-      if (asset) return frame(<AssetPackDirectory list={asset} catalog={state.catalog} query={state.query}
+      if (asset) return frame(<AssetPackDirectory mostUsed={mostUsed} list={asset} catalog={state.catalog} query={state.query}
         presented={props.presented} browsing={browsing} onSeeSource={setSourceId} />);
       break;
     case 'starter':
@@ -249,7 +257,7 @@ function KindResults(props: Readonly<{ kind: StoreDirectoryKind; presented: bool
       if (app) return frame(<RegistryDirectory kind="app" list={app} catalog={state.catalog} query={state.query} browsing={browsing} onSeeSource={setSourceId} />);
       break;
     case 'theme':
-      if (theme) return frame(<ThemeDirectory list={theme} sourceTitle={sourceTitle} query={state.query} mode={themeMode} onModeChange={setThemeMode} />);
+      if (theme) return frame(<ThemeDirectory mostUsed={mostUsed} list={theme} sourceTitle={sourceTitle} query={state.query} mode={themeMode} onModeChange={setThemeMode} />);
       break;
     case 'pet':
       if (pet) return frame(<PetDirectory list={pet} sourceTitle={sourceTitle} query={state.query} presented={props.presented}
@@ -405,7 +413,7 @@ export function StoreKindFrameBody(props: Readonly<{
             {scope != null || props.accessory !== undefined
               ? <View style={styles.phoneScope}>{scope}{props.accessory ?? null}</View> : null}
             {props.accessory === undefined && catalogs ? <View style={styles.phoneCatalogs}>{catalogs}</View> : null}
-            {props.condition ?? null}
+            {props.condition ? <View style={styles.phoneConditions}>{props.condition}</View> : null}
           </> : (
             // One filter row: the scope chip leads, then what narrows the page by catalog, the kind's either-or ends it.
             <View style={styles.filterRow}>
@@ -533,7 +541,7 @@ export function useStoreThemeRows(list: Readonly<{ items: readonly StoreThemeIte
 }
 
 /** The shared directory owns selection, source failures and pagination; UI-B supplies the card anatomy. */
-function ThemeDirectory(props: Readonly<{ list: StoreKindList<'theme'>; sourceTitle: (sourceId: string) => string; query: string; mode: ThemeProfileMode | null;
+function ThemeDirectory(props: Readonly<{ mostUsed: boolean; list: StoreKindList<'theme'>; sourceTitle: (sourceId: string) => string; query: string; mode: ThemeProfileMode | null;
   onModeChange: (mode: ThemeProfileMode | null) => void }>) {
   const { mode, onModeChange: setMode } = props;
   const phone = useDeviceType() === 'phone';
@@ -555,7 +563,7 @@ function ThemeDirectory(props: Readonly<{ list: StoreKindList<'theme'>; sourceTi
     columnTitles: cardAnatomy.columnTitles,
   }), [cardAnatomy]);
   const modeLabel = mode === null ? t('themeStore.anyMode') : mode === 'light' ? t('themeCard.light') : t('themeCard.dark');
-  return <Directory kind="theme" rows={rows} groups={registry.groups} list={props.list} sourceTitle={sourceTitle}
+  return <Directory kind="theme" mostUsed={props.mostUsed} rows={rows} groups={registry.groups} list={props.list} sourceTitle={sourceTitle}
     query={props.query || (mode === null ? '' : modeLabel)}
     {...(!props.query && mode !== null ? { onClear: () => setMode(null) } : {})}
     anatomy={anatomy} presentation="grid"
@@ -572,6 +580,16 @@ function ThemeModeFilter(props: Readonly<{ mode: ThemeProfileMode | null; onMode
     tabs={[{ id: 'any', label: t('themeStore.anyMode'), testID: 'store.theme.modes.any' },
       { id: 'light', label: t('themeCard.light'), testID: 'store.theme.modes.light' },
       { id: 'dark', label: t('themeCard.dark'), testID: 'store.theme.modes.dark' }]} />;
+}
+
+/** A kind whose catalogs count uses offers them as its order; the catalogs' own order stays the resting one. */
+function StoreOrderFilter(props: Readonly<{ mostUsed: boolean; onMostUsedChange: (mostUsed: boolean) => void }>) {
+  const phone = useDeviceType() === 'phone';
+  return <SegmentedTabBar<'catalog' | 'mostUsed'> role="radiogroup" segmentSizing={phone ? 'equal' : 'content'}
+    accessibilityLabel={t('capabilities.store.order.label')} testIDPrefix="store.kind.order" activeTabId={props.mostUsed ? 'mostUsed' : 'catalog'}
+    onSelectTab={id => props.onMostUsedChange(id === 'mostUsed')}
+    tabs={[{ id: 'catalog', label: t('capabilities.store.order.catalog'), testID: 'store.kind.order.catalog' },
+      { id: 'mostUsed', label: t('capabilities.store.order.mostUsed'), testID: 'store.kind.order.mostUsed' }]} />;
 }
 
 type PetDirectoryRow = DirectoryRow & Readonly<{ card: StorePetCardView }>;
@@ -790,6 +808,8 @@ function RegistryDirectory(
     catalog: SourceCatalog;
     isAdded?: (item: RegistryCatalogItemSummary) => boolean;
     showEmptyState?: boolean;
+    /** One list ranked by uses, in place of the catalogs' sections and their previews. */
+    mostUsed?: boolean;
     /** Narrows this page to one catalog: a long catalog section's All N ›. */
     onSeeSource?: (sourceId: string) => void;
   }>,
@@ -803,7 +823,7 @@ function RegistryDirectory(
   const { rows, groups } = useRegistryRows(curated, open, sourceTitle, props.isAdded,
     // What people make opens its listing to be used there; only installable kinds take a + here.
     props.kind === 'designTemplate' || props.kind === 'designSystem' || props.kind === 'workflow' || props.kind === 'asset' ? undefined : add);
-  const preview = useSourceSectionPreview(rows, groups, props.list, props.browsing ? props.onSeeSource : undefined);
+  const preview = useSourceSectionPreview(rows, groups, props.list, props.browsing && !props.mostUsed ? props.onSeeSource : undefined);
   const groupAction = React.useCallback((groupKey: string): CollectionGroupAction | null => {
     const category = !props.query.trim() ? groups.find(group => group.key === groupKey)?.category : undefined;
     return category ? { label: t('capabilities.store.search.allOf', { count: category.total }), kind: 'link',
@@ -812,6 +832,7 @@ function RegistryDirectory(
   return (
     <Directory
       kind={props.kind}
+      mostUsed={props.mostUsed}
       {...(props.addLabel ? { addLabel: props.addLabel } : {})}
       rows={preview.rows}
       groups={groups}
@@ -930,9 +951,9 @@ function McpDirectory(props: Readonly<{ list: RegistryList; catalog: SourceCatal
   return <RegistryDirectory kind="mcpServer" list={props.list} catalog={props.catalog} query={props.query} browsing={props.browsing} isAdded={isAdded} onSeeSource={props.onSeeSource} />;
 }
 
-function AssetPackDirectory(props: Readonly<{ list: RegistryList; catalog: SourceCatalog; query: string; presented: boolean; browsing: boolean; onSeeSource: (sourceId: string) => void }>): React.ReactNode {
+function AssetPackDirectory(props: Readonly<{ mostUsed: boolean; list: RegistryList; catalog: SourceCatalog; query: string; presented: boolean; browsing: boolean; onSeeSource: (sourceId: string) => void }>): React.ReactNode {
   const isAdded = useAssetPackAdded(props.presented);
-  return <RegistryDirectory kind="asset" list={props.list} catalog={props.catalog} query={props.query} browsing={props.browsing} isAdded={isAdded} onSeeSource={props.onSeeSource} />;
+  return <RegistryDirectory kind="asset" mostUsed={props.mostUsed} list={props.list} catalog={props.catalog} query={props.query} browsing={props.browsing} isAdded={isAdded} onSeeSource={props.onSeeSource} />;
 }
 
 function SkillDirectory(props: Readonly<{ list: RegistryList; catalog: SourceCatalog; query: string; presented: boolean; browsing: boolean; onSeeSource: (sourceId: string) => void }>): React.ReactNode {
@@ -1106,6 +1127,8 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
     /** Beside Load more: what the rows so far cover (a search over loaded pages). */
     moreNote?: string | null;
     rows: readonly Row[];
+    /** Ranks every row by its uses as one ungrouped list; equal rows keep their catalog order. */
+    mostUsed?: boolean;
     /** Kind-owned anatomy uses this same directory's source states, selection and paging. */
     anatomy?: CollectionAnatomy<Row>;
     presentation?: 'list' | 'grid';
@@ -1126,7 +1149,9 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
     emptyState?: React.ReactNode;
   }>,
 ): React.ReactNode {
-  const { rows } = props;
+  const rows = React.useMemo(() => props.mostUsed
+    ? [...props.rows].sort((left, right) => (right.item?.adoption?.uses ?? 0) - (left.item?.adoption?.uses ?? 0)) : props.rows,
+  [props.rows, props.mostUsed]);
   const selection = useStoreListingSelection();
   const selectedKey = React.useMemo(() => {
     const key = props.selectedKey !== undefined ? props.selectedKey : directoryKeyOf(selection);
@@ -1145,8 +1170,8 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
   );
   // A section titled by its page has no groups of its own.
   const grouping = React.useMemo(
-    () => props.groups.length === 0 ? null : ({ axis: props.groups, groupOf: (row: Row) => row.group }),
-    [props.groups],
+    () => props.mostUsed || props.groups.length === 0 ? null : ({ axis: props.groups, groupOf: (row: Row) => row.group }),
+    [props.groups, props.mostUsed],
   );
   const model = useHappierCollection<Row>({
     items: rows,
@@ -1310,7 +1335,8 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
 const styles = StyleSheet.create((theme) => ({
   // The band's one filter row on a wide page: the catalog leads, the kind's either-or ends it, centred on one line.
   filterRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },
-  filterRowEnd: { marginLeft: 'auto' },
+  filterRowEnd: { marginLeft: 'auto', flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 },
+  phoneConditions: { gap: theme.space.s8 },
   // No gap of its own: a state line hands over to the results' first section title, whose top air is the section
   // rhythm (lab phone-lists-1115 S1: line → "Apps" ~39); only Load more stands a step below the list.
   body: {},

@@ -24,6 +24,8 @@ export type StoreTranslation = Readonly<{
   kindSentenceNames: Readonly<Record<Exclude<keyof StoreTranslation['kindWord'], 'designSystem'> | 'watchedService' | 'setup' | 'configuredCheck', string>>;
   allProjects: string;
   browseStore: string;
+  /** A kind page whose catalogs count uses: their own order, or the most used first. */
+  order: Readonly<{ label: string; catalog: string; mostUsed: string }>;
   suggestionsTitle: string;
   becauseRepository: (params: Readonly<{ repository: string }>) => string;
   kinds: Readonly<{
@@ -157,6 +159,7 @@ const en: StoreTranslation = {
   publishedInStore: 'Published in Store',
   allProjects: "All projects",
   browseStore: "Browse Store",
+  order: { label: "Order", catalog: "Catalog order", mostUsed: "Most used" },
   suggestionsTitle: "Suggested for this project",
   becauseRepository: ({ repository }) => `Uses ${repository}`,
   kinds: {
@@ -309,6 +312,7 @@ const ca: StoreTranslation = {
   kindSentenceNames: { setup: 'configuració', configuredCheck: 'comprovacions', asset: 'paquets de recursos gràfics', app: 'aplicacions', browserExtension: 'extensions del navegador', mcpServer: 'servidors MCP', skill: 'habilitats', agent: 'agents', provider: 'proveïdors', plugin: 'connectors', starter: 'plantilles', software: 'programari', watchedService: 'serveis supervisats' },
   allProjects: "Tots els projectes",
   browseStore: "Explora la botiga",
+  order: { label: "Ordre", catalog: "Ordre del catàleg", mostUsed: "Més utilitzats" },
   suggestionsTitle: "Suggeriments per a aquest projecte",
   becauseRepository: ({ repository }) => `Fa servir ${repository}`,
   kinds: {
@@ -459,6 +463,7 @@ const de: StoreTranslation = {
   kindSentenceNames: { setup: 'Einrichtung', configuredCheck: 'Prüfungen', asset: 'Grafikpakete', app: 'Apps', browserExtension: 'Browser-Erweiterungen', mcpServer: 'MCP-Server', skill: 'Skills', agent: 'Agenten', provider: 'Anbieter', plugin: 'Plugins', starter: 'Vorlagen', software: 'Software', watchedService: 'überwachte Dienste' },
   allProjects: "Alle Projekte",
   browseStore: "Store durchsuchen",
+  order: { label: "Reihenfolge", catalog: "Katalogreihenfolge", mostUsed: "Am häufigsten verwendet" },
   suggestionsTitle: "Für dieses Projekt empfohlen",
   becauseRepository: ({ repository }) => `Verwendet ${repository}`,
   kinds: {
@@ -608,6 +613,7 @@ const es: StoreTranslation = {
   kindSentenceNames: { setup: 'configuración', configuredCheck: 'comprobaciones', asset: 'paquetes de recursos gráficos', app: 'aplicaciones', browserExtension: 'extensiones del navegador', mcpServer: 'servidores MCP', skill: 'habilidades', agent: 'agentes', provider: 'proveedores', plugin: 'complementos', starter: 'plantillas', software: 'software', watchedService: 'servicios supervisados' },
   allProjects: "Todos los proyectos",
   browseStore: "Explorar la tienda",
+  order: { label: "Orden", catalog: "Orden del catálogo", mostUsed: "Más usados" },
   suggestionsTitle: "Sugerencias para este proyecto",
   becauseRepository: ({ repository }) => `Usa ${repository}`,
   kinds: {
@@ -757,6 +763,7 @@ const fr: StoreTranslation = {
   kindSentenceNames: { setup: 'configuration', configuredCheck: 'vérifications', asset: 'packs de ressources graphiques', app: 'applications', browserExtension: 'extensions du navigateur', mcpServer: 'serveurs MCP', skill: 'compétences', agent: 'agents', provider: 'fournisseurs', plugin: 'extensions', starter: 'modèles de départ', software: 'logiciels', watchedService: 'services surveillés' },
   allProjects: "Tous les projets",
   browseStore: "Parcourir le Store",
+  order: { label: "Ordre", catalog: "Ordre du catalogue", mostUsed: "Les plus utilisés" },
   suggestionsTitle: "Suggestions pour ce projet",
   becauseRepository: ({ repository }) => `Utilise ${repository}`,
   kinds: {
@@ -907,6 +914,7 @@ const it: StoreTranslation = {
   kindSentenceNames: { setup: 'configurazione', configuredCheck: 'controlli', asset: 'pacchetti di risorse grafiche', app: 'app', browserExtension: 'estensioni del browser', mcpServer: 'server MCP', skill: 'skill', agent: 'agenti', provider: 'fornitori', plugin: 'plugin', starter: 'modelli', software: 'software', watchedService: 'servizi monitorati' },
   allProjects: "Tutti i progetti",
   browseStore: "Esplora lo Store",
+  order: { label: "Ordine", catalog: "Ordine del catalogo", mostUsed: "Più usati" },
   suggestionsTitle: "Suggerimenti per questo progetto",
   becauseRepository: ({ repository }) => `Usa ${repository}`,
   kinds: {
@@ -1056,6 +1064,7 @@ const ja: StoreTranslation = {
   kindSentenceNames: { setup: 'セットアップ', configuredCheck: 'チェック', asset: '素材パック', app: 'アプリ', browserExtension: 'ブラウザー拡張機能', mcpServer: 'MCP サーバー', skill: 'スキル', agent: 'エージェント', provider: 'プロバイダー', plugin: 'プラグイン', starter: 'スターター', software: 'ソフトウェア', watchedService: '監視対象サービス' },
   allProjects: "すべてのプロジェクト",
   browseStore: "ストアを見る",
+  order: { label: "並び順", catalog: "カタログ順", mostUsed: "使用回数順" },
   suggestionsTitle: "このプロジェクトへのおすすめ",
   becauseRepository: ({ repository }) => `使用中 ${repository}`,
   kinds: {
@@ -1204,6 +1213,7 @@ const pl: StoreTranslation = {
   kindSentenceNames: { setup: 'konfiguracja', configuredCheck: 'sprawdzenia', asset: 'pakiety zasobów graficznych', app: 'aplikacje', browserExtension: 'rozszerzenia przeglądarki', mcpServer: 'serwery MCP', skill: 'umiejętności', agent: 'agenci', provider: 'dostawcy', plugin: 'wtyczki', starter: 'szablony', software: 'oprogramowanie', watchedService: 'monitorowane usługi' },
   allProjects: "Wszystkie projekty",
   browseStore: "Przeglądaj sklep",
+  order: { label: "Kolejność", catalog: "Kolejność katalogu", mostUsed: "Najczęściej używane" },
   suggestionsTitle: "Propozycje dla tego projektu",
   becauseRepository: ({ repository }) => `Korzysta z ${repository}`,
   kinds: {
@@ -1353,6 +1363,7 @@ const pt: StoreTranslation = {
   kindSentenceNames: { setup: 'configuração', configuredCheck: 'verificações', asset: 'pacotes de recursos gráficos', app: 'aplicativos', browserExtension: 'extensões do navegador', mcpServer: 'servidores MCP', skill: "habilidades", agent: 'agentes', provider: 'provedores', plugin: 'plugins', starter: 'modelos', software: 'software', watchedService: 'serviços monitorados' },
   allProjects: "Todos os projetos",
   browseStore: "Explorar a loja",
+  order: { label: "Ordem", catalog: "Ordem do catálogo", mostUsed: "Mais usados" },
   suggestionsTitle: "Sugestões para este projeto",
   becauseRepository: ({ repository }) => `Usa ${repository}`,
   kinds: {
@@ -1503,6 +1514,7 @@ const ru: StoreTranslation = {
   kindSentenceNames: { setup: 'настройка', configuredCheck: 'проверки', asset: 'наборы графики', app: 'приложения', browserExtension: 'расширения браузера', mcpServer: 'MCP-серверы', skill: 'навыки', agent: 'агенты', provider: 'поставщики', plugin: 'плагины', starter: 'шаблоны', software: 'программное обеспечение', watchedService: 'отслеживаемые службы' },
   allProjects: "Все проекты",
   browseStore: "Открыть магазин",
+  order: { label: "Порядок", catalog: "Порядок каталога", mostUsed: "Чаще используемые" },
   suggestionsTitle: "Рекомендации для этого проекта",
   becauseRepository: ({ repository }) => `Использует ${repository}`,
   kinds: {
@@ -1652,6 +1664,7 @@ const zhHans: StoreTranslation = {
   kindSentenceNames: { setup: '设置', configuredCheck: '检查', asset: '素材包', app: '应用', browserExtension: '浏览器扩展', mcpServer: 'MCP 服务器', skill: '技能', agent: '代理', provider: '提供方', plugin: '插件', starter: '入门模板', software: '软件', watchedService: '受监控服务' },
   allProjects: "所有项目",
   browseStore: "浏览商店",
+  order: { label: "排序", catalog: "目录顺序", mostUsed: "使用最多" },
   suggestionsTitle: "为此项目推荐",
   becauseRepository: ({ repository }) => `使用 ${repository}`,
   kinds: {
@@ -1799,6 +1812,7 @@ const zhHant: StoreTranslation = {
   kindSentenceNames: { setup: '設定', configuredCheck: '檢查', asset: '素材套件', app: '應用程式', browserExtension: '瀏覽器擴充功能', mcpServer: 'MCP 伺服器', skill: '技能', agent: '代理', provider: '提供者', plugin: '外掛', starter: '入門範本', software: '軟體', watchedService: '受監控服務' },
   allProjects: "所有專案",
   browseStore: "瀏覽商店",
+  order: { label: "排序", catalog: "目錄順序", mostUsed: "使用最多" },
   suggestionsTitle: "為此專案推薦",
   becauseRepository: ({ repository }) => `使用 ${repository}`,
   kinds: {

@@ -550,6 +550,27 @@ it('lists a kind a Community Index gained after it was added', async () => {
     await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Line icons'));
 });
 
+it('ranks every loaded pack by its uses under Most used, past the section previews, and returns to the catalogs', async () => {
+    const pack = (sourceId: string, itemId: string, uses: number) => ({ summary: { sourceId, kind: 'asset', itemId, title: itemId, version: '1',
+        assetPackMetadata: { itemType: 'icon', itemCount: 4 }, adoption: { uses, likes: 0, followers: 0 } } });
+    // Six packs in the built-in Index: its section previews four, and the most used one stands after them.
+    const community = ['one', 'two', 'three', 'four', 'five', 'six'].map((id, index) => pack('builtin:happier-community', id, index));
+    const { answer, sourceId } = await setup('asset-most-used', 'asset',
+        async () => Response.json({ v: 1, kind: 'happier-catalog', items: community }));
+    answer('/v1/community-index/catalog.json', { body: { v: 1, kind: 'happier-catalog', items: [pack(sourceId, 'team', 3)] } });
+    const { StoreKindPage } = await import('./StoreKindPage');
+    const { screen } = await renderStoreRoute({ view: 'kind', kind: 'asset' }, <StoreKindPage kind="asset" presented />);
+    const { Collection } = await import('@happier-dev/plugin-ui');
+    const shown = () => (screen.findByType(Collection).props.model.keys as string[]).map(key => key.split('|')[2]);
+    await waitForHomeGovernance(() => expect(new Set(shown())).toEqual(new Set(['one', 'two', 'three', 'four', 'team'])));
+    const catalogOrder = shown();
+    await screen.pressByTestIdAsync('store.kind.order.mostUsed');
+    expect(shown().slice(0, 3)).toEqual(['six', 'five', 'four']);
+    expect(shown()).toHaveLength(7);
+    await screen.pressByTestIdAsync('store.kind.order.catalog');
+    expect(shown()).toEqual(catalogOrder);
+});
+
 it('names a restricted Community listing and its reason instead of a retryable failure', async () => {
     const { serve } = await setup('asset-restricted', 'asset');
     serve(async path => path.startsWith('/v1/community-index/listings/hello')
