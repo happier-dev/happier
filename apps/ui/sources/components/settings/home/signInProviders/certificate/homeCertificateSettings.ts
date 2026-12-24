@@ -5,6 +5,7 @@ import type {
   HomeSettingsProjectionV1,
 } from '@happier-dev/protocol/home/governance';
 import {
+  HOME_AUTOMATIC_SIGN_IN_KEYS,
   HOME_CERTIFICATE_SETTING_KEYS,
   HOME_TRUSTED_PROXIES_KEY,
 } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
@@ -36,8 +37,6 @@ export function isHomeCertificateSectionId(value: unknown): value is HomeCertifi
 /** The sections a first setup walks through before its one Save (`su` s1–s4); the last two read Policies. */
 export const HOME_CERTIFICATE_SETUP_SECTIONS = ['gateway', 'trust', 'recognise', 'opening'] as const;
 
-const AUTO_REDIRECT_ENABLED_KEY = 'HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_ENABLED';
-const AUTO_REDIRECT_PROVIDER_KEY = 'HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_PROVIDER_ID';
 const CERTIFICATE_METHOD_ID = 'mtls';
 
 /** The gateway's identity headers (the legacy input) and the certificate field each carries, in template order. */
@@ -77,8 +76,8 @@ export function selectHomeCertificateEntries(settings: HomeSettingsProjectionV1)
     allowedEmailDomains: byKey.get(HOME_CERTIFICATE_SETTING_KEYS.allowedEmailDomains),
     allowedIssuers: byKey.get(HOME_CERTIFICATE_SETTING_KEYS.allowedIssuers),
     trustedProxies: byKey.get(HOME_TRUSTED_PROXIES_KEY),
-    autoRedirectEnabled: byKey.get(AUTO_REDIRECT_ENABLED_KEY),
-    autoRedirectProvider: byKey.get(AUTO_REDIRECT_PROVIDER_KEY),
+    autoRedirectEnabled: byKey.get(HOME_AUTOMATIC_SIGN_IN_KEYS.enabled),
+    autoRedirectProvider: byKey.get(HOME_AUTOMATIC_SIGN_IN_KEYS.providerId),
     headers: [...HOME_CERTIFICATE_HEADER_FIELDS.keys()].flatMap((key) => byKey.get(key) ?? []),
   });
 }

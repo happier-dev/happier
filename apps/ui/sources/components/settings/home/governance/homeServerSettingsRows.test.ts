@@ -66,6 +66,9 @@ describe('selectHomeServerSettings', () => {
                 entry('AUTH_SIGNUP_PROVIDERS', { type: 'list', section: 'policies', group: 'signup' }),
                 entry('HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__PROVISION_ENABLED', { type: 'boolean', section: 'policies', family: 'auth.emailPassword' }),
                 entry('AUTH_ANONYMOUS_SIGNUP_ENABLED', { type: 'boolean', section: 'policies', group: 'signup' }),
+                // Automatic sign-in is edited with certificate sign-in, on Sign-in providers.
+                entry('HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_ENABLED', { type: 'boolean', section: 'policies' }),
+                entry('HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_PROVIDER_ID', { type: 'string', section: 'policies' }),
                 entry('HAPPIER_PUBLIC_SERVER_URL', { type: 'url', section: 'reach', group: 'addresses' }),
                 entry('HAPPIER_AUTH_EMAIL_SMTP_HOST', { type: 'string', section: 'email' }),
                 entry('HAPPIER_FEATURE_VOICE__ENABLED', { type: 'boolean', section: 'features', featureId: 'voice' }),

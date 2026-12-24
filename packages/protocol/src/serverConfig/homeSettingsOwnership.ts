@@ -36,6 +36,11 @@ export const HOME_CERTIFICATE_SETTING_KEYS = Object.freeze({
     forwardedFingerprintHeader: 'HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_FINGERPRINT_HEADER',
     forwardedIssuerHeader: 'HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_ISSUER_HEADER',
 });
+/** The Home's one automatic sign-in and the method it opens, edited in the certificate setup's "When people open Happier". */
+export const HOME_AUTOMATIC_SIGN_IN_KEYS = Object.freeze({
+    enabled: 'HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_ENABLED',
+    providerId: 'HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_PROVIDER_ID',
+});
 const LEGACY_CERTIFICATE_IDENTITY_SOURCES = Object.freeze(['san_email', 'san_upn', 'subject_cn', 'fingerprint'] as const);
 export const HOME_CERTIFICATE_DIRECTORY_ID_SOURCE = 'ad_sid';
 export const HOME_CERTIFICATE_IDENTITY_SOURCES = Object.freeze([...LEGACY_CERTIFICATE_IDENTITY_SOURCES, HOME_CERTIFICATE_DIRECTORY_ID_SOURCE] as const);
@@ -60,10 +65,17 @@ export const HOME_CERTIFICATE_HEADER_BY_FORWARDED_FORMAT = Object.freeze({
 
 export const HOME_TRUSTED_PROXIES_KEY = 'HAPPIER_SERVER_TRUST_PROXY';
 
-const certificateKeys: ReadonlySet<string> = new Set(Object.values(HOME_CERTIFICATE_SETTING_KEYS));
+const certificateKeys: ReadonlySet<string> = new Set([
+    ...Object.values(HOME_CERTIFICATE_SETTING_KEYS), ...Object.values(HOME_AUTOMATIC_SIGN_IN_KEYS),
+]);
 
-/** AM-12: these registry groups (and the certificate keys) are rehosted on Sign-in providers, with the same settings writer. */
+/** Whether the certificate setup on Sign-in providers is the one place that edits `key`. */
+export function isHomeCertificateSetupSetting(key: string): boolean {
+    return certificateKeys.has(key);
+}
+
+/** AM-12: these registry groups (and the certificate setup's keys) are rehosted on Sign-in providers, with the same settings writer. */
 export function isHomeSignInPlatformSetting(entry: Readonly<{ group?: string; key?: string }>): boolean {
-    if (entry.key !== undefined && certificateKeys.has(entry.key)) return true;
+    if (entry.key !== undefined && isHomeCertificateSetupSetting(entry.key)) return true;
     return entry.group === 'workos' || entry.group === 'github' || entry.group === 'oauth';
 }
