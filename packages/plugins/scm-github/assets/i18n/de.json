@@ -1764,7 +1764,7 @@
   "plugins.triage.status.set": "Aktiviert",
   "plugins.triage.status.unhandled": "Nicht abgefangen",
   "plugins.triage.status.occurrencesInWindow": "Vorkommen im Zeitraum",
-  "plugins.triage.status.level.fatal": "fatal",
+  "plugins.triage.status.level.fatal": "Fatal",
   "plugins.triage.status.level.error": "Fehler",
   "plugins.triage.status.level.warning": "Warnung",
   "plugins.triage.status.level.info": "Info",
