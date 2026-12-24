@@ -117,6 +117,11 @@ describe('buildNewSessionScreenVariantModel', () => {
         }
     });
 
+    it.each([false, true])('says what a continued Session carries over (wizard=%s)', (wizard) => {
+        expect(buildVariant(wizard, undefined, { carriedOver: 'The conversation comes along.' }))
+            .toHaveProperty('creationReviewSummary', 'The conversation comes along.');
+    });
+
     // Owner ruling 2026-12-05: a one-off's creation stands above the composer, never in a status-row popover.
     it.each([false, true])('mounts the run above the composer and leaves the status row to ordinary status (wizard=%s)', (wizard) => {
         const props = buildVariant(wizard, { selection, acquisition: { requestId: 'send', managedId: 'paid', selection: selection.selection },

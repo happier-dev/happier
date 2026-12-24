@@ -39,6 +39,8 @@ export function buildNewSessionScreenVariantModel(params: Readonly<{
         onReviewCredentialVisibility?: () => void;
     }>;
     popoverBoundaryRef: React.RefObject<View>;
+    /** A Session that continues another says what comes along. */
+    carriedOver?: string | null;
     temporaryComputerLaunch?: NewSessionTemporaryComputerLaunch;
     managedMachineDraft?: NewSessionManagedMachineDraftModel;
     botCreation?: NewSessionBotCreationModel;
@@ -60,10 +62,8 @@ export function buildNewSessionScreenVariantModel(params: Readonly<{
         context: { serverId: params.creationReview.serverId, teamCredentialPresentation: params.creationReview.teamCredentialPresentation },
     }) : [];
     // The signed Start review states its Team sources as typed notices (ApprovalPreviewCard); the inline review says the same words.
-    const creationReviewSummary = selectedSources.length
-        ? selectedSources.map(source => t('actionConfirmations.spawnTeamCredentialSource',
-            { team: source.teamName, account: source.accountName })).join(' ')
-        : null;
+    const creationReviewSummary = [params.carriedOver, ...selectedSources.map(source => t('actionConfirmations.spawnTeamCredentialSource',
+        { team: source.teamName, account: source.accountName }))].filter(Boolean).join(' ') || null;
     // A created machine and a policy sandbox are different starts; at most one reports progress for this Send. A one-off
     // the draft creates stands above the composer (owner ruling 2026-12-05); a sandbox start keeps its composer badge.
     const managedRun = presentNewSessionManagedRun(params.managedMachineDraft);

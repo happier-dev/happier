@@ -106,6 +106,7 @@ describe('useNewSessionSourceContext', () => {
             targetServerId: 'server_1',
         }));
 
+        expect(harness.getCurrent().carriedOver).toBe('session.sourceContext.detailBodyAtMessage:{"session":"Refactor the fork modal"}');
         const presentation = harness.getCurrent().presentation;
         expect(presentation?.actionChip.key).toBe('session-source-context');
         expect(presentation?.attachmentRowItem).toMatchObject({
@@ -128,10 +129,11 @@ describe('useNewSessionSourceContext', () => {
         await act(async () => { harness.getCurrent().presentation?.attachmentRowItem?.onRemove?.(); });
 
         expect(harness.getCurrent().sourceContext).toBeNull();
+        expect(harness.getCurrent().carriedOver).toBeNull();
         expect(harness.getCurrent().presentation).toBeNull();
         // The hook owns nothing but the continuation, so nothing else can be lost.
         expect(Object.keys(harness.getCurrent()).sort())
-            .toEqual(['presentation', 'remove', 'serverMismatch', 'sourceContext']);
+            .toEqual(['carriedOver', 'presentation', 'remove', 'serverMismatch', 'sourceContext']);
     });
 
     it('reports a server mismatch instead of silently dropping the continuation', async () => {

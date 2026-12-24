@@ -5984,6 +5984,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             : undefined,
         useEnhancedSessionWizard,
         popoverBoundaryRef,
+        carriedOver: continuationParam === '1' ? sourceContextState.carriedOver : null,
         temporaryComputerLaunch,
         managedMachineDraft: { selection: managedMachineSelection, acquisition: managedMachineAcquisition,
             onAcquisitionChange: onManagedMachineAcquisitionChange,

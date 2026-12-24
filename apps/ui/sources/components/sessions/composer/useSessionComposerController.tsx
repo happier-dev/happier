@@ -4976,18 +4976,12 @@ export function useSessionComposerController({
                     return false;
                 }
 
-                const wantsReplay = await Modal.confirm(
-                    t('session.resumeFailed'),
-                    t('settingsSession.replayResume.footer'),
-                    { confirmText: t('common.continue') },
-                );
-                // The dialog already said Resume failed: declining it ends here.
-                if (!wantsReplay) return false;
                 // Continuation is authored through the canonical New Session
                 // screen with this Session attached as source context, so the
                 // one Replay-seeded creation owner (`session.spawn_new`)
                 // creates the child. The legacy `session.continueWithReplay`
                 // RPC stays a compatibility ingress with no UI product use.
+                // That page says what comes along, and nothing starts before its Send.
                 // Opening it does not resume this Session, so the answer stays
                 // false and an armed continuation keeps its banner and queued row.
                 try {

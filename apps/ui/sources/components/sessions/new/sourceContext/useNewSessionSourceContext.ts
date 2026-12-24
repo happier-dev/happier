@@ -6,12 +6,15 @@ import type { AgentInputExtraActionPresentation } from '@/components/sessions/ag
 import { createSessionSourceContextActionChip } from '@/components/sessions/agentInput/definitions/createSessionSourceContextActionChip';
 import { useSessionDisplayNameSource } from '@/sync/domains/state/storage';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { t } from '@/text';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import type { NewSessionData } from '@/utils/sessions/tempDataStore';
 
 export type NewSessionSourceContextState = Readonly<{
     /** The continuation recipe the spawn must carry, or null for an ordinary new Session. */
     sourceContext: SessionSpawnSourceContextV1 | null;
+    /** What comes along, in the chip's own words, or null when there is no source context. */
+    carriedOver: string | null;
     /** The removable composer chip, or null when there is no source context. */
     presentation: AgentInputExtraActionPresentation | null;
     /**
@@ -81,5 +84,10 @@ export function useNewSessionSourceContext(params: Readonly<{
         });
     }, [remove, serverMismatch, sourceContext, sourceSessionTitle]);
 
-    return { sourceContext, presentation, serverMismatch, remove };
+    // The words the chip's detail says; a continued Session states them on the page itself.
+    const carriedOver = sourceContext ? t(sourceContext.forkPoint.type === 'seq'
+        ? 'session.sourceContext.detailBodyAtMessage' : 'session.sourceContext.detailBodyLatest',
+    { session: sourceSessionTitle ?? t('session.sourceContext.unknownSession') }) : null;
+
+    return { sourceContext, presentation, carriedOver, serverMismatch, remove };
 }
