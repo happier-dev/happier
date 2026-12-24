@@ -1262,6 +1262,36 @@ it('says a failed Limits card with its failure and retry alone, and tints a row 
   expect(tones).not.toContain('danger');
 });
 
+// On the Usage page a Limits card whose every allowance read failed said "2 accounts", "4 accounts not read
+// yet", "Couldn't read allowances" and a second Retry under the header's. It says its siblings' one "Not read" line, the
+// accounts one press away, and leaves the cause and its Retry to the header.
+it('says a failed Limits read on the Usage page as its siblings do: one Not read line, the accounts behind it, no second Retry', async () => {
+  const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
+  const query = normalizeUsageQuery({});
+  const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
+  const { UsageWidgetBatchProvider } = await import('./usageWidgetBatch');
+  const { readUsageWidgetQueryOverrides } = await import('../usageWidgetPageContext');
+  const empty = resolveUsagePageAggregation({ queries: [query], quota: { status: 'available', value: [] } }, bundledUsageModelPriceCatalog).results[0]!;
+  const failed = { ...empty, sources: [...empty.sources, ...Array.from({ length: 4 }, (_, index) => ({
+    source: `quota:${createCanonicalJsonSigningInput({ bindingKind: 'account', ref: { service, accountId: `acct${index}` } })}`, status: 'error' as const }))] };
+  const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+    <UsageWidgetBatchProvider clauses={readUsageWidgetQueryOverrides(query)} enabled={false} page>
+      <WidgetPresentationProvider value={{ size: 'medium', footprint: { columns: 2, columnSpan: 1, rowSpan: 2, width: 'half', height: 'regular' },
+        geometry: { width: 520, height: 320 } }}>
+        <UsageCapacityWidget id="usage_capacity" slice={failed} query={query} serverId="home" testID="capacity" model={{ refresh: async () => {} }} />
+      </WidgetPresentationProvider>
+    </UsageWidgetBatchProvider>
+  </InjectedAuthProvider>);
+  const text = screen.getTextContent();
+  expect(text).toContain(t('usage.board.page.notReadTitle'));
+  expect(text).not.toContain(t('common.retry'));
+  expect(text).not.toContain(t('usage.board.page.coverageFailed', { sources: '' }).replace(/\s*\.$/, ''));
+  expect(screen.findHostByTestId('capacity.accountsLine')).toBeNull();
+  // The accounts stay one press away, after the line that says they were not read.
+  expect(text).toContain(t('usage.board.plans.capacityNotRead', { count: 4 }));
+  expect(text.indexOf(t('usage.board.page.notReadTitle'))).toBeLessThan(text.indexOf(t('usage.board.plans.capacityNotRead', { count: 4 })));
+});
+
 it('draws Limits on Overview and Plans as the one list of equal rows under the Usage hero, colour only at risk, the switching order kept on Plans (plan 07 row 6)', async () => {
   const decision = selectConnectedServiceAuthGroupCandidate({
     nowMs: Date.now(), activeProfileId: 'max', allowCurrentProfileRetry: true,

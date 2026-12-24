@@ -386,7 +386,8 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
       ? { account: next, window: nextWindow, provisional: projection.tightest?.provisional === true } : null;
   // Allowances that cannot be combined still lead with a figure: the next account's, else the tightest. Only when no
   // account has one does the headline count them, and then it counts the accounts drawn below it.
-  const memberCount = qualifiedPooledHeadline?.kind === 'member_count' && tightest === null && !deciding
+  // With nothing drawn there is nothing to count: the account states say the accounts once.
+  const memberCount = qualifiedPooledHeadline?.kind === 'member_count' && tightest === null && !deciding && drawn.length > 0
     ? new Set(runs.flatMap(run => run.cells.map(cell => cell.account.key))).size || qualifiedPooledHeadline.accountCount : null;
   // Plans compares the members of a pool it cannot add up, so their meters stay under its headline.
   const comparesMembers = isPlans && qualifiedPooledHeadline?.kind === 'member_count';
@@ -575,6 +576,19 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
         ])} />
     </ChartDatum>
   ) : null;
+  const accountStates = (
+    <UsagePlanAccountStates
+      accounts={projection.accounts}
+      nameOf={nameOf}
+      slice={props.slice}
+      onRetry={props.model.refresh}
+      testID={`${props.testID}.state`}
+      pendingInHeadline={reading || provisionalReading}
+      replacesContent={drawn.length === 0}
+      leadsAccountStates
+      promise={t('usage.board.plans.capacityNoneConnectedPromise')}
+    />
+  );
   return (
     <View style={styles.body} testID={`${props.testID}.capacity`}>
       <UsageResetCelebration
@@ -761,6 +775,8 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
       {!equalRows && (compactLine ?? pooledLine) ? (
         <Text style={[styles.subline, text.detail]} testID={`${props.testID}.others`}>{compactLine ?? pooledLine}</Text>
       ) : null}
+      {/* With nothing drawn the states line is the body: it leads, the unread accounts one press under it. */}
+      {drawn.length === 0 ? accountStates : null}
       {/* The count at rest, the names one press away: a long list of unread accounts ran two lines inside the hero
           (acceptance 11-22 #45). Under the pooled bar the count joins its one line. */}
       {unreadNames.length > 0 && !equalRows && !compact && !(pooledHeadline !== null && pooled) ? (
@@ -805,17 +821,7 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
           testID={`${props.testID}.usedFirst`}
         />
       )}
-      <UsagePlanAccountStates
-        accounts={projection.accounts}
-        nameOf={nameOf}
-        slice={props.slice}
-        onRetry={props.model.refresh}
-        testID={`${props.testID}.state`}
-        pendingInHeadline={reading || provisionalReading}
-        replacesContent={drawn.length === 0}
-        leadsAccountStates
-        promise={t('usage.board.plans.capacityNoneConnectedPromise')}
-      />
+      {drawn.length === 0 ? null : accountStates}
     </View>
   );
 }
