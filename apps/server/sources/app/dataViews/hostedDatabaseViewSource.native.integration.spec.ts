@@ -38,6 +38,13 @@ describe('hosted Data View native database transports', () => {
             expect(result).toMatchObject({ status: 200, body: { ok: true, rowCount: 1000 } });
             if (!result.body.ok) throw new Error(result.body.code);
             expect(DatabaseStatementResultV1Schema.parse(result.body.projection).rows).toHaveLength(1000);
+            const wide = await runHostedDatabaseViewEffect({
+                ...view('postgresql', "SELECT n, repeat('x', 200) AS value FROM generate_series(1, 900) AS n"), ...connection });
+            if (!wide.body.ok) throw new Error(wide.body.code);
+            expect(wide.body.rowCount).toBeGreaterThan(100);
+            expect(wide.body.projection.rows).toHaveLength(wide.body.rowCount);
+            expect(wide.body.projection.completeness).toMatchObject({ complete: false });
+            expect(JSON.stringify(wide.body.projection).length).toBeLessThanOrEqual(65536);
             const oversized = view('postgresql', "SELECT repeat('x', 8192) AS value");
             expect(await runHostedDatabaseViewEffect({ ...oversized, ...connection, view: { ...oversized.view, outputBytesLimit: 4096 } }))
                 .toMatchObject({ status: 413, body: { ok: false, code: 'data_view_output_limit_exceeded' } });

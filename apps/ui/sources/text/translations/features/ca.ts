@@ -24849,6 +24849,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         resultBinary: "Valor binari",
         resultNoRows: "No s’ha retornat cap fila.",
         resultIncomplete: "Alguns resultats no estan disponibles.",
+        resultFirstRows: ({ rows }: { rows: number }) => `Només les primeres files: ${rows}`,
         resultColumn: ({ number }: { number: number }) => `Columna ${number}`,
     },
     testRun: {

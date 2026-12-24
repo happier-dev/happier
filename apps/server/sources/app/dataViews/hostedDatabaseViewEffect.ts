@@ -10,7 +10,7 @@ import { openOutboundTcp } from '@/app/net/outboundIdentityFetch';
 import { hostedDatabaseOutboundNetworkPolicy, OutboundIdentityEndpointError,
     type OutboundNetworkPolicy } from '@/app/net/outboundIdentityNetworkPolicy';
 import type { HostedDatabaseViewDefinition } from './hostedDatabaseViewDefinition';
-import { hostedDataViewProjectionBytes, refuseHostedDataViewEffect as refuse, resolveHostedDataViewDeadline, validHostedDataViewEffectLimits,
+import { fitHostedTable, hostedDataViewProjectionBytes, refuseHostedDataViewEffect as refuse, resolveHostedDataViewDeadline, validHostedDataViewEffectLimits,
     type HostedDataViewDeadlines, type HostedDataViewEffectLimits, type HostedDataViewEffectResult, type HostedViewAlertSeriesRequest } from './hostedDataViewEffect';
 
 export type HostedDatabaseViewEngine = 'postgresql' | 'mysql';
@@ -98,8 +98,12 @@ export async function runHostedDatabaseViewEffect(input: HostedDatabaseViewEffec
         } else if (result.operation !== 'statement.run' || result.results.length !== 1) {
             outcome = refuse(422, 'data_view_result_unavailable');
         } else {
-            const projection = result.results[0]!;
-            outcome = hostedDataViewProjectionBytes({ sourceKind: 'database_query', projection }) > view.outputBytesLimit
+            const whole = result.results[0]!;
+            const fitting = (projection: DatabaseStatementResultV1) =>
+                hostedDataViewProjectionBytes({ sourceKind: 'database_query', projection }) <= view.outputBytesLimit ? projection : null;
+            // A chart or alert needs every period; a table may lose its last rows.
+            const projection = series ? fitting(whole) : fitHostedTable(whole, fitting);
+            outcome = !projection
                 ? refuse(413, 'data_view_output_limit_exceeded')
                 : { status: 200, body: { ok: true, projection, rowCount: projection.rows.length,
                     ...(projectionInput ? { metricSeries: projectAnalyticsViewSeries({

@@ -145,6 +145,7 @@ const biCopy = {
     resultBinary: 'Binary value',
     resultNoRows: 'No rows returned.',
     resultIncomplete: 'Some results are unavailable.',
+    resultFirstRows: ({ rows }: { rows: number }) => rows === 1 ? 'Only the first row' : `Only the first ${rows} rows`,
 };
 
 type DigestCopyKey = 'digestSchedule' | 'digestName' | 'digestDisclosure';

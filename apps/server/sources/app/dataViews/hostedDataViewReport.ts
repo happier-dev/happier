@@ -69,7 +69,7 @@ function databaseNode(display: Exclude<HostedReportDisplay, { kind: 'analytics' 
         const chart = projectDatabaseViewChartRows({ mapping, observedAtMs: scheduledFor, result: result.data });
         return 'unavailable' in chart ? null : displayChart(mapping.measureColumn, 'line', chart.rows);
     }
-    const { columns, rows } = result.data;
+    const { columns, rows, completeness } = result.data;
     if (!columns.length) return null;
     const tableRows = rows.map(row => Object.fromEntries(row.cells.map((cell, index) => {
         if (cell.type === 'null') return [String(index), 'NULL'];
@@ -77,6 +77,8 @@ function databaseNode(display: Exclude<HostedReportDisplay, { kind: 'analytics' 
         return [String(index), typeof cell.value === 'object' ? JSON.stringify(cell.value) : String(cell.value)];
     })));
     return { kind: 'table', data: { kind: 'value', value: tableRows }, rows: [],
+        ...(completeness.complete ? {} : completeness.reason === 'response_envelope'
+            ? { label: rows.length === 1 ? 'Only the first row' : `Only the first ${rows.length} rows` } : { incomplete: true }),
         columns: columns.map(({ name }, index) => ({ label: name || `Column ${index + 1}`,
             field: { path: [String(index)], type: 'string' } })) };
 }
@@ -95,6 +97,12 @@ export function readHostedDataViewReport(view: View, bytes: Uint8Array<ArrayBuff
     if (!stored.success) return null;
     const { snapshot } = stored.data;
     return snapshot.view.id === view.id && snapshot.view.revision === view.revision ? snapshot : null;
+}
+
+/** The chat message beside the attached report; it repeats that a table was shortened. */
+export function hostedDataViewDigestText({ preview: { document: { root } } }: Report) {
+    const shortened = root.kind === 'table' && typeof root.label === 'string' ? root.label : null;
+    return ['Scheduled Data View digest', shortened].filter(line => line !== null).join('\n');
 }
 
 /** Freeze the admitted, bounded source output through the same declarative data contract as a Board report. */

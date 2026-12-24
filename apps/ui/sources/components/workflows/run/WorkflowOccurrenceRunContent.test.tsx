@@ -398,6 +398,23 @@ describe('canonical Run page occurrence target', () => {
         expect(harness.requestsFor(path)).toHaveLength(1);
     });
 
+    it('says how many rows a shortened hosted table shows', async () => {
+        const row = run({ state: 'succeeded' });
+        const path = HOSTED_DATA_VIEW_RESULT_PATH_V1.replace(':runId', row.id);
+        await harness.setActionPolicy(serverId, [HOSTED_DATA_VIEW_READ_RESULT_ACTION_ID_V1], 'ui', 'allowed');
+        harness.answer(serverId, DETAIL_PATH, { body: detail(row, { hostedDataViewRun: true }) });
+        harness.answer(serverId, path, { body: { ok: true, runId: row.id, viewId: 'view-1',
+            viewRevision: 3, sourceKind: 'database_query', rowCount: 2, projection: {
+                columns: [{ name: 'item', nativeType: 'TEXT', semanticType: 'text' }],
+                rows: ['first', 'second'].map(value => ({ cells: [{ type: 'text', value }] })),
+                completeness: { complete: false, reason: 'response_envelope' } } } });
+        const screen = await open(row);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-open')).toBeTruthy());
+        await act(async () => screen.pressByTestId('hosted-data-view-result-open'));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('workflows.bi.resultFirstRows'));
+        expect(screen.getTextContent()).not.toContain('workflows.bi.resultIncomplete');
+    });
+
     it('offers renewal of an unsigned hosted occurrence in the installed app and says so on the web', async () => {
         const { Platform } = await import('react-native');
         const originalPlatform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;

@@ -24348,6 +24348,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         resultBinary: "Binärwert",
         resultNoRows: "Keine Zeilen zurückgegeben.",
         resultIncomplete: "Einige Ergebnisse sind nicht verfügbar.",
+        resultFirstRows: ({ rows }: { rows: number }) => `Nur die ersten Zeilen: ${rows}`,
         resultColumn: ({ number }: { number: number }) => `Spalte ${number}`,
     },
     testRun: {

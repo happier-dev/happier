@@ -24708,6 +24708,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         resultBinary: "二进制值",
         resultNoRows: "未返回任何行。",
         resultIncomplete: "部分结果不可用。",
+        resultFirstRows: ({ rows }: { rows: number }) => `仅前 ${rows} 行`,
         resultColumn: ({ number }: { number: number }) => `第 ${number} 列`,
     },
     testRun: {

@@ -24728,6 +24728,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         resultBinary: "二進位值",
         resultNoRows: "未傳回任何資料列。",
         resultIncomplete: "部分結果無法使用。",
+        resultFirstRows: ({ rows }: { rows: number }) => `僅前 ${rows} 列`,
         resultColumn: ({ number }: { number: number }) => `第 ${number} 欄`,
     },
     testRun: {

@@ -24771,6 +24771,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         resultBinary: "Valor binario",
         resultNoRows: "No se devolvió ninguna fila.",
         resultIncomplete: "Algunos resultados no están disponibles.",
+        resultFirstRows: ({ rows }: { rows: number }) => `Solo las primeras filas: ${rows}`,
         resultColumn: ({ number }: { number: number }) => `Columna ${number}`,
     },
     testRun: {

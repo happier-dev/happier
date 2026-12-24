@@ -310,10 +310,11 @@ export async function runArmedHostedDataViewDigest(input: Readonly<{
     report: HostedDataViewReportSnapshotV1; signal: AbortSignal;
 }>): Promise<CloudAutomationRunOutcome> {
     const { claim, workerId, digest, report, signal } = input;
+    const { hostedDataViewDigestText } = await import('@/app/dataViews/hostedDataViewReport');
     const outcome = await runHostedDataViewDelivery({
         claim, workerId, templateVersion: digest.templateVersion, destination: digest.destination,
         signal, report, resultId: claim.runId,
-        ...(digest.retry ? { replay: true } : { text: 'Scheduled Data View digest' }),
+        ...(digest.retry ? { replay: true } : { text: hostedDataViewDigestText(report) }),
     });
     return settleHostedDataViewDelivery(outcome, 'digest');
 }

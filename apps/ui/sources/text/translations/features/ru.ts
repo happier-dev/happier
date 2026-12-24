@@ -24871,6 +24871,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         resultBinary: "Двоичное значение",
         resultNoRows: "Строк не найдено.",
         resultIncomplete: "Часть результатов недоступна.",
+        resultFirstRows: ({ rows }: { rows: number }) => `Только первые строки: ${rows}`,
         resultColumn: ({ number }: { number: number }) => `Столбец ${number}`,
     },
     testRun: {

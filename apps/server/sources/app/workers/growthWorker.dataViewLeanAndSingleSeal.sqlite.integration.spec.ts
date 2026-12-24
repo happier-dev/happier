@@ -666,4 +666,71 @@ describe('W6-3 — Hosted DataView worker lean select & single-pass digest seal 
         );
         expect(oversized).toEqual({ ok: false, code: 'data_view_output_limit_exceeded', cleanupCode: undefined });
     });
+
+    it('delivers a table that is too large shortened and marked as incomplete', async () => {
+        const fixture = await seedPlainDigestFixture({ outputBytesLimit: 65536 });
+        const rows = Array.from({ length: 900 }, (_, index) => ({
+            cells: sampleProjection.columns.map(() => ({ type: 'text', value: `row-${index}-${'x'.repeat(40)}` })),
+        }));
+        vi.stubGlobal('fetch', async () => Response.json({ ok: true, result: { kind: 'database_query', rowCount: rows.length,
+            projection: { ...sampleProjection, rows, completeness: { complete: true } } } }));
+        const claim = {
+            runId: fixture.run.id, automationId: fixture.automation.id, requesterAccountId: fixture.accountId, attempt: 1,
+            leaseExpiresAt: new Date(Date.now() + 60_000), triggerId: fixture.trigger.id,
+            causeTriggerRevision: fixture.trigger.revision, causeScheduledFor: fixture.dueAt.getTime(),
+            occurrenceKey: fixture.run.occurrenceKey!, jobKind: 'data_view_run' as const,
+            dataViewId: fixture.view.id, dataViewRevision: fixture.view.revision,
+        };
+        const view = { ...fixture.view, hostedSourceCiphertext: encryptString(['storage', 'dataViews', fixture.accountId, fixture.view.id],
+            JSON.stringify({ statement: { sql: 'SELECT 1', parameters: [] }, parameters: [], reportTable: true,
+                connectionRef: { ownerAccountId: fixture.accountId, connectionId: 'orders' } })) };
+        // A chart needs every period, so it is still refused.
+        expect(await runPrivateHostedDataView(fixture.view, claim, BASE_ENV, new AbortController().signal, true))
+            .toMatchObject({ ok: false, code: 'data_view_output_limit_exceeded' });
+        for (const digest of [true, false]) {
+            const result = await runPrivateHostedDataView(view, claim, BASE_ENV, new AbortController().signal, digest);
+            if (!result.ok) throw new Error(result.code);
+            expect(result.projectionCiphertext.byteLength).toBeLessThanOrEqual(65536);
+            // Another row would no longer fit.
+            expect(result.projectionCiphertext.byteLength).toBeGreaterThan(64_000);
+            expect(result.rowCount).toBeGreaterThan(100);
+            expect(result.rowCount).toBeLessThan(rows.length);
+            const stored = openHostedDataViewRunProjection({ accountId: fixture.accountId, viewId: fixture.view.id },
+                new Uint8Array(result.projectionCiphertext));
+            expect(stored?.projection).toMatchObject({ rows: rows.slice(0, result.rowCount), completeness: { complete: false } });
+            if (digest) expect(result.reportSnapshot?.preview.document.root).toMatchObject({ kind: 'table', label: `Only the first ${result.rowCount} rows` });
+        }
+    });
+
+    it('says in the chat message how many rows a shortened digest has', async () => {
+        const fixture = await seedPlainDigestFixture({ dueAt: new Date(Date.UTC(2026, 11, 14)) });
+        await db.dataView.update({ where: { id: fixture.view.id }, data: {
+            hostedSourceCiphertext: encryptString(['storage', 'dataViews', fixture.accountId, fixture.view.id], JSON.stringify({
+                statement: { sql: 'SELECT 1', parameters: [] }, parameters: [], reportTable: true,
+                connectionRef: { ownerAccountId: fixture.accountId, connectionId: 'orders' } })) } });
+        const rows = Array.from({ length: 900 }, (_, index) => ({
+            cells: sampleProjection.columns.map(() => ({ type: 'text', value: `row-${index}-${'x'.repeat(40)}` })),
+        }));
+        const sent: FormData[] = [];
+        vi.stubGlobal('fetch', async (url: URL | RequestInfo, init?: RequestInit) => {
+            const address = new URL(String(url));
+            if (address.origin === BROKER_ORIGIN) return Response.json({ ok: true, result: { kind: 'database_query', rowCount: rows.length,
+                projection: { ...sampleProjection, rows, completeness: { complete: true } } } });
+            if (address.pathname.endsWith('/getMe')) return Response.json({ ok: true,
+                result: { id: 987, is_bot: true, first_name: 'Digest bot', username: 'DigestBot' } });
+            if (!address.pathname.endsWith('/sendDocument')) throw new Error(`Unexpected outbound fetch: ${address.toString()}`);
+            sent.push(await new Response(init?.body, { headers: init?.headers }).formData());
+            return Response.json({ ok: true, result: { message_id: 777 } });
+        });
+        worker = startGrowthWorker({ env: BASE_ENV });
+        const settled = await vi.waitFor(async () => {
+            const current = await db.automationRun.findUniqueOrThrow({ where: { id: fixture.run.id } });
+            expect(current.finishedAt).not.toBeNull();
+            return current;
+        }, { timeout: 30_000 });
+        expect(settled).toMatchObject({ state: 'succeeded', hostedDataViewDeliveryOutcome: 'delivered' });
+        expect(sent).toHaveLength(1);
+        expect(sent[0]!.get('caption')).toContain(`Only the first ${settled.dataViewResultRowCount} rows`);
+        expect(await (sent[0]!.get('document') as File).text()).toContain(`Only the first ${settled.dataViewResultRowCount} rows`);
+    });
 });

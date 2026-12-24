@@ -10,6 +10,7 @@ import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { readScheduledHostedAnalyticsAdmission } from './hostedAnalyticsViewAdmission';
 import { sealHostedDataViewRunProjection } from './hostedDataViewRunProjection';
 import { PrivateBrokerDataViewResultSchema } from './privateBrokerDataViewResult';
+import { fitHostedTable } from './hostedDataViewEffect';
 import { HostedDatabaseViewDefinitionSchema } from './hostedDatabaseViewDefinition';
 import type { HostedReportDisplay } from './hostedDataViewReport';
 
@@ -23,6 +24,7 @@ export async function runPrivateHostedDataView(view: PrivateHostedDataViewInput,
     const refuse = (code: string, cleanupCode?: string) => ({ ok: false as const, code, cleanupCode });
     const homeId = await readCurrentServerIdentityId(env);
     let databaseDefinition: unknown;
+    let isTable = false;
     let display: HostedReportDisplay | undefined;
     let analyticsAddress: PrivateBrokerDataViewRunV1['analyticsAddress'];
     if (view.sourceKind === 'database_query') {
@@ -33,10 +35,11 @@ export async function runPrivateHostedDataView(view: PrivateHostedDataViewInput,
         } catch {
             return refuse('data_view_source_unavailable');
         }
+        const definition = HostedDatabaseViewDefinitionSchema.safeParse(databaseDefinition);
+        if (!definition.success) return refuse('data_view_rearm_required');
+        const { series, reportTable } = definition.data;
+        isTable = !series;
         if (digest) {
-            const definition = HostedDatabaseViewDefinitionSchema.safeParse(databaseDefinition);
-            if (!definition.success) return refuse('data_view_rearm_required');
-            const { series, reportTable } = definition.data;
             if (reportTable === true && !series) display = { kind: 'table' };
             else if (series && reportTable === undefined) display = { kind: 'chart', series };
             else return refuse('data_view_rearm_required');
@@ -63,31 +66,24 @@ export async function runPrivateHostedDataView(view: PrivateHostedDataViewInput,
     if (result.rowCount > view.rowLimit) {
         return refuse('data_view_output_limit_exceeded', result.cleanupCode);
     }
-    const rawProjection = { sourceKind: result.kind, projection: result.projection } as const;
-    if (digest) {
-        const { freezeHostedDataViewReport } = await import('./hostedDataViewReport');
-        const report = freezeHostedDataViewReport(view, claim.causeScheduledFor, rawProjection, display);
-        if (report) {
-            return {
-                ok: true as const,
-                projectionCiphertext: report.ciphertext,
-                reportSnapshot: report.snapshot,
-                rowCount: result.rowCount,
-                metricSeries: result.metricSeries,
-                display,
-                cleanupCode: result.cleanupCode,
-            };
-        }
-    }
-    const projectionCiphertext = sealHostedDataViewRunProjection({ accountId: view.accountId, viewId: view.id }, rawProjection);
-    if (projectionCiphertext.byteLength > view.outputBytesLimit) {
-        return refuse('data_view_output_limit_exceeded', result.cleanupCode);
-    }
+    const { freezeHostedDataViewReport } = digest ? await import('./hostedDataViewReport') : {};
+    const report = (projection: typeof result.projection) => {
+        const frozen = freezeHostedDataViewReport?.(view, claim.causeScheduledFor, { sourceKind: result.kind, projection }, display);
+        return frozen ? { projection, ciphertext: frozen.ciphertext, snapshot: frozen.snapshot } : null;
+    };
+    const raw = (projection: typeof result.projection) => {
+        const ciphertext = sealHostedDataViewRunProjection({ accountId: view.accountId, viewId: view.id }, { sourceKind: result.kind, projection });
+        return ciphertext.byteLength <= view.outputBytesLimit ? { projection, ciphertext, snapshot: undefined } : null;
+    };
+    const kept = result.kind === 'database_query' && isTable
+        ? (digest ? fitHostedTable(result.projection, report) : null) ?? fitHostedTable(result.projection, raw)
+        : report(result.projection) ?? raw(result.projection);
+    if (!kept) return refuse('data_view_output_limit_exceeded', result.cleanupCode);
     return {
         ok: true as const,
-        projectionCiphertext,
-        reportSnapshot: undefined,
-        rowCount: result.rowCount,
+        projectionCiphertext: kept.ciphertext,
+        reportSnapshot: kept.snapshot,
+        rowCount: 'columns' in kept.projection ? kept.projection.rows.length : result.rowCount,
         metricSeries: result.metricSeries,
         display,
         cleanupCode: result.cleanupCode,

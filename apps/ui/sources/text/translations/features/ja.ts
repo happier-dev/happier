@@ -24768,6 +24768,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         resultBinary: "バイナリ値",
         resultNoRows: "返された行はありません。",
         resultIncomplete: "一部の結果を取得できません。",
+        resultFirstRows: ({ rows }: { rows: number }) => `最初の ${rows} 行のみ`,
         resultColumn: ({ number }: { number: number }) => `列 ${number}`,
     },
     testRun: {

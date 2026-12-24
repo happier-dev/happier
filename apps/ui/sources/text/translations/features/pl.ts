@@ -24860,6 +24860,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         resultBinary: "Wartość binarna",
         resultNoRows: "Nie zwrócono żadnych wierszy.",
         resultIncomplete: "Część wyników jest niedostępna.",
+        resultFirstRows: ({ rows }: { rows: number }) => `Tylko pierwsze wiersze: ${rows}`,
         resultColumn: ({ number }: { number: number }) => `Kolumna ${number}`,
     },
     testRun: {

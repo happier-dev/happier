@@ -1,4 +1,5 @@
 import { z } from 'zod/mini';
+import type { DatabaseStatementResultV1 } from '@happier-dev/plugin-sdk/database';
 import type { WorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { AnalyticsViewSeriesResult } from '@happier-dev/plugins-analytics-views/view-series';
 
@@ -53,6 +54,23 @@ export function resolveHostedDataViewDeadline({ leaseExpiresAt, queryExpiresAt }
 export function validHostedDataViewEffectLimits({ rowLimit, outputBytesLimit }: HostedDataViewEffectLimits): boolean {
     return Number.isSafeInteger(rowLimit) && rowLimit >= 1 && rowLimit <= HOSTED_DATA_VIEW_LIMITS.rowLimit
         && Number.isSafeInteger(outputBytesLimit) && outputBytesLimit >= 1 && outputBytesLimit <= HOSTED_DATA_VIEW_LIMITS.outputBytesLimit;
+}
+
+/** Keep a table's first rows, as many as `accept` takes, and mark a shortened one as incomplete. */
+export function fitHostedTable<T>(table: DatabaseStatementResultV1, accept: (table: DatabaseStatementResultV1) => T | null): T | null {
+    let kept = accept(table);
+    if (kept) return kept;
+    let low = 1;
+    let high = table.rows.length - 1;
+    while (low <= high) {
+        const count = Math.floor((low + high) / 2);
+        const accepted = accept({ ...table, rows: table.rows.slice(0, count), completeness: { complete: false, reason: 'response_envelope' } });
+        if (accepted) {
+            kept = accepted;
+            low = count + 1;
+        } else high = count - 1;
+    }
+    return kept;
 }
 
 export const HostedDataViewStoredProjectionV1Schema = z.strictObject({

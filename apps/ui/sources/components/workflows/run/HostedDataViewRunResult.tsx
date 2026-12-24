@@ -73,14 +73,16 @@ function HostedDatabaseResult({ projection }: Readonly<{ projection: unknown }>)
                 }
                 return String(cell.value);
             })),
-            incomplete: !parsed.data.completeness.complete,
+            incomplete: parsed.data.completeness.complete ? undefined
+                : parsed.data.completeness.reason === 'response_envelope'
+                    ? t('workflows.bi.resultFirstRows', { rows: parsed.data.rows.length }) : t('workflows.bi.resultIncomplete'),
         };
     }, [projection]);
     if (!table) return <Text>{t('workflows.bi.hostedResultFailed')}</Text>;
     if (!table.rows.length) return <Text>{t('workflows.bi.resultNoRows')}</Text>;
     return <HappierDataTable testID="hosted-data-view-result-table" theme={pluginTheme}
         label={t('workflows.bi.hostedResultTitle')} columns={table.columns} rows={table.rows}
-        incomplete={table.incomplete ? t('workflows.bi.resultIncomplete') : undefined} />;
+        incomplete={table.incomplete} />;
 }
 
 export function HostedDataViewRunResult({ runId, accountLifetime, focused, renewal }: Readonly<{
