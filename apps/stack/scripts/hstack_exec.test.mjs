@@ -286,7 +286,7 @@ test('a worker runs a patch on a commit, without the open edits of the checkout 
 });
 
 test('a run that names its test files does not wait for a large one', { skip }, async t => {
-  const { start, run, write } = checkout(t);
+  const { start, run, write, repo } = checkout(t);
   write('a.test.js', 'console.log(process.cwd())');
   // The configuration of this name in the CLI builds every package first, which needs more memory.
   write('apps/cli/file.txt', '');
@@ -294,6 +294,9 @@ test('a run that names its test files does not wait for a large one', { skip }, 
   assert.match(builds.stdout, /\/runs\/large-1\/apps\/cli\n/, builds.stderr);
   const plain = run('--target=w', '--cwd=packages/b', '--', 'node', '../../a.test.js', '--config', 'vitest.integration.config.ts');
   assert.match(plain.stdout, /\/runs\/small-1\//, plain.stderr);
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-qm', 'all'], { cwd: repo });
+  const types = run('--target=w', '--base=HEAD', '--', 'sh', '-c', 'pwd; : typecheck');
+  assert.match(types.stdout, /\/runs\/large-1\n/, types.stderr);
   const marker = 300_000 + process.pid;
   const large = start('--target=w', '--', 'sh', '-c', `echo started; sleep ${marker}`);
   await new Promise(resolve => large.stdout.once('data', resolve));

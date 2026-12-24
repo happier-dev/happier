@@ -388,6 +388,7 @@ run_there() {
     # Builds every package before the first test.
     *apps/cli*vitest.integration.config*) size=large ;;
     *.test.[cmjt]*|*.spec.[cmjt]*) size=small ;;
+    *typecheck*|*runTypeScriptCli*) size=large ;;
   esac
   # name, ssh host, ssh config, places, PATH, and whether it takes part in the automatic choice
   node -e 'const c = JSON.parse(require("fs").readFileSync(process.argv[1])), { targets, target } = c.commandExecution ?? {},
