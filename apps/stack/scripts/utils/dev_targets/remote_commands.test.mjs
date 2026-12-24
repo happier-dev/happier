@@ -5717,6 +5717,11 @@ test('exact UI suite shards retain the compiler class while a selected unit stay
   assert.equal(policy.heavyClass, 'compilation');
   assert.equal(exact(shard), policy.heavyClass);
   assert.equal(exact([...shard, 'sources/utils/path/pathUtils.spec.ts']), 'focused-validation-ui');
+  // The suite keeps its own peak record, apart from the class's typechecks.
+  const suite = args => commandPolicy.resolveExactTreeRunnerPlacement(args, { repoRoot, cwd, env: {} }).compilerTestSuite;
+  assert.equal(suite(['pnpm', 'run', 'test:unit']), true);
+  assert.equal(suite(['pnpm', 'run', 'typecheck']), undefined);
+  assert.equal(suite([...shard, 'sources/utils/path/pathUtils.spec.ts']), undefined);
 });
 
 test('the UI e2e Playwright wrapper leaves artifact preparation to its runtime owners', async () => {

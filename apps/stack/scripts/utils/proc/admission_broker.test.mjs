@@ -2519,6 +2519,36 @@ test('a run killed for memory raises its class booking to that peak until the re
   assert.equal(await floor(), 12 * gib, 'the memory-kill record ages out like any other measurement');
 });
 
+// nl3 2026-12-23: an exact App suite (raised to compilation because two of its
+// tests run the compiler) peaked at 23.5 GiB and every typecheck booked that.
+test('a compiler test suite keeps its own peak and never sizes ordinary compilation', linux, async t => {
+  const gib = 1024 * 1024;
+  let peakKiB = 23.5 * gib;
+  const { root } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB: 96 * gib, totalMemoryKiB: 128 * gib }),
+    readSlotMemoryPeakBytes: () => peakKiB * 1024,
+  });
+  const suite = { className: 'validation', resourceClass: 'compilation', component: 'apps/ui', entry: 'pnpm run test:unit',
+    projects: ['.'], compilerTestSuite: true };
+  const typecheck = { className: 'compilation', resourceClass: 'compilation', component: 'packages/plugins/opencode',
+    entry: 'pnpm run typecheck', projects: ['.'] };
+  const run = async identity => {
+    const slot = await (await acquire(root, 2 * gib, t, identity)).admit();
+    await slot.report({ kind: 'slot-completed', status: 0 });
+    await slot.release();
+    while ((await requestAdmissionSample(root)).activeCount) await new Promise(resolve => setImmediate(resolve));
+  };
+  const floor = async identity => (await requestAdmissionSample(root, { kind: 'sample',
+    identity: { ...identity, floorKiB: 2 * gib } })).identityFloorKiB;
+  await run(suite);
+  assert.equal(await floor(suite), 23.5 * gib);
+  assert.equal(await floor(typecheck), 2 * gib, 'the suite peak is not a compilation class peak');
+  peakKiB = 6 * gib;
+  await run(typecheck);
+  assert.equal(await floor(typecheck), 6 * gib);
+  assert.equal(await floor(suite), 23.5 * gib, 'a typecheck cannot shrink the suite');
+});
+
 test('full coherence sizes the admitted project set independently of smaller comparisons', linux, async t => {
   const gib = 1024 * 1024;
   let peakKiB = 15507496;

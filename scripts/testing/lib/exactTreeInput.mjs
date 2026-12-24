@@ -444,6 +444,7 @@ export function prepareExactTreeInput(cwd, argv) {
     ...(cliTestPreparations ? { cliTestPreparations } : {}),
     ...(placement.validationKind ? { validationKind: placement.validationKind } : {}),
     ...(placement.prepareUiCompilerBundles ? { prepareUiCompilerBundles: true } : {}),
+    ...(placement.compilerTestSuite ? { compilerTestSuite: true } : {}),
     ...(placement.preparationScope ? { preparationScope: placement.preparationScope } : {}),
     ...(values['server-source'] ? { serverSource: true } : {}),
     ...(values['queue-first'] ? { queueFirst: true } : {}),

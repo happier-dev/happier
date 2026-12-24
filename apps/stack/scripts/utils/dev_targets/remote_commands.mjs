@@ -882,7 +882,7 @@ function exactCommandPolicy(args, options) {
   const fullCompilerSuite = policy.compilerSuite === '1' && facts.vitestArguments.every(arg => arg === 'run');
   const compilerClass = policy.kind === 'typecheck' || policy.heavyClass === 'package-dist' || fullCompilerSuite
     ? policy.heavyClass : undefined;
-  return { facts, policy, compilerClass };
+  return { facts, policy, compilerClass, fullCompilerSuite };
 }
 
 // A prepared checkout can still launch a typecheck or install during the
@@ -987,7 +987,7 @@ export function resolveExactTreeRunnerPlacement(commandArgs, options) {
   }
   // Exact placement precedes dependency preparation. Compiler and Vitest
   // refinements belong to the judged tree, not the controller checkout.
-  const { facts, policy, compilerClass } = exactCommandPolicy(args, options);
+  const { facts, policy, compilerClass, fullCompilerSuite } = exactCommandPolicy(args, options);
   // Sparse callers can omit apps/cli. The coordinating launcher supplies
   // the tool declaration used for placement before the judged tree is installed.
   const { preparationScope, resourceClass, requiredTools = policy.requiredTools } = resolveSessionTestPreparation(facts, policy, {
@@ -996,6 +996,8 @@ export function resolveExactTreeRunnerPlacement(commandArgs, options) {
   return { resourceClass: resourceClass ? largestHeavyweightClass(resourceClass, declaredClass)
     : declaredClass ?? compilerClass ?? validationClass, requiredTools,
     ...exactCompilerPreparation([{ facts, policy }]),
+    // The broker keeps this suite's peak apart from the class's typechecks.
+    ...(fullCompilerSuite ? { compilerTestSuite: true } : {}),
     ...(preparationScope ? { preparationScope } : {}) };
 }
 

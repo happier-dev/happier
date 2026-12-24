@@ -414,7 +414,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
   cpuCost = resolveAdmissionCpuCost(className), projects, component, entry, exactPreparationScope, readJobPeakKiB,
   treeIds = [], selectedFiles = [], commandArgs = process.argv, measureFullCoherenceMemory = false, measureCompilerMemory = false,
   exactAdmission, legacyExactBuildCheckout = false, legacyRevisionInstall, capacityWatchId, capacityHeadId, focusedWorktree,
-  cacheBaseDir = process.env.HAPPIER_STACK_PM_CACHE_BASE_DIR, requiredAdditionalBytes, scratchRoot, outputRoot, env = process.env, signal,
+  compilerTestSuite = false, cacheBaseDir = process.env.HAPPIER_STACK_PM_CACHE_BASE_DIR, requiredAdditionalBytes, scratchRoot, outputRoot, env = process.env, signal,
   settleStalledPayload = false, deferStallSettlement = false, appSeatUnit, handleProcessSignals = true } = {}, action) {
   if (typeof action !== 'function') throw new TypeError('Admission requires a task callback');
   // The explicitly prioritized run carries its priority through its own
@@ -634,6 +634,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
       throw new AdmissionRefusal('HSTACK_REVISION_INSTALL_UNAVAILABLE', undefined, { preGrant: true });
     }
     const request = { kind: 'acquire', className: diskClass, resourceClass, floorKiB,
+      ...(compilerTestSuite === true ? { compilerTestSuite: true } : {}),
       ...(revisionInstall ? { revisionInstall } : {}),
       ...(exactAdmission?.requiredFocusedSourceRepo
         ? { requiredFocusedSourceRepo: expandHome(`~/${exactAdmission.requiredFocusedSourceRepo}`, env) } : {}),
@@ -829,6 +830,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               if (request.entry !== undefined || request.resourceClass !== undefined || measurementKiB || managedCompilerBudget) socket.write(JSON.stringify({ kind: 'slot-identity', className: request.className,
                 resourceClass: request.resourceClass, projects: request.projects, component: request.component, entry: request.entry,
                 exactPreparationScope: request.exactPreparationScope,
+                ...(request.compilerTestSuite ? { compilerTestSuite: true } : {}),
                 ...(settleStalledPayload && !deferStallSettlement ? { canSettleStall: true } : {}),
                 ...(measurementKiB ? { compilerMemoryMeasurement: true } : {}),
                 ...(managedCompilerBudget ? { compilerBudget: true } : {}),
@@ -1273,6 +1275,7 @@ export async function projectExactAdmission({ repoDir, request, phase }) {
     ...(request.seedFocusedCheckoutCount !== undefined ? { seedFocusedCheckoutCount: request.seedFocusedCheckoutCount } : {}),
     ...(request.focusedTestTrees?.includes(tree) ? { focusedPair: true } : {}),
     ...(request.revisionInstalls?.[tree] ? { revisionInstall: request.revisionInstalls[tree] } : {}),
+    ...(request.compilerTestSuite === true ? { compilerTestSuite: true } : {}),
     exactPreparationScope: preparationScope === 'host-native' ? preparationScope : undefined,
     cpuCost: resolveAdmissionCpuCost(className, command),
     measureCompilerMemory: measureCliCompilerMemory === true,
@@ -1316,13 +1319,15 @@ function exactMemoryOffer(frame, placement, basisInstallDiskDemand) {
 
 function readExactAdmission(facts, { className, requiredTools, failureId, capacityWatchId }) {
   const { component, entry, projects, cpuCost, judgment, measureCompilerMemory, explicitVitestArg, finiteDirectVitest,
-    exactPreparationScope, capacityOfferId, pairedJudgmentTreeId, focusedWorktree, focusedSourceRepo, seedFocusedCheckoutCount } = facts ?? {};
+    exactPreparationScope, capacityOfferId, pairedJudgmentTreeId, focusedWorktree, focusedSourceRepo, seedFocusedCheckoutCount,
+    compilerTestSuite } = facts ?? {};
   if (facts?.className !== className || facts?.requiredTools !== requiredTools
     || typeof component !== 'string' || !component || isAbsolute(component) || component.split('/').includes('..')
     || typeof entry !== 'string' || (entry && !entry.split(' ').every(isSafeIdentityToken))
     || (exactPreparationScope !== undefined && exactPreparationScope !== 'host-native')
     || (capacityOfferId !== undefined && (!capacityWatchId || capacityOfferId !== failureId))
     || (focusedWorktree !== undefined && focusedWorktree !== true)
+    || (compilerTestSuite !== undefined && compilerTestSuite !== true)
     || (seedFocusedCheckoutCount !== undefined && (!focusedCheckoutSeedDiskBytes(seedFocusedCheckoutCount)
       || focusedWorktree !== true || focusedSourceRepo !== undefined || pairedJudgmentTreeId !== undefined))
     || [focusedSourceRepo, facts.requiredFocusedSourceRepo].some(repo => repo !== undefined
@@ -1340,6 +1345,7 @@ function readExactAdmission(facts, { className, requiredTools, failureId, capaci
     ...(facts.requiredFocusedSourceRepo ? { requiredFocusedSourceRepo: facts.requiredFocusedSourceRepo } : {}),
     ...(capacityOfferId !== undefined ? { capacityOfferId } : {}),
     ...(focusedWorktree === true ? { focusedWorktree } : {}),
+    ...(compilerTestSuite === true ? { compilerTestSuite } : {}),
     ...(seedFocusedCheckoutCount !== undefined ? { seedFocusedCheckoutCount } : {}),
     ...(focusedSourceRepo ? { focusedSourceRepo } : {}),
     pairedJudgmentTreeId,

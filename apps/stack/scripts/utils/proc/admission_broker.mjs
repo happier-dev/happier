@@ -531,8 +531,12 @@ export function createAdmissionBroker({ root,
     // boundaries. A small preparation cannot size an unrelated full payload.
     const resourceClass = item.resourceClass ?? item.className;
     const entry = item.identityKey ? JSON.parse(item.identityKey)[2] : identityEntry(item);
+    // A test suite raised to a compiler class because some of its tests run
+    // the compiler keeps its own peak: an App suite reached 23.5 GiB on nl3
+    // (2026-12-23) while that class's typechecks used 6-9 GiB.
     const scope = isScopedCoherence(item) ? COMMIT_TYPE_COHERENCE_SCOPED_PROJECT
-      : entry === EXACT_CLI_HOST_NATIVE_VITEST_ENTRY ? entry : '';
+      : entry === EXACT_CLI_HOST_NATIVE_VITEST_ENTRY ? entry
+        : item.compilerTestSuite === true ? item.identityKey ?? identityKey(item) : '';
     // A CLI/server comparison reached 14.8 GiB while the six-project comparison needed 31.2 GiB.
     const projects = isCoherence(item) ? normalizeIdentityProjects(identityProjects(item)) : [];
     return JSON.stringify([SCOPE_PEAK_PREFIX, resourceClass, scope, projects]);
@@ -2485,7 +2489,7 @@ export function createAdmissionBroker({ root,
       const address = slotAddress(root, item.pid, floorKiB, slotId, cpuCores, pressureExempt, holdsDisk);
       const key = item.identityKey;
       const slot = { address, pid: item.pid, className: item.className, resourceClass: item.resourceClass, projects: item.projects, floorKiB, cpuCores, workers: cpuCores, control: item.socket,
-        slotId, noWait: item.noWait, durationClass, p99DurationMs, identityKey: key,
+        slotId, noWait: item.noWait, durationClass, p99DurationMs, identityKey: key, compilerTestSuite: item.compilerTestSuite === true,
         compilerMemoryMeasurement: item.compilerMemoryMeasurement, compilerBudget: Boolean(item.compilerBudget),
         identityDuration: item.identityDuration, pressureExempt,
         arrivedAt: item.arrivedAt, arrivalOrder: item.arrivalOrder, judgment: item.judgment, appSeatUnit: item.appSeatUnit };
@@ -2659,6 +2663,7 @@ export function createAdmissionBroker({ root,
             slot.resourceClass = metadata.resourceClass;
             slot.projects = metadata.projects;
             slot.compilerMemoryMeasurement = metadata.compilerMemoryMeasurement === true;
+            slot.compilerTestSuite = metadata.compilerTestSuite === true;
             slot.compilerBudget = metadata.compilerBudget === true;
             slot.identityDuration = recordedIdentityDuration(key);
           }
@@ -2851,7 +2856,7 @@ export function createAdmissionBroker({ root,
         const named = valid ? { resourceClass: identity.resourceClass, className: identity.resourceClass,
           component: identity.component, entry: identity.entry, projects: identity.projects, floorKiB: identity.floorKiB,
           focusedWorktree: identity.focusedWorktree === true, exactPreparationScope: identity.exactPreparationScope,
-          compilerBudget: identity.compilerBudget } : undefined;
+          compilerTestSuite: identity.compilerTestSuite === true, compilerBudget: identity.compilerBudget } : undefined;
         let placement;
         if (named) {
           sizeWaitingItem(named);

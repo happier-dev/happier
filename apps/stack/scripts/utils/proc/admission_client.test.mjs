@@ -1824,6 +1824,34 @@ test('a focused primary rejects an unclaimed legacy grant and releases its slot 
   assert.match(claimed.stderr(), /^HSTACK_ADMISSION_GRANT:restart-client:primary-slot:/mu);
 });
 
+test('an exact compiler test suite asks the broker for its own peak record', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const fixture = await restartFixture(t);
+  const acquired = [];
+  const broker = createServer(socket => {
+    createInterface({ input: socket }).on('line', line => {
+      const request = JSON.parse(line);
+      if (request.kind === 'acquire') {
+        acquired.push(request);
+        socket.write(JSON.stringify({ kind: 'reserved', floorKiB: request.floorKiB, slotAddress: fixture.path('suite-slot') }) + '\n');
+      } else if (request.kind === 'ready') {
+        socket.write(JSON.stringify({ kind: 'admitted', slotId: 'suite-slot', admittedAt: Date.now() }) + '\n');
+      }
+    });
+  });
+  broker.listen(brokerAddress(fixture.native.admissionRoot));
+  await once(broker, 'listening');
+  t.after(() => new Promise(resolve => broker.close(resolve)));
+  const request = { green: 'b'.repeat(40), command: ['pnpm', 'run', 'test:unit'], tests: [], component: 'apps/ui',
+    resourceClass: 'compilation', compilerTestSuite: true };
+  const projected = await admissionClient.projectExactAdmission({ repoDir: fixture.root, request, phase: 'GREEN' });
+  const run = fixture.start('process.exit(42)', ['--no-wait', `--exact-admission=${JSON.stringify(projected)}`],
+    { className: request.resourceClass });
+  assert.deepEqual(await run.closed, [42, null], run.stderr());
+  assert.equal(acquired[0]?.compilerTestSuite, true);
+});
+
 test('a checkout seed batch starts only when its scratch filesystem receives the full reservation', {
   skip: process.platform !== 'linux',
 }, async t => {
