@@ -17,6 +17,7 @@ import type {
 } from '../../executionRuns/profiles/ExecutionRunIntentProfile';
 import { ReviewFollowUpIntentInputSchema } from '../followUp/reviewFollowUpIntentInput';
 import { decodeNativeOutputOptionalNulls } from '../../executionRuns/profiles/shared/nativeOutputSchema';
+import { describeUnreadableAnswer } from '../../executionRuns/profiles/shared/invalidResultOutput';
 import { parseTrailingJsonObject } from '../../executionRuns/profiles/shared/parseTrailingJsonObject';
 import { createReviewScopeAttribution } from './scopeAttribution';
 import { redactTranscriptSecrets, redactTranscriptSecretsExcept } from '@/api/session/client/transport/transcriptSecretRedaction';
@@ -201,7 +202,7 @@ export function normalizeStrictJsonReviewOutput(params: Readonly<{
     const admittedComparison = readAdmittedReviewComparison(input);
     const scopeAttribution = createReviewScopeAttribution(admittedComparison);
     if (typeof answerMarkdownRaw !== 'string' || answerMarkdownRaw.trim().length === 0) {
-      const summary = 'Invalid review output (expected strict JSON).';
+      const summary = describeUnreadableAnswer('review', trimmed);
       return {
         status: 'failed',
         summary,
@@ -279,7 +280,7 @@ export function normalizeStrictJsonReviewOutput(params: Readonly<{
     parsedRecord, intentInput: params.intentInput, generatedAtMs: params.finishedAtMs,
   });
   if (!content) {
-    const summary = 'Invalid review output (expected strict JSON).';
+    const summary = describeUnreadableAnswer('review', trimmed);
     return {
       status: 'failed',
       summary,

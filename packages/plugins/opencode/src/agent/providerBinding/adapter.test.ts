@@ -265,6 +265,7 @@ describe('OpenCode provider-binding adapter V1', () => {
     });
     expect(inlineConfig(output)).toEqual({
       $schema: 'https://opencode.ai/config.json',
+      experimental: { continue_loop_on_deny: true },
       enabled_providers: [bindingKey],
       model: `${bindingKey}/vendor/model`,
       provider: {

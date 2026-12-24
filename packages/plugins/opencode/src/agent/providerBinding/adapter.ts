@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { OPEN_CODE_NATIVE_AUTH_ENV_KEYS } from '../auth/services/purposes.js';
 
+import { OPEN_CODE_STYLE_CONTINUE_AFTER_REJECT_CONFIG } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
   AgentProviderBindingAdapter,
   AgentProviderBindingMaterializeInput,
@@ -260,6 +261,7 @@ async function materializeOpenCodeProviderBindingV1(
   }
   const config = {
     $schema: 'https://opencode.ai/config.json',
+    ...OPEN_CODE_STYLE_CONTINUE_AFTER_REJECT_CONFIG,
     enabled_providers: [adapterBindingKey],
     model: `${adapterBindingKey}/${model.id}`,
     ...(temperature != null ? {

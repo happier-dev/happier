@@ -477,7 +477,10 @@ export { describeCloudInputCustodyUnknown, publishAgentSessionInputCustody } fro
 export { resolveAcpToolPermissionPolicy } from '../../agentRuntime/projections.js';
 export {
   buildOpenCodeStyleMcpPermissionEntries,
+  OPEN_CODE_STYLE_CONTINUE_AFTER_REJECT_CONFIG,
+  resolveListedOpenCodeStyleToolName,
   resolveOpenCodeStylePermissions,
+  restrictOpenCodeStylePermissionsToListedTools,
   sanitizeOpenCodeStyleMcpName,
 } from '../../agentRuntime/openCodeStylePermissions.js';
 export { resolveRecoverableTurnFailureRetryDecision } from '../../agentRuntime/projections.js';

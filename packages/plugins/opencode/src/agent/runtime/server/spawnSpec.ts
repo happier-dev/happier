@@ -1,5 +1,5 @@
 import type { ManagedServiceSpec } from '@happier-dev/plugin-sdk/managed-services';
-import { isWindowsSystemEnvKey, resolveOpenCodeStylePermissions } from '@happier-dev/plugin-sdk/agents/runtime';
+import { isWindowsSystemEnvKey, OPEN_CODE_STYLE_CONTINUE_AFTER_REJECT_CONFIG, resolveOpenCodeStylePermissions } from '@happier-dev/plugin-sdk/agents/runtime';
 import { OPEN_CODE_REQUEST_AUTH_PROVIDERS } from '../../auth/services/purposes.js';
 import { resolveOpenCodeRequestAuthPluginPath, resolveOpenCodeRequestAuthV2PluginDir, resolveOpenCodeRequestAuthV2PluginSourcePath } from '../../auth/services/requestAuth/assets.js';
 
@@ -146,7 +146,9 @@ export function buildOpenCodeManagedServerSpawnSpec(params: Readonly<{
   durableLog?: boolean;
 }>): ManagedServiceSpec {
   const env = buildOpenCodeManagedLaunchEnvironment(params.env, params.permissionMode,
-    params.configParts, params.additionalEnv, params.workspaceWrites, params.policyConfigParts);
+    // OpenCode 1 refuses every waiting call with the one a person rejected and would end the turn. A person's own content stays as it is.
+    [...(params.dialect === 'v1' && params.env?.[OPENCODE_CONFIG_CONTENT_ENV_KEY] === undefined ? [OPEN_CODE_STYLE_CONTINUE_AFTER_REJECT_CONFIG] : []),
+      ...params.configParts ?? []], params.additionalEnv, params.workspaceWrites, params.policyConfigParts);
   // Only this composition can tell generated policy from admitted Provider or
   // raw config. One such input makes the whole value Provider input again.
   const configIsHostPolicy = env[OPENCODE_CONFIG_CONTENT_ENV_KEY] !== undefined

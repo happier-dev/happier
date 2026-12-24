@@ -10,6 +10,7 @@ import type {
   ExecutionRunStructuredOutputRecovery,
 } from '../ExecutionRunIntentProfile';
 import { redactTranscriptSecrets, redactTranscriptSecretsExcept } from '@/api/session/client/transport/transcriptSecretRedaction';
+import { describeUnreadableAnswer } from '../shared/invalidResultOutput';
 import { parseTrailingJsonObject } from '../shared/parseTrailingJsonObject';
 import { deriveLoosePlanSections } from '../shared/deriveLoosePlanSections';
 import { stripTrailingJsonObjectFromText } from '../shared/stripTrailingJsonObjectFromText';
@@ -107,7 +108,7 @@ function normalizePlanBoundedCompletion(params: Readonly<{
       };
     }
 
-    const summary = 'Invalid plan output (expected strict JSON).';
+    const summary = describeUnreadableAnswer('plan', trimmed);
     return {
       status: 'failed',
       summary,

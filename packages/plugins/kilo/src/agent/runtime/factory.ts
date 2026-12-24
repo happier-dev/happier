@@ -9,7 +9,7 @@ import type {
   AgentSessionRuntime,
   AgentSessionSendRequest,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { createAcpConversationOpener, normalizeAcpPermissionIntent } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createAcpConversationOpener, OPEN_CODE_STYLE_CONTINUE_AFTER_REJECT_CONFIG, normalizeAcpPermissionIntent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { KILO_PERMISSION_ENV } from '../permissions/kiloPermissionPolicy.js';
 
 import { buildKiloAcpEnv, buildKiloAcpToolNameResolver } from '../acp/callbacks.js';
@@ -26,6 +26,17 @@ import { prepareKiloConnectedAccount } from './connectedAccounts.js';
 import { describeOpenedKiloTranscriptSource } from '../externalSessions/source.js';
 export { kiloExternalSessionsContribution } from '../externalSessions/contribution.js';
 
+const KILO_CONFIG_CONTENT_ENV = 'KILO_CONFIG_CONTENT';
+
+/** Kilo reads the rules of its default Agent `code` after the shared ones, so the rules of this launch stand there too. */
+function composeKiloConfigContent(generated: string | undefined, permissions: string | undefined): string {
+  return JSON.stringify({
+    ...OPEN_CODE_STYLE_CONTINUE_AFTER_REJECT_CONFIG,
+    ...(generated ? JSON.parse(generated) : {}),
+    ...(permissions ? { agent: { code: { permission: JSON.parse(permissions) } } } : {}),
+  });
+}
+
 async function createKiloAcpOptions(
   request: Pick<AgentSessionOpenRequest, 'launchEnvironment' | 'mcpServers' | 'mcpToolPolicy' | 'providerBinding' | 'connectedAccounts'> & Readonly<{
     configuration?: AgentSessionConfigurationSnapshot;
@@ -35,16 +46,29 @@ async function createKiloAcpOptions(
   if (!request.configuration) throw new Error('Kilo requires the host-projected Agent session configuration');
   const account = await prepareKiloConnectedAccount({ ...request, modelId: request.configuration.model.value });
   const models = account.models ?? kiloProviderModelControls(request);
-  return { launchEnvironment: account.launchEnvironment ?? request.launchEnvironment, options: {
+  const launchEnvironment = account.launchEnvironment ?? request.launchEnvironment;
+  const policyEnv = buildKiloAcpEnv({
+    launchEnvironment: request.launchEnvironment,
+    permissionIntent: request.configuration.permissionIntent.value,
+    mcpToolPolicy: request.mcpToolPolicy,
+    mcpServers: request.mcpServers,
+    toolPolicy: request.configuration,
+  });
+  const launchContent = launchEnvironment?.values[KILO_CONFIG_CONTENT_ENV];
+  // A person's own content stays as it is.
+  const isOwnContent = launchContent !== undefined && !account.launchEnvironment && !request.providerBinding;
+  const config = isOwnContent ? {} : { [KILO_CONFIG_CONTENT_ENV]: composeKiloConfigContent(
+    launchContent ?? account.env[KILO_CONFIG_CONTENT_ENV], policyEnv[KILO_PERMISSION_ENV]) };
+  // The launch environment wins over the transport's, so what it already names is replaced there.
+  const replaced = Object.fromEntries(Object.entries({ ...policyEnv, ...config })
+    .filter(([name]) => [KILO_PERMISSION_ENV, KILO_CONFIG_CONTENT_ENV].includes(name) && launchEnvironment?.values[name] !== undefined));
+  return { launchEnvironment: launchEnvironment && { ...launchEnvironment, values: { ...launchEnvironment.values, ...replaced } }, options: {
+    ...(launchContent === undefined ? { hostPolicyEnvKeys: [KILO_CONFIG_CONTENT_ENV] } : {}),
     transport: {
       kind: 'stdio',
       executable: { kind: 'systemTool', id: KILO_ACP_COMMAND.toolId },
       args: [...KILO_ACP_COMMAND.args],
-      env: { ...buildKiloAcpEnv({
-        launchEnvironment: request.launchEnvironment,
-        permissionIntent: request.configuration.permissionIntent.value,
-        mcpToolPolicy: request.mcpToolPolicy,
-      }), ...account.env },
+      env: { ...policyEnv, ...account.env, ...(launchContent === undefined ? config : {}) },
     },
     prepareExternalTranscriptSource: ({ environment }) => {
       const source = describeOpenedKiloTranscriptSource(environment);
@@ -58,7 +82,7 @@ async function createKiloAcpOptions(
 }
 
 function verifiesKiloLaunchPermission(
-  request: Pick<AgentSessionOpenRequest, 'configuration' | 'mcpToolPolicy'>,
+  request: Pick<AgentSessionOpenRequest, 'configuration' | 'mcpServers' | 'mcpToolPolicy'>,
   prepared: Awaited<ReturnType<typeof createKiloAcpOptions>>,
   requestedIntent: AgentSessionConfigurationSnapshot['permissionIntent']['value'],
 ): boolean {
@@ -73,6 +97,8 @@ function verifiesKiloLaunchPermission(
   const expectedPolicy = buildKiloAcpEnv({
     permissionIntent: requestedIntent,
     mcpToolPolicy: request.mcpToolPolicy,
+    mcpServers: request.mcpServers,
+    toolPolicy: request.configuration,
   })[KILO_PERMISSION_ENV];
   return typeof launchPolicy === 'string' && launchPolicy === expectedPolicy
     && normalizeAcpPermissionIntent(requestedIntent)

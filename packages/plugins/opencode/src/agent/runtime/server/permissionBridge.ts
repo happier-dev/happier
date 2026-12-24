@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path';
 
 import {
   AgentRuntimeJsonValueSchema,
+  resolveListedOpenCodeStyleToolName,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
   describeToolPermissionRefusalV1,
@@ -10,7 +11,7 @@ import {
   type InteractionTransientApprovalResultV1,
 } from '@happier-dev/plugin-sdk/interactions';
 
-import { resolveListedOpenCodeToolName, type OpenCodeToolPolicy } from '../../permissions/policy.js';
+import type { OpenCodeToolPolicy } from '../../permissions/policy.js';
 import type { OpenCodeServerDialect } from './dialect.js';
 import type { OpenCodeServerPermissionReply } from './openCodeServerClient.js';
 import { asRecord, readNonBlankOpaqueIdentifier } from './openCodeParsing.js';
@@ -172,7 +173,7 @@ export function buildOpenCodePermissionApprovalRequest(
   // A tool list names tools, not the directories they reach, so under one the call that needs the directory is asked for.
   const directoryCall = toolPolicy?.unlistedTools === 'deny' && ask.permission === 'external_directory' ? ask.neededBy : undefined;
   const nativeName = resolvedToolName ?? (mcpProjection ? canonicalizeOpenCodeProjectedMcpToolName(ask.permission, mcpProjection, policy) : ask.permission);
-  const toolName = resolveListedOpenCodeToolName(directoryCall?.tool ?? nativeName, toolPolicy);
+  const toolName = resolveListedOpenCodeStyleToolName(directoryCall?.tool ?? nativeName, toolPolicy);
   const toolInput = directoryCall?.input ?? ask.toolInput;
   // An MCP tool is its own extent. Otherwise it is what OpenCode would keep, when that covers this very request;
   // OpenCode asks again for anything its patterns miss. Its patterns count from the working folder, and a Run of

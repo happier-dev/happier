@@ -160,6 +160,8 @@ export type AgentAcpRuntimeOptions = Readonly<{
   ) => ReturnType<NonNullable<AgentSessionRuntime['describeExternalTranscriptSource']>>) | undefined;
   /** Files required by this native launch; checked by the exec materialization owner. */
   requiredFiles?: readonly string[];
+  /** Names in the transport's environment whose whole value this Agent generated itself, never from inherited or Provider input. */
+  hostPolicyEnvKeys?: readonly string[];
   definition?: AgentAcpRuntimeDefinition;
   extensions?: AgentAcpRuntimeExtensions;
   providerTurnSource?: AgentAcpProviderTurnSourceFactory;

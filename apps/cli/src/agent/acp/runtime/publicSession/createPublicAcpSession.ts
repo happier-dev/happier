@@ -799,6 +799,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         systemToolExecutable: launch.systemToolExecutable,
         requiredFiles,
         env: environment,
+        ...(options.hostPolicyEnvKeys?.length ? { hostPolicyEnvKeys: options.hostPolicyEnvKeys } : {}),
         release: releaseResolvedTransport,
       }, dependencies.signal, dependencies.nativeLaunch, 'acp');
       finalizedRelease = finalized.release;

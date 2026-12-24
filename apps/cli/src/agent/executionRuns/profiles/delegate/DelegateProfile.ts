@@ -13,6 +13,7 @@ import type {
   ExecutionRunStructuredOutputRecovery,
 } from '../ExecutionRunIntentProfile';
 import { redactTranscriptSecrets, redactTranscriptSecretsExcept } from '@/api/session/client/transport/transcriptSecretRedaction';
+import { describeUnreadableAnswer } from '../shared/invalidResultOutput';
 import { parseTrailingJsonObject } from '../shared/parseTrailingJsonObject';
 import { deriveLooseDelegateDeliverables } from '../shared/deriveLooseDelegateDeliverables';
 import { stripTrailingJsonObjectFromText } from '../shared/stripTrailingJsonObjectFromText';
@@ -133,7 +134,7 @@ function normalizeDelegateBoundedCompletion(params: Readonly<{
 
     // ACP peers can return their only explanation as an ordinary assistant reply.
     const summary = clampString(redactBugReportSensitiveText(redactTranscriptSecrets(trimmed)), EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH)
-      || 'Invalid delegate output (expected strict JSON).';
+      || describeUnreadableAnswer('delegate', trimmed);
     return {
       status: 'failed',
       summary,

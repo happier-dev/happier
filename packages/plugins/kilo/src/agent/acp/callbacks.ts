@@ -56,12 +56,16 @@ export function buildKiloAcpEnv(params: Readonly<{
   launchEnvironment?: AgentLaunchEnvironment;
   permissionIntent: AgentPermissionIntent | null;
   mcpToolPolicy?: AgentSessionOpenRequest['mcpToolPolicy'];
+  mcpServers?: AgentSessionOpenRequest['mcpServers'];
+  toolPolicy?: AgentSessionOpenRequest['configuration'];
 }>): Readonly<Record<string, string>> {
   return {
     ...buildKiloOpenCodePermissionEnv({
       env: params.launchEnvironment?.values,
       permissionIntent: params.permissionIntent,
       mcpToolPolicy: params.mcpToolPolicy,
+      mcpServers: params.mcpServers,
+      toolPolicy: params.toolPolicy,
     }),
     // Kilo 7.8.27 excludes offline recovery from its default retry budget and
     // omits offline status over ACP. Use its minimum supported positive limit

@@ -20,6 +20,11 @@ export function describeInvalidProfileResult(decoded: ResultDecodeFailure, lead 
   };
 }
 
+/** Says why a structured answer could not be read. An Agent that ended its turn early wrote nothing to read. */
+export function describeUnreadableAnswer(intent: 'delegate' | 'plan' | 'review', rawText: string): string {
+  return rawText.trim() ? `Invalid ${intent} output (expected strict JSON).` : 'The Agent ended its turn without an answer.';
+}
+
 export function invalidProfileResultOutput(lead: string, decoded: ResultDecodeFailure): ExecutionRunProfileBoundedCompleteResult {
   const { message, ...error } = describeInvalidProfileResult(decoded, lead);
   return {

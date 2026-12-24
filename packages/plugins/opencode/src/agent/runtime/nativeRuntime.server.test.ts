@@ -340,7 +340,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
           values: {
             HAPPIER_OPENCODE_PROVIDER_API_KEY: 'provider-secret',
             // The permission rules follow the unchanged Provider config.
-            OPENCODE_CONFIG_CONTENT: expect.stringContaining(`${configContent.slice(0, -1)},"permission":`),
+            OPENCODE_CONFIG_CONTENT: expect.stringContaining(`,${configContent.slice(1, -1)},"permission":`),
             OPENCODE_PERMISSION: expect.any(String),
           },
           unset: [],
@@ -352,6 +352,25 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
     expect(connectedAccounts.connectedAccounts.watch).not.toHaveBeenCalled();
     expect(connectedAccounts.connectedAccounts.getBinding).not.toHaveBeenCalled();
     expect(connectedAccounts.connectedAccounts.materialize).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['without a config of their own', undefined, true, ['OPENCODE_CONFIG_CONTENT']],
+    ['with a config that ends the turn', '{"experimental":{"continue_loop_on_deny":false}}', false, undefined],
+  ] as const)('lets an ACP turn go on after a person rejects a call %s', async (_case, own, continues, hostPolicyEnvKeys) => {
+    const openAcp = vi.fn(async (_request: AgentSessionOpenRequest, _options: unknown) => createSession());
+    const runtime = createOpenCodeAgentRuntime({
+      plugin: { id: 'happier.agent.opencode', version: '0.0.0' }, agent: { id: 'opencode' }, signal: new AbortController().signal,
+    });
+    await runtime.sessions.open({
+      kind: 'create', sessionId: 'happier-acp-reject', cwd: '/repo', configuration: explicitNativeConfiguration(),
+      launchEnvironment: { values: { HAPPIER_OPENCODE_BACKEND_MODE: 'acp', ...(own ? { OPENCODE_CONFIG_CONTENT: own } : {}) }, unset: [] },
+    }, {
+      protocols: { acp: { open: openAcp } }, services: { connectedAccounts: createConnectedAccountsHarness().connectedAccounts },
+    } as unknown as AgentSessionRuntimeContext);
+    const [opened, options] = openAcp.mock.calls[0]!;
+    expect(JSON.parse(opened.launchEnvironment!.values.OPENCODE_CONFIG_CONTENT!).experimental).toEqual({ continue_loop_on_deny: continues });
+    expect((options as { hostPolicyEnvKeys?: readonly string[] }).hostPolicyEnvKeys).toEqual(hostPolicyEnvKeys);
   });
 
   it('materializes a direct OpenAI purpose before ACP open with the exact binding and signal', async () => {

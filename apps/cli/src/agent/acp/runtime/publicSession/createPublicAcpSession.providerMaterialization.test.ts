@@ -16,6 +16,33 @@ import { createAcpSessionRuntimeContextFixture } from '@/agent/acp/testkit/runti
 import { createKimiAgentRuntime } from '../../../../../../../packages/plugins/kimi/src/agent/runtime/factory';
 import { createPublicAcpSession, type PublicAcpComposerDependencies } from './createPublicAcpSession';
 
+describe('ACP config an Agent generated itself', () => {
+  it('names it to the launch admission of a Run', async () => {
+    await withTempDir('acp-host-policy-', async root => {
+      const signal = new AbortController().signal;
+      let launched: unknown;
+      const captured = new Error('Launch captured before process start');
+      const exec = createStableRunnerPluginExecService({ signal, isOccurrenceCurrent: () => true,
+        resolveSystemTool: async () => { throw new Error('Already resolved'); },
+        resolveExecutable: async () => ({ command: process.execPath }),
+        authorizeLaunch: async () => { throw new Error('Unexpected public launch'); },
+        authorizeResolvedAgentNativeLaunch: async launch => { launched = launch; throw captured; } });
+      await expect(createPublicAcpSession({ kind: 'create', sessionId: 'host-policy', cwd: root }, {
+        transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'fixture-cli' }, env: { FIXTURE_CONFIG: '{}' } },
+        hostPolicyEnvKeys: ['FIXTURE_CONFIG'],
+      }, { pluginId: 'fixture.agent', agentId: 'fixture', signal, isCurrent: () => true, exec,
+        resolveHostLaunch: () => ({ command: process.execPath, args: [], env: { FIXTURE_CONFIG: '{}' }, unsetEnv: [], timeouts: {}, release() {} }),
+        systemTools: { resolve: async () => { throw new Error('Already resolved'); } },
+        interactions: { async request() { throw new Error('Unexpected interaction'); } },
+        media: { async registerSourceRoot() { throw new Error('Unexpected media'); } },
+        models: { bind() { throw new Error('Launch captured before model binding'); } },
+        modes: { bind() { throw new Error('Launch captured before mode binding'); } },
+      })).rejects.toBe(captured);
+      expect(launched).toMatchObject({ env: { FIXTURE_CONFIG: '{}' }, hostPolicyEnvKeys: ['FIXTURE_CONFIG'] });
+    });
+  });
+});
+
 describe('ACP Provider files in a member launch', () => {
   it.skipIf(process.platform !== 'linux').each(['argument', 'environment', 'native-root'] as const)(
     'publishes the declared %s settings file without changing member native config', async placement => {

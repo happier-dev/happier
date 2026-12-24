@@ -9,6 +9,17 @@ function launchEnvironment(env: Readonly<Record<string, string>>): Readonly<Reco
 }
 
 describe('buildOpenCodeManagedServerSpawnSpec launch environment', () => {
+  it('lets an OpenCode 1 turn go on after a person rejects a call, unless their own config decides', () => {
+    const experimental = (env: Readonly<Record<string, string>>) => {
+      const spec = buildOpenCodeManagedServerSpawnSpec({ id: 'opencode-server', dialect: 'v1', systemToolId: 'opencode-cli', env });
+      if (spec.mode.kind !== 'spawn') throw new Error('Expected an owned OpenCode server');
+      return JSON.parse(spec.mode.launch.env?.OPENCODE_CONFIG_CONTENT ?? '{}').experimental;
+    };
+    expect(experimental({})).toEqual({ continue_loop_on_deny: true });
+    expect(experimental({ OPENCODE_CONFIG_CONTENT: '{"experimental":{"continue_loop_on_deny":false}}' }))
+      .toEqual({ continue_loop_on_deny: false });
+  });
+
   // The host replaces the child environment. Without the Session's command
   // lookup the server's shell tool cannot find `touch` or `git` (exit 127).
   it('keeps the Session command lookup without repointing the OpenCode data root', () => {

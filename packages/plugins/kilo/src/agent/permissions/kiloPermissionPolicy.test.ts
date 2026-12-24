@@ -82,11 +82,46 @@ describe('Kilo OpenCode permission policy', () => {
     expect(parsed.happier_change_title).toBe('allow');
   });
 
+  it('names every tool, because an own rule of the person could otherwise stand after the catch-all', () => {
+    expect(JSON.parse(buildKiloOpenCodePermissionEnv({ permissionIntent: 'read-only' }).KILO_PERMISSION!)).toMatchObject({ webfetch: 'deny', apply_patch: 'deny' });
+    expect(JSON.parse(buildKiloOpenCodePermissionEnv({ permissionIntent: 'default' }).KILO_PERMISSION!)).toMatchObject({ webfetch: 'ask', read: 'allow' });
+  });
+
   it('does not overwrite caller-provided KILO_PERMISSION', () => {
     expect(buildKiloOpenCodePermissionEnv({
       env: { KILO_PERMISSION: '{"custom":"allow"}' },
       permissionIntent: 'read-only',
     })).toEqual({});
+  });
+
+  describe('a launch that may use only the listed tools', () => {
+    const rules = (allowedTools: readonly string[], more: Partial<Parameters<typeof buildKiloOpenCodePermissionEnv>[0]> = {}) => JSON.parse(
+      buildKiloOpenCodePermissionEnv({ permissionIntent: 'default', toolPolicy: { allowedTools, unlistedTools: 'deny' }, ...more }).KILO_PERMISSION!);
+
+    it('denies every other tool by its own name, after the catch-all', () => {
+      const policy = rules(['Read']);
+      expect(Object.entries(policy)[0]).toEqual(['*', 'deny']);
+      expect(policy).toMatchObject({ read: 'allow', bash: 'deny', edit: 'deny', task: 'deny', webfetch: 'deny' });
+      expect(rules(['Bash'])).toMatchObject({ bash: 'ask', read: 'deny' });
+    });
+
+    it('replaces permissions the launch inherits, which could open an unlisted tool', () => {
+      expect(rules(['Read'], { env: { KILO_PERMISSION: '{"*":"allow","read":"ask","bash":"allow"}' } }))
+        .toMatchObject({ '*': 'deny', read: 'ask', bash: 'deny' });
+    });
+
+    it('keeps the enabled tools of a server under their own rule and denies the rest of it', () => {
+      const policy = rules(['Read'], {
+        mcpServers: { docs: { command: 'docs', args: [], env: {}, enabledTools: ['search', 'delete'] } } as never,
+        mcpToolPolicy: { docs: { unlisted: 'allow', tools: { delete: 'off' } } },
+      });
+      expect(policy).toMatchObject({ 'docs_*': 'deny', docs_search: 'ask', docs_delete: 'deny' });
+      expect(Object.keys(policy).indexOf('docs_*')).toBeLessThan(Object.keys(policy).indexOf('docs_search'));
+    });
+
+    it('leaves an empty list open', () => {
+      expect(rules([])).toEqual(JSON.parse(buildKiloOpenCodePermissionEnv({ permissionIntent: 'default' }).KILO_PERMISSION!));
+    });
   });
 
   it('uses the richer shared OpenCode-style policy vocabulary', () => {

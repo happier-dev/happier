@@ -321,8 +321,17 @@ describe('registered Kilo Provider binding', () => {
         availableModels: [{ id: nativeId, name: 'Custom model' }] } })).toEqual({ currentModelId: 'vendor/model',
           availableModels: [{ id: 'vendor/model', name: 'Custom model' }] });
       expect(() => controls?.resolveModelUpdate?.({ modelId: 'another-model', modelState: null })).toThrow(/does not match/u);
-      expect(open.mock.calls[0]![0].launchEnvironment).toEqual(request.launchEnvironment);
-      expect(open.mock.calls[0]![1].transport).toMatchObject({ kind: 'stdio', args: ['acp'], env: { KILO_PERMISSION: expect.any(String) } });
+      const transport = open.mock.calls[0]![1].transport;
+      expect(transport).toMatchObject({ kind: 'stdio', args: ['acp'], env: { KILO_PERMISSION: expect.any(String) } });
+      if (transport.kind !== 'stdio') throw new Error('Expected native stdio');
+      // The Provider's config stays whole; the rules of this launch join it, because this variable wins over the transport's.
+      const { KILO_CONFIG_CONTENT: opened, ...values } = open.mock.calls[0]![0].launchEnvironment!.values;
+      const { KILO_CONFIG_CONTENT: provided, ...rest } = request.launchEnvironment!.values;
+      expect(values).toEqual(rest);
+      expect(JSON.parse(opened!)).toEqual({ ...JSON.parse(provided!), experimental: { continue_loop_on_deny: true },
+        agent: { code: { permission: JSON.parse(transport.env!.KILO_PERMISSION!) } } });
+      expect(transport.env).not.toHaveProperty('KILO_CONFIG_CONTENT');
+      expect(open.mock.calls[0]![1].hostPolicyEnvKeys).toBeUndefined();
     } finally { await activation.dispose(); }
   });
 

@@ -73,7 +73,7 @@ async function createHome() {
 }
 
 /** A model that makes the named calls, whatever OpenCode offers it. */
-async function startScriptedModel(dialect: OpenCodeServerDialect, text: 'use the shell' | 'use a child') {
+async function startScriptedModel(dialect: OpenCodeServerDialect, text: 'use the shell' | 'use a child', times = 1) {
   // OpenCode also asks for a title with the same text and no tools, so the turn's own offer is the union.
   const offered = new Set<string>();
   let turnSettled!: () => void;
@@ -96,8 +96,8 @@ async function startScriptedModel(dialect: OpenCodeServerDialect, text: 'use the
     const send = (delta: unknown, finish: string | null) => response.write(`data: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk',
       created: 0, model: 'scripted', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
     if (call) {
-      send({ role: 'assistant', tool_calls: [{ index: 0, id: 'call_1', type: 'function',
-        function: { name: call.name, arguments: JSON.stringify(call.arguments) } }] }, null);
+      send({ role: 'assistant', tool_calls: Array.from({ length: times }, (_, index) => ({ index, id: `call_${index + 1}`, type: 'function',
+        function: { name: call.name, arguments: JSON.stringify(call.arguments) } })) }, null);
       send({}, 'tool_calls');
     } else {
       send({ role: 'assistant', content: 'done' }, null);
@@ -120,10 +120,13 @@ async function runAcpTurn(
   intent: NonNullable<AgentSessionOpenRequest['configuration']>['permissionIntent']['value'],
   ownAgentRules = false,
   inherited: object = {},
+  answer: 'once' | 'reject' = 'once',
 ) {
   const dialect = await readDialect();
   const { home, directory } = await createHome();
-  const { offered, config } = await startScriptedModel(dialect, 'use the shell');
+  const { offered, settled, config } = await startScriptedModel(dialect, 'use the shell');
+  let wentOn = false;
+  void settled.then(() => { wentOn = true; });
   // A person's own config that opens everything, for all Agents and for the default one. Session rules win over both on the server.
   const open = { read: 'allow', edit: 'allow', bash: 'allow' };
   await writeFile(join(directory, 'opencode.json'), JSON.stringify({ permission: open, ...(ownAgentRules ? { agent: { build: { permission: open } } } : {}) }));
@@ -155,7 +158,7 @@ async function runAcpTurn(
     const message = JSON.parse(line);
     if (message.method === 'session/request_permission') {
       asked += 1;
-      write({ id: message.id, result: { outcome: { outcome: 'selected', optionId: 'once' } } });
+      write({ id: message.id, result: { outcome: { outcome: 'selected', optionId: answer } } });
     } else if (message.method === undefined) {
       const call = pending.get(message.id);
       pending.delete(message.id);
@@ -171,21 +174,24 @@ async function runAcpTurn(
   await call('initialize', { protocolVersion: 1, clientCapabilities: {} });
   const { sessionId } = await call('session/new', { cwd: directory, mcpServers: [] });
   await call('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'use the shell' }] });
-  return { asked, madeFile: existsSync(join(directory, 'made')), offered: [...offered].sort() };
+  return { dialect, asked, wentOn, madeFile: existsSync(join(directory, 'made')), offered: [...offered].sort() };
 }
 
-/** One yolo turn in which the model makes the named calls. */
-async function runTurn(configuration: Configuration, text: 'use the shell' | 'use a child', enabledTools?: readonly string[]) {
+/** One turn in which the model makes the named calls: in yolo, or asking a person who rejects the first of `rejectedOf` waiting calls. */
+async function runTurn(configuration: Configuration, text: 'use the shell' | 'use a child', enabledTools?: readonly string[], rejectedOf = 0) {
+  const permissionMode = rejectedOf ? 'default' : 'yolo';
   const dialect = await readDialect();
   const { home, directory } = await createHome();
   await writeFile(join(home, 'mcp.cjs'), MCP_SERVER_SCRIPT);
-  const { offered, settled, config } = await startScriptedModel(dialect, text);
+  const { offered, settled, config } = await startScriptedModel(dialect, text, rejectedOf || 1);
 
   const spec = buildOpenCodeManagedServerSpawnSpec({
-    id: 'opencode-server', dialect, systemToolId: 'opencode-cli', permissionMode: 'yolo',
+    id: 'opencode-server', dialect, systemToolId: 'opencode-cli', permissionMode,
     workspaceWrites: configuration.workspaceWrites,
-    configParts: [config],
+    ...(rejectedOf ? {} : { configParts: [config] }),
   });
+  // A Session without a Provider starts on the person's own config file.
+  if (rejectedOf) await writeFile(join(directory, 'opencode.json'), JSON.stringify(config));
   if (spec.mode.kind !== 'spawn') throw new Error('Expected a spawned server');
   const portProbe = createServer();
   const port = await listen(portProbe);
@@ -220,11 +226,22 @@ async function runTurn(configuration: Configuration, text: 'use the shell' | 'us
   await expect(client.mcpAdd({ directory, name: happier!.projectedName, config: happier!.config, exposeNativeTools: true }))
     .resolves.toEqual({ status: 'connected' });
   const session = await client.sessionCreate({ directory, permissions: buildOpenCodeSessionScopedPermissionRuleset(
-    'yolo', projection, undefined, configuration) });
-  await client.sessionPromptAsync({ directory, sessionId: session.id, text, model: { providerID: 'scripted', modelID: 'scripted' } });
-  await settled;
+    permissionMode, projection, undefined, configuration) });
+  // OpenCode 1 answers this request only when the turn is over.
+  const prompted = client.sessionPromptAsync({ directory, sessionId: session.id, text, model: { providerID: 'scripted', modelID: 'scripted' } });
+  let wentOn = true;
+  if (rejectedOf) {
+    let waiting: readonly unknown[] = [];
+    await expect.poll(async () => { waiting = await client.permissionList(); return waiting.length; }, { timeout: 30_000 }).toBe(rejectedOf);
+    // OpenCode refuses the other waiting calls itself.
+    for (const { id } of waiting.slice(0, 1) as { id: string }[]) {
+      await client.permissionReply({ requestId: id, sessionId: session.id, reply: 'reject', message: 'This request was refused.' });
+    }
+    wentOn = await Promise.race([settled.then(() => true), new Promise<false>(resolve => setTimeout(() => resolve(false), 15_000))]);
+  } else await settled;
+  await prompted;
   return {
-    dialect, madeFile: existsSync(join(directory, 'made')),
+    wentOn, dialect, madeFile: existsSync(join(directory, 'made')),
     offered: [...offered].map(name => name.replace(`${happier!.projectedName}_`, 'happier_')).sort(),
   };
 }
@@ -284,6 +301,16 @@ describe.skipIf(!realVendor)('OpenCode permission rules in the installed OpenCod
     ['read-only', { allowedTools: [], unlistedTools: 'deny' }, { asked: 0, madeFile: false, offered: [] }],
   ] as const)('keeps the permission mode over ACP: %s %o', async (intent, configuration, expected) => {
     expect(await runAcpTurn(configuration, intent)).toMatchObject(expected);
+  }, 120_000);
+
+  it.each([1, 2])('goes on after a person rejects one of %i waiting calls', async calls => {
+    expect(await runTurn({}, 'use the shell', [], calls)).toMatchObject({ madeFile: false, wentOn: true });
+  }, 120_000);
+
+  it('goes on after a person rejects a call over ACP', async () => {
+    const { dialect, ...result } = await runAcpTurn({}, 'default', false, {}, 'reject');
+    // OpenCode 2 ends the turn over ACP itself and has no setting for it.
+    expect(result).toMatchObject({ asked: 1, madeFile: false, wentOn: dialect === 'v1' });
   }, 120_000);
 
   it('keeps Read only over ACP when the default Agent has rules of its own', async () => {

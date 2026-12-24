@@ -101,6 +101,11 @@ describe('Kilo activation', () => {
     if (!options || options.transport.kind !== 'stdio') {
       throw new Error('Expected Kilo native stdio ACP options');
     }
+    // A refused call leaves the turn running. Kilo writes this value itself, so a Run may start with it.
+    // Its default Agent reads rules of its own after the shared ones, so they stand in both places.
+    expect(JSON.parse(options.transport.env?.KILO_CONFIG_CONTENT ?? '{}')).toEqual({ experimental: { continue_loop_on_deny: true },
+      agent: { code: { permission: JSON.parse(options.transport.env?.KILO_PERMISSION ?? '{}') } } });
+    expect(options.hostPolicyEnvKeys).toEqual(['KILO_CONFIG_CONTENT']);
     expect(JSON.parse(options.transport.env?.KILO_PERMISSION ?? '{}')).toMatchObject({
       '*': 'deny',
       read: 'allow',

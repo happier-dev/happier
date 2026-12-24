@@ -76,6 +76,25 @@ describe('registered Kilo subscription startup', () => {
       if (transport.kind !== 'stdio') throw new Error('Expected native stdio');
       expect(transport.env).not.toHaveProperty('KILO_AUTH_CONTENT');
       expect(transport.env).not.toHaveProperty('KILO_CONFIG_CONTENT');
+      expect(open.mock.calls[0]![1].hostPolicyEnvKeys).toBeUndefined();
+    } finally { await activation.dispose(); }
+  });
+
+  it('keeps a tool list above permissions and config the launch inherits', async () => {
+    const activation = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    try {
+      const agent = activation.registration('agents', 'kilo')!;
+      const runtime = await agent.factory!({ plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version }, agent: { id: 'kilo' }, signal: new AbortController().signal });
+      const open = vi.fn(async (_request: AgentSessionOpenRequest, _options: AgentAcpRuntimeOptions) => ({}));
+      await runtime.sessions.open({ kind: 'create', sessionId: 'listed', cwd: '/workspace',
+        launchEnvironment: { values: { KILO_PERMISSION: '{"*":"allow"}', KILO_CONFIG_CONTENT: '{"model":"native/default"}' }, unset: [] },
+        configuration: { model: { value: null, updatedAtMs: 0 }, mode: { value: null, updatedAtMs: 0 }, permissionIntent: { value: 'default', updatedAtMs: 0 }, options: {},
+          allowedTools: ['Read'], unlistedTools: 'deny' },
+      }, { protocols: { acp: { open } } } as unknown as AgentSessionRuntimeContext);
+      // The launch environment wins over the transport's, so the rules have to replace the inherited ones there.
+      const { KILO_PERMISSION, KILO_CONFIG_CONTENT } = open.mock.calls[0]![0].launchEnvironment!.values;
+      expect(JSON.parse(KILO_PERMISSION!)).toMatchObject({ '*': 'deny', read: 'allow', bash: 'deny' });
+      expect(KILO_CONFIG_CONTENT).toBe('{"model":"native/default"}');
     } finally { await activation.dispose(); }
   });
 

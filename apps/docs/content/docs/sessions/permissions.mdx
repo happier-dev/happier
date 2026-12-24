@@ -87,9 +87,11 @@ In 0.3 development builds:
 
 Some agents end their turn themselves after a refusal. Known examples:
 
-- **Kilo** does so unless its own setting to continue after a refusal is on.
 - **Qwen Code** does so after every refusal.
-- **OpenCode 1** does so if other requests of the same conversation are waiting: it refuses those too.
+- **OpenCode 2** does so in ACP mode, not in its default server mode.
+- **Kilo** and **OpenCode 1** do so only if a `KILO_CONFIG_CONTENT` or `OPENCODE_CONFIG_CONTENT` variable of your own turns off `experimental.continue_loop_on_deny`, or if your own `KILO_CONFIG_CONTENT` doesn't set it.
+
+If several OpenCode requests of the same conversation are waiting, refusing one refuses them all.
 
 ### Decline and redirect from the composer
 
@@ -183,6 +185,10 @@ Codex can run via **App Server** (default, resumable), **ACP** (optional, resuma
 Devin sessions and execution runs use the installed, machine-authenticated Devin CLI through `devin acp`. Happier maps permission choices to Devin's modes: **Default** (no override), **Read only** (`ask`), **Auto** (`smart`), **YOLO** (`bypass`), and **Plan** (`plan`).
 
 Happier can resume Devin sessions and switch live models reported by the CLI. Because the current Devin ACP server does not accept MCP servers via the standard launch field, Happier merges session-selected MCP servers with your `mcp_config.json` into a temporary config root (`XDG_CONFIG_HOME` on macOS/Linux or `APPDATA` on Windows), links other Devin/Cognition config entries into it, and removes it when the session closes without modifying your MCP files. If linking fails or a project MCP server shadows a session-selected server name, Happier stops before launch with an actionable error.
+
+### Factory Droid
+
+Happier maps permission choices to Droid's modes: **Default** and **Read only** (`normal`), **Auto** (`auto-low`), **YOLO** (`auto-high`), and **Plan** (`spec`). In **Auto**, Droid also fetches pages and writes outside the working folder without asking. Droid's own reads and commands such as `ls` run without asking in every mode.
 
 ### Pi
 

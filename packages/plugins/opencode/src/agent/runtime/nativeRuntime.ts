@@ -1,4 +1,4 @@
-import { createAcpConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createAcpConversationOpener, OPEN_CODE_STYLE_CONTINUE_AFTER_REJECT_CONFIG } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
   type AgentAcpRuntimeDefinition,
   type AgentConversationOpener,
@@ -32,7 +32,7 @@ import {
 import {
   readOpenCodeProviderConfigPart, requireOpenCodeProviderRequestBodySupport, withOpenCodeProviderRequestBodySupport,
 } from '../providerBinding/runtime.js';
-import { readOpenCodeConfigPart, withoutOpenCodePermissionRules, type OpenCodeConfigPart } from './server/opencodeConfigContent.js';
+import { mergeOpenCodeConfigContent, readOpenCodeConfigPart, withoutOpenCodePermissionRules, type OpenCodeConfigPart } from './server/opencodeConfigContent.js';
 import { buildOpenCodeConfigLaunchEnvironment } from './server/spawnSpec.js';
 import { prepareOpenCodeQualifiedConnectedAccounts } from '../auth/services/qualifiedPurposeLaunch.js';
 import { openCodeHandoffSurface } from '../surfaces/sessions/handoff/descriptor.js';
@@ -129,9 +129,10 @@ function withOpenCodeConfigLaunchEnvironment<
   const inheritedContent = request.launchEnvironment?.values.OPENCODE_CONFIG_CONTENT;
   const values = buildOpenCodeConfigLaunchEnvironment(
     { ...request.launchEnvironment?.values, OPENCODE_PERMISSION: '{}', ...(inheritedContent === undefined ? {} : {
-      OPENCODE_CONFIG_CONTENT: JSON.stringify(withoutOpenCodePermissionRules(readOpenCodeConfigPart(inheritedContent))) }) },
+      OPENCODE_CONFIG_CONTENT: mergeOpenCodeConfigContent([OPEN_CODE_STYLE_CONTINUE_AFTER_REJECT_CONFIG,
+        withoutOpenCodePermissionRules(readOpenCodeConfigPart(inheritedContent))]) }) },
     // OpenCode reads its default Agent's rules after the shared ones, so they come last there, as Session rules do on the server.
-    [{ permission, agent: { build: { permission } } }],
+    [...(inheritedContent === undefined ? [OPEN_CODE_STYLE_CONTINUE_AFTER_REJECT_CONFIG] : []), { permission, agent: { build: { permission } } }],
   );
   return {
     ...launchRequest,
@@ -147,6 +148,8 @@ function openCodeAcpOptions(
   catalogConfidence?: AgentSessionModelsSnapshot['catalogConfidence'],
 ): AgentAcpRuntimeOptions {
   return {
+    // Without inherited or Provider content, the config is only the rules of this launch.
+    ...(request.launchEnvironment?.values.OPENCODE_CONFIG_CONTENT === undefined ? { hostPolicyEnvKeys: ['OPENCODE_CONFIG_CONTENT'] } : {}),
     transport: {
       kind: 'stdio',
       executable: {
