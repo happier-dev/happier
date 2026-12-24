@@ -15,6 +15,7 @@ import { openAutomationTemplateStoredV1, openAutomationTemplateStoredForMigratio
     readAutomationTemplateStoredEnvelopeV1, readAutomationTemplateStoredPayloadV1 } from '@happier-dev/protocol/automations/automationTemplateStoredV1';
 import { parseAutomationStoredDefinitionExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { AutomationTriggerDefinitionStoredPayloadV1Schema } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
+import { AutomationStoredWorkflowDefinitionV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeSchemaV2';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { parseAutomationObservationOnlyDefinitionV1, parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { parseAutomationRunResultStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationReplyHandoffStoredContent';
@@ -178,7 +179,8 @@ function addSavedPreviewEnvironment(templateCiphertext: string, triggerPayload: 
     const definition = parseAutomationStoredWorkflowDefinitionRecipeV2(templateCiphertext);
     if (definition.kind !== 'available' || definition.recipe.workflow.t !== 'plain'
         || definition.recipe.deploymentEnvironment?.previewRole !== 'preview_admission') return triggerPayload;
-    const saved = definition.recipe.workflow.v.deploymentPreview;
+    const stored = createStoredReadSchema(AutomationStoredWorkflowDefinitionV2Schema).safeParse(definition.recipe.workflow.v);
+    const saved = stored.success ? stored.data.deploymentPreview : undefined;
     const trigger = createStoredReadSchema(AutomationTriggerDefinitionStoredPayloadV1Schema).safeParse(triggerPayload);
     if (!saved || !trigger.success || trigger.data.binding.triggerKind !== 'pluginEvent' || !isRecord(trigger.data.definition)) return triggerPayload;
     return { ...trigger.data, definition: { ...trigger.data.definition,
