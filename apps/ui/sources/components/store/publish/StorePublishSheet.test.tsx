@@ -249,7 +249,7 @@ describe('Publish to Store', () => {
         if (tag !== 'canvas') throw new Error(`Unexpected raster element ${tag}`);
         let image: Buffer | undefined;
         return {
-          getContext: () => ({ drawImage: (source: { src: string }) => {
+          getContext: () => ({ fillRect: () => undefined, drawImage: (source: { src: string }) => {
             const svg = decodeURIComponent(source.src);
             image = svg.includes('Ocean palette') ? ocean : svg.includes('Amber palette') ? amber : undefined;
           } }),

@@ -124,6 +124,11 @@ describe('PluginRegistryProfileSelectionDialog', () => {
             if (!response) throw new Error('Expected Registry catalog read route');
             return { status: response.status, body: await response.json() };
         } });
+        account.home.answer(account.serverId, `GET ${root}/registry-sources`, { select: async () => {
+            const response = await catalog.handle(`${root}/registry-sources`);
+            if (!response) throw new Error('Expected Registry source read route');
+            return { status: response.status, body: await response.json() };
+        } });
         account.home.answer(account.serverId, `POST ${root}/registry-sources`, { select: async input => {
             const response = await catalog.handle(`${root}/registry-sources`, { method: 'POST', body: JSON.stringify(input) });
             if (!response) throw new Error('Expected Registry catalog mutation route');
