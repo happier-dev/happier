@@ -912,6 +912,15 @@
   "plugins.channels.surface.connectAppSheetSubtitle": "Pick where people should reach your sessions.",
   "plugins.channels.surface.connectAppContinue": "Continue",
   "plugins.channels.surface.providerSetupDescriptionFirst": "Pick where people should reach your sessions. Each says what you need first.",
+  "plugins.channels.surface.ownAppTitle": "{provider}, your own app",
+  "plugins.channels.surface.homeAppDescription": "Approve this Home’s app in your workspace. Nothing to copy.",
+  "plugins.channels.surface.homeAppApproving": "Approve it in the {provider} window that opened. You’ll continue there.",
+  "plugins.channels.surface.homeAppFinishing": "Finishing {provider}…",
+  "plugins.channels.surface.homeAppFailedTitle": "{provider} isn’t connected yet",
+  "plugins.channels.surface.homeAppCancelled": "It was cancelled in {provider}. Nothing changed.",
+  "plugins.channels.surface.homeAppNeedsAlwaysOn": "This Home’s app needs Always-On. You can still connect {provider} with your own app.",
+  "plugins.channels.surface.homeAppConflict": "The approval expired, or someone else on this Home already connected that workspace. Try again, or use your own app.",
+  "plugins.channels.surface.homeAppFailed": "Try again, or connect {provider} with your own app.",
   "plugins.channels.surface.anotherConnectionTitle": "Another connection",
   "plugins.channels.surface.anotherConnectionDescription": "A second {apps} connection, such as another bot or workspace.",
   "plugins.channels.surface.anotherConnectionAction": "Add…",
@@ -939,5 +948,6 @@
   "plugins.channels.surface.bindingApprovalProfileUnavailable": "Approval profiles are unavailable.",
   "plugins.channels.surface.bindingApprovalProfileChoose": "Choose approval profile",
   "plugins.channels.surface.bindingCreatePairingCompletedEnabled": "Conversation paired and enabled.",
-  "plugins.channels.surface.bindingCreatePairingReview": "Review conversation"
+  "plugins.channels.surface.bindingCreatePairingReview": "Review conversation",
+  "plugin.channels.description": "Connects external conversations to Happier sessions and workflows."
 }

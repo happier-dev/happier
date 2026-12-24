@@ -912,6 +912,15 @@
   "plugins.channels.surface.connectAppSheetSubtitle": "Tria on la gent pot contactar les teves sessions.",
   "plugins.channels.surface.connectAppContinue": "Continua",
   "plugins.channels.surface.providerSetupDescriptionFirst": "Tria on la gent pot contactar les teves sessions. Cadascuna diu què necessites primer.",
+  "plugins.channels.surface.ownAppTitle": "{provider}, la teva app",
+  "plugins.channels.surface.homeAppDescription": "Aprova l’app d’aquest Home al teu espai de treball. No cal copiar res.",
+  "plugins.channels.surface.homeAppApproving": "Aprova-la a la finestra de {provider} que s’ha obert. Continuaràs allà.",
+  "plugins.channels.surface.homeAppFinishing": "S’està acabant {provider}…",
+  "plugins.channels.surface.homeAppFailedTitle": "{provider} encara no està connectat",
+  "plugins.channels.surface.homeAppCancelled": "S’ha cancel·lat a {provider}. No ha canviat res.",
+  "plugins.channels.surface.homeAppNeedsAlwaysOn": "L’app d’aquest Home necessita Always-On. Encara pots connectar {provider} amb la teva app.",
+  "plugins.channels.surface.homeAppConflict": "L’aprovació ha caducat, o algú altre d’aquest Home ja ha connectat aquest espai de treball. Torna-ho a provar o fes servir la teva app.",
+  "plugins.channels.surface.homeAppFailed": "Torna-ho a provar o connecta {provider} amb la teva app.",
   "plugins.channels.surface.anotherConnectionTitle": "Una altra connexió",
   "plugins.channels.surface.anotherConnectionDescription": "Una segona connexió de {apps}, com un altre bot o espai de treball.",
   "plugins.channels.surface.anotherConnectionAction": "Afegeix…",
@@ -939,5 +948,6 @@
   "plugins.channels.surface.bindingApprovalProfileUnavailable": "Els perfils d’aprovació no estan disponibles.",
   "plugins.channels.surface.bindingApprovalProfileChoose": "Tria un perfil d’aprovació",
   "plugins.channels.surface.bindingCreatePairingCompletedEnabled": "Conversa vinculada i activada.",
-  "plugins.channels.surface.bindingCreatePairingReview": "Revisa la conversa"
+  "plugins.channels.surface.bindingCreatePairingReview": "Revisa la conversa",
+  "plugin.channels.description": "Connecta converses externes amb sessions i fluxos de treball de Happier."
 }

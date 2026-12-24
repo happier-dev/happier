@@ -48,6 +48,21 @@ export const SLACK_APP_WEBHOOK_CONTRIBUTION_V1 = Object.freeze({
   pluginId: 'happier.channel.slack',
   localId: 'slack-events',
 });
+/**
+ * Adding the Home's own Slack app to a workspace, shared by the Home that runs it and the app that finishes it:
+ * the approval returns a one-shot installation, whose bot token the person then keeps as their own account.
+ */
+export const SLACK_HOME_APP_INSTALLATION_V1 = Object.freeze({
+  installPath: '/v1/plugins/webhooks/slack/install',
+  completePath: '/v1/plugins/webhooks/slack/complete',
+  /** The return page's parameter naming the approved installation. */
+  returnParam: 'slackInstallation',
+  account: Object.freeze({ localId: 'slack-bot', modeId: 'events-api-bot-token', tokenFieldId: 'botToken' }),
+});
+export const SlackHomeAppInstallationCompletedV1Schema = lazyZodSchema(() => z.strictObject({
+  botToken: z.string(),
+  installationAuthorizationRef: z.string(),
+}));
 
 export const PluginWebhookVerifierV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({

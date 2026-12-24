@@ -912,6 +912,15 @@
   "plugins.channels.surface.connectAppSheetSubtitle": "Wybierz, gdzie ludzie mogą kontaktować się z Twoimi sesjami.",
   "plugins.channels.surface.connectAppContinue": "Dalej",
   "plugins.channels.surface.providerSetupDescriptionFirst": "Wybierz, gdzie ludzie mogą kontaktować się z Twoimi sesjami. Każda mówi, czego potrzebujesz najpierw.",
+  "plugins.channels.surface.ownAppTitle": "{provider}, własna aplikacja",
+  "plugins.channels.surface.homeAppDescription": "Zatwierdź aplikację tego Home w swoim obszarze roboczym. Niczego nie trzeba kopiować.",
+  "plugins.channels.surface.homeAppApproving": "Zatwierdź ją w otwartym oknie {provider}. Tam przejdziesz dalej.",
+  "plugins.channels.surface.homeAppFinishing": "Kończenie konfiguracji {provider}…",
+  "plugins.channels.surface.homeAppFailedTitle": "{provider} nie jest jeszcze połączony",
+  "plugins.channels.surface.homeAppCancelled": "Anulowano w {provider}. Nic się nie zmieniło.",
+  "plugins.channels.surface.homeAppNeedsAlwaysOn": "Aplikacja tego Home wymaga Always-On. Nadal możesz połączyć {provider} za pomocą własnej aplikacji.",
+  "plugins.channels.surface.homeAppConflict": "Zatwierdzenie wygasło lub ktoś inny w tym Home połączył już ten obszar roboczy. Spróbuj ponownie lub użyj własnej aplikacji.",
+  "plugins.channels.surface.homeAppFailed": "Spróbuj ponownie lub połącz {provider} za pomocą własnej aplikacji.",
   "plugins.channels.surface.anotherConnectionTitle": "Kolejne połączenie",
   "plugins.channels.surface.anotherConnectionDescription": "Drugie połączenie {apps}, np. inny bot lub workspace.",
   "plugins.channels.surface.anotherConnectionAction": "Dodaj…",
@@ -939,5 +948,6 @@
   "plugins.channels.surface.bindingApprovalProfileUnavailable": "Profile zatwierdzania są niedostępne.",
   "plugins.channels.surface.bindingApprovalProfileChoose": "Wybierz profil zatwierdzania",
   "plugins.channels.surface.bindingCreatePairingCompletedEnabled": "Rozmowa została sparowana i włączona.",
-  "plugins.channels.surface.bindingCreatePairingReview": "Sprawdź rozmowę"
+  "plugins.channels.surface.bindingCreatePairingReview": "Sprawdź rozmowę",
+  "plugin.channels.description": "Łączy zewnętrzne rozmowy z sesjami i przepływami pracy Happier."
 }

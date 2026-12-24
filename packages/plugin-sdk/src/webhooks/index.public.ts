@@ -16,7 +16,7 @@ export { PluginWebhookEndpointSetupV1ProtocolSchema } from '../webhooks.js';
 export { PluginWebhookEndpointSetupV1Schema } from '../webhooks.js';
 export { PluginWebhookInstallationAuthorizationRefV1ProtocolSchema } from '../webhooks.js';
 export { PluginWebhookTelegramStatusNoticeSecretV1ProtocolSchema } from '../webhooks.js';
-export { SLACK_APP_WEBHOOK_CONTRIBUTION_V1 } from '../webhooks.js';
+export { SLACK_APP_WEBHOOK_CONTRIBUTION_V1, SLACK_HOME_APP_INSTALLATION_V1 } from '../webhooks.js';
 export type { PluginWebhookTestFixture } from '../webhooks.js';
 export type { PluginWebhookVerifier } from '../webhooks.js';
 export { decodePluginWebhookActionRawBody } from '../webhooks.js';

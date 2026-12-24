@@ -257,6 +257,22 @@ export type PluginUiWaitingMachine = Readonly<{
   action?: Readonly<{ label: string; onPress(): void }>;
 }>;
 
+/** Channel apps this Home runs itself: a person adds one to their workspace instead of creating their own. */
+export type PluginUiHomeChannelApps = Readonly<{
+  pluginIds: readonly string[];
+  progress: Readonly<
+    | { kind: 'idle' }
+    | { kind: 'opening' | 'approving' | 'finishing'; pluginId: string }
+    /** `reason` is the app's own words for a failure that isn't the provider's or the Home's. */
+    | { kind: 'failed'; pluginId: string; code: string; reason?: string }
+    /** Approved: the connected account now holding the app's token, and the approval creating a connection uses once. */
+    | { kind: 'added'; pluginId: string; account: JsonValue; installationAuthorizationRef: string }>;
+  /** Opens the provider's approval; the person comes back to this page. */
+  add(pluginId: string): void;
+  /** Forgets the last answer, once it is used or no longer wanted. */
+  reset(): void;
+}>;
+
 /**
  * Host-owned product renderers that a bundled plugin surface may delegate to.
  *
@@ -305,6 +321,8 @@ export type PluginUiPresentationHost = Readonly<{
   taskShareSheet?: HostTaskShareSheet;
   /** Same-realm hook: a Machine this content waits for, in the app's words; null once it answers or is unknown. */
   useWaitingMachine?(machineId: string | null): PluginUiWaitingMachine | null;
+  /** Same-realm hook: the channel apps this Home runs, and adding one to the person's workspace. */
+  useHomeChannelApps?(): PluginUiHomeChannelApps;
   /** Same-realm hook: the app retains source acquisition, Action lifetime and per-path observation. */
   useScmFileViewed?(params: ScmFileViewedRequest, executeAction?: PluginUiHostApi['executeAction']): ScmFileViewedSource | null;
   /** Existing Account preference, read through the host's Setting owner. */
@@ -807,6 +825,15 @@ export function useProjectFolderAudienceGroupNames(
 /** The Machine this content waits for, while it is off. `null` asks nothing; a host without the reader says nothing. */
 export function useWaitingMachine(machineId: string | null): PluginUiWaitingMachine | null {
   return useOptionalPluginUiPresentationHost()?.useWaitingMachine?.(machineId) ?? null;
+}
+
+const NO_HOME_CHANNEL_APPS: PluginUiHomeChannelApps = Object.freeze({
+  pluginIds: Object.freeze([]), progress: Object.freeze({ kind: 'idle' }), add: () => {}, reset: () => {},
+});
+
+/** The channel apps this Home runs itself; none where the host doesn't offer them. */
+export function useHomeChannelApps(): PluginUiHomeChannelApps {
+  return useOptionalPluginUiPresentationHost()?.useHomeChannelApps?.() ?? NO_HOME_CHANNEL_APPS;
 }
 
 export function useOptionalPluginUiPopoverScrollSource(): RefObject<unknown> | null {

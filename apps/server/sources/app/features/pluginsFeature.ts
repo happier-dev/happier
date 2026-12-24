@@ -1,6 +1,9 @@
 import type { FeaturesPayloadDelta } from "./types";
+import { SLACK_APP_WEBHOOK_CONTRIBUTION_V1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 import { PluginDataCollectionsCapabilitiesSchema, type PluginDataCollectionsCapabilities } from '@happier-dev/protocol/features/payload/capabilities/pluginDataCollectionsCapabilities';
 import { PluginUiArtifactHostingCapabilityV1Schema, type PluginUiArtifactHostingCapabilityV1 } from '@happier-dev/protocol/plugins/availability/v1';
+
+import { readHomeSlackAppConfiguration } from "@/app/plugins/webhooks/homeSlackApp";
 
 import { readPluginsFeatureEnv, type PluginsFeatureEnv } from "./catalog/readFeatureEnv";
 
@@ -68,6 +71,8 @@ export function resolvePluginsFeature(env: NodeJS.ProcessEnv): FeaturesPayloadDe
             pluginDataCollections: resolvePluginDataCollectionsCapabilityFromConfig(config),
             plugins: {
                 uiArtifactHosting: resolvePluginUiArtifactHostingCapabilityFromConfig(config),
+                ...(config.webhooksEnabled && readHomeSlackAppConfiguration(env)
+                    ? { homeChannelApps: [SLACK_APP_WEBHOOK_CONTRIBUTION_V1.pluginId] } : {}),
             },
         },
     };

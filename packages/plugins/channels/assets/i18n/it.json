@@ -912,6 +912,15 @@
   "plugins.channels.surface.connectAppSheetSubtitle": "Scegli dove le persone possono raggiungere le tue sessioni.",
   "plugins.channels.surface.connectAppContinue": "Continua",
   "plugins.channels.surface.providerSetupDescriptionFirst": "Scegli dove le persone possono raggiungere le tue sessioni. Ognuna dice cosa ti serve prima.",
+  "plugins.channels.surface.ownAppTitle": "{provider}, la tua app",
+  "plugins.channels.surface.homeAppDescription": "Approva l’app di questo Home nel tuo spazio di lavoro. Niente da copiare.",
+  "plugins.channels.surface.homeAppApproving": "Approvala nella finestra di {provider} che si è aperta. Continuerai da lì.",
+  "plugins.channels.surface.homeAppFinishing": "Completamento di {provider}…",
+  "plugins.channels.surface.homeAppFailedTitle": "{provider} non è ancora connesso",
+  "plugins.channels.surface.homeAppCancelled": "L’operazione è stata annullata in {provider}. Non è cambiato nulla.",
+  "plugins.channels.surface.homeAppNeedsAlwaysOn": "L’app di questo Home richiede Always-On. Puoi comunque connettere {provider} con la tua app.",
+  "plugins.channels.surface.homeAppConflict": "L’approvazione è scaduta, oppure qualcun altro su questo Home ha già connesso quello spazio di lavoro. Riprova o usa la tua app.",
+  "plugins.channels.surface.homeAppFailed": "Riprova o connetti {provider} con la tua app.",
   "plugins.channels.surface.anotherConnectionTitle": "Altra connessione",
   "plugins.channels.surface.anotherConnectionDescription": "Una seconda connessione {apps}, come un altro bot o workspace.",
   "plugins.channels.surface.anotherConnectionAction": "Aggiungi…",
@@ -939,5 +948,6 @@
   "plugins.channels.surface.bindingApprovalProfileUnavailable": "I profili di approvazione non sono disponibili.",
   "plugins.channels.surface.bindingApprovalProfileChoose": "Scegli un profilo di approvazione",
   "plugins.channels.surface.bindingCreatePairingCompletedEnabled": "Conversazione associata e attivata.",
-  "plugins.channels.surface.bindingCreatePairingReview": "Rivedi la conversazione"
+  "plugins.channels.surface.bindingCreatePairingReview": "Rivedi la conversazione",
+  "plugin.channels.description": "Collega conversazioni esterne alle sessioni e ai flussi di lavoro di Happier."
 }

@@ -912,6 +912,15 @@
   "plugins.channels.surface.connectAppSheetSubtitle": "选择人们可以在哪里联系你的会话。",
   "plugins.channels.surface.connectAppContinue": "继续",
   "plugins.channels.surface.providerSetupDescriptionFirst": "选择人们可以在哪里联系你的会话。每项都写明你首先需要什么。",
+  "plugins.channels.surface.ownAppTitle": "{provider}（你自己的应用）",
+  "plugins.channels.surface.homeAppDescription": "在你的工作区中批准此 Home 的应用。无需复制任何内容。",
+  "plugins.channels.surface.homeAppApproving": "请在打开的 {provider} 窗口中批准，然后在那里继续。",
+  "plugins.channels.surface.homeAppFinishing": "正在完成 {provider}…",
+  "plugins.channels.surface.homeAppFailedTitle": "{provider} 尚未连接",
+  "plugins.channels.surface.homeAppCancelled": "已在 {provider} 中取消。没有任何更改。",
+  "plugins.channels.surface.homeAppNeedsAlwaysOn": "此 Home 的应用需要 Always-On。你仍可以用自己的应用连接 {provider}。",
+  "plugins.channels.surface.homeAppConflict": "批准已过期，或此 Home 上的其他人已连接该工作区。请重试，或使用你自己的应用。",
+  "plugins.channels.surface.homeAppFailed": "请重试，或用你自己的应用连接 {provider}。",
   "plugins.channels.surface.anotherConnectionTitle": "另一个连接",
   "plugins.channels.surface.anotherConnectionDescription": "第二个 {apps} 连接，例如另一个机器人或工作区。",
   "plugins.channels.surface.anotherConnectionAction": "添加…",
@@ -939,5 +948,6 @@
   "plugins.channels.surface.bindingApprovalProfileUnavailable": "审批配置不可用。",
   "plugins.channels.surface.bindingApprovalProfileChoose": "选择审批配置",
   "plugins.channels.surface.bindingCreatePairingCompletedEnabled": "对话已配对并启用。",
-  "plugins.channels.surface.bindingCreatePairingReview": "检查对话"
+  "plugins.channels.surface.bindingCreatePairingReview": "检查对话",
+  "plugin.channels.description": "将外部对话连接到 Happier 的会话和工作流。"
 }

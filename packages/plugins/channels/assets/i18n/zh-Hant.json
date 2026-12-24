@@ -912,6 +912,15 @@
   "plugins.channels.surface.connectAppSheetSubtitle": "選擇大家可以在哪裡聯絡你的工作階段。",
   "plugins.channels.surface.connectAppContinue": "繼續",
   "plugins.channels.surface.providerSetupDescriptionFirst": "選擇大家可以在哪裡聯絡你的工作階段。每項都寫明你首先需要什麼。",
+  "plugins.channels.surface.ownAppTitle": "{provider}（你自己的應用程式）",
+  "plugins.channels.surface.homeAppDescription": "在你的工作區中核准此 Home 的應用程式。無需複製任何內容。",
+  "plugins.channels.surface.homeAppApproving": "請在開啟的 {provider} 視窗中核准，然後在那裡繼續。",
+  "plugins.channels.surface.homeAppFinishing": "正在完成 {provider}…",
+  "plugins.channels.surface.homeAppFailedTitle": "{provider} 尚未連接",
+  "plugins.channels.surface.homeAppCancelled": "已在 {provider} 中取消。沒有任何變更。",
+  "plugins.channels.surface.homeAppNeedsAlwaysOn": "此 Home 的應用程式需要 Always-On。你仍可以用自己的應用程式連接 {provider}。",
+  "plugins.channels.surface.homeAppConflict": "核准已過期，或此 Home 上的其他人已連接該工作區。請重試，或使用你自己的應用程式。",
+  "plugins.channels.surface.homeAppFailed": "請重試，或用你自己的應用程式連接 {provider}。",
   "plugins.channels.surface.anotherConnectionTitle": "另一個連線",
   "plugins.channels.surface.anotherConnectionDescription": "第二個 {apps} 連線，例如另一個機器人或工作區。",
   "plugins.channels.surface.anotherConnectionAction": "新增…",
@@ -939,5 +948,6 @@
   "plugins.channels.surface.bindingApprovalProfileUnavailable": "核准設定檔無法使用。",
   "plugins.channels.surface.bindingApprovalProfileChoose": "選擇核准設定檔",
   "plugins.channels.surface.bindingCreatePairingCompletedEnabled": "對話已配對並啟用。",
-  "plugins.channels.surface.bindingCreatePairingReview": "檢查對話"
+  "plugins.channels.surface.bindingCreatePairingReview": "檢查對話",
+  "plugin.channels.description": "將外部對話連接到 Happier 的會話和工作流程。"
 }

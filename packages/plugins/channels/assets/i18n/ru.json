@@ -912,6 +912,15 @@
   "plugins.channels.surface.connectAppSheetSubtitle": "Выберите, где люди смогут связаться с вашими сессиями.",
   "plugins.channels.surface.connectAppContinue": "Продолжить",
   "plugins.channels.surface.providerSetupDescriptionFirst": "Выберите, где люди смогут связаться с вашими сессиями. Для каждого указано, что нужно сначала.",
+  "plugins.channels.surface.ownAppTitle": "{provider}, своё приложение",
+  "plugins.channels.surface.homeAppDescription": "Одобрите приложение этого Home в своём рабочем пространстве. Ничего копировать не нужно.",
+  "plugins.channels.surface.homeAppApproving": "Одобрите его в открывшемся окне {provider}. Там вы и продолжите.",
+  "plugins.channels.surface.homeAppFinishing": "Завершение настройки {provider}…",
+  "plugins.channels.surface.homeAppFailedTitle": "{provider} пока не подключён",
+  "plugins.channels.surface.homeAppCancelled": "Действие отменено в {provider}. Ничего не изменилось.",
+  "plugins.channels.surface.homeAppNeedsAlwaysOn": "Приложению этого Home нужен Always-On. Вы по-прежнему можете подключить {provider} через своё приложение.",
+  "plugins.channels.surface.homeAppConflict": "Срок одобрения истёк, или кто-то другой в этом Home уже подключил это рабочее пространство. Попробуйте ещё раз или используйте своё приложение.",
+  "plugins.channels.surface.homeAppFailed": "Попробуйте ещё раз или подключите {provider} через своё приложение.",
   "plugins.channels.surface.anotherConnectionTitle": "Ещё одно подключение",
   "plugins.channels.surface.anotherConnectionDescription": "Второе подключение {apps}, например другой бот или рабочее пространство.",
   "plugins.channels.surface.anotherConnectionAction": "Добавить…",
@@ -939,5 +948,6 @@
   "plugins.channels.surface.bindingApprovalProfileUnavailable": "Профили подтверждения недоступны.",
   "plugins.channels.surface.bindingApprovalProfileChoose": "Выбрать профиль подтверждения",
   "plugins.channels.surface.bindingCreatePairingCompletedEnabled": "Беседа привязана и включена.",
-  "plugins.channels.surface.bindingCreatePairingReview": "Проверить беседу"
+  "plugins.channels.surface.bindingCreatePairingReview": "Проверить беседу",
+  "plugin.channels.description": "Связывает внешние беседы с сессиями и рабочими процессами Happier."
 }

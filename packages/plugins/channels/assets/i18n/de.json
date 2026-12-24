@@ -912,6 +912,15 @@
   "plugins.channels.surface.connectAppSheetSubtitle": "Wähle, wo man deine Sessions erreichen soll.",
   "plugins.channels.surface.connectAppContinue": "Weiter",
   "plugins.channels.surface.providerSetupDescriptionFirst": "Wähle, wo man deine Sessions erreichen soll. Jede sagt, was du zuerst brauchst.",
+  "plugins.channels.surface.ownAppTitle": "{provider}, eigene App",
+  "plugins.channels.surface.homeAppDescription": "Gib die App dieses Home in deinem Workspace frei. Nichts zu kopieren.",
+  "plugins.channels.surface.homeAppApproving": "Gib sie im geöffneten {provider}-Fenster frei. Dort geht es weiter.",
+  "plugins.channels.surface.homeAppFinishing": "{provider} wird fertiggestellt…",
+  "plugins.channels.surface.homeAppFailedTitle": "{provider} ist noch nicht verbunden",
+  "plugins.channels.surface.homeAppCancelled": "Der Vorgang wurde in {provider} abgebrochen. Es hat sich nichts geändert.",
+  "plugins.channels.surface.homeAppNeedsAlwaysOn": "Die App dieses Home benötigt Always-On. Du kannst {provider} weiterhin mit deiner eigenen App verbinden.",
+  "plugins.channels.surface.homeAppConflict": "Die Freigabe ist abgelaufen, oder jemand anderes auf diesem Home hat diesen Workspace bereits verbunden. Versuche es erneut oder nutze deine eigene App.",
+  "plugins.channels.surface.homeAppFailed": "Versuche es erneut oder verbinde {provider} mit deiner eigenen App.",
   "plugins.channels.surface.anotherConnectionTitle": "Weitere Verbindung",
   "plugins.channels.surface.anotherConnectionDescription": "Eine zweite {apps}-Verbindung, etwa ein weiterer Bot oder Workspace.",
   "plugins.channels.surface.anotherConnectionAction": "Hinzufügen…",
@@ -939,5 +948,6 @@
   "plugins.channels.surface.bindingApprovalProfileUnavailable": "Freigabeprofile sind nicht verfügbar.",
   "plugins.channels.surface.bindingApprovalProfileChoose": "Freigabeprofil auswählen",
   "plugins.channels.surface.bindingCreatePairingCompletedEnabled": "Unterhaltung gekoppelt und aktiviert.",
-  "plugins.channels.surface.bindingCreatePairingReview": "Unterhaltung prüfen"
+  "plugins.channels.surface.bindingCreatePairingReview": "Unterhaltung prüfen",
+  "plugin.channels.description": "Verbindet externe Unterhaltungen mit Sessions und Workflows in Happier."
 }

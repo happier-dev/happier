@@ -912,6 +912,15 @@
   "plugins.channels.surface.connectAppSheetSubtitle": "セッションに連絡できる場所を選んでください。",
   "plugins.channels.surface.connectAppContinue": "続ける",
   "plugins.channels.surface.providerSetupDescriptionFirst": "セッションに連絡できる場所を選んでください。それぞれ最初に必要なものを示しています。",
+  "plugins.channels.surface.ownAppTitle": "{provider}（自分のアプリ）",
+  "plugins.channels.surface.homeAppDescription": "この Home のアプリをワークスペースで承認します。コピーするものはありません。",
+  "plugins.channels.surface.homeAppApproving": "開いた {provider} のウィンドウで承認してください。続きはそちらで行います。",
+  "plugins.channels.surface.homeAppFinishing": "{provider} を仕上げています…",
+  "plugins.channels.surface.homeAppFailedTitle": "{provider} はまだ接続されていません",
+  "plugins.channels.surface.homeAppCancelled": "{provider} でキャンセルされました。変更はありません。",
+  "plugins.channels.surface.homeAppNeedsAlwaysOn": "この Home のアプリには Always-On が必要です。自分のアプリでも {provider} を接続できます。",
+  "plugins.channels.surface.homeAppConflict": "承認の期限が切れたか、この Home の別のユーザーがそのワークスペースをすでに接続しています。もう一度試すか、自分のアプリを使ってください。",
+  "plugins.channels.surface.homeAppFailed": "もう一度試すか、自分のアプリで {provider} を接続してください。",
   "plugins.channels.surface.anotherConnectionTitle": "別の接続",
   "plugins.channels.surface.anotherConnectionDescription": "{apps} の2つ目の接続（別のボットやワークスペースなど）。",
   "plugins.channels.surface.anotherConnectionAction": "追加…",
@@ -939,5 +948,6 @@
   "plugins.channels.surface.bindingApprovalProfileUnavailable": "承認プロファイルを利用できません。",
   "plugins.channels.surface.bindingApprovalProfileChoose": "承認プロファイルを選択",
   "plugins.channels.surface.bindingCreatePairingCompletedEnabled": "会話をペアリングして有効にしました。",
-  "plugins.channels.surface.bindingCreatePairingReview": "会話を確認"
+  "plugins.channels.surface.bindingCreatePairingReview": "会話を確認",
+  "plugin.channels.description": "外部の会話を Happier のセッションやワークフローにつなぎます。"
 }

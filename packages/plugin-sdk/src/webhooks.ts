@@ -45,6 +45,7 @@ export {
   DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1,
   GITHUB_APP_WEBHOOK_CONTRIBUTION_V1,
   SLACK_APP_WEBHOOK_CONTRIBUTION_V1,
+  SLACK_HOME_APP_INSTALLATION_V1,
 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 
 export type {

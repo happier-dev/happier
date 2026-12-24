@@ -3,6 +3,7 @@ import * as React from 'react';
 import { NotificationDestinationPicker } from './notificationDestinationPicker.js';
 import { BindingSelectionActions } from './bindingSelectionActions.js';
 import { ConnectionWaitingBanner, useConnectionWaiting, useUntakenWebhookMessages, type UntakenWebhookMessages } from './connectionWaiting.js';
+import { HomeChannelAppProgress } from './homeChannelApp.js';
 import { useExplicitFreshRereadAfterUnknownOutcome } from './useExplicitFreshRereadAfterUnknownOutcome.js';
 import {
   useConversationProviderDescriptionResolver,
@@ -100,7 +101,7 @@ import {
   type SessionStateReadV1,
   SetupSteps,
 } from '@happier-dev/plugin-ui';
-import type { PluginUiWaitingMachine } from '@happier-dev/plugin-ui/advanced';
+import { useHomeChannelApps, type PluginUiHomeChannelApps, type PluginUiWaitingMachine } from '@happier-dev/plugin-ui/advanced';
 import {
   usePluginUiDataClient,
   type PluginUiAccountCollectionForDefinition,
@@ -378,6 +379,7 @@ type ConnectionEndpointContinuation = Readonly<{
   endpointEnsureInput: PluginActionInputById['plugin.webhook.endpoint.ensure'];
 }>;
 type EndpointSetupPresentation = ConversationConnectionWebhookEndpointSetupRequiredResultV1;
+type AddedHomeChannelApp = Extract<PluginUiHomeChannelApps['progress'], Readonly<{ kind: 'added' }>>;
 type ProviderSetupFeedback =
   | 'ready'
   | 'requiresRemediation'
@@ -392,7 +394,7 @@ type ProviderSetupFeedback =
   | 'endpointEnsureOutcomeUnknown'
   | 'endpointEnsureFailed'
   | 'endpointSetupRequired'
-  | Readonly<{ kind: 'selectionRefused'; refusal: ProviderSelectionRefusal; operation: ProviderSetupOperation; phase: 'setup' | 'remediation' }>;
+  | Readonly<{ kind: 'selectionRefused'; refusal: ProviderSelectionRefusal; operation: ProviderSetupOperation; phase: 'setup' | 'remediation'; homeApp?: AddedHomeChannelApp }>;
 
 /**
  * The mounted host snapshot is the only provider-discovery owner. In
@@ -12814,17 +12816,48 @@ function ConnectionDeliveryResolutionControls(props: Readonly<{
   );
 }
 
+/** One way to connect a provider: with this Home's own app where it runs one, or with an app the person made. */
+type ProviderSetupChoice = Readonly<{ operation: ProviderSetupOperation; app: 'home' | 'own' | 'only' }>;
+
+function providerSetupChoices(
+  operations: readonly ProviderSetupOperation[],
+  homeAppPluginIds: readonly string[],
+): readonly ProviderSetupChoice[] {
+  return operations.flatMap((operation): readonly ProviderSetupChoice[] => (
+    homeAppPluginIds.includes(operation.contributor.pluginId)
+      ? [{ operation, app: 'home' }, { operation, app: 'own' }]
+      : [{ operation, app: 'only' }]
+  ));
+}
+
+function providerSetupChoiceKey(choice: ProviderSetupChoice): string {
+  return `${pluginUiTargetedContributionOperationKey(choice.operation)}${choice.app === 'home' ? ':home' : ''}`;
+}
+
+function useProviderSetupChoicePresentation(t: Translate) {
+  const resolveName = useConversationProviderDisplayNameResolver();
+  const resolveDescription = useConversationProviderDescriptionResolver();
+  return (choice: ProviderSetupChoice) => {
+    const { pluginId, contributionId } = choice.operation.contributor;
+    const provider = resolveName(pluginId) ?? t('plugins.channels.surface.providerFallback', 'Integration provider');
+    return {
+      title: choice.app === 'own' ? t('plugins.channels.surface.ownAppTitle', '{provider}, your own app', { provider }) : provider,
+      description: choice.app === 'home'
+        ? t('plugins.channels.surface.homeAppDescription', 'Approve this Home’s app in your workspace. Nothing to copy.')
+        : resolveDescription(pluginId),
+      testIdSuffix: `${pluginId}-${contributionId}${choice.app === 'home' ? '-home' : ''}`,
+    };
+  };
+}
+
 function ProviderSetupButton(props: Readonly<{
-  operation: ProviderSetupOperation;
+  choice: ProviderSetupChoice;
   busy: boolean;
   disabled: boolean;
-  onPress: (operation: ProviderSetupOperation) => Promise<void>;
+  onPress: (choice: ProviderSetupChoice) => Promise<void>;
   t: Translate;
 }>): React.ReactElement {
-  const providerDisplayName = useConversationProviderDisplayName(props.operation.contributor.pluginId)
-    ?? props.t('plugins.channels.surface.providerFallback', 'Integration provider');
-  const description = useConversationProviderDescriptionResolver()(props.operation.contributor.pluginId);
-  const testIdSuffix = `${props.operation.contributor.pluginId}-${props.operation.contributor.contributionId}`;
+  const { title: providerDisplayName, description, testIdSuffix } = useProviderSetupChoicePresentation(props.t)(props.choice);
   // An app not connected yet: its mark, name and what it needs first, with Connect at the row's end.
   return (
     <Item
@@ -12833,7 +12866,7 @@ function ProviderSetupButton(props: Readonly<{
       rowRole="catalogRow"
       icon={(
         <BrandMark
-          pluginId={props.operation.contributor.pluginId}
+          pluginId={props.choice.operation.contributor.pluginId}
           pixelSize={HAPPIER_COLLECTION_LIST_METRICS.catalogRow.identityMarkPx}
           externallyLabelled
           testID={`channels-provider-setup-brand-${testIdSuffix}`}
@@ -12848,7 +12881,7 @@ function ProviderSetupButton(props: Readonly<{
           accessibilityLabel={`${props.t('plugins.channels.surface.providerConnect', 'Connect')} ${providerDisplayName}`}
           busy={props.busy}
           disabled={props.disabled}
-          onPress={() => props.onPress(props.operation)}
+          onPress={() => props.onPress(props.choice)}
         />
       )}
     />
@@ -12861,26 +12894,24 @@ function ProviderSetupButton(props: Readonly<{
  */
 function ConnectAppSheet(props: Readonly<{
   open: boolean;
-  operations: readonly ProviderSetupOperation[];
+  choices: readonly ProviderSetupChoice[];
   onOpenChange: (open: boolean) => void;
-  onContinue: (operation: ProviderSetupOperation) => Promise<void>;
+  onContinue: (choice: ProviderSetupChoice) => Promise<void>;
   t: Translate;
 }>): React.ReactElement {
   const theme = usePluginTheme();
-  const resolveName = useConversationProviderDisplayNameResolver();
-  const resolveDescription = useConversationProviderDescriptionResolver();
+  const present = useProviderSetupChoicePresentation(props.t);
   const [chosenKey, setChosenKey] = React.useState<string | null>(null);
-  const keyOf = pluginUiTargetedContributionOperationKey;
-  const chosen = props.operations.find((operation) => keyOf(operation) === chosenKey) ?? props.operations[0];
-  const options = props.operations.map((operation) => {
-    const description = resolveDescription(operation.contributor.pluginId);
+  const keyOf = providerSetupChoiceKey;
+  const chosen = props.choices.find((choice) => keyOf(choice) === chosenKey) ?? props.choices[0];
+  const options = props.choices.map((choice) => {
+    const { title, description, testIdSuffix } = present(choice);
     return {
-      id: keyOf(operation),
-      title: resolveName(operation.contributor.pluginId)
-        ?? props.t('plugins.channels.surface.providerFallback', 'Integration provider'),
+      id: keyOf(choice),
+      title,
       ...(description === undefined ? {} : { description }),
-      leading: <BrandMark pluginId={operation.contributor.pluginId} size="small" externallyLabelled />,
-      testID: `channels-connect-app-${operation.contributor.pluginId}-${operation.contributor.contributionId}`,
+      leading: <BrandMark pluginId={choice.operation.contributor.pluginId} size="small" externallyLabelled />,
+      testID: `channels-connect-app-${testIdSuffix}`,
     };
   });
   return (
@@ -12964,6 +12995,7 @@ function ProviderSetupPicker(props: Readonly<{
   const hostApi = usePluginHostApi();
   const surface = useSurfaceContext();
   const { locale } = surface;
+  const homeApps = useHomeChannelApps();
   const resolveProviderDisplayName = useConversationProviderDisplayNameResolver();
   const prepareAction = useExecutePluginAction(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPrepare);
   const createAction = useExecutePluginAction(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionCreate);
@@ -13001,6 +13033,8 @@ function ProviderSetupPicker(props: Readonly<{
    */
   const selectedProviderSetupActionInputRef = React.useRef<SelectedProviderSetupActionInput | undefined>(undefined);
   const selectedProviderSetupLifetimeRef = React.useRef<AbortController | undefined>(undefined);
+  /** The approval of this Home's app the selected setup continues, used once by the connection it creates. */
+  const homeAppRef = React.useRef<AddedHomeChannelApp | undefined>(undefined);
   const retireSelectedProviderSetup = React.useCallback(() => {
     selectedProviderSetupLifetimeRef.current?.abort();
     selectedProviderSetupLifetimeRef.current = undefined;
@@ -13201,7 +13235,7 @@ function ProviderSetupPicker(props: Readonly<{
     }
   }, [prepareAction, props.signal, props.t, resolveProviderDisplayName]);
 
-  const selectProvider = React.useCallback(async (operation: ProviderSetupOperation) => {
+  const selectProvider = React.useCallback(async (operation: ProviderSetupOperation, homeApp?: AddedHomeChannelApp) => {
     if (props.signal.aborted
       || selectionPendingRef.current
       || remediationSelectionPendingRef.current
@@ -13215,10 +13249,14 @@ function ProviderSetupPicker(props: Readonly<{
     }
     const operationKey = pluginUiTargetedContributionOperationKey(operation);
     const currentProviderSetupDraft = providerSetupDraft;
-    const draft = currentProviderSetupDraft !== undefined && currentProviderSetupDraft.operationKey === operationKey
-      ? currentProviderSetupDraft.input
-      : undefined;
+    // An added Home app is the whole setup: the account it just connected, answered on the Home.
+    const draft = homeApp !== undefined
+      ? { credentialRef: homeApp.account, transport: 'durablePush' }
+      : currentProviderSetupDraft !== undefined && currentProviderSetupDraft.operationKey === operationKey
+        ? currentProviderSetupDraft.input
+        : undefined;
     selectionPendingRef.current = true;
+    homeAppRef.current = homeApp;
     if (mountedRef.current) {
       retireSelectedProviderSetup();
       setSelectionPending(true);
@@ -13242,7 +13280,7 @@ function ProviderSetupPicker(props: Readonly<{
         );
       } catch (error) {
         if (mountedRef.current && !props.signal.aborted) {
-          setFeedback({ kind: 'selectionRefused', refusal: providerSelectionRefusal(error), operation, phase: 'setup' });
+          setFeedback({ kind: 'selectionRefused', refusal: providerSelectionRefusal(error), operation, phase: 'setup', ...(homeApp ? { homeApp } : {}) });
         }
         if (selectedProviderSetupLifetimeRef.current === selectionLifetime) {
           retireSelectedProviderSetup();
@@ -13265,7 +13303,7 @@ function ProviderSetupPicker(props: Readonly<{
       // The generic selector excludes secret fields and separates the selected
       // Connected Account from its returned input. Keep that safe draft only
       // for the exact admitted contributor generation that supplied it.
-      setProviderSetupDraft({ operationKey, input: selection.input });
+      if (homeApp === undefined) setProviderSetupDraft({ operationKey, input: selection.input });
       await prepareSelectedProviderSetup(selectedActionInput);
     } finally {
       selectionPendingRef.current = false;
@@ -13479,6 +13517,14 @@ function ProviderSetupPicker(props: Readonly<{
       return false;
     };
 
+    const createInput = {
+      providerSelection: preparedConnection.providerSelection,
+      providerSetupInput: preparedConnection.providerSetupInput,
+      credentialRef: preparedConnection.credentialRef,
+      selectedTransport: preparedConnection.selectedTransport,
+      ...(homeAppRef.current === undefined ? {} : { installationAuthorizationRef: homeAppRef.current.installationAuthorizationRef }),
+    } as const;
+
     // A durable-push attempt that already ensured its endpoint continues that
     // exact attempt: the same core-minted ensure key rejoins the same generic
     // endpoint, and the continuation rejoins or creates under the same
@@ -13535,10 +13581,7 @@ function ProviderSetupPicker(props: Readonly<{
         createAction.reset();
       }
       const settled = await createAction.execute({
-        providerSelection: preparedConnection.providerSelection,
-        providerSetupInput: preparedConnection.providerSetupInput,
-        credentialRef: preparedConnection.credentialRef,
-        selectedTransport: preparedConnection.selectedTransport,
+        ...createInput,
         endpointContinuation: {
           connectionId: continuedDraft.connectionId,
           webhookEndpointId,
@@ -13565,12 +13608,6 @@ function ProviderSetupPicker(props: Readonly<{
       return;
     }
 
-    const createInput = {
-      providerSelection: preparedConnection.providerSelection,
-      providerSetupInput: preparedConnection.providerSetupInput,
-      credentialRef: preparedConnection.credentialRef,
-      selectedTransport: preparedConnection.selectedTransport,
-    } as const;
     const executionOptions = {
       signal: props.signal,
       selectedActionInput,
@@ -13693,6 +13730,28 @@ function ProviderSetupPicker(props: Readonly<{
     retireSelectedProviderSetup,
   ]);
 
+  // Back from the provider's approval: continue into the same review as any other setup.
+  React.useEffect(() => {
+    const { progress } = homeApps;
+    if (progress.kind !== 'added' || actionUnavailable) return;
+    const operation = operations.find((candidate) => candidate.contributor.pluginId === progress.pluginId);
+    if (operation === undefined) return;
+    homeApps.reset();
+    void selectProvider(operation, progress);
+  }, [actionUnavailable, homeApps, operations, selectProvider]);
+
+  const connectChoice = async (choice: ProviderSetupChoice) => {
+    if (choice.app === 'home') {
+      homeApps.add(choice.operation.contributor.pluginId);
+      return;
+    }
+    homeApps.reset();
+    await selectProvider(choice.operation);
+  };
+  const homeAppPluginId = homeApps.progress.kind === 'idle' ? undefined : homeApps.progress.pluginId;
+  const homeAppBusy = homeAppPluginId !== undefined
+    && homeApps.progress.kind !== 'approving' && homeApps.progress.kind !== 'failed';
+
   const connectedProviders = props.connectedProviderPluginIds;
   const connectedOperations = connectedProviders === undefined
     ? []
@@ -13760,19 +13819,18 @@ function ProviderSetupPicker(props: Readonly<{
           )
           : props.t('plugins.channels.surface.providerSetupDescription', 'Each says what you need first.')}
       >
-        {unconnectedOperations.map((operation) => {
-          const operationKey = pluginUiTargetedContributionOperationKey(operation);
-          return (
-            <ProviderSetupButton
-              key={operationKey}
-              operation={operation}
-              busy={selectionPending && activeOperationKey === operationKey}
-              disabled={actionUnavailable}
-              onPress={selectProvider}
-              t={props.t}
-            />
-          );
-        })}
+        {providerSetupChoices(unconnectedOperations, homeApps.pluginIds).map((choice) => (
+          <ProviderSetupButton
+            key={providerSetupChoiceKey(choice)}
+            choice={choice}
+            busy={choice.app === 'home'
+              ? homeAppBusy && homeAppPluginId === choice.operation.contributor.pluginId
+              : selectionPending && activeOperationKey === pluginUiTargetedContributionOperationKey(choice.operation)}
+            disabled={actionUnavailable || homeAppBusy}
+            onPress={connectChoice}
+            t={props.t}
+          />
+        ))}
         {connectedOperations.length === 0 || props.connectSheet === undefined ? null : (
           <Item
             title={props.t('plugins.channels.surface.anotherConnectionTitle', 'Another connection')}
@@ -13799,12 +13857,18 @@ function ProviderSetupPicker(props: Readonly<{
       {props.connectSheet === undefined ? null : (
         <ConnectAppSheet
           open={props.connectSheet.open}
-          operations={operations}
+          choices={providerSetupChoices(operations, homeApps.pluginIds)}
           onOpenChange={props.connectSheet.onOpenChange}
-          onContinue={selectProvider}
+          onContinue={connectChoice}
           t={props.t}
         />
       )}
+      <HomeChannelAppProgress
+        progress={homeApps.progress}
+        providerName={resolveProviderDisplayName(homeAppPluginId)
+          ?? props.t('plugins.channels.surface.providerFallback', 'Integration provider')}
+        t={props.t}
+      />
       {feedback === 'selectionUnavailable' || typeof feedback === 'object' ? (
         <ProviderSelectionRefusalState
           testIDPrefix="channels-provider-setup-selection"
@@ -13815,7 +13879,7 @@ function ProviderSetupPicker(props: Readonly<{
             'The available provider selection is no longer current. Refresh this page and try again.',
           )}
           onRetry={() => typeof feedback === 'object' && (feedback.phase === 'setup'
-            ? selectProvider(feedback.operation) : selectProviderRemediation())}
+            ? selectProvider(feedback.operation, feedback.homeApp) : selectProviderRemediation())}
           onRefresh={props.onRefresh}
           t={props.t}
         />

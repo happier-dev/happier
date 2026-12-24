@@ -1891,7 +1891,10 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
             const returned = new URL(callback.headers.location!);
             const replay = await app.inject({ method: "GET", url: callbackPath });
             if (provider === "slack") {
-                expect(replay.statusCode).toBe(403);
+                expect(replay.statusCode).toBe(302);
+                const refused = new URL(replay.headers.location!).searchParams;
+                expect(refused.get("error")).toBe("installation_conflict");
+                expect(refused.get("slackInstallation")).toBeNull();
                 expect(returned.href).not.toContain(slackBotToken);
                 const pending = returned.searchParams.get("slackInstallation");
                 expect(pending).toBeTruthy();
@@ -1952,8 +1955,11 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
         try {
             providerAuthorizes = false;
             const { callback: denied } = await authorize(other);
-            if (provider === "slack") expect(denied.statusCode).toBe(403);
-            else expect(new URL(denied.headers.location!).searchParams.get("installationAuthorizationRef")).toBeNull();
+            if (provider === "slack") {
+                const refused = new URL(denied.headers.location!).searchParams;
+                expect(refused.get("error")).toBeTruthy();
+                expect(refused.get("slackInstallation")).toBeNull();
+            } else expect(new URL(denied.headers.location!).searchParams.get("installationAuthorizationRef")).toBeNull();
             expect(await db.pluginWebhookEndpoint.count()).toBe(0);
             providerAuthorizes = true;
             const ownerProof = await issueProof(owner);

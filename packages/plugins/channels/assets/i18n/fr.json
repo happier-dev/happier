@@ -912,6 +912,15 @@
   "plugins.channels.surface.connectAppSheetSubtitle": "Choisissez où l’on peut joindre vos sessions.",
   "plugins.channels.surface.connectAppContinue": "Continuer",
   "plugins.channels.surface.providerSetupDescriptionFirst": "Choisissez où l’on peut joindre vos sessions. Chacune indique ce qu’il vous faut d’abord.",
+  "plugins.channels.surface.ownAppTitle": "{provider}, votre propre app",
+  "plugins.channels.surface.homeAppDescription": "Approuvez l’app de ce Home dans votre espace de travail. Rien à copier.",
+  "plugins.channels.surface.homeAppApproving": "Approuvez-la dans la fenêtre {provider} qui s’est ouverte. Vous continuerez là-bas.",
+  "plugins.channels.surface.homeAppFinishing": "Finalisation de {provider}…",
+  "plugins.channels.surface.homeAppFailedTitle": "{provider} n’est pas encore connecté",
+  "plugins.channels.surface.homeAppCancelled": "L’opération a été annulée dans {provider}. Rien n’a changé.",
+  "plugins.channels.surface.homeAppNeedsAlwaysOn": "L’app de ce Home nécessite Always-On. Vous pouvez toujours connecter {provider} avec votre propre app.",
+  "plugins.channels.surface.homeAppConflict": "L’approbation a expiré, ou quelqu’un d’autre sur ce Home a déjà connecté cet espace de travail. Réessayez ou utilisez votre propre app.",
+  "plugins.channels.surface.homeAppFailed": "Réessayez ou connectez {provider} avec votre propre app.",
   "plugins.channels.surface.anotherConnectionTitle": "Autre connexion",
   "plugins.channels.surface.anotherConnectionDescription": "Une deuxième connexion {apps}, comme un autre bot ou espace de travail.",
   "plugins.channels.surface.anotherConnectionAction": "Ajouter…",
@@ -939,5 +948,6 @@
   "plugins.channels.surface.bindingApprovalProfileUnavailable": "Les profils d’approbation sont indisponibles.",
   "plugins.channels.surface.bindingApprovalProfileChoose": "Choisir un profil d’approbation",
   "plugins.channels.surface.bindingCreatePairingCompletedEnabled": "Conversation associée et activée.",
-  "plugins.channels.surface.bindingCreatePairingReview": "Vérifier la conversation"
+  "plugins.channels.surface.bindingCreatePairingReview": "Vérifier la conversation",
+  "plugin.channels.description": "Relie des conversations externes aux sessions et flux de travail Happier."
 }

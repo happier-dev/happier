@@ -51,6 +51,25 @@ describe("plugins server feature resolver", () => {
         expect(readServerEnabledBit(enabled, "plugins.webhooks")).toBe(true);
     });
 
+    it("offers this Home's own Slack app only once it is fully set up and webhooks are on", () => {
+        const configured = {
+            HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1",
+            HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test",
+            HAPPIER_ALWAYS_ON_SLACK_APP_ID: "A1", HAPPIER_ALWAYS_ON_SLACK_CLIENT_ID: "client",
+            HAPPIER_ALWAYS_ON_SLACK_CLIENT_SECRET: "private-value", HAPPIER_ALWAYS_ON_SLACK_BOT_SCOPES: "chat:write",
+            HAPPIER_ALWAYS_ON_SLACK_WEBHOOK_ROUTE_ID: "route",
+        };
+        const read = (env: Record<string, string>) => {
+            const payload = resolveServerFeaturePayload(env as NodeJS.ProcessEnv, serverFeatureRegistry);
+            expect(JSON.stringify(payload)).not.toContain("private-value");
+            return payload.capabilities.plugins?.homeChannelApps;
+        };
+        expect(read(configured)).toEqual(["happier.channel.slack"]);
+        const { HAPPIER_ALWAYS_ON_SLACK_CLIENT_SECRET: _missing, ...incomplete } = configured;
+        expect(read(incomplete)).toBeUndefined();
+        expect(read({ ...configured, HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "0" })).toBeUndefined();
+    });
+
     it("keeps Account UI artifact hosting disabled until an operator configures coherent limits", () => {
         const defaulted = resolvePluginsFeature({} as NodeJS.ProcessEnv);
         expect(defaulted.capabilities).toMatchObject({

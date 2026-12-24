@@ -92,6 +92,12 @@ import {
     consumePendingIdentityProviderTest,
     recordIdentityProviderTestReturn,
 } from '@/components/settings/home/identity/identityProviderTestReturn';
+import {
+    HOME_CHANNEL_APP_RETURN_PARAM,
+    HOME_CHANNEL_APPS_PAGE_HREF,
+    readHomeChannelAppReturnParams,
+    recordHomeChannelAppReturn,
+} from '@/components/plugins/homeChannelApps/homeChannelAppReturn';
 import { consumePendingGitHubAppManifestSetup, consumePendingGitHubAppVerification } from '@/components/settings/home/githubApps/githubAppOAuthReturn';
 import { homeAdministrationGitHubAppPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
 import { teamGitHubAppPath } from '@/components/settings/teams/teamsRoutes';
@@ -385,6 +391,7 @@ function OAuthProviderReturnBody() {
     const resolvedInstallationId = paramString(params, 'installationId');
     const resolvedManifestCreated = paramString(params, 'created');
     const resolvedCredentialTarget = paramString(params, 'credentialTarget');
+    const resolvedChannelInstallation = paramString(params, HOME_CHANNEL_APP_RETURN_PARAM);
     const resolvedEndpointUrl =
         paramString(params, 'endpointUrl')
         ?? paramString(params, 'endpoint');
@@ -1272,6 +1279,15 @@ function OAuthProviderReturnBody() {
                 : await TokenStorage.getPendingExternalConnect();
             const boundConnect = pendingConnect?.provider === providerId ? pendingConnect : null;
             const connectReturnTo = normalizeInternalReturnPath(boundConnect?.returnTo) ?? '/settings/account';
+            const channelAppReturn = flow === 'connect'
+                ? readHomeChannelAppReturnParams(providerId, resolvedChannelInstallation, error) : null;
+            if (channelAppReturn) {
+                // The page that connects channels finishes it, as the Account that asked for it.
+                await TokenStorage.clearPendingExternalConnect();
+                recordHomeChannelAppReturn(channelAppReturn);
+                safeReplace(boundConnect ? connectReturnTo : HOME_CHANNEL_APPS_PAGE_HREF);
+                return;
+            }
             const startCustody = flow === 'auth'
                 ? pendingAuthStateForFlow?.serverMismatch ? null : pendingAuthStateForFlow?.value
                 : boundConnect;
@@ -1816,6 +1832,7 @@ function OAuthProviderReturnBody() {
         resolvedPurpose,
         resolvedResultHandle,
         resolvedCredentialTarget,
+        resolvedChannelInstallation,
         resolvedEndpointUrl,
         resolvedEndpointIdentity,
         resolvedCanonicalServerUrl,

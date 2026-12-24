@@ -255,8 +255,21 @@ channel at it.
 | --- | --- | --- |
 | Discord | `discord-bot-credential` | Discord REST plus a persistent gateway worker |
 | Telegram | `telegram-bot-credential` | The Telegram bot API |
+| Slack | `slack-credentials` | Socket Mode, or Slack events delivered to your Home for a public Home address or the Home's own app |
 | GitHub | `github-connected-account` | Checkpointed REST polling, or a signed webhook for a Team GitHub App on a Home where App mode is enabled |
 | Email | `email-mailbox` | IMAP over TLS and SMTP submission through an Email IMAP + SMTP Connected Account |
+
+**Slack without copying a token.** In unreleased 0.3 development source, a Home
+whose operator runs a Slack app offers two rows under **Connect an app**:
+
+- **Slack** adds the Home's own app. Choose it, approve the app in the Slack
+  window that opens, then check the review and select **Create connection**.
+  Happier keeps the workspace's bot token as your own Connected Account. The
+  approval belongs to the Account that asked for it, and a workspace already
+  connected by someone else on that Home is refused. The Home may need Always-On.
+- **Slack, your own app** keeps the usual path with an app you created.
+
+Homes without their own app show only the usual path.
 
 Each provider also checks provider-side permissions at setup, so a credential
 that authenticates but cannot actually reach the conversation is refused there

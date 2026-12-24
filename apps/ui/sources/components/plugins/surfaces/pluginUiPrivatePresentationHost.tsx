@@ -35,6 +35,7 @@ import { useScmFileViewed } from '@/components/sessions/files/comparison/useScmF
 import { useSetting } from '@/sync/store/settingsReadHooks';
 import { usePluginUiPeopleDirectory } from './usePluginUiPeopleDirectory';
 import { useWaitingMachine } from '@/components/settings/machines/managed/useWaitingMachine';
+import { useHomeChannelApps } from '@/components/plugins/homeChannelApps/useHomeChannelApps';
 import { useResourceGrantGroupDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
 import { createDatabaseActivityController } from '@/hooks/databases/activityController';
 import { useWorktreeDatabaseTargetChanges } from '@/hooks/databases/useWorktreeDatabaseTargetChanges';
@@ -808,6 +809,7 @@ export type PluginUiPrivatePresentationHost = Readonly<
         renderActionFailureRecovery?: PluginUiPresentationHost['renderActionFailureRecovery'];
         subscribeProjectRepositoryCatalog?: PluginUiPresentationHost['subscribeProjectRepositoryCatalog'];
         useWaitingMachine: NonNullable<PluginUiPresentationHost['useWaitingMachine']>;
+        useHomeChannelApps: NonNullable<PluginUiPresentationHost['useHomeChannelApps']>;
         useProjectFolderAudienceGroupNames: NonNullable<PluginUiPresentationHost['useProjectFolderAudienceGroupNames']>;
         renderActionPropertyList?: PluginUiPresentationHost['renderActionPropertyList'];
         renderActionIconButton?: PluginUiPresentationHost['renderActionIconButton'];
@@ -1004,6 +1006,10 @@ export function createPluginUiPrivatePresentationHost(
         },
         useWaitingMachine(machineId) {
             return useWaitingMachine(lifetime?.scope.serverId ?? null, machineId);
+        },
+        useHomeChannelApps() {
+            const target = automations?.context?.externalActionTarget;
+            return useHomeChannelApps(lifetime ?? null, target?.kind === 'machine' ? target.machineId : null);
         },
         ...(options?.readMachineResourceRecovery ? { readMachineResourceRecovery: options.readMachineResourceRecovery } : {}),
         ...(options?.renderActionFailureRecovery ? { renderActionFailureRecovery: options.renderActionFailureRecovery } : {}),
