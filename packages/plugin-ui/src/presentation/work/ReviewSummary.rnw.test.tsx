@@ -110,3 +110,14 @@ it('says on the title line which revision was reviewed, the sha in the code face
     expect(revision.textContent).toBe('at 9c1e4b2');
   } finally { mounted.unmount(); }
 });
+
+it('leaves findings somebody else decides out of what the reader has to do', () => {
+  const words = { running: 'Running', failed: 'Failed', noFindings: 'Nothing to fix', allDecided: 'All decided', waitingForRequiredPerson: 'Waiting',
+    partialNoFindings: 'No findings yet', requestedFromYou: 'Review requested from you', toDecide: (count: number) => `${count} to decide` };
+  const review = { state: 'completed', counts: { total: 2, needsDecision: 1 } };
+  const glance = (needsYou: { requestedVerdict: boolean; pendingDecisions: boolean }) =>
+    authorBarrel.projectHappierReviewGlance(undefined, { ...review, needsYou }, words);
+  expect(glance({ requestedVerdict: true, pendingDecisions: false })).toMatchObject({ sentence: words.requestedFromYou, tone: 'attention' });
+  expect(glance({ requestedVerdict: false, pendingDecisions: false })).toMatchObject({ sentence: '1 to decide', tone: 'quiet' });
+  expect(glance({ requestedVerdict: true, pendingDecisions: true })).toMatchObject({ sentence: '1 to decide', tone: 'attention' });
+});

@@ -27,16 +27,18 @@ export type HappierReviewGlance = Readonly<{
   live?: true;
 }>;
 
-type ReviewAttention = Readonly<{ requestedVerdict: boolean; waitingForRequiredPerson?: true }>;
+type ReviewAttention = Readonly<{ requestedVerdict: boolean; /** Findings this reader may decide; when known, others' are not theirs to do. */ pendingDecisions?: boolean; waitingForRequiredPerson?: true }>;
 
 /** The Review row's single fact, shared by collection rows and both native and plugin glances. */
 function projectHappierReviewFact(
   review: Readonly<{ state: string; counts: Readonly<{ total: number; needsDecision: number }>; needsYou?: ReviewAttention }>,
   words: Readonly<{ noFindings: string; partialNoFindings: string; allDecided: string; requestedFromYou: string; waitingForRequiredPerson: string; toDecide: (count: number) => string }>,
 ): Readonly<{ label: string; tone: 'attention' | 'secondary' }> | null {
-  if (review.counts.needsDecision > 0) return { label: words.toDecide(review.counts.needsDecision), tone: 'attention' };
+  const toDecide = review.counts.needsDecision;
+  if (toDecide > 0 && review.needsYou?.pendingDecisions !== false) return { label: words.toDecide(toDecide), tone: 'attention' };
   if (review.needsYou?.requestedVerdict) return { label: words.requestedFromYou, tone: 'attention' };
   if (review.state !== 'completed' && review.state !== 'partial') return null;
+  if (toDecide > 0) return { label: words.toDecide(toDecide), tone: 'secondary' };
   // Not done yet, but nothing for this reader to do: quiet.
   if (review.needsYou?.waitingForRequiredPerson) return { label: words.waitingForRequiredPerson, tone: 'secondary' };
   if (review.state === 'partial' && review.counts.total === 0) return { label: words.partialNoFindings, tone: 'secondary' };

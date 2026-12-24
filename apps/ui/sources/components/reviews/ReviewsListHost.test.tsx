@@ -101,7 +101,7 @@ describe('reviewRowFact', () => {
             pendingDecisions: false, canSubmitVerdict: false, ...needsYou }, ...patch,
     }) as ReviewListResponseV1['items'][number];
     it('says one fact: what needs the person, else how the Review came out, and nothing while running', () => {
-        expect(reviewRowFact(row({ counts: { total: 3, needsDecision: 2 } }))).toEqual(
+        expect(reviewRowFact(row({ counts: { total: 3, needsDecision: 2 } }, { needsYou: true, pendingDecisions: true }))).toEqual(
             { label: t('reviewWalkthrough.detail.glanceToDecide', { count: 2 }), tone: 'attention' });
         expect(reviewRowFact(row({}, { needsYou: true, requestedVerdict: true }))).toEqual(
             { label: t('reviewWalkthrough.detail.requestedFromYou'), tone: 'attention' });
