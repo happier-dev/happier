@@ -20,6 +20,7 @@ import { ActionIdSchema } from '../actions/actionIds.js';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '../actions/actionCatalog.js';
 import { projectDiscussionModelParticipantLaunchV1 } from '../discussions/modelParticipantLaunch.js';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '../teams/credentials/resourceV1.js';
+import { StoredContentEnvelopeV1Schema } from '../automations/automationStoredContentEnvelopeV1.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
 import { sessionModelSelectionV2TeamBindingIntent } from '../providers/selection/v2.js';
 
@@ -114,6 +115,8 @@ describe('accepted Workflow selection bindings', () => {
     const admitted = await materialize(request);
     if (!admitted.ok) throw new Error(JSON.stringify(admitted.error));
     expect(admitted.snapshot.inputs.reviewInput).toMatchObject({ reviewers: [reviewer] });
+    // A plaintext Account stores the snapshot as it is, so an unset choice can't stay in it as undefined.
+    expect(StoredContentEnvelopeV1Schema.safeParse({ t: 'plain', v: admitted.snapshot }).error?.issues.map(issue => issue.path.join('/'))).toBeUndefined();
     const leaf = admitted.snapshot.materializedLeaves.find(candidate => candidate.blockId === 'step-1-reviewer-1');
     expect(leaf).toMatchObject({ selection: { permissionMode: 'read-only' }, participantBindings: { selections: [{
       value: reviewer,

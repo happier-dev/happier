@@ -8,7 +8,7 @@ import type { AgentExecutionTargetV1 } from '../agents/executionTargetV1.js';
 import { capturePresetSecretBindingsV1, type AdmittedPresetSecretBindingsV1, type SecretReferenceOverlayV1 } from '../profiles/secretReferenceOverlayV1.js';
 import type { AgentStartAdmissionV1, AgentStartRefusalV1, AgentStartRequestV1, MaterializedWorkflowLeafV1, Unresolved } from '../account/settings/admitAgentStartV1.js';
 import { isAgentStartActionV1, projectActionWorkflowSelectionInputV1, projectAgentStartSelectionV1, resolveActionAgentStartRequestsV1 } from '../actions/executor/agentStartAdmission.js';
-import { sameStrictJsonValue, type JsonValue } from '../json/strictJsonValue.js';
+import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../json/strictJsonValue.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { WorkspaceAddressV1Schema } from '../workspaces/workspaceRefV1.js';
 import type { ActionCaller } from '../actions/executor/types.js';
@@ -1171,7 +1171,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
                     initialTriggers = mergeSessionStartAutomationsV1(undefined, undefined, role?.automations);
                   }
                 }
-                const effectiveLaunch = SessionSpawnNewSelectionV2Schema.safeParse(projected);
+                // A plaintext Account stores the snapshot as it is, so an unset choice leaves no undefined member.
+                const effectiveLaunch = SessionSpawnNewSelectionV2Schema.safeParse(projectNativeJsonValueForTransport(projected));
                 if (!effectiveLaunch.success) return invalidInput(leaf.id);
                 const participant = { kind: 'model' as const, launch: effectiveLaunch.data };
                 if (accepted && !sameStrictJsonValue(accepted.participant, participant)) return invalidInput(leaf.id);
