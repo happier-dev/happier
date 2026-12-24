@@ -432,7 +432,8 @@ it.each([
             await vi.waitFor(async () => expect(await task.rows()).toMatchObject([{ deliveryStatus: { status: 'delivering' } }]));
         }
         await task.fixture.bridge!.stop(task.runId);
-        await vi.waitFor(() => expect(task.readRun()).toMatchObject({ status: 'cancelled' }), { timeout: 30_000 });
+        // The Agent had finished its answer before the cut that comes while the Home hands the message out.
+        await vi.waitFor(() => expect(task.readRun()).toMatchObject({ status: when ? 'succeeded' : 'cancelled' }), { timeout: 30_000 });
         reconnect();
         await vi.waitFor(async () => expect(await task.rows()).toMatchObject([{ localId: 'also check the links',
             deliveryStatus: { status: 'blocked', reason: 'session_input_target_unavailable' } }]), { timeout: 90_000 });

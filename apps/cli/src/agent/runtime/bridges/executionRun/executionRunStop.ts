@@ -59,7 +59,14 @@ export async function stopExecutionRun(args: Readonly<{
   const stopOwnedProcesses = (controller?: ExecutionRunController) => controller
     ? requestExecutionRunOwnedProcessStop({ runId: args.runId, controller, controllers: args.controllers })
     : undefined;
-  if (ctrl?.kind === 'backend') endExecutionRunHomeDeliveryWait(ctrl);
+  if (ctrl?.kind === 'backend') {
+    endExecutionRunHomeDeliveryWait(ctrl);
+    if (ctrl.finishedAnswer) {
+      // The Agent is done: the Run ends with its answer, not as cancelled.
+      ctrl.heldChildJobs?.close();
+      await ctrl.finishedAnswer.settled.promise;
+    }
+  }
   const waitingForHost = args.runs.get(args.runId)?.status === 'running'
     && ctrl?.kind === 'backend' && ctrl.hostWorkPending && !ctrl.turnInFlight && ctrl.lastInputTurn?.state === 'completed';
   if (waitingForHost) {

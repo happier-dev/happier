@@ -758,7 +758,7 @@ async function reconcileRetainedExecutionRunRecordInternal(
           ioMode: run.ioMode, status: run.status, startedAtMs: run.startedAtMs,
           ...(requestedConfiguration ? { requestedConfiguration } : {}),
           ...(resolvedSelection ? { resolvedSelection } : {}),
-          updatedAtMs: params.nowMs, finishedAtMs: params.nowMs, errorCode: 'execution_run_host_lost',
+          updatedAtMs: params.nowMs, finishedAtMs: run.finishedAtMs ?? params.nowMs, ...(run.error ? { errorCode: run.error.code } : {}),
         });
         onDirectoryMutated?.();
       }

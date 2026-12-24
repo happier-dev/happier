@@ -54,7 +54,7 @@ function readExecutionRunMarkerResultSizeBytes(value: unknown): number | undefin
   return Buffer.byteLength(serialized, 'utf8');
 }
 
-function isRecordOutput(value: unknown): value is Readonly<Record<string, unknown>> {
+export function isRecordOutput(value: unknown): value is Readonly<Record<string, unknown>> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
@@ -62,7 +62,7 @@ function isRecordOutput(value: unknown): value is Readonly<Record<string, unknow
  * The Run envelope's prose is its `summary`. Its `error` was projected by `projectExecutionRunError`
  * (or read through `readExecutionRunErrorMessage`), which already masked the message once.
  */
-function redactTerminalProse<T extends Readonly<{ summary?: unknown }>>(value: T): T {
+export function redactTerminalProse<T extends Readonly<{ summary?: unknown }>>(value: T): T {
   if (typeof value.summary !== 'string') return value;
   const summary = redactTranscriptSecrets(value.summary);
   return summary === value.summary ? value : { ...value, summary };

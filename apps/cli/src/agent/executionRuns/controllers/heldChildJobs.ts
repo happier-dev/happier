@@ -94,6 +94,8 @@ export function createExecutionRunHeldChildJobs(occurrenceId: string) {
 
     return {
         prepareEnvironment: () => (environment ??= open()),
+        /** A job still works, or its end was not told to the Agent yet: the Run goes on with another turn. */
+        hasUnfinished: () => [...jobs.values()].some(job => job !== 'delivered'),
         async nextTerminal(): Promise<HeldChildJobTerminal | null> {
             while (!closed) {
                 let pending = false;

@@ -170,7 +170,7 @@ import { enqueueExecutionRunMarkerWrite, writeExecutionRunActivityMarker, type E
 import type { ExecutionRunHostBridgeContract, ExecutionRunIngressStartParams, ExecutionRunRequestedStartParams, ExecutionRunTaskCallerConstraints } from './executionRunBridgeContract';
 import { resolveExecutionRunRequester, readExecutionRunWorkAuthority } from './takeExecutionRunInput';
 import type { ExecutionRunRequestedBy } from './executionRunTypes';
-import type { RetainedExecutionRunRecord } from './retainedState';
+import { EXECUTION_RUN_HOST_LOSS_OCCURRENCE_PREFIX, type RetainedExecutionRunRecord } from './retainedState';
 import { areExecutionRunBackendTargetsEqual, matchesExecutionRunLegacyBackendId, resolveExecutionRunRuntimeBackendId, resolveExecutionRunRuntimeBackendTarget } from './backendTargets';
 import {
   bindExecutionRunInputPermissionStore,
@@ -1379,7 +1379,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const transcriptSettled = options && 'transcriptSettled' in options ? options.transcriptSettled : null;
     if (transcriptSettled && controller !== transcriptSettled) return;
     const alreadyRetained = options && 'alreadyRetained' in options;
-    const state = transcriptSettled || alreadyRetained ? null : this.captureRetainedState(runId);
+    const state = transcriptSettled || alreadyRetained ? null : this.captureCheckpoint(runId);
     const waiting = this.waitingCheckpoints.get(runId);
     if (state && waiting) waiting.state = state;
     else if (state) {
@@ -1452,7 +1452,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     nowMs: number,
     opts?: ExecutionRunActivityMarkerOptions,
   ): Promise<void> {
-    const state = opts?.force === true ? this.captureRetainedState(runId) : null;
+    const state = opts?.force === true ? this.captureCheckpoint(runId) : null;
     await writeExecutionRunActivityMarker({
       runId,
       nowMs,
@@ -2494,6 +2494,16 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     };
   }
 
+  /**
+   * What the retained record stores: a running one-shot Run carries its finished answer there, with `finishedAtMs`.
+   * The marker and the public state don't get it, because their readers take that time as the end of the Run.
+   */
+  private captureCheckpoint(runId: string): ExecutionRunState | null {
+    const run = this.captureRetainedState(runId);
+    const controller = this.controllers.get(runId);
+    return run?.status === 'running' && controller?.kind === 'backend' ? { ...run, ...controller.finishedAnswer?.state } : run;
+  }
+
   /** Corpus recovery for inventory and consumers that need more than one Run. */
   async recoverRetainedRuns(): Promise<void> {
     if (!this.retainedRunRecovery) {
@@ -3030,7 +3040,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   private async publishMissedResults(sessionId: string): Promise<void> {
     for (const run of [...this.runs.values()]) {
       if (run.sessionId !== sessionId || run.status === 'running' || !run.terminalOccurrenceId
-        || run.error?.code !== 'execution_run_host_lost' && !isExecutionRunTranscriptCustodyError(run.error)
+        || !run.terminalOccurrenceId.startsWith(EXECUTION_RUN_HOST_LOSS_OCCURRENCE_PREFIX) && !isExecutionRunTranscriptCustodyError(run.error)
         || !shouldPublishExecutionRunTranscriptMarker(resolveExecutionRunIntentProfile(run.intent), {
           sessionId, launchOrigin: run.launch?.launchOrigin, intent: run.intent, promoted: run.promoted,
         })) continue;
@@ -4980,7 +4990,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       await this.sendAcp(this.parentProvider, buildExecutionRunTranscriptCall({ ...run, promoted: true }));
       // Finish can settle while the call enters custody. Whoever observes the
       // terminal state and promotion first owns the one result publication.
-      const current = this.captureRetainedState(runId)!;
+      const current = this.captureCheckpoint(runId)!;
       if (current.status !== 'running') {
         await this.sendAcp(this.parentProvider, buildRetainedExecutionRunTranscriptResult(current), {
           localId: current.terminalOccurrenceId ?? `${current.callId}:result`,

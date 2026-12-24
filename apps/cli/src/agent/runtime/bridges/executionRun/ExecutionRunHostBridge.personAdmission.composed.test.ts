@@ -11,6 +11,8 @@ vi.mock('node:fs', async importOriginal => {
 
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { gcExecutionRunMarkers, readExecutionRunMarker, reconcileRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
+import { reattestRunningExecutionRunConnectedServices } from '@/daemon/connectedServices/runs/rehydrateExecutionRunTargets';
 import { withSessionInputRequestV1, type SessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 import { NON_BYPASSING_SESSION_PERMISSION_MODES } from '@happier-dev/protocol/runtime/permissionIntentV1';
@@ -553,5 +555,117 @@ it.each([
                 expect(terminalRows()).toHaveLength(1);
             }
         } finally { homeAnswers.resolve(); wire.mockRestore(); }
+    } });
+});
+
+it.each(['daemon end', 'Stop', 'Stop after an answered message'] as const)('keeps the finished answer of a one-task Run when Home went silent just before it ($0)', { timeout: 75_000 }, async end => {
+    const transcript: unknown[] = [];
+    await withAdmittedSessionRun({ parentRuntime: true, directOwner: true, observeLiveTranscript: () => {},
+        verifiedRunPendingSender: 'authenticatedAccount',
+        observeTranscriptObservation: row => transcript.push(row), run: async fixture => {
+        const native = createNativeSessionBoundary();
+        fixture.nativeOpen.mockImplementation(native.open);
+        const homeAnswers = Promise.withResolvers<void>();
+        let homeIsSilent = false;
+        const unanswered: string[] = [];
+        // The connection stays open and nothing is refused; Home only stops answering.
+        const send = Socket.prototype.emitWithAck;
+        const wire = vi.spyOn(Socket.prototype, 'emitWithAck').mockImplementation(async function (this: Socket, event, ...args) {
+            if (homeIsSilent) { unanswered.push(event); await homeAnswers.promise; }
+            return await send.call(this, event, ...args);
+        });
+        const { bridge } = admittedRunActions(fixture);
+        const { runId } = await fixture.start({ instructions: 'Begin.', intent: 'delegate', permissionMode: 'read_only',
+            retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'streaming' });
+        try {
+            await vi.waitFor(() => expect(native.inputs).toHaveLength(1), { timeout: 30_000 });
+            if (end === 'Stop after an answered message') {
+                // This answer also belongs to a sender, so its own row and the end of the turn are stored too.
+                await enqueuePersonMessage(fixture, runId, 'one more thing');
+                native.complete(JSON.stringify({ summary: 'First answer.', deliverables: [] }));
+                await vi.waitFor(() => expect(native.inputs).toHaveLength(2), { timeout: 30_000 });
+            }
+            homeIsSilent = true;
+            native.complete(JSON.stringify({ summary: 'Finished while Home was silent.', deliverables: [] }));
+            await vi.waitFor(() => expect(unanswered).not.toEqual([]), { timeout: 15_000 });
+            await new Promise(resolve => { setTimeout(resolve, 1_000); });
+            expect(bridge.getPublic(runId)?.status).toBe('running');
+
+            const ended = end === 'daemon end' ? bridge.dispose() : bridge.stop(runId);
+            const outcome = await Promise.race([ended.then(() => 'ended'),
+                new Promise(resolve => { setTimeout(resolve, 10_000, 'still waiting for Home'); })]);
+            expect({ outcome, unanswered }).toMatchObject({ outcome: 'ended' });
+            expect(bridge.getPublic(runId)?.status).toBe('succeeded');
+            expect((await readRetainedExecutionRunRecord(runId))?.state).toMatchObject({
+                status: 'succeeded', summary: 'Finished while Home was silent.' });
+
+            homeIsSilent = false;
+            homeAnswers.resolve();
+            await vi.waitFor(() => expect(transcript.filter(row => JSON.stringify(row).includes('tool-result'))).toHaveLength(1), { timeout: 15_000 });
+            expect(JSON.stringify(transcript)).toContain('Finished while Home was silent.');
+            expect(JSON.stringify(transcript)).not.toContain('Cancelled');
+        } finally { homeIsSilent = false; homeAnswers.resolve(); wire.mockRestore(); }
+    } });
+});
+
+it.each(['nothing waits', 'a message waits'] as const)('ends a one-task Run by its finished answer when its host was killed while Home was silent ($0)', { timeout: 75_000 }, async waiting => {
+    await withAdmittedSessionRun({ parentRuntime: true, directOwner: true, verifiedRunPendingSender: 'authenticatedAccount', run: async fixture => {
+        const native = createNativeSessionBoundary();
+        fixture.nativeOpen.mockImplementation(native.open);
+        const homeAnswers = Promise.withResolvers<void>();
+        let homeIsSilent = false;
+        const send = Socket.prototype.emitWithAck;
+        const wire = vi.spyOn(Socket.prototype, 'emitWithAck').mockImplementation(async function (this: Socket, event, ...args) {
+            if (homeIsSilent) await homeAnswers.promise;
+            return await send.call(this, event, ...args);
+        });
+        const { bridge } = admittedRunActions(fixture);
+        // The process is this test's own; only its supervision is told that the host is gone.
+        const findAfterHostWasKilled = () => reconcileRetainedExecutionRunRecord(runId, { nowMs: Date.now(), isPidAlive: () => false });
+        const { runId } = await fixture.start({ instructions: 'Begin.', intent: 'delegate', permissionMode: 'read_only',
+            retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'streaming' });
+        try {
+            await vi.waitFor(() => expect(native.inputs).toHaveLength(1), { timeout: 30_000 });
+            homeIsSilent = true;
+            if (waiting === 'a message waits') await enqueuePersonMessage(fixture, runId, 'one more thing');
+            native.complete(JSON.stringify({ summary: 'Finished while Home was silent.', deliverables: [] }));
+            await vi.waitFor(async () => expect((await readRetainedExecutionRunRecord(runId))?.state).toMatchObject({
+                status: 'running', finishedAtMs: expect.any(Number) }), { timeout: 15_000 });
+            if (waiting === 'nothing waits') {
+                const found = await findAfterHostWasKilled();
+                expect(found).toMatchObject({ state: { status: 'succeeded', summary: 'Finished while Home was silent.',
+                    latestToolResult: { status: 'succeeded', summary: 'Finished while Home was silent.' } } });
+                expect((found as { state: object }).state).not.toHaveProperty('error');
+                return;
+            }
+            // The Run itself still runs, for its marker and for everybody who looks at it.
+            expect((await readExecutionRunMarker(runId))?.status).toBe('running');
+            expect(await readExecutionRunMarker(runId)).not.toHaveProperty('finishedAtMs');
+            expect(bridge.getPublic(runId)?.status).toBe('running');
+            expect(bridge.getPublic(runId)).not.toHaveProperty('finishedAtMs');
+            homeIsSilent = false;
+            homeAnswers.resolve();
+            // The message is still taken, and from then on the first answer is no longer what the Run ends with.
+            await vi.waitFor(() => expect(native.inputs).toHaveLength(2), { timeout: 30_000 });
+            await vi.waitFor(async () => expect((await readRetainedExecutionRunRecord(runId))?.state.finishedAtMs).toBeUndefined());
+            // A restarted daemon sweeps the markers and then gives the Run its accounts back.
+            expect(await gcExecutionRunMarkers({ nowMs: Date.now() + 365 * 24 * 60 * 60 * 1_000, terminalTtlMs: 0,
+                isPidAlive: () => true, isPidSafeHappyProcess: async () => true })).toEqual({ removedRunIds: [] });
+            const registration = { v: 1 as const, runKey: runId, agentId: 'codex', materializationKey: runId,
+                activationId: '11111111-1111-4111-8111-111111111111',
+                connectedServicesBindings: { v: 2 as const, bindingsByServiceId: { 'happier.agent.codex/openai-codex':
+                    { source: 'connected' as const, selection: 'profile' as const, profileId: 'team' } } },
+                connectedServiceSelectionsEnv: { HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([
+                    { kind: 'profile', serviceId: 'happier.agent.codex/openai-codex', profileId: 'team' }]) },
+                sessionDirectory: '/workspace', materializedRoot: `/managed/materialized/${runId}/codex` };
+            const marker = (await readExecutionRunMarker(runId))!;
+            const adopt = vi.fn(async () => true);
+            await expect(reattestRunningExecutionRunConnectedServices({ runId, runnerPid: process.pid, registration, adopt,
+                proveRunnerLive: () => true, markers: [{ ...marker, executionRunConnectedServicesCleanupReceiptV1: {
+                    v: 1, activationId: registration.activationId, runKey: runId, agentId: registration.agentId } }],
+            })).resolves.toBe(true);
+            expect(adopt).toHaveBeenCalledOnce();
+            expect(await findAfterHostWasKilled()).toMatchObject({ state: { status: 'failed', error: { code: 'execution_run_host_lost' } } });
+        } finally { homeIsSilent = false; homeAnswers.resolve(); wire.mockRestore(); }
     } });
 });

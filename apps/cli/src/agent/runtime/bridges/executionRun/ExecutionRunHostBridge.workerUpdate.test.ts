@@ -339,7 +339,9 @@ describe('Session-owned Run completion and transcript custody', () => {
     { person: 'computer owner', accountId: 'owner', notifyParentOnCompletion: true },
     { person: 'guest', accountId: 'guest', notifyParentOnCompletion: true },
     { person: 'guest without a parent report', accountId: 'guest', notifyParentOnCompletion: false },
-  ])('ends the call of a Run whose host was lost in the Session of the $person', async ({ accountId, notifyParentOnCompletion }) => {
+    { person: 'computer owner whose answer was finished', accountId: 'owner', notifyParentOnCompletion: true,
+      answer: { finishedAtMs: 9, summary: 'Finished answer.', latestToolResult: { status: 'succeeded', summary: 'Finished answer.' } } },
+  ])('ends the call of a Run whose host was lost in the Session of the $person', async ({ accountId, notifyParentOnCompletion, answer }) => {
     const sessionId = 'lost-run-session';
     const home = createSessionTranscriptHomeStub();
     const { session, outbox } = await createCompletionJournal(sessionId, { connected: true, emit() {},
@@ -354,7 +356,7 @@ describe('Session-owned Run completion and transcript custody', () => {
     const results = () => rows.filter(row => row.body.type === 'tool-result');
     const requesterWorkAttributionV1 = { serverId: 'home', accountId, machineId: 'owner-machine', installationId: 'installation' };
     const lost = createFinishingRun(sessionId, { runId: 'lost-run', callId: 'lost-call', retentionPolicy: 'resumable',
-      requesterWorkAttributionV1, notifyParentOnCompletion }).runs;
+      requesterWorkAttributionV1, notifyParentOnCompletion, ...answer }).runs;
     // Neither a Run of another Session nor a side question that was never shown has a call here.
     const elsewhere = createFinishingRun('another-session', { runId: 'other-run', callId: 'other-call', requesterWorkAttributionV1 }).runs;
     const hidden = createFinishingRun(sessionId, { runId: 'hidden-run', callId: 'hidden-call', intent: 'side_question', requesterWorkAttributionV1 }).runs;
@@ -371,8 +373,9 @@ describe('Session-owned Run completion and transcript custody', () => {
       hosts.push(openHost());
       hosts[0]!.setWorkerUpdatePublisher(sessionId, async () => {});
       await vi.waitFor(() => expect(results()).toEqual([{ localId: expect.any(String), body: expect.objectContaining({
-        callId: 'lost-call', isError: true,
-        output: expect.objectContaining({ status: 'failed', runId: 'lost-run', errorCode: 'execution_run_host_lost' }) }) }]));
+        callId: 'lost-call', ...(answer ? { output: answer.latestToolResult } : { isError: true,
+          output: expect.objectContaining({ status: 'failed', runId: 'lost-run', errorCode: 'execution_run_host_lost' }) }) }) }]));
+      expect(results()[0]?.body.isError).toBe(answer ? undefined : true);
 
       // The next host repeats the same row, which Home stores once.
       hosts.push(openHost());

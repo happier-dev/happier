@@ -5978,7 +5978,11 @@ Existing process supervision records proven host death or PID reuse as
 `execution_run_host_lost`, not transport disconnection or inconclusive process
 recognition. The interrupted input
 fails, the native handle determines recoverability, and the retained failure
-points to the partial transcript. The same fact feeds reads, waits and the
+points to the partial transcript. A one-task Run stores its finished answer in
+its retained record before it asks Home whether another message waits, so the
+Run ends with that answer when Stop, the end of the host or host death comes
+while Home does not answer. A review is the exception: it is finished only once
+its comments are written, which needs Home. The same fact feeds reads, waits and the
 existing acceptance-ACKed WorkerUpdate path. After an attached Session reopens
 inactive, its signed Get and one-shot terminal Wait can read the retained Run
 from the exact Machine for the admitted requester. An unreachable Machine gives

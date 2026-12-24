@@ -8,7 +8,7 @@ import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invo
 import type { ExecutionRunPermissionRequestStore } from '@/agent/runtime/bridges/executionRun/executionRunPermissionResponseTarget';
 import type { ExecutionRunWorkflowObservationBinding } from '@/agent/runtime/bridges/executionRun/executionRunWorkflowObservation';
 import type { ExecutionRunProfileContributionCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
-import type { ExecutionRunManagerStartParams, ExecutionRunNativeOfferedModelReader } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
+import type { ExecutionRunManagerStartParams, ExecutionRunNativeOfferedModelReader, ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 
 export type ExecutionRunControllerOccurrenceV1 = Readonly<{
@@ -169,6 +169,14 @@ export type ExecutionRunBackendController = {
   initialInputPending?: boolean;
   /** Provider output waits for the existing Pending owner's exact user anchor. */
   pendingInputAcceptance?: Promise<DurableProviderInputAcceptanceV1>;
+  /**
+   * The answer a one-shot Run ends with, while Home is still asked whether another message waits. The Run's
+   * retained record carries `state` meanwhile. Settles once the Run has ended or goes on with another turn.
+   */
+  finishedAnswer?: Readonly<{
+    state: Pick<ExecutionRunState, 'summary' | 'latestToolResult' | 'structuredMeta' | 'finishedAtMs'>;
+    settled: PromiseWithResolvers<void>;
+  }>;
   /** Aborted when Stop or the daemon's end waits only until a finished answer is stored here. */
   homeDeliveryWait?: AbortController;
   terminalMarkerWritePromise?: Promise<void>;

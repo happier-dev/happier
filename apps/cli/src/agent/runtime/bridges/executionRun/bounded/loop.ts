@@ -30,11 +30,12 @@ import {
 } from '../errors';
 import { logger } from '@/ui/logger';
 import { isCommittedTranscriptAdmissionSatisfied } from '@happier-dev/agent-session-host/transcriptPort';
-import { createExecutionRunTranscriptCustodyError, readExecutionRunAnswerAdmission, projectSideQuestionTranscriptMeta, type ExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
+import { createExecutionRunTranscriptCustodyError, awaitHomeUntilExecutionRunEnds, readExecutionRunAnswerAdmission, projectSideQuestionTranscriptMeta, type ExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
 import { isExecutionRunControllerCurrent, settleExecutionRunController } from '../settleExecutionRunController';
 import type { ExecutionRunTurnResultV1, JsonValue } from '@happier-dev/protocol';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { AgentSessionInput } from '@happier-dev/plugin-sdk/agents/runtime';
+import { isRecordOutput, redactTerminalProse } from '../finishExecutionRun';
 import { dispatchExecutionRunInput } from '../takeExecutionRunInput';
 import type { ExecutionRunNativeInputContext } from '../executionRunHostRuntime';
 import { projectExecutionRunInputTurn } from '../runOccurrenceWitness';
@@ -240,6 +241,11 @@ export async function executeBoundedBackendRun(args: Readonly<{
         : { kind: 'message', text: describeAnswer(rawText, profile.onBoundedComplete({ start, rawText, finishedAtMs })) } });
     }
 
+    function completeAnswer(rawText: string, finishedAtMs: number) {
+      return profile.onBoundedComplete({ start, rawText, finishedAtMs,
+        ...(params.structuredOutputRecovery ? { structuredOutputRecovery: params.structuredOutputRecovery } : {}) });
+    }
+
     function describeAnswer(rawText: string, completion: ReturnType<typeof profile.onBoundedComplete>): string {
       const prose = profile.computeSidechainStreamText?.({ fullText: rawText })?.trim() ?? '';
       if (prose) return prose;
@@ -265,7 +271,30 @@ export async function executeBoundedBackendRun(args: Readonly<{
         ...(stored && !answer.didDeliver ? { awaitsHome: true } : {}) } : undefined;
     }
 
+    /** Puts a finished answer into the Run's record before Home is asked for more, so no end of this host loses it. */
+    function keepFinishedAnswer(): void {
+      // A review is finished only once its comments are written, which needs Home.
+      if (params.intent === 'review' || backendCtrl.cancelled || backendCtrl.heldChildJobs?.hasUnfinished()) return;
+      const finishedAtMs = args.getNowMs();
+      const completion = completeAnswer(backendCtrl.buffer.trim(), finishedAtMs);
+      if (completion.status !== 'succeeded') return;
+      const { summary, structuredMeta, toolResultOutput } = completion;
+      backendCtrl.finishedAnswer = { settled: Promise.withResolvers<void>(),
+        state: redactTerminalProse({ summary, structuredMeta, finishedAtMs,
+          latestToolResult: isRecordOutput(toolResultOutput) ? redactTerminalProse(toolResultOutput) : toolResultOutput }) };
+      args.onPublicStateUpdated?.(runId);
+    }
+
+    /** The Run goes on, so its last answer is no longer the one it ends with. */
+    function dropFinishedAnswer(): void {
+      if (!backendCtrl.finishedAnswer) return;
+      backendCtrl.finishedAnswer.settled.resolve();
+      backendCtrl.finishedAnswer = undefined;
+      args.onPublicStateUpdated?.(runId);
+    }
+
     async function prepareNextTurn(input: AgentSessionInput, interrupted: boolean): Promise<AgentSessionInput> {
+      dropFinishedAnswer();
       if (!interrupted) {
         await flushEndedTurn();
         await replyToEndedTurn();
@@ -293,6 +322,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
     }
 
     async function runTurnWithLiveInterventions(input: AgentSessionInput, managedChildJobWake?: true): Promise<void> {
+      dropFinishedAnswer();
       backendCtrl.turnCancelReason = null;
       backendCtrl.turnCancelEpoch = null;
       const localInputId = managedChildJobWake ? `managed-job-wake:${randomUUID()}` : params.localInputId;
@@ -327,14 +357,16 @@ export async function executeBoundedBackendRun(args: Readonly<{
         const drainSessionInput = backendCtrl.boundedInput?.attachment?.drain;
         if (raced.t === 'error' && !(drainSessionInput && raced.e instanceof ExecutionRunTurnCancelledError)) throw raced.e;
         const completed = raced.t !== 'external';
+        if (raced.t === 'complete') keepFinishedAnswer();
         if (completed && drainSessionInput) {
           // Ending the visible answer can wait for the Home. The last look for messages comes after it, so
           // nothing is handed to the Agent between that look and the end of the Run.
           if (raced.t === 'complete') {
             await raceExecutionRunControllerFailure(backendCtrl, Promise.race([flushEndedTurn(), backendCtrl.terminalPromise]));
           }
+          // A Run that is being ended takes no further message, so its finished answer doesn't wait for this look.
           await raceExecutionRunControllerFailure(backendCtrl, Promise.race([
-            drainSessionInput(), backendCtrl.terminalPromise,
+            awaitHomeUntilExecutionRunEnds(backendCtrl, drainSessionInput()), backendCtrl.terminalPromise,
           ]));
           if (backendCtrl.cancelled) return;
           if (backendCtrl.turnEpoch !== turnEpoch) {
@@ -609,12 +641,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
     // registered secrets are live; the sidechain line below goes through the message writer.
     const rawText = backendCtrl.buffer.trim();
     const finishedAtMs = args.getNowMs();
-    let completion = profile.onBoundedComplete({
-      start,
-      rawText,
-      finishedAtMs,
-      ...(params.structuredOutputRecovery ? { structuredOutputRecovery: params.structuredOutputRecovery } : {}),
-    });
+    let completion = completeAnswer(rawText, finishedAtMs);
 
     const errorCode = (completion as any)?.toolResultOutput?.error?.code;
     const shouldRepair =
@@ -642,12 +669,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
       if (backendCtrl.cancelled) return;
 
       const repairedRawText = backendCtrl.buffer.trim();
-      completion = profile.onBoundedComplete({
-        start,
-        rawText: repairedRawText,
-        finishedAtMs,
-        ...(params.structuredOutputRecovery ? { structuredOutputRecovery: params.structuredOutputRecovery } : {}),
-      });
+      completion = completeAnswer(repairedRawText, finishedAtMs);
     }
 
     // The Run is over from here on: a message that comes now goes back to its sender instead of to the Agent.
@@ -845,6 +867,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
       },
     );
   } finally {
+    backendCtrl.finishedAnswer?.settled.resolve();
     rejectInitialInputAdmission(new Error('Execution run stopped before input admission'));
     await settleExecutionRunController({
       runId,

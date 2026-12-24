@@ -119,12 +119,22 @@ export function projectRetainedExecutionRunState(run: ExecutionRunState): Retain
   return RetainedRunStateSchema.parse({ ...state, ...(launch ? { launch: selection } : {}) });
 }
 
+/** Begins the occurrence id of every Run whose host was lost before it could end the Run. */
+export const EXECUTION_RUN_HOST_LOSS_OCCURRENCE_PREFIX = 'host-loss:';
+
 export function projectExecutionRunHostLoss(record: RetainedExecutionRunRecord, nowMs: number): RetainedExecutionRunRecord {
   const run = record.state;
   if (run.status !== 'running') return record;
   const summary = 'Execution host lost; output may be partial. Resume this run if recovery is available.';
   const current = run.inputTurns?.current;
-  const terminalOccurrenceId = `host-loss:${run.runId}:${record.ownerProcessStartTimeMs ?? record.ownerPid}:${run.inputTurns?.occurrenceId ?? run.startedAtMs}`;
+  const terminalOccurrenceId = `${EXECUTION_RUN_HOST_LOSS_OCCURRENCE_PREFIX}${run.runId}:${record.ownerProcessStartTimeMs ?? record.ownerPid}:${run.inputTurns?.occurrenceId ?? run.startedAtMs}`;
+  if (run.finishedAtMs !== undefined) {
+    // On a running Run only its finished answer sets this: the work was done, the host was lost before it ended the Run.
+    return { ...record, terminalEventId: terminalOccurrenceId, state: { ...run, status: 'succeeded', terminalOccurrenceId,
+      ...(run.inputTurns && current?.state === 'active'
+        ? { inputTurns: { occurrenceId: run.inputTurns.occurrenceId, last: { ...current, state: 'completed' } } } : {}),
+    } };
+  }
   return {
     ...record,
     // Replays of this committed loss share custody; a later resumed host's
