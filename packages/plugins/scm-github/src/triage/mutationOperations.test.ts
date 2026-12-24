@@ -287,8 +287,9 @@ describe('GitHub preview-status registered Action', () => {
     { v: 1, kind: 'unmatched' },
   ] as const)('carries the native provider result `$kind` without a Happier child or a Forge write', async nativeProviderPreview => {
     const stub = previewStatusTransport({ pullRequestState: 'open', nativeProviderPreview });
+    // What the Overview sends once its Environment list has no child for this pull request.
     const result = await invokeRegisteredGithubMutation('github/pull-request/preview', {
-      ...stateInput(), serverId: 'srv_preview',
+      ...stateInput(), serverId: 'srv_preview', environmentIds: [], nativePreviewAvailable: true,
     }, stub);
     expect(result).toMatchObject({ kind: 'preview', headSha: OBSERVED_HEAD, previews: [] });
     if (nativeProviderPreview.kind === 'matched') {

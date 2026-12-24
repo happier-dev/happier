@@ -3,6 +3,7 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { createPluginActionPresentUserGate, PluginActionContributionV2Schema } from '@happier-dev/protocol';
 import { ForgeCiActionResultSchemasV1 } from '@happier-dev/triage-protocol/ci/v1';
+import { githubNativeActionId } from './actionIds.js';
 import { GITHUB_DEPLOYMENT_ACTIONS_V1 } from './deploymentReviews.js';
 import { createStubGithubTransport, readRecordedJsonBody } from '../triage/testkit/githubTriage.test-support.js';
 
@@ -44,12 +45,13 @@ describe('GitHub deployment review Actions', () => {
   });
 
   it('activates the deployment decisions through the complete plugin declaration', async () => {
-    const { activate } = await import('../activate.js');
+    const { activate, activateAccount } = await import('../activate.js');
     const { PLUGIN_MANIFEST } = await import('../manifest.js');
-    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount } });
     try {
-      for (const id of ['deployment-approve', 'deployment-reject']) {
-        expect(typeof kit.registration('actions', `github/actions/${id}`)).toBe('function');
+      // The Account runtime owns each decision and hands a native login to its Machine role.
+      for (const id of ['deployment-approve', 'deployment-reject'].flatMap(id => [id, githubNativeActionId(id)])) {
+        expect(typeof kit.registration('actions', `github/actions/${id}`), id).toBe('function');
       }
     } finally { await kit.dispose(); }
   });

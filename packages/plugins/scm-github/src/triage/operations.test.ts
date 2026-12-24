@@ -259,7 +259,9 @@ describe('registered GitHub REST → Triage source contract', () => {
       }
     } while (result.kind === 'page');
     expect(rows).toHaveLength(rejected ? 10 : 15);
-    expect(transport.requests).toHaveLength(rejected ? 20 : 10);
+    // Lanes run two at a time, so a two-row page gives each lane one row: three repositories take three
+    // pages per lane. After a refusal each lane costs that refusal and one query per repository.
+    expect(transport.requests).toHaveLength(rejected ? 20 : 15);
     const queries = transport.requests.slice(0, 5).map(request => new URL(request.url).searchParams.get('q')!);
     for (const qualifier of ['review-requested:@me', 'assignee:@me', 'mentions:@me', 'reviewed-by:@me', 'author:@me']) {
       expect(queries.some(query => query.includes(qualifier))).toBe(true);
@@ -311,10 +313,17 @@ describe('registered GitHub REST → Triage source contract', () => {
       if (url.pathname !== '/search/issues') return undefined;
       const query = url.searchParams.get('q') ?? '';
       const authored = query.includes('author:@me');
-      const count = query.includes('review-requested:@me') ? 2 : authored ? 54 : 0;
-      return { status: 200, body: githubSearchResponse({ items: Array.from({ length: count }, (_, index) => ({
-        ...GITHUB_SEARCH_ISSUE_ITEM, id: 5000 + index, number: (authored ? 100 : 1) + index,
-      })) }) };
+      const total = query.includes('review-requested:@me') ? 2 : authored ? 48 : 0;
+      const perPage = Number(url.searchParams.get('per_page'));
+      const page = Number(url.searchParams.get('page') ?? '1');
+      const start = (page - 1) * perPage;
+      const count = Math.max(0, Math.min(perPage, total - start));
+      const next = new URL(url); next.searchParams.set('page', String(page + 1));
+      return { status: 200,
+        ...(start + count < total ? { headers: { link: `<${next}>; rel="next"` } } : {}),
+        body: githubSearchResponse({ totalCount: total, items: Array.from({ length: count }, (_, index) => ({
+          ...GITHUB_SEARCH_ISSUE_ITEM, id: 5000 + start + index, number: (authored ? 100 : 1) + start + index,
+        })) }) };
     } });
     const instance = configuredInstance({ scope: 'repository' });
     const result = await runTriageScanPass({ lanes: [{
@@ -323,11 +332,12 @@ describe('registered GitHub REST → Triage source contract', () => {
       configured: instance,
       declaredKindIds: ['pull-request', 'issue'],
       scan: (input) => scanGithubTriageSource(input, transport.context, { now: fixedClock(1000) }),
-    }], pageLimit: 56, observationBudget: 56, nowMs: fixedClock(1000) });
-    expect(result.observations).toHaveLength(56);
+    }], pageLimit: 60, observationBudget: 60, nowMs: fixedClock(1000) });
+    // Five lanes share 60 rows, twelve each; the authored lane continues into what the short lanes left.
+    expect(result.observations).toHaveLength(50);
     expect(result.stopped).toEqual([]);
     expect(result.observations.filter((row) => row.outcome.kind === 'present'
-      && row.outcome.viewer.involvement.includes('author'))).toHaveLength(54);
+      && row.outcome.viewer.involvement.includes('author'))).toHaveLength(48);
   });
   it.each(['present', 'denied', 'mismatch'] as const)('resolves a locator-free pin through the registered exact get: %s', async (outcome) => {
     const transport = createStubGithubTransport({ respond: request => {
@@ -336,7 +346,8 @@ describe('registered GitHub REST → Triage source contract', () => {
         ? { status: 404, body: {} }
         : { status: 200, body: { ...GITHUB_REPOSITORY_RESPONSE,
             ...(outcome === 'mismatch' ? { id: 999 } : {}) } };
-      if (path === `/repos/${REPOSITORY_KEY}/pulls/1284`) return { status: 200, body: GITHUB_PULL_REQUEST_RESPONSE };
+      if (path === `/repositories/${GITHUB_FIXTURE_REPOSITORY_ID}/pulls/1284`) return outcome === 'denied'
+        ? { status: 404, body: {} } : { status: 200, body: GITHUB_PULL_REQUEST_RESPONSE };
       if (path === '/graphql') return { status: 403, body: {} };
       return undefined;
     } });
@@ -354,8 +365,10 @@ describe('registered GitHub REST → Triage source contract', () => {
           value: { kind: 'status', value: 'Checks unavailable', tone: 'warning' } }]) },
       });
       expect(transport.requests.map(request => new URL(request.url).pathname)).toEqual([
+        // Both reads address the immutable id and start together; viewer and checks follow only a confirmed repository.
         `/repositories/${GITHUB_FIXTURE_REPOSITORY_ID}`,
-        ...(outcome === 'present' ? [`/repos/${REPOSITORY_KEY}/pulls/1284`, '/graphql'] : []),
+        `/repositories/${GITHUB_FIXTURE_REPOSITORY_ID}/pulls/1284`,
+        ...(outcome === 'present' ? ['/user', '/graphql'] : []),
       ]);
       expect(transport.materializeCount()).toBe(1);
     } finally { await plugin.dispose(); }
@@ -1958,8 +1971,9 @@ describe('GitHub Triage source operations', () => {
     expect(() => TriageGetResultV1Schema.parse(result)).not.toThrow();
     expect(result.kind).toBe('present');
     expect(result.localRef).toEqual(localRef);
-    expect(stub.requests.map(request => new URL(request.url).pathname)).toEqual([
-      '/user', `/repos/${REPOSITORY_KEY}/pulls/1284`, '/graphql',
+    // One concurrent wave: viewer, entry, repository capabilities and checks. Nothing is read twice.
+    expect(stub.requests.map(request => new URL(request.url).pathname).sort()).toEqual([
+      '/graphql', `/repos/${REPOSITORY_KEY}`, `/repos/${REPOSITORY_KEY}/pulls/1284`, '/user',
     ]);
     expect(result).toMatchObject({ snapshot: { facts: expect.arrayContaining([
       { id: 'github/checks', importance: 'primary', value: { kind: 'status', value: 'Checks unavailable', tone: 'warning' } },

@@ -85,6 +85,13 @@ describe('bundled GitHub SCM hosting provider plugin', () => {
                 outcomeReconciliation: 'none',
                 fields: [expect.objectContaining({ id: 'token', secret: true })],
               }), expect.objectContaining({
+                // A Team's App installation; the server holds its key, so no field here is secret.
+                id: 'github-app-installation',
+                kind: 'manual',
+                outcomeReconciliation: 'none',
+                fields: [expect.objectContaining({ id: 'installationId', secret: false }),
+                  expect.objectContaining({ id: 'repositoryId', secret: false })],
+              }), expect.objectContaining({
                 // Saves this Machine's gh login as a connected account; it carries no secret field.
                 id: 'native-import',
                 kind: 'manual',

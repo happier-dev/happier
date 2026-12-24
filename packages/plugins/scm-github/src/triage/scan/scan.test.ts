@@ -1131,7 +1131,7 @@ describe('GitHub triage scan', () => {
       kind: 'failed',
       failure: {
         class: 'rateLimit',
-        code: 'github_secondary_rate_limited',
+        code: 'github_rate_limited',
         retryNotBeforeMs: 901_000,
       },
     });

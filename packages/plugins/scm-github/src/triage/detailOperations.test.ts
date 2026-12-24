@@ -434,6 +434,8 @@ describe('GitHub overview plane', () => {
       expect(result).toEqual({
         kind: 'overview',
         kindId: 'pull-request',
+        // GitHub's durable id, which deployment previews are matched by.
+        pullRequestId: String(GITHUB_PULL_REQUEST_RESPONSE.id),
         observedAtMs,
         title: 'Stream terminal frames without a full re-render',
         state: 'open',

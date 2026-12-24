@@ -597,9 +597,10 @@ describe('the PR Overview Preview step', () => {
   });
 
   it('keeps the ordinary preview and publication retry while a native provider read is refused', async () => {
-    const { detail } = await mountOverview({ nativeProviderFailure: 'refused', operation: 'deploy', domainState: 'active' });
+    const { detail, controls } = await mountOverview({ nativeProviderFailure: 'refused', operation: 'deploy', domainState: 'active' });
     await vi.waitFor(() => detail.getByText('pr-1284.example.test'));
-    await expect(detail.getByRole('button', { name: 'Retry PR update' })).resolves.toBeDefined();
+    // The App draws this control, so it is offered to the host rather than in the plugin's own tree.
+    await vi.waitFor(() => expect(controls.presentation('Retry PR update')).toBeDefined());
     await expect(detail.getByText('Couldn’t read this pull request’s preview')).resolves.toBeDefined();
   });
 
