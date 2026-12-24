@@ -127,6 +127,32 @@ describe('Hidden tool calls', () => {
             .toEqual([['read']]);
         expect(disclosed.some(({ id }) => id === 'msg:approval')).toBe(true);
     });
+
+    it("offers a turn's hidden steps on its last answer, and on the person's message only without an answer", () => {
+        const messages: Message[] = [
+            userMessage('question', 1, 1),
+            toolMessage('read', 2, 2),
+            agentMessage('answer', 3, 3),
+            toolMessage('search', 4, 4),
+            { ...agentMessage('thought', 5, 5), isThinking: true },
+        ];
+        const messagesById: Record<string, Message> = {};
+        let cache: Parameters<typeof buildTranscriptTurnsCached>[0]['cache'] = null;
+        const ids: string[] = [];
+        // One message arrives at a time, as in a running turn, against the same retained turns.
+        const offeredAfter = (message: Message) => {
+            messagesById[message.id] = message;
+            ids.push(message.id);
+            cache = buildTranscriptTurnsCached({ cache, messageIdsOldestFirst: [...ids], messagesById: { ...messagesById },
+                groupToolCalls: true, toolCallsGroupStrategy: 'consecutive_tools' });
+            return buildTranscriptTurnUnits({
+                items: cache.turns.map((turn) => ({ kind: 'turn' as const, id: turn.id, turn })),
+                getMessageById: lookupIn(messagesById), isGroupExpanded: collapsedAlways, collapsedPreviewCount: 0, toolCalls: 'hidden',
+            }).flatMap((row) => row.kind === 'message' && row.toolStepsTurnId ? [row.messageId] : []);
+        };
+        expect(messages.map(offeredAfter)).toEqual([[], ['question'], ['answer'], ['answer'], ['answer']]);
+        expect(offeredAfter(agentMessage('conclusion', 6, 6))).toEqual(['conclusion']);
+    });
 });
 
 describe('buildTranscriptTurnUnits', () => {
@@ -153,7 +179,7 @@ describe('buildTranscriptTurnUnits', () => {
         });
         expect(hidden).toEqual([{
             ...item, turn: { ...item.turn, content: [{ kind: 'message', messageId: 'reply' }] },
-            toolStepsMessageId: 'habit',
+            toolStepsMessageId: 'reply',
         }]);
     });
 

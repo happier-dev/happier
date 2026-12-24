@@ -5,6 +5,7 @@ import type { Message } from "@happier-dev/session-core/messages";
 import type { WorkflowTranscriptTurnItem } from './workflowTranscriptTurns';
 import { resolveToolCallsGroupPresentation } from '@/components/sessions/transcript/toolCalls/resolveToolCallsGroupPresentation';
 import { resolveTranscriptMessageItemId } from '@/components/sessions/transcript/events/contextCompactionLifecycleProjection';
+import { isThinkingTranscriptMessage } from '@/components/sessions/transcript/thinking/isThinkingTranscriptMessage';
 import type { TranscriptPlanStep, TranscriptPlanSteps } from '@/components/sessions/transcript/planSteps/transcriptPlanSteps';
 import type { TranscriptTurn, TranscriptTurnContent } from './buildTranscriptTurns';
 
@@ -414,6 +415,20 @@ function collectContentMessageIds(contents: readonly TranscriptTurnContent[]): R
     return { members, tools };
 }
 
+/** The turn's last answer; thinking is not one. Its id names the row that offers the turn's hidden steps. */
+function findLastAnswerMessageId(
+    contents: readonly TranscriptTurnContent[],
+    getMessageById: (messageId: string) => Message | null,
+): string | undefined {
+    for (let index = contents.length - 1; index >= 0; index -= 1) {
+        const content = contents[index]!;
+        if (content.kind !== 'message') continue;
+        const message = getMessageById(content.messageId);
+        if (message?.kind === 'agent-text' && !isThinkingTranscriptMessage(message)) return content.messageId;
+    }
+    return undefined;
+}
+
 function buildPlanStepUnit(params: Readonly<{
     id: string;
     step: TranscriptPlanStep;
@@ -468,8 +483,7 @@ export function buildTranscriptTurnUnits(params: TranscriptTurnUnitBuildParams):
             const toolStepsTurnId = hideSteps && contents.some((content) => content.kind === 'tool_calls')
                 ? item.id : undefined;
             const disclosureMessageId = toolStepsTurnId === undefined ? undefined
-                : item.turn.userMessageId ?? contents.find((content) => content.kind === 'message'
-                    && params.getMessageById(content.messageId)?.kind === 'agent-text')?.messageId;
+                : findLastAnswerMessageId(contents, params.getMessageById) ?? item.turn.userMessageId ?? undefined;
             if (params.quietWorkflowTurnIds?.has(item.id)) {
                 output.push(toolStepsTurnId || contents !== item.turn.content ? {
                     ...item,
@@ -532,7 +546,7 @@ export function buildTranscriptTurnUnits(params: TranscriptTurnUnitBuildParams):
                         messageId: item.turn.userMessageId,
                         getMessageById: getTurnMessage,
                         metadataByMessageId: params.metadataByMessageId,
-                        toolStepsTurnId,
+                        toolStepsTurnId: disclosureMessageId === item.turn.userMessageId ? toolStepsTurnId : undefined,
                     }));
                 }
                 let groupIdx = 0;
@@ -582,7 +596,7 @@ export function buildTranscriptTurnUnits(params: TranscriptTurnUnitBuildParams):
                     messageId: item.turn.userMessageId,
                     getMessageById: params.getMessageById,
                     metadataByMessageId: params.metadataByMessageId,
-                    toolStepsTurnId,
+                    toolStepsTurnId: disclosureMessageId === item.turn.userMessageId ? toolStepsTurnId : undefined,
                 }));
             }
             const appendContent = (content: TranscriptTurnContent) => {
