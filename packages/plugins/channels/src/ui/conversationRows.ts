@@ -758,7 +758,7 @@ export function providerReadinessLabel(
  */
 export function connectionStatus(connection: ChannelsConnection, t: Translate) {
   if (connection.deletionState === 'finalizingDelete') {
-    return { tone: 'warning' as const, label: t('plugins.channels.surface.deleteFinalizing', 'Deletion cleanup in progress') };
+    return { tone: 'warning' as const, label: t('plugins.channels.surface.deleteFinalizing', 'Being deleted') };
   }
   if (connection.attention.providerReadiness !== null) {
     return { tone: 'attention' as const, label: providerReadinessLabel(connection.attention.providerReadiness, t) };

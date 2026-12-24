@@ -105,7 +105,7 @@ function groupTitle(group: ChannelsConversationIndexGroup, providerName: (id: st
 
 function rowStatusLabel(row: ChannelsConversationIndexRow, t: Translate): string | undefined {
   if (row.status?.kind === 'paused') return t('plugins.channels.column.paused', 'Paused');
-  if (row.status?.kind === 'deleting') return t('plugins.channels.surface.deleteFinalizing', 'Deletion cleanup in progress');
+  if (row.status?.kind === 'deleting') return t('plugins.channels.surface.deleteFinalizing', 'Being deleted');
   return undefined;
 }
 

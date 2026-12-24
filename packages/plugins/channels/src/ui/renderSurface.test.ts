@@ -8134,7 +8134,7 @@ describe('Channels binding deletion presentation', () => {
     try {
       await vi.waitFor(() => {
         expect(document.querySelector('[data-testid="channels-binding-deleting-binding-1"]')?.textContent)
-          .toContain('Deletion cleanup in progress');
+          .toContain('Being deleted');
       });
       // A conversation being unlinked offers no way to turn it on, pause it or edit it.
       await expect(fixture.queryByRole('button', { name: 'Turn on' })).resolves.toBeUndefined();
@@ -8152,6 +8152,7 @@ describe('Channels connection policy editing across a source change', () => {
     revision: number;
     enabled: boolean;
     digestDigit: string;
+    deletionState?: 'finalizingDelete';
   }>): ResourceContent {
     return jsonResource({
       connections: [{
@@ -8163,7 +8164,7 @@ describe('Channels connection policy editing across a source change', () => {
         selectedTransport: 'checkpointedPull',
         integrationPrincipalLabel: 'Example conversation',
         enabled: input.enabled,
-        deletionState: 'none',
+        deletionState: input.deletionState ?? 'none',
         attention: {
           historyGap: null,
           pollFailure: null,
@@ -8180,6 +8181,29 @@ describe('Channels connection policy editing across a source change', () => {
       }],
     }, input.digestDigit);
   }
+
+  it('says a connection is being deleted and offers nothing that no longer works', async () => {
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'deleting-connection', mountNonce: 'deleting-connection' },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' },
+      surface: renderSurface,
+      surfaceContext: createChannelsSurfaceContext(),
+      adapter: createChannelsSemanticAdapter(emptyDataClient, undefined, { overlays: true }),
+      handlers: {
+        selectActionInput: async () => ({ kind: 'cancelled' as const }),
+        readResource: async ({ resource }) => resourceFixtureLocalId(resource) === BINDINGS_RESOURCE.localId ? bindingsResource
+          : connectionsResourceAtRevision({ revision: 2, enabled: false, digestDigit: 'c', deletionState: 'finalizingDelete' }),
+      },
+    });
+    try {
+      await pressByTestId('channels-connection-connection-1');
+      await vi.waitFor(() => expect(document.querySelector('[data-testid="channels-connection-update-unavailable"]')?.textContent)
+        .toContain('This connection is being deleted'));
+      expect(document.querySelector('[data-testid="channels-connection-enabled"]')).toBeNull();
+      expect(document.querySelector('[data-testid="channels-connection-save"]')).toBeNull();
+      expect(document.querySelector('[data-testid="channels-connection-actions"]')).toBeNull();
+    } finally { await fixture.dispose(); }
+  });
 
   it('keeps an in-progress policy edit when the connection changes elsewhere and locks saving until an explicit reload', async () => {
     // A background reread used to silently rebase the draft: the edit the

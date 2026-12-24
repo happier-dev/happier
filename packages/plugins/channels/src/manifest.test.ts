@@ -457,7 +457,7 @@ describe('Channels core manifest', () => {
     expect(ui).not.toHaveProperty('settingsGroups');
     const messages = await readChannelsTranslationMessages('en');
     expect(messages).toMatchObject({
-      'plugins.channels.surface.saved': 'Saved to your Account. The selected machine will reconcile this policy when it is available.',
+      'plugins.channels.surface.saved': 'Saved. The connection’s computer follows when it’s on.',
       'plugins.channels.surface.deleteRecoveryRequired': 'Delete again to finish cleanup',
       'plugins.channels.surface.providerFallback': 'Integration provider',
       'plugins.channels.surface.transportCheckpointedPull': 'Happier checks for new ones',

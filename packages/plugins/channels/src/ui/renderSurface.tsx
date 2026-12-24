@@ -1440,7 +1440,7 @@ function bindingStatus(presentation: BindingPresentation, t: Translate) {
   if (presentation.binding.deletionState === 'finalizingDelete') {
     return {
       tone: 'warning' as const,
-      label: t('plugins.channels.surface.deleteFinalizing', 'Deletion cleanup in progress'),
+      label: t('plugins.channels.surface.deleteFinalizing', 'Being deleted'),
     };
   }
   if (presentation.connection === undefined) {
@@ -2992,7 +2992,7 @@ function ConversationDetail(props: Readonly<{
         <Banner
           testID={`channels-binding-deleting-${binding.bindingId}`}
           tone="warning"
-          title={t('plugins.channels.surface.deleteFinalizing', 'Deletion cleanup in progress')}
+          title={t('plugins.channels.surface.deleteFinalizing', 'Being deleted')}
           description={t('plugins.channels.page.deletingDescription', 'This conversation is being unlinked. The bot stays connected.')}
         />
       ) : botNeedsYou && botStatus !== undefined ? (
@@ -3656,7 +3656,7 @@ function conversationRowTrailing(input: Readonly<{
   t: Translate;
 }>): Readonly<{ detail?: string; detailTone?: 'attention' | 'danger' | 'accent' }> {
   const { activity, t } = input;
-  if (input.deleting) return { detail: t('plugins.channels.surface.deleteFinalizing', 'Deletion cleanup in progress') };
+  if (input.deleting) return { detail: t('plugins.channels.surface.deleteFinalizing', 'Being deleted') };
   if (input.paused) return { detail: t('plugins.channels.column.paused', 'Paused') };
   if (activity?.work !== undefined) {
     return { detail: activity.work.word, ...(activity.work.tone === 'neutral' ? {} : { detailTone: activity.work.tone }) };
@@ -8613,7 +8613,7 @@ function BindingEditJourney(props: Readonly<{
       {finalizingDelete ? (
         <Banner
           tone="warning"
-          title={props.t('plugins.channels.surface.deleteFinalizing', 'Deletion cleanup in progress')}
+          title={props.t('plugins.channels.surface.deleteFinalizing', 'Being deleted')}
           description={props.t(
             'plugins.channels.surface.bindingEditFinalizingDescription',
             'This conversation is being removed, so you can’t change it.',
@@ -9212,7 +9212,7 @@ function BindingsContent(props: BindingsContentProps): React.ReactElement {
               tone="secondary"
               label={props.t(
                 'plugins.channels.surface.savedPendingMachineReconciliation',
-                'Saved to your Account. The selected machine will reconcile this policy when it is available.',
+                'Saved. The connection’s computer follows when it’s on.',
               )}
             />
           ) : null}
@@ -9822,7 +9822,7 @@ function AccountLocalBindingPolicyEditor(props: Readonly<{
       {finalizingDelete ? (
         <Banner
           tone="warning"
-          title={props.t('plugins.channels.surface.deleteFinalizing', 'Deletion cleanup in progress')}
+          title={props.t('plugins.channels.surface.deleteFinalizing', 'Being deleted')}
           description={props.t(
             'plugins.channels.surface.bindingEditFinalizingDescription',
             'This conversation is being removed, so you can’t change it.',
@@ -9845,7 +9845,7 @@ function AccountLocalBindingPolicyEditor(props: Readonly<{
         tone="secondary"
         title={props.t(
           'plugins.channels.surface.providerActionsUnavailableTitle',
-          'Provider actions need your selected machine',
+          'The connection’s computer can’t be reached',
         )}
         description={props.t(
           'plugins.channels.surface.providerActionsUnavailableDescription',
@@ -10193,7 +10193,7 @@ function AccountLocalBindingsSurface(props: Readonly<{
               tone="secondary"
               label={t(
                 'plugins.channels.surface.savedPendingMachineReconciliation',
-                'Saved to your Account. The selected machine will reconcile this policy when it is available.',
+                'Saved. The connection’s computer follows when it’s on.',
               )}
             />
           ) : null}
@@ -10692,7 +10692,7 @@ function ConnectionRow(props: Readonly<{
           t={props.t}
         />
         {recoveryControls.blocks}
-        {recoveryControls.actions.some(Boolean) ? (
+        {!updateUnavailable && recoveryControls.actions.some(Boolean) ? (
           <Row testID="channels-connection-actions" gap="small" wrap>
             {recoveryControls.actions}
           </Row>
@@ -10866,19 +10866,30 @@ function ConnectionPolicyEditor(props: Readonly<{
   onSave: () => Promise<void>;
   t: Translate;
 }>): React.ReactElement {
-  const updateUnavailable = props.connection.deletionState !== 'none';
+  const deleting = props.connection.deletionState !== 'none';
   const outcomeUnknown = props.execution.status === 'outcomeUnknown';
   const saving = props.execution.status === 'pending';
   const mutationUnavailable = outcomeUnknown;
-  const saveUnavailable = updateUnavailable || mutationUnavailable || props.sourceChanged;
+  const saveUnavailable = deleting || mutationUnavailable || props.sourceChanged;
 
   const save = React.useCallback(async () => {
     if (saveUnavailable) return;
     await props.onSave();
   }, [props.onSave, saveUnavailable]);
 
-  const formDisabled = updateUnavailable || saving || mutationUnavailable;
+  const formDisabled = saving || mutationUnavailable;
   const enabledLabel = props.t('plugins.channels.surface.enabledPolicy', 'Enabled');
+  if (deleting) return (
+    <Stack testID="channels-connection-detail" gap="large">
+      <ResourceFreshnessNotice resource={props.resource} onRefresh={props.onRefresh} t={props.t} />
+      <Banner
+        testID="channels-connection-update-unavailable"
+        tone="secondary"
+        title={props.t('plugins.channels.surface.updateUnavailableTitle', 'This connection is being deleted')}
+        description={props.t('plugins.channels.surface.updateUnavailableDescription', 'One of your computers finishes this as soon as it’s on. You don’t have to do anything else.')}
+      />
+    </Stack>
+  );
   // The row above names the connection and its state; the detail starts with what needs the reader,
   // then the policy as settings rows, then the facts it runs on.
   return (
@@ -10894,7 +10905,7 @@ function ConnectionPolicyEditor(props: Readonly<{
           )}
           description={props.t(
             'plugins.channels.surface.connectionSourceChangedDescription',
-            'Your unsaved changes are still here, and saving is locked so they cannot overwrite the newer policy. Reload to replace them with the current connection policy.',
+            'Your changes aren’t saved yet. Reload to see the newer settings; that replaces your changes.',
           )}
           onReload={props.onReload}
           t={props.t}
@@ -10909,31 +10920,13 @@ function ConnectionPolicyEditor(props: Readonly<{
         />
       ) : null}
 
-      {updateUnavailable ? (
-        <Banner
-          testID="channels-connection-update-unavailable"
-          tone="warning"
-          title={props.t('plugins.channels.surface.updateUnavailableTitle', 'Editing is unavailable during deletion')}
-          description={props.t(
-            'plugins.channels.surface.updateUnavailableDescription',
-            'This connection is reconciling its stop or deletion state. Refresh for its current status.',
-          )}
-          action={(
-            <Action.Refresh
-              title={props.t('plugins.channels.surface.refresh', 'Refresh')}
-              onRefresh={props.onRefresh}
-            />
-          )}
-        />
-      ) : null}
-
       {!props.providerDependentOperationsAvailable && !props.waitingSaid ? (
         <Banner
           testID="channels-connection-provider-actions-unavailable"
           tone="secondary"
           title={props.t(
             'plugins.channels.surface.providerActionsUnavailableTitle',
-            'Provider actions need your selected machine',
+            'The connection’s computer can’t be reached',
           )}
           description={props.t(
             'plugins.channels.surface.providerActionsUnavailableDescription',
@@ -10944,7 +10937,7 @@ function ConnectionPolicyEditor(props: Readonly<{
 
       <ItemGroup
         testID="channels-connection-policy"
-        title={props.t('plugins.channels.surface.connectionPolicyTitle', 'Policy')}
+        title={props.t('plugins.channels.surface.connectionPolicyTitle', 'Settings')}
         action={(
           <Action.Refresh
             testID="channels-detail-resource-refresh"
@@ -10957,7 +10950,7 @@ function ConnectionPolicyEditor(props: Readonly<{
           title={enabledLabel}
           subtitle={props.t(
             'plugins.channels.surface.enabledPolicyDescription',
-            'Allow this integration to accept and deliver under its saved policy.',
+            'Happier takes in messages here and answers them.',
           )}
           accessoryOutsidePressable
           accessory={(
@@ -10977,7 +10970,7 @@ function ConnectionPolicyEditor(props: Readonly<{
           tone="secondary"
           label={props.t(
             'plugins.channels.surface.saved',
-            'Saved to your Account. The selected machine will reconcile this policy when it is available.',
+            'Saved. The connection’s computer follows when it’s on.',
           )}
         />
       ) : null}
@@ -10997,7 +10990,7 @@ function ConnectionPolicyEditor(props: Readonly<{
           title={props.t('plugins.channels.surface.saveUnknownTitle', 'Could not confirm the save')}
           description={props.t(
             'plugins.channels.surface.saveUnknownDescription',
-            'The update may already be saved. Refresh connection details before making another change.',
+            'It may have worked. Reload and look before you try again.',
           )}
           action={(
             <Action.Refresh
