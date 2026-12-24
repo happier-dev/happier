@@ -278,6 +278,7 @@ describe('creation environment stage', () => {
             resource: { contributionRef: machine.launch.provider, schemaVersion: 1, value: {} },
             retention: { kind: 'deadline', at: 3_600_000, effect: 'stop' } });
         let rows = [active, opaque];
+        let heldCensus: Promise<void> | undefined;
         const censusKeys: Array<readonly string[] | undefined> = [];
         const contextKeys: string[] = [];
         const privateKey = tweetnacl.sign.keyPair().secretKey;
@@ -287,7 +288,9 @@ describe('creation environment stage', () => {
             if (path.endsWith('/policies')) {
                 const { managedIds } = ManagedPolicyCensusInputV1Schema.parse(body);
                 censusKeys.push(managedIds);
-                return { status: 200, data: { machines: rows.filter(row => !managedIds || managedIds.includes(row.id)), targets: [] } };
+                const machines = rows.filter(row => !managedIds || managedIds.includes(row.id));
+                await heldCensus;
+                return { status: 200, data: { machines, targets: [] } };
             }
             if (path.endsWith('/context')) {
                 const { managedId } = body as { managedId: string };
@@ -342,10 +345,14 @@ describe('creation environment stage', () => {
             expect(unavailable).not.toHaveBeenCalled();
 
             // Queue both kinds of notification behind a census already in flight.
+            let releaseCensus!: () => void;
+            heldCensus = new Promise(resolve => { releaseCensus = resolve; });
             const refresh = runtime.notifyChanged(true);
+            await vi.waitFor(() => expect(censusKeys).toHaveLength(4));
             rows[0] = ManagedMachinePublicFullV1Schema.parse({ ...active, retention: { kind: 'deadline', at: 7_200_000, effect: 'stop' } });
             void runtime.notifyChanged(true);
             void runtime.notifyChanged(false, [opaque.id]);
+            releaseCensus();
             await refresh;
             expect(censusKeys).toHaveLength(5);
             expect(new Set(censusKeys.at(-1))).toEqual(new Set([active.id, opaque.id]));
@@ -1038,8 +1045,6 @@ esac
                     connection: scenario === 'cloud-ssh-root' ? { ...observed.ssh, user: 'root' } : observed.ssh,
                     credentialRef: reference });
                 const os = await vi.importActual<typeof childProcesses>('node:child_process');
-                vi.spyOn(childProcesses, 'spawnSync').mockImplementation((...args: Parameters<typeof childProcesses.spawnSync>) =>
-                    args[0] === 'ssh-keyscan' ? { pid: 1, status: 0, signal: null, stdout: `${hostKeyLine}\n`, stderr: '', output: [] } : os.spawnSync(...args));
                 const spawn = os.spawn;
                 const observeGuest = (child: childProcesses.ChildProcess, command: string) => {
                     let stderr = '';
@@ -1048,6 +1053,7 @@ esac
                     return child;
                 };
                 vi.spyOn(childProcesses, 'spawn').mockImplementation((command, argv = [], options) => {
+                    if (command === 'ssh-keyscan') return spawn(process.execPath, ['-e', `process.stdout.write(${JSON.stringify(`${hostKeyLine}\n`)})`], options);
                     if (command !== 'ssh' && command !== 'scp') return spawn(command, argv, options);
                     if (command === 'scp') {
                         const destination = String(argv.at(-1)).split(':').slice(1).join(':').replace(/^'|'$/gu, '').replace(/^~(?=\/)/u, guestHome);
@@ -1397,11 +1403,11 @@ it('exposes the remote workspace acquire receipt and SSH trust question before a
     reloadConfiguration();
     onTestFinished(async () => { vi.unstubAllEnvs(); reloadConfiguration(); await filesystem.rm(root, { recursive: true, force: true }); });
     // An earlier test restores its own spy, so the module mock cannot be assumed here.
-    const keyscan = vi.spyOn(childProcesses, 'spawnSync');
+    const os = await vi.importActual<typeof childProcesses>('node:child_process');
+    const keyscan = vi.spyOn(childProcesses, 'spawn').mockImplementation((command, argv = [], options) => command === 'ssh-keyscan'
+        ? os.spawn(process.execPath, ['-e', 'console.log("fixture.example.test ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB")'], options)
+        : os.spawn(command, argv, options));
     onTestFinished(() => keyscan.mockRestore());
-    keyscan.mockReturnValueOnce({ pid: 1, status: 0, signal: null,
-        stdout: 'fixture.example.test ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\n',
-        stderr: '', output: [] });
     vi.spyOn(axios, 'get').mockImplementation(async url => {
         const path = new URL(String(url)).pathname;
         if (path.endsWith('/account/profile')) return { status: 200, data: { id: 'owner' } };
@@ -1951,7 +1957,8 @@ describe('opaque managed preset admission', () => {
         vi.spyOn(globalThis, 'fetch').mockImplementation(async url => { reads.push(String(url)); return Response.json(String(url).endsWith('/v1/features')
             ? { capabilities: { guestCli: { source: 'public-release', line: '0.3', channel: 'stable' } } }
             : [{ tag_name: 'cli-v0.3.0', draft: false, prerelease: false, assets: [] }]); });
-        vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
+        vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', version: 1, settingsVersion: 1,
+            signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } });
         vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
             const path = String(url);
             if (path.endsWith('/presets/get')) return { status: 200, data: { kind: 'found', preset: {
@@ -2057,7 +2064,8 @@ describe('opaque managed preset admission', () => {
             content: { t: 'plain', v: { v: 1, name: launch.name, launch,
                 projectFiles: { kind: 'sync', mode: 'keep_synced' } } }, recipients: [] };
         const admitted: unknown[] = [];
-        vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
+        vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', version: 1, settingsVersion: 1,
+            signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } });
         vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
             if (String(url).endsWith('/presets/get')) return { status: 200, data: { kind: 'found', preset } };
             admitted.push(body);
@@ -4155,7 +4163,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
     });
 
     it.each(['native-new', 'native-cancel', 'native-nonssh-cancel', 'native-hetzner', 'native-hetzner-off', 'native-hetzner-unknown', 'native-hetzner-poweroff', 'native-off', 'native-refused', 'delayed', 'opens', 'off', 'errored', 'absent', 'cancel', 'cancel-scan', 'missing'] as const)('publishes cloud SSH trust or a typed settlement through real reconciliation (%s host key)', async delivery => {
-        const realSpawnSync = (await vi.importActual<typeof import('node:child_process')>('node:child_process')).spawnSync;
+        const { spawn: realSpawn, spawnSync: realSpawnSync } = await vi.importActual<typeof import('node:child_process')>('node:child_process');
         const nativePending = delivery.startsWith('native-');
         const hetzner = delivery.startsWith('native-hetzner');
         const terminalNative = delivery === 'native-off' || delivery === 'native-refused'
@@ -4287,12 +4295,13 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
                 if (args[0] === 'ssh') {
                     return stopGuestTransport(Array.isArray(args[1]) ? args[1] : []);
                 }
-                if (args[0] !== 'ssh-keyscan') return spawn(...args);
-                hostTaskKeyScans++;
-                return { pid: 1, status: 0, signal: null, stdout: `${hostKeyLine}\n`, stderr: '', output: [] };
+                return spawn(...args);
             });
-            vi.spyOn(childProcesses, 'spawn').mockImplementation((...args: Parameters<typeof childProcesses.spawn>) =>
-                stopGuestTransport(Array.isArray(args[1]) ? args[1] : []));
+            vi.spyOn(childProcesses, 'spawn').mockImplementation((command, argv = [], options) => {
+                if (command !== 'ssh-keyscan') return stopGuestTransport(argv);
+                hostTaskKeyScans++;
+                return realSpawn(process.execPath, ['-e', `process.stdout.write(${JSON.stringify(`${hostKeyLine}\n`)})`], options);
+            });
             vi.spyOn(axios, 'get').mockImplementation(async url => {
                 const path = String(url);
                 if (path.endsWith('/account/profile')) return { status: 200, data: { id: 'owner' } };
@@ -4448,7 +4457,9 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
                     return taskId;
                 }, { timeout: 20_000 }).not.toBe('');
                 const { getLiveSystemTasksRunnerAdapter } = await import('@/capabilities/systemTasks/liveSystemTasksRunner');
-                expect(await getLiveSystemTasksRunnerAdapter().poll({ taskId, cursor: 0 })).toMatchObject({ pendingPrompt: { kind: 'ssh.trustHost' } });
+                // The question follows the host key scan, which is its own process.
+                await expect.poll(async () => await getLiveSystemTasksRunnerAdapter().poll({ taskId, cursor: 0 }), { timeout: 20_000 })
+                    .toMatchObject({ pendingPrompt: { kind: 'ssh.trustHost' } });
                 expect(hostTaskKeyScans).toBeGreaterThan(0);
                 expect(guestCommands).toBe(0);
                 expect(await operations.handlers.getV2({ operationId: `cloud-trust-${delivery}` }))
