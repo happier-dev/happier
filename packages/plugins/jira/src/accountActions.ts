@@ -52,6 +52,7 @@ export const JIRA_ACCOUNT_ACTIONS = {
     [JIRA_ACTIONS.create]: {
         execution: ACCOUNT_EXECUTION,
         title: { key: 'plugins.jira.actions.issues.create', fallback: 'Create a Jira issue' }, surfaces: sources.operations.create.declaration.surfaces,
+        confirmationWhen: { presentUserUi: false },
         confirmation: {
           title: { key: 'plugins.jira.text.createJiraIssue', fallback: 'Create Jira issue' },
           body: { key: 'plugins.jira.text.createThisIssueOnTheSelectedJiraQuestion', fallback: 'Create this issue on the selected Jira Cloud site?' },
@@ -70,6 +71,7 @@ export const JIRA_ACCOUNT_ACTIONS = {
         approvalScope: issueSubject,
         execution: ACCOUNT_EXECUTION,
         title: { key: 'plugins.jira.actions.issues.edit', fallback: 'Edit a Jira issue' }, surfaces: sources.operations.edit.declaration.surfaces,
+        confirmationWhen: { presentUserUi: false },
         confirmation: {
           title: { key: 'plugins.jira.text.editJiraIssue', fallback: 'Edit Jira issue' },
           body: { key: 'plugins.jira.text.applyTheseChangesToTheSelectedJiraQuestion', fallback: 'Apply these changes to the selected Jira issue?' },
@@ -94,6 +96,7 @@ export const JIRA_ACCOUNT_ACTIONS = {
         approvalScope: issueSubject,
         execution: ACCOUNT_EXECUTION,
         title: { key: 'plugins.jira.actions.issues.transition', fallback: 'Transition a Jira issue' }, surfaces: sources.operations.transition.declaration.surfaces,
+        confirmationWhen: { presentUserUi: false },
         confirmation: {
           title: { key: 'plugins.jira.text.transitionJiraIssue', fallback: 'Transition Jira issue' },
           body: { key: 'plugins.jira.text.applyThisNativeWorkflowTransitionToTheQuestion', fallback: 'Apply this native workflow transition to the selected Jira issue?' },
@@ -113,6 +116,7 @@ export const JIRA_ACCOUNT_ACTIONS = {
         approvalScope: { ...issueSubject, identityField: 'entry.localRef' },
         execution: ACCOUNT_EXECUTION,
         title: { key: 'plugins.jira.actions.issues.comment', fallback: 'Comment on a Jira issue' }, surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'],
+        confirmationWhen: { presentUserUi: false },
         confirmation: {
           title: { key: 'plugins.jira.text.commentOnJiraIssue', fallback: 'Comment on Jira issue' },
           body: { key: 'plugins.jira.text.publishThisCommentOnTheSelectedJiraQuestion', fallback: 'Publish this comment on the selected Jira issue?' },

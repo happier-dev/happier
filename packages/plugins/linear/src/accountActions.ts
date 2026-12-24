@@ -83,6 +83,7 @@ export const LINEAR_ACCOUNT_ACTIONS = {
         execution: ACCOUNT_EXECUTION,
         title: { key: 'plugins.linear.text.createALinearIssue', fallback: 'Create a Linear issue' }, description: 'Create one issue in an included Linear team.', placementBindings: [],
         surfaces: sources.operations.create.declaration.surfaces, dangerLevel: 'writesRemote', changesAccount: true,
+        confirmationWhen: { presentUserUi: false },
         confirmation: {
           title: { key: 'plugins.linear.text.createThisLinearIssueQuestion', fallback: 'Create this Linear issue?' },
           confirmLabel: { key: 'plugins.linear.text.createIssue', fallback: 'Create issue' },
@@ -101,6 +102,7 @@ export const LINEAR_ACCOUNT_ACTIONS = {
         execution: ACCOUNT_EXECUTION,
         title: { key: 'plugins.linear.text.editALinearIssue', fallback: 'Edit a Linear issue' }, description: 'Change supported fields on the live Linear issue.', placementBindings: [],
         surfaces: sources.operations.edit.declaration.surfaces, dangerLevel: 'writesRemote',
+        confirmationWhen: { presentUserUi: false },
         confirmation: {
           title: { key: 'plugins.linear.text.editThisLinearIssueQuestion', fallback: 'Edit this Linear issue?' },
           confirmLabel: { key: 'bundledPlugins.shared.saveChanges', fallback: 'Save changes' },
@@ -128,6 +130,7 @@ export const LINEAR_ACCOUNT_ACTIONS = {
         execution: ACCOUNT_EXECUTION,
         title: { key: 'plugins.linear.text.changeALinearIssueState', fallback: 'Change a Linear issue state' }, description: 'Move an issue to an available state in its native team workflow.', placementBindings: [],
         surfaces: sources.operations.transition.declaration.surfaces, dangerLevel: 'writesRemote',
+        confirmationWhen: { presentUserUi: false },
         confirmation: {
           title: { key: 'plugins.linear.text.changeThisLinearIssuesStateQuestion', fallback: 'Change this Linear issue’s state?' },
           confirmLabel: { key: 'plugins.linear.text.changeState', fallback: 'Change state' },
@@ -148,6 +151,7 @@ export const LINEAR_ACCOUNT_ACTIONS = {
         execution: ACCOUNT_EXECUTION,
         title: { key: 'plugins.linear.text.commentOnALinearIssue', fallback: 'Comment on a Linear issue' }, description: 'Publish one comment on this issue in Linear.', placementBindings: [],
         surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'], dangerLevel: 'writesRemote', changesAccount: true,
+        confirmationWhen: { presentUserUi: false },
         confirmation: {
           title: { key: 'plugins.linear.text.publishThisCommentInLinearQuestion', fallback: 'Publish this comment in Linear?' },
           confirmLabel: { key: 'plugins.linear.text.publishComment', fallback: 'Publish comment' },

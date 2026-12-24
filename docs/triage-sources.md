@@ -1339,8 +1339,10 @@ Directory reads need Sentry `project:read`, or PostHog `organization_member:read
 for members and `organization:read` for roles. A missing directory permission
 does not prevent the ordinary issue overview from being read.
 
-These Actions declare remote writes and confirmation metadata, retaining the
-shared Action policy's approval default on UI, agent, MCP and CLI surfaces.
+These Actions declare remote writes and confirmation metadata. Agents, tokens,
+MCP, the CLI and a saved Ask keep the shared approval default; a present person's
+own press starts the write directly. Suppressing a PostHog issue still asks,
+because the events PostHog drops meanwhile are lost.
 Read-only credentials remain usable for reads; writes need Sentry `event:write`
 or PostHog `error_tracking:write`. Both sources use the shared settlement owner
 above, dispatch once, and report uncertainty when a fresh read cannot establish
@@ -1742,7 +1744,8 @@ and schema-identified Sprint fields, parent/subtasks and inward blocking links
 remain live read facts. Exact reads expose offered edit fields and executable
 native transitions; writes reauthorize against fresh provider metadata and
 confirm their outcome through reads. Create, edit and transition bind the task
-roles; comment is an ordinary named Action. An ambiguous write is never blindly
+roles; comment is an ordinary named Action. A present person's own press starts
+each of them without a second question, in Linear too. An ambiguous write is never blindly
 replayed. Provider rate-limit evidence uses the shared pacing contract, and a
 permission-masked 404 never establishes absence. Real-site authentication and
 write/recovery certification remain release checks, not a claim of loaded Jira

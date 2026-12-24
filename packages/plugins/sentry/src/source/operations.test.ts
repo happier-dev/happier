@@ -11,6 +11,7 @@ import {
   TriageListScopeUnitsResultV1Schema,
   TriageScanResultV1Schema,
 } from '@happier-dev/triage-protocol/v1';
+import { pluginActionRequiresPresentUserIntent, PluginActionContributionV2Schema } from '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
 import { activate } from '../accountRuntime.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
@@ -287,6 +288,17 @@ describe('Sentry Triage source operations', () => {
     expect(harness.request.mock.calls.every(([request]) => new URL(request.url).pathname === `/api/0/organizations/${ORGANIZATION_ID}/issues/${issueDetail.body.id}/`)).toBe(true);
     const declaration = PLUGIN_MANIFEST.contributes.actions.find(({ id }) => id === action);
     expect(declaration).toMatchObject({ dangerLevel: 'writesRemote', confirmation: expect.any(Object), surfaces: expect.arrayContaining(['agent', 'mcp', 'cli', 'ui']) });
+  });
+
+  it('takes a person’s own press as the yes for every Sentry change, and still asks everybody else', () => {
+    const asks = (id: string, surface: string, authority?: 'present_user') => {
+      const action = PLUGIN_MANIFEST.contributes.actions?.find(value => value.id === id);
+      if (!action) throw new Error(`Missing Action: ${id}`);
+      return pluginActionRequiresPresentUserIntent(PluginActionContributionV2Schema.parse(action), surface, {}, authority);
+    };
+    const direct = [SENTRY_ACTION_IDS.resolve, SENTRY_ACTION_IDS.archive, SENTRY_ACTION_IDS.assign];
+    expect(direct.filter(id => asks(id, 'ui', 'present_user'))).toEqual([]);
+    expect(direct.filter(id => !asks(id, 'agent') || !asks(id, 'ui'))).toEqual([]);
   });
 
   it('refuses a merged Sentry id before PUT', async () => {

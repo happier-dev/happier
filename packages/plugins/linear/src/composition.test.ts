@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { pluginActionRequiresPresentUserIntent, PluginActionContributionV2Schema } from '@happier-dev/protocol';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { assertTriageSourceContributionV1 } from '@happier-dev/triage-protocol/testing/v1';
 import { TriageListScopeUnitsResultV1Schema, TriageScanResultV1Schema, TriageTaskWriteResultV1Schema } from '@happier-dev/triage-protocol/v1';
@@ -32,6 +33,16 @@ describe('public Linear source composition', () => {
     } finally { await kit.dispose(); }
   });
 
+  it('takes a person’s own press as the yes for every Linear change, and still asks everybody else', () => {
+    const asks = (id: string, surface: string, authority?: 'present_user') => {
+      const action = LINEAR_PLUGIN.manifest.contributes.actions?.find(value => value.id === id);
+      if (!action) throw new Error(`Missing Action: ${id}`);
+      return pluginActionRequiresPresentUserIntent(PluginActionContributionV2Schema.parse(action), surface, {}, authority);
+    };
+    const direct = [LINEAR_ACTIONS.create, LINEAR_ACTIONS.edit, LINEAR_ACTIONS.transition, LINEAR_ACTIONS.comment];
+    expect(direct.filter(id => asks(id, 'ui', 'present_user'))).toEqual([]);
+    expect(direct.filter(id => !asks(id, 'agent') || !asks(id, 'ui'))).toEqual([]);
+  });
   it('advertises only approval facts supported by the Linear create write', () => {
     const declared = LINEAR_PLUGIN.manifest.contributes.actions?.find(action => action.id === LINEAR_ACTIONS.create);
     const facts = declared?.confirmation?.inputFields ?? [];

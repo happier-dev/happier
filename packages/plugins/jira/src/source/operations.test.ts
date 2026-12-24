@@ -1,6 +1,7 @@
 import { listJiraCreationPlaces } from './creationPlaces.js';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { activate as activateAccount } from '../accountRuntime.js';
+import { pluginActionRequiresPresentUserIntent, PluginActionContributionV2Schema } from '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
 import { PluginError, type PluginApi, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import {
@@ -106,6 +107,16 @@ describe('Jira source through provider HTTP', () => {
         } finally { await kit.dispose(); }
     });
 
+    it('takes a person’s own press as the yes for every Jira change, and still asks everybody else', () => {
+        const asks = (id: string, surface: string, authority?: 'present_user') => {
+            const action = PLUGIN_MANIFEST.contributes.actions?.find(value => value.id === id);
+            if (!action) throw new Error(`Missing Action: ${id}`);
+            return pluginActionRequiresPresentUserIntent(PluginActionContributionV2Schema.parse(action), surface, {}, authority);
+        };
+        const direct = [JIRA_ACTIONS.create, JIRA_ACTIONS.edit, JIRA_ACTIONS.transition, JIRA_ACTIONS.comment];
+        expect(direct.filter(id => asks(id, 'ui', 'present_user'))).toEqual([]);
+        expect(direct.filter(id => !asks(id, 'agent') || !asks(id, 'ui'))).toEqual([]);
+    });
     it('advertises only approval facts supported by the Jira create write', () => {
       const declared = PLUGIN_MANIFEST.contributes.actions?.find(action => action.id === JIRA_ACTIONS.create);
       const facts = declared?.confirmation?.inputFields ?? [];

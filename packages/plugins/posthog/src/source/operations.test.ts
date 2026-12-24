@@ -16,6 +16,7 @@ import {
     TriageListScopeUnitsResultV1Schema,
 } from '@happier-dev/triage-protocol/v1';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
+import { pluginActionRequiresPresentUserIntent, PluginActionContributionV2Schema } from '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
 import { activate } from '../accountRuntime.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
@@ -393,6 +394,19 @@ describe('PostHog Triage source operations', () => {
             expect(await write(action, host)).toMatchObject({ kind: changed ? 'applied' : 'uncertain' });
             expect(host.request.mock.calls).toHaveLength(3);
         }
+    });
+
+    it('takes a person’s own press as the yes for a PostHog change that can be undone, and still asks everybody else', () => {
+        const asks = (id: string, surface: string, authority?: 'present_user') => {
+            const action = PLUGIN_MANIFEST.contributes.actions?.find(value => value.id === id);
+            if (!action) throw new Error(`Missing Action: ${id}`);
+            return pluginActionRequiresPresentUserIntent(PluginActionContributionV2Schema.parse(action), surface, {}, authority);
+        };
+        const direct = [POSTHOG_ACTION_IDS.resolve, POSTHOG_ACTION_IDS.unsuppress, POSTHOG_ACTION_IDS.assign];
+        expect(direct.filter(id => asks(id, 'ui', 'present_user'))).toEqual([]);
+        expect(direct.filter(id => !asks(id, 'agent') || !asks(id, 'ui'))).toEqual([]);
+        // Events PostHog drops meanwhile are lost for good.
+        expect(asks(POSTHOG_ACTION_IDS.suppress, 'ui', 'present_user')).toBe(true);
     });
 
     it('refuses a different PostHog CRUD identity before dispatch', async () => {
