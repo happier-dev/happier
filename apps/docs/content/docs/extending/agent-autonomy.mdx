@@ -18,10 +18,15 @@ The reasoning is in the code that sets those defaults — in-session agents may 
 These are switched off for in-session agents until you turn them on:
 
 - stopping, archiving or unarchiving another session
-- answering a permission request or a question that was meant for you
-- deciding an approval request
+- answering a permission request that was meant for you
 - spending a usage-limit reset credit
-- changing which session is the primary or tracked target
+
+In unreleased 0.3, once you allow **Stop Session** in **Settings → Actions**, an agent can stop any session of yours, not only the ones it started. It can't stop its own session.
+
+These ask you first, unless you allow them:
+
+- answering a question that was meant for you
+- deciding an approval request
 - clearing a terminal composer
 - interrupting a running turn to push a pending message through
 

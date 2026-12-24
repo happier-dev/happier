@@ -2160,6 +2160,10 @@ describe('createActionExecutor (session control)', () => {
     const managed = await executor.execute('session.stop', { sessionId: 'child' }, direct);
     expect(managed).toMatchObject({ ok: true, result: { stopped: true, hold: { kind: 'hold', stop: { managerSessionId: 'parent' } } } });
     await expect.soft(executor.execute('session.stop', { sessionId: 'child' }, workflow)).resolves.toEqual(managed);
+    // The person's own Session that this Agent didn't start: its Stop needs no led subtree, a Workflow it starts keeps it.
+    await expect.soft(executor.execute('session.stop', { sessionId: 'other-origin' }, direct)).resolves.toEqual(managed);
+    await expect.soft(executor.execute('session.stop', { sessionId: 'other-origin' }, workflow))
+      .resolves.toMatchObject({ ok: false, details: { cause: 'target_outside_led_subtree' } });
   });
 
   it('preserves structured session.stop outcomes as top-level action success', async () => {

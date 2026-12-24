@@ -2573,10 +2573,11 @@ Development-source durable resume admission has a separate
 Its shared reader distinguishes an absent record from malformed authority and
 returns `eligible`, `held_by_person`, `archived`, `machine_unavailable` or
 `authority_unavailable`; archive takes precedence over a hold. The hold includes
-an admitted lead stopping a Session in its led subtree, with `managerSessionId`
+an admitted Agent stopping another Session of its requester, with `managerSessionId`
 recording that Stop's admitted creator. A person may resume either kind of hold.
-The Session Action boundary admits led-subtree lifecycle targets for exactly
-`session.stop`, `session.archive` and `session.unarchive`. Headless `session.open`
+An Account-backed Agent may address any Session its requester owns with
+`session.stop`, `session.archive` and `session.unarchive`; a host-declared corpus
+or a Workflow an Agent started stays in its led subtree. Headless `session.open`
 Resume of another Session is admitted only for the caller's direct managed child
 (the led-subtree row's manager is the caller); `session.open` otherwise remains
 current-Session-only. The existing `requestInactiveSessionResume` owner retains
@@ -2586,8 +2587,8 @@ Native launch rechecks the current manager, requester, Home and Machine; Action
 enablement and approval policy still apply. Only successful exact native Resume
 clears the observed hold; a transport acknowledgement cannot clear it.
 Signed Stop metadata phases retain their original Action root for the exact
-Session read and owner tuple. Home admits a Session caller's Stop through the
-same current, readable recursive led-subtree owner used by Session listing.
+Session read and owner tuple. Home admits a Session caller's Stop through its
+requester's ordinary access to that Session, not through the caller's led subtree.
 Signed Open metadata phases remain bound to the original caller's own Session.
 Ordinary Account access and current publisher admission still apply.
 Clearing compares the observed request identity, so completing an older Resume
