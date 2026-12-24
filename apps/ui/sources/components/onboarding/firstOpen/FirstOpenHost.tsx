@@ -5,6 +5,7 @@ import type { WelcomePlanetState } from '@happier-dev/brand/planet-placement';
 import { takeLaunchCurtainMark, useLaunchCurtainHold, useLaunchCurtainState } from '@/boot/launchCurtain';
 import type { GlyphSurfaceReadiness } from '@/components/atmosphere/glyph/glyphSurfaceTypes';
 import type { WelcomeEntryViewModel } from '@/components/onboarding/preAuth/WelcomeEntryView';
+import { findInteractiveWebStepTarget } from '@/components/ui/motion/stepMotion/capturePressedElement.web';
 import { useStepMotionStage } from '@/components/ui/motion/stepMotion/StepMotionStage';
 import { invokeDesktopHost, isDesktopHost, listenDesktopHostEvent } from '@/utils/platform/desktopHost';
 import { readHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
@@ -89,6 +90,12 @@ export function FirstOpenHost({ opening, children, bootPending = false }: Readon
         fadeToRest();
         scene.skipFirstOpenDestination(options);
     }, [fadeToRest, scene]);
+    /** The build takes a background press while it runs; once it has settled, the scene held for the planet does. */
+    const pressBackground = useCallback(() => {
+        if (!activePlay.current || !buildSettled.current) return false;
+        skip({ focusDestination: true });
+        return true;
+    }, [skip]);
     const interrupt = useCallback(() => {
         if (!activePlay.current || !scene) return;
         settle();
@@ -186,14 +193,19 @@ export function FirstOpenHost({ opening, children, bootPending = false }: Readon
             event.preventDefault();
             skip({ focusDestination: true });
         };
+        const pointer = (event: PointerEvent) => {
+            if (!findInteractiveWebStepTarget(event.target) && pressBackground()) event.preventDefault();
+        };
         const visibility = () => { if (document.hidden) interrupt(); };
         document.addEventListener('keydown', key, true);
+        document.addEventListener('pointerdown', pointer, true);
         document.addEventListener('visibilitychange', visibility);
         return () => {
             document.removeEventListener('keydown', key, true);
+            document.removeEventListener('pointerdown', pointer, true);
             document.removeEventListener('visibilitychange', visibility);
         };
-    }, [interrupt, playing, scene, skip]);
+    }, [interrupt, playing, pressBackground, scene, skip]);
 
     const contentLayout = phase === 'preparing' ? onFirstLayout : null;
     // A Still destination can use the page base if its decorative planet has not painted yet.
@@ -203,7 +215,9 @@ export function FirstOpenHost({ opening, children, bootPending = false }: Readon
     const holdingDestination = (decision === 'in-app' && phase === 'preparing') || stillBehindCurtain;
     return (
         <View style={bootPending ? [StyleSheet.absoluteFill, { opacity: 0 }] : { flex: 1, position: 'relative' }}
-            pointerEvents={bootPending ? 'none' : undefined}>
+            pointerEvents={bootPending ? 'none' : undefined}
+            // A control under the finger claims the touch first.
+            onStartShouldSetResponder={playing && Platform.OS !== 'web' ? pressBackground : undefined}>
             <Animated.View style={{ flex: 1, opacity: holdingDestination ? 0 : opacity }}
                 pointerEvents={holdingDestination ? 'none' : undefined}
                 aria-hidden={holdingDestination || undefined}

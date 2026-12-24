@@ -273,7 +273,7 @@ it.each([
     }
 });
 
-it.each(['paint', 'Escape', 'hide'] as const)('releases the first-open paint hold on %s after the build settles', async (finish) => {
+it.each(['paint', 'Escape', 'hide', 'background press', 'button press'] as const)('releases the first-open paint hold on %s after the build settles', async (finish) => {
     const segments = ['(app)', 'index'];
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('CSS', { escape: (id: string) => id });
@@ -310,13 +310,14 @@ it.each(['paint', 'Escape', 'hide'] as const)('releases the first-open paint hol
     let releaseOpening: (() => void) | undefined;
     let releaseWelcomeFonts: (() => void) | undefined;
     let showDestination = () => {};
+    const onAction = vi.fn();
     function Destination() {
         return <UnauthenticatedSplitShell stepId="welcome" isWelcomeStep>
             <WelcomeDecisionPanel
                 authEntryOptions={{ serverAvailability: 'ready', authEntryUnavailable: false, serverUrlForCopy: '', homePairingAvailable: true,
                     showAuthActions: true, retryServerCheck() {} }}
-                canScanQr canCreatePersonalHome onCreatePersonalHome={() => {}}
-                onOpenRestore={() => {}} onOpenSecretKeyLogin={() => {}} onChangeRelay={() => {}}
+                canScanQr canCreatePersonalHome onCreatePersonalHome={onAction}
+                onOpenRestore={onAction} onOpenSecretKeyLogin={() => {}} onChangeRelay={() => {}}
             />
         </UnauthenticatedSplitShell>;
     }
@@ -374,6 +375,22 @@ it.each(['paint', 'Escape', 'hide'] as const)('releases the first-open paint hol
             await act(async () => { document.dispatchEvent(escape); });
             expect(escape.defaultPrevented).toBe(true);
             expect(scene()).toBeNull();
+            return;
+        }
+        if (finish === 'background press' || finish === 'button press') {
+            const target = box.querySelector(finish === 'button press'
+                ? '[data-testid="welcome-scan-existing-home"]' : '[data-testid="welcome-decision-panel"]')!;
+            await act(async () => {
+                target.dispatchEvent(Object.assign(new MouseEvent('pointerdown', { bubbles: true, cancelable: true }), { pointerId: 1 }));
+                target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+            });
+            if (finish === 'button press') {
+                expect(onAction).toHaveBeenCalledOnce();
+            } else {
+                expect(onAction).not.toHaveBeenCalled();
+                expect(scene()).toBeNull();
+                expect(document.activeElement).toBe(box.querySelector('[role="heading"],h1,h2'));
+            }
             return;
         }
         if (finish === 'hide') {
