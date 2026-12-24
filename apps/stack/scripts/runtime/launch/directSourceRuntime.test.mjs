@@ -6,7 +6,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { assertDirectSourceServerParses, isDirectSourceRuntimeMode, resolveDirectSourceRuntimeLaunch } from './directSourceRuntime.mjs';
+import { assertDirectSourceServerParses, isDirectSourceRuntimeMode, prepareDirectSourceServerDatabase, resolveDirectSourceRuntimeLaunch } from './directSourceRuntime.mjs';
 import { resolveCliRuntimeLaunchSpec } from './resolveCliRuntimeLaunchSpec.mjs';
 import { resolveServerRuntimeLaunchSpec } from './resolveServerRuntimeLaunchSpec.mjs';
 import { resolveStackRuntimeLaunchContext } from './resolveStackRuntimeLaunchContext.mjs';
@@ -103,7 +103,8 @@ test('direct mode prepares the dev daemon without building a source bundle', asy
 
 test('direct mode prepares a Home restart from the checkout without building a source bundle', async t => {
   const fixture = await createCheckout(t, 'hstack-direct-home-');
-  const serverEnv = { HAPPIER_STACK_RUNTIME_MODE: 'direct', HAPPIER_DB_PROVIDER: 'sqlite' };
+  // The database preparation has its own test below; this one covers the launch.
+  const serverEnv = { HAPPIER_STACK_RUNTIME_MODE: 'direct', HAPPIER_DB_PROVIDER: 'sqlite', RUN_MIGRATIONS: '0' };
   const prepared = await preflightDevServerRestart({ serverDir: join(fixture.root, 'apps/server'),
     serverComponentName: 'happier-server-light', serverEnv,
     sourceRuntimeOptions: { repoDir: fixture.root, stackBaseDir: fixture.path('stack'), logger: { log() {} } } });
@@ -147,4 +148,50 @@ test('a half-written Home edit is refused before the incumbent is replaced, with
   await writeFile(fixture.path('packages/shared/src/half.ts'), 'export const half: number = 1;\n');
   await assertDirectSourceServerParses({ repoDir: fixture.root });
   assert.equal(existsSync(ran), false, 'the check never executes checkout code');
+});
+
+test('a direct Home start deploys committed SQLite migrations and refreshes the Prisma clients when they change', async t => {
+  // Observed 2026-12-24 on main-live: direct mode never deployed 20261223220000_pool_preset_members,
+  // and Pools answered 500 until the migration and the client were applied by hand.
+  const fixture = await createCheckout(t, 'hstack-direct-db-');
+  const catalog = 'apps/server/prisma/sqlite/migrations';
+  await mkdir(fixture.path(`${catalog}/20260101000000_base`), { recursive: true });
+  await writeFile(fixture.path(`${catalog}/20260101000000_base/migration.sql`), 'CREATE TABLE "A" ("id" TEXT);\n');
+  await writeFile(fixture.path('apps/server/prisma/schema.prisma'), 'model A { id String @id }\n');
+  const git = (...args) => execFileSync('git', ['-C', fixture.root, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args]);
+  git('add', '-A');
+  git('commit', '-qm', 'migrations');
+  // Another lane's unfinished migration must not reach the retained database.
+  await mkdir(fixture.path(`${catalog}/20260102000000_unfinished`), { recursive: true });
+  await writeFile(fixture.path(`${catalog}/20260102000000_unfinished/migration.sql`), 'CREATE TABLE "B" ("id" TEXT);\n');
+
+  const deployed = [];
+  const generated = [];
+  const boundaries = {
+    async deployMigrations({ serverDir, env }) {
+      assert.equal(serverDir, fixture.path('apps/server'));
+      const { readdir } = await import('node:fs/promises');
+      deployed.push((await readdir(env.HAPPIER_SQLITE_MIGRATIONS_DIR)).sort());
+    },
+    async generateClients(serverDir) { generated.push(serverDir); },
+  };
+  const prepare = () => prepareDirectSourceServerDatabase({ repoDir: fixture.root, serverDir: fixture.path('apps/server'),
+    dbProvider: 'sqlite', env: {} }, boundaries);
+
+  await prepare();
+  assert.deepEqual(deployed, [['20260101000000_base']]);
+  assert.deepEqual(generated, [fixture.path('apps/server')]);
+
+  await prepare();
+  assert.equal(deployed.length, 1, 'an unchanged migration set and schema need no deploy on restart');
+  assert.equal(generated.length, 1);
+
+  await mkdir(fixture.path(`${catalog}/20260103000000_pools`), { recursive: true });
+  await writeFile(fixture.path(`${catalog}/20260103000000_pools/migration.sql`), 'CREATE TABLE "C" ("id" TEXT);\n');
+  await writeFile(fixture.path('apps/server/prisma/schema.prisma'), 'model A { id String @id }\nmodel C { id String @id }\n');
+  git('add', `${catalog}/20260103000000_pools`, 'apps/server/prisma/schema.prisma');
+  git('commit', '-qm', 'pools');
+  await prepare();
+  assert.deepEqual(deployed.at(-1), ['20260101000000_base', '20260103000000_pools']);
+  assert.equal(generated.length, 2);
 });

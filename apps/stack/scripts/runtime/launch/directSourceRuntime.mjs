@@ -1,7 +1,9 @@
 import { execFile } from 'node:child_process';
-import { readFile, stat } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { cp, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { extname, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { basename, extname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
@@ -28,6 +30,45 @@ export function resolveDirectSourceRuntimeLaunch({ repoDir, component, stackBase
     // a restart re-transforms only the files that changed.
     env: { HAPPIER_SOURCE_RUNTIME_ONE_SHOT: '1',
       HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR: join(stackBaseDir, 'cache', 'direct-source-tsx') } } };
+}
+
+const SQLITE_MIGRATIONS = 'apps/server/prisma/sqlite/migrations/';
+const preparedDatabaseKeys = new Map();
+
+/** Direct mode builds no bundle, so nothing else deploys migrations or regenerates the Prisma
+ * clients before the Home starts (the Node light server does not migrate itself). Deploy the
+ * committed SQLite migrations through the canonical deploy and let the server's generator owner
+ * refresh its clients: on the first start of this process, then only when the committed migrations
+ * or the Prisma schema change. Uncommitted migration folders stay out, as in captured source. */
+export async function prepareDirectSourceServerDatabase({ repoDir, serverDir, dbProvider, env, signal }, {
+  deployMigrations = async options => (await import('../../utils/server/infra/happy_server_infra.mjs'))
+    .applyHappyServerMigrations(options),
+  generateClients = async (...args) => (await import('../../utils/proc/pm.mjs'))
+    .ensureServerGeneratedProviderOutputs(...args),
+} = {}) {
+  if (dbProvider !== 'sqlite') {
+    throw Object.assign(new Error(`[direct-source] a direct Home needs SQLite; ${dbProvider} migrations are not deployed here`),
+      { code: 'direct_source_database_unsupported' });
+  }
+  const { readCommittedMigrationSelection } = await import('../../build/committed_migrations.mjs');
+  const selection = await readCommittedMigrationSelection({ repoDir });
+  const hash = createHash('sha256').update(await readFile(join(repoDir, 'apps/server/prisma/schema.prisma')));
+  for (const [path, { id }] of Object.entries(selection.tree).sort(([a], [b]) => (a < b ? -1 : 1))) {
+    if (path.startsWith(SQLITE_MIGRATIONS)) hash.update(`${path}\0${id}\0`);
+  }
+  const key = hash.digest('hex');
+  if (preparedDatabaseKeys.get(repoDir) === key) return false;
+  const staged = await mkdtemp(join(tmpdir(), 'hstack-direct-migrations-'));
+  try {
+    await Promise.all(selection.allowedFolders.filter(folder => folder.startsWith(SQLITE_MIGRATIONS))
+      .map(folder => cp(join(repoDir, folder), join(staged, basename(folder)), { recursive: true })));
+    await deployMigrations({ serverDir, dbProvider, env: { ...env, HAPPIER_SQLITE_MIGRATIONS_DIR: staged } });
+  } finally {
+    await rm(staged, { recursive: true, force: true });
+  }
+  await generateClients(serverDir, repoDir, { env, signal, quiet: true });
+  preparedDatabaseKeys.set(repoDir, key);
+  return true;
 }
 
 const SOURCE_FILE = /\.(?:[cm]?ts|tsx|[cm]?js)$/u;
