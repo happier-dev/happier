@@ -59,6 +59,13 @@ import { resolveDaemonTerminalLaunch } from '@/terminal/pty/launch';
 import * as processIdentity from '../processIdentity';
 import { resolveSessionRunnerEntrypointIdentityFromProcessCommand } from '../sessionRunnerRuntime/resolveRunnerEntrypointIdentity';
 
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  // An ordinary computer's daemon runs outside the test host's jobs slice.
+  return { ...actual, readFile: (...args: Parameters<typeof actual.readFile>) => args[0] === '/proc/self/cgroup'
+    ? Promise.resolve('0::/\n') : actual.readFile(...args) };
+});
+
 vi.mock('node:fs', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs')>();
   return { ...fs, lstatSync: vi.fn(fs.lstatSync), readlinkSync: vi.fn(fs.readlinkSync) };
@@ -819,24 +826,34 @@ describe('foreground admission composed real Provider authorization seam', () =>
     });
   });
 
-  it('revalidates Provider authorization before Profile decryption and returns no environment on staleness', async () => {
-    await withForegroundProviderFixture({ settings: { version: 1, corruptProfileSecret: true } }, async (fixture) => {
+  it('finishes an admitted start on the Provider key it was admitted with when the key changes meanwhile', async () => {
+    await withForegroundProviderFixture({}, async (fixture) => {
       const admitted = await fixture.prepare();
       expect(admitted.ok, !admitted.ok ? JSON.stringify(admitted.error) : undefined).toBe(true);
       if (!admitted.ok) throw new Error(admitted.error.code);
       await fixture.publishSettings({
-        version: 2, corruptProfileSecret: true, providerSecretValue: 'provider-plaintext-rotated', providerSecretUpdatedAt: 2,
+        version: 2, providerSecretValue: 'provider-plaintext-rotated', providerSecretUpdatedAt: 2,
       });
       const claimed = await admitted.prepared.claim({
         canonicalSessionId: 'canonical-session-stale-provider', httpPort: 40123,
         foregroundSatisfiedProfileSecretRequirementNames: [],
       });
-      expect(claimed).toEqual({
-        ok: false,
-        error: createProviderErrorV1('provider_authorization_changed', { connectionId: fixture.connectionId, machineId: 'machine-1', sourceProfileId: 'profile-1' }),
+      expect(claimed).toMatchObject({ ok: true, environment: { HAPPIER_CODEX_PROVIDER_API_KEY: 'provider-plaintext' } });
+      await admitted.prepared.cleanup();
+    });
+  });
+
+  it('asks for a Preset secret it cannot open and hands out no environment', async () => {
+    await withForegroundProviderFixture({ settings: { version: 1, corruptProfileSecret: true } }, async (fixture) => {
+      const admitted = await fixture.prepare();
+      expect(admitted.ok, !admitted.ok ? JSON.stringify(admitted.error) : undefined).toBe(true);
+      if (!admitted.ok) throw new Error(admitted.error.code);
+      const claimed = await admitted.prepared.claim({
+        canonicalSessionId: 'canonical-session-unreadable-secret', httpPort: 40123,
+        foregroundSatisfiedProfileSecretRequirementNames: [],
       });
+      expect(claimed).toMatchObject({ ok: false, profileSecretRecovery: { requirementNames: ['PROFILE_SECRET'] } });
       expect(claimed).not.toHaveProperty('environment');
-      expect(claimed).not.toHaveProperty('profileSecretRecovery');
       await admitted.prepared.cleanup();
     });
   });

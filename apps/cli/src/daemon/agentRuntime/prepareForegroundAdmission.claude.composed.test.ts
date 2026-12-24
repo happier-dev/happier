@@ -23,11 +23,8 @@ import { createForegroundPurposeOwnerFixture } from './prepareForegroundAdmissio
 
 describe('Claude foreground admission through the applied runtime', () => {
   it.each([true, false])('applies Account retention to a credential-less Provider home (explicit native override: %s)', async explicitOverride => {
-    await withForegroundProviderFixture({ agentId: 'claude', runtimeOptions: {
-      accountSettingsRecordAdapter: { bindOperation: async () => ({
-        readRecord: async () => ({ status: 'present', revision: 1, values: { claudeSessionRetentionV1: { mode: 'days', days: 365 } } }),
-        writeRecord: async () => { throw new Error('Foreground materialization must preserve Account intent'); },
-      }) },
+    await withForegroundProviderFixture({ agentId: 'claude', accountPluginSettings: {
+      'happier.agent.claude': { claudeSessionRetentionV1: { mode: 'days', days: 365 } },
     } }, async fixture => {
       const actualOs = await vi.importActual<typeof import('node:os')>('node:os');
       const suppliedHome = join(fixture.directory, 'supplied-home');
@@ -37,9 +34,11 @@ describe('Claude foreground admission through the applied runtime', () => {
       await mkdir(platformHome, { recursive: true });
       await writeFile(join(native, 'settings.json'), JSON.stringify({ cleanupPeriodDays: 7, theme: 'dark' }));
       vi.mocked(homedir).mockReturnValue(platformHome);
-      const environment = createEnvKeyScope(['CLAUDE_CONFIG_DIR', 'HAPPIER_CLAUDE_CONFIG_DIR', 'HOME', 'USERPROFILE']);
+      const environment = createEnvKeyScope(['CLAUDE_CONFIG_DIR', 'HAPPIER_CLAUDE_CONFIG_DIR',
+        'HAPPIER_CLAUDE_NATIVE_CONFIG_DIR', 'HOME', 'USERPROFILE']);
+      // A run started from inside a Session inherits that Session's native home, which would win over this one.
       environment.patch({ CLAUDE_CONFIG_DIR: explicitOverride ? native : undefined,
-        HAPPIER_CLAUDE_CONFIG_DIR: undefined, HOME: suppliedHome, USERPROFILE: suppliedHome });
+        HAPPIER_CLAUDE_CONFIG_DIR: undefined, HAPPIER_CLAUDE_NATIVE_CONFIG_DIR: undefined, HOME: suppliedHome, USERPROFILE: suppliedHome });
       try {
         const admission = await fixture.prepare({ profileId: undefined,
           accountSettingsScopeKey: undefined, accountSettingsVersion: undefined });

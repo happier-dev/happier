@@ -69,6 +69,8 @@ import { createRequesterSessionControlRuntimeFixture } from '../testkit/requeste
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
 import { createProviderAccountUsageStore } from '../connectedServices/accountUsage/store';
 import type { TrackedSession } from '../types';
+import { PLUGIN_ACCOUNT_SETTINGS_ACCOUNT_SCOPED_BLOB_KIND_V1,
+  PluginAccountSettingsReadResponseV1Schema } from '@happier-dev/protocol/plugins/settings/accountSettingsV1';
 import { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryReadResponseV1Schema } from '@happier-dev/protocol/account/authoringMemory';
 import type { SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
@@ -91,6 +93,8 @@ type FixtureOptions = Readonly<{
   agentId?: 'codex' | 'claude' | 'copilot' | 'pi';
   runtimeOptions?: NonNullable<Parameters<typeof createAuthoredAdmittedPluginRuntimeFixture>[0]>['runtimeOptions'];
   settings?: SettingsOptions;
+  /** The Account's saved settings of one plugin, by plugin id. */
+  accountPluginSettings?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
   sharedSecretRevision?: number;
   sharedSecretFailure?: SharedFailure;
   sharedSecretHttpStatus?: number;
@@ -281,6 +285,15 @@ export async function withForegroundProviderFixture<T>(options: FixtureOptions, 
     app.get('/v1/features/authenticated', async () => features);
     app.get('/v2/account/settings', async () => settingsResponse);
     app.get(`${AUTHORING_MEMORY_ROUTE_V1}/lastUsedProfile`, async () => AuthoringMemoryReadResponseV1Schema.parse({ status: 'absent' }));
+    app.get<{ Params: { pluginId: string } }>('/v1/account/plugin-settings/:pluginId', async request => {
+      const values = options.accountPluginSettings?.[request.params.pluginId];
+      return PluginAccountSettingsReadResponseV1Schema.parse(values ? { status: 'present', revision: 1, content: {
+        t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+          kind: PLUGIN_ACCOUNT_SETTINGS_ACCOUNT_SCOPED_BLOB_KIND_V1, material, payload: { v: 1, values },
+          randomBytes: length => new Uint8Array(length).fill(9) }),
+      } } : { status: 'absent' });
+    });
     app.get(PROMPT_LIBRARY_ROWS_ROUTE_V1, async () => PromptLibraryRowsListResponseV1Schema.parse({
       status: 'listed', rows: [{ key: 'role-overrides', revision: 1, content: sealPromptLibraryContentV1({
         mode: 'e2ee', material, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),

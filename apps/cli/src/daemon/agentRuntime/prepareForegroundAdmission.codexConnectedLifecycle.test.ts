@@ -35,6 +35,15 @@ import { claimDaemonForegroundAgentRuntimeEnvironment } from '@/agent/runtime/se
 import { writeDaemonState } from '@/persistence';
 import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
+const transcript = vi.hoisted(() => ({ values: new Map<string, string[]>() }));
+vi.mock('@/session/transport/rpc/localSessionRpcChannel', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/session/transport/rpc/localSessionRpcChannel')>(),
+  // The program that writes a Session's transcript is another process; this one takes every value.
+  registerLocalSessionTranscriptSecrets: async ({ sessionId, values }: Readonly<{ sessionId: string; values: readonly string[] }>) => {
+    transcript.values.set(sessionId, [...transcript.values.get(sessionId) ?? [], ...values]);
+  },
+}));
+
 const claimInput = {
   canonicalSessionId: 'canonical-session-codex', httpPort: 40123,
   foregroundSatisfiedProfileSecretRequirementNames: [],
@@ -205,6 +214,9 @@ describe('foreground Codex Connected Account lifecycle through real materializat
           selection: { kind: 'profile', serviceId: 'happier.agent.codex/openai-codex', profileId: 'work' },
           expectedCredentialRevision: account.firstRevision, refreshAttemptId: 'native-own-refresh',
         })).resolves.toMatchObject({ ok: true, result: { status: 'refreshed', result: { credentialRevision: account.secondRevision } } });
+        for (const sessionId of [claimInput.canonicalSessionId, secondSessionId]) {
+          expect(transcript.values.get(sessionId)).toContain('access-fresh');
+        }
         // Real resolution/materialization must reread the rotated credential while
         // preserving the already-promoted launch's exact subject and resources.
         let materializedRevision: string | null = null;

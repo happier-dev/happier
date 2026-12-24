@@ -12,6 +12,15 @@ import { withRealForegroundAdmissionFixture } from './foregroundAdmission.testki
 import { createExternalConnectedAccountForegroundFixture } from './prepareForegroundAdmission.connectedServices.testkit';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
+const transcript = vi.hoisted(() => ({ values: new Map<string, string[]>() }));
+vi.mock('@/session/transport/rpc/localSessionRpcChannel', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/session/transport/rpc/localSessionRpcChannel')>(),
+  // The program that writes a Session's transcript is another process; this one takes every value.
+  registerLocalSessionTranscriptSecrets: async ({ sessionId, values }: Readonly<{ sessionId: string; values: readonly string[] }>) => {
+    transcript.values.set(sessionId, [...transcript.values.get(sessionId) ?? [], ...values]);
+  },
+}));
+
 const nativeHomeLaunch: AgentConnectedAccountLaunchContributionV1 = {
   stateSharingDescriptor: {
     providerSupportStatus: 'supported',
@@ -164,6 +173,7 @@ describe('foreground Connected Account custody through real authored Agent activ
       });
       expect(JSON.stringify(claimed)).not.toContain(revision);
       await expect(broker.lookupRequestAuth({ subject, purpose: account.purpose })).resolves.toMatchObject({ headers: { authorization: 'Bearer ' + (`selected-account-${revision}`) }, facts: {}, credentialContext: { account: { service, accountId: 'selected-account' }, credentialRevision: revision } });
+      expect(transcript.values.get(claimInput.canonicalSessionId)).toContain(`Bearer selected-account-${revision}`);
       displayName = 'Renamed Account';
       await account.store.update(value => value);
       await new Promise<void>(resolve => setImmediate(resolve));
