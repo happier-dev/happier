@@ -1371,6 +1371,40 @@ describe('MachinePathBrowserModal', () => {
         expect(onResolve).toHaveBeenCalledWith('/tmp/p03-qab-join', 'machine-1');
     });
 
+    it.each([
+        { name: 'uses a typed folder no listing on the way shows', typed: '/tmp/p03/work', answer: { ok: true as const, entries: [], truncated: false }, picked: '/tmp/p03/work' },
+        { name: 'says a typed folder is not there, and never uses the folder chosen before', typed: '/tmp/p03/gone', answer: { ok: false as const, error: 'ENOENT', errorCode: 'ENOENT' }, reason: 'selectionList.pathNotFound' },
+        { name: 'says a typed folder cannot be read, and never uses the folder chosen before', typed: '/tmp/p03/private', answer: { ok: false as const, error: 'EACCES', errorCode: 'EACCES' }, reason: 'errors.permissionDenied' },
+    ])('$name', async ({ typed, answer, picked, reason }) => {
+        const capped = Array.from({ length: 500 }, (_, index) => ({ name: `a-${index}`, path: `/tmp/a-${index}`, type: 'directory' as const }));
+        listMachineFileBrowserDirectoryEntriesMock.mockImplementation(async (input) => input.directoryPath === '/'
+            ? { ok: true as const, entries: ['tmp', 'home'].map(name => ({ name, path: `/${name}`, type: 'directory' as const })), truncated: false }
+            : input.directoryPath === '/tmp' ? { ok: true as const, entries: capped, truncated: true }
+                : input.directoryPath === typed ? answer : { ok: true as const, entries: [], truncated: false });
+        machineWorkspaceFileListMock.mockResolvedValue({ ok: true, paths: [], truncated: false });
+        const onResolve = vi.fn();
+        const screen = await renderInModalChrome(<MachinePathBrowserModal machineId="machine-1" initialPath="/home" onResolve={onResolve} onClose={vi.fn()} />);
+        const use = () => screen.findByTestId(PATH_BROWSER_CONFIRM_TEST_ID);
+        await vi.waitFor(async () => { await flushHookEffects({ cycles: 1, turns: 1 }); expect(use()?.props.disabled).toBe(false); });
+
+        await act(async () => { screen.changeTextByTestId('path-browser-search', typed); });
+        // The folder opened with is no longer what Use takes: the typed path is.
+        expect(use()?.props.disabled).toBe(true);
+        await vi.waitFor(async () => {
+            await flushHookEffects({ cycles: 1, turns: 1 });
+            if (picked) expect(use()?.props.disabled).toBe(false);
+            else expect(screen.findByTestId('path-browser-typed-error')).not.toBeNull();
+        }, { timeout: 3_000, interval: 50 });
+        if (!picked) {
+            expect(screen.getTextContent()).toContain(reason);
+            expect(use()?.props.disabled).toBe(true);
+            return;
+        }
+        expect(screen.findByTestId(getPathBrowserRowTestId(picked))).not.toBeNull();
+        await screen.pressByTestIdAsync(PATH_BROWSER_CONFIRM_TEST_ID);
+        expect(onResolve).toHaveBeenCalledWith(picked, 'machine-1');
+    });
+
     it('pre-expands and preselects the current directory path so the user can navigate up or elsewhere', async () => {
         const onResolve = vi.fn();
 

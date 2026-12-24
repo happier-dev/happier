@@ -6,6 +6,7 @@ import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import { FilesystemBrowser } from '@/components/ui/filesystemBrowser/FilesystemBrowser';
 import type { FilesystemBrowserNode } from '@/components/ui/filesystemBrowser/filesystemBrowserTypes';
+import { isFilesystemErrorRetryable, resolveFilesystemErrorReason } from '@/components/ui/filesystemBrowser/filesystemErrorReason';
 import { useFilesystemTreeKeyboard } from '@/components/ui/filesystemBrowser/useFilesystemTreeKeyboard';
 import type { VirtualizedListRef } from '@/components/ui/lists/virtualized/virtualizedListTypes';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -54,6 +55,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 import { isManagedWorkspaceRefV2, type ManagedWorkspaceLocatorV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { normalizeWorkspaceRootPathV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { useTypedFolder } from './useTypedFolder';
 import { useMachinePathBrowserCommands } from './useMachinePathBrowserCommands';
 import { SessionMachineField } from '@/components/sessions/new/placement/SessionPlacementChips';
 import { normalizeAbsoluteLocalPath, resolvePathRelativeToRoot } from '@/utils/path/resolvePathRelativeToRoot';
@@ -574,7 +576,17 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
         }
     }, [includeFiles, props.machineId, props.serverId, retryDirectory, rootDirectoryPath, treeRead.callerContext, treeScopeKey, workspace, workspaceRootEntries]);
 
-    const canPickLoadedRoot = workspace && rootLoaded && !rootError && selectionMode === 'directory'
+    const typedPath = React.useMemo(() => {
+        // `~/…` is the form this picker shows a chosen folder in, so it reads that form too.
+        const parsed = readTypedMachinePath(resolveAbsolutePath(searchQuery.trim(), machineHomeDir));
+        if (!parsed || !rootDirectoryPath) return parsed;
+        const directory = normalizeAbsoluteLocalPath(parsed.directory.replace(/\\/g, '/'));
+        return resolvePathRelativeToRoot({ path: directory, root: rootDirectoryPath }) === null
+            ? null : { ...parsed, directory: normalizeAbsolutePath(directory) ?? directory };
+    }, [machineHomeDir, rootDirectoryPath, searchQuery]);
+    const typedTarget = typedPath ? (typedPath.prefix ? joinMachinePath(typedPath.directory, typedPath.prefix) : typedPath.directory) : null;
+    // A typed path is the choice: while it is not there, nothing else (the open root) stands in for it.
+    const canPickLoadedRoot = workspace && typedTarget === null && rootLoaded && !rootError && selectionMode === 'directory'
         && (!initialPath || initialPath === rootDirectoryPath);
     const selectedPath = pickedPath ?? (canPickLoadedRoot ? rootDirectoryPath : null);
     // The selection is shown once: beside the confirm button when there is one, else under the title.
@@ -620,20 +632,20 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
         return '';
     }, [nodesByPath, rootDirectoryPath, selectedPath]);
 
-    const typedPath = React.useMemo(() => {
-        // `~/…` is the form this picker shows a chosen folder in, so it reads that form too.
-        const parsed = readTypedMachinePath(resolveAbsolutePath(searchQuery.trim(), machineHomeDir));
-        if (!parsed || !rootDirectoryPath) return parsed;
-        const directory = normalizeAbsoluteLocalPath(parsed.directory.replace(/\\/g, '/'));
-        return resolvePathRelativeToRoot({ path: directory, root: rootDirectoryPath }) === null
-            ? null : { ...parsed, directory: normalizeAbsolutePath(directory) ?? directory };
-    }, [machineHomeDir, rootDirectoryPath, searchQuery]);
     const deepSearchEnabled = !workspace && typedPath === null && deepSearchRootDirectoryPath !== '' && searchQuery.trim().length > 0;
     // A typed name in a folder whose listing is capped may sit past the first page: ask the Machine for
     // that name among the folder's children instead of filtering the capped page (QA-BREADTH Q11).
     const typedDirectoryCapped = typedPath !== null && rawNodes.some((node) => node.type === 'info'
         && node.infoKind === 'truncated' && node.parentDirectoryPath === typedPath.directory);
     const typedLookup = !workspace && typedPath !== null && typedPath.prefix !== '' && typedDirectoryCapped ? typedPath : null;
+    // The typed folder itself, when no listing on the way shows it (a folder above it lists only its first entries, or
+    // it is not there at all): the Machine reads that one folder, so a path that exists is usable at any depth.
+    const typedWay = React.useMemo(() => new Set(typedPath ? buildInitialExpandedPaths(typedPath.directory) : []), [typedPath]);
+    const typedWayLoading = rootLoading || rawNodes.some((node) => node.isLoadingChildren === true && typedWay.has(node.path));
+    const typedFolder = useTypedFolder({
+        path: selectionMode === 'directory' && typedTarget !== null && !typedWayLoading && !nodesByPath.has(typedTarget) ? typedTarget : null,
+        load: loadDirectoryEntries, read: queryRead,
+    });
     const enableRowLongPressContextMenu = enableContextMenu && Platform.OS !== 'web';
 
     const activeServer = useActiveServerSnapshot(props.serverId == null);
@@ -683,6 +695,19 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
             && !nodesByPath.has(node.path)).map((node) => ({ ...node, depth }));
     }, [deepSearchNodes, nodesByPath, typedLookup]);
 
+    // The typed folder the Machine read, under the deepest folder shown on the way; `path/` opens it to what is in it.
+    const typedFolderNodes = React.useMemo((): FilesystemBrowserNode[] => {
+        if (!typedFolder?.ok || !typedPath || !typedTarget) return [];
+        const depth = rawNodes.filter((node) => typedWay.has(node.path)).length;
+        const isExpanded = typedPath.prefix === '';
+        const row = { isLoadingChildren: false, source: 'remote' as const };
+        return [
+            { ...row, type: 'directory', path: typedTarget, name: getPathBrowserDisplayName(typedTarget), depth, isExpanded, parentDirectoryPath: typedPath.directory },
+            ...(isExpanded ? typedFolder.entries : []).filter((entry) => showHidden || !entry.name.startsWith('.'))
+                .map((entry): FilesystemBrowserNode => ({ ...entry, ...row, depth: depth + 1, isExpanded: false, parentDirectoryPath: typedTarget })),
+        ];
+    }, [rawNodes, showHidden, typedFolder, typedPath, typedTarget, typedWay]);
+
     const nodes = React.useMemo(() => {
         if (deepSearchEnabled) {
             return deepSearchNodes;
@@ -704,12 +729,12 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
         if (!q) return base;
         if (typedPath) {
             // The way to the typed folder, then its children whose names start as typed.
-            const way = new Set(buildInitialExpandedPaths(typedPath.directory));
             const prefix = typedPath.prefix.toLowerCase();
             const typedNodes = base.filter((node) => (node.type === 'file' || node.type === 'directory')
-                ? way.has(node.path) || (node.parentDirectoryPath === typedPath.directory && node.name.toLowerCase().startsWith(prefix))
-                : node.parentDirectoryPath !== undefined && node.parentDirectoryPath !== null && way.has(node.parentDirectoryPath));
-            return typedLookupNodes.length > 0 ? [...typedNodes, ...typedLookupNodes] : typedNodes;
+                ? typedWay.has(node.path) || (node.parentDirectoryPath === typedPath.directory && node.name.toLowerCase().startsWith(prefix))
+                : node.parentDirectoryPath !== undefined && node.parentDirectoryPath !== null && typedWay.has(node.parentDirectoryPath));
+            const found = [...typedFolderNodes, ...typedLookupNodes.filter((node) => !typedFolderNodes.some((typed) => typed.path === node.path))];
+            return found.length > 0 ? [...typedNodes, ...found] : typedNodes;
         }
 
         const keep = new Set<string>();
@@ -738,7 +763,7 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
             }
             return false;
         });
-    }, [deepSearchEnabled, deepSearchNodes, isHiddenByAncestors, nodesByPath, rawNodes, searchQuery, showHidden, typedLookupNodes, typedPath]);
+    }, [deepSearchEnabled, deepSearchNodes, isHiddenByAncestors, nodesByPath, rawNodes, searchQuery, showHidden, typedFolderNodes, typedLookupNodes, typedPath, typedWay]);
 
     // Typing or pasting a path opens the folders on the way to it, and picks it once it is there.
     React.useEffect(() => {
@@ -749,14 +774,19 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
         const expandedWay = workspace ? [rootDirectoryPath, ...way] : way;
         setExpandedPaths((current) => expandedWay.every((path) => current.includes(path)) ? current : [...new Set([...current, ...expandedWay])]);
     }, [rootDirectoryPath, typedPath, usesRootsListing, workspace]);
-    const typedTarget = typedPath ? (typedPath.prefix ? joinMachinePath(typedPath.directory, typedPath.prefix) : typedPath.directory) : null;
     const typedTargetNode = typedTarget
-        ? nodesByPath.get(typedTarget) ?? typedLookupNodes.find((node) => node.path === typedTarget) : undefined;
+        ? nodesByPath.get(typedTarget) ?? typedLookupNodes.find((node) => node.path === typedTarget) ?? typedFolderNodes.find((node) => node.path === typedTarget) : undefined;
     const typedTargetPickable = typedTargetNode !== undefined && typedTargetNode.source !== 'preview'
         && typedTargetNode.type === (selectionMode === 'file' ? 'file' : 'directory');
     React.useEffect(() => {
-        if (typedTarget && typedTargetPickable) setSelectedPath(typedTarget);
+        if (!typedTarget) return;
+        // Until the typed path is there, nothing is chosen: Use never takes the folder that was chosen before it.
+        shouldAutoSelectInitialPathRef.current = false;
+        setSelectedPath(typedTargetPickable ? typedTarget : null);
     }, [typedTarget, typedTargetPickable]);
+    // While rows still match what is typed, the path is half typed, not wrong.
+    const typedFolderError = typedFolder?.ok === false && !deepSearchLoading
+        && !nodes.some((node) => node.type !== 'info' && node.parentDirectoryPath === typedPath?.directory) ? typedFolder.error : null;
 
     const refresh = React.useCallback((callerContext?: ActionExecutorContext) => {
         if (!workspace) {
@@ -1038,7 +1068,7 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
         canConfirm: interaction === 'confirm' && !confirmDisabled, canCreateFolder, canClearSearch,
         canCollapse, contextMenuDirectoryPath,
         rootError: deepSearchEnabled ? deepSearch.error?.errorCode ?? null : rootError,
-        searchError: deepSearchEnabled && nodes.length > 0 && !deepSearchLoading && Boolean(deepSearchError),
+        searchError: typedFolderError !== null || (deepSearchEnabled && nodes.length > 0 && !deepSearchLoading && Boolean(deepSearchError)),
         onSelectPath: selectPath, onPickPathImmediately: pickPathImmediately, onToggleDirectory: toggleDirectoryPath,
         onOpenContextMenu: path => openContextMenu(path, props.currentUiContextCommandScope === undefined
             ? contextMenuAnchorRef.current : contextMenuAnchorsByPath.current.get(path) ?? null),
@@ -1053,8 +1083,8 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
             void createFolderInDirectory(directoryPath, context);
         },
         onRetryRoot: browserRetryRoot, onRetryDirectory: retryDirectory, onRetrySearch: context => {
-            setQueryRead(previous => ({ ...previous, callerContext: context }));
-            deepSearch.retry();
+            setQueryRead(previous => ({ nonce: previous.nonce + (typedFolderError === null ? 0 : 1), callerContext: context }));
+            if (typedFolderError === null) deepSearch.retry();
         },
     });
     const activatePath = React.useCallback((path: string) => invokeBrowserCommand('activate', { path }), [invokeBrowserCommand]);
@@ -1276,6 +1306,11 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
                         : deepSearch.hasMore ? <SurfaceStateCard testID="path-browser-search-incomplete" size="line" kind="warning"
                             title={t('universalSearch.moreResultsAvailable')} /> : null
                 ) : null}
+                {typedFolderError !== null ? <SurfaceStateCard testID="path-browser-typed-error" size="line" kind="unavailable"
+                    title={typedFolderError === 'ENOENT' || typedFolderError === 'ENOTDIR' ? t('selectionList.pathNotFound')
+                        : resolveFilesystemErrorReason(typedFolderError) ?? t('files.pane.rootErrorTitleUnnamed')}
+                    action={typedFolderError !== 'ENOENT' && typedFolderError !== 'ENOTDIR' && isFilesystemErrorRetryable(typedFolderError)
+                        ? { label: t('common.retry'), onPress: async () => { await invokeBrowserCommand('retrySearch'); } } : undefined} /> : null}
                 <FilesystemBrowser
                     nodes={nodes}
                     treeRole
