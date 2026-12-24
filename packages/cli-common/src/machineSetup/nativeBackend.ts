@@ -51,6 +51,12 @@ function unavailableNativeDeclarationFacts(step: MachineRecipeStepV1, secretGran
     return undefined;
 }
 
+/** Whether a kept directory already serves the step. A shared parent that everyone may pass through (0711) also
+ * serves when everyone may list it: another installer creates the same folder with 0755. Write access never differs. */
+function keptDirectoryServes(step: DirectoryStep, state: FileState, owner: Readonly<{ uid: number; gid: number }>): boolean {
+    if (state.kind !== 'directory' || state.uid !== owner.uid || state.gid !== owner.gid) return false;
+    return state.mode === step.mode || (step.mode & 0o011) === 0o011 && (state.mode & ~0o044) === step.mode;
+}
 async function directoryOwnershipMatches(step: DirectoryStep, owner: Readonly<{ uid: number; gid: number }>): Promise<boolean> {
     if (step.ownershipMarker === undefined) return true;
     const marker = await inspectPath(join(step.path, '.happier-setup-owner'));
@@ -342,14 +348,15 @@ export function createMachineSetupNativeBackend(options: Readonly<{
                     if (state.kind !== 'absent' && state.kind !== 'directory') return { stepId: step.id, status: 'unavailable', reason: 'foreign_effect_conflict', facts: facts(state) };
                     if ('missingIdentity' in owner) return { stepId: step.id, status: state.kind === 'absent' ? 'drifted' : 'unavailable',
                         ...(state.kind === 'absent' ? {} : { reason: 'required_fact_unavailable' }), facts: { ...facts(state), missingIdentity: owner.missingIdentity } };
-                    if (step.preserveExistingOwnership && state.kind === 'directory'
-                        && (state.uid !== owner.uid || state.gid !== owner.gid || state.mode !== step.mode)) {
-                        return { stepId: step.id, status: 'unavailable', reason: 'foreign_effect_conflict', facts: facts(state) };
+                    const kept = step.preserveExistingOwnership && state.kind === 'directory';
+                    if (kept && !keptDirectoryServes(step, state, owner)) {
+                        return { stepId: step.id, status: 'unavailable', reason: 'foreign_effect_conflict', facts: { ...facts(state),
+                            remedy: `${step.path} on this Machine already exists with another owner or other access. Check what uses it and correct its owner and access, then try again.` } };
                     }
                     if (state.kind === 'directory' && !await directoryOwnershipMatches(step, owner)) {
                         return { stepId: step.id, status: 'unavailable', reason: 'foreign_effect_conflict', facts: facts(state) };
                     }
-                    return { stepId: step.id, status: state.kind === 'directory' && state.uid === owner.uid && state.gid === owner.gid && state.mode === step.mode ? 'satisfied' : 'drifted', facts: facts(state) };
+                    return { stepId: step.id, status: kept || state.kind === 'directory' && state.uid === owner.uid && state.gid === owner.gid && state.mode === step.mode ? 'satisfied' : 'drifted', facts: facts(state) };
                 }
                 return await system.observe(step);
             } catch (error) {
@@ -400,8 +407,8 @@ export function createMachineSetupNativeBackend(options: Readonly<{
             if (step.kind === 'directory') {
                 const state = await inspectPath(step.path, false, step.protectedAncestors), owner = await requireIdentity(step);
                 if (state.kind !== 'absent' && state.kind !== 'directory') throw new MachineSetupEffectError('foreign_effect_conflict');
-                if (step.preserveExistingOwnership && state.kind === 'directory'
-                    && (state.uid !== owner.uid || state.gid !== owner.gid || state.mode !== step.mode)) throw new MachineSetupEffectError('foreign_effect_conflict');
+                const kept = step.preserveExistingOwnership && state.kind === 'directory';
+                if (kept && !keptDirectoryServes(step, state, owner)) throw new MachineSetupEffectError('foreign_effect_conflict');
                 if (state.kind === 'directory' && !await directoryOwnershipMatches(step, owner)) throw new MachineSetupEffectError('foreign_effect_conflict');
                 if (state.kind === 'absent' && step.ownershipMarker !== undefined) {
                     // Publish the directory and its exact ownership identity
@@ -427,6 +434,7 @@ export function createMachineSetupNativeBackend(options: Readonly<{
                         throw error;
                     }
                 }
+                if (kept) return;
                 await chown(step.path, owner.uid, owner.gid); await chmod(step.path, step.mode);
                 return;
             }

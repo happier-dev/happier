@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -95,6 +95,24 @@ describe('native setup file safety', () => {
         expect(await f.backend.observe(step)).toMatchObject({ status: 'unavailable', reason: 'foreign_effect_conflict' });
         await expect(f.backend.apply(step)).rejects.toMatchObject({ reasonCode: 'foreign_effect_conflict' });
         expect(await readFile(join(path, 'backup-data'), 'utf8')).toBe('keep');
+    });
+
+    it('uses a shared parent another installer made listable, as it is, and refuses one others can write to', async () => {
+        // A Home installed on this computer creates the same folder with the ordinary 0755.
+        const f = await fixture(), path = join(f.root, 'shared-state');
+        await mkdir(path); await chmod(path, 0o755);
+        const step: Extract<MachineRecipeStepV1, { kind: 'directory' }> = {
+            id: 'machine-state-root', kind: 'directory', path, owner: 'root', group: 'root', mode: 0o711, preserveExistingOwnership: true,
+        };
+        expect(await f.backend.observe(step)).toMatchObject({ status: 'satisfied' });
+        await f.backend.apply(step);
+        expect((await stat(path)).mode & 0o7777).toBe(0o755);
+        for (const mode of [0o775, 0o757, 0o700]) {
+            await chmod(path, mode);
+            expect(await f.backend.observe(step)).toMatchObject({ status: 'unavailable', reason: 'foreign_effect_conflict',
+                facts: { remedy: expect.stringContaining(path) } });
+            await expect(f.backend.apply(step)).rejects.toMatchObject({ reasonCode: 'foreign_effect_conflict' });
+        }
     });
 
     it('refuses a chroot directory beneath a writable ancestor before creating it', async () => {
