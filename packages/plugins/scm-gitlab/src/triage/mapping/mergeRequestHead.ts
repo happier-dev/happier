@@ -79,19 +79,22 @@ export type GitlabComparisonEndpoints = Readonly<{
   totalFileCount: number | null;
 }>;
 
-/** Latest provider diff version: merge base, target witness and source head. */
+/**
+ * Latest provider diff version. GitLab diffs its `base_sha` against the source head, so that is both
+ * the comparison's base and the revision a Review pins. `start_sha`, the target branch tip, moves
+ * without changing the diff and is no base of it.
+ */
 export function readGitlabComparisonEndpoints(row: unknown): GitlabComparisonEndpoints | null {
   const record = readRecord(row);
   const revision = readGitlabMergeRequestReviewRevision(row);
-  const baseOid = readNonEmptyString(readRecord(record?.diff_refs)?.start_sha);
-  if (!record || !revision || !baseOid || revision.nativeRevision !== revision.headSha
-    || ![revision.baseSha, baseOid, revision.headSha].every(oid => /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(oid))) return null;
+  if (!record || !revision || revision.nativeRevision !== revision.headSha
+    || ![revision.baseSha, revision.headSha].every(oid => /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(oid))) return null;
   // GitLab reports capped counts with a '+' and populates new MRs
   // asynchronously. Neither shape is an exact total, including on an empty page.
   const count = typeof record.changes_count === 'string' && /^(0|[1-9][0-9]*)$/.test(record.changes_count)
     ? Number(record.changes_count) : null;
   const title = readNonEmptyString(record.title);
-  return { beforeOid: revision.baseSha, baseOid, headOid: revision.headSha,
+  return { beforeOid: revision.baseSha, baseOid: revision.baseSha, headOid: revision.headSha,
     ...(title ? { title } : {}),
     ...(typeof record.web_url === 'string' && /^https?:\/\//i.test(record.web_url) ? { url: record.web_url } : {}),
     totalFileCount: count !== null && Number.isSafeInteger(count) ? count : null };

@@ -20,10 +20,11 @@ import {
 const repository = 'group/subgroup/project';
 const localRef = { kindId: 'merge-request', collisionScope: GITLAB_TEST_COLLISION_SCOPE, entryId: '7' };
 const input = { v: 1, instance: gitlabTestConfiguredInstance(), localRef, routingToken: repository, limit: 1, comparison: true };
-const beforeOid = 'a'.repeat(40), baseOid = 'b'.repeat(40), headOid = 'c'.repeat(40);
+// The target branch moved on after this branch started, so its tip is not the diff's base.
+const beforeOid = 'a'.repeat(40), baseOid = beforeOid, targetTipOid = 'b'.repeat(40), headOid = 'c'.repeat(40);
 const metadata = { id: 700, project_id: 3, iid: 7, references: { full: `${repository}!7` },
   web_url: `${GITLAB_TEST_ORIGIN}/${repository}/-/merge_requests/7`, title: 'Change behavior', state: 'opened', sha: headOid, changes_count: '2',
-  diff_refs: { base_sha: beforeOid, start_sha: baseOid, head_sha: headOid } };
+  diff_refs: { base_sha: beforeOid, start_sha: targetTipOid, head_sha: headOid } };
 const patch = '@@ -1 +1 @@\n-old\n+new\n';
 const file = (path: string, overrides: Record<string, unknown> = {}) => ({ old_path: path, new_path: path,
   new_file: false, renamed_file: false, deleted_file: false, collapsed: false, too_large: false, diff: patch, ...overrides });
@@ -68,6 +69,8 @@ describe('merge request comparison evidence', () => {
     if (entry.kind !== 'present' || entry.comparisonSource?.kind !== 'pullRequest') throw new Error('comparison source missing');
     const source = entry.comparisonSource;
     expect(source.locator).toMatchObject({ providerId: 'gitlab', repository: `${GITLAB_TEST_ORIGIN}/${repository}`, number: 7, baseOid, headOid });
+    // A Review is prepared only when both facts of this one read name the same base.
+    expect(entry.snapshot.reviewRevision).toMatchObject({ baseSha: source.locator.baseOid, headSha: source.locator.headOid });
     const captured = await readPullRequestComparison({ source, readPage: async ({ sourceAction, continuation }) => {
       const result = await listGitlabChanges({ ...sourceAction.input, limit: 1, ...(continuation ? { continuation } : {}) }, stub.context);
       return GitlabChangesResultV1Schema.parse(result);
@@ -76,11 +79,10 @@ describe('merge request comparison evidence', () => {
       pullRequest: { url: metadata.web_url } });
     expect(captured.files.map(row => row.path)).toEqual(['first.ts', 'second.ts']);
     expect(captured.files[1]?.unifiedDiff).toContain(patch);
-    const withoutEvidenceMode = await readPullRequestComparison({ source, readPage: ({ sourceAction }) => {
+    await expect(readPullRequestComparison({ source, readPage: ({ sourceAction }) => {
       const displayInput = { ...sourceAction.input, comparison: undefined };
       return listGitlabChanges(displayInput, stub.context);
-    } });
-    expect(withoutEvidenceMode).toMatchObject({ state: 'unavailable', files: [] });
+    } })).rejects.toThrow();
   });
 
   it('observes a changed head for the admitted merge request without opening the diff pages', async () => {
@@ -129,7 +131,7 @@ describe('merge request comparison evidence', () => {
     expect(repositories).toEqual(['https://first.example/group/subgroup/project', 'https://second.example/group/subgroup/project']);
   });
 
-  it.each(['base_sha', 'start_sha', 'head_sha'] as const)('refuses a changed %s without mixing pages', async endpoint => {
+  it.each(['base_sha', 'head_sha'] as const)('refuses a changed %s without mixing pages', async endpoint => {
     const stub = transport({ metadata: read => read > 2
       ? { ...metadata, ...(endpoint === 'head_sha' ? { sha: 'd'.repeat(40) } : {}),
         diff_refs: { ...metadata.diff_refs, [endpoint]: 'd'.repeat(40) } } : metadata });
