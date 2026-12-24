@@ -293,7 +293,7 @@ export const FEATURE_READER_DEFAULTS = {
     localServicesManagedEnabled: { ...ON, ...HOME },
     localServicesLauncherEnabled: { ...ON, ...HOME },
     localServicesActionsEnabled: { ...ON, ...HOME },
-    localServicesActionsTerminateEnabled: { ...OFF, ...HOME },
+    localServicesActionsTerminateEnabled: { ...ON, ...HOME },
     localServicesInventoryEnabled: { ...ON, ...HOME },
     localServicesPreviewEnabled: { ...ON, ...HOME },
     localServicesPreviewTokenTtlMs: {

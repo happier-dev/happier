@@ -225,6 +225,11 @@ termination, including whether it is still the expected process and listening
 on that port. If the listener is the terminal's own shell, freeing the port asks
 you to confirm that this closes the terminal.
 
+Stopping a detected service is on by default. A Home owner can turn it off in
+Home Administration or with
+`HAPPIER_FEATURE_LOCAL_SERVICES_ACTIONS_TERMINATE__ENABLED=0`. Stopping a process
+outside your own Session asks you first, and an agent needs your approval.
+
 An agent can use **Start again** without asking when the launch owner finds
 the same reviewed effect and you have not stopped that process yourself.
 If the effect changed or you stopped the process, the agent needs approval

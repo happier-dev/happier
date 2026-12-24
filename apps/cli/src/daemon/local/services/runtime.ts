@@ -695,7 +695,7 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
         resolveSessionWorkspacePathsFromSessionMarkers(await listSessionMarkers(), sessionId, params.machineId);
     const resolveSessionWorkspacePaths = params.resolveSessionWorkspacePaths ?? defaultResolveSessionWorkspacePaths;
     // Terminate-detected (LSV-2): the daemon owns the only path that signals a process it did
-    // not spawn. The capability is fail-closed default-off and resolved against the server
+    // not spawn. The capability is on by default, off without a Home answer, and resolved against the server
     // feature decision (`localServices.actions.terminate`) wherever the daemon advertises or
     // executes the action.
     const isTerminateEnabled = (): boolean => resolveCliFeatureDecision({

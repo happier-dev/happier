@@ -34,22 +34,16 @@ describe("local services server feature resolver", () => {
         expect(readServerEnabledBit(payload, "localServices.inventory")).toBe(true);
         expect(readServerEnabledBit(payload, "localServices.managed")).toBe(true);
         expect(readServerEnabledBit(payload, "localServices.actions")).toBe(true);
+        expect(readServerEnabledBit(payload, "localServices.actions.terminate")).toBe(true);
     });
 
-    it("keeps the destructive terminate action fail-closed by default", () => {
-        const payload = resolveServerFeaturePayload({} as NodeJS.ProcessEnv, serverFeatureRegistry);
-
-        expect(readServerEnabledBit(payload, "localServices.actions.terminate")).toBe(false);
-        // The rest of the local-services product stays on; only the destructive leaf is opt-in.
-        expect(readServerEnabledBit(payload, "localServices.actions")).toBe(true);
-    });
-
-    it("enables terminate only when explicitly opted in", () => {
+    it("lets a Home turn off stopping detected services on its own", () => {
         const payload = resolveServerFeaturePayload({
-            HAPPIER_FEATURE_LOCAL_SERVICES_ACTIONS_TERMINATE__ENABLED: "1",
+            HAPPIER_FEATURE_LOCAL_SERVICES_ACTIONS_TERMINATE__ENABLED: "0",
         } as NodeJS.ProcessEnv, serverFeatureRegistry);
 
-        expect(readServerEnabledBit(payload, "localServices.actions.terminate")).toBe(true);
+        expect(readServerEnabledBit(payload, "localServices.actions.terminate")).toBe(false);
+        expect(readServerEnabledBit(payload, "localServices.actions")).toBe(true);
     });
 
     it("keeps the launcher enabled when private preview is explicitly disabled", () => {
