@@ -80,7 +80,7 @@ export function installReactNativeWebRuntime(
     return async () => createReactNativeWebRuntime(overrides, loadStub);
 }
 
-export type TestReactNativeNativePlatformOS = 'ios' | 'android';
+export type TestReactNativeNativePlatformOS = 'ios' | 'android' | 'macos';
 
 /**
  * The native counterpart of {@link createReactNativeWebRuntime}.
@@ -107,7 +107,7 @@ export async function createReactNativeNativeRuntime(
     const basePlatform = {
         ...(stub.Platform ?? {}),
         OS: platformOS,
-        select: <T,>(choices: { web?: T; default?: T; native?: T; ios?: T; android?: T }) => (
+        select: <T,>(choices: { web?: T; default?: T; native?: T; ios?: T; android?: T; macos?: T }) => (
             choices?.[platformOS] ?? choices?.native ?? choices?.default
         ),
     };

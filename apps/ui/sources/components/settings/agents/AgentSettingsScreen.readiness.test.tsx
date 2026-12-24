@@ -378,7 +378,7 @@ it('consumes the exact sign-in route target without requiring an install request
     const screen = await renderScreen(<AppPaneProvider><AgentSettingsScreen /></AppPaneProvider>);
     await vi.waitFor(() => expect(daemon.state.requests.map(request => request.machineId)).toContain('bot-machine'));
     // The page lists the Agent on every Machine of the Account, not only the routed one.
-    await vi.waitFor(() => expect(screen.findByType(CapabilityMachineTruth).props.rows.map(row => row.machineId).sort())
+    await vi.waitFor(() => expect(screen.findByType(CapabilityMachineTruth).props.rows.map((row: { machineId: string }) => row.machineId).sort())
         .toEqual(['bot-machine', 'settings-machine']));
     // The route names the first target; a later choice on the same page replaces it.
     const selected = await renderHook(() => useAgentsAdministrationTargetSelection(navigation.params, 'choices'));

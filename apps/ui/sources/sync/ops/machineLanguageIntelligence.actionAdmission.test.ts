@@ -98,7 +98,7 @@ let admitted: unknown[];
 /** The Home's admission and the Machine that runs one Action; everything before them stays the App's own. */
 async function serveMachineAction(
   actionId: Parameters<typeof createExternalActionAccountHttpBoundary>[0]['actionId'],
-  execute: Parameters<typeof createExternalActionAccountHttpBoundary>[0]['execute'],
+  execute: Extract<Parameters<typeof createExternalActionAccountHttpBoundary>[0], { requesterInvocation?: 'required' }>['execute'],
 ) {
   const boundary = await createExternalActionAccountHttpBoundary({
     serverUrl: 'https://rename-action.test', serverIdentityId: 'srv_rename_action', accountId: 'alice',
