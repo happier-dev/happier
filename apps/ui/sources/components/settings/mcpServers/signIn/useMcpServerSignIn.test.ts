@@ -195,7 +195,7 @@ describe('useMcpServerSignIn', () => {
     const unreported = [{ machineId: 'm1', name: 'nl2', online: null }];
     const hook = await renderHook((machines: typeof unreported | typeof online) => useMcpServerSignIn(server, machines),
       { initialProps: unreported as typeof unreported | typeof online });
-    expect(hook.getCurrent().view).toEqual({ state: 'starting' });
+    expect(hook.getCurrent().view).toEqual({ state: 'checking' });
     await hook.rerender(online);
     expect(hook.getCurrent().view?.state).toBe('did_not_finish');
   });

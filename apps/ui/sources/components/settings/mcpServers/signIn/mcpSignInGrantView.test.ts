@@ -26,7 +26,7 @@ describe('the shared MCP grant/status projection', () => {
     expect(mcpSignInGrantView(server, grant, null, { configuration: configuration() })).toMatchObject({ state: 'connected' });
     expect(mcpSignInGrantView(server, grant, null, { unavailable: true })).toEqual({ state: 'did_not_finish' });
     expect(mcpSignInGrantView(server, { ...grant, status: 'needs_reauth' }, null)).toEqual({ state: 'expired', reason: 'expired' });
-    expect(mcpSignInGrantView(server, grant, null)).toEqual({ state: 'starting' });
+    expect(mcpSignInGrantView(server, grant, null)).toEqual({ state: 'checking' });
   });
   it('compares the full canonical resource rather than only the matching server id', () => {
     expect(mcpSignInGrantView(server, grant, true, { configuration: configuration('https://mcp.linear.app/other') }))
@@ -52,7 +52,7 @@ describe('the shared MCP grant/status projection', () => {
   });
 
   it('never promotes missing, unavailable, misbound or stale diagnostics to Connected', () => {
-    expect(mcpSignInGrantView(server, grant, true)).toEqual({ state: 'starting' });
+    expect(mcpSignInGrantView(server, grant, true)).toEqual({ state: 'checking' });
     expect(mcpSignInGrantView(server, grant, true, { unavailable: true })).toEqual({ state: 'did_not_finish' });
     const safe = configuration();
     expect(mcpSignInGrantView(server, grant, true, { configuration: { ...safe, target: { kind: 'account', account: { ...ref, accountId: 'other' }, modeId: 'oauth' } } }))

@@ -10,6 +10,8 @@ import type { McpServerSignInFact } from '../status/mcpServerStatus';
 export type McpSignInView =
   | Readonly<{ state: 'not_connected' }>
   | Readonly<{ state: 'starting' }>
+  /** A sign-in is saved; its details are still being read. */
+  | Readonly<{ state: 'checking' }>
   | Readonly<{ state: 'revoked' }>
   | Readonly<{ state: 'did_not_finish'; diagnosticCode?: string }>
   | Readonly<{ state: 'no_machine_online' }>
@@ -89,14 +91,14 @@ export function mcpSignInGrantView(server: McpSignInServer, grant: QualifiedConn
   if (anyMachineOnline === false) return { state: 'no_machine_online' };
   if (!grant) return { state: 'not_connected' };
   if (isConnectedAccountSignedOut(grant.status)) return { state: 'expired', reason: 'expired' };
-  // Profile ids alone cannot establish the resource binding. The existing loading state covers this read.
-  return diagnostics?.unavailable && !(diagnostics.notAsked && anyMachineOnline === null) ? { state: 'did_not_finish' } : { state: 'starting' };
+  // Profile ids alone cannot establish the resource binding, so the sign-in is being checked until this read answers.
+  return diagnostics?.unavailable && !(diagnostics.notAsked && anyMachineOnline === null) ? { state: 'did_not_finish' } : { state: 'checking' };
 }
 
 export function mcpSignInFact(view: McpSignInView | null): McpServerSignInFact {
   if (!view) return null;
   switch (view.state) {
-    case 'starting': case 'signing': case 'finishing': return { state: 'signing' };
+    case 'starting': case 'checking': case 'signing': case 'finishing': return { state: 'signing' };
     case 'expired': return { state: 'expired', reason: view.reason };
     case 'needs_more_access': return { state: 'needs_more_access' };
     default: return { state: view.state };

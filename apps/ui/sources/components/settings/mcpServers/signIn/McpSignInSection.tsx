@@ -84,7 +84,7 @@ function Resting(
     testID: string;
     chip?: CapabilityStatus;
     title?: string;
-    body: string;
+    body?: string;
     action?: Readonly<{
       label: string;
       display: 'default' | 'secondary' | 'inverted';
@@ -110,9 +110,11 @@ function Resting(
               </Text>
             </View>
           ) : null}
-          <Text variant="body" style={styles.body}>
-            {props.body}
-          </Text>
+          {props.body ? (
+            <Text variant="body" style={styles.body}>
+              {props.body}
+            </Text>
+          ) : null}
           {props.footer}
         </View>
         {props.action ? (
@@ -401,6 +403,15 @@ export function McpSignInSection(props: Props) {
             disabled: view.state === 'starting',
             onPress: () => void signIn.start(),
           }}
+        />
+      );
+      break;
+    case 'checking':
+      body = (
+        <Resting
+          testID={`${testID}:checking`}
+          leading={<ActivitySpinner size="small" />}
+          title={t('common.loading')}
         />
       );
       break;

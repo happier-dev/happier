@@ -85,6 +85,13 @@ afterEach(async () => {
 afterAll(() => browser.restore());
 
 describe('MCP signing display lifecycle', () => {
+  it('says it is checking a saved sign-in instead of asking for a new one', async () => {
+    const tree = await renderScreen(<McpSignInSection name="linear" signIn={{ start: vi.fn(async () => {}), cancel: vi.fn(async () => {}),
+      complete: vi.fn(async () => {}), signOut: vi.fn(async () => true), busy: false, view: { state: 'checking' } }} />);
+    expect(tree.findByTestId('mcp.server.signin:checking')).not.toBeNull();
+    expect(tree.getTextContent()).not.toContain('notConnectedTitle');
+  });
+
   it.each(['revoked', 'unavailable', 'outcomeUnknown'] as const)('presents the admitted sign-out disposition and typed cause (%s)', async status => {
     const grant = QualifiedConnectedAccountProfileV4Schema.parse({
       ref: { service, accountId: server.id }, status: 'connected', authenticationModeId: 'oauth',
