@@ -529,7 +529,7 @@ export default {
         {
           icon: 'branch',
           title: 'Git worktrees &amp; service ports',
-          text: 'Switch between the main checkout and Git worktrees in one Project, with separate review comments and service ports. The 0.3 development build can copy selected Git-ignored config into new worktrees and recognize squash- and rebase-merged branches. When New Session creates a worktree, a noninterrupting note shows copied, skipped, and refused paths.',
+          text: 'Switch between the main checkout and Git worktrees in one Project, with separate review comments and service ports. Happier copies selected Git-ignored config into new worktrees and recognizes squash- and rebase-merged branches. When New Session creates a worktree, a noninterrupting note shows copied, skipped, and refused paths.',
         },
         {
           icon: 'team',
@@ -545,8 +545,8 @@ export default {
         },
         {
           icon: 'terminal',
-          title: 'Workers and a command queue',
-          text: 'Send builds and tests to synced worker copies; they run in order, and a worker is retired only once it is idle.',
+          title: 'Workers, placement and command queue',
+          text: 'Choose shared or isolated worktrees on allowed local or remote Machines, inspect where a command will run, send builds and tests to synced worker copies, and sync or return the result cleanly.',
         },
         {
           icon: 'folder',

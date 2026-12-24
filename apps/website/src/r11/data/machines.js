@@ -1117,7 +1117,7 @@ export default {
         {
           title: 'Every provider in one menu',
           claim: `${PROVIDER_COUNT} machine providers, all picked from the same menu`,
-          body: 'Lima VMs, Docker and Dev container sandboxes, Lume macOS VMs, Docker Sandboxes and cloud sandboxes are all picked from the same menu, and each shows its price, stopped-billing rule and how long it keeps data before you confirm.',
+          body: 'Lima VMs, Docker and Dev container sandboxes, Lume macOS VMs, Docker Sandboxes and cloud sandboxes are all picked from the same menu, and each shows its price, stopped-billing rule and how long it keeps data before you confirm. Happier Cloud puts Boat first for funded cloud computers, Home operators can choose and order providers, and you can still bring E2B or other supported accounts.',
           specs: [
             ['Local &amp; cloud', 'Lima VMs, Docker &amp; Dev containers, Lume, Copy once, and cloud sandboxes'],
             ['From a phone or browser', listNames(providerNames((p) => p.browser))],
@@ -1152,7 +1152,8 @@ export default {
             ['Keep awake', 'Keep your machine awake while working'],
             ['Phone push', 'Choose phone push for machine vitals, Memory Guard and service health in Settings → Notifications'],
             ['Simulator picker', 'Local and pooled devices from installed providers'],
-            ['Machine pools', 'Enrolled machines & presets · Least busy or Fill one first'],
+            ['Machine pools', 'Enrolled machines & presets · Least busy or Fill one first · ready, full, draining & incompatible states'],
+            ['Access profiles', 'Run-only, Session workspace or full Machine access for people, Teams or Groups'],
           ],
           pic: { ...MACHINES_HEALTH, alt: 'The Machines table and the Machine health card with CPU, memory, disk and Guard.' },
           cap: 'Every machine at a glance, with health for the one you pick.',
@@ -1193,11 +1194,15 @@ export default {
         ],
         [
           'Do stopped cloud machines still cost money?',
-          "It depends on the provider: Hetzner and DigitalOcean continue billing compute while stopped, Fly resets the root filesystem while keeping volumes, Modal lifetimes are finite, and Boat schedules stopped-disk deletion dates. Happier displays each provider's exact native price, stopped-billing rule, and retention TTL before you confirm.",
+          "Stopped Happier-funded cloud computers incur no compute charge while stopped and keep your files for 30 days with a warning before deletion. On your own provider account it depends on the provider: Hetzner and DigitalOcean continue billing compute while stopped, Fly resets the root filesystem while keeping volumes, Modal lifetimes are finite, and Boat schedules stopped-disk deletion dates. Happier displays each provider's exact native price, stopped-billing rule, and retention TTL before you confirm.",
         ],
         [
           'Where do I see which cloud machines are running, and stop them?',
-          'In Machines, under Cloud. Each row says who pays and, while the machine runs, when it stops by itself. Stop and Start are in the row’s menu, from your phone too. People you only let use a machine see neither the payer nor Stop.',
+          'In Machines, under Cloud. Each row says who pays (Personal or your Team), hours left, and—while the machine runs—when it stops by itself. Stop and wake controls live in the row’s menu, from your phone too. People you only let use a machine see neither the payer nor Stop.',
+        ],
+        [
+          'Can I share a Machine with someone on an encrypted Account?',
+          'Yes. Lend compute to another person with an encrypted Account after a clear one-time disclosure so they can open their own Sessions later, with run-only, Session workspace, or full Machine access. An active Session stays on its chosen target until handed off, and you can revoke access whenever you want.',
         ],
         [
           'Can I spin up a cloud sandbox from my phone or browser without a laptop online?',

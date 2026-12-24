@@ -1583,8 +1583,10 @@ export default {
         { mark: 'hetzner', title: 'Hetzner, DigitalOcean, Fly & Docker', text: 'Back Team Machine presets with your own cloud accounts or Docker hosts.', href: '/features/servers' },
         { icon: 'key', title: 'mTLS sign-in', text: 'Authenticate zero-trust networks via client certificates (SAN email or UPN).' },
         { icon: 'workflow', title: 'Unattended Team CI tokens', text: 'Renew Team API tokens cleanly for CI pipelines without manual rotation.', href: '/features/workflows' },
+        { icon: 'subagents', title: 'Shared Task contributions', text: 'Join a shared Task from your own Session or Crew, choose what the lead can see, or send only a report with selected evidence.' },
+        { icon: 'apps', title: 'Team-owned reusable setup', text: 'Create Team-owned Roles, Presets and other reusable items, browse Yours, From Team and Shared, copy with dependencies, and keep Project sources and defaults when a teammate leaves.' },
         { icon: 'clock', title: 'Usage & access-log retention', text: '90 days of detailed usage history and public-link access logs, then daily rollups.' },
-        { icon: 'check', title: 'Simple Team pricing', text: 'Check Plans for free self-hosted Teams and Cloud Team seat details.', href: '/plans' },
+        { icon: 'check', title: 'Simple Team pricing & cloud hours', text: 'Self-hosted Teams are free; paid Cloud Team seats include 30 standard cloud hours per month (preview, may change), selectable by Personal or Team with admin usage and cost visibility without private Session contents.', href: '/plans' },
       ],
     },
 
@@ -1648,7 +1650,7 @@ export default {
         ],
         [
           'If I give a teammate Can steer on my Session, can they approve bash commands on my laptop?',
-          'No. Runtime permission approval is a separate per-person switch ("Can approve runtime permission requests"). Without it, teammates can send prompts and queue follow-ups, while every tool approval still comes to you.',
+          'No. Runtime permission approval is a separate per-person switch ("Can approve runtime permission requests"). Without it, teammates can send prompts and queue follow-ups, while every tool approval still comes to you. Requests you type yourself in a shared Session can still use your own private Sessions, Discussions and documents, while guest turns cannot.',
         ],
         [
           'Can I share a Session with someone outside my Team?',

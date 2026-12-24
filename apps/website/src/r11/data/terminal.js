@@ -548,7 +548,7 @@ export default {
         {
           icon: 'browser',
           title: 'Browser Preview handoff',
-          text: 'In 0.3 development builds, check the session header for discovered terminal programs, including workers without a listening port. Stop a worker from its row, stop the Session’s running programs together, or open a supported dev server in Browser Preview.',
+          text: 'Check the session header for discovered terminal programs, including workers without a listening port. Stop a worker from its row, stop the Session’s running programs together, or open a supported dev server in Browser Preview.',
           href: '/features/browser',
         },
         { icon: 'folder', href: '/features/remote-workspaces', title: 'Open a project before any agent', text: 'Open Files, Git and Terminal for a local or remote project, start its dev server, and start a session only when you need one.' },
@@ -645,7 +645,7 @@ export default {
         ],
         [
           "Is the agent's terminal in Happier the real one?",
-          'Yes. Happier drives the same live Claude Code terminal you can look into or attach to, not a hidden second copy. Before it sends anything from the app, it checks the screen, so a message never lands in the middle of something you are typing.',
+          'Yes. Happier drives the same live Claude Code terminal you can look into or attach to, not a hidden second copy. Before it sends anything from the app, it checks the screen, so a message never lands in the middle of something you are typing. If you stop an agent you borrowed from a terminal, its shell stays open and you can retry if a stop did not complete.',
         ],
         [
           'Can I open a terminal on a server without starting an Agent Session?',
