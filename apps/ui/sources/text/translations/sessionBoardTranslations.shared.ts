@@ -467,7 +467,7 @@ export const sessionBoardTranslationsEnglish = { en: {
         },
         mutation: {
             approvalRequired: 'Queued · waiting for approval',
-            conflict: 'This board changed on another device. Refresh to see the latest.',
+            conflict: 'This board changed in the meantime. Look at the latest version first.',
             outcomeUnknown: 'Happier could not confirm whether that change was saved.',
             denied: 'You no longer have permission to change this board.',
             offline: 'Changing the board needs a connection to this Home.',

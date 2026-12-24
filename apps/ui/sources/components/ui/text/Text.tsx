@@ -162,6 +162,8 @@ export type AppTextInputProps = RNTextInputProps & Readonly<{
     disableUiFontScaling?: boolean;
 }>;
 
+const WEB_TEXT_INPUT_BASE_STYLE = { position: 'relative' } as const;
+
 const AppTextInput = React.forwardRef<any, AppTextInputProps>(
     function AppTextInput(
         { style, variant, emphasis, useDefaultTypography = true, disableUiFontScaling = false, ...props },
@@ -181,7 +183,8 @@ const AppTextInput = React.forwardRef<any, AppTextInputProps>(
         const scaledStyle = React.useMemo(() => scaleTextStyle(style, metricScale), [style, metricScale]);
         const defaultStyle = React.useMemo(() => variant ? Typography.variant(variant, emphasis) : useDefaultTypography ? Typography.default(emphasis) : null, [variant, emphasis, useDefaultTypography]);
         const mergedStyle = React.useMemo(() => {
-            const out: NonNullable<RNTextInputProps['style']>[] = [];
+            // RN Web positions every View and Text but not its input, so a card's positioned background would paint over it.
+            const out: NonNullable<RNTextInputProps['style']>[] = Platform.OS === 'web' ? [WEB_TEXT_INPUT_BASE_STYLE] : [];
             if (defaultStyle) out.push(scaleTextStyle(defaultStyle, metricScale));
             if (scaledStyle) out.push(scaledStyle);
             const authoredFamily = readSurfaceStyleProperty(out, 'fontFamily');

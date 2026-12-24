@@ -17322,7 +17322,7 @@ const sessionBoardTranslations = { ca: {
         },
         mutation: {
             approvalRequired: 'En cua · esperant aprovació',
-            conflict: 'Aquest tauler ha canviat en un altre dispositiu. Actualitza per veure’n la darrera versió.',
+            conflict: 'Aquest tauler ha canviat mentrestant. Mira primer la darrera versió.',
             outcomeUnknown: 'Happier no ha pogut confirmar si el canvi s’ha desat.',
             denied: 'Ja no tens permís per canviar aquest tauler.',
             offline: 'Canviar el tauler necessita connexió amb aquest Home.',

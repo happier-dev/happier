@@ -17353,7 +17353,7 @@ const sessionBoardTranslations = { pl: {
         },
         mutation: {
             approvalRequired: 'W kolejce · oczekuje na zatwierdzenie',
-            conflict: 'Ta tablica zmieniła się na innym urządzeniu. Odśwież, aby zobaczyć najnowszą wersję.',
+            conflict: 'Ta tablica zmieniła się w międzyczasie. Najpierw zobacz najnowszą wersję.',
             outcomeUnknown: 'Happier nie potwierdził, czy zmiana została zapisana.',
             denied: 'Nie masz już uprawnień do zmiany tej tablicy.',
             offline: 'Zmiana tablicy wymaga połączenia z tym Home.',

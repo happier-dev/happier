@@ -17323,7 +17323,7 @@ const sessionBoardTranslations = { de: {
         },
         mutation: {
             approvalRequired: 'In der Warteschlange · wartet auf Freigabe',
-            conflict: 'Dieses Board wurde auf einem anderen Gerät geändert. Lade neu, um den aktuellen Stand zu sehen.',
+            conflict: 'Dieses Board wurde inzwischen geändert. Sieh dir zuerst den aktuellen Stand an.',
             outcomeUnknown: 'Happier konnte nicht bestätigen, ob die Änderung gespeichert wurde.',
             denied: 'Du darfst dieses Board nicht mehr ändern.',
             offline: 'Änderungen am Board brauchen eine Verbindung zu diesem Home.',

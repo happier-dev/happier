@@ -17231,7 +17231,7 @@ const sessionBoardTranslations = { 'zh-Hant': {
         },
         mutation: {
             approvalRequired: '已排入佇列 · 等待核准',
-            conflict: '此看板已在其他裝置上變更。請重新整理以查看最新內容。',
+            conflict: '此看板在此期間已變更。請先查看最新內容。',
             outcomeUnknown: 'Happier 無法確認該變更是否已儲存。',
             denied: '你已不再有權變更此看板。',
             offline: '變更看板需要連線到此 Home。',

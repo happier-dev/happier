@@ -17358,7 +17358,7 @@ const sessionBoardTranslations = { fr: {
         },
         mutation: {
             approvalRequired: 'En attente · approbation requise',
-            conflict: 'Ce tableau a changé sur un autre appareil. Actualise pour voir la dernière version.',
+            conflict: 'Ce tableau a changé entre-temps. Regarde d’abord la dernière version.',
             outcomeUnknown: 'Happier n’a pas pu confirmer si la modification a été enregistrée.',
             denied: 'Tu n’as plus la permission de modifier ce tableau.',
             offline: 'Modifier le tableau nécessite une connexion à ce Home.',

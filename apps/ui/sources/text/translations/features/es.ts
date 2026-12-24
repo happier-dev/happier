@@ -17221,7 +17221,7 @@ const sessionBoardTranslations = { es: {
         },
         mutation: {
             approvalRequired: 'En cola · esperando aprobación',
-            conflict: 'Este tablero cambió en otro dispositivo. Actualiza para ver lo último.',
+            conflict: 'Este tablero cambió mientras tanto. Mira primero la última versión.',
             outcomeUnknown: 'Happier no pudo confirmar si ese cambio se guardó.',
             denied: 'Ya no tienes permiso para cambiar este tablero.',
             offline: 'Cambiar el tablero necesita conexión con este Home.',

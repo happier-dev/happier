@@ -31,6 +31,24 @@ it('marks real single-line and multiline inputs for the shared forced-colors foc
     }
 });
 
+it('paints a field above its card\'s positioned background, and keeps a position the caller sets', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(<>
+            <TextInput testID="plain" value="Refund plan" onChangeText={() => {}} />
+            <TextInput testID="placed" style={{ position: 'absolute' }} value="" onChangeText={() => {}} />
+        </>));
+        const position = (testId: string) => getComputedStyle(container.querySelector(`[data-testid="${testId}"]`)!).position;
+        expect(position('plain')).toBe('relative');
+        expect(position('placed')).toBe('absolute');
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
 it('names the direction of long text in a multiline field, so the browser does not detect it for every line', async () => {
     const container = document.createElement('div');
     document.body.appendChild(container);

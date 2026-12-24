@@ -17211,7 +17211,7 @@ const sessionBoardTranslations = { 'zh-Hans': {
         },
         mutation: {
             approvalRequired: '已排队 · 等待批准',
-            conflict: '此看板已在其他设备上更改。请刷新以查看最新内容。',
+            conflict: '此看板在此期间已更改。请先查看最新内容。',
             outcomeUnknown: 'Happier 无法确认该更改是否已保存。',
             denied: '你已不再有权更改此看板。',
             offline: '更改看板需要连接到此 Home。',

@@ -17316,7 +17316,7 @@ const sessionBoardTranslations = { pt: {
         },
         mutation: {
             approvalRequired: 'Na fila · à espera de aprovação',
-            conflict: 'Este quadro mudou noutro dispositivo. Atualize para ver a versão mais recente.',
+            conflict: 'Este quadro mudou entretanto. Veja primeiro a versão mais recente.',
             outcomeUnknown: 'O Happier não conseguiu confirmar se a alteração foi guardada.',
             denied: 'Já não tem permissão para alterar este quadro.',
             offline: 'Alterar o quadro precisa de ligação a este Home.',

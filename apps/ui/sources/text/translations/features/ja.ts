@@ -17271,7 +17271,7 @@ const sessionBoardTranslations = { ja: {
         },
         mutation: {
             approvalRequired: 'キューに登録済み · 承認待ち',
-            conflict: 'このボードは別の端末で変更されました。最新の内容は読み込み直してください。',
+            conflict: 'このボードはその間に変更されました。先に最新の内容を確認してください。',
             outcomeUnknown: 'その変更が保存されたかどうかを確認できませんでした。',
             denied: 'このボードを変更する権限がなくなりました。',
             offline: 'ボードの変更にはこの Home への接続が必要です。',

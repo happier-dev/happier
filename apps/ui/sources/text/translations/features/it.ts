@@ -17330,7 +17330,7 @@ const sessionBoardTranslations = { it: {
         },
         mutation: {
             approvalRequired: 'In coda · in attesa di approvazione',
-            conflict: 'Questa bacheca è cambiata su un altro dispositivo. Aggiorna per vedere l’ultima versione.',
+            conflict: 'Questa bacheca è cambiata nel frattempo. Guarda prima l’ultima versione.',
             outcomeUnknown: 'Happier non ha potuto confermare se la modifica è stata salvata.',
             denied: 'Non hai più il permesso di modificare questa bacheca.',
             offline: 'Modificare la bacheca richiede una connessione a questo Home.',
