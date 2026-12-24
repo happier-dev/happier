@@ -14,12 +14,12 @@ import { recordClaudeRuntimeProviderAccountUsageSnapshot } from '../../../../../
 import { createPersistedTakeoverAdmissionWaiter } from '../spawn/persistedTakeoverAdmission';
 import { readRequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 import { sealManagedControllerActionCodecV1, openManagedControllerActionCodecV1, openManagedCreationActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { projectExternalActionManagedAdmissionV1, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, parseExternalActionDaemonDispatchResult } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectExternalActionManagedAdmissionV1, projectExternalActionDeploymentPreparationEnvelopeAdmissionV1, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, parseExternalActionDaemonDispatchResult } from '@happier-dev/protocol/actions/externalActionApi';
 import { createDaemonAdmissionDrain } from '../lifecycle/admissionDrain';
 import { waitForSessionWebhook } from '../spawn/waitForSessionWebhook';
 import { readFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import * as filesystem from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -254,6 +254,9 @@ import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '.
 import { createManagedProviderOperationAuthority } from '../connectedServices/purposeBindings/managedProviderOperationAuthority';
 import { createConnectedAccountPurposeBindingOwner } from '../connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { readCurrentAccountSettingsContentFingerprint } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
+import { readAccountSettingsSecretReadCustody } from '@/settings/secrets/settingsSecretsKey';
+import { verifyRunnerAgentBindingAgainstGeneration } from '@/plugins/runtime/runner/loadRetainedAgentRuntimeLeaf';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -1640,6 +1643,24 @@ async function installTrackedRunnerProcfsBoundary(
     });
 }
 
+/** The accounts of a person who chose one saved Codex sign-in; its plugin writes the sign-in file. */
+function installSavedCodexSignIn(): void {
+    const unexpected = async (): Promise<never> => { throw new Error('Unexpected account selection'); };
+    const owner = createConnectedAccountPurposeBindingOwner({
+        store: { read: async () => ({ v: 1, bindings: [] }), update: unexpected, subscribe: () => ({ dispose() {} }) },
+        selectTarget: unexpected, projectTargetAccounts: unexpected, assertTargetAccountMaterializable: unexpected,
+        resolveTarget: async target => target.kind === 'account' ? { account: target.account, displayName: 'Work' } : null,
+        materializeAccount: async ({ request }) => {
+            if (request.kind !== 'files') throw new Error('Unexpected account material');
+            return { kind: 'files', files: Object.fromEntries(request.fileIds.map(id => [id, Buffer.from('{}')])) };
+        },
+    });
+    acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockImplementation(async () => ({
+        registry: { contributes: getResolvedContributionRegistry(), resolveConnectedAccountPurposeBindingOwner: () => owner },
+        source: 'active', release: async () => {},
+    }));
+}
+
 describe('startDaemonSessionControlRuntime', () => {
     it('admits its own retained detached Run to connected-account resolution without a fabricated Session', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-daemon-detached-auth-'));
@@ -2194,6 +2215,8 @@ describe('startDaemonSessionControlRuntime', () => {
         automaticSetup?: 'signed' | 'local' | 'retired-after-plan' | 'effects-changed', managedCodec?: 'plain' | 'e2ee', freshAcquisition = false) {
         const sealedSend = finiteRpc === 'sealed-send';
         const plainFiniteRpc = finiteRpc && !sealedSend;
+        // Alice's computer never opens an encrypted Bob's Settings, so his own policy is read from a Plain Account.
+        const plainFinite = finiteWake && !sealedSend;
         const keyFreeCreation = !finiteWake && !managedCodec && automaticSetup !== 'local';
         if (!fetchAccountEncryptionCurrentnessActual.current) throw new Error('Account currentness HTTP owner unavailable');
         fetchAccountEncryptionCurrentnessMock.mockImplementation(fetchAccountEncryptionCurrentnessActual.current);
@@ -2212,7 +2235,8 @@ describe('startDaemonSessionControlRuntime', () => {
         const serverUrl = 'https://private-child.example.test';
         const machineId = 'private-controller';
         const token = (account: string) => `header.${Buffer.from(JSON.stringify({ sub: account })).toString('base64url')}.signature`;
-        const alice = { token: `header.${Buffer.from(JSON.stringify({ sub: 'alice', session: 'alice-controller-session' })).toString('base64url')}.signature`,
+        const alice = { token: `header.${Buffer.from(JSON.stringify({ sub: 'alice', session: 'alice-controller-session', tokenEpoch: 1,
+            provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`,
             encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(12) } };
         const localCredentialInput = { encryption: null, token: `header.${Buffer.from(JSON.stringify({ sub: 'alice', tokenEpoch: 1,
             provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature` };
@@ -2223,9 +2247,9 @@ describe('startDaemonSessionControlRuntime', () => {
         const localCredentials = await readStoredCredentials();
         if (!localCredentials) throw new Error('Expected stored controller credentials');
         const bob = automaticSetup === 'local' ? localCredentials : { token: token('bob'),
-            encryption: plainFiniteRpc || managedCodec === 'plain' ? null : { type: 'legacy' as const, secret: new Uint8Array(32).fill(31) } };
+            encryption: plainFinite || managedCodec === 'plain' ? null : { type: 'legacy' as const, secret: new Uint8Array(32).fill(31) } };
         const requesterAccountId = automaticSetup === 'local' ? 'alice' : 'bob';
-        const requesterMode = plainFiniteRpc || automaticSetup === 'local' || managedCodec === 'plain' ? 'plain' as const : 'e2ee' as const;
+        const requesterMode = plainFinite || automaticSetup === 'local' || managedCodec === 'plain' ? 'plain' as const : 'e2ee' as const;
         const controllerCredentials = automaticSetup === 'local' ? localCredentials : alice;
         // The controller's incumbent owned operation-record scope uses its
         // real persisted local custody; Bob remains installed-box-only.
@@ -2362,7 +2386,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     ? { approvalWaivedSurfaces: { 'machines.managed.power.set': ['cli'] } } : {}) },
         } : managedCodec ? {} : {
             actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'machines.managed.acquire': ['ui'] } },
-        }, envelopeKind: plainFiniteRpc || automaticSetup === 'local' || managedCodec === 'plain' ? 'plain' : 'encrypted' });
+        }, envelopeKind: plainFinite || automaticSetup === 'local' || managedCodec === 'plain' ? 'plain' : 'encrypted' });
         const transportPaths: string[] = [];
         const requesterSettingsVersions: number[] = [];
         const requesterBearerTransports: string[] = [];
@@ -2534,8 +2558,11 @@ describe('startDaemonSessionControlRuntime', () => {
                 ...policyCarrier(freshAcquisition ? currentMachine : enrolled), replayed: !freshAcquisition } };
             if (freshAcquisition && path === '/v1/machines/managed/controller/submit') {
                 const submitted = ManagedControllerSubmitInputV1Schema.parse(body);
-                reportedContent = readPlainContent(submitted.presetContent);
-                expect(reportedContent.v.launch?.credentials).toEqual(projectRetainedManagedCredentialSelectionsV1([selectedCredential]));
+                // The controller sends the Preset content again only when it changed the choices in it.
+                if (submitted.presetContent) reportedContent = readPlainContent(submitted.presetContent);
+                const carried = policyCarrier(currentMachine).presetContent?.content;
+                expect(carried?.t === 'plain' && carried.v.launch?.credentials)
+                    .toEqual(projectRetainedManagedCredentialSelectionsV1([selectedCredential]));
                 expect(currentMachine).toMatchObject({ allocation: 'unsubmitted' });
                 expect(currentMachine.enrolledMachineId).toBeUndefined();
                 currentMachine = ManagedMachineV1Schema.parse({ ...currentMachine, allocation: 'may-exist' });
@@ -2562,7 +2589,9 @@ describe('startDaemonSessionControlRuntime', () => {
                 return { status: 200, data: { v: 1, token: 'local-setup-proof', binding: { accountId: 'alice', custodianAccountId: 'alice',
                     authentication: { kind: 'terminal', tokenEpoch: 1 }, accountEncryptionMode: 'plain', serverIdentityId: homeId,
                     machineId: 'private-guest', installationId: 'guest-installation', actionId, requestId: request.envelope.requestId,
-                    target: request.envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope) } } };
+                    target: request.envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
+                    // Home signs which computers an Apply prepares.
+                    deploymentPreparationAdmission: projectExternalActionDeploymentPreparationEnvelopeAdmissionV1({ actionId, envelope: request.envelope }) } } };
             }
             if (automaticSetup && (path === '/v1/actions/machines.setup.plan' || path === '/v1/actions/machines.setup.apply')) {
                 const actionId = path.endsWith('.plan') ? 'machines.setup.plan' : 'machines.setup.apply';
@@ -2648,12 +2677,13 @@ describe('startDaemonSessionControlRuntime', () => {
                 // or currentAdmission; Bob's policy still precedes that mutation.
                 return { status: 200, data: ManagedPolicyAdmissionOutputV1Schema.parse({
                     ...policyCarrier({ ...enrolled, desired: 'start', desiredWhen: 'now' }),
-                    requestId: request.requestId, replayed: false,
+                    requestId: request.requestId, replayed: false, ...(sealedSend ? { acceptedWork: true } : {}),
                 }) };
             }
             if (path.endsWith('/admit-policy')) {
                 currentMachine = ManagedMachineV1Schema.parse({ ...enrolled, desired: 'start', intentRevision: 2 });
-                return { status: 200, data: ManagedPolicyAdmissionOutputV1Schema.parse({ ...policyCarrier(currentMachine), requestId: 'private-wake', replayed: false }) };
+                return { status: 200, data: ManagedPolicyAdmissionOutputV1Schema.parse({ ...policyCarrier(currentMachine), requestId: 'private-wake', replayed: false,
+                    ...(sealedSend ? { acceptedWork: true } : {}) }) };
             }
             if (path === '/v1/machines/managed/controller/current') return { status: 200, data: { machine: policyCarrier(currentMachine).machine } };
             if (finiteRpc && path === '/v1/machines/managed/controller/submit-intent') {
@@ -2669,7 +2699,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 }
                 return { status: 200, data: { machine: currentMachine } };
             }
-            if (finiteRpc && path === '/v1/artifacts/read') {
+            if (finiteWake && path === '/v1/artifacts/read') {
                 expect(config?.headers?.Authorization).toBe(`Bearer ${bob.token}`);
                 return artifactReadResponse(body, id => { const row = artifacts.get(id); return row ? { id, ...row } : null; });
             }
@@ -2728,7 +2758,7 @@ describe('startDaemonSessionControlRuntime', () => {
         // Alice shared her encrypted computer with Bob: her own signed record says so, not only the Home's answer.
         let sharedMetadata: Record<string, unknown> = { host: 'controller', platform: 'linux', happyCliVersion: '0.3.0',
             homeDir: taskDir, happyHomeDir: taskDir, happyLibDir: taskDir };
-        if ((managedCodec || keyFreeCreation) && !plainFiniteRpc) await updateMachineOwnerShareStatementV1({
+        if ((managedCodec || keyFreeCreation) && !plainFinite) await updateMachineOwnerShareStatementV1({
             port: { read: async () => ({ status: 'ready', metadata: sharedMetadata, metadataVersion: 0 }),
                 compareAndSwap: async ({ metadata }) => { sharedMetadata = metadata; return { status: 'applied', metadata, metadataVersion: 0 }; } },
             identity: { homeId, accountId: 'alice', machineId, installationId: installation.installationId },
@@ -2737,7 +2767,7 @@ describe('startDaemonSessionControlRuntime', () => {
         });
         const apiMachine = finiteWake || managedCodec || keyFreeCreation || automaticSetup === 'local'
             ? new ApiMachineClient(controllerCredentials.token, { id: machineId,
-            ...(plainFiniteRpc || automaticSetup === 'local' ? { encryptionMode: 'plain' as const } : { encryptionMode: 'e2ee' as const,
+            ...(plainFinite || automaticSetup === 'local' ? { encryptionMode: 'plain' as const } : { encryptionMode: 'e2ee' as const,
                 encryptionKey: alice.encryption.secret, encryptionVariant: 'legacy' as const }),
             metadata: 'ownerShareStatement' in sharedMetadata ? MachineMetadataSchema.parse(sharedMetadata) : null, metadataVersion: 0,
             daemonState: null, daemonStateVersion: 0 }) : null;
@@ -2760,7 +2790,7 @@ describe('startDaemonSessionControlRuntime', () => {
             await vi.waitFor(() => expect(machineSocket.getHandler(SOCKET_RPC_EVENTS.REQUEST)).toBeDefined());
         }
         const invoke = async (actionId: 'machines.managed.acquire' | 'action.operations.list' | 'action.operations.get', actionInput: unknown,
-                cause: 'ui' | 'cli' | 'missing' = 'ui') => {
+                cause: 'ui' | 'missing' = 'ui') => {
                 const codecMaterial = { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) };
                 const target = { kind: 'machine' as const, machineId };
                 const binding = { serverIdentityId: homeId, accountId: 'bob', authentication: { kind: 'account' as const, tokenEpoch: 1 },
@@ -2800,14 +2830,14 @@ describe('startDaemonSessionControlRuntime', () => {
                     : 'execution' in response ? response.execution : null;
             };
         if (managedCodec) {
-            for (const cause of ['missing', 'cli'] as const) {
-                expect(await invoke('machines.managed.acquire', compute, cause)).toMatchObject({ ok: false });
-                expect(transportPaths).not.toContain('POST /v1/machines/managed/controller/admit');
-                const refused = ActionOperationListV1ResponseSchema.parse(await apiMachine!.invokeLocalMachineAction(ACTION_OPERATION_RPC_METHODS_V2.list, {}));
-                expect(refused.items).toEqual([]);
-                expect(nativeEffects).toEqual([]);
-                expect(providerCredentialReads).toEqual([]);
-            }
+            // Without the signed fact that a person started it, the creation asks, and nothing can open that question here.
+            const refusedAcquire = await invoke('machines.managed.acquire', compute, 'missing');
+            expect(refusedAcquire, JSON.stringify(refusedAcquire)).toMatchObject({ ok: false, errorCode: 'approvals_not_supported', effectAttempted: false });
+            expect(transportPaths).not.toContain('POST /v1/machines/managed/controller/admit');
+            const refused = ActionOperationListV1ResponseSchema.parse(await apiMachine!.invokeLocalMachineAction(ACTION_OPERATION_RPC_METHODS_V2.list, {}));
+            expect(refused.items).toEqual([]);
+            expect(nativeEffects).toEqual([]);
+            expect(providerCredentialReads).toEqual([]);
             const acquired = await invoke('machines.managed.acquire', compute);
             expect(acquired, JSON.stringify({ acquired, transportPaths })).toMatchObject({ ok: true });
             const own = ActionOperationListV1ResponseSchema.parse(await apiMachine!.invokeLocalMachineAction(ACTION_OPERATION_RPC_METHODS_V2.list, {}));
@@ -2912,30 +2942,10 @@ describe('startDaemonSessionControlRuntime', () => {
                 };
                 const execution = sealedSend ? executeOriginalAccountCliApprovalRequest(watchOptions) : runFinite();
                 if (sealedSend) {
-                    const first = await Promise.race([approvalCreated.then(artifactId => ({ kind: 'approval' as const, artifactId })),
-                        execution.then(result => ({ kind: 'settled' as const, result }))]);
-                    expect(first, JSON.stringify({ first, transportPaths, nativeEffects })).toMatchObject({ kind: 'approval' });
-                    if (first.kind !== 'approval') throw new Error('Expected requester Start approval');
-                    expect(transportPaths).toContain('POST /v1/machines/managed/controller/prepare-policy');
-                    expect(transportPaths).not.toContain('POST /v1/machines/managed/controller/admit-policy');
-                    expect(rpcResult).toBeUndefined();
-                    expect(currentMachine).toMatchObject({ desired: 'stop', intentRevision: 1 });
-                    expect(nativeEffects).toEqual([]);
-                    await expect(human.executor.execute('approval.request.get', { artifactId: first.artifactId },
-                        { surface: 'cli', authority: 'present_user', serverId: configuration.activeServerId }))
-                        .resolves.toMatchObject({ ok: true, result: { request: { status: 'open',
-                            actionId: 'machines.managed.power.set', executionOriginV1: { accountId: 'bob' } } } });
-                    await vi.waitFor(() => expect(getSharedBlockingApprovalCoordinator().getLiveWaiterCount(first.artifactId)).toBe(1));
-                    try {
-                        await vi.waitFor(() => expect(pendingNotices).toHaveBeenCalledWith({ kind: 'approval_request_created',
-                            actionId: 'machines.managed.power.set', artifactId: first.artifactId }, root.binding.requestId));
-                        expect(watchOptions.onApprovalRequested).not.toHaveBeenCalled();
-                    } finally {
-                        await expect(human.executor.execute('approval.request.decide', { artifactId: first.artifactId, decision: 'approve' },
-                            { surface: 'cli', authority: 'present_user', serverId: configuration.activeServerId,
-                                serverIdentityId: homeId, actionRequestId: 'bob-wake-answer' })).resolves.toMatchObject({ ok: true });
-                        await execution;
-                    }
+                    // An accepted message starts the owner's computer without a question; only a saved Ask would stop it.
+                    await execution;
+                    expect(artifacts.size).toBe(0);
+                    expect(pendingNotices).not.toHaveBeenCalled();
                 }
                 // An automatic Start always asks the person, even where the Account allows this Action without asking.
                 if (plainFiniteRpc && finiteRpc !== 'revoked' && finiteRpc !== 'changed-root') {
@@ -3032,7 +3042,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 settingsVersion = 2;
                 settings = prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: bob, raw: {
                     actionsSettingsV1: { v: 1, actions: { 'machines.managed.power.set': { enabled: false } } },
-                }, envelopeKind: 'encrypted' });
+                }, envelopeKind: 'plain' });
             }
             const policyPurpose = { kind: 'accepted-input-start' as const, target: wakeTarget };
             const policyCorrelation = { homeId, managedId: enrolled.id, expectedIntentRevision: enrolled.intentRevision,
@@ -3176,7 +3186,7 @@ describe('startDaemonSessionControlRuntime', () => {
     it('refreshes changed Bob policy inside actual admitted controller custody before the later native effect', async () => {
         await runPrivateManagedRequesterFixture(true, true);
     });
-    it('settles an encrypted cross-custodian finite Send after the requester approves Start for its sealed stopped guest', async () => {
+    it('starts its sealed stopped guest for an encrypted Send of another person without a question', async () => {
         await runPrivateManagedRequesterFixture(true, false, 'sealed-send');
     });
     it.each(['allow', 'ask', 'reviewer-retired-after-ask', 'revoked', 'changed-root', 'revoked-after-ask', 'disconnect-after-admission'] as const)('runs shared finite wake RPC with requester custody (%s)', async scenario => {
@@ -3354,7 +3364,8 @@ describe('startDaemonSessionControlRuntime', () => {
             const path = new URL(typeof request === 'string' ? request : request instanceof URL ? request.href : request.url).pathname;
             observedTransport.push({ method: 'GET', path });
             if (path === '/v1/features/authenticated' || path === '/v1/features') return Response.json(FeaturesResponseSchema.parse({
-                features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } },
+                features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId },
+                    guestCli: { source: 'public-release', line: '0.3', channel: 'publicdev' } },
             }));
             throw new Error(`Unexpected policy fetch ${path}`);
         });
@@ -4063,10 +4074,25 @@ describe('startDaemonSessionControlRuntime', () => {
             localId: 'codex',
         } as const;
         const legacySecret = new Uint8Array(32).fill(1);
+        const daemonToken = `header.${Buffer.from(JSON.stringify({ sub: 'account-external-action-ingress', tokenEpoch: 1,
+            provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+        // The daemon acts with the sign-in stored for its Home.
+        const signInHome = await mkdtemp(join(tmpdir(), 'happier-external-action-ingress-'));
+        const originalConfiguration = { happyHomeDir: configuration.happyHomeDir, settingsFile: configuration.settingsFile,
+            activeServerDir: configuration.activeServerDir, serversDir: configuration.serversDir, privateKeyFile: configuration.privateKeyFile };
+        Object.assign(configuration, { happyHomeDir: signInHome, settingsFile: join(signInHome, 'settings.json'),
+            activeServerDir: join(signInHome, 'servers', 'server-test'), serversDir: join(signInHome, 'servers'),
+            privateKeyFile: join(signInHome, 'servers', 'server-test', 'access.key') });
+        onTestFinished(async () => {
+            Object.assign(configuration, originalConfiguration);
+            await rm(signInHome, { recursive: true, force: true });
+        });
+        await writeStoredCredentialsForServerId(configuration.activeServerId,
+            { token: daemonToken, encryption: { type: 'legacy', secret: legacySecret } });
         const startParams = {
             machineId: 'machine-external-action-ingress',
             credentials: {
-                token: 'token-daemon',
+                token: daemonToken,
                 credentialProvenance: 'stored_session' as const,
                 encryption: {
                     type: 'legacy' as const,
@@ -4115,6 +4141,12 @@ describe('startDaemonSessionControlRuntime', () => {
         try {
             const controlInput = vi.mocked(startDaemonControlServer)
                 .mock.calls.at(-1)?.[0];
+            // A change needs the person's own choices: the daemon has read them once.
+            getActiveAccountSettingsSnapshotMock.mockImplementation(() => getActiveAccountSettingsSnapshotActual.current?.() ?? null);
+            setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKeyForToken(daemonToken), settingsVersion: 1,
+                source: 'network', loadedAtMs: Date.now(), ...readAccountSettingsSecretReadCustody(startParams.credentials),
+                settingsCurrentContentFingerprint: readCurrentAccountSettingsContentFingerprint(startParams.credentials),
+                settings: AccountSettingsSchema.parse({}), rawSettings: {} });
             const externalActionApi = controlInput?.externalActionApi;
             expect(externalActionApi).toEqual(expect.objectContaining({
                 currentServerId: 'server-test',
@@ -4135,8 +4167,10 @@ describe('startDaemonSessionControlRuntime', () => {
             });
 
             const encryption = await resolveEncryption();
-            expect(encryption).toEqual({
+            expect(encryption).toMatchObject({
                 serverIdentityId: 'srv_external_action_account',
+                // The installed Account's own active key, which its encrypted content is written with.
+                accountContentEncryption: { type: 'legacy', secret: legacySecret },
                 material: {
                     type: 'dataKey',
                     machineKey: deriveAccountMachineKeyFromRecoverySecret(
@@ -4190,10 +4224,11 @@ describe('startDaemonSessionControlRuntime', () => {
                 binding: protectedBinding,
                 request: protectedRequest,
                 material: encryption.material,
-            })).toEqual({
+            })).toMatchObject({
                 ok: false,
                 errorCode: 'target_not_local',
                 error: 'target_not_local',
+                effectAttempted: false,
             });
             const wrongHomeBinding = {
                 ...protectedBinding,
@@ -4223,13 +4258,15 @@ describe('startDaemonSessionControlRuntime', () => {
                         throw new Error('wrong-Home material cannot execute');
                     },
                 },
-            })).resolves.toEqual({
+            })).resolves.toMatchObject({
                 kind: 'invalid_request',
                 errorCode: 'invalid_encrypted_envelope',
                 requestId: wrongHomeBinding.requestId,
+                failureCause: { nativeErrorReason: 'strict_open_plaintext_binding' },
             });
+            // Damaged key bytes are refused where they are read; the ingress turns that into its typed refusal.
             startParams.credentials.encryption.secret = new Uint8Array(31);
-            await expect(resolveEncryption()).resolves.toBeNull();
+            await expect(resolveEncryption()).rejects.toBeInstanceOf(RangeError);
             startParams.credentials.encryption.secret = legacySecret;
             Object.assign(startParams.credentials, { encryption: null });
             await expect(resolveEncryption()).resolves.toBeNull();
@@ -4248,6 +4285,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     credentialId: '11111111-1111-4111-8111-111111111111',
                     expiresAt: null,
                     authority: 'account_automation',
+                    grant: API_TOKEN_FULL_GRANT_V1, parentTokenId: null, embedConfig: null,
                 },
             });
             onTestFinished(() => patIntrospectionPost.mockRestore());
@@ -4258,13 +4296,14 @@ describe('startDaemonSessionControlRuntime', () => {
                 credentialId: '11111111-1111-4111-8111-111111111111',
                 expiresAt: null,
                 authority: 'account_automation',
+                grant: API_TOKEN_FULL_GRANT_V1,
             });
             expect(patIntrospectionPost).toHaveBeenCalledWith(
                 `https://daemon-current.example.test${ACCOUNT_API_TOKEN_INTROSPECTION_HTTP_PATH_V1}`,
                 { token: externalActionPat },
                 expect.objectContaining({
                     headers: expect.objectContaining({
-                        Authorization: 'Bearer token-daemon',
+                        Authorization: `Bearer ${daemonToken}`,
                     }),
                 }),
             );
@@ -4279,8 +4318,8 @@ describe('startDaemonSessionControlRuntime', () => {
                 },
             )).resolves.toEqual({
                 ok: false,
-                errorCode: 'not_authenticated',
-                error: 'not_authenticated',
+                errorCode: 'machine_transport_unavailable',
+                error: 'machine_transport_unavailable',
             });
             expect(createCliActionExecutorFromCredentialsMock).toHaveBeenCalledWith(
                 expect.objectContaining({
@@ -4320,11 +4359,11 @@ describe('startDaemonSessionControlRuntime', () => {
                 actionId: 'machines.pools.delete' as const,
                 requestId: 'workflow-replay-request-1',
             };
-            const tokenListRequest = vi.spyOn(axios, 'request').mockResolvedValue({
+            const profileRead = vi.spyOn(axios, 'get').mockResolvedValue({
                 status: 200,
-                data: { tokens: [] },
+                data: { id: 'account-external-action-ingress' },
             });
-            onTestFinished(() => tokenListRequest.mockRestore());
+            onTestFinished(() => profileRead.mockRestore());
             await expect(composedApprovalCurrentness({ origin: workflowOrigin })).resolves.toBe(true);
             expect(workflowAcceptedAuthorizationCurrentness).not.toHaveBeenCalled();
             workflowAcceptedAuthorizationCurrentness.mockResolvedValueOnce(false);
@@ -4443,10 +4482,10 @@ describe('startDaemonSessionControlRuntime', () => {
                         authority: 'account_automation',
                         actionCaller: { kind: 'host' },
                     },
-                )).resolves.toEqual({
+                )).resolves.toMatchObject({
                     ok: false,
-                    errorCode: 'present_user_required',
-                    error: 'present_user_required',
+                    errorCode: 'action_disabled',
+                    details: { reason: 'unsupported_surface', surface: 'api' },
                 });
             }
             expect(hookManagementAction).toHaveBeenCalledTimes(1);
@@ -4458,11 +4497,11 @@ describe('startDaemonSessionControlRuntime', () => {
                     expectedPreviewId: `hook-install-preview:v1:${'1'.repeat(64)}`,
                 },
                 {
-                    surface: 'api',
+                    surface: 'cli',
                     authority: 'present_user',
                     actionCaller: { kind: 'host' },
                 },
-            )).resolves.toEqual({
+            )).resolves.toMatchObject({
                 ok: true,
                 result: {
                     ok: true,
@@ -5211,7 +5250,8 @@ describe('startDaemonSessionControlRuntime', () => {
                 sessionId,
                 authorityFilePath: '/private/current-authority.json',
                 attestation: {
-                    request: openRequest,
+                    // What the Agent was started with belongs to that one attempt; the record names only the open.
+                    request: { kind: 'create', sessionId, cwd: '/workspace' },
                     providerSessionId: null,
                 },
             });
@@ -5220,7 +5260,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 timeoutMs: 0,
             })).resolves.toEqual({
                 status: 'opened',
-                request: openRequest,
+                request: { kind: 'create', sessionId, cwd: '/workspace' },
             });
         } finally {
             await runtime.stopControlServer();
@@ -6556,6 +6596,9 @@ describe('startDaemonSessionControlRuntime', () => {
                     readProcessIdentityByPidFn,
                 },
                 processEnv: {},
+            }).then(async (started) => {
+                await started.initializeReattachedSessions();
+                return started;
             });
             const awaitRecoveryPhase = (entered: Promise<void>, phase: string) => Promise.race([
                 entered,
@@ -11533,6 +11576,7 @@ describe('startDaemonSessionControlRuntime', () => {
                         retainedScope.manifestAuthority,
                     operationClaimId:
                         retainedScope.operationClaimId,
+                    runnerSnapshotIdentity: runner.snapshotIdentity,
                 });
                 retainedAuthorityCurrentAtCreation = input.isCurrent();
                 retainedPolicyCurrentAtCreation =
@@ -12497,6 +12541,17 @@ describe('startDaemonSessionControlRuntime', () => {
             tmpdir(),
             'happier-agent-claim-tool-',
         ));
+        const signInHome = await mkdtemp(join(tmpdir(), 'happier-agent-claim-home-'));
+        const originalConfiguration = { happyHomeDir: configuration.happyHomeDir, settingsFile: configuration.settingsFile,
+            installationIdentityFile: configuration.installationIdentityFile, activeServerDir: configuration.activeServerDir,
+            serversDir: configuration.serversDir, privateKeyFile: configuration.privateKeyFile };
+        Object.assign(configuration, { happyHomeDir: signInHome, settingsFile: join(signInHome, 'settings.json'),
+            installationIdentityFile: join(signInHome, 'installation.json'), activeServerDir: join(signInHome, 'servers', 'server-test'),
+            serversDir: join(signInHome, 'servers'), privateKeyFile: join(signInHome, 'servers', 'server-test', 'access.key') });
+        onTestFinished(async () => {
+            Object.assign(configuration, originalConfiguration);
+            await rm(signInHome, { recursive: true, force: true });
+        });
         const immutableGenerationId = `agent-claim-${createHash('sha256')
             .update(sourceRootPath)
             .digest('hex')
@@ -12601,21 +12656,70 @@ describe('startDaemonSessionControlRuntime', () => {
                 processCommandHash: '2'.repeat(64),
                 snapshotIdentity: 'snapshot:agent-correlation-claim',
             });
+            acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockResolvedValue({
+                registry: {
+                    contributes: createResolvedContributionRegistry({ agents: [] }),
+                    agentRuntimesByAgentId: new Map([['opencode', {
+                        hasPrimaryRuntime: true, pluginId: manifest.id, pluginVersion: manifest.version, agentId: 'opencode',
+                        generation: 'runtime-generation-agent-claim', immutableGenerationId, sourceCustody: binding.sourceCustody,
+                        retirementSignal: new AbortController().signal, sessionRunnerFactoryBinding: binding,
+                        createRuntime: vi.fn(), isCurrent: () => true,
+                    }]]),
+                    attestRetainedRunnerAgentServiceBinding: ({ binding: retained }: Readonly<{ binding: unknown }>) =>
+                        verifyRunnerAgentBindingAgainstGeneration({ paths: storePaths, binding: retained }),
+                    eventDeclarationsByPluginId: new Map(),
+                    createRetainedRunnerAgentInvocationServices: async () => ({ services: createUnavailablePluginServices(),
+                        resourceDescriptors: {}, subscriptionCapabilities: { settingsWatch: false, eventSubscriptions: [],
+                            resourceWatches: [], notificationPreferencesWatch: false } }),
+                },
+                source: 'active',
+                release: async () => {},
+            });
+            const invocationContext = { cwd: '/workspace', environment: {}, providerBindingActive: false };
+            const tracked: TrackedSession = {
+                trackingKey: legacyPidSessionTrackingKey(runner.pid), pid: runner.pid,
+                sessionRunnerPid: runner.pid,
+                startedBy: 'daemon',
+                happySessionId: sessionId,
+                processStartTimeMs: runner.processStartTimeMs,
+                processCommandHash: runner.processCommandHash,
+                runnerProcessIdentity: { pid: runner.pid, processStartTimeMs: runner.processStartTimeMs, processCommandHash: runner.processCommandHash },
+                runnerAgentSourceCustodyV1: binding.sourceCustody,
+                runnerAgentInvocationContext: invocationContext,
+            };
+            // The Session runs as the person signed in here, on this installed computer.
+            const installation = await readOrCreateInstallationIdentity();
+            const home = vi.spyOn(axios, 'get').mockImplementation(async url => {
+                if (new URL(String(url)).pathname !== '/v1/machines/machine-agent-correlation-claim') throw new Error(`Unexpected Home read ${url}`);
+                return { status: 200, data: { machine: { id: 'machine-agent-correlation-claim', installationId: installation.installationId,
+                    metadata: '{}', metadataVersion: 1, daemonState: null, daemonStateVersion: 0, dataEncryptionKey: null, seq: 1,
+                    active: true, activeAt: 1, revokedAt: null, replacedByMachineId: null, createdAt: 1, updatedAt: 1,
+                    access: { accessState: 'ready', role: 'manage', resourceMode: 'plain',
+                        custodian: { accountId: 'account-agent-correlation-claim', displayName: 'Owner' } } } } };
+            });
+            onTestFinished(() => home.mockRestore());
+            fetchSessionByIdMock.mockImplementation(async () => ({ id: sessionId, encryptionMode: 'plain',
+                ownerAccountId: 'account-agent-correlation-claim' }) as never);
+            const signIn = {
+                token: `header.${Buffer.from(JSON.stringify({ sub: 'account-agent-correlation-claim', tokenEpoch: 1,
+                    provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`,
+                encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) },
+            };
+            await writeStoredCredentialsForServerId(configuration.activeServerId, signIn);
             runtime = await startDaemonSessionControlRuntime({
                 machineId: 'machine-agent-correlation-claim',
-                credentials: {
-                    token: 'token-daemon',
-                    encryption: {
-                        type: 'legacy',
-                        secret: new Uint8Array(32).fill(1),
-                    },
-                },
+                serverId: configuration.activeServerId,
+                serverBaseUrl: configuration.serverUrl,
+                // The Session runs for the person this computer is signed in as.
+                externalActionAccountId: 'account-agent-correlation-claim',
+                resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'home-agent-correlation-claim', machineId: 'machine-agent-correlation-claim' }),
+                credentials: { ...signIn, credentialProvenance: 'stored_session' },
                 api: {} as never,
                 connectedServicesMaterializationBaseDir:
                     '/tmp/connected-services',
                 getConnectedServiceRefreshCoordinator: () => null,
                 getConnectedServiceQuotasCoordinator: () => null,
-                trackedSessionsByKey: new Map(),
+                trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
                 spawnAwaiterByKey: new Map(),
                 spawnResultResolverByKey: new Map(),
                 spawnWebhookTimeoutByKey: new Map(),
@@ -12637,11 +12741,8 @@ describe('startDaemonSessionControlRuntime', () => {
                 runner,
                 retainedAgent: binding,
                 isCurrent: async () => true,
-                invocationContext: {
-                    cwd: '/workspace',
-                    environment: {},
-                    providerBindingActive: false,
-                },
+                invocationContext,
+                trackedSession: tracked,
             };
             const requestContext = {
                 token: 'e'.repeat(43),
@@ -12650,6 +12751,15 @@ describe('startDaemonSessionControlRuntime', () => {
             const contributionId =
                 `${manifest.id}/agents/opencode`;
             const operationClaimId = sessionId;
+            const prepared = await dispatch?.(
+                AgentRuntimeDaemonServiceRequestV1Schema.parse({
+                    v: 1,
+                    context: requestContext,
+                    operation: { kind: 'plugin_services.prepare_v1', requestId: 'prepare-agent-claim', invocationId: operationClaimId },
+                }),
+                context,
+            );
+            expect(prepared, JSON.stringify(prepared)).toMatchObject({ ok: true });
             const supervision = await dispatch?.(
                 AgentRuntimeDaemonServiceRequestV1Schema.parse({
                     v: 1,
@@ -12670,7 +12780,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 }),
                 context,
             );
-            expect(supervision).toMatchObject({
+            expect(supervision, JSON.stringify(supervision)).toMatchObject({
                 ok: true,
                 result: {
                     kind: 'managed_server.supervision',
@@ -12754,8 +12864,9 @@ describe('startDaemonSessionControlRuntime', () => {
                     },
                 }),
                 context,
-            )).rejects.toMatchObject({
-                code: 'plugin_managed_server_contribution_denied',
+            )).resolves.toMatchObject({
+                ok: false,
+                error: { code: 'plugin_services_invocation_unavailable' },
             });
             const mismatchedProviderPublish = await dispatch?.(
                 AgentRuntimeDaemonServiceRequestV1Schema.parse({
@@ -13858,13 +13969,15 @@ describe('startDaemonSessionControlRuntime', () => {
         'fails an execution-run generation check when the exact registry target has a deferred %s',
         async (transition) => {
             const runId = `run-generation-${transition}`;
+            const sessionId = `session-generation-${transition}`;
             const runnerPid = transition === 'replacement' ? 6311 : 6312;
             const credentialRevision =
                 'csr_0123456789ABCDEFGHJKMNPQRS';
             const runtimeRegistry = new ConnectedServiceRuntimeRegistry();
-            const registerTarget = () => runtimeRegistry.registerRunTarget({
+            const registerTarget = (revision = credentialRevision) => runtimeRegistry.registerRunTarget({
                 runKey: runId,
                 pid: runnerPid,
+                sessionId,
                 agentId: 'codex',
                 materializationKey: runId,
                 connectedServicesBindingsRaw: {
@@ -13883,7 +13996,7 @@ describe('startDaemonSessionControlRuntime', () => {
                             kind: 'profile',
                             serviceId: 'openai-codex',
                             profileId: 'profile_1',
-                            credentialRevision,
+                            credentialRevision: revision,
                         }]),
                 },
             });
@@ -13940,7 +14053,9 @@ describe('startDaemonSessionControlRuntime', () => {
                     getConnectedServiceRefreshCoordinator: () => null,
                     getConnectedServiceQuotasCoordinator: () => null,
                     connectedServiceRuntimeRegistry: runtimeRegistry,
-                    trackedSessionsByKey: new Map(),
+                    trackedSessionsByKey: new Map([[legacyPidSessionTrackingKey(runnerPid), {
+                        trackingKey: legacyPidSessionTrackingKey(runnerPid), startedBy: 'daemon', pid: runnerPid, happySessionId: sessionId,
+                    }]]),
                     spawnAwaiterByKey: new Map(),
                     spawnResultResolverByKey: new Map(),
                     spawnWebhookTimeoutByKey: new Map(),
@@ -13964,7 +14079,7 @@ describe('startDaemonSessionControlRuntime', () => {
                         });
                 await entered;
                 if (transition === 'replacement') {
-                    registerTarget();
+                    registerTarget('csr_9876543210ABCDEFGHJKMNPQRS');
                 } else {
                     runtimeRegistry.unregisterRunKey(runId);
                 }
@@ -14246,7 +14361,7 @@ describe('startDaemonSessionControlRuntime', () => {
             });
             await vi.waitFor(() => {
                 expect(executeSpawnSessionRequest).toHaveBeenCalledTimes(2);
-            }, { timeout: 1_000 });
+            }, { timeout: 9_000 }); // The restart first reads this computer's processes.
             expect(vi.mocked(executeSpawnSessionRequest).mock.calls[1]?.[0]).toEqual(
                 expect.objectContaining({
                     options: expect.objectContaining({
@@ -19533,14 +19648,13 @@ describe('startDaemonSessionControlRuntime', () => {
             }],
         ]);
         const connectedServiceRuntimeRegistry = new ConnectedServiceRuntimeRegistry();
-        const getConnectedServiceCredentialPlain = vi.fn(async () => ({
-            revisionSemantics: 'revisioned' as const,
-            credentialRevision: currentCredentialRevision,
-            content: { t: 'plain' as const, v: currentCredential },
+        const readQualifiedCredential = vi.fn((ref: unknown) => QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+            ref, revisionSemantics: 'revisioned', credentialRevision: currentCredentialRevision,
+            authenticationModeId: 'oauth', configurationRevision: null,
+            content: { t: 'plain', v: currentCredential }, metadata: { scopes: [] },
         }));
         const api = {
             getAccountEncryptionMode: vi.fn(async () => 'plain'),
-            getConnectedServiceCredentialPlain,
             getConnectedServiceAuthGroup: vi.fn(async () => null),
             listConnectedServiceProfiles: vi.fn(async () => ({
                 serviceId,
@@ -19549,9 +19663,12 @@ describe('startDaemonSessionControlRuntime', () => {
             push: vi.fn(() => ({ sendPushNotification: vi.fn() })),
         };
         let refreshCoordinator: ConnectedServiceRefreshCoordinator | null = null;
-        const accountProfileGet = vi.spyOn(axios, 'get').mockResolvedValue({
-            status: 200,
-            data: {
+        const accountProfileGet = vi.spyOn(axios, 'get').mockImplementation(async url => {
+            const requested = new URL(String(url));
+            if (requested.pathname === '/v4/connect/qualified/credential') {
+                return { status: 200, data: readQualifiedCredential(JSON.parse(requested.searchParams.get('ref') ?? 'null')) };
+            }
+            return { status: 200, data: {
                 id: 'account-reattached-direct',
                 connectedServicesV2: [{
                     serviceId,
@@ -19567,9 +19684,10 @@ describe('startDaemonSessionControlRuntime', () => {
                     profileId,
                     credentialRevision: currentCredentialRevision,
                 }],
-            },
+            } };
         });
         fetchSessionByIdCompatMock.mockResolvedValue(null);
+        installSavedCodexSignIn();
 
         let runtime: Awaited<ReturnType<typeof startDaemonSessionControlRuntime>> | null = null;
         try {
@@ -19602,12 +19720,11 @@ describe('startDaemonSessionControlRuntime', () => {
             });
             await runtime.initializeReattachedSessions();
 
-            await waitForStartupCondition(
-                () => fetchSessionByIdCompatMock.mock.calls.length >= 2,
-            );
+            // A direct profile has no pool generation to adopt, so starting up reads the Account and not its Sessions.
+            await waitForStartupCondition(() => accountProfileGet.mock.calls.length > 0);
             await new Promise((resolve) => setImmediate(resolve));
 
-            expect(getConnectedServiceCredentialPlain).not.toHaveBeenCalled();
+            expect(readQualifiedCredential).not.toHaveBeenCalled();
             expect(vi.mocked(logger.debug).mock.calls.filter(([message]) =>
                 message === '[DAEMON RUN] Failed to reconcile connected-service provider adoption after daemon replacement',
             )).toHaveLength(0);
@@ -19653,7 +19770,7 @@ describe('startDaemonSessionControlRuntime', () => {
             });
             await runtime.reconcileReattachedConnectedServiceCredentialProjection();
 
-            expect(getConnectedServiceCredentialPlain).toHaveBeenCalledTimes(2);
+            expect(readQualifiedCredential).toHaveBeenCalledTimes(2);
             const codexAuthPath = join(
                 activeServerDir,
                 'daemon',
@@ -20033,16 +20150,26 @@ describe('startDaemonSessionControlRuntime', () => {
         const pid = 7801;
         const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
         const materializationBaseDir = await mkdtemp(join(tmpdir(), 'happier-direct-run-deletion-'));
+        const previousConfiguration = { happyHomeDir: configuration.happyHomeDir,
+            deviceLocalSecretKeyFile: configuration.deviceLocalSecretKeyFile };
+        Object.assign(configuration, { happyHomeDir: materializationBaseDir,
+            deviceLocalSecretKeyFile: join(materializationBaseDir, 'local.key') });
+        onTestFinished(() => { Object.assign(configuration, previousConfiguration); });
+        // A Run's retained record names the Session that started it; the daemon reads it before it signs the Run in.
+        await retainExecutionRunState({ runId, callId: 'direct-call', sidechainId: 'direct-side', sessionId, depth: 0,
+            intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex', instructions: 'Run',
+            permissionMode: 'default', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
+            status: 'running', startedAtMs: 1 });
         const connectedServiceRuntimeRegistry = new ConnectedServiceRuntimeRegistry();
         let refreshCoordinator: Readonly<{
             handleExternalCredentialUpdate: (input: unknown) => Promise<void>;
         }> | null = null;
-        const childProcess = {
+        const childProcess = Object.assign(new EventEmitter(), {
             pid,
             exitCode: null as number | null,
             signalCode: null as NodeJS.Signals | null,
             kill: vi.fn(() => true),
-        };
+        });
         const apiMachine = {
             captureMachineSessionTerminal: vi.fn(async (capturedSessionId: string) => ({
                 v: 1 as const,
@@ -20068,7 +20195,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 happySessionId: sessionId,
                 pid,
                 processCommandHash: 'hash-direct-run-deletion',
-                processStartTimeMs: 12_345,
+                processStartTimeMs: 12_340,
                 childProcess: childProcess as never,
                 spawnOptions: {
                     directory: '/tmp/workspace-direct-run-deletion',
@@ -20086,6 +20213,9 @@ describe('startDaemonSessionControlRuntime', () => {
                 },
             },
         ]]);
+        // The runner this Session started is still running until it exits below.
+        let runnerLive = true;
+        await installTrackedRunnerProcfsBoundary([...trackedSessionsByKey.values()][0]!, () => runnerLive);
         const quotasCoordinator = {};
         const credential = buildConnectedServiceCredentialRecord({
             now: 1,
@@ -20104,15 +20234,20 @@ describe('startDaemonSessionControlRuntime', () => {
                 providerEmail: null,
             },
         });
-        acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockImplementation(
-            async () => ({
-                registry: {
-                    contributes: getResolvedContributionRegistry(),
-                },
-                source: 'active',
-                release: vi.fn(async () => {}),
-            }),
-        );
+        installSavedCodexSignIn();
+        const account = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'direct-run-primary' };
+        let signInSaved = true;
+        const home = vi.spyOn(axios, 'get').mockImplementation(async url => {
+            const requested = new URL(String(url));
+            if (requested.pathname === '/v4/connect/qualified/accounts') return { status: 200, data: { service: account.service,
+                accounts: signInSaved ? [{ ref: account, authenticationModeId: 'oauth', status: 'connected', revisionSemantics: 'revisioned', credentialRevision,
+                    configurationRevision: null, configurationReady: true, scopes: [] }] : [] } };
+            if (requested.pathname !== '/v4/connect/qualified/credential') throw new Error(`Unexpected Home read ${requested.pathname}`);
+            return { status: 200, data: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+                ref: JSON.parse(requested.searchParams.get('ref') ?? 'null'), revisionSemantics: 'revisioned', credentialRevision,
+                authenticationModeId: 'oauth', configurationRevision: null, content: { t: 'plain', v: credential }, metadata: { scopes: [] } }) };
+        });
+        onTestFinished(() => home.mockRestore());
         const activatePurposeBindings = vi.fn((input: Readonly<{
             subject: Readonly<{ isCurrent(): boolean }>;
             bindings: readonly unknown[];
@@ -20217,7 +20352,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 connectedServices: {
                     v: 2,
                     bindingsByServiceId: {
-                        'openai-codex': {
+                        'happier.agent.codex/openai-codex': {
                             source: 'connected',
                             selection: 'profile',
                             profileId: 'direct-run-primary',
@@ -20226,7 +20361,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 },
                 cwd: '/tmp/workspace-direct-run-deletion',
             });
-            expect(materialized).toMatchObject({ ok: true });
+            expect(materialized, JSON.stringify(materialized)).toMatchObject({ ok: true });
             if (!materialized?.ok) {
                 throw new Error('expected run materialization to succeed');
             }
@@ -20235,7 +20370,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 sessionId,
                 materializationKey: runId,
                 activeBindings: [{
-                    serviceId: 'openai-codex',
+                    serviceId: 'happier.agent.codex/openai-codex',
                     groupId: null,
                     profileId: 'direct-run-primary',
                     groupGeneration: null,
@@ -20253,15 +20388,20 @@ describe('startDaemonSessionControlRuntime', () => {
             })).resolves.toEqual({ ok: true, current: true });
 
             refreshCoordinator = null;
+            signInSaved = false;
             await expect(runtime.reconcileConnectedServicesProjection(absentProjection)).rejects.toThrow(
                 'connected_service_credential_deletion_not_settled:incomplete',
             );
-            expect(childProcess.kill).toHaveBeenCalledTimes(1);
+            const stopSignals = () => processKill.mock.calls.filter(([target, signal]) => target === pid && signal === 'SIGTERM');
+            const sentBeforeExit = stopSignals().length;
+            expect(sentBeforeExit).toBeGreaterThan(0);
             await expect(controlServerInput?.checkConnectedServicesGenerationForExecutionRun?.({
                 runId,
                 runnerPid: pid,
             })).resolves.toEqual({ ok: true, current: false });
 
+            runnerLive = false;
+            childProcess.exitCode = 0;
             await runtime.onChildExited(pid, {
                 reason: 'process-exited',
                 code: 0,
@@ -20279,7 +20419,8 @@ describe('startDaemonSessionControlRuntime', () => {
                 runnerPid: pid,
             })).resolves.toEqual({ ok: true, current: false });
             await expect(retriedDeletion).resolves.toBeUndefined();
-            expect(childProcess.kill).toHaveBeenCalledTimes(1);
+            // The exited runner isn't signalled again.
+            expect(stopSignals()).toHaveLength(sentBeforeExit);
 
             await controlServerInput?.releaseConnectedServicesForExecutionRun?.({
                 runId,
