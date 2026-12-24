@@ -1,5 +1,18 @@
 import { it, expect } from 'vitest';
+import { machineIsolationMetadataFieldV1 } from '@happier-dev/protocol/machines/machineIsolationPolicyV1';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { resolveSessionSpawnIsolation } from '@/session/creation/resolveSessionSpawnManagedDefaults';
 import { readWorkflowSessionStartupError } from './workflowSessionStartupFailure';
+it('keeps why a step could not start when the sandbox its Workflow names was removed from the Machine', () => {
+ const removed = { kind: 'sandbox' as const, configuredSandboxId: 'removed', lifecycle: 'fresh' as const, provisioner: { pluginId: 'acme.compute', localId: 'vm' }, presetId: 'preset' };
+ let refusal: unknown;
+ try {
+  resolveSessionSpawnIsolation({}, { isolationPolicyV1: machineIsolationMetadataFieldV1.defaultValue() }, undefined, { kind: 'machine', configuredSandbox: removed });
+ } catch (error) { refusal = error; }
+ const { errorCode, error, failureCause } = normalizeActionExecutorThrownError(refusal, 'session.spawn_new');
+ const result = readWorkflowSessionStartupError({ version: 1, operationId: 'op', revision: 1, actionId: 'session.spawn_new', state: 'failed', scope: { accountId: 'a', machineId: 'm' }, title: 'Spawn', createdAt: 1, settledAt: 2, cancellation: 'supported', error: { errorCode, error, ...(failureCause ? { failureCause } : {}) } });
+ expect(result).toMatchObject({ code: 'target_unavailable', failureCause: { errorCode: 'machine_isolation_sandbox_unavailable' } });
+});
 it('CC3 retains provider catalog Action cause in startup refusal', () => {
  const failureCause = { phase: 'providers.catalog', errorClass: 'Error', errorCode: 'ECONNREFUSED', httpStatus: null } as const;
  const result = readWorkflowSessionStartupError({ version: 1, operationId: 'op', revision: 1, actionId: 'session.spawn_new', state: 'failed', scope: { accountId: 'a', machineId: 'm' }, title: 'Spawn', createdAt: 1, settledAt: 2, cancellation: 'supported', result: { type: 'error', code: 'spawn_failed', retryable: true, providerError: { v: 1, code: 'provider_catalog_unavailable', action: 'retry', retryable: true, failureCause } } });

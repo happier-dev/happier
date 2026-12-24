@@ -42,7 +42,9 @@ export type SessionSpawnIsolationDecision = Readonly<{
 
 function isolationUnavailable(reason: string, message = 'target_unavailable'): never {
   throw createActionExecuteFailureError({ ok: false, errorCode: 'target_unavailable', error: message,
-    details: { reason }, effectAttempted: false });
+    details: { reason }, effectAttempted: false,
+    // A stored operation and a Workflow step keep the cause, not free details.
+    failureCause: { phase: 'session.isolation', errorClass: 'Error', errorCode: reason, httpStatus: null } });
 }
 
 /**

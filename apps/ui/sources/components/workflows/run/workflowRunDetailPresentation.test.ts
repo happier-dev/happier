@@ -269,6 +269,18 @@ describe('managed workflow Run presentation', () => {
                 .toMatchObject({ kind: 'reported_failure', headline: t('errors.daemonUnavailableBody') });
         }
     });
+    it('says that the sandbox a step names is no longer set up on its Machine', () => {
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', workflowCustodyState: 'settled' });
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+            blockKind: 'step', attempt: '0', logicalInvocationRecordId: invocation.id,
+            invocationPath: { blockId: 'write', scope: [] },
+            reason: { code: 'target_unavailable', failureCause: { phase: 'session.isolation', errorClass: 'Error',
+                errorCode: 'machine_isolation_sandbox_unavailable', httpStatus: null } } });
+        expect(projectWorkflowInvocationRecovery({ run, invocation, progress, machineHomeDirectory: null,
+            machine: { name: 'MacBook Pro', reachable: true } }).failureCause).toMatchObject({ kind: 'reported_failure',
+            headline: t('machineDetailPage.isolation.outcome.unavailable', { machine: 'MacBook Pro' }) });
+    });
     it('never assigns a failure cause from later Machine reachability (R5 03:42–04:58 / 10:28)', () => {
         const run = createWorkflowRunSummaryFixture({ state: 'failed', finishedAt: '2026-10-19T04:58:00.000Z' });
         const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed', createdAt: '2026-10-19T03:42:00.000Z',

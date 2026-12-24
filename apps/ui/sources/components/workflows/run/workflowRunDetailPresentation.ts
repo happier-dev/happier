@@ -368,6 +368,8 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
             // The recorded code says the Machine didn't answer; its known name says which one, offline or back since.
             ?? (params.machine !== undefined && isMachineUnreachableFailureCode(params.progress.reason.code)
                 ? t('workflows.recovery.machineUnreachable', { machine: params.machine.name }) : null)
+            ?? (params.machine !== undefined && params.progress.reason.failureCause?.errorCode === 'machine_isolation_sandbox_unavailable'
+                ? t('machineDetailPage.isolation.outcome.unavailable', { machine: params.machine.name }) : null)
             ?? describeWorkflowWorkspaceProblem(params.progress.reason.code)?.message
             ?? (resolveActionExecutionErrorMessage({ code: params.progress.reason.code }, '')
                 || presentActionFailureOutcome({
