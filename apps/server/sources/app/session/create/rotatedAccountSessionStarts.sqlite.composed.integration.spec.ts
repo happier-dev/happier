@@ -5,13 +5,15 @@ import { signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65"
 import { decodeBase64 } from "@happier-dev/protocol/crypto/base64";
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from "@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1";
 import { admitAccountWritePolicy } from "@happier-dev/protocol/crypto/accountScopedCipher";
+import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Tag } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1";
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from "@happier-dev/protocol/crypto/keyDerivation";
 import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingDraft11";
 import { resolveExternalSessionsSourceKey, resolveExternalSessionsSourceKeysForPersistedTagLookup } from "@happier-dev/protocol";
 import { buildMachineContentRootUpgradePathV1, computeMachineContentRootRequestIdV1,
     createMachineContentRootDirectAcknowledgementInputV1, signMachineContentRootRequestV1 } from "@happier-dev/protocol/machines/identity/contentRootUpgradeV1";
-import { SESSION_LAUNCH_HEADER_V1 } from "@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1";
+import { SESSION_LAUNCH_HEADER_V1, SessionCreationCorrespondenceV1Schema } from "@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1";
+import { deriveSessionCreationTagV1 } from "@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1";
 import { sealSessionOwnerMetadataEnvelopeV1 } from "@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1";
 import tweetnacl from "tweetnacl";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -198,6 +200,51 @@ describe("Session starts after the Account's recovery key was rotated", () => {
                 await home.expectOpensOnSecondDevice(created.sessionId);
             });
         });
+
+    it.each([
+        ["beside managed files", "files"],
+        ["beside managed files that are enrolled as a computer", "enrolled files"],
+        ["for a sandbox it acquired itself", "sandbox"],
+    ] as const)("starts a Session %s under a key only the Account can make", async (_kind, target) => {
+        await withRotatedHome(async home => {
+            const { accountId, installationId } = await db.machine.findUniqueOrThrow({ where: { id: home.machineId } });
+            if (!installationId) throw new Error("Expected the controller's installation");
+            const homeId = await getOrCreateServerIdentityId();
+            const controller = { machineId: home.machineId, installationId };
+            const guest = target === "enrolled files" ? await db.machine.create({ data: { id: randomUUID(), accountId,
+                installationId: randomUUID(), metadata: "{}" } }) : null;
+            const managed = await db.managedMachine.create({ data: { homeId, custodianAccountId: accountId,
+                controllerMachineId: controller.machineId, controllerInstallationId: controller.installationId,
+                admittedActionRequestId: randomUUID(), enrolledMachineId: guest?.id,
+                admittedInput: { enrollmentAccountId: accountId, ...(guest ? {} : { acquisitionMode: "resource-bound" }) },
+                launch: { provider: { pluginId: "acme.compute", localId: "vm" }, schemaVersion: 1, name: "Files", choices: {} },
+                resource: { contributionRef: { pluginId: "acme.compute", localId: "vm" }, schemaVersion: 1, value: {} },
+                allocation: "bound", retention: { kind: "until-delete" }, wakeOnAcceptedMessage: false } });
+            const tag = deriveSessionCreationTagV1({ callerCreationNamespace: "user", creationKey: randomUUID() });
+            const api = await ApiClient.create(home.credentials.recoveryKey);
+            api.setLocalMachineId(home.machineId);
+            const started = await api.getOrCreateSession({ tag, state: null, metadata: { path: "/files", host: "controller",
+                machineId: home.machineId, flavor: "codex",
+                sessionCreationCorrespondenceV1: SessionCreationCorrespondenceV1Schema.parse({ v: 1, sessionCreationTag: tag, recipe: {
+                    execution: { machineId: home.machineId, directory: { kind: "path", path: "/files" } },
+                    ...(target === "sandbox" ? { managedCreation: { homeId, managedId: managed.id, controller } }
+                        : { inPlaceWorkspace: { v: 2, kind: "managed", serverId: homeId, workspaceId: randomUUID(), managedId: managed.id,
+                            controller, rootPath: "/files", agent: "controller" } }),
+                    organization: { folderId: null, tagIds: [] },
+                    agentTarget: { kind: "agent", identity: { pluginId: "happier.agent.codex", localId: "codex" } },
+                    modelSelection: null, profileId: null, requestedPermissionMode: null, agentModeId: null, configuration: null,
+                    connectedServices: null, capabilitySelection: null, transcriptStorage: null, terminal: null,
+                    agentSessionStartupInstructionsMarkerV1: null, checkout: null,
+                } }) } });
+            if (!started) throw new Error("Expected the Session beside the managed files");
+            const row = await db.session.findUniqueOrThrow({ where: { id: started.id } });
+            expect(row.managedCreationId).toBe(managed.id);
+            const served = await fetchSessionByIdCompat({ reason: "session-replay", token: home.credentials.recoveryKey.token, sessionId: started.id });
+            if (!served?.dataEncryptionKey) throw new Error("Expected Home to serve the Session's key");
+            expect(readEncryptedDataKeyEnvelopeV1Tag(decodeBase64(served.dataEncryptionKey))).toBe(ENCRYPTED_DATA_KEY_SELF_TAG);
+            await home.expectOpensOnSecondDevice(started.id);
+        });
+    });
 
     it("links an external Session that another device can open", async () => {
         await withRotatedHome(async home => {

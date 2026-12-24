@@ -327,12 +327,14 @@ export async function insertLayout1SessionRowInTx(
     }
     if (writesSelfEnvelope && namesComputer) {
         const launch = prepared.launch;
-        if (!birthMachineId || launch?.machineId !== birthMachineId || !launch.installationId) throw new SessionOwnerEnvelopeError();
+        // Beside managed files the committing controller runs the Agent's Session, whichever computer the files name.
+        const readerMachineId = inPlace ? signedBirth?.machineId : birthMachineId;
+        if (!readerMachineId || launch?.machineId !== readerMachineId || !launch.installationId) throw new SessionOwnerEnvelopeError();
         // A scoped start seals the Machine its own copy of the Session key, so that Machine never opens this one.
         if (!prepared.restrictedSpawnBirth) {
-            await lockMachinePublicationInTx(tx, birthMachineId);
+            await lockMachinePublicationInTx(tx, readerMachineId);
             const target = await readOwnSessionContentRootTargetInTx(tx, {
-                accountId: prepared.accountId, machineId: birthMachineId, installationId: launch.installationId,
+                accountId: prepared.accountId, machineId: readerMachineId, installationId: launch.installationId,
             });
             if (target === 'upgrade-pending') throw new SessionContentRootUpgradePendingError();
             if (target !== 'ready') throw new SessionOwnerEnvelopeError();
