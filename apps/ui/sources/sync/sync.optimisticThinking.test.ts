@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import React from 'react';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createPlainAccountActionAdmissionHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import type { RenderScreenResult } from '@/dev/testkit/render/renderScreen';
 import { act } from 'react-test-renderer';
@@ -163,10 +164,10 @@ function currentPendingInputFeaturesResponse(): Response {
 }
 
 function scopedPendingHomeRead(path: string): Response | null {
-    if (path === '/v1/features') return currentPendingInputFeaturesResponse();
-    if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+    if (path === '/v1/features' || path === '/v1/features/authenticated') return currentPendingInputFeaturesResponse();
     if (path === '/health' || path === '/v1/auth/ping') return new Response(null, { status: 200 });
-    return null;
+    if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+    return createPlainAccountActionAdmissionHttpResponse(path);
 }
 
 async function installScopedPendingOutboxHomeFixture(
@@ -515,6 +516,10 @@ describe('sync.sendMessage optimistic thinking', () => {
         Reflect.set(sync, 'serverID', activeScope.accountId);
         appStateAddListener.mockClear();
         runtimeFetchWithServerReachabilityMock.mockReset();
+        // The Home says which pending-message format it speaks; without that answer the App keeps a message queued.
+        vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) =>
+            scopedPendingHomeRead(new URL(String(input)).pathname) ?? new Response(null, { status: 404 })));
+        (await import('@/sync/api/capabilities/serverFeaturesClient')).deleteServerFeaturesSnapshot({ serverId: activeScope.serverId });
         runtimeFetchWithServerReachabilityMock.mockResolvedValue(new Response(null, { status: 200 }));
         ensureSessionRuntimeForPendingInputMock.mockClear();
         vi.spyOn(apiSocket, 'request').mockImplementation(async (_path, init) => pendingActionAcknowledgement(init));
@@ -2021,7 +2026,7 @@ describe('sync.sendMessage optimistic thinking', () => {
         await upsertAndActivateServer({ serverUrl: 'https://pooled-auth.test', scope: 'tab' });
         const snapshot = getActiveServerSnapshot();
 
-        const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
             const url = String(input);
             if (url.endsWith('/health')) {
                 return new Response(JSON.stringify({ ok: true }), {
@@ -2101,7 +2106,7 @@ describe('sync.sendMessage optimistic thinking', () => {
         await upsertAndActivateServer({ serverUrl: 'https://acquired-auth.test', scope: 'device' });
         await TokenStorage.setCredentials({ token: 'stale-token', secret: 'secret' });
 
-        const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
             const url = String(input);
             if (url.endsWith('/health')) {
                 return new Response(JSON.stringify({ ok: true }), {
@@ -2143,14 +2148,8 @@ describe('sync.sendMessage optimistic thinking', () => {
                 code: 'not_authenticated',
             });
 
-            expect(fetchMock).toHaveBeenCalledWith(
-                'https://acquired-auth.test/v1/auth/ping',
-                expect.objectContaining({
-                    headers: expect.objectContaining({
-                        Authorization: 'Bearer stale-token',
-                    }),
-                }),
-            );
+            expect(fetchMock.mock.calls.filter(([input]) => String(input) === 'https://acquired-auth.test/v1/auth/ping')
+                .map(([, init]) => new Headers(init?.headers).get('Authorization'))).toContain('Bearer stale-token');
             expect(send).not.toHaveBeenCalled();
             expect(storage.getState().sessionPending[sessionId]?.messages ?? []).toEqual([]);
             expect(storage.getState().sessions[sessionId].optimisticThinkingAt ?? null).toBeNull();
@@ -2464,29 +2463,45 @@ describe('sync.sendMessage optimistic thinking', () => {
                 ...createSession({
                     sessionId,
                     metadata: {
+                        machineId: 'm1',
+                        host: 'test-host',
+                        path: '/repo',
                         flavor: 'codex',
                         version: '999.0.0',
                     } as any,
                 }),
+                encryptionMode: 'plain',
                 pendingVersion: 2,
             }]);
 
             const encryption = await Encryption.create(new Uint8Array(32).fill(9));
             await encryption.initializeSessions(new Map([[sessionId, null]]));
 
-            const requestSpy = vi.spyOn(apiSocket, 'request')
-                .mockRejectedValueOnce(new TypeError('Failed to fetch'));
-            // Active-Home capability discovery uses the platform HTTP boundary;
+            // The Session's computer is away, so the message waits at the Home.
+            storage.getState().applyMachines([createAnsweredMachineFixture({ id: 'm1', active: false, activeAt: 1 })], true,
+                { sourceServerId: featureServerId });
+            const storedSession = createPlainSessionByIdResponseFixture(storage.getState().sessions[sessionId]!);
+            const requestSpy = vi.spyOn(apiSocket, 'request').mockImplementation(async (path) => {
+                const homeRead = scopedPendingHomeRead(path.split('?')[0]!);
+                if (homeRead) return homeRead;
+                throw new TypeError('Failed to fetch');
+            });
+            const pendingWrites = () => requestSpy.mock.calls.filter(([, init]) => init?.method === 'POST');
+            // Active-Home reads use the platform HTTP boundary;
             // retries use the separately scoped HTTP transport below.
-            const featureFetch = vi.fn(async () => currentPendingInputFeaturesResponse());
+            const featureFetch = vi.fn(createSessionReadBatchFetchBoundary(async (input: RequestInfo | URL) => {
+                const path = new URL(String(input), 'https://pending-refresh.example.test').pathname;
+                if (path === `/v2/sessions/${sessionId}`) return Response.json(storedSession);
+                return scopedPendingHomeRead(path) ?? new Response(null, { status: 404 });
+            }));
             vi.stubGlobal('fetch', featureFetch);
             deleteServerFeaturesSnapshot({ serverId: featureServerId });
             vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({
                 token: tokenForSub('sync-test-account'),
-                secret: Buffer.from(new Uint8Array(32).fill(6)).toString('base64url'),
             });
             runtimeFetchWithServerReachabilityMock.mockImplementation(async ({ url, init }: { url: string; init: RequestInit }) => {
-                if (url.endsWith('/v1/features')) return currentPendingInputFeaturesResponse();
+                const homeRead = scopedPendingHomeRead(new URL(url).pathname);
+                if (homeRead) return homeRead;
                 const body = JSON.parse(String(init.body));
                 return Response.json({
                     pending: { localId: body.localId },
@@ -2494,16 +2509,13 @@ describe('sync.sendMessage optimistic thinking', () => {
                 });
             });
 
+            await loadSyncSingletonForTests();
             const { sync } = await import('./sync');
             sync.encryption = encryption;
 
             const submitResult = await sync.submitMessage(sessionId, 'queue through server pending');
 
-            expect(requestSpy).toHaveBeenCalledTimes(1);
-            expect(requestSpy.mock.calls.map(([path, init]) => [path, init])).toContainEqual([
-                `/v2/sessions/${sessionId}/pending`,
-                expect.objectContaining({ method: 'POST' }),
-            ]);
+            expect(pendingWrites().map(([path]) => path)).toEqual([`/v2/sessions/${sessionId}/pending`]);
 
             const pendingBeforeRetry = storage.getState().sessionPending[sessionId]?.messages ?? [];
             expect(pendingBeforeRetry).toEqual([
@@ -2529,12 +2541,12 @@ describe('sync.sendMessage optimistic thinking', () => {
 
             await vi.advanceTimersByTimeAsync(1_000);
             await vi.waitFor(async () => {
-                expect(requestSpy).toHaveBeenCalledTimes(1);
+                expect(pendingWrites()).toHaveLength(1);
                 expect(runtimeFetchWithServerReachabilityMock).toHaveBeenCalledWith(expect.objectContaining({
                     url: expect.stringContaining(`/v2/sessions/${sessionId}/pending`),
                     init: expect.objectContaining({
                         method: 'POST',
-                        body: requestSpy.mock.calls[0][1]?.body,
+                        body: pendingWrites()[0]![1]?.body,
                     }),
                 }));
                 expect(storage.getState().sessionPending[sessionId]?.messages).toEqual([
@@ -2696,7 +2708,26 @@ describe('sync.sendMessage optimistic thinking', () => {
                 machineId: 'm1',
                 host: 'test-host',
                 path: '/repo',
-                flavor: 'codex',
+                flavor: 'claude',
+                claudeSessionId: '',
+                // The Agent took the replayed history and left no conversation id, so neither a resume nor a fresh start continues it.
+                forkV1: {
+                    v: 1,
+                    parentSessionId: 'parent-session',
+                    parentCutoffSeqInclusive: 7,
+                    createdAtMs: 1000,
+                    strategy: 'replay',
+                    agentHint: { agentId: 'claude' },
+                },
+                replaySeedV1: {
+                    v: 1,
+                    seedText: '',
+                    sourceSessionId: 'parent-session',
+                    sourceCutoffSeqInclusive: 7,
+                    createdAtMs: 1000,
+                    appliedToLocalId: 'local-1',
+                    appliedAtMs: 2000,
+                },
             } satisfies NonNullable<Session['metadata']>,
         },
     ])('preserves an inactive selected row and FIFO when $caseName', async ({ deliveryIntent, metadata }) => {
@@ -2707,6 +2738,9 @@ describe('sync.sendMessage optimistic thinking', () => {
             presence: 'online',
             encryptionMode: 'plain',
         }]);
+        // An online Machine decides now; behind an unanswered one the message would wait instead.
+        const machine = createAnsweredMachineFixture({ id: 'm1', active: true, activeAt: Date.now() });
+        storage.getState().applyMachines([machine], true, { sourceServerId: getActiveServerSnapshot().serverId });
 
         const queuedRows = [
             { id: 'head', text: 'first command', createdAt: 100 },
@@ -3681,7 +3715,6 @@ describe('sync.sendMessage rejection and auth through the applied Account', () =
     let metadataBoundary: ReturnType<typeof createSessionMetadataHttpBoundary>;
     let metadataPatches: unknown[];
     let sessionDetailReads: number;
-    let metadataPatchRefusals: number;
     let disposePendingSettlement: (() => void) | undefined;
 
     const request = createSessionReadBatchFetchBoundary(async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -3702,10 +3735,6 @@ describe('sync.sendMessage rejection and auth through the applied Account', () =
         if (path === '/v2/cursor') return Response.json({ cursor: 0, changesFloor: 0 });
         if (init?.method === 'PATCH' && path.startsWith('/v2/sessions/')) {
             metadataPatches.push(JSON.parse(String(init.body)));
-            if (metadataPatchRefusals > 0) {
-                metadataPatchRefusals -= 1;
-                return Response.json({ error: 'forbidden' }, { status: 403 });
-            }
         }
         if ((init?.method ?? 'GET') === 'GET' && path.startsWith('/v2/sessions/')) {
             sessionDetailReads += 1;
@@ -3737,7 +3766,6 @@ describe('sync.sendMessage rejection and auth through the applied Account', () =
         authProbeStatuses = [];
         metadataPatches = [];
         sessionDetailReads = 0;
-        metadataPatchRefusals = 0;
         await loadSyncSingletonForTests();
         state = (await import('./domains/state/storage')).storage;
         metadataBoundary = createSessionMetadataHttpBoundary(() => state.getState().sessions);
@@ -3841,9 +3869,8 @@ describe('sync.sendMessage rejection and auth through the applied Account', () =
                 ...legacy, metadata: JSON.stringify(metadata), metadataLayoutVersion: 0,
                 agentState: JSON.stringify({ controlledByUser: true }),
             }));
-            // A refused lazy ensure must retain the genuine layout-0 full read;
+            // Opening keeps the genuine layout-0 full read and writes nothing;
             // the following explicit rename then owns its real migration CAS.
-            metadataPatchRefusals = 1;
         } else metadataBoundary.replaceSession(sessionId, record);
         const { hasAuthoritativeSessionRouteData } = await import('./domains/session/hasAuthoritativeSessionRouteData');
         expect(await runtime.ensureSessionVisibleForMessageRoute(sessionId, {
@@ -3852,6 +3879,7 @@ describe('sync.sendMessage rejection and auth through the applied Account', () =
         const admitted = state.getState().sessions[sessionId];
         expect(hasAuthoritativeSessionRouteData(admitted, { hasSessionEncryption: false })).toBe(true);
         expect(admitted?.metadataLayoutVersion).toBe(layout);
+        expect(metadataPatches).toEqual([]);
 
         await runtime.patchSessionMetadataWithRetry(sessionId, (metadata) => ({
             ...metadata, summary: { text: 'Renamed', updatedAt: 2 },

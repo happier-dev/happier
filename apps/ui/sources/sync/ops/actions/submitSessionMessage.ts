@@ -7,9 +7,10 @@ import { readSessionMessageModelSelectionV1 } from '@happier-dev/protocol/provid
 import { buildOutgoingUserTextRecord } from '@/sync/domains/messages/outgoingUserMessage';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { HappyError } from '@/utils/errors/errors';
-import { projectServerScopedSessionSendMessageResult } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionSendMessage';
+import { projectServerScopedSessionSendMessageResult, SESSION_INPUT_PENDING_CODE } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionSendMessage';
 import { projectHomeSessionInputReceipt, submitSessionUserMessage } from '@/sync/domains/session/input/submitSessionUserMessage';
 import { SESSION_INPUT_ACCOUNT_SCOPE_RETIRED_ERROR_CODE, type HomeResumeIntent, type SessionSubmitPort, type SubmitSessionUserMessageOptions, type SubmitSessionUserMessageResult } from '@/sync/domains/session/input/types';
+import { storage } from '@/sync/domains/state/storage';
 import type { SessionMessageDelivery } from './sessionMessageDelivery';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 
@@ -27,7 +28,14 @@ function createHomeDeliverySubmitPort(port: SessionSubmitPort, args: Parameters<
                 messageMeta: { ...args.authoredInput.messageMeta, ...messageMeta }, requestedAction,
                 ...(localId ? { localId } : {}) },
         }, homeResume)));
-        if (sent.status === 'outcomeUnknown') throw new HappyError(sent.code, false, { code: sent.code });
+        if (sent.status === 'outcomeUnknown') {
+            // The Home was away, but this device kept the message and sends it again by itself. A failure here
+            // would leave the text in the composer beside its waiting row.
+            const kept = sent.code === SESSION_INPUT_PENDING_CODE && storage.getState().sessionPending[sessionId]?.messages
+                .some(row => row.localId === sent.localId && row.source === 'local_outbound');
+            if (kept) return { localId: sent.localId, accepted: false };
+            throw new HappyError(sent.code, false, { code: sent.code });
+        }
         return sent;
     };
     return { ...port,

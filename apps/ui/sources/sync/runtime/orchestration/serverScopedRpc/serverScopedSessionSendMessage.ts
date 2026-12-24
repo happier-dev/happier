@@ -45,6 +45,9 @@ export type ServerScopedSessionSendMessageResult =
   | Readonly<{ ok: true; ack?: unknown }>
   | ActionExecuteFailure;
 
+/** The sender keeps this message and still delivers it; nobody should send it again. */
+export const SESSION_INPUT_PENDING_CODE = 'session_input_pending';
+
 /** One Action projection of the Session sender's transport/admission receipt. */
 export function projectServerScopedSessionSendMessageResult(
   delivery: ServerScopedSessionSendMessageResult,
@@ -56,7 +59,7 @@ export function projectServerScopedSessionSendMessageResult(
   if (!localId) return { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
   return ack?.accepted === true
     ? { status: 'accepted', localId }
-    : { status: 'outcomeUnknown', localId, code: 'session_input_pending' };
+    : { status: 'outcomeUnknown', localId, code: SESSION_INPUT_PENDING_CODE };
 }
 
 export type ServerScopedSessionSendMessageDeps = Readonly<{
