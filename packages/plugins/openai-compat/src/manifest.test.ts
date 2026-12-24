@@ -55,7 +55,7 @@ describe('OpenAI-compatible batch speech manifest', () => {
     expect(serialized).not.toContain('openai_compat');
     expect(PLUGIN_MANIFEST).toMatchObject({
       entrypoints: {
-        daemon: './.happier-plugin/daemon.js',
+        daemon: './.happier-plugin-build/daemon.js',
         development: './src/index.ts',
       },
     });

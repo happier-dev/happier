@@ -9,7 +9,7 @@ it('admits the complete HTTP bootstrap recipe on a browser host', () => {
     .toEqual({ available: true, executionTarget: 'account', requiresController: false });
 });
 
-it.each(['network', 'credential'] as const)('settles Check and Options as typed unavailable on %s failure', async failure => {
+it.each(['network', 'credential'] as const)('settles Check as typed unavailable and still offers the fixed sizes on %s failure', async failure => {
   // Substitute only the host credential store and vendor HTTP boundaries.
   const services = {
     connectedAccounts: { materialize: async () => {
@@ -23,7 +23,8 @@ it.each(['network', 'credential'] as const)('settles Check and Options as typed 
     const check = MachineProvisionerCheckResultV1Schema.parse(await kit.invokeAction('check', {}, { surface: 'plugin' }));
     expect(check).toMatchObject({ available: false });
     const options = MachineProvisionerOptionsResultV1Schema.parse(await kit.invokeAction('options', {}, { surface: 'plugin' }));
-    expect(options).toEqual({ dimensions: { size: [], location: [], network: [], image: [], duration: [] }, code: 'provider_unavailable' });
+    expect(options.code).toBeUndefined();
+    expect(options.dimensions.size.map(size => size.id)).toEqual(['small', 'medium', 'large']);
     expect(JSON.stringify({ check, options })).not.toContain('private-');
   } finally { await kit.dispose(); }
 });

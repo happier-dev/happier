@@ -210,7 +210,7 @@ describe('Sentry plugin manifest', () => {
       description: 'Declaration-time check of the union-input purpose binding.',
       engines: { happier: '^0.0.0' },
       runtime: { apiVersion: 1 },
-      entrypoints: { daemon: './.happier-plugin/daemon.js' },
+      entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
       hostAccess: { required: [], optional: [] },
       actions: {
         [SENTRY_ACTION_IDS.scan]: {
@@ -328,6 +328,7 @@ describe('Sentry plugin manifest', () => {
       SENTRY_ACTION_IDS.listIssueEvents,
       SENTRY_ACTION_IDS.readEvent,
       SENTRY_ACTION_IDS.listTagValues,
+      SENTRY_ACTION_IDS.setupIssueEvent,
     ].sort());
   });
 

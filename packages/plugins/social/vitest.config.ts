@@ -1,9 +1,10 @@
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { defineConfig } from 'vitest/config';
-import { createWorkspacePackageSourcesPlugin } from '../../../scripts/testing/vitestWorkspacePackageResolution';
+import { createWorkspaceHostSourceAlias, createWorkspacePackageSourcesPlugin } from '../../../scripts/testing/vitestWorkspacePackageResolution';
 import { resolveVitestWorkers } from '../../../scripts/testing/vitestWorkers';
 
+const repoRoot = resolve(import.meta.dirname, '../../..');
 const requireUiDependency = createRequire(
   new URL('../../../apps/ui/package.json', import.meta.url),
 );
@@ -41,7 +42,7 @@ const reactNativeWebAliases = [
 
 export default defineConfig({
   root: import.meta.dirname,
-  resolve: { alias: reactNativeWebAliases, dedupe: ['react', 'react-dom'] },
+  resolve: { alias: [...reactNativeWebAliases, createWorkspaceHostSourceAlias(repoRoot, resolve(repoRoot, 'apps/cli/src'))], dedupe: ['react', 'react-dom'] },
   plugins: [
     createWorkspacePackageSourcesPlugin([
       { packageName: '@happier-dev/plugins-social', packageSourceRoot: resolve(import.meta.dirname, 'src') },

@@ -41,7 +41,7 @@ function defineScanBindingProbe(bindingPath: string) {
         displayName: 'PostHog manifest probe',
         engines: { happier: '^0.0.0' },
         runtime: { apiVersion: 1 },
-        entrypoints: { daemon: './.happier-plugin/daemon.js' },
+        entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
         hostAccess: {
             required: [{
                 id: POSTHOG_CONNECTED_ACCOUNT_PURPOSE,
@@ -363,6 +363,7 @@ describe('PostHog plugin manifest', () => {
             POSTHOG_ACTION_IDS.codeVariables,
             POSTHOG_ACTION_IDS.get,
             POSTHOG_ACTION_IDS.nativeOverview,
+            POSTHOG_ACTION_IDS.setupIssueEvent,
         ];
         for (const id of mountedOnly) {
             expect(actions.get(id)?.placementBindings, id).toEqual([]);

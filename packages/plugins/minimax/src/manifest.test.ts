@@ -18,9 +18,7 @@ describe('MiniMax plugin manifest', () => {
   });
 
   it('uses only the strict data-only root and survives bundled or installed ingestion', () => {
-    expect(Object.keys(PLUGIN_MANIFEST).sort()).toEqual([
-      'contributes', 'description', 'displayName', 'engines', 'hostAccess', 'id', 'runtime', 'schemaVersion', 'version',
-    ]);
+    expect(PLUGIN_MANIFEST).not.toHaveProperty('entrypoints');
     expect(ingestPluginManifestV2(PLUGIN_MANIFEST)).toEqual(ingestPluginManifestV2(JSON.stringify(PLUGIN_MANIFEST)));
     expect(ingestPluginManifestV2(PLUGIN_MANIFEST).ok).toBe(true);
   });

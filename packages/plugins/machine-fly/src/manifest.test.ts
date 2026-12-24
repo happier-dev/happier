@@ -122,7 +122,7 @@ describe('public fly machine provisioner', () => {
   });
   it('checks through Account activation without an execution Machine', async () => {
     const runtime = await activated({});
-    const host = await createPluginTestkit({ manifest: exports.PLUGIN_MANIFEST, module: exports,
+    const host = await createPluginTestkit({ manifest: exports.PLUGIN_MANIFEST, module: exports.PLUGIN,
       services: { http: runtime.context.services.http, connectedAccounts: runtime.context.services.connectedAccounts },
       resolveCurrentPluginMaterializationRef: () => null });
     const caller = definePlugin({ id: 'test.fly.account-caller', version: '1.0.0', actions: {
@@ -379,7 +379,7 @@ describe('public fly machine provisioner', () => {
         expect(sizes).toHaveLength(2);
         expect(sizes[0]).toBe(Math.floor((MACHINE_PROVISIONER_PUT_FILE_BASE64_MAX_LENGTH_V1 - metadataBytes) / 4) * 4);
         expect((await readFile(destination)).equals(expected)).toBe(true);
-        expect(await kit.invokeAction('put-file', { resource, guestPath: destination, bytesBase64: 'AB==' }, { surface: 'plugin' }))
+        expect(await kit.invokeAction('put-file', { resource, guestPath: destination, bytesBase64: 'AA==' }, { surface: 'plugin' }))
           .toEqual({ kind: 'confirmed' });
         expect(await readFile(destination)).toEqual(Buffer.from([0]));
         await expect(kit.invokeAction('put-file', { resource, guestPath: destination, bytesBase64: 'AA==\n' }, { surface: 'plugin' })).rejects.toThrow();

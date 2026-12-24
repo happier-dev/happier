@@ -398,7 +398,7 @@ describe('GitHub SCM manifest', () => {
       GITHUB_TRIAGE_ACTION_IDS_V1.listCreationPlaces,
       GITHUB_TRIAGE_ACTION_IDS_V1.get,
       GITHUB_TRIAGE_ACTION_IDS_V1.readPullRequestStatus,
-      GITHUB_TRIAGE_ACTION_IDS_V1.linkSession,
+      GITHUB_TRIAGE_ACTION_IDS_V1.linkSession, githubNativeActionId(GITHUB_TRIAGE_ACTION_IDS_V1.linkSession),
       GITHUB_TRIAGE_ACTION_IDS_V1.readSessionLinks,
       GITHUB_TRIAGE_ACTION_IDS_V1.readFixPullRequests,
       ...Object.values(GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1),

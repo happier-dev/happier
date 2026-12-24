@@ -104,14 +104,14 @@ describe('Plugin Inspector manifest', () => {
   it('declares canonical settings without a declaration-only runtime hook', () => {
     expect(PLUGIN_MANIFEST.id).toBe(INSPECTOR_PLUGIN_ID);
     expect(PLUGIN_MANIFEST).not.toHaveProperty('activation');
-    expect(PLUGIN_MANIFEST.entrypoints).toEqual({ daemon: './.happier-plugin/daemon.js' });
+    expect(PLUGIN_MANIFEST.entrypoints).toEqual({ daemon: './.happier-plugin-build/daemon.js' });
     expect(PLUGIN_MANIFEST.hostAccess).toEqual({ required: [], optional: [] });
     expect(PLUGIN_MANIFEST.contributes).not.toHaveProperty('hooks');
     expect(PLUGIN_MANIFEST.contributes.actions).toEqual([
       expect.objectContaining({
         id: 'self-check',
         execution: { target: 'daemon' },
-        surfaces: ['ui', 'agent', 'mcp', 'cli'],
+        surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
       }),
     ]);
     expect(INSPECTOR_SETTINGS).toMatchObject({
