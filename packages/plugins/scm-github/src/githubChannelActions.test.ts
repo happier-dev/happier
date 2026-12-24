@@ -295,6 +295,23 @@ describe('GitHub Channel Actions', () => {
     expect(http.request).not.toHaveBeenCalled();
   });
 
+  it('says which account a chat needs when its person may not read the repository', async () => {
+    const connectedAccounts = {
+      materialize: vi.fn(async () => {
+        throw new PluginError({ code: 'github_account_access_required', message: 'Connect a GitHub account that can read this repository.' });
+      }),
+    };
+    const context = coreContext({ connectedAccounts, http: { request: vi.fn() } });
+    const refusal = { kind: 'notReady', reason: 'credentialInvalid',
+      diagnostic: 'Connect a GitHub account that can read this repository.' };
+    await expect(testGithubChannelConnection({
+      ...githubChannelConnectionInput(), selectedTransport: 'checkpointedPull',
+    }, context)).resolves.toEqual(refusal);
+    await expect(pollGithubChannelObservations({
+      ...githubChannelConnectionInput(), checkpoint: null, limit: 10, waitMs: 0,
+    }, context)).resolves.toEqual(refusal);
+  });
+
   it('keeps pre-effect HTTP service unavailability retryable for polling and connection tests', async () => {
     const connectedAccounts = {
       materialize: vi.fn(async () => ({ kind: 'httpHeaders' as const, headers: { Authorization: 'Bearer fixture' } })),

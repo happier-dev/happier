@@ -6717,7 +6717,8 @@ async function settleCurrentCheckpointedPollFailure(input: Readonly<{
   const readiness = input.evidence.kind === 'provider' && input.evidence.reason === 'credentialInvalid'
     ? recordConversationConnectionProviderReadiness({ current: decoded.lifecycle,
       reportedAuthorityEpoch: current.value.payload.authorityEpoch,
-      fact: { kind: 'providerReadiness', status: 'attention', code: 'providerCredentialInvalid' } })
+      fact: { kind: 'providerReadiness', status: 'attention', code: 'providerCredentialInvalid',
+        ...(input.evidence.diagnostic === undefined ? {} : { diagnostic: input.evidence.diagnostic }) } })
     : undefined;
   if (readiness?.kind === 'staleAuthority') return { kind: 'ineligible' };
   const value = readiness?.kind === 'recorded'

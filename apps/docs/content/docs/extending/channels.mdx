@@ -500,8 +500,10 @@ it on the selected repository, and shares the installation record `id` from
 Happier's `identity.githubApps.list` Action. In Connected Accounts, select
 **GitHub App installation** and enter that record ID and the numeric GitHub
 repository ID. The App needs write permission for Issues and Pull requests
-and read permission for Metadata. A seated member of the registering Team can
-use the connection. A Team guest receives `team_seat_required`.
+and read permission for Metadata. The connection
+works for an administrator of the registering Team, and for a seated member who
+has linked a GitHub account that can read the repository. Other members receive
+`github_account_access_required`, a Team guest `team_seat_required`.
 
 For durable push, point the GitHub App's `issue_comment` webhook at the
 Channel's Webhook endpoint using that endpoint's signing secret. It carries

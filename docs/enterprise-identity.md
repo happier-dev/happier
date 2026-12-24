@@ -71,7 +71,8 @@ capabilities. Happier keeps them apart, and the UI labels them apart:
   person linked (`AccountIdentity`, compared by GitHub's user id) can read it. GitHub answers
   that question with the App's Metadata permission; no answer means "try again", never "no
   access". App administrators see all covered names, others find a private one by full name.
-  The Channels bot token is a separate purpose and does not follow this rule yet.
+  A chat's bot token follows the same rule. A chat that a Team administrator connected needs no
+  GitHub account of theirs: connecting it is their yes to that one repository.
 
 One GitHub App registration can serve all three consumers, but each consumer is bound
 explicitly and receives only its purpose-scoped operation. An installation being verified for

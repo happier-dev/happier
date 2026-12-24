@@ -58,7 +58,7 @@ export const GitHubChannelRepositoryCredentialRequestV1Schema = lazyZodSchema(()
 
 export const GitHubChannelRepositoryCredentialRefusalV1Schema = lazyZodSchema(() => z.enum([
   'github_channels_app_disabled', 'github_installation_unavailable', 'github_installation_suspended',
-  'github_repository_unavailable', 'github_credential_unavailable', 'team_seat_required',
+  'github_repository_unavailable', 'github_account_access_required', 'github_credential_unavailable', 'team_seat_required',
   'invalid_request', 'publisher_unavailable',
 ]));
 export type GitHubChannelRepositoryCredentialRefusalV1 = z.infer<typeof GitHubChannelRepositoryCredentialRefusalV1Schema>;

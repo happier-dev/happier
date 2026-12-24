@@ -256,7 +256,8 @@ async function createGithubChannelApiClient(
     assertGithubChannelClientMatchesConfig(client, config);
     return client;
   } catch (error) {
-    return classifyConversationProviderMaterializationFailureV1(error, context.signal);
+    return classifyConversationProviderMaterializationFailureV1(error, context.signal,
+      isPluginError(error) && error.code === 'github_account_access_required' ? error.message : undefined);
   }
 }
 

@@ -32,7 +32,8 @@ const materializeGithubAppCredential: PluginConnectedAccountRuntime['materialize
   }
   const signal = options?.signal ?? context.signal;
   const result = await openGitHubChannelRepositoryCredential(selection, signal);
-  if (!result.ok) throw new PluginError({ code: result.code, message: 'GitHub App credential issuance was refused.' });
+  if (!result.ok) throw new PluginError({ code: result.code, message: result.code === 'github_account_access_required'
+    ? 'Connect a GitHub account that can read this repository.' : 'GitHub App credential issuance was refused.' });
   const { token, expiresAtMs, githubInstallationId, botLogin } = result.credential;
   return {
     kind: 'httpHeaders', headers: { Authorization: `Bearer ${token}` }, expiresAt: expiresAtMs,

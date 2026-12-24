@@ -704,6 +704,7 @@ async function admitGitHubAppInstallationInTx(tx: Tx, params: Readonly<{
     });
     const registration = installation?.registration;
     const teamId = registration?.ownerTeamId;
+    let teamAdministrator = false;
     if (!installation || !registration || params.purpose === 'channels' && !teamId) {
         return { ok: false, code: 'github_installation_unavailable' } as const;
     }
@@ -712,6 +713,7 @@ async function admitGitHubAppInstallationInTx(tx: Tx, params: Readonly<{
         const member = members.find(candidate => candidate.effective);
         if (!member) return { ok: false, code: 'github_installation_unavailable' } as const;
         if (!isSeatedTeamRole(member.role)) return { ok: false, code: 'team_seat_required' } as const;
+        teamAdministrator = member.role === 'owner' || member.role === 'admin';
     } else {
         const requester = await readHomeGovernanceAccountInTx(tx, params.requesterAccountId);
         if (requester?.status !== 'active') return { ok: false, code: 'github_installation_unavailable' } as const;
@@ -726,7 +728,7 @@ async function admitGitHubAppInstallationInTx(tx: Tx, params: Readonly<{
     const { privateKey } = decryptRegistrationSecrets(registration);
     if (!privateKey) return { ok: false, code: 'github_installation_unavailable' } as const;
     const { policy } = await resolveManagedIdentityNetworkPolicyInTx(tx, { env: process.env, timeoutSeconds: 30 });
-    return { ok: true, installation, registration, teamId, privateKey, policy,
+    return { ok: true, installation, registration, teamId, teamAdministrator, privateKey, policy,
         botLogin: `${registration.githubAppSlug}[bot]` } as const;
 }
 
@@ -883,27 +885,30 @@ export async function listGitHubAppCloneSources(params: Readonly<{
     }
 }
 
-type GitHubRepositoryCredentialResult<Refusal> = Readonly<{ ok: true; credential: GitHubChannelRepositoryCredentialV1 }>
-    | Readonly<{ ok: false; code: Refusal }>;
+type GitHubRepositoryCredentialResult = Readonly<{ ok: true; credential: GitHubChannelRepositoryCredentialV1 }>
+    | Readonly<{ ok: false; code: GitHubChannelRepositoryCredentialRefusalV1 & GitHubAppCloneCredentialRefusalV1 }>;
 
-/** Decides requester and installation access once at repository-token issuance. */
-async function issueGitHubRepositoryCredential<Purpose extends 'channels' | 'clone'>(params: Readonly<{
+/**
+ * Decides requester and installation access once at repository-token issuance, for clones and chats alike:
+ * the requester can read the repository. A chat belongs to the Account that connected it and asks in its
+ * name, so a chat a Team administrator connected is already their yes to that one repository.
+ */
+async function issueGitHubRepositoryCredential(params: Readonly<{
     requesterAccountId: string;
     machineId: string;
     installationId: string;
     repositoryId: bigint | number;
-    purpose: Purpose;
+    purpose: 'channels' | 'clone';
     signal: AbortSignal;
-}>): Promise<GitHubRepositoryCredentialResult<GitHubChannelRepositoryCredentialRefusalV1 & GitHubAppCloneCredentialRefusalV1
-    | (Purpose extends 'clone' ? 'github_account_access_required' : never)>> {
+}>): Promise<GitHubRepositoryCredentialResult> {
     params.signal.throwIfAborted();
     const admission = await inReadSnapshot(async tx => {
         const admitted = await admitGitHubAppInstallationInTx(tx, params);
-        return admitted.ok ? { ...admitted, githubUserIds: params.purpose === 'clone'
-            ? await readLinkedGitHubUserIdsInTx(tx, params.requesterAccountId) : [] } : admitted;
+        return admitted.ok ? { ...admitted,
+            githubUserIds: await readLinkedGitHubUserIdsInTx(tx, params.requesterAccountId) } : admitted;
     });
     if (!admission.ok) return admission;
-    const { installation, registration, teamId, privateKey, policy, botLogin, githubUserIds } = admission;
+    const { installation, registration, teamId, teamAdministrator, privateKey, policy, botLogin, githubUserIds } = admission;
     params.signal.throwIfAborted();
     let client;
     try {
@@ -920,7 +925,7 @@ async function issueGitHubRepositoryCredential<Purpose extends 'channels' | 'clo
     }
     if (!client) return { ok: false, code: 'github_credential_unavailable' };
     try {
-        if (params.purpose === 'clone') {
+        if (params.purpose === 'clone' || !teamAdministrator) {
             try {
                 const { data } = await client.octokit.request('GET /installation/repositories', {
                     per_page: 1, page: 1, headers: { accept: 'application/vnd.github+json' }, request: { signal: params.signal } });
@@ -951,7 +956,7 @@ async function issueGitHubRepositoryCredential<Purpose extends 'channels' | 'clo
     }
 }
 
-/** The Channel broker retains its separate Team-only Issues/Pull requests purpose. */
+/** Chats use a Team App's Issues/Pull requests access to one GitHub repository. */
 export function issueGitHubChannelRepositoryCredential(params: Readonly<{
     requesterAccountId: string; machineId: string; installationId: string;
     repositoryId: bigint | number; signal: AbortSignal;

@@ -214,6 +214,33 @@ it.each(['home', 'team'] as const)('opens a private repository of a %s App only 
     expect(events.map(event => event.actorAccountId).sort()).toEqual([stranger, unlinked, reader].sort());
 });
 
+it('gives a chat the key of one repository when its owner manages the App or reads the repository', async () => {
+    const administrator = await createAccount('member');
+    const reader = await createAccount('member');
+    const stranger = await createAccount('member');
+    const team = await db.team.create({ data: { name: 'Chat rule' } });
+    await db.teamMembership.createMany({ data: [
+        { teamId: team.id, accountId: administrator, role: 'admin' },
+        { teamId: team.id, accountId: reader, role: 'member' },
+        { teamId: team.id, accountId: stranger, role: 'member' },
+    ] });
+    const installation = await createVerifiedInstallation({ ownerTeamId: team.id, createdByAccountId: administrator });
+    serveGitHubRepositories({ repositories: [PRIVATE_REPOSITORY, PUBLIC_REPOSITORY],
+        readers: { 'Acme/secret': [await linkedGitHubUserId(reader)] } });
+    const issue = (requesterAccountId: string, repositoryId = 99) => issueGitHubChannelRepositoryCredential({
+        requesterAccountId, machineId: `computer-of-${requesterAccountId}`, installationId: installation.id, repositoryId,
+        signal: new AbortController().signal });
+
+    await expect(issue(stranger)).resolves.toEqual({ ok: false, code: 'github_account_access_required' });
+    await expect(issue(reader)).resolves.toMatchObject({ ok: true, credential: { token: 'covers:99' } });
+    // The administrator's chat goes on without a GitHub account that reads the repository.
+    await expect(issue(administrator)).resolves.toMatchObject({ ok: true, credential: { token: 'covers:99' } });
+    await expect(issue(administrator, 97)).resolves.toEqual({ ok: false, code: 'github_repository_unavailable' });
+    // A chat somebody leaves behind follows their role at the next key.
+    await db.teamMembership.updateMany({ where: { teamId: team.id, accountId: administrator }, data: { role: 'member' } });
+    await expect(issue(administrator)).resolves.toEqual({ ok: false, code: 'github_account_access_required' });
+});
+
 it('compares the GitHub account id, not its name, and keeps an unanswered question apart from a no', async () => {
     const administrator = await createAccount('owner');
     const reader = await createAccount('member');
@@ -368,12 +395,13 @@ it("issues only to seated requesters of the Team App and audits the exact reposi
     await db.gitHubAppInstallation.update({ where: { id: installation.id }, data: { suspendedAt: null } });
     expect(githubMocks.appRequest).toHaveBeenCalledTimes(before);
 
+    serveGitHubRepositories({ repositories: [{ id: 99, full_name: 'Acme/repository', default_branch: 'main', private: false }], readers: {} });
     githubMocks.appRequest.mockRejectedValueOnce(Object.assign(new Error("Validation failed"), { status: 422 }));
     await expect(issuer(requester, 100n)).resolves.toEqual({ ok: false, code: "github_repository_unavailable" });
     const expiresAt = new Date(Date.now() + 3_590_000).toISOString();
-    githubMocks.appRequest.mockResolvedValueOnce({ data: { token: "fixture-channels-token", expires_at: expiresAt } });
+    githubMocks.appRequest.mockResolvedValueOnce({ data: { token: "covers:99", expires_at: expiresAt } });
     await expect(issuer(requester)).resolves.toMatchObject({ ok: true, credential: {
-        token: "fixture-channels-token", expiresAtMs: Date.parse(expiresAt),
+        token: "covers:99", expiresAtMs: Date.parse(expiresAt),
         githubInstallationId: "845", botLogin: "channels-team[bot]",
     } });
     expect(githubMocks.appRequest).toHaveBeenLastCalledWith("POST /app/installations/{installation_id}/access_tokens",
@@ -381,7 +409,7 @@ it("issues only to seated requesters of the Team App and audits the exact reposi
     const events = await db.homeAdministrationEvent.findMany({ where: { targetId: registrationId } });
     expect(events).toMatchObject([{ actorAccountId: requester, action: "github_app.installation.token_issue",
         summary: { installationId: installation.id, teamId: team.id, repositoryId: "99", machineId: "channel-owner-daemon" } }]);
-    expect(JSON.stringify(events)).not.toContain("fixture-channels-token");
+    expect(JSON.stringify(events)).not.toContain("covers:99");
 });
 
 it('allows an active Home requester to clone with its Home App and denies an inactive requester', async () => {
@@ -542,18 +570,23 @@ it('hands a Team repository credential only to the proved daemon for the admitte
         expect(refused.json()).toMatchObject({ ok: false, code: 'github_installation_unavailable' });
         const wrongDaemon = await issue(authorized, tweetnacl.sign.keyPair());
         expect(wrongDaemon.json()).toMatchObject({ ok: false, code: 'publisher_unavailable' });
-        githubMocks.appRequest.mockResolvedValueOnce({ data: { token: 'fixture-channels-broker-token',
-            expires_at: new Date(Date.now() + 3_590_000).toISOString() } });
+        const readers = { 'Acme/repository': [8801] };
+        serveGitHubRepositories({ repositories: [{ id: 99, full_name: 'Acme/repository', default_branch: 'main', private: true }], readers });
+        const unread = await issue(authorized);
+        expect(unread.statusCode).toBe(403);
+        expect(unread.json()).toEqual({ ok: false, code: 'github_account_access_required' });
+        await db.accountIdentity.create({ data: { accountId: requester, provider: 'github', providerUserId: '8801',
+            providerLogin: 'requester', profile: { id: 8801, login: 'requester' } } });
         const issued = await issue(authorized);
         expect(issued.statusCode, issued.body).toBe(200);
         expect(issued.headers['cache-control']).toBe('no-store');
-        expect(issued.body).not.toContain('fixture-channels-broker-token');
+        expect(issued.body).not.toContain('covers:99');
         const result = GitHubChannelRepositoryCredentialResponseV1Schema.parse(issued.json());
         if (!result.ok) throw new Error(result.code);
         const bundle = Buffer.from(result.sealedCredential, 'base64');
         const opened = openBoxBundleWithSecretKey({ bundle,
             recipientSecretKey: deriveBoxSecretKeyFromSeed(keyPair.secretKey.subarray(0, 32)) });
-        expect(JSON.parse(new TextDecoder().decode(opened!))).toMatchObject({ token: 'fixture-channels-broker-token',
+        expect(JSON.parse(new TextDecoder().decode(opened!))).toMatchObject({ token: 'covers:99',
             githubInstallationId: '1845', botLogin: 'channels-broker[bot]' });
         serveGitHubRepositories({ repositories: [{ id: 99, full_name: 'Acme/repository', default_branch: 'main', private: true }],
             readers: { 'Acme/repository': [8802] } });
@@ -577,8 +610,7 @@ it('hands a Team repository credential only to the proved daemon for the admitte
         const withoutAccess = await requestClone();
         expect(withoutAccess.statusCode).toBe(403);
         expect(withoutAccess.json()).toEqual({ ok: false, code: 'github_account_access_required' });
-        await db.accountIdentity.create({ data: { accountId: requester, provider: 'github', providerUserId: '8802',
-            providerLogin: 'requester', profile: { id: 8802, login: 'requester' } } });
+        await db.accountIdentity.updateMany({ where: { accountId: requester, provider: 'github' }, data: { providerUserId: '8802' } });
         const clone = await requestClone();
         expect(clone.statusCode, clone.body).toBe(200);
         const substitutedBody = { ...cloneBody, selection: { installationId: installation.id, repositoryId: 100 } };

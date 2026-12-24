@@ -11890,6 +11890,15 @@ describe('Conversation checkpointed-poll ingress', () => {
     expect(harness.executeAdmittedTargetedOperationWithExecutionOrigin).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps what the provider says a person must do about a refused credential', async () => {
+    const diagnostic = 'Connect a GitHub account that can read this repository.';
+    const harness = createIngressHarness({ pollResult: { kind: 'notReady', reason: 'credentialInvalid', diagnostic } });
+    await expect(runConversationCheckpointedPollForInvocation({ connectionId: 'connection-1', waitMs: 0 }, harness.context))
+      .resolves.toEqual({ kind: 'blocked' });
+    expect(readConversationConnectionUpdateRow({ row: jsonStateRow(harness.rows.get('connection-1')),
+      connectionId: 'connection-1' }).lifecycle.providerReadiness).toEqual({ code: 'providerCredentialInvalid', diagnostic });
+  });
+
   it.each(['delivered', 'failed', 'foreignAddress'] as const)(
     'projects poll credential loss and sends one exact watched-Session blocked attention (%s)', async outcome => {
     const acquired: string[] = [];
