@@ -41,7 +41,7 @@ it('shows the rows after both of a table\'s reads failed and are asked again', a
         expect(page.get().status).toBe('failed');
         online = true;
         // Live activity keeps its own refresh; only the page's reads are repeated.
-        instance.activity(targetKey, { group: 'activity', page: { rows: 20 } });
+        instance.activity(targetKey, { kind: 'stats.read', group: 'activity', selection: { page: { rows: 20, offset: 0 } } });
         instance.retryFailedReads(targetKey);
         await page.demand();
         expect(page.get()).toMatchObject({ status: 'ready', data: { rows: [{ cells: [{ value: '1' }] }] } });
