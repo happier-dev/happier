@@ -433,6 +433,7 @@ function createTriagePlugin(): TriagePlugin {
         description: 'Prepare the selected workspace for the pinned pull request comparison. For a manual review, resolve entries/resolve-resource-v1, read entries/read-detail-v1, then call entries/reobserve-v1 with includeComparisonSource:true. Pass kind:resolvedPullRequestForSession, the Session id, the configured instance from detail, and entryRef, observation and comparisonSource from reobserve. The person approves the pinned head before preparation.',
         surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
         placementBindings: [],
+        sessionTarget: { field: 'sessionId', cardinality: 'one' },
         operation: TRIAGE_REVIEW_WORKSPACE_OPERATION_V1,
         dangerLevel: 'writesLocal',
         confirmationWhen: {

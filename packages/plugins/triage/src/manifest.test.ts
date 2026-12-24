@@ -52,6 +52,11 @@ import { createTriagePullRequestReviewActionTestkit } from './sessions/testkit/e
 const PACKAGED_UI_TRANSLATIONS = readPluginTranslationResources(new URL('../', import.meta.url));
 
 describe('Triage plugin manifest', () => {
+  it('names the Session a review is prepared for, so the host admits it before the handler opens it', () => {
+    const action = PLUGIN_MANIFEST.contributes.actions.find(candidate => candidate.id === TRIAGE_PREPARE_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1);
+    expect(action?.sessionTarget).toEqual({ field: 'sessionId', cardinality: 'one' });
+  });
+
   it('shows the dispatched PR repository in Prepare confirmation when the comparison names a different one', async () => {
     const action = PLUGIN_MANIFEST.contributes.actions.find(candidate => candidate.id === TRIAGE_PREPARE_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1);
     const source = await createTriagePullRequestReviewActionTestkit({ manualCheckout: { repository: 'example/repository' } });
