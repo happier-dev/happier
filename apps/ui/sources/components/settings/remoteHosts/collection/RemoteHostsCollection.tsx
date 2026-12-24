@@ -28,6 +28,7 @@ import {
     useRemoteHostsGates,
     type RemoteHostsGates,
 } from './remoteHostsCollectionController';
+import { remoteHostsUnavailableTitle, type RemoteHostsAvailability } from './remoteHostsAvailability';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import {
     REMOTE_HOSTS_ACCESS_ROUTE,
@@ -69,7 +70,7 @@ const RemoteHostsCollectionMounted = React.memo(function RemoteHostsCollectionMo
 });
 
 const RemoteHostsUnavailablePage = React.memo(function RemoteHostsUnavailablePage(props: Readonly<{
-    availability: 'desktopOnly' | 'managementDisabled';
+    availability: Exclude<RemoteHostsAvailability, 'available'>;
 }>) {
     const desktopOnly = props.availability === 'desktopOnly';
     // The whole page is the state: what remote hosts are for stays in the header, the reason takes the page.
@@ -80,7 +81,7 @@ const RemoteHostsUnavailablePage = React.memo(function RemoteHostsUnavailablePag
                 testID={desktopOnly ? 'settings.remoteHosts.desktopOnly' : 'settings.remoteHosts.managementDisabled'}
                 layout="page"
                 scene={desktopOnly ? 'handoff' : 'notAllowed'}
-                title={t(desktopOnly ? 'settings.remoteHostsDesktopOnlyTitle' : 'settings.remoteHostsManagementDisabledTitle')}
+                title={remoteHostsUnavailableTitle(props.availability)}
                 subtitle={t(desktopOnly ? 'settings.remoteHostsDesktopOnlySubtitle' : 'settings.remoteHostsManagementDisabledSubtitle')}
             />
         </ItemList>

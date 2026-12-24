@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { t } from '@/text';
 import type { ProjectsTreeProject } from './projectsTreeRows';
 import { readPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 
@@ -31,8 +32,14 @@ vi.mock('@/components/settings/machines/managed/useAttachableRemoteWorkspaces', 
   useAttachableRemoteWorkspaces: () => attachableStateMock.current,
 }));
 
+// The Home's answer: it allows managing remote hosts.
+vi.mock('@/hooks/server/useFeatureEnabled', () => ({
+  useFeatureEnabled: (featureId: string) => featureId === 'remoteHosts.management',
+}));
+
 afterEach(() => {
   attachableStateMock.current = { kind: 'loading' };
+  vi.unstubAllGlobals();
   standardCleanup();
 });
 
@@ -234,9 +241,33 @@ describe('ProjectsAddMenu "A folder on a server…" (Scene 1)', () => {
     });
     expect(retry).toHaveBeenCalledTimes(1);
 
-    await act(async () => {
-      menu().props.onSelect('remote:addHost');
-    });
+  });
+
+  it.each(['browser', 'desktop'] as const)('offers "Add a remote host" where its page can add one (%s)', async (host) => {
+    if (host === 'desktop') vi.stubGlobal('__TAURI_INTERNALS__', { invoke: vi.fn() });
+    attachableStateMock.current = { kind: 'choose_account', accounts: [] };
+    const screen = await renderScreen(
+      <ProjectsAddMenu
+        testID="add"
+        machines={[{ id: 'm1', metadata: null } as never]}
+        onAdd={async () => {}}
+        remote={{ serverId: 'srv-1', onAdd: async () => {} }}
+      />,
+    );
+    await screen.pressByTestIdAsync('add');
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    const menu = () => screen.findAllByType(DropdownMenu)[0]!;
+    const remoteEntry = () => menu().props.items.find((item: { id: string }) => item.id === 'remoteFolder');
+    await act(async () => { remoteEntry().submenu.onOpen(); });
+    const addHost = remoteEntry().submenu.items.at(-1);
+    expect(addHost.id).toBe('remote:addHost');
+    if (host === 'browser') {
+      expect(addHost).toMatchObject({ disabled: true, subtitle: t('settings.remoteHostsDesktopOnlyTitle') });
+      return;
+    }
+    expect(addHost.disabled).toBeFalsy();
+    expect(addHost.subtitle).toBeUndefined();
+    await act(async () => { menu().props.onSelect('remote:addHost'); });
     const { router } = await import('expo-router');
     expect(vi.mocked(router.push).mock.calls.at(-1)?.[0]).toBe('/settings/remote-hosts');
   });

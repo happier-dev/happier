@@ -6,7 +6,6 @@ import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { t, tLoose } from '@/text';
 import { Modal } from '@/modal';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
-import { isDesktopHost } from '@/utils/platform/desktopHost';
 import type { RemoteHost } from '@/sync/domains/remoteHosts/remoteHostModel';
 import type { RemoteHostActionIdV1 } from '@happier-dev/protocol/remoteHosts/remoteHostActionIdsV1';
 import type { RemoteHostActionInputByIdV1 } from '@happier-dev/protocol/remoteHosts/remoteHostActionsV1';
@@ -44,6 +43,7 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { useRemoteHostOutcomeActions } from '../useRemoteHostOutcomeActions';
+import { useRemoteHostsAvailability, type RemoteHostsAvailability } from './remoteHostsAvailability';
 import { useRemoteHostSshTunnelControl } from '../useRemoteHostSshTunnelControl';
 
 
@@ -145,9 +145,6 @@ function useNativeSshBootstrapInterruptions(
 }
 
 
-/** Whether this device can manage remote hosts at all. */
-export type RemoteHostsAvailability = 'available' | 'desktopOnly' | 'managementDisabled';
-
 export function useRemoteHostsGates(): Readonly<{
     availability: RemoteHostsAvailability;
     runner: ReturnType<typeof getDefaultSystemTaskRunner>;
@@ -156,15 +153,10 @@ export function useRemoteHostsGates(): Readonly<{
     nativeSshTransportAllowed: boolean;
     supportsWholeRowPress: boolean;
 }> {
-    const isDesktop = isDesktopHost();
+    const availability = useRemoteHostsAvailability();
     const runner = getDefaultSystemTaskRunner();
-    const supportsRemoteHostManagementSurface = isDesktop || runner.mode === 'native';
-    const remoteHostsManagementEnabled = useFeatureEnabled('remoteHosts.management');
     const secretMaterialAllowed = useFeatureEnabled('remoteHosts.secretMaterial');
     const setupSurfacePolicy = React.useMemo(() => resolveSetupSurfacePolicy(), []);
-    const availability: RemoteHostsAvailability = !supportsRemoteHostManagementSurface
-        ? 'desktopOnly'
-        : !remoteHostsManagementEnabled ? 'managementDisabled' : 'available';
     return {
         availability,
         runner,

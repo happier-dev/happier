@@ -10,6 +10,7 @@ import { t } from '@/text';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildMachineAddHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { remoteHostsUnavailableTitle, useRemoteHostsAvailability } from '@/components/settings/remoteHosts/collection/remoteHostsAvailability';
 
 import type { ProjectsListModel } from './useProjectsListModel';
 
@@ -46,6 +47,7 @@ export function useRemoteWorkspaceAddItem(
   const { theme } = useUnistyles();
   const router = useRouter();
   const { remote, menuOpen, testID } = input;
+  const remoteHosts = useRemoteHostsAvailability();
   const [submenuOpened, setSubmenuOpened] = React.useState(false);
   const [preparing, setPreparing] = React.useState(false);
   const [chosenAccount, setChosenAccount] = React.useState<string>();
@@ -90,6 +92,10 @@ export function useRemoteWorkspaceAddItem(
       title: t('projects.identity.serverFolderAddRemoteHost'),
       icon: <Icon name="plus" size={16} />,
       category: '',
+      // Where the page could only say why it can't add one, the row says it.
+      ...(remoteHosts === 'available'
+        ? {}
+        : { disabled: true, subtitle: remoteHostsUnavailableTitle(remoteHosts) }),
     });
     const footerRows = [connect, addRemoteHost];
     const failureRow = (id: string, code: string, message: string | null, category?: string) => {
@@ -286,6 +292,7 @@ export function useRemoteWorkspaceAddItem(
   }, [
     reading,
     remote,
+    remoteHosts,
     state,
     testID,
     theme.colors.state.danger.foreground,
