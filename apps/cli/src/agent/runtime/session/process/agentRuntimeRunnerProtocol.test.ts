@@ -160,12 +160,15 @@ describe('Runner Agent protocol', () => {
     expect(AgentRuntimeDaemonSessionOpenRequestV1Schema.parse(deliveredRequest).mcpServersStrictMode).toBe(true);
     const idleCompaction = { enabled: false, minContextTokens: 0 };
     expect(AgentRuntimeDaemonSessionOpenRequestV1Schema.parse({ ...request, idleCompaction }).idleCompaction).toEqual(idleCompaction);
-    expect(projectAgentRuntimeDaemonSessionOpenAttestationRequestV1({ ...request, idleCompaction })).toMatchObject({ idleCompaction });
     for (const invalid of [
       { enabled: true, cacheWindowOverrideMs: 1 }, { enabled: true, minContextTokens: -1 },
       { enabled: true, minContextTokens: 0.5 }, { enabled: true, minContextTokens: Number.MAX_SAFE_INTEGER + 1 },
     ]) expect(AgentRuntimeDaemonSessionOpenRequestV1Schema.safeParse({ ...request, idleCompaction: invalid }).success).toBe(false);
-    expect(projectAgentRuntimeDaemonSessionOpenAttestationRequestV1(deliveredRequest)).toEqual({ ...request, mcpServersStrictMode: true });
+    // The durable record names this open and nothing it was started with.
+    expect(projectAgentRuntimeDaemonSessionOpenAttestationRequestV1({ ...deliveredRequest, idleCompaction, sessionDirectoryKind: 'path',
+      stateSharing: { configMode: 'linked', stateMode: 'shared' },
+      launchEnvironment: { values: { PROVIDER_KEY: 'fixture-key' }, unset: [] },
+      mcpServers: { docs: { command: '/tools/docs', env: { DOCS_KEY: 'fixture-key' } } } })).toEqual(request);
     expect(AgentRuntimeDaemonSessionOpenAttestationRequestV1Schema.safeParse(deliveredRequest).success).toBe(false);
     for (const invalidSkills of [
       { ...skills, unexpected: true },
@@ -183,10 +186,6 @@ describe('Runner Agent protocol', () => {
     ).toBe(true);
     for (const sessionDirectoryKind of ['path', 'managed']) {
       expect(AgentRuntimeDaemonSessionOpenRequestV1Schema.parse({
-        ...request,
-        sessionDirectoryKind,
-      })).toMatchObject({ sessionDirectoryKind });
-      expect(projectAgentRuntimeDaemonSessionOpenAttestationRequestV1({
         ...request,
         sessionDirectoryKind,
       })).toMatchObject({ sessionDirectoryKind });
@@ -227,7 +226,7 @@ describe('Runner Agent protocol', () => {
       configMode: 'isolated' as const,
       stateMode: 'isolated' as const,
     },
-  ])('keeps the resolved %o state-sharing policy through open attestation', (stateSharing) => {
+  ])('accepts the resolved %o state-sharing policy', (stateSharing) => {
     const request = {
       kind: 'create' as const,
       sessionId: 'session-state-sharing',
@@ -236,8 +235,6 @@ describe('Runner Agent protocol', () => {
     };
 
     expect(AgentRuntimeDaemonSessionOpenRequestV1Schema.parse(request))
-      .toMatchObject({ stateSharing });
-    expect(projectAgentRuntimeDaemonSessionOpenAttestationRequestV1(request))
       .toMatchObject({ stateSharing });
     expect(AgentRuntimeDaemonSessionOpenRequestV1Schema.safeParse({
       ...request,

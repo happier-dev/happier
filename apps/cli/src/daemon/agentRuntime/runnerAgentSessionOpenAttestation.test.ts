@@ -413,7 +413,7 @@ describe('runner-owned Agent session-open attestation', () => {
     });
   });
 
-  it('projects transient open fields away while retaining state-sharing policy in durable marker custody', async () => {
+  it('records which open it was and nothing the Agent was started with', async () => {
     const { runner, binding, tracked, subscribeChanges } = createFixture();
     const updateMarker = vi.fn(async () => true);
     const request = {
@@ -444,7 +444,6 @@ describe('runner-owned Agent session-open attestation', () => {
       sessionId: request.sessionId,
       cwd: request.cwd,
       providerSessionId: request.providerSessionId,
-      stateSharing: request.stateSharing,
     };
 
     await expect(recordTrackedRunnerAgentSessionOpenAttestation({

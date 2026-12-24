@@ -526,6 +526,16 @@ const AgentSessionOpenBaseSchema = lazyZodSchema(() => z.object({
   stateSharing: z.optional(ConnectedServicesProviderStateSharingPolicyV1Schema),
 }));
 
+const AgentSessionForkSourceV1Schema = lazyZodSchema(() => z.strictObject({
+  sessionId: asHostProtocolZod(SessionIdSchema),
+  providerSessionId: BoundedIdSchema,
+  cwd: BoundedPathSchema,
+  target: z.optional(z.strictObject({
+    turnId: BoundedIdSchema,
+    providerCheckpoint: AgentSessionProviderCheckpointV1Schema,
+  })),
+}));
+
 export const AgentRuntimeDaemonSessionOpenRequestV1Schema =
   lazyZodSchema(() => {
     const requestBase = z.extend(AgentSessionOpenBaseSchema, {
@@ -546,46 +556,28 @@ export const AgentRuntimeDaemonSessionOpenRequestV1Schema =
       })),
       (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(requestBase, {
         kind: z.literal('fork'),
-        source: z.strictObject({
-          sessionId: asHostProtocolZod(SessionIdSchema),
-          providerSessionId: BoundedIdSchema,
-          cwd: BoundedPathSchema,
-          target: z.optional(z.strictObject({
-            turnId: BoundedIdSchema,
-            providerCheckpoint: AgentSessionProviderCheckpointV1Schema,
-          })),
-        }),
+        source: AgentSessionForkSourceV1Schema,
       })),
     ]);
   });
 
 /**
- * Durable runner-open evidence deliberately excludes transient skill delivery,
- * startup text and native-resume identity. The marker owns the retained identity; the
- * provider receives those facts only during the one open attempt.
+ * Durable runner-open evidence says which open this was, for the readers that
+ * match it to a Session, its conversation or its Fork source. What the Agent was
+ * started with (environment, tools, model source) belongs to that one attempt.
  */
 export const AgentRuntimeDaemonSessionOpenAttestationRequestV1Schema =
-  lazyZodSchema(() => z.discriminatedUnion('kind', [
-    (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AgentSessionOpenBaseSchema, {
-      kind: z.literal('create'),
-    })),
-    (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AgentSessionOpenBaseSchema, {
-      kind: z.literal('resume'),
-      providerSessionId: BoundedIdSchema,
-    })),
-    (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AgentSessionOpenBaseSchema, {
-      kind: z.literal('fork'),
-      source: z.strictObject({
-        sessionId: asHostProtocolZod(SessionIdSchema),
-        providerSessionId: BoundedIdSchema,
-        cwd: BoundedPathSchema,
-        target: z.optional(z.strictObject({
-          turnId: BoundedIdSchema,
-          providerCheckpoint: AgentSessionProviderCheckpointV1Schema,
-        })),
-      }),
-    })),
-  ]));
+  lazyZodSchema(() => {
+    const openIdentity = {
+      sessionId: asHostProtocolZod(SessionIdSchema),
+      cwd: BoundedPathSchema,
+    };
+    return z.discriminatedUnion('kind', [
+      z.strictObject({ kind: z.literal('create'), ...openIdentity }),
+      z.strictObject({ kind: z.literal('resume'), ...openIdentity, providerSessionId: BoundedIdSchema }),
+      z.strictObject({ kind: z.literal('fork'), ...openIdentity, source: AgentSessionForkSourceV1Schema }),
+    ]);
+  });
 
 export type AgentRuntimeDaemonSessionOpenAttestationRequestV1 = z.infer<
   typeof AgentRuntimeDaemonSessionOpenAttestationRequestV1Schema
@@ -594,25 +586,9 @@ export type AgentRuntimeDaemonSessionOpenAttestationRequestV1 = z.infer<
 export function projectAgentRuntimeDaemonSessionOpenAttestationRequestV1(
   request: unknown,
 ): AgentRuntimeDaemonSessionOpenAttestationRequestV1 {
-  const { skills: _skills, ...parsed } =
-    AgentRuntimeDaemonSessionOpenRequestV1Schema.parse(request);
-  if (parsed.kind === 'fork') {
-    return AgentRuntimeDaemonSessionOpenAttestationRequestV1Schema.parse(
-      parsed,
-    );
-  }
-  if (parsed.kind === 'resume') {
-    const {
-      startupInstructions: _startupInstructions,
-      strictNativeResumeIdentity: _strictNativeResumeIdentity,
-      ...attestation
-    } = parsed;
-    return AgentRuntimeDaemonSessionOpenAttestationRequestV1Schema.parse(
-      attestation,
-    );
-  }
-  const { startupInstructions: _startupInstructions, ...attestation } = parsed;
-  return AgentRuntimeDaemonSessionOpenAttestationRequestV1Schema.parse(
-    attestation,
-  );
+  const opened = AgentRuntimeDaemonSessionOpenRequestV1Schema.parse(request);
+  const { sessionId, cwd } = opened;
+  if (opened.kind === 'fork') return { kind: 'fork', sessionId, cwd, source: opened.source };
+  if (opened.kind === 'resume') return { kind: 'resume', sessionId, cwd, providerSessionId: opened.providerSessionId };
+  return { kind: 'create', sessionId, cwd };
 }

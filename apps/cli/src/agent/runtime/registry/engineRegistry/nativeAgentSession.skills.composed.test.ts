@@ -70,10 +70,8 @@ describe('native Agent Session skill delivery', () => {
             expect(requests[0]?.skills).toEqual(skills);
             expect(attestations.map(attestation => attestation.kind)).toEqual([kind, kind]);
             for (const attestation of attestations) {
-                expect(attestation).not.toHaveProperty('skills');
                 expect(attestation.sessionId).toBe('skills-reader');
-                expect(attestation.mcpServers).toEqual(mcpServers);
-                expect(attestation.mcpToolPolicy).toEqual(mcpToolPolicy);
+                for (const startedWith of ['skills', 'mcpServers', 'mcpToolPolicy']) expect(attestation).not.toHaveProperty(startedWith);
             }
             expect(created.skillsDelivered).toBe(false);
             expect(await created.nativeRuntime?.refreshSkills?.({ skills })).toEqual({ kind: 'applied' });

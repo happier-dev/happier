@@ -295,9 +295,12 @@ describe('sessionRegistry', () => {
       sessionId: request.sessionId, timeoutMs: 0 })).resolves.toEqual({ status: 'timeout' });
     tracked.agentRuntimeDaemonServiceAuthorityFilePath = canonicalAuthority;
     const recorded = await recordTrackedRunnerAgentSessionOpenAttestation({ tracked, runner: attestedRunner, retainedAgent: binding,
-      phase, request, providerSessionId: null });
+      phase, request: { ...request, launchEnvironment: { values: { PROVIDER_KEY: 'fixture-open-key' }, unset: [] },
+        mcpServers: { docs: { command: '/tools/docs', env: { DOCS_KEY: 'fixture-open-key' } } } }, providerSessionId: null });
     if (!recorded) throw new Error('Native-open attestation was not recorded');
-    const extraAttestation = { ...recorded, future: true, request: { ...request, future: true },
+    expect(readFileSync(join(happyHomeDir, 'tmp', 'daemon-sessions', `pid-${runner.pid}.json`), 'utf8')).not.toContain('fixture-open-key');
+    expect(JSON.stringify(tracked)).not.toContain('fixture-open-key');
+    const extraAttestation = { ...recorded, future: true, request: { ...request, future: true, launchEnvironment: { values: { PROVIDER_KEY: 'fixture-open-key' }, unset: [] } },
       ...(phase === 'refused' ? { refusal: { code: 'native_agent_session_mode_unavailable' as const, future: true } } : {}) };
     expect(AgentRuntimeDaemonServiceSessionOpenAttestationV1Schema.safeParse(extraAttestation).success).toBe(false);
     await expect(updateSessionMarkerAgentRuntimeSessionOpenAttestation({ trackingKey: legacyPidSessionTrackingKey(runner.pid),
