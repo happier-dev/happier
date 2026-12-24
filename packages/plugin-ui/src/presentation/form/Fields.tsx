@@ -40,6 +40,7 @@ import {
 } from '../collection/ItemGroup.js';
 import { happierFocusRingStyle, HAPPIER_TEXT_INPUT_FOCUS_RESET_STYLE, HAPPIER_TEXT_INPUT_WEB_MARKER } from '../interaction/focusVisible.js';
 import { HappierPressable } from '../interaction/Pressable.js';
+import { useOptionalPluginUiPresentationHost } from '../../presentationHost/context.js';
 import { settleHappierRaisedEdge } from '../layout/raisedEdge.js';
 import type {
   HappierAccessibilityLiveRegion,
@@ -1012,6 +1013,7 @@ type HappierSelectOptionControlProps<Value> = Readonly<{
 }>;
 
 function HappierSelectOptionControl<Value>(props: HappierSelectOptionControlProps<Value>) {
+  const host = useOptionalPluginUiPresentationHost();
   const paintColor = useHappierMaterialColorResolver();
   const labelStyle = useHappierTypeRoleStyle('label', props.theme);
   const captionStyle = useHappierTypeRoleStyle('micro', props.theme);
@@ -1029,6 +1031,23 @@ function HappierSelectOptionControl<Value>(props: HappierSelectOptionControlProp
     groupItem.grouped && groupItem.targetRef?.(target);
     props.controlRef?.(target);
   }, [groupItem.grouped, groupItem.targetRef, props.controlRef]);
+
+  const words = (
+    <>
+      <HappierText style={{ ...labelStyle, color: props.theme.colors.text }}>
+        {props.option.label}
+      </HappierText>
+      {props.option.description ? (
+        <HappierText style={{ ...captionStyle, color: props.theme.colors.secondaryText }}>
+          {props.option.description}
+        </HappierText>
+      ) : null}
+    </>
+  );
+  // Several can be chosen here, so each option carries the checkbox mark, not only a different edge.
+  const mark = props.accessibilityRole === 'checkbox'
+    ? host?.renderCheckboxMark?.({ state: props.selected ? 'checked' : 'unchecked', size: 'compact' }) ?? null
+    : null;
 
   return (
     <HappierPressable
@@ -1062,14 +1081,12 @@ function HappierSelectOptionControl<Value>(props: HappierSelectOptionControlProp
         opacity: state.disabled ? 0.4 : state.pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacity : 1,
       })}
     >
-      <HappierText style={{ ...labelStyle, color: props.theme.colors.text }}>
-        {props.option.label}
-      </HappierText>
-      {props.option.description ? (
-        <HappierText style={{ ...captionStyle, color: props.theme.colors.secondaryText }}>
-          {props.option.description}
-        </HappierText>
-      ) : null}
+      {mark === null ? words : (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: props.theme.spacing.small }}>
+          {mark}
+          <View style={{ flex: 1, minWidth: 0 }}>{words}</View>
+        </View>
+      )}
     </HappierPressable>
   );
 }

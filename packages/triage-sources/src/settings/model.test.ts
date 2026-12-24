@@ -437,9 +437,8 @@ describe('the candidate row projection', () => {
       .toBeNull();
     expect(project(UNKNOWN_TRIAGE_SOURCE_SETTINGS_ROW_LIFECYCLE_V1, { displayPath: 'acme/api/tree' }).locator)
       .toBe('acme/api/tree');
-    // A candidate the provider gave no path for falls back to the account it
-    // binds, which is the one other thing the reader can recognize.
-    expect(project(UNKNOWN_TRIAGE_SOURCE_SETTINGS_ROW_LIFECYCLE_V1).locator).toBe('account-1');
+    // Without a path there is no place to name; the account's raw id is not one.
+    expect(project(UNKNOWN_TRIAGE_SOURCE_SETTINGS_ROW_LIFECYCLE_V1).locator).toBeNull();
   });
 
   it('says nothing about a row it has never been told about', () => {
@@ -707,13 +706,13 @@ describe('the configured-instance read', () => {
     expect(justRemoved[0]?.controls).toEqual([]);
   });
 
-  it('falls back to what a stored record does carry when it has no locator', () => {
+  it('names a stored record without a locator by its own key, never by its account id', () => {
     const projected = rows({
       configured: configuredFrom(record('acme/legacy', 'active', ID_B, { locator: false })),
     });
 
     expect(projected[0]?.title).toBe('acme/legacy');
-    expect(projected[0]?.locator).toBe('account-1');
+    expect(projected[0]?.locator).toBeNull();
   });
 
   it('reports every refusal as its own settled answer rather than an empty set', () => {

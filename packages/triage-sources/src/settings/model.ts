@@ -114,8 +114,8 @@ export type TriageSourceSettingsConfiguredInstanceV1 = Readonly<{
   draft?: TriageSourceInstanceDraftV1;
   /** The stored display label, falling back to the source's own instance key. */
   label: string;
-  /** The stored provider location, falling back to the account it binds. */
-  locator: string;
+  /** The stored provider location, or null when only an account id is known. */
+  locator: string | null;
 }>;
 
 /**
@@ -162,7 +162,7 @@ function projectConfiguredInstance(
     } }),
     label: readTriageConfiguredSourceDisplayLabelV1(configured),
     locator: configured.locator?.displayPath ?? ('account' in configured.binding
-      ? configured.binding.account.accountId
+      ? null
       : configured.locator?.displayLabel ?? configured.localInstanceKey),
   };
 }
@@ -265,8 +265,8 @@ export type TriageSourceSettingsRowControlV1 = Readonly<{
 type TriageSourceSettingsRowSubjectV1 = Readonly<{
   key: string;
   label: string;
-  /** The provider location, or the account when the provider gave no path. */
-  locator: string;
+  /** The provider location, or null when the provider gave none: an account's id is not a place a person knows. */
+  locator: string | null;
   keyFollowsProviderName: boolean;
 }> & (
   | Readonly<{ presence: 'discovered'; draft: TriageSourceInstanceDraftV1 }>
@@ -705,7 +705,7 @@ function subjectFromCandidate(
   return {
     key: candidate.key,
     label: candidate.label,
-    locator: candidate.path ?? candidate.accountId ?? candidate.label,
+    locator: candidate.path,
     keyFollowsProviderName: candidate.keyFollowsProviderName,
     presence: 'discovered',
     draft: candidate.draft,

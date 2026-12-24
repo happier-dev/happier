@@ -153,6 +153,7 @@ export function TriageSourceScopeSelectionEditor({
     </Form.Field>
     {mode === 'selected' ? <Stack gap="small">
       <TextField label={text('plugins.triage.sourceSettings.selection.search', 'Search {units}', { units: adapter.unitLabel })}
+        placeholder={text('plugins.triage.sourceSettings.selection.search', 'Search {units}', { units: adapter.unitLabel })}
         presentation="field" value={queryDraft} onChange={setQueryDraft} disabled={busy}
         autoCapitalize="none" autoCorrect={false}
         onSubmitEditing={() => { if (!listing.pending) setQuery(queryDraft.trim()); }} />

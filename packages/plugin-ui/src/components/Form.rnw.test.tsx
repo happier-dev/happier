@@ -12,7 +12,7 @@ import { resolveHappierTypeScale } from '../presentation/text/typeScale.js';
 import { HappierSelect, HappierValidationMessage } from '../presentation/form/Fields.js';
 import { mountThroughReactNativeWeb } from '../rnwMount.testSupport.js';
 import { createHostApiStub, createSurfaceContext, SURFACE_THEME_FIXTURE } from '../surfaceFixture.testSupport.js';
-import { Form, Item } from './index.js';
+import { Form, Item, Select } from './index.js';
 import { PluginUiProvider } from './PluginUiProvider.js';
 import {
   PluginUiPresentationHostProviderInternal,
@@ -719,6 +719,21 @@ describe('canonical Action Form presentation', () => {
       .find((node) => node.textContent?.includes('Work account'));
     expect(option?.getAttribute('aria-checked')).toBe('true');
     expect(option?.getAttribute('aria-label')).toBe('Work account: Connected through Acme');
+    mount.unmount();
+  });
+
+  it('marks each choice of an open multiple select with the checkbox mark', async () => {
+    const host = {
+      renderMarkdown: () => null, renderCodeBlock: () => null, renderIcon: () => null, renderPopover: () => null,
+      renderCheckboxMark: ({ state }: Readonly<{ state: string }>) => <i data-mark={state} />,
+    } as unknown as PluginUiPresentationHost;
+    const options = [{ value: 'api', label: 'acme/api' }, { value: 'web', label: 'acme/web' }];
+    const mount = mountForm(<PluginUiPresentationHostProviderInternal host={host}>
+      <Select label="Repositories" multiple value={['web']} options={options} onChange={() => undefined} />
+    </PluginUiPresentationHostProviderInternal>);
+    expect([...mount.container.querySelectorAll('[role="checkbox"]')].map(option =>
+      [option.textContent, option.querySelector('[data-mark]')?.getAttribute('data-mark')]))
+      .toEqual([['acme/api', 'unchecked'], ['acme/web', 'checked']]);
     mount.unmount();
   });
 
