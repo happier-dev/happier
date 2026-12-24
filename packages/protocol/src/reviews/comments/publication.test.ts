@@ -85,6 +85,18 @@ describe('review comment publication contract', () => {
     expect(buildReviewCommentPublicationEntryV1({ ...source, finding, bodyVersion: 2 })).toEqual(proposal);
   });
 
+  it('posts a finding patch as a fenced diff that its own backticks cannot close', () => {
+    const { happierCommentId, expectedServerRevision, ...proposal } = publicationEntry('comment-1');
+    const patch = '@@ -6,3 +6,3 @@\n def total(prices):\n-    return ```a```\n+    return sum(prices)\n';
+    const entry = publicationActions.buildReviewCommentPublicationEntryV1({
+      ...proposal, id: happierCommentId, serverRevision: expectedServerRevision, bodyVersion: 1,
+      finding: { id: 'finding-1', severity: 'high', category: 'correctness', title: 'Wrong total', summary: 'The total is wrong.',
+        evidence: 'Line 8 returns text.', patch },
+    });
+    expect(entry.body).toContain(
+      `<summary>Details</summary>\n\nLine 8 returns text.\n\n\`\`\`\`diff\n${patch}\`\`\`\`\n\n</details>`);
+  });
+
   it('recognizes canonical entry and verdict markers without treating attribution text as a marker', () => {
     expect(hasReviewCommentPublicationMarkerV1(`reply ${formatReviewCommentPublicationMarkerV1('entry', correlation('a'))}`)).toBe(true);
     expect(hasReviewCommentPublicationMarkerV1(formatReviewCommentPublicationMarkerV1('verdict', correlation('v')))).toBe(true);

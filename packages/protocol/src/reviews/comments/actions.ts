@@ -256,6 +256,13 @@ export const ReviewCommentPublicationEntryV1Schema = lazyZodSchema(() => z.stric
 }));
 export type ReviewCommentPublicationEntryV1 = z.infer<typeof ReviewCommentPublicationEntryV1Schema>;
 
+/** A patch every forge draws as a diff; the fence outgrows any backticks the patch holds. */
+function fencedDiff(patch: string): string {
+  const longestRun = Math.max(0, ...(patch.match(/`+/gu) ?? []).map((run) => run.length));
+  const fence = '`'.repeat(Math.max(3, longestRun + 1));
+  return `${fence}diff\n${patch.replace(/\n+$/u, '')}\n${fence}`;
+}
+
 export function buildReviewCommentPublicationEntryV1(proposal: Readonly<
   Pick<ReviewCommentV1, 'id' | 'serverRevision' | 'anchor' | 'bodyVersion' | 'finding'>
   & { snapshot: ReviewCommentSnapshotV1; body: string }
@@ -265,7 +272,7 @@ export function buildReviewCommentPublicationEntryV1(proposal: Readonly<
   if (finding && proposal.bodyVersion === 1) {
     const severity = finding.severity[0].toUpperCase() + finding.severity.slice(1);
     const title = finding.title.replace(/[\r\n\u2028\u2029]+/gu, ' ').replace(/[\\*_`\[\]<>]/g, '\\$&');
-    const detail = [finding.evidence, finding.patch].filter(Boolean).join('\n\n');
+    const detail = [finding.evidence, finding.patch && fencedDiff(finding.patch)].filter(Boolean).join('\n\n');
     body = [
       `**${severity} · ${title}**`,
       finding.summary,
