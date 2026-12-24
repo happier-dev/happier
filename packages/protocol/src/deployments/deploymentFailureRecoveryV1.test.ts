@@ -183,6 +183,7 @@ const reachableFailures = [
     ['credential_scope_denied', 'connectedAccounts'],
     ['connected_account_required', 'connectedAccounts'],
     ['plugin_connected_account_native_unavailable', 'connectedAccounts'],
+    ['REMOTE_RATE_LIMITED', 'connectedAccounts'],
     ['unsupported_credential_role', 'connectedAccounts'],
     ['admin_access_unavailable', 'machines'],
     ['machine_admin_access_required', 'machines'],

@@ -202,6 +202,7 @@ const recoveries = {
     connected_account_required: recovery('This target needs a connected account. Connect the service account used for this deployment.', 'connectedAccounts', 'Connect service account'),
     // A Git platform integration reads the repository at its host, with this person's account there.
     plugin_connected_account_native_unavailable: recovery('Happier needs your account where this app’s code is hosted, such as GitHub. Connect it, then try again.', 'connectedAccounts', 'Connect account'),
+    REMOTE_RATE_LIMITED: recovery('The service that hosts this app’s code, such as GitHub, is limiting requests right now. Connect your account there, or try again later.', 'connectedAccounts', 'Connect account'),
     unsupported_credential_role: recovery('The selected account cannot fill this deployment role. Choose an account that supports the target.', 'connectedAccounts', 'Review service account'),
     credential_unavailable: recovery('The selected connected account is unavailable or lacks the required access. Reconnect it or update its permissions before trying again.', 'connectedAccounts', 'Reconnect service account'),
     admin_access_unavailable: recovery('The machine needs administrator access for this change. Review its administrator connection before retrying.', 'machines', 'Review administrator access'),
@@ -222,6 +223,7 @@ const recoveries = {
     cancelled: recovery('The deployment was stopped. Check which steps completed before deciding whether to deploy again or roll back.', 'history', 'Review stopped deployment'),
     rollback_image_unavailable: recovery('The selected rollback image is no longer available. Choose another retained deployment or build the source again.', 'history', 'Choose rollback deployment'),
     backup_required: recovery('This change requires a backup first. Configure and run a backup before reviewing the change again.', 'settings', 'Set up backup'),
+    backup_destination_changed: recovery('This backup is in an earlier backup destination, which the current settings don\'t open. Change the destination back first, or roll back the code only.', 'settings', 'Open backup settings'),
     backup_repository_reseal_required: recovery('Save your backup settings again to give the current controller access to the repository, then retry.', 'settings', 'Open backup settings'),
     vault_recovery_confirmation_required: recovery('On the backup Machine, run happier auth vault-recovery export in a trusted local terminal. Save the recovery phrase and re-enter it when prompted, then retry the backup.', 'settings', 'Set up Vault recovery'),
     backup_failed: recovery('The backup failed. Check the backup destination and credentials before running it again.', 'settings', 'Check backup settings'),
