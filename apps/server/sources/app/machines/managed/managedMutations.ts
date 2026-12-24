@@ -23,6 +23,7 @@ import type { TeamOperationAuthenticationContext } from "@/app/teams/actorContex
 import { createSavedSecretResourceInTx } from "@/app/account/savedSecrets/savedSecretResourceService";
 import type { Prisma } from "@prisma/client";
 import * as privacyKit from "privacy-kit";
+import { eventRouter } from "@/app/events/eventRouter";
 import { afterTx, inReadSnapshot, type Tx } from "@/storage/inTx";
 import { getActivePrismaRuntime } from "@/storage/db";
 import { jsonPathEquals } from "@/storage/jsonPathFilter";
@@ -622,12 +623,15 @@ export async function updateManagedHostedLifecycleInTx(
     return current;
 }
 
-/** A deleted computer's sign-in goes with it. */
+/** A deleted computer's sign-in goes with it, and so does every connection opened with it. */
 async function revokeManagedGuestSignInInTx(tx: Tx, row: StoredManagedMachine): Promise<void> {
     if (!row.enrolledMachineId) return;
     const accountId = readManagedEnrollmentAccountId(row);
     const guest = await tx.machine.findFirst({ where: { id: row.enrolledMachineId, accountId }, select: { signInId: true } });
-    if (guest?.signInId) await revokeAccountSignInInTx(tx, accountId, guest.signInId);
+    const signInId = guest?.signInId;
+    if (signInId && await revokeAccountSignInInTx(tx, accountId, signInId)) {
+        afterTx(tx, () => eventRouter.disconnectSignInSockets(accountId, signInId));
+    }
 }
 
 /** Store native resize observation under the active admitted job, without re-admitting approved work. */

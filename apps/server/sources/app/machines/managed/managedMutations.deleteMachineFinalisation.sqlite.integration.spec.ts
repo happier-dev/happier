@@ -16,7 +16,11 @@ import {
 } from '@happier-dev/protocol/machines/machineStoredContent';
 
 import { encodeAutomationSessionLifecycleConfiguration } from '@/app/automations/automationSessionLifecycleConfigurationCodec';
+import { createAccountSignInInTx } from '@/app/auth/accountSignIns';
+import { eventRouter } from '@/app/events/eventRouter';
+import type { ClientConnection } from '@/app/events/eventPayloadTypes';
 import { setMachineAccessGrantInTx } from '@/app/machines/machineAccess';
+import { serializeManagedInputRuntime } from '@/app/machines/machineSerialization';
 import type { MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
 import { storeOpaquePresetLaunch } from '@/app/machines/managed/managedMachineProjection';
 import { reportManagedIntent } from '@/app/machines/managed/managedMutations';
@@ -412,6 +416,40 @@ describe('W9-2 — Owned finalisation reportManagedIntent publisher scan dedupli
         expect(await read()).toEqual({ machines: [guest.machineId, surviving.machineId].sort(), bodies: 2 });
         await reportManagedIntent({ ...report, result: { kind: 'confirmed' }, observation: { observedAt: 200, availability: 'absent' } });
         expect(await read()).toEqual({ machines: [surviving.machineId], bodies: 1 });
+    });
+
+    it.each(['plain', 'e2ee'] as const)('closes the connections a deleted cloud computer opened with its own sign-in (%s Account)', async encryptionMode => {
+        const accountId = await seedPlainAccount('owner');
+        await db.account.update({ where: { id: accountId }, data: { encryptionMode } });
+        const guest = await seedInstalledMachine(accountId, 'managed-guest');
+        const [guestSignIn, phoneSignIn] = await inTx(async tx => [
+            await createAccountSignInInTx(tx, { accountId, kind: 'terminal' }),
+            await createAccountSignInInTx(tx, { accountId, kind: 'account' }),
+        ]);
+        await db.machine.update({ where: { id: guest.machineId }, data: { signInId: guestSignIn } });
+        // The socket transport is the outside boundary; admission stamps each socket with its sign-in.
+        const open = new Set([guestSignIn, phoneSignIn]);
+        const connections = [...open].map((signInId): ClientConnection => ({ connectionType: 'user-scoped', userId: accountId,
+            socket: { id: signInId, connected: true, data: { userId: accountId, clientType: 'user-scoped', signInId },
+                emit: () => true, disconnect: () => { open.delete(signInId); } } as unknown as ClientConnection['socket'] }));
+        const { report } = await seedManagedMachineWithSubmittedIntent({ custodianAccountId: accountId,
+            enrolledMachineId: guest.machineId, intent: 'delete' });
+        for (const connection of connections) eventRouter.addConnection(accountId, connection);
+        try {
+            // While nobody knows that it is gone, it stays connected and manageable.
+            await reportManagedIntent({ ...report, result: { kind: 'unknown' }, observation: { observedAt: 100, availability: 'present', power: 'running' } });
+            expect([...open]).toEqual([guestSignIn, phoneSignIn]);
+            await reportManagedIntent({ ...report, result: { kind: 'confirmed' }, observation: { observedAt: 200, availability: 'absent' } });
+            expect([...open]).toEqual([phoneSignIn]);
+        } finally { for (const connection of connections) eventRouter.removeConnection(accountId, connection); }
+        // The row stays, so an old Session still opens and names its computer; readers learn that it is gone.
+        const row = await db.machine.findUniqueOrThrow({ where: { id: guest.machineId }, include: { managedResource: true } });
+        expect(row).toMatchObject({ signInId: null, revokedAt: null });
+        expect(serializeManagedInputRuntime(row)).toMatchObject({ state: 'absent', nativeReady: false });
+        // While a rebuild swaps the resource the old one is absent too, but the computer is not gone.
+        expect(serializeManagedInputRuntime({ ...row, managedResource: { ...row.managedResource!, allocation: 'bound',
+            admittedInput: { submittedEffect: { ...report, intent: 'rebuild' } } } }))
+            .toMatchObject({ state: null, nativeReady: false });
     });
 
     it.each([

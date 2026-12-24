@@ -63,17 +63,22 @@ export function resolveManagedMachinePendingPowerIntentV1(machine: Pick<ManagedM
   return null;
 }
 
+/** Provider/allocation evidence of removal, independent of enrollment history or list membership. */
+export function isManagedMachineResourceAbsent(machine: Pick<ManagedMachineV1, 'allocation' | 'observation'>): boolean {
+  return machine.allocation === 'confirmed-absent' || machine.observation?.availability === 'absent';
+}
+
 /** One runtime decision for demand, Pending activation and retained-power presentation.
  * Presence and native observation remain independent inputs; this grants no dispatch authority.
  */
 export function resolveManagedMachineRuntimeV1(machine: ManagedMachineV1, enrolledMachineId: string | null,
   machineReachable = false): Readonly<{
     available: boolean; ready: boolean; wakeState: ManagedMachineInputWakeV1 | null;
-    state: ManagedMachineInputWakeV1 | 'stopping' | null; inspectionRequired: boolean;
+    state: ManagedMachineInputWakeV1 | 'stopping' | 'absent' | null; inspectionRequired: boolean;
   }> {
   const observation = machine.observation;
-  const available = machine.creationState === 'active' && machine.allocation !== 'confirmed-absent'
-    && observation?.availability !== 'absent' && observation?.storage !== 'lost';
+  const absent = isManagedMachineResourceAbsent(machine);
+  const available = machine.creationState === 'active' && !absent && observation?.storage !== 'lost';
   const parked = observation?.power === 'stopped' || observation?.power === 'suspended';
   // A reachable guest proves readiness through failed Inspect, unless native facts report loss or parking.
   const daemonReady = available && machineReachable && !parked
@@ -92,7 +97,8 @@ export function resolveManagedMachineRuntimeV1(machine: ManagedMachineV1, enroll
   const wakeState = starting ? 'starting' : retainedWake && parked ? 'asleep' : null;
   const stopping = retainedTarget && (pendingPower === 'stop' || pendingPower === 'suspend');
   // Current native lifecycle is presentation, independent of whether automatic wake is enabled or eligible.
-  const state = stopping ? 'stopping' : starting ? 'starting'
+  // A rebuild swaps the resource: the old one is absent for a while, the computer is not gone.
+  const state = absent && machine.submittedNativeEffect?.intent !== 'rebuild' ? 'absent' : stopping ? 'stopping' : starting ? 'starting'
     : nativeTarget && parked ? 'asleep' : null;
   return { available: nativeRuntime ? retainedTarget : available,
     ready: nativeRuntime ? retainedTarget && observation?.power === 'running' : daemonReady,

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { buildMachineDisplayRenderableFromMachine } from '../machineDisplayRenderable';
-import { selectMachineFleet, selectMachineFleetFromRecord } from './filterVisibleMachines';
+import { isMachineVisibleForLaunchSelection, isMachineVisibleForSelection, isManagedControllerCandidate, selectMachineFleet, selectMachineFleetFromRecord } from './filterVisibleMachines';
 
 describe('Home fleet selection', () => {
     it('shares current identity membership across raw lists and display maps', () => {
@@ -17,6 +17,19 @@ describe('Home fleet selection', () => {
         expect(selectMachineFleetFromRecord(displays).map(row => row.id)).toEqual(selected.map(row => row.id));
         expect(selectMachineFleetFromRecord(displays)).toBe(selectMachineFleetFromRecord(displays));
         expect(selectMachineFleet([])).toEqual([]);
+    });
+
+    it('no longer offers a deleted cloud computer for new work, and keeps it for the Sessions that ran on it', () => {
+        const cloud = (state: 'asleep' | 'absent') => createMachineFixture({ id: state, installationId: 'installation',
+            managedMachineRef: { homeId: 'home', managedId: state },
+            managedInputRuntime: { nativeReady: false, wakeState: null, state } });
+        for (const project of [(machine: ReturnType<typeof cloud>) => machine, buildMachineDisplayRenderableFromMachine]) {
+            expect(isMachineVisibleForLaunchSelection(project(cloud('asleep')))).toBe(true);
+            expect(isMachineVisibleForLaunchSelection(project(cloud('absent')))).toBe(false);
+            expect(isMachineVisibleForSelection(project(cloud('absent')))).toBe(true);
+        }
+        expect(isManagedControllerCandidate(cloud('asleep'))).toBe(true);
+        expect(isManagedControllerCandidate(cloud('absent'))).toBe(false);
     });
 
     it('visits each Machine once per immutable inventory snapshot across repeated selections', () => {

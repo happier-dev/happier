@@ -9,6 +9,7 @@ type MachineSelectionVisibilityFacts = Readonly<{
     revokedAt?: number | null;
     replacedByMachineId?: string | null;
     replacedAt?: unknown;
+    managedInputRuntime?: Machine['managedInputRuntime'];
 }>;
 
 export function isMachineVisibleForSelection(machine: MachineSelectionVisibilityFacts): boolean {
@@ -17,13 +18,18 @@ export function isMachineVisibleForSelection(machine: MachineSelectionVisibility
         && !(typeof revokedAt === 'number' && Number.isFinite(revokedAt) && revokedAt > 0);
 }
 
+/** A deleted cloud computer keeps its row for the Sessions that ran on it, and takes no new work. */
+function isCloudComputerGone(machine: MachineSelectionVisibilityFacts): boolean {
+    return machine.managedInputRuntime?.state === 'absent';
+}
+
 export function isMachineVisibleForLaunchSelection(machine: MachineSelectionVisibilityFacts): boolean {
-    return isMachineVisibleForSelection(machine) && !isMachineReplaced(machine);
+    return isMachineVisibleForSelection(machine) && !isMachineReplaced(machine) && !isCloudComputerGone(machine);
 }
 
 /** An installed controller can be named while asleep, but never after retirement. */
 export function isManagedControllerCandidate(machine: MachineSelectionVisibilityFacts & Pick<Machine, 'installationId'>): boolean {
-    return !!machine.installationId && !machine.revokedAt && !isMachineReplaced(machine);
+    return !!machine.installationId && !machine.revokedAt && !isMachineReplaced(machine) && !isCloudComputerGone(machine);
 }
 
 type InventorySelection = Readonly<{
