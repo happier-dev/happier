@@ -1182,28 +1182,38 @@ it.each([
             },
         },
     }));
-    const retry = () => [...root.querySelectorAll('button')].find(button => !button.hidden && button.textContent?.trim() === 'Retry');
+    // Assets show what was picked first; the button that imports them is also the one to press again.
+    const importAssets = origin === 'assets';
+    const retry = () => [...root.querySelectorAll('button')].find(button => !button.hidden && button.textContent?.trim() === (importAssets ? 'Import into Work' : 'Retry'));
+    const pick = async (file: File) => {
+        await pickFile(root, file);
+        if (!importAssets) return;
+        await vi.waitFor(() => expect(retry()).toBeDefined());
+        await act(async () => retry()!.click());
+    };
     const picked = createFile('first');
-    await pickFile(root, picked.file);
-    expect(attempts).toHaveBeenCalledOnce();
+    await pick(picked.file);
+    await vi.waitFor(() => expect(attempts).toHaveBeenCalledOnce());
     if (outcome === 'approval') {
         expect(root.querySelector('[role=alert]')?.textContent).toContain(origin === 'figma'
             ? 'Approve the request to finish importing from Figma.' : 'Approve the request to finish importing assets.');
-        expect(retry()).toBeUndefined();
+        if (!importAssets) expect(retry()).toBeUndefined();
         expect(root.querySelector('[aria-label="Design canvas"]')).toBeNull();
         return;
     }
     expect(retry()).toBeDefined();
     await act(async () => retry()!.click());
-    expect(picked.read).toHaveBeenCalledTimes(2);
-    expect(attempts).toHaveBeenCalledTimes(2);
+    // The picked assets are kept; a file is read again for every try.
+    const reads = importAssets ? 1 : 2;
+    expect(picked.read).toHaveBeenCalledTimes(reads);
+    await vi.waitFor(() => expect(attempts).toHaveBeenCalledTimes(2));
     expect(retry()).toBeDefined();
     const replacement = createFile('replacement');
-    await pickFile(root, replacement.file);
-    expect(picked.read).toHaveBeenCalledTimes(2);
+    await pick(replacement.file);
+    expect(picked.read).toHaveBeenCalledTimes(reads);
     expect(replacement.read).toHaveBeenCalledOnce();
-    expect(attempts).toHaveBeenCalledTimes(3);
-    expect(retry()).toBeUndefined();
+    await vi.waitFor(() => expect(attempts).toHaveBeenCalledTimes(3));
+    await vi.waitFor(() => expect(retry()).toBeUndefined());
     if (origin === 'DESIGN.md') expect(root.textContent).toContain('Save design system');
     else expect(root.querySelector('[aria-label="Design canvas"]')).not.toBeNull();
 });
