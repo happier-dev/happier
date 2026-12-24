@@ -1,3 +1,4 @@
+import { answerOtherComputerSignIn } from '@/testkit/http/otherComputerSignIn';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { AccountSettingsSchema, ApprovalRequestV2Schema, FeaturesResponseSchema,
@@ -644,6 +645,8 @@ describe('remote person approval through credentialed CLI and registered daemon 
       vi.spyOn(axios, 'post').mockImplementation(async (url, input, config) => {
         const path = new URL(String(url)).pathname;
         http.push(`POST ${path}`);
+        const otherComputer = answerOtherComputerSignIn(String(url), input, config);
+        if (otherComputer) return otherComputer;
         if (path === `/v2/sessions/${managerSessionId}/pending`) {
           // Plain host result publication uses authenticated Account Pending
           // ingress. reply:none observes no socket; the server retains localId.
