@@ -3037,7 +3037,7 @@ describe('mounted Usage page scope commands', () => {
             const testId = node.props.testID;
             if (testId === 'usage-page') return { getInnerViewRef: () => content };
             if (typeof testId !== 'string' || !/^usage-area\.widget\.[^.]+$/.test(testId)) return null;
-            if (!positions.has(testId)) positions.set(testId, 410 + positions.size * 400);
+            if (!positions.has(testId)) positions.set(testId, 410 + positions.size * 500);
             if (!nodes.has(testId)) nodes.set(testId, { measureInWindow: (done: MeasureDone) => done(0, positions.get(testId)! - offset, 1000, 300) });
             return nodes.get(testId)!;
         } });
@@ -3050,7 +3050,7 @@ describe('mounted Usage page scope commands', () => {
         await act(async () => screen.findByTestId('usage-page')!.props.onLayout?.({ nativeEvent: { layout: { x: 0, y: 0, width: 1000, height: 900 } } }));
         await waitForHomeGovernance(() => expect(screen.findAllByType(UsagePeriodSummaryWidget)[0]?.props.slice.howYouWork?.intervals?.agentTimeMs).toBe(300));
         const coachFrame = 'usage-area.widget.overview:group:0:widget:4';
-        expect(positions.get(coachFrame), 'Coach is physically below the canonical viewport build window').toBe(2_010);
+        expect(positions.get(coachFrame), 'Coach is physically below the canonical viewport build window').toBe(1_910);
         expect(screen.findHostByTestId(`${coachFrame}.deferred`), 'Coach frame remains deferred before the scroll').not.toBeNull();
         expect(screen.findHostByTestId(`${coachFrame}.bodyHeight`), 'Coach has no mounted body before the scroll').toBeNull();
         expect(screen.findAllByType(UsageCoachWidget), 'never-near Coach has no body or transcript demand').toHaveLength(0);

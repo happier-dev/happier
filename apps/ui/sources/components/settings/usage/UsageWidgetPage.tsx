@@ -354,8 +354,9 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
   const [settledPlansFold, setPlansFold] = React.useState<'noPlans' | 'noProjection' | 'keep' | null>(null);
   if (plansReading !== 'unknown' && plansReading !== settledPlansFold) setPlansFold(plansReading);
   // Until that answer, the Profile already says whether any plan is connected: without one no card opens a place to
-  // give up again.
-  const noPlanConnected = useNoPlanConnected(props.authority?.scope.accountId ?? null);
+  // give up again. A Session's plan can be its Team's, which the Profile does not know, so its page waits.
+  const noPlanConnected = useNoPlanConnected(props.authority?.scope.accountId ?? null)
+    && props.sessionId === undefined && page.scope.session === null;
   const plansFold = settledPlansFold ?? (noPlanConnected ? 'noPlans' : 'keep');
   const selectPlacementDetails = React.useCallback((read: UsageWidgetPlacementRead) => {
     const absent: UsagePagePlacementAbsence[] = [];
