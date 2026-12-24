@@ -128,6 +128,8 @@ async function createPrWorkflow(options?: Readonly<{ baseRules?: Record<string, 
         projectNativeJsonValueForTransport(admitted.input), invocationContext) }),
     });
   const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+    resolveSessionReference: async ({ sessionId }) => sessionId
+      ? { kind: 'unique', address: { serverId: 'server-a', sessionId } } : { kind: 'none' },
     listContributedActionDefinitions: list, readContributedActionSchemas: createCommittedContributedActionSchemaReader(list),
     invokeContributedAction: async request => {
       let input = projectNativeJsonValueForTransport(request.input);
@@ -384,7 +386,7 @@ describe('PR review automation through the workflow coordinator', () => {
     await expect(h.action.executor.execute('action.invoke', {
       action: { pluginId: PLUGIN_MANIFEST.id, localId: 'entries/prepare-pull-request-review-v1' },
       input: { v: 1, sessionId: 'session-a', pullRequest: 'https://github.com/example/repository/pull/17' },
-    }, { surface: 'agent' })).resolves.toMatchObject({ ok: false, errorCode: 'plugin_action_input_schema_invalid', effectAttempted: false });
+    }, { surface: 'agent', defaultSessionId: 'session-a' })).resolves.toMatchObject({ ok: false, errorCode: 'plugin_action_input_schema_invalid', effectAttempted: false });
     expect(h.preparations).toEqual([]);
     expect(h.source.prepareInputs).toEqual([]);
   });
