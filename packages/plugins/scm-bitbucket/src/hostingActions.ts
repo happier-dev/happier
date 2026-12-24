@@ -7,7 +7,8 @@ import { BITBUCKET_ACCOUNT_EXECUTION, READ_HOST_ACCESS } from './accountActions.
 
 export const BITBUCKET_HOSTING_OPERATION_ACTIONS_V1: ReturnType<typeof createHostingProviderOperationActions<typeof BITBUCKET_HOSTING_OPERATION_ACTION_IDS_V1>> = createHostingProviderOperationActions({
   operationActions: BITBUCKET_HOSTING_OPERATION_ACTION_IDS_V1,
-  adapter: { pullRequests: bitbucketApiAdapter, pullRequestCheckout: bitbucketApiAdapter, repositoryPublishing: bitbucketApiAdapter },
+  adapter: { pullRequests: bitbucketApiAdapter, pullRequestCheckout: bitbucketApiAdapter, repositoryPublishing: bitbucketApiAdapter,
+    repositoryClone: bitbucketApiAdapter },
   purpose: BITBUCKET_CONNECTED_ACCOUNT_PURPOSE,
   service: { pluginId: BITBUCKET_PLUGIN_ID, localId: BITBUCKET_CONNECTED_ACCOUNT_SERVICE_ID },
   hostAccess: READ_HOST_ACCESS,

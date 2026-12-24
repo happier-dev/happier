@@ -9,4 +9,5 @@ export const BITBUCKET_HOSTING_OPERATION_ACTION_IDS_V1 = {
   describePublishTargets: 'bitbucket/hosting/publish-targets-describe',
   createRepository: 'bitbucket/hosting/repository-create',
   getRepository: 'bitbucket/hosting/repository-get',
+  describeCloneTargets: 'bitbucket/hosting/clone-targets-describe',
 } as const satisfies NonNullable<HostingProviderContribution['operationActions']>;

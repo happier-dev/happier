@@ -3,6 +3,11 @@ import { isRecord, readTrimmedString } from '@happier-dev/plugin-sdk';
 import { parseScmRemoteUrl } from './remoteUrl.js';
 import { BITBUCKET_FORGE_HOST_ID } from './triage/identity.js';
 
+/** Bitbucket puts the reader's own user name into an HTTPS link; Git is signed in separately. */
+function withoutUserName(href: string | null): string | null {
+  return href?.replace(/^(https:\/\/)[^/:@]+@/iu, '$1') ?? null;
+}
+
 /**
  * Reads one provider-published clone link without deriving a URL from mutable
  * repository presentation. Both the repository operations adapter and the
@@ -20,7 +25,7 @@ export function readBitbucketCloneUrl(
 
   for (const link of cloneLinks) {
     if (!isRecord(link) || readTrimmedString(link.name)?.toLowerCase() !== transport) continue;
-    const href = readTrimmedString(link.href);
+    const href = withoutUserName(readTrimmedString(link.href));
     if (href === null) continue;
     const parsed = parseScmRemoteUrl(href);
     // Bitbucket Cloud publishes one fixed origin without a port; a ported link is not it.

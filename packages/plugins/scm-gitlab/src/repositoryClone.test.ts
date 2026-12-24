@@ -1,0 +1,78 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import type { HostingProviderRuntimeServices } from '@happier-dev/plugin-sdk/scm/hosting';
+import { GITLAB_PLUGIN } from './manifest.js';
+
+const provider = { id: `${GITLAB_PLUGIN.manifest.id}/gitlab`, kind: 'gitlab' as const, displayName: 'GitLab',
+  baseUrl: 'https://forge.example.test:8443/GitLab' };
+const project = { path_with_namespace: 'team/nested/app', web_url: `${provider.baseUrl}/team/nested/app`,
+  http_url_to_repo: `${provider.baseUrl}/team/nested/app.git`, ssh_url_to_repo: 'git@forge.example.test:team/nested/app.git',
+  visibility: 'private', default_branch: 'main' };
+const input = { provider, repository: { nameWithOwner: 'team/nested/app' } };
+afterEach(() => vi.unstubAllGlobals());
+
+async function withClone<T>(run: (clone: NonNullable<ReturnType<typeof cloneOf>>) => Promise<T>): Promise<T> {
+  const kit = await createPluginTestkit({ manifest: GITLAB_PLUGIN.manifest, module: { activate: GITLAB_PLUGIN.activate } });
+  try {
+    const clone = cloneOf(kit);
+    if (!clone) throw new Error('GitLab does not describe clone addresses');
+    return await run(clone);
+  } finally { await kit.dispose(); }
+}
+function cloneOf(kit: Awaited<ReturnType<typeof createPluginTestkit>>) {
+  return kit.registration('scmHostingProviders', 'gitlab')?.adapter.repositoryClone;
+}
+function services(token: string | null) {
+  const requests: unknown[] = [];
+  const runtimeServices: HostingProviderRuntimeServices = {
+    async resolveScmHostingTokenMaterialization(request) {
+      requests.push(request);
+      return token ? { kind: 'available', token } : { kind: 'missing', reason: 'account_unbound' };
+    },
+  };
+  return { runtimeServices, requests };
+}
+
+it('describes the clone addresses of a nested project on a self-managed deployment', async () => {
+  vi.stubGlobal('fetch', async (url: string) => {
+    expect(url).toBe(`${provider.baseUrl}/api/v4/projects/team%2Fnested%2Fapp`);
+    return Response.json(project);
+  });
+  await withClone(async clone => {
+    await expect(clone.describeCloneTargets({ ...input, runtimeServices: services('bound').runtimeServices })).resolves.toMatchObject({
+      auth: { state: 'authenticated', profileKind: 'connected_account' },
+      repository: { nameWithOwner: 'team/nested/app', visibility: 'private', defaultBranch: 'main' },
+      targets: [{ protocol: 'https', url: project.http_url_to_repo, isDefault: true }, { protocol: 'ssh', url: project.ssh_url_to_repo }],
+    });
+  });
+});
+
+it('never offers an address that leads to another repository or server', async () => {
+  vi.stubGlobal('fetch', async () => Response.json({ ...project,
+    http_url_to_repo: 'https://elsewhere.example.test/team/nested/app.git', ssh_url_to_repo: 'git@forge.example.test:team/other.git' }));
+  await withClone(async clone => {
+    await expect(clone.describeCloneTargets({ ...input, runtimeServices: services('bound').runtimeServices }))
+      .rejects.toMatchObject({ errorCode: 'FEATURE_UNSUPPORTED' });
+  });
+});
+
+it('says a missing project and a missing account apart', async () => {
+  vi.stubGlobal('fetch', async () => Response.json({ message: '404 Project Not Found' }, { status: 404 }));
+  await withClone(async clone => {
+    await expect(clone.describeCloneTargets({ ...input, runtimeServices: services('bound').runtimeServices }))
+      .rejects.toMatchObject({ errorCode: 'REMOTE_NOT_FOUND' });
+    await expect(clone.describeCloneTargets({ ...input, runtimeServices: services(null).runtimeServices }))
+      .rejects.toMatchObject({ errorCode: 'REMOTE_AUTH_REQUIRED' });
+  });
+});
+
+it('gives Git the chosen account only, in the form GitLab accepts over HTTPS', async () => {
+  await withClone(async clone => {
+    const bound = services('bound-token');
+    await expect(clone.resolveCloneAuthentication?.({ provider, runtimeServices: bound.runtimeServices }))
+      .resolves.toEqual({ kind: 'available', authorizationHeader: `Basic ${btoa('oauth2:bound-token')}` });
+    expect(bound.requests).toEqual([expect.objectContaining({ boundAccountOnly: true, host: 'forge.example.test:8443' })]);
+    await expect(clone.resolveCloneAuthentication?.({ provider, runtimeServices: services(null).runtimeServices }))
+      .resolves.toEqual({ kind: 'missing' });
+  });
+});

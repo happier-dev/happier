@@ -287,6 +287,7 @@ export const BITBUCKET_PLUGIN = definePlugin({
           pullRequests: bitbucketApiAdapter,
           pullRequestCheckout: bitbucketApiAdapter,
           repositoryPublishing: bitbucketApiAdapter,
+          repositoryClone: bitbucketApiAdapter,
         },
       },
     },

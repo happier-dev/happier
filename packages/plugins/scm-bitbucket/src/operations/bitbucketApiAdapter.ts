@@ -1,4 +1,5 @@
 import type {
+  HostingProviderRepositoryCloneCapability,
   HostingProviderPullRequestCheckoutReferenceInput as ScmHostingProviderPullRequestCheckoutReferenceInput,
   HostingProviderPullRequestCheckoutReferenceMetadata as ScmHostingProviderPullRequestCheckoutReferenceMetadata,
   HostingProviderPullRequestCreateInput as ScmHostingProviderPullRequestCreateInput,
@@ -19,10 +20,12 @@ import type {
   ScmHostingRepositorySummary,
   ScmPullRequestState,
   ScmPullRequestSummary,
+  ScmRepositoryCloneTarget,
 } from '@happier-dev/plugin-sdk/scm';
 import { isRecord, readTrimmedString as readString } from '@happier-dev/plugin-sdk';
 
 import { bitbucketHostingProviderAdapter } from '../adapter.js';
+import { encodeBitbucketBasicAuthorization } from '../auth/basicCredentials.js';
 import {
   bitbucketRepositoryApiUrl,
   parseBitbucketPullRequestNumberFromUrl,
@@ -58,6 +61,8 @@ import {
 } from './mapping.js';
 export { decodeBitbucketPullRequestList } from './mapping.js';
 
+type BitbucketCloneCapability = Required<HostingProviderRepositoryCloneCapability>;
+
 export type BitbucketApiAdapter = typeof bitbucketHostingProviderAdapter & ScmHostingProviderRuntimeAdapter & Readonly<{
   getPullRequestAuthProfileKey(input: Readonly<{ provider: ScmHostingProviderRef }>): string | null;
   listPullRequests(input: ScmHostingProviderPullRequestListInput): Promise<readonly ScmPullRequestSummary[]>;
@@ -75,7 +80,7 @@ export type BitbucketApiAdapter = typeof bitbucketHostingProviderAdapter & ScmHo
   ): Promise<ScmHostingProviderRepositoryDescribePublishTargetsResult>;
   createRepository(input: ScmHostingProviderRepositoryCreateInput): Promise<ScmHostingRepositorySummary>;
   getRepository(input: ScmHostingProviderRepositoryGetInput): Promise<ScmHostingRepositorySummary | null>;
-}>;
+}> & BitbucketCloneCapability;
 
 function defaultFetcher(url: string, init?: RequestInit) {
   return fetch(url, init);
@@ -300,6 +305,35 @@ export function createBitbucketApiAdapter(params?: Readonly<{
     return pullRequest;
   }
 
+  async function getRepository(input: ScmHostingProviderRepositoryGetInput): Promise<ScmHostingRepositorySummary | null> {
+    const coordinates = readBitbucketOriginCoordinates(input.provider);
+    const auth = await withAuth(input);
+    const owner = normalizeOwner(input.owner);
+    const repositoryName = normalizeRepositoryName(input.repositoryName);
+    const raw = await requestBitbucketJson({
+      provider: input.provider,
+      fetcher,
+      auth,
+      url: bitbucketRepositoryApiUrl({
+        coordinates: { ...coordinates, workspace: owner, repository: repositoryName },
+      }),
+      init: { method: 'GET' },
+      signal: input.signal,
+    }).catch((error) => {
+      if (isBitbucketNotFoundError(error)) return null;
+      throw error;
+    });
+    if (!raw) return null;
+    const mapped = mapBitbucketRepositorySummary({
+      provider: input.provider,
+      raw,
+      owner,
+      repositoryName,
+    });
+    if (!mapped) throw createBitbucketCommandFailedError('Bitbucket returned an invalid repository payload');
+    return mapped;
+  }
+
   return Object.freeze({
     ...bitbucketHostingProviderAdapter,
     getPullRequestAuthProfileKey(input: Readonly<{ provider: ScmHostingProviderRef }>) {
@@ -416,33 +450,29 @@ export function createBitbucketApiAdapter(params?: Readonly<{
       if (!mapped) throw createBitbucketCommandFailedError('Bitbucket returned an invalid repository payload');
       return mapped;
     },
-    async getRepository(input: ScmHostingProviderRepositoryGetInput) {
-      const coordinates = readBitbucketOriginCoordinates(input.provider);
-      const auth = await withAuth(input);
-      const owner = normalizeOwner(input.owner);
-      const repositoryName = normalizeRepositoryName(input.repositoryName);
-      const raw = await requestBitbucketJson({
-        provider: input.provider,
-        fetcher,
-        auth,
-        url: bitbucketRepositoryApiUrl({
-          coordinates: { ...coordinates, workspace: owner, repository: repositoryName },
-        }),
-        init: { method: 'GET' },
-        signal: input.signal,
-      }).catch((error) => {
-        if (isBitbucketNotFoundError(error)) return null;
-        throw error;
+    getRepository,
+    async resolveCloneAuthentication({ provider, runtimeServices }: Parameters<BitbucketCloneCapability['resolveCloneAuthentication']>[0]) {
+      const material = await runtimeServices?.resolveScmHostingBasicAuthMaterialization?.({
+        kind: 'scm_hosting_basic_auth', providerId: provider.id, host: readBitbucketOriginCoordinates(provider).host, provider,
       });
-      if (!raw) return null;
-      const mapped = mapBitbucketRepositorySummary({
-        provider: input.provider,
-        raw,
-        owner,
-        repositoryName,
-      });
-      if (!mapped) throw createBitbucketCommandFailedError('Bitbucket returned an invalid repository payload');
-      return mapped;
+      if (material?.kind !== 'available' || !material.password.trim()) return { kind: 'missing' as const };
+      // The account names an email address, which Bitbucket refuses for Git. This fixed name goes with every
+      // API token: https://support.atlassian.com/bitbucket-cloud/docs/using-api-tokens/
+      return { kind: 'available' as const, authorizationHeader: encodeBitbucketBasicAuthorization({
+        username: 'x-bitbucket-api-token-auth', password: material.password.trim() }) };
+    },
+    async describeCloneTargets(input: Parameters<BitbucketCloneCapability['describeCloneTargets']>[0]) {
+      const [owner = '', repositoryName = '', ...rest] = input.repository.nameWithOwner.split('/');
+      if (rest.length) throw createBitbucketInvalidRequestError('Bitbucket repository coordinates must be workspace/repository');
+      const repository = await getRepository({ provider: input.provider, owner, repositoryName,
+        ...(input.runtimeServices ? { runtimeServices: input.runtimeServices } : {}), ...(input.signal ? { signal: input.signal } : {}) });
+      if (!repository) throw createBitbucketNotFoundError();
+      const targets: ScmRepositoryCloneTarget[] = [
+        ...(repository.cloneUrl ? [{ protocol: 'https' as const, url: repository.cloneUrl, isDefault: true }] : []),
+        ...(repository.sshUrl ? [{ protocol: 'ssh' as const, url: repository.sshUrl }] : []),
+      ];
+      if (!targets.length) throw createBitbucketCommandFailedError('Bitbucket did not give a clone address for this repository');
+      return { auth: { state: 'authenticated' as const, profileKind: 'connected_account' as const }, repository, targets };
     },
   });
 }

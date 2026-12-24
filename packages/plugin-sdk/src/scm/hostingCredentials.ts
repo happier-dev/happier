@@ -18,8 +18,8 @@ export function readScmHostingBasicCredentials(headers: Readonly<Record<string, 
   if (!encoded) return null;
   const decoded = UTF8_DECODER.decode(decodeBase64(encoded));
   const separator = decoded.indexOf(':');
-  if (separator <= 0) return null;
-  const username = decoded.slice(0, separator).trim();
+  if (separator < 0) return null;
   const password = decoded.slice(separator + 1);
-  return username && password ? { username, password } : null;
+  // Azure DevOps signs a token in without a user name. A provider that needs one checks for it.
+  return password ? { username: decoded.slice(0, separator).trim(), password } : null;
 }

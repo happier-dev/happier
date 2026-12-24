@@ -1,4 +1,5 @@
 import { gitlabRepositoryPublishing } from './repositoryPublishing.js';
+import { gitlabRepositoryClone } from './repositoryClone.js';
 import { GITLAB_HOSTING_OPERATION_ACTIONS_V1 } from './hostingActions.js';
 import { GITLAB_HOSTING_OPERATION_ACTION_IDS_V1 } from './hostingActionIds.js';
 import { GITLAB_RESOLVE_REF_ACTION_ID } from './actions/resolveRefActionIds.js';
@@ -119,6 +120,7 @@ export const GITLAB_PLUGIN = definePlugin({
           routing: gitlabHostingProviderAdapter,
           pullRequests: gitlabRestPullRequestAdapter,
           repositoryPublishing: gitlabRepositoryPublishing,
+          repositoryClone: gitlabRepositoryClone,
         },
       },
     },

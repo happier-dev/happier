@@ -44,6 +44,7 @@ import {
   AzureDevOpsPullRequestEventPayloadSchema,
 } from './events.js';
 import { azureDevopsOperationsAdapter } from './operations/azureDevopsAdapter.js';
+import { azureDevopsRepositoryClone } from './operations/repositoryClone.js';
 
 import { AZURE_DEVOPS_TRIAGE_ACTION_IDS, prepareAzureDevOpsReviewWorkspaceAction, verifyAzureDevOpsReviewWorkspaceAction } from './triage/actions.js';
 
@@ -404,6 +405,7 @@ export const AZURE_DEVOPS_PLUGIN = definePlugin({
           routing: azureDevopsOperationsAdapter,
           pullRequests: azureDevopsOperationsAdapter,
           repositoryPublishing: azureDevopsOperationsAdapter,
+          repositoryClone: azureDevopsRepositoryClone,
         },
       },
     },
