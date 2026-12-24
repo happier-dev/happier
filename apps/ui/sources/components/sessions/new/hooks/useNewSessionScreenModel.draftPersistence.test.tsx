@@ -1527,6 +1527,27 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         }
     });
 
+    it('answers Send with "Which Machine should join?" while the Home has no computer, and keeps the message', async () => {
+        useRealDraftRepository.value = true;
+        activeMachinesState.value = [];
+        machineListByServerIdState.value = { 'server-a': [], 'server-b': [] };
+        const hook = await renderNewSessionScreenModel(() => {}, { draftId: 'send-before-machine' });
+        await settleNewSessionScreenModel();
+        const composer = () => {
+            const model = hook.getCurrent();
+            if (model.variant !== 'simple') throw new Error('Expected the simple composer');
+            return model.simpleProps;
+        };
+        await act(async () => { composer().setSessionPrompt('Fix the login page'); });
+        await waitForModelAssertion(() => expect(composer().canCreate).toBe(true));
+        modalShowMock.mockClear();
+        await act(async () => { await composer().handleCreateSession(); });
+        expect(modalShowMock).toHaveBeenCalledTimes(1);
+        expect(modalShowMock.mock.calls[0]?.[0]).toMatchObject({ props: { purpose: 'session' } });
+        expect(composer().promptStore.getPrompt()).toBe('Fix the login page');
+        await hook.unmount();
+    });
+
     it('asks for a Machine when scheduling with the displayed default Agent', async () => {
         useRealDraftRepository.value = true;
         featureFlags.automationsEnabled = true;

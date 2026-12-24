@@ -5114,6 +5114,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
         { ready: !temporaryComputerLaunchActive, reason: t('newSession.startingSession') },
     ]);
     const canCreate = createAdmission.canCreate;
+    // With no computer on the Home, Send opens "Which Machine should join?"; the message stays in the composer.
+    const asksForMachine = createAdmission.asksForMachine === true;
+    const submitSession = React.useCallback<typeof handleCreateSession>(async (options) => {
+        if (asksForMachine) onOpenAddMachine();
+        else await handleCreateSession(options);
+    }, [asksForMachine, handleCreateSession, onOpenAddMachine]);
     React.useEffect(() => {
         // Selection commits before the existing creation owner consumes this press once.
         if (!managedMachineSubmission || managedMachineSubmission.draft !== managedMachineSelection) return;
@@ -5710,12 +5716,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
             composerReferenceHost: newSessionComposerDropHost,
             composerFileScope: newSessionComposerFileScope,
             setSessionPrompt,
-            handleCreateSession,
+            handleCreateSession: submitSession,
             automationSubmit: newSessionAutomation.automationSubmit,
             automationStatus,
             newSessionAfterSendMode,
             registerTemporaryComputerReplacementLaunch,
-            canCreate,
+            canCreate: canCreate || asksForMachine,
             isCreating,
             pendingLaunchAttempt,
             launchPendingPreviewVisible: launchPresentation === 'machine',
@@ -5772,12 +5778,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
             composerReferenceHost: newSessionComposerDropHost,
             composerFileScope: newSessionComposerFileScope,
             setSessionPrompt,
-            handleCreateSession,
+            handleCreateSession: submitSession,
             automationSubmit: newSessionAutomation.automationSubmit,
             automationStatus,
             newSessionAfterSendMode,
             registerTemporaryComputerReplacementLaunch,
-            canCreate,
+            canCreate: canCreate || asksForMachine,
             isCreating,
             pendingLaunchAttempt,
             launchPendingPreviewVisible: launchPresentation === 'machine',

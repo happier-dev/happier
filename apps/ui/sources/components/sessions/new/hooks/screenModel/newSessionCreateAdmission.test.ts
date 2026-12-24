@@ -50,8 +50,10 @@ describe('resolveNewSessionTargetRequirement', () => {
     // 58d AF1: with no machine on the Home yet, the "Run on…" chip is the ask; a status line would repeat it.
     it('blocks without a status line while the Home has no machine yet', () => {
         const requirement = resolveNewSessionTargetRequirement({ ready: false, hasTarget: false, hasMachine: false, needsFolder: true, translate });
-        expect(requirement).toEqual({ ready: false, reason: null });
-        expect(resolveNewSessionCreateAdmission([requirement])).toEqual({ canCreate: false, disabledReason: null });
+        expect(requirement).toEqual({ ready: false, reason: null, asksForMachine: true });
+        // Send asks which machine should join, unless something before it blocks.
+        expect(resolveNewSessionCreateAdmission([requirement])).toEqual({ canCreate: false, disabledReason: null, asksForMachine: true });
+        expect(resolveNewSessionCreateAdmission([{ ready: false, reason: 'Profile' }, requirement])).toEqual({ canCreate: false, disabledReason: 'Profile' });
     });
 
     it('asks for a machine once one exists (or while unknown) but none is chosen', () => {

@@ -5,16 +5,19 @@ export type NewSessionCreateRequirement = Readonly<{
     ready: boolean;
     /** Why it blocks, for the composer's status line; `null` when a control on the card already asks. */
     reason: string | null;
+    /** The Home has no machine to run on: Send asks which one should join, rather than being off without a reason. */
+    asksForMachine?: true;
 }>;
 
 /** The screen's ordered admission requirements, including their user-visible reason. */
 export function resolveNewSessionCreateAdmission(requirements: ReadonlyArray<NewSessionCreateRequirement>): Readonly<{
     canCreate: boolean;
     disabledReason: string | null;
+    asksForMachine?: true;
 }> {
     const blocker = requirements.find(requirement => !requirement.ready);
     return blocker
-        ? { canCreate: false, disabledReason: blocker.reason }
+        ? { canCreate: false, disabledReason: blocker.reason, ...(blocker.asksForMachine ? { asksForMachine: true as const } : {}) }
         : { canCreate: true, disabledReason: null };
 }
 
@@ -52,7 +55,8 @@ export function resolveNewSessionTargetRequirement(input: Readonly<{
     const reason = !input.hasTarget
         ? input.placedPresetReason ?? (input.hasMachine === false ? null : input.translate('newSession.noMachineSelected'))
         : input.needsFolder ? null : input.translate('newSession.machineUnavailableStatus');
-    return { ready: input.ready, reason };
+    const asksForMachine = !input.ready && !input.hasTarget && input.hasMachine === false && !input.placedPresetReason;
+    return { ready: input.ready, reason, ...(asksForMachine ? { asksForMachine: true as const } : {}) };
 }
 
 /** The Account's credential defaults: still arriving is not a problem to report, only a settled failure is. */
