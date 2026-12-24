@@ -759,7 +759,8 @@ async function collectBundledPluginBrandMarks(repoRoot, pluginManifests, exclude
     const bytes = new Uint8Array(await readFile(path));
     const packageJson = parseJson(await readFile(join(packageRoot, 'package.json'), 'utf8'), packageRoot);
     const opticalScale = resolveBrandMarkOpticalScale(bytes);
-    marks.push({ pluginId: manifest.id, displayName: manifest.displayName, resourceId: resource.id,
+    marks.push({ pluginId: manifest.id,
+      displayName: typeof manifest.displayName === 'string' ? manifest.displayName : manifest.displayName.fallback, resourceId: resource.id,
       releaseVersion: packageJson.version, digest: computePluginUiArtifactSha256DigestV1(bytes), bytes,
       ...(manifest.brand.monochrome === true ? { monochrome: true } : {}),
       ...(opticalScale === undefined ? {} : { opticalScale }) });

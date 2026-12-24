@@ -1185,6 +1185,7 @@ test('the UI byte publisher projects declared packaged brand marks, including pa
   try {
     const { bytes, manifest } = await addFixtureBrand(fixture);
     delete manifest.contributes.ui;
+    manifest.displayName = { key: 'fixture.name', fallback: 'Fixture' };
     manifest.contributes.actions = [{ id: 'read', title: 'Read', scopes: ['global'], surfaces: ['ui'],
       placementBindings: [], dangerLevel: 'safe', execution: { target: 'daemon' } }];
     await writeFile(join(fixture.repoRoot, 'packages/plugins/fixture/.happier-plugin/plugin.json'), JSON.stringify(manifest));
@@ -1202,6 +1203,7 @@ test('the UI byte publisher projects declared packaged brand marks, including pa
     assert.ok(output.includes(`digest: ${JSON.stringify(computePluginUiArtifactSha256DigestV1(bytes))}`));
     assert.doesNotMatch(output, /require\([^)]*brand\.png/);
     const emitted = readEmittedPluginUiInventory(output);
+    assert.equal(emitted.BUNDLED_PLUGIN_BRAND_MARKS[0].displayName, 'Fixture');
     assert.equal(emitted.BUNDLED_PLUGIN_BRAND_MARKS[0].bytes, undefined);
     assert.deepEqual(await emitted.BUNDLED_PLUGIN_BRAND_MARKS[0].loadBytes(), new Uint8Array(bytes));
     assert.equal(emitted.BUNDLED_PLUGIN_UI_APP_ARTIFACTS.length, 0);
