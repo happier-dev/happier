@@ -240,7 +240,7 @@ export const PI_PLUGIN = definePlugin({
     },
   },
   systemTools: {
-    'pi-cli': { title: 'Pi coding-agent CLI', executableNames: ['pi'] },
+    'pi-cli': { title: { key: 'plugins.pi.text.piCodingAgentCli', fallback: 'Pi coding-agent CLI' }, executableNames: ['pi'] },
   },
   hooks: {},
   settings: {

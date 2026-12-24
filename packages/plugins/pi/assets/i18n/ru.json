@@ -3,5 +3,6 @@
   "settingsAgents.plugins.pi.fields.piAgentDir.title": "Каталог агента",
   "settingsAgents.plugins.pi.fields.piAgentDir.subtitle": "Необязательный корневой каталог данных Pi. Оставьте пустым, чтобы использовать ~/.pi/agent.",
   "settingsAgents.plugins.pi.sections.storage.title": "Хранилище",
-  "settingsAgents.plugins.pi.sections.storage.footer": "Этот каталог используется только для сеансов Pi, запущенных или обнаруженных Happier."
+  "settingsAgents.plugins.pi.sections.storage.footer": "Этот каталог используется только для сеансов Pi, запущенных или обнаруженных Happier.",
+  "plugins.pi.text.piCodingAgentCli": "Pi coding-agent CLI"
 }
