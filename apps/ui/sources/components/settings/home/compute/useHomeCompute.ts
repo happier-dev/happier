@@ -33,7 +33,7 @@ export function useHomeComputeWrite(compute: HomeCompute, context: HomeAdministr
   const latest = React.useRef(compute.snapshot?.data ?? null);
   latest.current = compute.snapshot?.data ?? null;
   const queue = React.useRef<Promise<unknown>>(Promise.resolve());
-  return useEventCallback<HomeComputeWrite>((change) => {
+  return useEventCallback((change: Parameters<HomeComputeWrite>[0]): Promise<HomeComputeWriteResult> => {
     const run = async (): Promise<HomeComputeWriteResult> => {
       const outcome = await change(latest.current!);
       if (outcome.kind === 'succeeded') {

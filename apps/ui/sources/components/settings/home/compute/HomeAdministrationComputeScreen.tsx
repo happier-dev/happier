@@ -135,12 +135,14 @@ function ComputeTabs(props: BodyProps) {
   );
 }
 
+type ReorderExecute = EntityFlatReorderBinding['execute'];
+
 function ProvidersTab(props: Readonly<{ context: HomeAdministrationContext; read: HomeComputeReadV1; write: HomeComputeWrite; disabled: boolean }>) {
   const { context: { scope }, read, write, disabled } = props;
   const phone = useDeviceType() === 'phone';
   const totals = homeComputeTotals(read);
   const items = React.useMemo(() => read.providers.map(({ entry }) => ({ id: entry.id, title: homeComputeProviderName(read, entry.id) })), [read]);
-  const execute = useEventCallback<EntityFlatReorderBinding['execute']>(async (effect) => {
+  const execute = useEventCallback(async (effect: Parameters<ReorderExecute>[0]): Promise<Awaited<ReturnType<ReorderExecute>>> => {
     const order = effect.actionId === SET_ACTION && effect.input && typeof effect.input === 'object' && 'order' in effect.input ? effect.input.order : null;
     if (!Array.isArray(order)) return { status: 'refused', reason: { code: 'reorder_invalid_intent', message: t('entityDragDrop.reasons.gone') } };
     const result = await write(({ revision, providers }) => setHomeComputeProviders({ scope, expectedRevision: revision,

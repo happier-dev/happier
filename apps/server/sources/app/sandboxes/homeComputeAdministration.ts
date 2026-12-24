@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import type { HomeComputeMachinesListResultV1, HomeComputeReadV1, HomeGovernanceErrorCodeV1 } from '@happier-dev/protocol/home/governance';
 import { HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1 } from '@happier-dev/protocol/home/governance';
-import { isJsonObject, type JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import { isJsonObject, StrictJsonValueSchema, type JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import type { HomeComputeAccessV1, HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { MachineProvisionerObservationV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorIdV1 } from '@happier-dev/protocol/pagination/keysetCursorV1';
@@ -54,7 +54,7 @@ async function describeProvider(ref: ProviderRef) {
     const { PLUGIN, ACCOUNT_ID } = await target.load();
     const { title } = PLUGIN.manifest.contributes.machineProvisioners!.find(item => item.id === target.localId)!;
     return { provider: { pluginId: target.pluginId, localId: target.localId },
-        name: typeof title === 'string' ? title : title.fallback,
+        name: typeof title === 'string' ? title : title?.fallback ?? target.localId,
         service: { pluginId: target.pluginId, localId: ACCOUNT_ID } };
 }
 
@@ -192,7 +192,10 @@ export async function replaceHomeComputeProviderKey(input: KeyWrite<Readonly<{ p
     // To another account's key every computer is absent. One may be gone for its own reasons, so one that is known is enough.
     const resources = (await inReadSnapshot(tx => tx.hostedSandboxLease.findMany({ where: { provider: entry.id, status: { in: KEPT_STATUSES },
         providerResourceId: { not: null } }, orderBy: { updatedAt: 'desc' }, select: { resource: true } })))
-        .flatMap(({ resource }) => isJsonObject(resource) ? [resource] : []);
+        .flatMap(({ resource }) => {
+            const { data } = StrictJsonValueSchema.safeParse(resource);
+            return isJsonObject(data) ? [data] : [];
+        });
     let isKnown = resources.length === 0;
     for (const resource of resources) {
         try { isKnown = await checked.knows(resource); } catch { return refuse('home_compute_provider_unavailable'); }

@@ -94,10 +94,11 @@ export function createManagedMachineProviderEffectContext(input: Policy & Readon
 
 type Provider = Readonly<{ manifest: Readonly<{ id: string; contributes: Readonly<{
     actions?: readonly Pick<NonNullable<DefinedPluginContributes['actions']>[number], 'id' | 'inputSchema'>[];
-    machineProvisioners?: readonly Readonly<{ id: string; schemaVersion?: number; launchSchema?: MachineProvisionerContributionV1['launchSchema'];
+    machineProvisioners?: readonly Readonly<{ id: string; title?: MachineProvisionerContributionV1['title']; schemaVersion?: number; launchSchema?: MachineProvisionerContributionV1['launchSchema'];
         preparation?: MachineProvisionerContributionV1['preparation']; actions: Readonly<{ acquire: string; inspect: string; destroy: string; options?: string; bootstrap?: string; power?: string; renew?: string }>;
         reconciliation?: Readonly<{ action: string; continueAcquire?: true }>; retention?: Readonly<{
-            supportedIntents: readonly NonNullable<MachineProvisionerContributionV1['retention']>['supportedIntents'][number][] }>;
+            supportedIntents: readonly NonNullable<MachineProvisionerContributionV1['retention']>['supportedIntents'][number][];
+            deletionNotices?: readonly NonNullable<NonNullable<MachineProvisionerContributionV1['retention']>['deletionNotices']>[number][] }>;
         bootstrapTransport?: Readonly<{ kind: string; exec: string; putFile?: string }> }>[] }> }>;
     activateAccount: (api: PluginAccountApi, target?: Readonly<{ artifactId: string; exportName: string }>) => void }>;
 

@@ -339,8 +339,8 @@ Promise<ManagedAcquireAdmissionResult> {
                 }
                 const hostedContent = params.hostedPreset || homeCreation ? plainContent : undefined;
                 // Nobody else makes a computer the Home provides, and it can't finish one for an encrypted Account.
-                if (!hostedContent && presetContent.content.t === 'plain'
-                    && ManagedMachinePresetStoredContentV1Schema.safeParse(presetContent.content).data?.v?.funding?.kind === 'home') {
+                const unmadeContent = hostedContent ? undefined : ManagedMachinePresetStoredContentV1Schema.safeParse(presetContent.content).data;
+                if (unmadeContent?.t === 'plain' && unmadeContent.v.funding?.kind === 'home') {
                     throw new ManagedMachineError('acquisition_disabled');
                 }
                 const hostedPresetFacts = escrowCopy?.content ?? (hostedContent?.t === 'plain' ? hostedContent.v : undefined);

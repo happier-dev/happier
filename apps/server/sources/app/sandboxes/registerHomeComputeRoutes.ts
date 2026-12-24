@@ -22,8 +22,9 @@ export function registerHomeComputeRoutes(app: Fastify): void {
         run: (input: z.infer<Input>, caller: Readonly<{ actorAccountId: string; now: Date; signal: AbortSignal; fetch: typeof fetch;
             readSettings: () => Promise<HomeComputeSettingsRead> }>) =>
             Promise<Readonly<{ ok: true; result: z.infer<Output> }> | Readonly<{ ok: false; error: HomeGovernanceErrorCodeV1 }>>) => {
+        const schema: { body: z.ZodMiniType; response: Record<number, z.ZodMiniType> } = { body, response: { 200: result, ...errors } };
         app.post(homeDomainActionPathForMethod(id, 'POST'), {
-            preHandler: [app.authenticate], attachValidation: true, schema: { body, response: { 200: result, ...errors } }, config,
+            preHandler: [app.authenticate], attachValidation: true, schema, config,
         }, async (request, reply) => {
             if (request.validationError) return reply.code(400).send({ error: 'invalid_home_input' } as never);
             const outcome = await run(request.body as z.infer<Input>, { actorAccountId: request.userId, now: new Date(), signal: new AbortController().signal,
