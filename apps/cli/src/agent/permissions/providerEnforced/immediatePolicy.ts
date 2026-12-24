@@ -64,7 +64,7 @@ export function readToolPermissionFacts(input: Readonly<{
   toolName: string;
   context?: ToolPermissionCallContext;
   currentMode: PermissionMode;
-  /** The Session's Agent is in its own Plan mode, which can leave the permission mode as it was. */
+  /** The Session's Agent is in its own Plan mode, which can leave the permission mode as it was. Plan can also be that mode. */
   sessionModeKind?: 'plan' | null;
   run?: RunToolPolicy;
   readMcpToolContext: () => McpToolPolicyContext | null;
@@ -92,11 +92,22 @@ export function readToolPermissionFacts(input: Readonly<{
     ? resolveMcpToolIdentity({ toolName: input.toolName, context: mcpContext, selectedTool: mcpPolicy?.selectedTool,
         permissionMode: parseAgentPermissionIntentV1Alias(mcpMode?.ok ? mcpMode.effectiveMode : permissionMode) ?? 'default' })
     : null;
-  return { effective, runMode, sessionModeKind: input.sessionModeKind ?? null, mcpContext, mcpTool, managedTransport };
+  return { effective, runMode, sessionModeKind: input.sessionModeKind ?? (input.currentMode === 'plan' ? 'plan' : null), mcpContext, mcpTool, managedTransport };
 }
 
 export function denyWithReasonCode(reasonCode: string, detail?: string): PermissionResult {
   return { decision: 'denied', reasonCode, rationale: detail ? `${reasonCode}: ${detail}` : reasonCode };
+}
+
+const READ_ONLY_PLAN_EXIT_ANSWER = 'This Session is read-only and stays so. There is no plan to approve; finish and report your findings.';
+
+/**
+ * Some Agents run Read only in their own plan mode, which ends by asking a person to approve a plan. Nobody chose
+ * Plan here, so the Agent is told at once. Only an offer whose refusal can carry that explanation is answered.
+ */
+function isPlanExitInReadOnly(toolName: string, mode: PermissionMode, chosenMode: string | null, context: ToolPermissionCallContext | undefined): boolean {
+  return mode === 'read-only' && chosenMode !== 'plan' && ['exitplanmode', 'exit_plan_mode'].includes(toolName.trim().toLowerCase())
+    && context?.nativeChoices?.choices.some(choice => choice.decision === 'denied' && choice.allowsFeedback === true) === true;
 }
 
 export function deniesHostMediatedFsWrites(mode: PermissionMode): boolean {
@@ -160,6 +171,9 @@ export function resolveImmediateToolPermission(input: Readonly<{
   if (!facts.effective.ok) return native(run ? { decision: 'denied', reasonCode: facts.effective.reason } : deny(facts.effective.reason));
   if (facts.runMode && !facts.runMode.ok) return native(deny(facts.runMode.reason));
   const mode = facts.runMode?.effectiveMode ?? facts.effective.effectiveMode;
+  if (isPlanExitInReadOnly(toolName, mode, run ? run.permissionMode : facts.sessionModeKind, context)) {
+    return native({ decision: 'denied', rationale: READ_ONLY_PLAN_EXIT_ANSWER });
+  }
   const selectedTool = context?.mcpToolPolicy?.selectedTool;
   const { mcpTool, mcpContext } = facts;
   if (facts.managedTransport) {

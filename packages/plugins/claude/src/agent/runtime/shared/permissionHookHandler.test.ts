@@ -71,6 +71,14 @@ describe('Claude permission hook delivery', () => {
     expect(f.lifecycle.map(row => row.hook_event_name)).toEqual(['PermissionRequest', 'PermissionRequestCompleted']);
   });
 
+  it('tells Claude why a confined call was refused before it ran', async () => {
+    const f = fixture({ unlistedTools: 'deny' });
+    f.requestDecision.mockResolvedValueOnce({ decision: 'denied', rationale: 'Not available in this Session' } as never);
+    const response = await f.handler({ ...question, tool_name: 'Read', tool_input: { file_path: '/secret' } });
+    // Claude reads a PreToolUse refusal from this field; without it the model only hears "Blocked by hook".
+    expect(response.hookSpecificOutput).toMatchObject({ permissionDecision: 'deny', permissionDecisionReason: 'Not available in this Session' });
+  });
+
   it('never exposes a native prompt when host tool interception rejects it', async () => {
     const f = fixture();
     // The host boundary can reject an otherwise well-formed Claude native tool.

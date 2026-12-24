@@ -91,6 +91,8 @@ function buildPermissionResponse(
     hookSpecificOutput: {
       hookEventName,
       permissionDecision: 'deny',
+      // Claude reads a PreToolUse refusal's explanation here, and a PermissionRequest's in `decision`.
+      ...(hookEventName === 'PreToolUse' ? { permissionDecisionReason: result.message } : {}),
       decision: {
         behavior: 'deny',
         message: result.message,

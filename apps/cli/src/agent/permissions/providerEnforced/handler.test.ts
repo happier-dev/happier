@@ -13,6 +13,9 @@ import { createPluginSessionHandleCapabilitiesFactory, requestNativePermissionDe
 import { NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE, NATIVE_TOOL_APPROVAL_REQUEST_SOURCE } from '@happier-dev/protocol/sessions/permissions/v1';
 import { DeferredApiSessionClient } from '@/agent/runtime/startup/DeferredApiSessionClient';
 import { createRunScopedExecutionPermissionHandler } from '@/agent/executionRuns/policy/runScopedExecutionPermissionHandler';
+import { createExecutionRunPermissionHandler } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
+import { applyAcpSessionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { __resetToolTraceForTests } from '@/agent/tools/trace/toolTrace';
 import { createMcpPermissionChoices } from '@/mcp/runtime/mcpPermissionChoices';
 import { createDeferred } from '@/testkit/async/deferred';
@@ -269,6 +272,85 @@ describe('QA Edit button payloads at the native permission owner', () => {
 });
 
 describe('native Agent tool approval policy', () => {
+  describe('leaving a native plan', () => {
+    const readOnlyAnswer = expect.stringMatching(/read-only.*no plan to approve.*report your findings/i);
+    const planSession = (permissionMode: 'default' | 'read-only' | 'plan', agentMode?: 'plan') => {
+      const session = new FakeSession();
+      session.metadata = createTestMetadata({ flavor: 'claude' });
+      if (agentMode) session.metadata = applyAcpSessionModeIntentSessionMetadata(session.metadata, { v: 1, modeId: agentMode, updatedAt: 1 });
+      const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Plan exit]' });
+      handler.setPermissionMode(permissionMode);
+      const services = createNativeAgentSessionServices({ permissionHandler: handler,
+        pluginId: 'happier.agent.claude', contributionId: 'claude', runtimeId: 'claude',
+        sessionId: session.sessionId, occurrenceId: 'plan-occurrence',
+        signal: new AbortController().signal, isCurrent: () => true });
+      const engine = createClaudeNativePermissionEngine({ services } as unknown as Parameters<typeof createClaudeNativePermissionEngine>[0]);
+      return { session, handler, engine };
+    };
+
+    it.each([
+      ['ExitPlanMode', {}], ['exit_plan_mode', {}], ['ExitPlanMode', { requireExplicitApproval: true }],
+    ] as const)('answers %s at once in Read only, without asking a person or changing the mode (%j)', async (toolName, options) => {
+      const { session, engine } = planSession('read-only');
+      await expect(engine.canCallTool(toolName, { plan: 'My review' }, { toolUseId: 'plan', ...options }))
+        .resolves.toEqual({ behavior: 'deny', message: readOnlyAnswer });
+      expect(session.agentState.requests).toEqual({});
+    });
+
+    it.each([
+      ['Plan', 'plan', undefined, 'ExitPlanMode'],
+      ['Plan beside Read only', 'read-only', 'plan', 'ExitPlanMode'],
+      ['Default', 'default', undefined, 'ExitPlanMode'],
+      ['Read only with another tool', 'read-only', undefined, 'Edit'],
+    ] as const)('still asks the person in %s', async (_name, permissionMode, agentMode, toolName) => {
+      const { session, handler, engine } = planSession(permissionMode, agentMode);
+      const pending = engine.canCallTool(toolName, { plan: 'My plan' }, { toolUseId: 'asked' });
+      try {
+        await vi.waitFor(() => expect(session.agentState.requests.asked).toMatchObject({ tool: toolName }));
+      } finally {
+        await handler.abortPendingRequestsAndFlush('test cleanup');
+        await pending.catch(() => {});
+      }
+    });
+
+    it('still asks the person who chose Plan when the request itself is limited to Read only', async () => {
+      const { session, handler } = planSession('plan');
+      const pending = handler.handleToolCall('asked', 'ExitPlanMode', {}, {
+        nativeChoices: buildClaudePermissionChoices({ requestId: 'asked', toolName: 'ExitPlanMode', toolInput: {} }),
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
+      });
+      void pending.catch(() => {});
+      expect(session.agentState.requests.asked).toBeDefined();
+      await handler.abortPendingRequestsAndFlush('test cleanup');
+    });
+
+    it('applies the same answer to a plan dialog that is open in the terminal', async () => {
+      const { session, handler } = planSession('read-only');
+      const acknowledge = vi.fn(async () => {});
+      const result = await handler.handleToolCall('dialog', 'ExitPlanMode', {}, {
+        source: CLAUDE_UNIFIED_TERMINAL_DIALOG_CHOICE_REQUEST_SOURCE,
+        nativeChoices: { requirementId: 'dialog', source: 'claude', choices: [
+          { id: 'option_1', label: 'Yes, manually approve edits', scope: 'session', decision: 'approved', response: { approved: true } },
+          { id: 'option_2', label: 'Tell Claude what to change', scope: 'once', decision: 'denied', allowsFeedback: true, response: { approved: false } },
+        ] },
+        acknowledgeDecisionApplication: acknowledge,
+      });
+      expect(result).toMatchObject({ decision: 'denied', nativeChoice: { choiceId: 'option_2', feedback: readOnlyAnswer } });
+      expect(acknowledge).toHaveBeenCalledWith(result);
+      expect(session.agentState.requests).toEqual({});
+    });
+
+    it('explains the refusal to a read-only Run and leaves a Plan Run as it was', async () => {
+      const answer = async (permissionMode: 'read-only' | 'plan') => await createExecutionRunPermissionHandler({ backendId: 'claude', permissionMode })
+        .handleToolCall('run-plan', 'ExitPlanMode', {}, {
+          nativeChoices: buildClaudePermissionChoices({ requestId: 'run-plan', toolName: 'ExitPlanMode', toolInput: {} }) });
+      expect(await answer('read-only')).toMatchObject({ decision: 'denied', nativeChoice: { feedback: readOnlyAnswer } });
+      const plan = await answer('plan');
+      expect(plan).toMatchObject({ decision: 'denied' });
+      expect(plan.nativeChoice).not.toHaveProperty('feedback');
+    });
+  });
+
   it.each(['Read', 'read', 'rEaD', 'scoped'])(
     'projects %s configuration into native launch tools and enforces the same host policy', async spelling => {
       const directory = mkdtempSync(join(tmpdir(), 'happier-claude-policy-'));

@@ -1583,6 +1583,9 @@ receive this new option.
 
 Claude's canonical `read-only` intent maps to native `plan`, not `dontAsk`:
 allowed native writer rules must still reach the host's read-only decision.
+Native Plan ends by asking for a plan approval. When the person chose Read only and
+not Plan, the host permission policy answers that request itself: there is no plan to
+approve, so Claude finishes and reports. The mode doesn't change.
 When the SDK query has a host `canCallTool` callback, stdio retains prompt
 ownership; an advanced custom prompt tool cannot redirect those approvals.
 Standalone queries without that callback retain their custom prompt tool.
