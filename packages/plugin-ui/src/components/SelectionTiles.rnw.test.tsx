@@ -837,11 +837,12 @@ describe('SelectionTiles', () => {
     const grid = radios(mount.container)[0]!.parentElement!;
     const handler = Reflect.get(grid, '__reactLayoutHandler');
     const widths = () => radios(mount.container).map((tile) => Number.parseFloat(tile.style.width));
+    // The browser rounds the grid's width, so half a pixel stays free: columns sized to it would wrap.
     act(() => handler({ nativeEvent: { layout: { x: 0, y: 0, width: 372, height: 400 } } }));
-    expect(widths()).toEqual(Array(6).fill((372 - 10) / 2));
+    expect(widths()).toEqual(Array(6).fill((372 - 0.5 - 10) / 2));
     // A wide row still stops at the requested maximum.
     act(() => handler({ nativeEvent: { layout: { x: 0, y: 0, width: 900, height: 400 } } }));
-    expect(widths()).toEqual(Array(6).fill((900 - 30) / 4));
+    expect(widths()).toEqual(Array(6).fill((900 - 0.5 - 30) / 4));
     mount.unmount();
   });
   it('keeps every wrapped row of natural-size visual tiles at one width, so a short last row lines up', async () => {
@@ -861,7 +862,7 @@ describe('SelectionTiles', () => {
     // short last row, takes the same width; nothing stretches to the natural maximum.
     act(() => handler({ nativeEvent: { layout: { x: 0, y: 0, width: 330, height: 240 } } }));
     expect(radios(mount.container).map((tile) => Number.parseFloat(tile.style.width)))
-      .toEqual(Array(5).fill(expect.closeTo((330 - 20) / 3, 2)));
+      .toEqual(Array(5).fill(expect.closeTo((330 - 0.5 - 20) / 3, 2)));
     mount.unmount();
   });
   it('is one named radio group whose tiles say which option is chosen, and a press chooses', async () => {

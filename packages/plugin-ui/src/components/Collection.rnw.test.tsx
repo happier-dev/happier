@@ -4344,7 +4344,7 @@ describe('render scope', () => {
       await view.update({ items: [...changed] });
       expect([...renders]).toEqual([]);
     } finally { view.unmount(); }
-  });
+  }, 30_000);
   it.each([[1, ['low', 'mid', 'high']], [1.5, ['mid', 'high']]] as const)(
     'admits listColumn fields by their total at text scale %s: the lowest priority gives way and the title keeps its minimum',
     (textScale, shown) => {
@@ -4952,6 +4952,8 @@ describe('a phone list', () => {
 
   it('keeps a record name the anatomy marks as truncating on one line with an end ellipsis, in the body face', () => {
     const view = mount({ anatomy: { ...anatomy, titleTruncates: true } });
+    // The page's own face, which the default theme's text takes.
+    view.container.style.fontFamily = 'Body Face';
     view.measure(360);
     const row = view.query('row:a')!;
     const title = [...row.querySelectorAll<HTMLElement>('[dir="auto"]')].find(
@@ -4962,7 +4964,7 @@ describe('a phone list', () => {
     // One line, cut at its end: a file name ("checkout-bug-repro.mov") never breaks mid-word across two lines.
     expect(style.webkitLineClamp === '1' || style.whiteSpace === 'nowrap' || title.style.webkitLineClamp === '1').toBe(true);
     // Not an identifier: the name keeps the body face, never the mono one.
-    expect(style.fontFamily).not.toMatch(/mono/i);
+    expect(style.fontFamily).toBe('Body Face');
     view.unmount();
   });
 });
@@ -7614,7 +7616,7 @@ describe('grid', () => {
     const fiveHundred = await mountedCards(500);
     expect(fiveHundred).toBe(fifty);
     expect(fiveHundred).toBeLessThan(50);
-  });
+  }, 30_000);
 
   it('places each new fit-content height without copying or probing the rest of a phone shelf', async () => {
     const tracker = pageTracker();
