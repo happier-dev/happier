@@ -4246,6 +4246,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.machine.e2b.actions.prepare-inspect": "Sprawdź przygotowany szablon E2B",
   "plugins.machine.e2b.actions.put-file": "Zapisz plik w systemie gościa E2B",
   "plugins.machine.e2b.actions.reconcile": "Odzyskaj piaskownicę E2B",
+  "plugins.machine.e2b.actions.renew": "Utrzymuj dostępność aktywnej piaskownicy E2B",
   "plugins.machine.fly.actions.acquire": "Przydziel maszynę Fly",
   "plugins.machine.fly.actions.bootstrap": "Ustal parametry prywatnej inicjalizacji Fly",
   "plugins.machine.fly.actions.check": "Sprawdź dostęp do API Fly",

@@ -4246,6 +4246,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.machine.e2b.actions.prepare-inspect": "Inspecter un modèle préconfiguré E2B",
   "plugins.machine.e2b.actions.put-file": "Écrire un fichier dans l’instance invitée E2B",
   "plugins.machine.e2b.actions.reconcile": "Récupérer un bac à sable E2B",
+  "plugins.machine.e2b.actions.renew": "Maintenir un bac à sable E2B actif et disponible",
   "plugins.machine.fly.actions.acquire": "Allouer une Fly Machine",
   "plugins.machine.fly.actions.bootstrap": "Déterminer les paramètres d’initialisation privée de Fly",
   "plugins.machine.fly.actions.check": "Vérifier l’accès à l’API Fly",

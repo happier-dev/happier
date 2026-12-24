@@ -4246,6 +4246,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.machine.e2b.actions.prepare-inspect": "E2B の準備済みテンプレートを確認",
   "plugins.machine.e2b.actions.put-file": "E2B のゲスト環境にファイルを書き込む",
   "plugins.machine.e2b.actions.reconcile": "E2B のサンドボックスを復旧",
+  "plugins.machine.e2b.actions.renew": "稼働中の E2B サンドボックスを利用可能な状態に維持",
   "plugins.machine.fly.actions.acquire": "Fly Machine を確保",
   "plugins.machine.fly.actions.bootstrap": "Fly の非公開の初期化方法を特定",
   "plugins.machine.fly.actions.check": "Fly API へのアクセスを確認",

@@ -4246,6 +4246,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.machine.e2b.actions.prepare-inspect": "Vorbereitete E2B-Vorlage prüfen",
   "plugins.machine.e2b.actions.put-file": "Datei im E2B-Gast schreiben",
   "plugins.machine.e2b.actions.reconcile": "E2B-Sandbox wiederherstellen",
+  "plugins.machine.e2b.actions.renew": "Aktive E2B-Sandbox verfügbar halten",
   "plugins.machine.fly.actions.acquire": "Fly-Rechner bereitstellen",
   "plugins.machine.fly.actions.bootstrap": "Privaten Fly-Bootstrap ermitteln",
   "plugins.machine.fly.actions.check": "Zugriff auf die Fly-API prüfen",

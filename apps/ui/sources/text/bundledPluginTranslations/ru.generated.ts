@@ -4246,6 +4246,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.machine.e2b.actions.prepare-inspect": "Проверить подготовленный шаблон E2B",
   "plugins.machine.e2b.actions.put-file": "Записать файл в гостевую систему E2B",
   "plugins.machine.e2b.actions.reconcile": "Восстановить песочницу E2B",
+  "plugins.machine.e2b.actions.renew": "Поддерживать доступность активной песочницы E2B",
   "plugins.machine.fly.actions.acquire": "Выделить машину Fly",
   "plugins.machine.fly.actions.bootstrap": "Определить параметры закрытой настройки Fly",
   "plugins.machine.fly.actions.check": "Проверить доступ к API Fly",

@@ -4246,6 +4246,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.machine.e2b.actions.prepare-inspect": "Inspecciona la plantilla preparada d'E2B",
   "plugins.machine.e2b.actions.put-file": "Escriu un fitxer a la instància convidada d'E2B",
   "plugins.machine.e2b.actions.reconcile": "Recupera l'entorn aïllat d'E2B",
+  "plugins.machine.e2b.actions.renew": "Mantén disponible un entorn aïllat actiu d’E2B",
   "plugins.machine.fly.actions.acquire": "Aprovisiona una Fly Machine",
   "plugins.machine.fly.actions.bootstrap": "Resol l'arrencada privada de Fly",
   "plugins.machine.fly.actions.check": "Comprova l'accés a l'API de Fly",

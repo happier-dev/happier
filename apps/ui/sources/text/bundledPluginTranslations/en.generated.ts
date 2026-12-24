@@ -4246,6 +4246,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.machine.e2b.actions.prepare-inspect": "Inspect E2B prepared template",
   "plugins.machine.e2b.actions.put-file": "Write E2B guest file",
   "plugins.machine.e2b.actions.reconcile": "Recover E2B sandbox",
+  "plugins.machine.e2b.actions.renew": "Keep an active E2B sandbox available",
   "plugins.machine.fly.actions.acquire": "Acquire Fly Machine",
   "plugins.machine.fly.actions.bootstrap": "Resolve private Fly bootstrap",
   "plugins.machine.fly.actions.check": "Check Fly API access",

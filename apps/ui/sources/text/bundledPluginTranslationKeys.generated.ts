@@ -4244,6 +4244,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.machine.e2b.actions.prepare-inspect'
     | 'plugins.machine.e2b.actions.put-file'
     | 'plugins.machine.e2b.actions.reconcile'
+    | 'plugins.machine.e2b.actions.renew'
     | 'plugins.machine.fly.actions.acquire'
     | 'plugins.machine.fly.actions.bootstrap'
     | 'plugins.machine.fly.actions.check'
@@ -10919,6 +10920,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.machine.e2b.actions.prepare-inspect",
   "plugins.machine.e2b.actions.put-file",
   "plugins.machine.e2b.actions.reconcile",
+  "plugins.machine.e2b.actions.renew",
   "plugins.machine.fly.actions.acquire",
   "plugins.machine.fly.actions.bootstrap",
   "plugins.machine.fly.actions.check",

@@ -4246,6 +4246,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.machine.e2b.actions.prepare-inspect": "检查 E2B 预置模板",
   "plugins.machine.e2b.actions.put-file": "写入 E2B 客户机文件",
   "plugins.machine.e2b.actions.reconcile": "恢复 E2B 沙盒",
+  "plugins.machine.e2b.actions.renew": "保持 E2B 沙盒可用",
   "plugins.machine.fly.actions.acquire": "获取 Fly Machine",
   "plugins.machine.fly.actions.bootstrap": "确定 Fly 的私有初始化方式",
   "plugins.machine.fly.actions.check": "检查 Fly API 访问权限",
