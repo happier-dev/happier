@@ -19,18 +19,30 @@ export type NativeUpdatesObservation = Readonly<{
     candidates?: NativeUpdatesCandidates;
 }>;
 const locale = { LC_ALL: 'C' };
-// python-apt owns candidate policy and security classification. No origin-name
-// heuristic or unattended-upgrades config can silently widen security to all.
-// https://apt-team.pages.debian.net/python-apt/library/apt.package.html
-const aptInspector = `import apt, apt_pkg, json
-cache = apt.Cache()
-packages = []
-for package in cache:
-    if package.is_upgradable:
-        candidate = package.candidate
-        packages.append({"name": package.name, "version": candidate.version, "architecture": candidate.architecture, "security": candidate.is_security_update})
-print(json.dumps({"architecture": apt_pkg.config.find("APT::Architecture"), "packages": packages}))
-`;
+// apt-get itself simulates the upgrade: every APT computer has it, and it owns candidate policy. Phased updates
+// count as waiting. https://manpages.debian.org/bookworm/apt/apt-get.8.en.html
+const aptSimulation = ['-s', '-o', 'APT::Get::Always-Include-Phased-Updates=true', 'dist-upgrade'] as const;
+/** `Inst name [installed] (candidate Label:Version/archive, … [architecture])`; a row without `[installed]` is a new
+ * package, not an update. An archive ending in `-security` is a security update, as APT classifies it. */
+function readAptSimulation(stdout: string) {
+    // The totals line ends every finished simulation; without it, no rows would read as "up to date".
+    if (!/^\d+ upgraded, /m.test(stdout)) return null;
+    const packages: { name: string; version: string; architecture: string; security: boolean }[] = [];
+    for (const line of stdout.split(/\r?\n/)) {
+        if (!line.startsWith('Inst ')) continue;
+        const row = /^Inst (\S+)(?: \[([^\]]+)\])? \((\S+) ([^()]*) ?\[([^\]]+)\]\)(?: \[[^\]]*\])*\s*$/.exec(line);
+        if (!row) return null;
+        const [, name, installed, version, origins, architecture] = row;
+        if (installed === undefined) continue;
+        packages.push({ name: name!.replace(/:[^:]+$/, ''), version: version!, architecture: architecture!,
+            security: origins!.split(',').some(origin => origin.trim().endsWith('-security')) });
+    }
+    return packages;
+}
+/** Without downloaded lists APT knows only what dpkg installed, and "nothing waiting" would mean nothing. */
+function hasAptPackageLists(stdout: string): boolean {
+    return stdout.split(/\r?\n/).some(line => /^\s*-?\d+ (?!\/var\/lib\/dpkg\/status\s*$)\S/.test(line));
+}
 function unavailable(backend?: 'apt' | 'dnf', result?: MachineSetupNativeCommandResult): NativeUpdatesObservation {
     return { observation: { status: 'unavailable', ...(backend ? { backend } : {}),
         reason: result?.errorCode === 'EACCES' || result?.errorCode === 'EPERM' ? 'needs_admin_to_check'
@@ -67,24 +79,26 @@ function observed(value: NativeUpdatesCandidates, rebootNeeded: boolean): Native
 async function apt(run: NativeRun): Promise<NativeUpdatesObservation> {
     // Independent read-only probes share one wave. Join all native commands before
     // returning a result or propagating a cancellation to the containing operation.
-    const [inspection, installedPackages, rebootMarker] = await Promise.allSettled([
-        run('python3', ['-c', aptInspector], locale),
+    const [inspection, nativeArchitecture, packageLists, installedPackages, rebootMarker] = await Promise.allSettled([
+        run('apt-get', aptSimulation, locale),
+        run('dpkg', ['--print-architecture'], locale),
+        run('apt-cache', ['policy'], locale),
         run('dpkg-query', ['--show', '--showformat=${binary:Package}\t${Status}\t${Version}\t${Architecture}\n'], locale),
         run('test', ['-e', '/var/run/reboot-required'], locale),
     ]);
     if (inspection.status === 'rejected') throw inspection.reason;
     const result = inspection.value;
     if (result.code !== 0) return unavailable('apt', result);
-    let value: unknown;
-    try { value = JSON.parse(result.stdout); } catch { return unavailable('apt'); }
-    if (!object(value) || typeof value.architecture !== 'string' || !value.architecture || !Array.isArray(value.packages)) return unavailable('apt');
+    const packages = readAptSimulation(result.stdout);
+    if (!packages) return unavailable('apt');
+    if (nativeArchitecture.status === 'rejected') throw nativeArchitecture.reason;
+    const architecture = nativeArchitecture.value.stdout.trim();
+    if (nativeArchitecture.value.code !== 0 || !architecture) return unavailable('apt', nativeArchitecture.value);
     // The existing exact package grammar has no architecture selector. Refuse
     // an unrepresentable multilib update rather than omitting it from counts.
-    const architecture = value.architecture;
-    if (!value.packages.every(pkg => object(pkg) && typeof pkg.security === 'boolean'
-        && (pkg.architecture === architecture || pkg.architecture === 'all'))) return unavailable('apt');
-    const all = candidates('apt', value.packages);
-    const security = candidates('apt', value.packages.filter(pkg => object(pkg) && pkg.security === true));
+    if (!packages.every(pkg => pkg.architecture === architecture || pkg.architecture === 'all')) return unavailable('apt');
+    const all = candidates('apt', packages);
+    const security = candidates('apt', packages.filter(pkg => pkg.security));
     if (!all || !security) return unavailable('apt');
     if (installedPackages.status === 'rejected') throw installedPackages.reason;
     const installed = installedPackages.value;
@@ -99,6 +113,10 @@ async function apt(run: NativeRun): Promise<NativeUpdatesObservation> {
     if (rebootMarker.status === 'rejected') throw rebootMarker.reason;
     const reboot = rebootMarker.value;
     if ((reboot.code !== 0 && reboot.code !== 1) || reboot.errorCode) return unavailable('apt', reboot);
+    if (packageLists.status === 'rejected') throw packageLists.reason;
+    if (packageLists.value.code !== 0) return unavailable('apt', packageLists.value);
+    if (!hasAptPackageLists(packageLists.value.stdout)) return { observation: { status: 'unavailable', backend: 'apt',
+        reason: 'package_lists_missing', rebootNeeded: reboot.code === 0, checkedAt: Date.now() } };
     return observed({ manager: 'apt', all, security, configurationPending, held }, reboot.code === 0);
 }
 async function dnf(run: NativeRun): Promise<NativeUpdatesObservation> {

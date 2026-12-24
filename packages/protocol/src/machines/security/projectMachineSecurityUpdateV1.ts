@@ -15,7 +15,8 @@ export function projectMachineSecurityUpdateV1(
   const fresh = updates?.status === 'satisfied' || updates?.status === 'drifted';
   const pendingAll = fresh ? updates.pendingAll : undefined;
   const pendingSecurity = fresh ? updates.pendingSecurity : undefined;
-  const rebootNeeded = fresh ? updates.rebootNeeded : undefined;
+  // The restart marker is read on its own; only the waiting packages need the lists.
+  const rebootNeeded = fresh || updates?.reason === 'package_lists_missing' ? updates.rebootNeeded : undefined;
   const target = options.machineId ? { machineId: options.machineId } : undefined;
   const packageCounts = {
     ...(pendingAll === undefined ? {} : { pendingAll }),
@@ -36,12 +37,14 @@ export function projectMachineSecurityUpdateV1(
       ...(rebootNeeded && options.canManage && target ? { repair: { actionId: MACHINE_REBOOT_ACTION_IDS[0], target } } : {}),
     };
   }
-  const reason = fresh
+  // An outdated tool can be known while the operating system's own answer is missing: then its reason is the one to name.
+  const reason = fresh && !updates.reason
     ? check === 'osUpdates' ? 'security_updates_unclassified' : 'reboot_status_unreported'
     : updates?.status === 'unsupported' ? 'updates_unsupported'
       : updates?.reason && updates.reason !== 'required_fact_unavailable' ? updates.reason : 'updates_observation_unavailable';
   const needsAdmin = reason === 'needs_admin_to_check' || reason === 'admin_access_unavailable';
-  const retryable = reason === 'package_manager_busy' || reason === 'updates_observation_unavailable';
+  const retryable = reason === 'package_manager_busy' || reason === 'package_lists_missing'
+    || reason === 'updates_observation_unavailable';
   const actionId = needsAdmin && options.canManage ? MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1
     : retryable ? MACHINE_SECURITY_INSPECT_ACTION_ID_V1 : undefined;
   return {

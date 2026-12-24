@@ -4613,8 +4613,17 @@ reboot fact stays unknown. Native unavailable/unverifiable observations retain
 last-known counts, holds, reboot state and successful check time at the publication owner; the Security hook
 labels those facts stale, as it does during refresh or while offline. The data port also exposes explicit refresh for the separately composed P30
 reboot consumer to call after reboot settlement.
-Linux APT uses python-apt's native security classification and the
-`/var/run/reboot-required` marker. DNF4 uses its security advisory query and
+Linux APT reads a simulated `apt-get dist-upgrade` (phased updates included) for
+the waiting packages and which of them come from a security suite, and the
+`/var/run/reboot-required` marker. A computer whose package lists were never
+downloaded reports `package_lists_missing`, never "nothing waiting"; its restart
+marker is still read. The Security grade names what the computer can't see: the
+public-routes row says `public_addresses_not_included` and carries no weight,
+while a failed read of a readable fact keeps the grade incomplete. A computer
+whose default route has only link-local addresses is reached through its
+provider's host alone, so the firewall's own review refuses it there. The App
+offers the firewall Fix on a server, never on a sandbox: `readHappierFirewallFix`
+reads that from the provisioner's declaration. DNF4 uses its security advisory query and
 `needs-restarting -r`. Missing native inspection support is typed unavailable;
 unrepresentable package candidates are not silently omitted. macOS, Windows and
 unsupported native managers return typed unsupported. These are 0.3 development

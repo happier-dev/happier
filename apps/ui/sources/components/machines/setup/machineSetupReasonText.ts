@@ -10,6 +10,7 @@ const REASON_KEYS = {
   required_fact_unavailable: 'machineDetailPage.security.reasons.requiredFactUnavailable',
   needs_admin_to_check: 'machineDetailPage.security.reasons.needsAdminToCheck',
   package_manager_busy: 'machineDetailPage.security.reasons.packageManagerBusy',
+  package_lists_missing: 'machineDetailPage.security.reasons.packageListsMissing',
   foreign_effect_conflict: 'machineDetailPage.security.reasons.foreignEffectConflict',
   private_scope_unenforceable: 'machineDetailPage.security.reasons.checkFailed',
   remove_unsupported: 'machineDetailPage.security.reasons.checkFailed',

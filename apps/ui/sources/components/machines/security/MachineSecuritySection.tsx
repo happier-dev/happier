@@ -4,7 +4,6 @@ import { useUnistyles } from 'react-native-unistyles';
 import type { MachineSetupPackageHoldV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import type { MachineSecurityInspectResultV1 } from '@happier-dev/protocol/machines/security/machineSecurityInspectV1';
 import { MACHINE_SETUP_PLAN_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { MACHINE_SECURITY_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { MACHINE_REBOOT_ACTION_IDS } from '@happier-dev/protocol/machines/rebootActionIdsV1';
 import { LOCAL_SERVICE_PUBLIC_PREVIEW_REVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DEPLOYMENT_DOMAINS_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -64,11 +63,13 @@ type MachineSecurityRepair = NonNullable<MachineSecurityInspectResultV1['rows'][
 
 export type MachineSecurityRepairControls = Readonly<{
   onFix: (repair: MachineSecurityRepair) => void;
-  /** A Not checked row's recovery: the explicit Security reread, or the Administrator power review brought into view. */
+  /** A Not checked row's recovery: the Administrator power review brought into view. */
   onRecover: (recovery: MachineSecurityRecovery) => void;
   /** Read the Machine again, fresh: what settles checks Happier hasn't read yet. */
   onRecheck: () => void;
   busy: boolean;
+  /** The Machine is being read again; the last result stays up meanwhile. */
+  checking: boolean;
   /** Repairs and the Administrator power review need Manage on an online Machine (10-31). */
   canFix: boolean;
   /** Reading the Machine again only needs it online: a Use grantee reads its grade too. */
@@ -224,13 +225,11 @@ export function MachineSecuritySection(
   const fix: MachineSecurityRepairControls = {
     canFix: props.canManage && props.online === true,
     canRecheck: props.online === true,
+    checking: updates.refreshing,
     busy: isMachineUpdateReviewBusy(controls.review) || updates.refreshing || routeRepairPending
       || controls.reboot.kind === 'starting' || controls.reboot.kind === 'restarting',
-    onRecover: (recovery) => {
-      // A fresh read, never the settled one: the person asked the Machine again.
-      if (recovery.actionId === MACHINE_SECURITY_INSPECT_ACTION_ID_V1) void refresh();
-      else setAdminReveal((count) => count + 1);
-    },
+    onRecover: () => setAdminReveal((count) => count + 1),
+    // A fresh read, never the settled one: the person asked the Machine again.
     onRecheck: () => { void refresh(); },
     onFix: (repair) => {
       if (repair.actionId === MACHINE_SETUP_PLAN_ACTION_ID_V1) {

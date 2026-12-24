@@ -909,10 +909,11 @@ describe('admitted Machine setup snapshot lifetime', () => {
     const planAction = createMachineSetupPlanAction({ apiMachine: fixture.client,
       machineId: fixture.machine.id, homeId: 'srv_home', runNative: async command => {
         commands.push(command.executable);
-        if (command.executable === 'apt-get') return { code: 0, stdout: 'apt 2.6', stderr: '' };
-        if (command.executable === 'python3') return { code: 0, stdout: JSON.stringify({ architecture: 'amd64', packages: [
-          { name: 'jq', version: '1.0', architecture: 'amd64', security: true },
-        ] }), stderr: '' };
+        if (command.executable === 'apt-get') return { code: 0, stderr: '', stdout: command.args[0] === '-s'
+          ? '1 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\nInst jq [0.9] (1.0 Debian-Security:12/stable-security [amd64])\n' : 'apt 2.6' };
+        if (command.executable === 'dpkg') return { code: 0, stdout: 'amd64\n', stderr: '' };
+        if (command.executable === 'apt-cache') return { code: 0,
+          stdout: ' 500 http://deb.example.org/debian bookworm/main amd64 Packages\n', stderr: '' };
         if (command.executable === 'dpkg-query') return { code: 0,
           stdout: 'jq\tinstall ok installed\t0.9\tamd64\n', stderr: '' };
         if (command.executable === 'test') return { code: 0, stdout: '', stderr: '' };
@@ -931,7 +932,7 @@ describe('admitted Machine setup snapshot lifetime', () => {
     expect(fixture.machine.daemonState?.setup?.updates).toEqual(result.updates?.observation);
     expect(fixture.machine.metadata?.setup).toEqual(before);
     expect(fixture.metadataWrites).toHaveLength(0);
-    expect(commands).toEqual(['apt-get', 'python3', 'dpkg-query', 'test', '/usr/bin/dpkg']);
+    expect(commands).toEqual(['apt-get', 'apt-get', 'dpkg', 'apt-cache', 'dpkg-query', 'test', '/usr/bin/dpkg']);
   });
   it('observes pending updates once after native Software settlement and publishes the reboot fact', async () => {
     const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt' });

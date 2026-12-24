@@ -30,7 +30,7 @@ export function useMachineUpdates(input: UseMachineUpdatesInput, inspectSecurity
   const key = JSON.stringify([input.serverId, input.machineId]);
   const [record, setRecord] = React.useState<Readonly<{
     key: string; lifetime: typeof lifetime; read: MachineUpdatesRead; approval: ActionApprovalContinuation | null;
-    projection?: MachineSecurityInspectResultV1;
+    projection?: MachineSecurityInspectResultV1; checkedAt?: number;
   }>>({ key, lifetime, read: { kind: 'unrequested' }, approval: null });
   const pending = React.useRef<Readonly<{ controller: AbortController; promise: Promise<void>; observation?: 'settled' }> | null>(null);
   const refresh = React.useCallback((observation?: 'settled'): Promise<void> => {
@@ -41,7 +41,10 @@ export function useMachineUpdates(input: UseMachineUpdatesInput, inspectSecurity
     }
     const controller = new AbortController();
     const retirement = lifetime.onRetire(() => controller.abort());
-    setRecord({ key, lifetime, read: { kind: 'pending' }, approval: null });
+    // The last result stands while the Machine is read again; a failed read drops it.
+    const reading = (approval: ActionApprovalContinuation | null) => setRecord(previous => ({
+      ...(previous.key === key && previous.lifetime === lifetime ? previous : { key, lifetime }), read: { kind: 'pending' }, approval }));
+    reading(null);
     const promise = (async () => {
       const target = { serverId: input.serverId, homeId: lifetime.scope.serverId, machineId: input.machineId };
       let result: ActionExecuteResult | undefined;
@@ -50,7 +53,7 @@ export function useMachineUpdates(input: UseMachineUpdatesInput, inspectSecurity
         inspectSecurity ? MACHINE_SECURITY_INSPECT_ACTION_ID_V1 : 'machines.setup.plan';
       const context = { expectedAccountId: lifetime.scope.accountId, signal: controller.signal };
       const onApprovalPending = (approval: ActionApprovalContinuation) => {
-        if (!controller.signal.aborted) setRecord({ key, lifetime, read: { kind: 'pending' }, approval });
+        if (!controller.signal.aborted) reading(approval);
       };
       try {
         if (inspectSecurity) {
@@ -79,8 +82,12 @@ export function useMachineUpdates(input: UseMachineUpdatesInput, inspectSecurity
       } catch (error: unknown) {
         result = { ok: false, ...normalizeActionExecutorThrownError(error, actionId) };
       } finally { retirement.dispose(); }
-      if (result && !controller.signal.aborted) setRecord({ key, lifetime,
-        read: result.ok ? { kind: 'settled' } : { kind: 'failed', failure: result }, approval: null, projection });
+      const settled = result;
+      // A settled read may answer from what the Machine already knew, so it carries that reading's time, never now.
+      if (settled && !controller.signal.aborted) setRecord(previous => ({ key, lifetime,
+        read: settled.ok ? { kind: 'settled' } : { kind: 'failed', failure: settled }, approval: null, projection,
+        checkedAt: observation !== 'settled' ? Date.now()
+          : projection?.updates.checkedAt ?? (previous.key === key && previous.lifetime === lifetime ? previous.checkedAt : undefined) }));
     })().finally(() => { if (pending.current?.controller === controller) pending.current = null; });
     pending.current = { controller, promise, observation };
     return promise;
@@ -107,6 +114,7 @@ export function useMachineUpdates(input: UseMachineUpdatesInput, inspectSecurity
       || observation.status === 'unavailable' || observation.status === 'unverifiable'),
     refreshing: demanded && read.kind === 'pending', read,
     failure: read.kind === 'failed' ? read.failure : null,
-    approval: bound && demanded ? record.approval : null, projection, publishedUpdates, refresh,
+    approval: bound && demanded ? record.approval : null, projection,
+    checkedAt: projection ? record.checkedAt ?? null : null, publishedUpdates, refresh,
   };
 }

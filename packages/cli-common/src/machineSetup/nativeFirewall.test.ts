@@ -277,6 +277,20 @@ async function stage(f: Awaited<ReturnType<typeof fixture>>, step = f.step): Pro
 }
 
 describe('native owned firewall', () => {
+    it('refuses to turn on where every connection arrives over the provider\'s own link', async () => {
+        // A hosted sandbox, recorded 2026-12-24: one link-local address, the provider's program on 49983.
+        const f = await fixture();
+        const link = { address: '169.254.0.21', family: 'IPv4', cidr: '169.254.0.21/30', internal: false, netmask: '255.255.255.252', mac: '02:fc:00:00:00:05' } as const;
+        f.setNetwork({ routes4: [{ dst: 'default', dev: 'eth0', gateway: '169.254.0.22' }], interfaces: { eth0: [link] } });
+        await f.listenNonSsh('LISTEN 0 4096 0.0.0.0:49983 0.0.0.0:* users:(("service-proxy",pid=413,fd=11))\n');
+        const observe = () => f.backend.observe(createMachineFirewallTransitionObservationStepV1(boundedTransitionIntent({ kind: 'closed' })));
+        expect(readMachineFirewallTransitionFactsV1(await observe())).toMatchObject({ status: 'unavailable', requiredFact: 'providerConnection',
+            remedy: expect.stringContaining('provider') });
+        // A private link beside an address of its own is an ordinary server.
+        f.setNetwork({ interfaces: { eth0: [link, { ...link, address: '203.0.113.7', cidr: '203.0.113.7/24' }],
+            tun42: [{ ...link, address: '100.96.0.4', cidr: '100.96.0.4/16' }] } });
+        expect(readMachineFirewallTransitionFactsV1(await observe())).toMatchObject({ status: 'available' });
+    });
     it.each([undefined, { status: 'ready' as const, bindings: { publicBindings: [] } }])(
         'retains generic firewall recovery when a different protected fact is unavailable (Caddy: %j)', caddy => {
             const firewallTransition: MachineSetupStepObservationV1['facts'] = {

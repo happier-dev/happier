@@ -196,6 +196,59 @@ it.skipIf(process.platform !== 'linux')('projects live SSH and firewall evidence
   expect(vi.mocked(axios.get).mock.calls).toHaveLength(homeReads);
 });
 
+// Recorded on a hosted Debian 12 sandbox whose daemon runs as root, 2026-12-24: Debian's own empty nft table, socket
+// SSH on every address, the provider's own program on 49983 and one link-local address towards the provider's host.
+const hostedSandbox = {
+  ruleset: '{"nftables": [{"metainfo": {"version": "1.0.6", "release_name": "Lester Gooch #5", "json_schema_version": 1}}, {"table": {"family": "inet", "name": "filter", "handle": 1}}, {"chain": {"family": "inet", "table": "filter", "name": "input", "handle": 1, "type": "filter", "hook": "input", "prio": 0, "policy": "accept"}}, {"chain": {"family": "inet", "table": "filter", "name": "forward", "handle": 2, "type": "filter", "hook": "forward", "prio": 0, "policy": "accept"}}, {"chain": {"family": "inet", "table": "filter", "name": "output", "handle": 3, "type": "filter", "hook": "output", "prio": 0, "policy": "accept"}}]}',
+  tcp6: 'LISTEN 0      4096      *:22       *:* users:(("sshd",pid=343,fd=3),("systemd",pid=1,fd=52))\n'
+    + 'LISTEN 0      4096      *:49983    *:* users:(("envd",pid=361,fd=11))\n',
+  sockets: '[::]:22                      ssh.socket                      ssh.service\n',
+  sshd: 'permitrootlogin yes\npubkeyauthentication yes\npasswordauthentication yes\nkbdinteractiveauthentication no\nauthenticationmethods any\n',
+  hardened: 'permitrootlogin no\npubkeyauthentication yes\npasswordauthentication no\nkbdinteractiveauthentication no\nauthenticationmethods publickey\n',
+};
+
+it.skipIf(process.platform !== 'linux')('grades a root sandbox from what its own image can say', async () => {
+  let hardened = false;
+  const run = async (command: MachineSetupNativeCommand) => {
+    if (command.executable === '/usr/bin/ss') return ok(command.args.includes('-ltnp') && command.args.includes('-6') ? hostedSandbox.tcp6 : '');
+    if (command.executable === '/usr/sbin/nft') return ok(hostedSandbox.ruleset);
+    if (command.executable === '/usr/bin/systemctl') return ok(command.args[0] === 'list-sockets' ? hostedSandbox.sockets
+      : 'ExecStart={ path=/usr/sbin/sshd ; argv[]=/usr/sbin/sshd -D $SSHD_OPTS ; ignore_errors=no }\n');
+    if (command.executable === '/usr/sbin/sshd') return ok(hardened ? hostedSandbox.hardened : hostedSandbox.sshd);
+    throw new Error(`Unexpected native probe ${command.executable}`);
+  };
+  const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt', machineSecurity: {
+    readMachineSecurityAgentUse: () => false,
+    readMachineSecurityPrivateRoutes: () => ({ coverage: 'local', routes: [] }),
+    machineSecurityNative: { platform: 'linux', getEffectiveUid: () => 0, run, readFile: async () => '',
+      readExecutable: async pid => pid === 361 ? '/usr/bin/envd' : pid === 1 ? '/usr/lib/systemd/systemd' : '/usr/sbin/sshd',
+      assertExecutable: async () => {},
+      readInterfaces: () => ({ eth0: [{ address: '169.254.0.21', family: 'IPv4', cidr: null, internal: false, netmask: '', mac: '02:fc:00:00:00:05' },
+        { address: 'fe80::fc:ff:fe00:5', family: 'IPv6', scopeid: 2, cidr: null, internal: false, netmask: '', mac: '02:fc:00:00:00:05' }] }) },
+  } });
+  await fixture.client.publishMachineSetupUpdates({ status: 'unavailable', backend: 'apt', reason: 'package_lists_missing', rebootNeeded: false });
+  const target = { machineId: fixture.machine.id };
+  const inspect = async (observation?: 'settled') => MachineSecurityInspectResultV1Schema.parse(await fixture.client.invokeLocalMachineAction(
+    RPC_METHODS.MACHINES_SECURITY_INSPECT, { ...target, ...(observation ? { observation } : {}) }, { rpcContext: fixture.context('machines.setup.plan') }));
+  const before = await inspect('settled');
+  expect(before.grade).toEqual({ kind: 'graded', band: 'F' });
+  expect(before.rows).toEqual([
+    expect.objectContaining({ check: 'sshRootCredential', state: 'fail', repair: expect.objectContaining({ target }) }),
+    expect.objectContaining({ check: 'sshPassword', state: 'fail' }),
+    { check: 'privateExposure', state: 'unread', reason: 'public_addresses_not_included' },
+    { check: 'firewall', state: 'fail', risk: 'gap', repair: { actionId: 'machines.reachability.configure', target } },
+    { check: 'isolation', state: 'inapplicable', reason: 'no_agent_sessions' },
+    expect.objectContaining({ check: 'osUpdates', state: 'unread', reason: 'package_lists_missing' }),
+    { check: 'rebootRequired', state: 'pass', evidence: { rebootNeeded: false } },
+  ]);
+  hardened = true;
+  const after = await inspect();
+  expect(after.rows).toEqual(expect.arrayContaining([
+    { check: 'sshRootCredential', state: 'pass' }, { check: 'sshPassword', state: 'pass' }]));
+  // One finished point leaves the rest standing: with the lists present, waiting security updates count too.
+  expect(after.rows.filter(row => row.state === 'fail').map(row => row.check)).toEqual(['firewall', 'osUpdates']);
+});
+
 it.skipIf(process.platform !== 'linux')('keeps ask-mode passive and returns admin recovery for an unread policy', async () => {
   const run = vi.fn(async (command: MachineSetupNativeCommand) => {
     expect(command.executable).toBe('/usr/bin/ss');

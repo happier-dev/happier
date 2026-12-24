@@ -83,15 +83,18 @@ export async function prepareMachineSetupUpdatesPlanV1(params: Readonly<{
     const checkedTools = checks.flatMap(check => check.status === 'fulfilled' && check.value ? [check.value] : []);
     const available = checkedTools.flatMap<MachineRecipeStepV1>(check => check.update ? [check.update] : []);
     const incomplete = checks.some(check => check.status === 'rejected');
-    if (incomplete) {
-      // A failed vendor lookup cannot be presented as a fully checked catalog.
-      observation = { ...observation, status: 'unavailable', reason: 'required_fact_unavailable' };
+    if (observation.status === 'unsupported') {
+      if (incomplete) observation = { ...observation, status: 'unavailable', reason: 'required_fact_unavailable' };
+      else if (checkedTools.length && !observed.candidates) observation = { status: 'satisfied', pendingAll: 0, checkedAt: Date.now() };
     }
-    if (checkedTools.length && !observed.candidates && observation.status === 'unsupported') {
-      observation = { status: 'satisfied', pendingAll: 0, checkedAt: Date.now() };
+    if (incomplete && observation.pendingAll === 0) {
+      // A maker that doesn't answer leaves only its own tool unknown: what the operating system said stands, but
+      // nobody can say that nothing at all is waiting.
+      const { pendingAll: _unknown, ...known } = observation;
+      observation = known;
     }
     if (available.length) {
-      observation = { ...observation, status: incomplete ? 'unavailable' : 'drifted', pendingAll: (observation.pendingAll ?? 0) + available.length };
+      observation = { ...observation, status: 'drifted', pendingAll: (observation.pendingAll ?? 0) + available.length };
       if (params.scope === 'all') steps = [...steps, ...available];
     }
   }

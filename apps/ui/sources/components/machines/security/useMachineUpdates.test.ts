@@ -92,7 +92,16 @@ it('uses the pushed update owner on Security and Updates even when the Security 
   expect(hook.getCurrent().updates).toMatchObject({ status: 'drifted', pendingSecurity: 41, pendingAll: 45, stale: false });
   expect(machineRpc).toHaveBeenCalledTimes(2);
   expect(machineRpc).toHaveBeenLastCalledWith(expect.objectContaining({ payload: expect.objectContaining({ observation: 'settled' }) }));
-  await act(async () => { await hook.getCurrent().refresh(); });
+  let answer!: (result: unknown) => void;
+  machineRpc.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+  const before = Date.now();
+  let refreshed!: Promise<void>;
+  await act(async () => { refreshed = hook.getCurrent().refresh(); });
+  // Check again keeps the last result up while the Machine reads, then says when it read.
+  expect(hook.getCurrent()).toMatchObject({ status: 'ready', checking: true, projection: after });
+  await act(async () => { answer(after); await refreshed; });
+  expect(hook.getCurrent()).toMatchObject({ status: 'ready', checking: false });
+  expect(hook.getCurrent().checkedAt).toBeGreaterThanOrEqual(before);
   expect(machineRpc).toHaveBeenCalledTimes(3);
   expect(machineRpc.mock.lastCall?.[0].payload).not.toHaveProperty('observation');
 });

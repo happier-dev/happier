@@ -1,6 +1,6 @@
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 
-import { classifyManagedProvisionerKind } from '@/components/settings/machines/managed/managedProvisionerKind';
+import { classifyManagedMachineKind } from '@/components/settings/machines/managed/managedProvisionerKind';
 import {
   defineSettingsCollectionAdapter,
   type SettingsCollectionFilter,
@@ -49,11 +49,7 @@ export function readMachinePickerMachineKinds(
   shared: boolean,
   managed: ManagedMachineV1 | undefined,
 ): readonly MachinePickerKind[] {
-  // A managed Machine from a private preset has no launch facts here.
-  const made = managed?.launch
-    ? (classifyManagedProvisionerKind(managed.launch.provider) ??
-      (managed.enrollmentIdentity?.role === 'sandbox' ? 'sandbox' : null))
-    : null;
+  const made = classifyManagedMachineKind(managed);
   const owner: MachinePickerKind = shared ? 'shared' : 'mine';
   return made ? [owner, made] : [owner];
 }

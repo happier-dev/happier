@@ -1,10 +1,11 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { PassThrough, Transform } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 import { expect, vi } from 'vitest';
-import { runMachineSetupNativeCommand } from '@happier-dev/cli-common/machineSetup';
+import { machineStateRootStep, runMachineSetupNativeCommand } from '@happier-dev/cli-common/machineSetup';
+import { RAILPACK_RECIPE_REF_V1 } from '@happier-dev/protocol/machines/setup/machineRecipeReferenceV1';
 import { runMachineSetupEffectInternal } from '@/machines/setup/effectInternal';
 import { MachineEffectInternalRequestSchema, MachineEffectInternalRecordSchema,
   type MachineEffectInternalResult } from '@/machines/setup/effectInternalProtocol';
@@ -33,7 +34,10 @@ export { nativeTerminal, packageOs };
 // all-plan interpreter still execute. No credential or requester owner is mocked.
 vi.mock('node:child_process', async importOriginal => {
   const actual = await importOriginal<typeof import('node:child_process')>();
-  return { ...actual, spawn: (...args: Parameters<typeof actual.spawn>) => {
+  // The fixture's own package tools also answer for their fixed paths, never the computer running the tests.
+  const execFile = new Proxy(actual.execFile, { apply: (target, self, [command, ...rest]) => Reflect.apply(target, self, [
+    packageOs.prefix && (command === '/usr/bin/dpkg' || command === '/usr/bin/dpkg-query') ? basename(command) : command, ...rest]) });
+  return { ...actual, execFile, spawn: (...args: Parameters<typeof actual.spawn>) => {
     const substituted = packageOs.spawnProcess?.(...args);
     if (substituted) return substituted;
     const [command, argv] = args;
@@ -64,6 +68,10 @@ vi.mock('node:fs/promises', async importOriginal => {
     || value.startsWith('/etc/sudoers.d/') || packageOs.sudoersDirectory !== ''
       && (value === packageOs.sudoersDirectory || value.startsWith(`${packageOs.sudoersDirectory}/`)));
   return { ...redirected, async lstat(path: Parameters<typeof actual.lstat>[0], options?: Parameters<typeof actual.lstat>[1]) {
+    // Railpack is installed per computer, outside any Home: the fixture's computer has none.
+    if (packageOs.prefix && String(path).startsWith(join(machineStateRootStep.path, RAILPACK_RECIPE_REF_V1.recipeId))) {
+      return actual.lstat(join(packageOs.prefix, 'railpack'), options);
+    }
     if (path === '/run/tailscale/tailscaled.sock' && packageOs.tailscaleSocketPath) {
       return actual.lstat(packageOs.tailscaleSocketPath, options);
     }
@@ -166,28 +174,32 @@ export async function createNativeSoftwareOsFixture(options: Readonly<{
     await writeFile(statePath, JSON.stringify({ installed: initiallyPresent, installFails: options.installFails ?? false,
       version: initiallyPresent ? '0.5' : null, effects: [] }));
     // These third-party executables can mutate only this fixture's state file.
-    for (const command of ['brew', 'id', 'dpkg', 'dpkg-query', 'apt-get', 'apt-cache', 'lslocks', 'sudo', 'visudo', 'python3', 'test']) {
+    for (const command of ['brew', 'id', 'dpkg', 'dpkg-query', 'apt-get', 'apt-cache', 'lslocks', 'sudo', 'visudo', 'test']) {
       const program = `#!${process.execPath}\n`
-        + `import { readFileSync, writeFileSync } from 'node:fs';\n`
+        + `import { readFileSync, renameSync, writeFileSync } from 'node:fs';\n`
         + `const command = ${JSON.stringify(command)}, args = process.argv.slice(2), statePath = ${JSON.stringify(statePath)};\n`
         + `const state = JSON.parse(readFileSync(statePath, 'utf8'));\n`
         + `const out = value => process.stdout.write(value);\n`
+        // Commands of one check run side by side, so none may read a half-written state.
+        + `const save = () => { const next = statePath + '.' + process.pid; writeFileSync(next, JSON.stringify(state)); renameSync(next, statePath); };\n`
         + `if (command === 'id') out(['-un', '-gn', '-Gn'].includes(args[0]) ? 'happier\\n' : '1001\\n');\n`
         + `else if (command === 'sudo' && args.join(' ') === '-n -u root true') {}\n`
         + `else if (command === 'visudo' && args.length === 2 && args[0] === '-cf' && args[1].startsWith(${JSON.stringify(sudoersDirectory + '/.happier-setup-')})) { readFileSync(args[1], 'utf8'); out('parsed OK\\n'); }\n`
         + `else if (command === 'brew' && args[0] === '--version') out('Homebrew 4.4.0\\n');\n`
         + `else if (command === 'brew' && args[0] === '--prefix') out(${JSON.stringify(prefix + '\n')});\n`
         + `else if (command === 'brew' && args[0] === 'info') out(JSON.stringify({ formulae: [{ name: 'jq', full_name: 'jq', installed: state.installed ? [{ version: state.version }] : [], versions: { stable: '1.0' }, revision: 0 }], casks: [] }));\n`
-        + `else if (command === 'dpkg' && JSON.stringify(args) === JSON.stringify(['--remove', '--', 'jq'])) { state.installed = false; state.version = null; state.effects.push('dpkg:remove'); writeFileSync(statePath, JSON.stringify(state)); }\n`
+        + `else if (command === 'dpkg' && JSON.stringify(args) === JSON.stringify(['--remove', '--', 'jq'])) { state.installed = false; state.version = null; state.effects.push('dpkg:remove'); save(); }\n`
         + `else if (command === 'dpkg' && args[0] === '--print-architecture') out('amd64\\n');\n`
+        + `else if (command === 'dpkg-query' && args.includes('coder')) process.exitCode = 1;\n`
         + `else if (command === 'dpkg-query') { if (${JSON.stringify(options.unprivilegedPackageFactUnavailable === 'presence')} && process.env.HAPPIER_FIXTURE_NATIVE_ROOT !== '1' && state.version !== '1.0') process.exitCode = 2; else if (!state.installed) { if (args.some(arg => !arg.startsWith('-'))) process.exitCode = 1; } else out('jq\\tinstall ok installed\\t' + state.version + '\\tamd64\\n'); }\n`
         + `else if (command === 'lslocks') { if (${JSON.stringify(options.unprivilegedPackageFactUnavailable === 'locks')} && process.env.HAPPIER_FIXTURE_NATIVE_ROOT !== '1') process.exitCode = 2; else out('{"locks":[]}'); }\n`
-        + `else if (command === 'python3') { state.updatesChecks = (state.updatesChecks ?? 0) + 1; writeFileSync(statePath, JSON.stringify(state)); out(JSON.stringify({ architecture: 'amd64', packages: state.installed ? [] : [{ name: 'jq', version: '1.0', architecture: 'amd64', security: true }] })); }\n`
+        + `else if (command === 'apt-get' && args[0] === '-s') { state.updatesChecks = (state.updatesChecks ?? 0) + 1; save(); out(state.installed ? '0 upgraded, \\n' : '1 upgraded, \\nInst jq [0.5] (1.0 Debian-Security:12/stable-security [amd64])\\n'); }\n`
+        + `else if (command === 'apt-cache' && args.length === 1) out(' 500 http://deb.example.org/debian bookworm/main amd64 Packages\\n');\n`
         + `else if (command === 'test' && args.join(' ') === '-e /var/run/reboot-required') { process.exitCode = 1; }\n`
         + `else if (command === 'apt-cache' && args[0] === 'policy') out('jq:\\n  Candidate: 1.0\\n     1.0 500\\n');\n`
         + `else if (command === 'apt-cache' && args[0] === 'show') out('Package: jq\\nVersion: 1.0\\nArchitecture: amd64\\n');\n`
         + `else if (command === 'apt-get' && args[0] === '--version') out('apt 2.6\\n');\n`
-        + `else if (command === 'apt-get' && JSON.stringify(args) === JSON.stringify(['install', '--yes', '--no-install-recommends', '--no-remove', '--allow-downgrades', '--', 'jq=1.0']) && process.env.DEBIAN_FRONTEND === 'noninteractive' || command === 'brew' && args[0] === 'install') { if (state.installFails) process.exitCode = 1; else { state.installed = true; state.version = '1.0'; state.effects.push(command); writeFileSync(statePath, JSON.stringify(state)); } }\n`
+        + `else if (command === 'apt-get' && JSON.stringify(args) === JSON.stringify(['install', '--yes', '--no-install-recommends', '--no-remove', '--allow-downgrades', '--', 'jq=1.0']) && process.env.DEBIAN_FRONTEND === 'noninteractive' || command === 'brew' && args[0] === 'install') { if (state.installFails) process.exitCode = 1; else { state.installed = true; state.version = '1.0'; state.effects.push(command); save(); } }\n`
         + `else { process.stderr.write('Unexpected native fixture request'); process.exitCode = 2; }\n`;
       await writeFile(join(bin, command), program.replaceAll('jq', packageName), { mode: 0o755 });
     }

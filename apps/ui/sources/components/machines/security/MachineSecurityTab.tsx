@@ -27,6 +27,7 @@ import { useMachineIsolationSummary } from '@/components/machines/security/isola
 import { useMachineIsolationPolicy } from '@/hooks/machine/useMachineIsolationPolicy';
 import type { MachineIsolationWorkKind } from '@/components/machines/security/isolation/machineIsolationChoices';
 import { MachineApprovalProfileSection } from '@/components/machines/security/MachineApprovalProfileSection';
+import { readHappierFirewallFix } from '@/components/settings/machines/managed/managedProvisionerKind';
 import { MachineAgentReachSection } from '@/components/machines/security/MachineAgentReachSection';
 import { MachineAccessClassSection } from '@/components/machines/security/MachineAccessClassSection';
 import { MachineMaintenanceSection } from '@/components/machines/security/MachineMaintenanceSection';
@@ -48,7 +49,7 @@ type SecurityPage = 'network' | 'sharing' | 'isolation';
  * that owns it; this tab only places them and leads back.
  */
 export function MachineSecurityTab(props: MachinePageTabBodyProps) {
-  const { target, refreshKey } = useMachinePageState();
+  const { target, managedEnrolled, refreshKey } = useMachinePageState();
   const machine = target.machine;
   const page: SecurityPage | undefined =
     props.params.id === 'security' ? props.params.page : undefined;
@@ -169,7 +170,7 @@ export function MachineSecurityTab(props: MachinePageTabBodyProps) {
         }}
         renderGrade={gradeView ? (fix) => (
           <MachineSecurityGradeSummary view={gradeView} machineName={machineName} machineId={props.machineId} fix={fix} updates={security.updates.observation}
-            administratorCheck={administratorCheck} />
+            administratorCheck={administratorCheck} firewallFix={readHappierFirewallFix(machine, managedEnrolled.machine)} />
         ) : undefined}
         reach={
           <>

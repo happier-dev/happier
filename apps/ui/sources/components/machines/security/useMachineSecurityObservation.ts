@@ -75,7 +75,8 @@ export function useMachineSecurityObservation(input: SecurityObservationInput) {
     : failure ? 'failed'
     : updates.read.kind === 'settled' ? 'unsupported' : 'reading';
   return {
-    projection: shown, updates: { ...updates, projection: shown, refresh: explicitRefresh }, status, failure,
+    projection: shown, checking: updates.refreshing,
+    checkedAt: administratorCheck.projection ? administratorCheck.checkedAt : updates.checkedAt, updates: { ...updates, projection: shown, refresh: explicitRefresh }, status, failure,
     refresh: explicitRefresh, administratorCheck,
   };
 }
@@ -94,6 +95,7 @@ function useMachineSecurityAdministratorCheck(input: SecurityObservationInput) {
     scope: NonNullable<typeof scope>;
     state: MachineSecurityAdministratorCheckState;
     projection: MachineSecurityInspectResultV1 | null;
+    checkedAt?: number;
   }> | null>(null);
   const current = record?.scope === scope ? record : null;
   const state = current?.state ?? { kind: 'idle' as const };
@@ -110,7 +112,8 @@ function useMachineSecurityAdministratorCheck(input: SecurityObservationInput) {
         expectedAccountId: bound.scope.accountId, actionRequestId: requestId, signal }), () => {});
     if (!settled) return;
     const finish = (state: MachineSecurityAdministratorCheckState, projection?: MachineSecurityInspectResultV1) =>
-      setRecord(previous => previous?.scope === scope ? { ...previous, state, projection: projection ?? previous.projection } : previous);
+      setRecord(previous => previous?.scope === scope ? { ...previous, state,
+        ...(projection ? { projection, checkedAt: Date.now() } : {}) } : previous);
     if (!settled.ok) {
       const declined = settled.errorCode === 'cancelled' || settled.errorCode === 'approval_canceled'
         || settled.errorCode === 'approval_declined';
@@ -129,5 +132,6 @@ function useMachineSecurityAdministratorCheck(input: SecurityObservationInput) {
     machineId: input.machineId, actionId: MACHINE_SETUP_PLAN_ACTION_ID_V1, lifetime, requestId: state.requestId,
   } : undefined);
   const clear = React.useCallback(() => setRecord(previous => previous?.projection ? { ...previous, projection: null } : previous), []);
-  return { state, run: check, operation: state.kind === 'checking' ? operation : null, projection: current?.projection ?? null, clear };
+  return { state, run: check, operation: state.kind === 'checking' ? operation : null, projection: current?.projection ?? null,
+    checkedAt: current?.checkedAt ?? null, clear };
 }

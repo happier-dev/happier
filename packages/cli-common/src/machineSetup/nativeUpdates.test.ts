@@ -7,10 +7,18 @@ import { createMachineSetupNativeBackend } from './nativeBackend.js';
 
 const ok = (stdout = '') => ({ code: 0, stdout, stderr: '' });
 const missing = { code: null, stdout: '', stderr: '', errorCode: 'ENOENT' };
-function aptRun(packages: unknown[], rebootCode = 1): NativeRun {
+type Waiting = { name: string; version: string; architecture: string; security: boolean };
+const upgrades = (packages: readonly Waiting[]) => packages.map(pkg => `Inst ${pkg.name} [1.0] (${pkg.version} `
+    + `Debian:12.9/stable${pkg.security ? ', Debian-Security:12/stable-security' : ''} [${pkg.architecture}])\n`).join('') + `${packages.length} upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\n`;
+const downloadedLists = 'Package files:\n 100 /var/lib/dpkg/status\n     release a=now\n'
+    + ' 500 http://deb.example.org/debian bookworm/main amd64 Packages\n     release v=12.9,o=Debian,a=stable\nPinned packages:\n';
+const simulates = (executable: string, args: readonly string[]) => executable === 'apt-get' && args.includes('-s');
+function aptRun(packages: readonly Waiting[], rebootCode = 1): NativeRun {
     return async (executable, args) => {
+        if (simulates(executable, args)) return ok(upgrades(packages));
         if (executable === 'apt-get') return ok('apt 2.6');
-        if (executable === 'python3') return ok(JSON.stringify({ architecture: 'amd64', packages }));
+        if (executable === 'dpkg') return ok('amd64\n');
+        if (executable === 'apt-cache') return ok(downloadedLists);
         if (executable === 'dpkg-query') return ok();
         if (executable === 'test' && args.join(' ') === '-e /var/run/reboot-required') return { ...ok(), code: rebootCode };
         throw new Error(`Unexpected command ${executable}`);
@@ -48,7 +56,42 @@ function dnf5Run(mode: 'updates' | 'empty' | 'security-failure' | 'reboot-failur
 }
 
 describe('native OS updates', () => {
-    it('starts all three apt observation probes before candidate inspection returns', async () => {
+    // Recorded on Ubuntu 26.04 (apt 3.2) on 2026-12-24. python-apt listed the same three updates there; the new kernel
+    // packages an update pulls in are not updates themselves.
+    it('counts the updates in a recorded apt-get simulation and leaves new packages out', async () => {
+        const recorded = `Calculating upgrade...
+The following NEW packages will be installed:
+  linux-modules-7.0.0-56-generic
+The following packages will be upgraded:
+  bpftool linux-generic linux-tools-common
+3 upgraded, 1 newly installed, 0 to remove and 0 not upgraded.
+Inst bpftool [7.7.0+7.0.0-48.48] (7.7.0+7.0.0-56.56 Ubuntu:26.04/resolute-updates [amd64])
+Inst linux-modules-7.0.0-56-generic (7.0.0-56.56 Ubuntu:26.04/resolute-updates [amd64]) []
+Inst linux-generic [7.0.0-48.48] (7.0.0-56.56 Ubuntu:26.04/resolute-updates [amd64]) []
+Inst linux-tools-common [7.0.0-48.48] (7.0.0-56.56 Ubuntu:26.04/resolute-updates [all])
+Conf bpftool (7.7.0+7.0.0-56.56 Ubuntu:26.04/resolute-updates [amd64])
+`;
+        const result = await observeNativeUpdates({ platform: 'linux', run: async (executable, args, env) =>
+            simulates(executable, args) ? ok(recorded) : aptRun([])(executable, args, env) });
+        expect(result.candidates?.all).toEqual([
+            { name: 'bpftool', version: '7.7.0+7.0.0-56.56' }, { name: 'linux-generic', version: '7.0.0-56.56' },
+            { name: 'linux-tools-common', version: '7.0.0-56.56' },
+        ]);
+        expect(result.observation).toMatchObject({ pendingAll: 3, pendingSecurity: 0 });
+    });
+
+    // Recorded on a hosted Debian 12 computer without python-apt whose package lists were never downloaded, 2026-12-24.
+    it('says the package lists were never downloaded instead of nothing waiting', async () => {
+        const result = await observeNativeUpdates({ platform: 'linux', run: async (executable, args, env) =>
+            simulates(executable, args) ? ok('Calculating upgrade...\n0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\n')
+                : executable === 'apt-cache' ? ok('Package files:\n 100 /var/lib/dpkg/status\n     release a=now\nPinned packages:\n')
+                    : executable === 'python3' ? { code: 1, stdout: '', stderr: "ModuleNotFoundError: No module named 'apt'" }
+                        : aptRun([])(executable, args, env) });
+        expect(result).toEqual({ observation: { status: 'unavailable', backend: 'apt', reason: 'package_lists_missing',
+            rebootNeeded: false, checkedAt: expect.any(Number) } });
+    });
+
+    it('starts every apt observation probe before candidate inspection returns', async () => {
         let releaseCandidates!: () => void;
         const pendingCandidates = new Promise<void>(resolve => { releaseCandidates = resolve; });
         let signalCandidateStart!: () => void;
@@ -57,7 +100,7 @@ describe('native OS updates', () => {
         const native = aptRun([security]);
         const observation = observeNativeUpdates({ platform: 'linux', run: async (executable, args, env) => {
             if (executable !== 'apt-get') probes.push(executable);
-            if (executable === 'python3') {
+            if (simulates(executable, args)) {
                 signalCandidateStart();
                 await pendingCandidates;
             }
@@ -66,7 +109,7 @@ describe('native OS updates', () => {
 
         try {
             await candidateStarted;
-            expect([...probes].sort()).toEqual(['dpkg-query', 'python3', 'test']);
+            expect([...probes].sort()).toEqual(['apt-cache', 'dpkg', 'dpkg-query', 'test']);
         } finally {
             releaseCandidates();
             await observation;
@@ -167,8 +210,7 @@ describe('native OS updates', () => {
         // Only OS command execution is substituted; update selection, exact review,
         // package observation and Apply/Verify use the real production owners.
         const run: NativeRun = async (executable, args) => {
-            if (executable === 'python3') return ok(JSON.stringify({ architecture: 'amd64',
-                packages: upgrade && curlVersion !== ordinary.version ? [ordinary] : [] }));
+            if (simulates(executable, args)) return ok(upgrade && curlVersion !== ordinary.version ? upgrades([ordinary]) : upgrades([]));
             if (executable === 'dpkg-query') {
                 const rows = [
                     `dracut\tinstall ok ${configured ? 'installed' : 'half-configured'}\t110-11ubuntu0.1\tall\n`,
@@ -181,6 +223,7 @@ describe('native OS updates', () => {
             if (executable === 'apt-get' && args[0] === '--version') return ok('apt 3.2\n');
             if (executable === 'test') return { ...ok(), code: 1 };
             if (executable === 'lslocks') return ok('{"locks":[]}');
+            if (executable === 'apt-cache' && args.length === 1) return ok(downloadedLists);
             if (executable === 'apt-cache') return args[0] === 'policy'
                 ? ok(`Candidate: ${ordinary.version}\n  ${ordinary.version} 500\n`)
                 : ok(`Package: curl\nVersion: ${ordinary.version}\nArchitecture: amd64\n`);
@@ -288,7 +331,7 @@ describe('native OS updates', () => {
         expect(createNativeUpdatesSteps({ scope: 'security', candidates: empty.candidates! })).toEqual([]);
         for (const response of [missing, ok('{"packages":[]}'), ok(JSON.stringify({ architecture: 'amd64', packages: [{ ...security, security: undefined }] }))]) {
             const result = await observeNativeUpdates({ platform: 'linux', run: async (executable, args, env) =>
-                executable === 'python3' ? response : aptRun([])(executable, args, env) });
+                simulates(executable, args) ? response : aptRun([])(executable, args, env) });
             expect(result).toMatchObject({ observation: { status: 'unavailable', backend: 'apt', reason: 'required_fact_unavailable' } });
             expect(result.candidates).toBeUndefined();
             expect(result.observation.pendingAll).toBeUndefined();

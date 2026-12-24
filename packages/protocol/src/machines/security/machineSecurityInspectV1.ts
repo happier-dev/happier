@@ -53,7 +53,7 @@ const unreadReason = () => z.union([
   z.enum(MachineSetupObservationReasonV1Schema.options.filter(reason => reason !== 'required_fact_unavailable')),
   z.enum([
     'ssh_reachability_unobserved', 'private_routes_unobserved', 'firewall_unobserved', 'isolation_unobserved',
-    'ssh_policy_unobserved', 'private_routes_restricted', 'local_admin_api_containment_unavailable',
+    'ssh_policy_unobserved', 'private_routes_restricted', 'public_addresses_not_included', 'local_admin_api_containment_unavailable',
     'updates_unsupported', 'updates_observation_unavailable', 'security_updates_unclassified', 'reboot_status_unreported',
   ]),
 ]);

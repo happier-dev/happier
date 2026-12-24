@@ -4382,8 +4382,8 @@ export async function startDaemon(
               ...previews.map(route => route.kind === 'restricted' ? route : route.audience === 'tailnet' ? { kind: 'gated' as const }
                 : { kind: 'unrestricted' as const, repair: { actionId: LOCAL_SERVICE_PUBLIC_PREVIEW_REVOKE_ACTION_ID_V1, target: route.target } }),
             ],
-            // Home-relayed and off-host routes lack an authoritative local read.
-            coverage: 'unread',
+            // The Home's own and off-host routes are outside this computer's view.
+            coverage: 'local',
           };
         },
         onMachineControlReadinessChange: machineControlReady => {

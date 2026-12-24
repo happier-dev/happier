@@ -1,12 +1,13 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
 import {
   createMachineFixture,
   createMachineMetadataFixture,
 } from '@/dev/testkit/fixtures/machineFixtures';
 import { storage } from '@/sync/domains/state/storageStore';
 
-import { canHomeManageProvider, describeManagedAcquireApprovalLine, readHomeRunnableProviderAccount } from './managedProvisionerKind';
+import { canHomeManageProvider, describeManagedAcquireApprovalLine, readHappierFirewallFix, readHomeRunnableProviderAccount } from './managedProvisionerKind';
 
 const initial = storage.getState();
 afterEach(() => storage.setState(initial, true));
@@ -36,6 +37,24 @@ function limaCreate(
     enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' },
   };
 }
+
+describe("whether Happier's firewall is offered as a Fix", () => {
+  const ref = { homeId: 'home', managedId: 'made' };
+  const made = (pluginId: string, localId: string) => ({ launch: { provider: { pluginId, localId } } });
+  it.each([
+    { name: 'a computer Happier did not make', ref: null, managed: undefined, fix: 'offer' },
+    { name: 'a Hetzner server', ref, managed: made('happier.machine.hetzner', 'hetzner'), fix: 'offer' },
+    { name: 'a DigitalOcean server', ref, managed: made('happier.machine.digitalocean', 'digitalocean'), fix: 'offer' },
+    { name: 'an E2B sandbox', ref, managed: made('happier.machine.e2b', 'e2b'), fix: 'sandbox' },
+    { name: 'a Daytona sandbox', ref, managed: made('happier.machine.daytona', 'daytona'), fix: 'sandbox' },
+    { name: 'a record still loading', ref, managed: undefined, fix: 'unknown' },
+    { name: 'a private preset', ref, managed: {}, fix: 'unknown' },
+    { name: 'a private preset of a server', ref, managed: { enrollmentIdentity: MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 }, fix: 'offer' },
+    { name: 'a provider this app cannot read', ref, managed: made('someone.machine', 'x'), fix: 'unknown' },
+  ])('$name: $fix', ({ ref: managedMachineRef, managed, fix }) => {
+    expect(readHappierFirewallFix({ managedMachineRef }, managed)).toBe(fix);
+  });
+});
 
 describe("a managed Create's fact line", () => {
   it('names the machine that manages the new one once this device can name it', () => {

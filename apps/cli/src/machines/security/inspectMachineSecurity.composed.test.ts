@@ -120,9 +120,9 @@ describe('Machine Security inspection', () => {
     ));
     expect(readOnly.rows).toEqual(held.rows);
     expect(readOnly.updates).not.toHaveProperty('heldPackages');
-    await writeFile(join(bin, 'python3'), `#!/bin/sh
-printf '%s\\n' '{"architecture":"amd64","packages":[{"name":"hello","version":"1.0","architecture":"amd64","security":false}]}'
-`);
+    // apt-get answers its version and the simulated upgrade; nothing else is asked of it here.
+    const aptGet = (simulation: string) => writeFile(join(bin, 'apt-get'), `#!/bin/sh\n[ "$1" = -s ] || { echo apt 2.6; exit 0; }\n${simulation}\n`);
+    await aptGet("printf '1 upgraded, \\nInst hello [0.9] (1.0 Debian:12.9/stable [amd64])\\n'");
     const ordinary = MachineSecurityInspectResultV1Schema.parse(await invoke());
     expect.soft(ordinary.grade).toEqual({ kind: 'incomplete', lowerBand: 'A', upperBand: 'F' });
     expect.soft(ordinary.rows.find(row => row.check === 'osUpdates')).toEqual({
@@ -135,7 +135,7 @@ printf '%s\\n' '{"architecture":"amd64","packages":[{"name":"hello","version":"1
       { check: 'firewall', state: 'unread', reason: 'firewall_unobserved' },
       { check: 'isolation', state: 'unread', reason: 'isolation_unobserved' },
     ]);
-    await writeFile(join(bin, 'python3'), '#!/bin/sh\nexit 1\n');
+    await aptGet('exit 1');
     expect(MachineSecurityInspectResultV1Schema.parse(await invoke())).toMatchObject({
       grade: { kind: 'incomplete', lowerBand: 'A', upperBand: 'F' },
       rows: expect.arrayContaining([{

@@ -18,6 +18,9 @@ describe.runIf(process.platform === 'linux')('reviewed Machine OS update Action'
       // Substitute only the native command boundary; preparation, publication
       // and the Action result consumed by individual and fleet review stay real.
       packageOs.runNative = async command => {
+        if (command.executable === 'apt-get' && command.args[0] === '-s') return outcome === 'empty'
+          ? { code: 0, stdout: '0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\n', stderr: '' }
+          : { code: 1, stdout: '', stderr: '', ...(outcome === 'denied' ? { errorCode: 'EACCES' } : {}) };
         if (command.executable === 'apt-get') return outcome === 'busy' || outcome === 'unsupported'
           ? { code: 1, stdout: '', stderr: '', errorCode: 'ENOENT' }
           : { code: 0, stdout: 'apt 2.6', stderr: '' };
@@ -26,9 +29,6 @@ describe.runIf(process.platform === 'linux')('reviewed Machine OS update Action'
           : command.args[0] === '--version' ? { code: 0, stdout: '4.0', stderr: '' }
           : { code: 200, stdout: '', stderr: '' };
         if (command.executable === 'rpm') return { code: 0, stdout: 'x86_64', stderr: '' };
-        if (command.executable === 'python3') return outcome === 'empty'
-          ? { code: 0, stdout: JSON.stringify({ architecture: 'amd64', packages: [] }), stderr: '' }
-          : { code: 1, stdout: '', stderr: '', ...(outcome === 'denied' ? { errorCode: 'EACCES' } : {}) };
         return null;
       };
       const result = await fixture.machineSetupPlan({
@@ -52,6 +52,37 @@ describe.runIf(process.platform === 'linux')('reviewed Machine OS update Action'
       expect(fixture.rootLaunches).toEqual([]);
     },
   );
+
+  it('keeps what the operating system said when the maker of an installed tool does not answer', async () => {
+    const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt' });
+    let waiting = '0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\n', denied = false;
+    packageOs.runNative = async command => {
+      if (command.executable === '/usr/bin/dpkg-query') return { code: 0, stdout: 'ii  2.24.1', stderr: '' };
+      if (command.executable !== 'apt-get' || command.args[0] !== '-s') return null;
+      return denied ? { code: 1, stdout: '', stderr: '', errorCode: 'EACCES' } : { code: 0, stdout: waiting, stderr: '' };
+    };
+    vi.stubGlobal('fetch', async () => { throw new TypeError('fetch failed'); });
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const review = async (scope: 'security' | 'all') => await fixture.machineSetupPlan({
+      input: MachineSetupPlanInputV1Schema.parse({ homeId: 'srv_home', machineId: fixture.machine.id, mode: 'effects', updates: { scope } }),
+      context: fixture.context('machines.setup.plan'),
+    });
+    const published = () => fixture.machine.daemonState?.setup?.updates;
+
+    const security = MachineSetupPlanResultV1Schema.parse(await review('security'));
+    expect(security.updates).toMatchObject({ plan: { steps: [] },
+      observation: { status: 'satisfied', pendingSecurity: 0, rebootNeeded: false } });
+    // The tool may be outdated, so nobody may read "nothing waiting" out of it.
+    expect(published()).not.toHaveProperty('pendingAll');
+    expect(await review('all')).toMatchObject({ ok: false, errorCode: 'required_fact_unavailable' });
+
+    waiting = '1 upgraded, \nInst hello [0.9] (1.0 Debian:12.9/stable [amd64])\n';
+    await review('all');
+    expect(published()).toMatchObject({ status: 'drifted', pendingAll: 1, pendingSecurity: 0 });
+
+    denied = true;
+    expect(await review('all')).toMatchObject({ ok: false, errorCode: 'needs_admin_to_check' });
+  });
 
   it('returns one exact hold for individual Apply and refuses it as a Fleet upgrade target', async () => {
     const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt' });

@@ -6618,6 +6618,8 @@ export class ApiMachineClient {
                 : agentUse === false ? { kind: 'not_applicable' as const }
                     : isolationStatus?.kind === 'effective' ? { kind: 'effective' as const }
                         : isolationStatus?.kind === 'disabled' || isolationStatus?.kind === 'enable_required'
+                            // The person's saved choice is off: agents run without it, whatever its status publication did.
+                            || agentUse === true && !snapshot.enabled
                             ? { kind: 'ineffective' as const } : undefined;
         return projectMachineSecurity({
             machineId: admission.machineId, canManage, host, isolation,

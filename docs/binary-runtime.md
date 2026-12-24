@@ -2839,7 +2839,10 @@ Updates compares installed Railpack, cloudflared, Coder server, and Chrome
 for Testing versions with stable vendor releases. Older releases appear in the reviewed **All
 updates** plan. Apply rechecks the reviewed release before downloading and
 runs each update under its existing execution user. Vendor updates without
-a security classification do not enter **Security updates**.
+a security classification do not enter **Security updates**. A vendor that does
+not answer leaves only its own tool unknown: the operating system's security
+updates and restart need stay valid, and the total is left out rather than shown
+as nothing waiting.
 
 ### Optional CLI payloads (0.3 development)
 

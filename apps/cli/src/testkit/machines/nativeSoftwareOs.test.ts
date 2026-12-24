@@ -2,6 +2,7 @@ import { createNativeSoftwareOsFixture } from './nativeSoftwareOs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
+import { runMachineSetupNativeCommand } from '@happier-dev/cli-common/machineSetup';
 import { createLinuxMachineVitalsReader } from '@/daemon/vitals/readers/linux';
 import { createDarwinMachineVitalsReader } from '@/daemon/vitals/readers/darwin';
 import { createWindowsMachineVitalsReader } from '@/daemon/vitals/readers/windows';
@@ -17,6 +18,14 @@ it.runIf(process.platform === 'linux')('keeps installed daemon mount ownership i
   expect(result.state).toBe('reporting');
   if (result.state !== 'reporting') throw new Error('Native reader did not consume its OS fixture');
   expect(result.sample.disk).toMatchObject({ reported: true, volumes: [{ mount: fixture.directory }] });
+});
+
+it.runIf(process.platform === 'linux')('answers for installed tools itself, whatever the computer running the tests has', async () => {
+  const fixture = await createNativeSoftwareOsFixture({ manager: 'apt', initiallyPresent: true });
+  onTestFinished(() => fixture.dispose());
+  const read = (name: string) => runMachineSetupNativeCommand({ executable: '/usr/bin/dpkg-query', args: ['--show', name] });
+  expect(await read('jq')).toMatchObject({ code: 0, stdout: 'jq\tinstall ok installed\t0.5\tamd64\n' });
+  expect(await read('coder')).toMatchObject({ code: 1 });
 });
 
 it.runIf(process.platform === 'linux').each(['darwin', 'win32'] as const)(

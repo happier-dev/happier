@@ -23,6 +23,14 @@ describe('Machine Security rubric', () => {
     ]);
   });
 
+  it('names why the operating system was not read when only an outdated tool is known', () => {
+    const result = MachineSecurityInspectResultV1Schema.parse(projectMachineSecurity({
+      ...safeInputs, updates: { status: 'drifted', reason: 'needs_admin_to_check', pendingAll: 1 },
+    }));
+    expect(result.rows.find(row => row.check === 'osUpdates')).toMatchObject({
+      state: 'unread', reason: 'needs_admin_to_check', recovery: { actionId: 'machines.setup.adminAccess.set' } });
+  });
+
   it('passes a Home-gated loopback share', () => {
     const result = MachineSecurityInspectResultV1Schema.parse(projectMachineSecurity(safeInputs));
     expect(result.grade).toEqual({ kind: 'graded', band: 'A' });
@@ -57,6 +65,29 @@ describe('Machine Security rubric', () => {
       ...repairs.map(repair => ({ check: 'privateExposure', state: 'fail', risk: 'direct', repair })),
       { check: 'privateExposure', state: 'unread', reason: 'private_routes_restricted' },
     ]);
+  });
+
+  it('grades what this computer can read and names the public addresses it leaves out', () => {
+    const local = { ...safeInputs, privateRoutes: { coverage: 'local', routes: [] } } as const;
+    const result = MachineSecurityInspectResultV1Schema.parse(projectMachineSecurity(local));
+    expect(result.grade).toEqual({ kind: 'graded', band: 'A' });
+    expect(result.rows).toContainEqual({ check: 'privateExposure', state: 'unread', reason: 'public_addresses_not_included' });
+    // A read that failed, or services outside the requester's access, still hold the grade back.
+    for (const privateRoutes of [undefined, { coverage: 'local' as const, routes: [{ kind: 'restricted' as const }] }]) {
+      expect(projectMachineSecurity({ ...local, privateRoutes }).grade).toEqual({ kind: 'incomplete', lowerBand: 'A', upperBand: 'F' });
+    }
+    // An open private service this computer does see still counts.
+    expect(projectMachineSecurity({ ...local, privateRoutes: { coverage: 'local', routes: [{ kind: 'unrestricted' }] } }).grade)
+      .toEqual({ kind: 'graded', band: 'F' });
+  });
+
+  it('names missing package lists and still reads the restart', () => {
+    const result = MachineSecurityInspectResultV1Schema.parse(projectMachineSecurity({ ...safeInputs,
+      updates: { status: 'unavailable', reason: 'package_lists_missing', rebootNeeded: false } }));
+    expect(result.rows).toEqual(expect.arrayContaining([
+      expect.objectContaining({ check: 'osUpdates', state: 'unread', reason: 'package_lists_missing' }),
+      { check: 'rebootRequired', state: 'pass', evidence: { rebootNeeded: false } },
+    ]));
   });
 
   it('counts root and password as one family and offers admin review only to Manage', () => {

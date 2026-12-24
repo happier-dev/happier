@@ -19,11 +19,13 @@ import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { SkeletonTitle } from '@/components/ui/lists/SkeletonRows';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { StatusDot } from '@/components/ui/status/StatusDot';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { t } from '@/text';
+import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 type Result = MachineSecurityInspectResultV1;
@@ -38,7 +40,7 @@ export type MachineSecurityGradeView =
   | Readonly<{ kind: 'reading' }>
   | Readonly<{ kind: 'offline' }>
   | Readonly<{ kind: 'failed'; message: string; onRetry: () => void }>
-  | Readonly<{ kind: 'ready'; result: Result; gradeStale?: boolean }>;
+  | Readonly<{ kind: 'ready'; result: Result; gradeStale?: boolean; checkedAt?: number | null }>;
 
 /**
  * Check as administrator (P20-R05): the one control that reads the protected facts, in its own operation. Its
@@ -60,13 +62,16 @@ export function machineSecurityGradeView(
     status: 'reading' | 'offline' | 'failed' | 'ready' | 'unsupported';
     projection: Result | null;
     failure: unknown;
+    /** When the Machine was last read for this result. */
+    checkedAt?: number | null;
     refresh: () => Promise<void> | void;
     updates?: Readonly<{ observation: MachineUpdatesObservation | null }>;
   }>,
   options?: Readonly<{ machineId?: string; canManage?: boolean }>,
 ): MachineSecurityGradeView {
   if (security.status === 'ready' && security.projection) {
-    if (security.updates === undefined) return { kind: 'ready', result: security.projection };
+    const { checkedAt } = security;
+    if (security.updates === undefined) return { kind: 'ready', result: security.projection, checkedAt };
     const projectedRows = security.projection.rows.map((row) =>
       projectOsUpdatesRowWithLiveUpdates(row, security.updates!.observation, {
         machineId: options?.machineId,
@@ -78,6 +83,7 @@ export function machineSecurityGradeView(
       kind: 'ready',
       result: { ...security.projection, rows: projectedRows },
       gradeStale,
+      checkedAt,
     };
   }
   if (security.status === 'offline') return { kind: 'offline' };
@@ -122,6 +128,8 @@ export function MachineSecurityGradeSummary(
     /** Live package counts belong to the pushed setup observation, not the grade's RPC snapshot. */
     updates: MachineUpdatesObservation | null;
     administratorCheck?: MachineSecurityAdministratorCheckControl;
+    /** Whether Happier's firewall is a Fix on this machine (`readHappierFirewallFix`). */
+    firewallFix?: 'offer' | 'sandbox' | 'unknown';
   }>,
 ): React.ReactElement {
   const { view } = props;
@@ -150,11 +158,6 @@ export function MachineSecurityGradeSummary(
   const adminCheck = props.administratorCheck && props.fix.canFix
     && projectedRows.some((row) => row.state === 'unread' && ADMIN_REASONS.has(row.reason))
     ? props.administratorCheck : null;
-  // A gap several checks share (Happier hasn't read them yet) is said once by its section, with the read that settles
-  // it; a section that already offers Check as administrator keeps each row's own words (review N7).
-  const unobserved = adminCheck ? 0
-    : projectedRows.filter((row) => row.state === 'unread' && UNOBSERVED_REASONS.has(row.reason)).length;
-  const recheck = unobserved > 0 && props.fix.canRecheck;
   return (
     <>
       <GradeCard
@@ -164,6 +167,7 @@ export function MachineSecurityGradeSummary(
         rows={visible}
         updates={props.updates}
         gradeStale={gradeStale}
+        recheck={props.fix}
       />
       {SECTION_ORDER.map((state) => {
         const rows = projectedRows.filter((row) => row.state === state);
@@ -174,18 +178,6 @@ export function MachineSecurityGradeSummary(
             testID={`machine-security-grade-${state}`}
             title={t(SECTION_TITLE[state])}
             titleAccessory={<SectionCount count={rows.length} />}
-            {...(state === 'unread' && unobserved > 0
-              ? { description: t('machineDetailPage.security.grade.notCheckedUnread', { count: unobserved }) } : {})}
-            {...(state === 'unread' && recheck ? { action: (
-              <RoundButton
-                testID="machine-security-grade-check-again"
-                size="small"
-                display="secondary"
-                title={t('machineDetailPage.security.checkAgain')}
-                disabled={props.fix.busy}
-                onPress={props.fix.onRecheck}
-              />
-            ) } : {})}
             {...(state === 'unread' && adminCheck ? { action: (
               <RoundButton
                 testID="machine-security-grade-check-administrator"
@@ -211,7 +203,7 @@ export function MachineSecurityGradeSummary(
             ) : null}
             {rows.map((row, index) => (
               <CheckRow key={row.repair ? JSON.stringify(row.repair.target) + row.check : `${row.check}:${index}`}
-                row={row} updates={props.updates} fix={props.fix} saidBySection={unobserved > 0} suffix={row.check === 'privateExposure' && rows[index - 1]?.check === row.check
+                row={row} updates={props.updates} fix={props.fix} firewallFix={props.firewallFix ?? 'offer'} suffix={row.check === 'privateExposure' && rows[index - 1]?.check === row.check
                   ? `-${index}` : ''} />
             ))}
           </ItemGroup>
@@ -222,10 +214,6 @@ export function MachineSecurityGradeSummary(
 }
 
 const ADMIN_REASONS: ReadonlySet<string> = new Set(['needs_admin_to_check', 'admin_access_unavailable']);
-/** Gaps that only mean Happier hasn't read the fact yet; reading the Machine again is what settles them. */
-const UNOBSERVED_REASONS: ReadonlySet<string> = new Set([
-  'ssh_reachability_unobserved', 'private_routes_unobserved', 'firewall_unobserved', 'isolation_unobserved',
-]);
 
 const SECTION_TITLE = {
   fail: 'machineDetailPage.security.grade.toFixTitle',
@@ -254,6 +242,7 @@ function GradeCard(
     rows?: readonly Row[];
     updates?: MachineUpdatesObservation | null;
     gradeStale?: boolean;
+    recheck?: Pick<MachineSecurityFixControls, 'onRecheck' | 'canRecheck' | 'checking' | 'busy'>;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -354,9 +343,15 @@ function GradeCard(
     unread > 0
       ? t('machineDetailPage.security.grade.notChecked', { count: unread })
       : null,
+    state.kind === 'ready' && state.checkedAt != null
+      ? t('machineDetailPage.security.grade.checkedAt', { time: formatAsOfTime(state.checkedAt) })
+      : null,
   ]
     .filter((part): part is string => part !== null)
     .join(' · ');
+  // The grade says what it leaves out: addresses this computer can't see are named, never counted.
+  const localOnly = grade !== null && rows.some((row) => row.state === 'unread' && row.reason === 'public_addresses_not_included');
+  const recheck = props.recheck?.canRecheck ? props.recheck : null;
   const letter = band ?? '?';
   const label = band
     ? t('machineDetailPage.security.grade.gradeLabel', { band })
@@ -414,14 +409,34 @@ function GradeCard(
                 {body}
               </Text>
             ) : null}
-            {rows.length > 0 ? <EvidenceBar rows={rows} /> : null}
-            {counts ? (
-              <Text
-                variant="meta"
-                style={[styles.tabular, { color: theme.colors.text.secondary }]}
-              >
-                {counts}
+            {localOnly ? (
+              <Text variant="body" style={{ color: theme.colors.text.secondary }} testID={`${props.testID}.coverage`}>
+                {t('machineDetailPage.security.grade.publicAddressesNotIncluded')}
               </Text>
+            ) : null}
+            {rows.length > 0 ? <EvidenceBar rows={rows} /> : null}
+            {counts || recheck ? (
+              <View style={styles.countsLine}>
+                {counts ? (
+                  <Text
+                    variant="meta"
+                    style={[styles.counts, { color: theme.colors.text.secondary }]}
+                    testID={`${props.testID}.counts`}
+                  >
+                    {counts}
+                  </Text>
+                ) : null}
+                {/* The one reread for the whole grade: it says it is running here, and its time lands beside it. */}
+                {recheck ? (
+                  <TextLinkButton
+                    testID="machine-security-grade-check-again"
+                    label={t(recheck.checking ? 'machineDetailPage.security.setupRowChecking' : 'machineDetailPage.security.checkAgain')}
+                    size="meta"
+                    disabled={recheck.checking || recheck.busy}
+                    onPress={recheck.onRecheck}
+                  />
+                ) : null}
+              </View>
             ) : null}
           </View>
         </View>
@@ -468,19 +483,18 @@ function EvidenceBar(props: Readonly<{ rows: readonly Row[] }>) {
 
 function CheckRow(
   props: Readonly<{ row: Row; updates: MachineUpdatesObservation | null; fix: MachineSecurityFixControls; suffix: string;
-    /** The section says the not-yet-read gap once and offers the reread, so the row says neither again. */
-    saidBySection: boolean }>,
+    firewallFix: 'offer' | 'sandbox' | 'unknown' }>,
 ) {
   const { theme } = useUnistyles();
   const { row, fix } = props;
+  const firewallFix = row.check === 'firewall' && row.state === 'fail' ? props.firewallFix : 'offer';
   const described = describeCheck(row, props.updates);
-  const copy = props.saidBySection && row.state === 'unread' && UNOBSERVED_REASONS.has(row.reason)
-    ? { ...described, detail: null } : described;
-  const repair = row.state === 'fail' ? row.repair : undefined;
-  // A Not checked row's one action is the projection's recovery: the explicit reread or the Administrator power review.
-  // When the section already offers the reread, the row doesn't offer it again.
-  const recovery = row.state === 'unread'
-    && !(props.saidBySection && row.recovery?.actionId === MACHINE_SECURITY_INSPECT_ACTION_ID_V1) ? row.recovery : undefined;
+  const copy = firewallFix === 'sandbox'
+    ? { ...described, detail: t('machineDetailPage.security.grade.reasons.firewallWouldCutProvider') } : described;
+  const repair = row.state === 'fail' && firewallFix === 'offer' ? row.repair : undefined;
+  // A Not checked row's own action is the Administrator power review; the reread is the grade card's Check again.
+  const recovery = row.state === 'unread' && row.recovery?.actionId !== MACHINE_SECURITY_INSPECT_ACTION_ID_V1
+    ? row.recovery : undefined;
   const glyph =
     row.state === 'fail' ? (
       <StatusDot
@@ -528,16 +542,12 @@ function CheckRow(
             disabled={fix.busy}
             onPress={() => fix.onFix(repair)}
           />
-        ) : recovery && (recovery.actionId === MACHINE_SECURITY_INSPECT_ACTION_ID_V1 ? fix.canRecheck : fix.canFix) ? (
+        ) : recovery && fix.canFix ? (
           <RoundButton
             testID={`machine-security-grade-recover-${row.check}`}
             size="small"
             display="secondary"
-            title={t(
-              recovery.actionId === MACHINE_SECURITY_INSPECT_ACTION_ID_V1
-                ? 'machineDetailPage.security.checkAgain'
-                : 'machineDetailPage.security.grade.recoverAdminAccess',
-            )}
+            title={t('machineDetailPage.security.grade.recoverAdminAccess')}
             disabled={fix.busy}
             onPress={() => fix.onRecover(recovery)}
           />
@@ -573,6 +583,7 @@ const SSH_REASON_KEYS = {
 const PROJECTION_REASON_KEYS = {
   private_routes_unobserved: 'machineDetailPage.security.grade.reasons.privateRoutesUnobserved',
   private_routes_restricted: 'machineDetailPage.security.grade.reasons.privateRoutesRestricted',
+  public_addresses_not_included: 'machineDetailPage.security.grade.reasons.publicAddressesNotIncluded',
   firewall_unobserved: 'machineDetailPage.security.grade.reasons.firewallUnobserved',
   isolation_unobserved: 'machineDetailPage.security.grade.reasons.isolationUnobserved',
   updates_unsupported: 'machineDetailPage.security.grade.reasons.updatesUnsupported',
@@ -591,6 +602,13 @@ function describeUnreadReason(row: UnreadRow): string {
   return Object.hasOwn(PROJECTION_REASON_KEYS, reason)
     ? t(PROJECTION_REASON_KEYS[reason as ProjectionReason])
     : describeMachineSetupReason(reason as MachineSetupObservationReason);
+}
+
+/** What a failure is based on; the title already says the failure itself. */
+function describeFailure(row: Exclude<Row, UnreadRow>): string | null {
+  if (row.check === 'sshRootCredential') return t('machineDetailPage.security.grade.reasons.sshRootLocalSettings');
+  if (row.check === 'sshPassword') return t('machineDetailPage.security.grade.reasons.sshPasswordGuessing');
+  return null;
 }
 
 const INAPPLICABLE_REASON_KEYS = {
@@ -628,7 +646,7 @@ export function describeCheck(
   }
   return {
     title: t(row.state === 'fail' ? `${key}.fail` : `${key}.pass`),
-    detail: null,
+    detail: row.state === 'fail' ? describeFailure(row) : null,
   };
 }
 
@@ -661,5 +679,7 @@ const styles = StyleSheet.create((theme) => ({
     height: theme.space.s6,
     borderRadius: theme.space.s6 / 2,
   },
+  countsLine: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s12 },
+  counts: { flexShrink: 1, fontVariant: ['tabular-nums'] },
   tabular: { fontVariant: ['tabular-nums'] },
 }));

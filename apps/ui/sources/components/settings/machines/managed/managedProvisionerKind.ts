@@ -1,6 +1,6 @@
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import type { ManagedCredentialSelectionV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import type { ManagedCredentialSelectionV1, ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { ManagedAcquireInputV1Schema, resolveManagedAcquireReviewV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { formatManagedAcquireReviewLine, managedAcquireApprovalPresentation } from '@happier-dev/protocol/actions/specs/managedAcquireApproval';
@@ -38,6 +38,29 @@ export function classifyManagedProvisionerKind(provider: PluginContributionIdent
     if (!descriptor) return null;
     if (descriptor.enrollmentRole === 'sandbox') return 'sandbox';
     return descriptor.billing.location === 'cloud' ? 'cloud' : null;
+}
+
+type ManagedMachineKindFacts = Readonly<{
+    launch?: Readonly<{ provider: PluginContributionIdentityV1 }>;
+    enrollmentIdentity?: ManagedMachineV1['enrollmentIdentity'];
+}>;
+
+/** What one made machine is: its provider's declaration, else the role it was enrolled with. A private preset may name neither. */
+export function classifyManagedMachineKind(managed: ManagedMachineKindFacts | undefined): 'sandbox' | 'cloud' | null {
+    return (managed?.launch ? classifyManagedProvisionerKind(managed.launch.provider) : null)
+        ?? (managed?.enrollmentIdentity?.role === 'sandbox' ? 'sandbox' : null);
+}
+
+/**
+ * Whether turning Happier's firewall on is offered as a Fix. A provider runs its sandboxes through a program inside
+ * them, over a connection that firewall could cut; a server of one's own keeps its SSH. `unknown`: Happier made the
+ * machine and this device can't read what it is (yet), so nothing is offered.
+ */
+export function readHappierFirewallFix(machine: Readonly<{ managedMachineRef?: unknown }>,
+    managed: ManagedMachineKindFacts | undefined): 'offer' | 'sandbox' | 'unknown' {
+    if (classifyManagedMachineKind(managed) === 'sandbox') return 'sandbox';
+    if (!managed) return machine.managedMachineRef ? 'unknown' : 'offer';
+    return managed.enrollmentIdentity || managed.launch && readManagedProvisionerDescriptor(managed.launch.provider) ? 'offer' : 'unknown';
 }
 
 /** A sandbox on the person's own computer holds one Session; other machines can share several. */

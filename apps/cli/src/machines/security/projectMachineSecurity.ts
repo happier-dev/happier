@@ -17,7 +17,8 @@ export type MachineSecurityRouteRepair = MachineSecurityRouteRepairV1;
 export type MachineSecurityPrivateRoutes = Readonly<{
   routes: readonly (Readonly<{ kind: 'gated' | 'publicApplication' | 'restricted' }>
     | Readonly<{ kind: 'unrestricted'; repair?: MachineSecurityRouteRepair }>)[];
-  coverage: 'complete' | 'unread';
+  /** `local`: every route this computer can see. The Home's own and off-host ones are outside its view by design. */
+  coverage: 'complete' | 'local';
 }>;
 
 export type MachineSecurityHostObservation = NativeMachineSecurityObservation;
@@ -39,7 +40,8 @@ function band(penalty: number) {
 function grade(observations: readonly Observation[]): Projection['grade'] {
   const families = new Map<string, { minimum: number; maximum: number }>();
   for (const { row, family, minimum, maximum } of observations) {
-    if (row.state === 'inapplicable') continue;
+    // An unread row with no penalty names something the grade leaves out; it is not evidence.
+    if (row.state === 'inapplicable' || row.state === 'unread' && maximum === 0) continue;
     const prior = families.get(family);
     families.set(family, {
       minimum: Math.max(minimum, prior?.minimum ?? 0),
@@ -111,10 +113,13 @@ export function projectMachineSecurity(params: Readonly<{
   };
   const unrestricted = privateRoutes?.routes.flatMap(route => route.kind === 'unrestricted' ? [route] : []) ?? [];
   const restricted = privateRoutes?.routes.some(route => route.kind === 'restricted');
-  const scoped = privateRoutes?.coverage === 'complete' && !restricted;
+  const scoped = privateRoutes !== undefined && !restricted;
   const exposure = unrestricted.map(route => checked('privateExposure', 'privateExposure', 4,
     canManage && route.repair ? { repair: route.repair } : undefined));
-  if (!scoped) exposure.push(unread('privateExposure', 'privateExposure', 4,
+  // What this computer can never see doesn't hold the grade back; its row says it isn't included.
+  if (scoped && privateRoutes.coverage === 'local') {
+    exposure.push(unread('privateExposure', 'privateExposure', 0, 'public_addresses_not_included'));
+  } else if (!scoped) exposure.push(unread('privateExposure', 'privateExposure', 4,
     restricted ? 'private_routes_restricted' : 'private_routes_unobserved'));
   else if (exposure.length === 0) exposure.push(checked('privateExposure', 'privateExposure', 0));
 

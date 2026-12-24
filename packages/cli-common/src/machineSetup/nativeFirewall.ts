@@ -204,9 +204,17 @@ function normalizedIp(address: string): string | null {
 function nativeInputChains(items: readonly unknown[]) {
     return items.flatMap(item => {
         const chain = record(record(item)?.chain);
-        return chain?.hook === 'input' || chain?.type === 'filter'
-            && (chain.hook === 'ingress' || chain.hook === 'prerouting') ? [chain] : [];
+        return (chain?.hook === 'input' || chain?.type === 'filter'
+            && (chain.hook === 'ingress' || chain.hook === 'prerouting')) && !filtersNothing(chain, items) ? [chain] : [];
     });
+}
+/** Debian's own empty `inet filter` table: a foreign chain that accepts and has no rule decides nothing. */
+function filtersNothing(chain: Record<string, unknown>, items: readonly unknown[]): boolean {
+    return !(chain.family === 'inet' && chain.table === 'happier') && chain.policy === 'accept' && typeof chain.name === 'string'
+        && !items.some(item => {
+            const rule = record(record(item)?.rule);
+            return rule?.family === chain.family && rule?.table === chain.table && rule?.chain === chain.name;
+        });
 }
 
 function ownedInputChain(chain: ReturnType<typeof nativeInputChains>[number] | undefined) {
@@ -311,6 +319,32 @@ export function readNativeFirewallSshSources(value: unknown, endpoint: Omit<SshE
         sources.push(source);
     }
     return chain.policy === 'accept' ? [anySource] : [...new Set(sources)];
+}
+
+type NativeOutput = (executable: string, args: readonly string[]) => Promise<string>;
+async function readDefaultRouteInterfaces(output: NativeOutput): Promise<string[]> {
+    const routes = await Promise.all(['-4', '-6'].map(async family => {
+        const value: unknown = JSON.parse(await output('ip', ['-j', family, 'route', 'show', 'default']));
+        if (!Array.isArray(value)) throw new MachineSetupEffectError('required_fact_unavailable');
+        return value.flatMap(raw => {
+            const route = record(raw);
+            const hops = route?.nexthops;
+            const devices = Array.isArray(hops) ? hops.map((hop: unknown) => record(hop)?.dev) : [route?.dev];
+            if (route?.dst !== 'default' || !devices.length || devices.some(device => typeof device !== 'string' || !device)) {
+                throw new MachineSetupEffectError('required_fact_unavailable');
+            }
+            return devices as string[];
+        });
+    }));
+    return [...new Set(routes.flat())];
+}
+const isLinkLocal = (address: string) => address.startsWith('169.254.') || /^fe[89ab][0-9a-f]:/i.test(address);
+/** A computer whose way out has only link-local addresses is reached over its provider's host alone. Happier's
+ * firewall denies every new connection it doesn't know, so there it would cut the provider's: running commands
+ * in the computer, and waking it. */
+function reachedOnlyThroughProvider(externalInterfaces: readonly string[], interfaces: ReturnType<typeof networkInterfaces>): boolean {
+    return externalInterfaces.length > 0 && externalInterfaces.every(name =>
+        interfaces[name]?.length && interfaces[name].every(entry => isLinkLocal(entry.address)));
 }
 
 export function createNativeFirewallBackend(run: NativeRun, recover: NativeRun, signal?: AbortSignal) {
@@ -431,23 +465,14 @@ export function createNativeFirewallBackend(run: NativeRun, recover: NativeRun, 
             const exposures = [...(step.exposures ?? []), ...selectedWorkloads.flatMap(item => item.bindings.map(binding => binding.exposure))];
             privateScopeAvailable = !exposures.some(exposure => exposure.exposure === 'privateNetwork');
             requiredFact = 'kernelRoutes';
-            const routes = await Promise.all(['-4', '-6'].map(async family => {
-                const value: unknown = JSON.parse(await output('ip', ['-j', family, 'route', 'show', 'default']));
-                if (!Array.isArray(value)) throw new MachineSetupEffectError('required_fact_unavailable');
-                return value.flatMap(raw => {
-                    const route = record(raw);
-                    const hops = route?.nexthops;
-                    const devices = Array.isArray(hops) ? hops.map((hop: unknown) => record(hop)?.dev) : [route?.dev];
-                    if (route?.dst !== 'default' || !devices.length || devices.some(device => typeof device !== 'string' || !device)) {
-                        throw new MachineSetupEffectError('required_fact_unavailable');
-                    }
-                    return devices as string[];
-                });
-            }));
-            const externalInterfaces = [...new Set(routes.flat())];
+            const externalInterfaces = await readDefaultRouteInterfaces(output);
             requiredFact = 'kernelInterfaceAddresses';
             const interfaces = networkInterfaces();
             if (externalInterfaces.some(name => !interfaces[name]?.length)) throw new MachineSetupEffectError('required_fact_unavailable');
+            if (state.table === null && reachedOnlyThroughProvider(externalInterfaces, interfaces)) {
+                requiredFact = 'providerConnection';
+                throw new MachineSetupEffectError('required_fact_unavailable');
+            }
             requiredFact = 'privateInterfaces';
             const privateInterfaces: PrivateInterface[] = [];
             for (const exposure of exposures) {
