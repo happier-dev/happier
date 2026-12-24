@@ -1325,6 +1325,14 @@ function resolveCurrentIntentPresenter(
     });
 }
 
+/** The person already decided on these operands in the Review their control was pressed in. */
+function carriesAdmittedReview(input: DispatchPluginSurfaceActionInput): boolean {
+    const context = input.hostAction?.context;
+    return !input.admissionOnly && (readActionOriginSurface(input) ?? 'plugin') === 'ui' && context?.surface === 'ui'
+        && isPresentUserHostInvocation(context)
+        && readHostAdmittedReviewedParentV1(context.hostReviewedChild)?.actionId === ACTION_INVOKE_ACTION_ID_V1;
+}
+
 /**
  * Settles present-user intent for a daemon-target Action before its RPC. The
  * person is asked here, in the UI, exactly when the shared requirement rule
@@ -1354,9 +1362,7 @@ async function settleDaemonActionPresentUserIntent(
     // per-Action default reads those operands rather than a no-input fallback.
     let normalizedInput: unknown = preparedInput?.input ?? (input.admissionOnly ? settledInput : undefined);
     const hostContext = input.hostAction?.context;
-    const isReviewedChild = !input.admissionOnly && invocationSurface === 'ui' && hostContext?.surface === 'ui'
-        && isPresentUserHostInvocation(hostContext)
-        && readHostAdmittedReviewedParentV1(hostContext.hostReviewedChild)?.actionId === ACTION_INVOKE_ACTION_ID_V1;
+    const isReviewedChild = carriesAdmittedReview(input);
     // The receiving daemon owns Environment admission. Skip Machine-RPC schema
     // reads for unpinned Link-carrier or non-reviewed Environment-scoped actions.
     if (projectedAction.approvalScope === 'environment' && !requestedByDaemon && !isReviewedChild) {
@@ -3005,10 +3011,12 @@ async function executeContributedAction(
         if (!serverId || !accountId) return clientActionFailure('plugin_surface_account_action_unavailable');
         try {
             const accountScope = { serverId, accountId };
-            const intent = caller && isDirectActiveMountedUi(input, input.hostAction?.context)
+            // A Review's decision is complete; only an unreviewed own-page press asks whose Account it is.
+            const reviewed = carriesAdmittedReview(input);
+            const intent = reviewed || caller && isDirectActiveMountedUi(input, input.hostAction?.context)
                 ? await settleDaemonActionPresentUserIntent({
                     ...input, contributedAction: { machineId: selectedTarget.machineId, serverId, accountLifetime: lifetime },
-                }, identity, declaredAction, selected.input, undefined, false, accountScope)
+                }, identity, declaredAction, selected.input, undefined, false, reviewed ? undefined : accountScope)
                 : null;
             if (intent && !intent.ok) return intent;
             const stopped = preflightFailure(input);

@@ -1755,6 +1755,7 @@ describe('mounted picker approval through the Account relay to the daemon', () =
         let receivedAuthority: unknown;
         let receivedRequester: unknown;
         let receivedMountedPress: unknown;
+        let receivedConfirmation: unknown;
         const carriedRequests: { requestId: string; reviewDigest: string | undefined; result: unknown }[] = [];
         let boundaryFailure: unknown;
         let dispatches = 0;
@@ -1874,6 +1875,7 @@ describe('mounted picker approval through the Account relay to the daemon', () =
                 receivedCaller = context.invocation.caller;
                 receivedAuthority = context.invocation.authority;
                 receivedMountedPress = context.invocation.mountedHostedUiAction;
+                receivedConfirmation = context.invocation.presentUserConfirmation;
                 if (carriedReview || programmaticAsk) {
                     // The Home fixture opened the actual requester box. Use the
                     // receiving executor with the test host's signing boundary.
@@ -2254,6 +2256,8 @@ describe('mounted picker approval through the Account relay to the daemon', () =
                 ? { settledStatus: change === 'raw-host' ? 'idle' : 'success', effects: 1, secondArtifacts: 0 }
                 : { settledStatus: rawHost ? 'idle' : 'error', effects: 0, secondArtifacts: 0 });
             expect({ confirmations, execution: settledExecution }).toMatchObject({ confirmations: rawHost || mountedReview ? 0 : 1 });
+            // Without the reviewed decision the serving Machine asks the person again.
+            if (mountedReview) expect(receivedConfirmation).toMatchObject({ inputDigest: expect.any(String) });
             if (rawHost || isControl) {
                 expect(receivedCaller).toEqual({ kind: 'host' });
                 expect(receivedAuthority).toBe('present_user');
