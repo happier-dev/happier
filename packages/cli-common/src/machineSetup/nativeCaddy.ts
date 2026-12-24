@@ -254,6 +254,12 @@ function object(value: unknown): Record<string, unknown> | undefined {
 function privateProviderId(network: MachinePrivateNetworkObservationV1): string {
     return 'kind' in network.provider ? network.provider.id : buildQualifiedPluginContributionKey(network.provider);
 }
+/** Every joined network answers and none has this address any more. A network that is
+ * down or not listed may come back with it, so then the address still counts. */
+function hasLeftPrivateAddress(address: string, networks: readonly MachinePrivateNetworkObservationV1[]): boolean {
+    return networks.length > 0 && networks.every(network => network.state === 'ready' && network.addresses.length > 0
+        && !network.addresses.includes(address));
+}
 function nativeDocker(input: ContainerInput, options: NativeOptions) {
     return (args: readonly string[], inputBytes?: Uint8Array) => {
         options.signal?.throwIfAborted();
@@ -331,8 +337,8 @@ function parseOwnedCaddyContainer(raw: unknown): OwnedContainer | Readonly<{
     const nativeNetwork = object(state?.NetworkSettings), networks = object(nativeNetwork?.Networks);
     if (!state || typeof state.Id !== 'string' || typeof state.Name !== 'string' || !state.Name.startsWith('/') || state.Name.length === 1
         || !config || !host || !status || typeof status.Running !== 'boolean' || !networks) return caddyFactUnavailable('caddyContainer');
-    if (object(config.Labels)?.[ownerLabel] !== ownerValue || config.Image !== nativeCaddyImage
-        || JSON.stringify(config.Cmd) !== JSON.stringify(command)
+    // The label says whose it is. Its image only says which Happier version started it.
+    if (object(config.Labels)?.[ownerLabel] !== ownerValue || JSON.stringify(config.Cmd) !== JSON.stringify(command)
         || object(host.RestartPolicy)?.Name !== 'unless-stopped' || Array.isArray(host.Binds) && host.Binds.length > 0
         || !Array.isArray(host.Mounts)) return { status: 'unavailable', reason: 'foreign_effect_conflict' };
     return { status: 'observed', containerId: state.Id, containerName: state.Name.slice(1), config, host,
@@ -507,6 +513,7 @@ export async function observeNativeCaddyFirewallBindings(input: ContainerInput &
                 const { id: requirementId, ...declaration } = requirement;
                 exposures.push({ ...declaration, ...endpoint, requirementId });
             } else {
+                if (hasLeftPrivateAddress(endpoint.hostAddress, input.privateNetworks)) continue;
                 const { id: requirementId, ...declaration } = requirement;
                 const networks = input.privateNetworks.filter(network => network.state === 'ready'
                     && network.addresses.includes(endpoint.hostAddress));
@@ -756,8 +763,17 @@ async function ensurePublicCaddyConfig(input: NativeCaddySetupInput, host: Recor
     return true;
 }
 
-function canReconfigurePorts(container: OwnedContainer, input: NativeCaddySetupInput): boolean {
-    const actual = container.host.PortBindings;
+function withoutPrivatePort(actual: unknown, input: Pick<NativeCaddySetupInput, 'originPort'>): unknown {
+    const ports = object(actual);
+    return ports && Object.fromEntries(Object.entries(ports).filter(([key]) => key !== `${input.originPort}/tcp`));
+}
+
+function canReconfigurePorts(container: OwnedContainer, input: NativeCaddySetupInput, privateNetworks: readonly MachinePrivateNetworkObservationV1[]): boolean {
+    const published = container.host.PortBindings;
+    const left = input.privateBinding && publishedEndpoints(published)?.some(endpoint =>
+        endpoint.containerPort === input.originPort && hasLeftPrivateAddress(endpoint.hostAddress, privateNetworks));
+    // Nobody reaches a Domain at an address this computer has left, so the new one takes its place.
+    const actual = left ? withoutPrivatePort(published, input) : published;
     // A failed first public start has never served routes. Its exact owned
     // profile can become private without stopping a live public Domain.
     if (container.created && !container.running && !input.publicBindings?.length
@@ -784,6 +800,8 @@ export async function ensureNativeCaddyContainer(input: NativeCaddySetupInput, o
     setupResult: MachineSetupApplyResultV1;
     /** Settle the admitted firewall declaration before any container mutation. */
     settleBindings?: () => Promise<void>;
+    /** The networks this computer has joined, to tell a changed private address from another network. */
+    privateNetworks?: readonly MachinePrivateNetworkObservationV1[];
     run?: (command: MachineSetupNativeCommand) => Promise<MachineSetupNativeCommandResult>; signal?: AbortSignal;
 }>): Promise<NativeCaddyContainerResult> {
     options.signal?.throwIfAborted();
@@ -830,8 +848,10 @@ export async function ensureNativeCaddyContainer(input: NativeCaddySetupInput, o
                 return mount?.Type === 'bind' && mount.Source === expected.source && mount.Target === expected.target
                     && (mount.ReadOnly ?? false) === expected.readOnly;
             }))) return unavailable('foreign_effect_conflict');
-        const bindingsMatch = matchingPorts(host.PortBindings, portBindings(exposures));
-        if (!bindingsMatch && !canReconfigurePorts(container, input)) return unavailable('foreign_effect_conflict');
+        // Without a private network to ask for, a private port that is there stays as it is.
+        const bindingsMatch = matchingPorts(privateBinding || host.PortBindings === null ? host.PortBindings
+            : withoutPrivatePort(host.PortBindings, input), portBindings(exposures));
+        if (!bindingsMatch && !canReconfigurePorts(container, input, options.privateNetworks ?? [])) return unavailable('foreign_effect_conflict');
         id = container.containerId;
         running = container.running;
         networks = container.networks;
@@ -854,6 +874,11 @@ export async function ensureNativeCaddyContainer(input: NativeCaddySetupInput, o
             // A deleted primary network prevents even an attached replacement
             // network from starting this container. Retain its durable mounts
             // and surviving attachments through the existing owned transition.
+            // The current image is here before the running one goes away.
+            if (config.Image !== nativeCaddyImage && (await run(['image', 'inspect', '--format', '{{.Id}}', nativeCaddyImage])).code !== 0) {
+                const pulled = await run(['image', 'pull', '--quiet', nativeCaddyImage]);
+                if (pulled.code !== 0) return caddyEffectFailed('create', pulled);
+            }
             if (running) {
                 const stopped = await run(['container', 'stop', '--', id]);
                 if (stopped.code !== 0) return caddyEffectFailed('stop', stopped);

@@ -831,7 +831,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                         if (!applied) return refuse('outcome_unknown');
                         if ((input.privateBinding || input.publicBindings?.length) && !setup.settleCaddyFirewall) return refuse('private_scope_unenforceable');
                         const setupResult = applied;
-                        const result = await machineNativeEffectAdmission.runStage(native, () => ensureNativeCaddyContainer(input, { run, signal, setupResult,
+                        const result = await machineNativeEffectAdmission.runStage(native, () => ensureNativeCaddyContainer(input, { run, signal, setupResult, privateNetworks: request.privateNetworks,
                             settleBindings: async () => {
                                 // This address names the ports it is about to serve; what others serve is observed.
                                 if (input.privateBinding || input.publicBindings?.length) await setup.settleCaddyFirewall!({ machineId: host.machineId, installationId,

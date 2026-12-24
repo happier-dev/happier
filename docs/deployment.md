@@ -6121,6 +6121,13 @@ publications from a running or previously exited public container, or changing
 custom port bindings, requires separate reconciliation. A ready Caddy can serve
 a private origin while retaining its existing public routes and publications.
 
+In 0.3 development, Happier recognises its Caddy by the label it wrote, not by
+image or address. An earlier image keeps running; when the container has to be
+recreated for another reason, the current image is fetched before the old one
+stops. A changed private address replaces the old publication once every joined
+network answers and none has the old address. While a network is down or missing,
+its publication stays.
+
 The development prepared-content continuation lets the accepted add controller
 commit private tunnel adoption and owned-DNS coordinates before its first native
 dispatch. `createOwnServerDomainContentWriter` prepares the body with the existing

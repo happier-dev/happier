@@ -741,7 +741,7 @@ it.each(['missing', 'unknown', 'ambiguous', 'unscoped'] as const)('refuses %s pr
 
 it.each(['foreign', 'unknownPublication', 'malformedPublication', 'missingPublications'] as const)('refuses %s Caddy configuration without claiming an empty permit set', async failure => {
     const f = existingCaddyBindingsFixture();
-    if (failure === 'foreign') f.container.Config.Image = 'foreign-image';
+    if (failure === 'foreign') f.container.Config.Labels = { 'dev.happier.machine-setup.recipe': 'another@1' };
     if (failure === 'unknownPublication') f.container.HostConfig.PortBindings['9000/udp'] = [{ HostIp: '0.0.0.0', HostPort: '9000' }];
     if (failure === 'malformedPublication') f.container.HostConfig.PortBindings['443/tcp'] = [{ HostIp: 'invalid', HostPort: '443' }];
     if (failure === 'missingPublications') Reflect.deleteProperty(f.container.HostConfig, 'PortBindings');
@@ -911,7 +911,7 @@ it.each(['foreign-container', 'disconnect-denied'] as const)('retains attachment
     await ensureNativeCaddyContainer(f.input, f.options());
     const retained = f.readContainer();
     retained.NetworkSettings.Networks = { app: { NetworkID: 'retired-network' } };
-    if (refusal === 'foreign-container') retained.Config.Image = 'foreign-image';
+    if (refusal === 'foreign-container') retained.Config.Labels = {};
     expect(await disconnectNativeCaddyNetworks({ dockerHost: f.input.dockerHost, networkIds: ['retired-network'] }, {
         run: command => command.args.includes('disconnect')
             ? Promise.resolve({ code: 1, stdout: '', stderr: 'private-docker-output' }) : f.run(command),
@@ -1226,6 +1226,84 @@ it('publishes the selected IPv6 address literally and restores a stopped owned c
     expect(await ensureNativeCaddyContainer(input, f.options())).toMatchObject({ status: 'ready' });
     expect(f.commands.filter(command => command.args[3] === 'create')).toHaveLength(1);
     expect(f.readContainer().State.Running).toBe(true);
+});
+
+it.skipIf(process.platform === 'win32')('keeps an owned Caddy that an earlier Happier version started from another image', async () => {
+    const f = await fixture(false); await f.setup();
+    expect(await ensureNativeCaddyContainer(f.input, f.options())).toMatchObject({ status: 'ready' });
+    const retained = f.readContainer(), before = f.commands.length;
+    retained.Config.Image = 'docker.io/library/caddy@sha256:earlier';
+    expect(await ensureNativeCaddyContainer(f.input, f.options())).toMatchObject({ status: 'ready' });
+    expect(await observeNativeCaddyContainer(f.input, { run: f.run })).toMatchObject({ status: 'ready' });
+    expect(f.readContainer()).toBe(retained);
+    expect(f.commands.slice(before).every(command => ['ls', 'inspect'].includes(command.args[3]!))).toBe(true);
+});
+
+it.skipIf(process.platform === 'win32').each(['pulled', 'refused'] as const)('gets the current image before it takes an owned Caddy with an earlier one away: %s', async outcome => {
+    const f = await fixture(false); await f.setup();
+    expect(await ensureNativeCaddyContainer(f.input, f.options())).toMatchObject({ status: 'ready' });
+    const retained = f.readContainer(), stoppedWhenPulled: boolean[] = [];
+    retained.Config.Image = 'docker.io/library/caddy@sha256:earlier';
+    retained.HostConfig.NetworkMode = 'deleted-app_default';
+    const result = await ensureNativeCaddyContainer(f.input, { ...f.options(), run: async command => {
+        const args = command.args.slice(2);
+        if (args[0] === 'image' && args[1] === 'inspect') return { code: 1, stdout: '', stderr: 'No such image' };
+        if (args[0] === 'image' && args[1] === 'pull') {
+            stoppedWhenPulled.push(f.readContainer() !== retained || !retained.State.Running);
+            return outcome === 'pulled' ? ok() : { code: 1, stdout: '', stderr: 'registry unavailable' };
+        }
+        return f.run(command);
+    } });
+    expect(stoppedWhenPulled).toEqual([false]);
+    if (outcome === 'pulled') {
+        expect(result).toMatchObject({ status: 'ready' });
+        expect(f.readContainer().Config.Image).toBe(nativeCaddyImage);
+    } else {
+        expect(result).toMatchObject({ status: 'unavailable', reason: 'native_effect_failed' });
+        expect(f.readContainer()).toBe(retained);
+        expect(retained.State.Running).toBe(true);
+    }
+});
+
+it.skipIf(process.platform === 'win32').each(['changed', 'left', 'other network still there', 'other network down'] as const)(
+    'follows the private address of this computer and keeps other Domains: %s', async scenario => {
+    const f = await fixture(); await f.setup();
+    const publicBindings = [{ requirementId: 'https', exposure: 'public' as const, hostAddress: '0.0.0.0', hostPort: 443, containerPort: 443, protocol: 'tcp' as const }];
+    const input = { ...f.input, publicBindings };
+    expect(await ensureNativeCaddyContainer(input, f.options())).toMatchObject({ status: 'ready' });
+    const retained = f.readContainer(), before = f.commands.length;
+    const autosave = join(f.input.stateDirectory, 'config', 'caddy', 'autosave.json');
+    await writeFile(autosave, '{"retainedDomain":"other-app.example"}');
+    const { network } = existingCaddyBindingsFixture();
+    const joined = { ...network, networkIdentity: 'tailnet-b', addresses: ['100.70.80.91'] };
+    const privateNetworks = scenario === 'left' ? [] : scenario === 'changed' ? [joined]
+        : [joined, scenario === 'other network down' ? { ...network, state: 'stopped' as const, addresses: [] } : network];
+    const { privateBinding, ...withoutPrivate } = input;
+    const next = scenario === 'left' ? withoutPrivate
+        : { ...input, privateBinding: { ...privateBinding!, exposure: { ...privateBinding!.exposure, networkIdentity: 'tailnet-b', hostAddress: '100.70.80.91' } } };
+    const result = await ensureNativeCaddyContainer(next, { ...f.options(), privateNetworks });
+    if (scenario === 'left') {
+        expect(result).toMatchObject({ status: 'ready' });
+        expect(f.readContainer()).toBe(retained);
+        expect(retained.State.Running).toBe(true);
+    } else if (scenario === 'changed') {
+        expect(result).toMatchObject({ status: 'ready' });
+        expect(f.readContainer().HostConfig.PortBindings).toEqual({ '9381/tcp': [{ HostIp: '100.70.80.91', HostPort: '9381' }], '443/tcp': [{ HostIp: '0.0.0.0', HostPort: '443' }] });
+        expect(f.readContainer().HostConfig.Mounts).toEqual(retained.HostConfig.Mounts);
+        expect(await readFile(autosave, 'utf8')).toBe('{"retainedDomain":"other-app.example"}');
+    } else {
+        expect(result).toEqual({ status: 'unavailable', reason: 'foreign_effect_conflict' });
+        expect(f.readContainer()).toBe(retained);
+        expect(f.commands.slice(before).every(command => ['ls', 'inspect'].includes(command.args[3]!))).toBe(true);
+    }
+});
+
+it('needs no permit for a private address this computer no longer has', async () => {
+    const f = existingCaddyBindingsFixture();
+    const moved = { ...f.network, addresses: ['100.70.80.91'] };
+    const result = await observeNativeCaddyFirewallBindings({ ...f.input, privateNetworks: [moved] }, { run: f.run });
+    expect(result).toMatchObject({ status: 'ready', bindings: { publicBindings: [{ hostPort: 80 }, { hostPort: 443 }, { hostPort: 443 }] } });
+    expect(result).not.toHaveProperty('bindings.privateBinding');
 });
 
 it('publishes only explicit public edge bindings and exposes them through the same firewall declaration', async () => {
