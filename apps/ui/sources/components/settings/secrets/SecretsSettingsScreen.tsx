@@ -2,7 +2,7 @@ import * as React from 'react';
 import type { SavedSecretUnreadableReferencesWarningV1 } from '@happier-dev/cli-common/machines/managed';
 import { useLocalSearchParams, useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useFocusEffect } from '@/components/appShell/workspace/destinationRoute';
-import { parseSavedSecretCatalogReferenceV1, type SavedSecretCatalogCorruptEntryV1, type SavedSecretCatalogEntryV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { formatSavedSecretCatalogReferenceV1, parseSavedSecretCatalogReferenceV1, type SavedSecretCatalogCorruptEntryV1, type SavedSecretCatalogEntryV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 
 import { SavedSecretAccessEditor } from '@/components/secrets/SavedSecretAccessEditor';
 import { SavedSecretCreateEditor } from '@/components/secrets/SavedSecretCreateEditor';
@@ -95,6 +95,8 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
     };
     // Credentials' rail and Secrets section select a secret (`secret`) or open the new-secret draft (`add`).
     const selectedRef = typeof params.secret === 'string' && params.secret.length > 0 ? params.secret : null;
+    const selectedRefNow = React.useRef(selectedRef);
+    selectedRefNow.current = selectedRef;
     const addParam = params.add === '1';
     React.useEffect(() => {
         if (!addParam) return;
@@ -338,6 +340,9 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
                     if (!result.ok) {
                         if (result.reason === 'outcome_unknown') await catalog.reload().catch(() => {});
                         alertSavedSecretDeleteRefusal(result);
+                    } else if (selectedRefNow.current === formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: resourceId })) {
+                        // Its page has nothing left to show: back to the person's secrets.
+                        router.setParams({ secret: undefined });
                     }
                 } catch (cause) {
                     handleFailure(cause);
@@ -347,7 +352,7 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
         } catch (cause) {
             handleFailure(cause);
         }
-    }, [approval, catalog, scope, scopeKey, sharedMutationPending]);
+    }, [approval, catalog, router, scope, scopeKey, sharedMutationPending]);
 
     const removeShared = React.useCallback(async (entry: SavedSecretCatalogEntryV1) => {
         const parsed = parseSavedSecretCatalogReferenceV1(entry.ref);

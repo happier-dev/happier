@@ -627,7 +627,7 @@ export function useSavedSecretCatalog(
         });
         if (result.kind === 'failed' && result.failure.kind === 'outcome_unknown')
           await refreshSavedSecretCatalog(scope, { includeMaterial }).catch(() => undefined);
-        if (result.kind === 'failed' && !isActionApprovalDeclinedErrorCode(result.failure.code))
+        if (result.kind === 'failed')
           alertSavedSecretDeleteRefusal(projectSavedSecretResourceDeleteFailure(result.failure));
         return result.kind === 'succeeded';
       } catch (error) {

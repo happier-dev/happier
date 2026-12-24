@@ -832,6 +832,9 @@ describe('Saved Secrets editor continuity through the settings screen', () => {
         await vi.waitFor(() => expect(harness.requestsFor(path)).toHaveLength(1));
         expect(harness.requestsFor(path)[0]?.input).toMatchObject({ expectedSettingsVersion: homeVersion });
         expect(confirm).not.toHaveBeenCalled();
+        // The deleted secret's page is gone, so the person lands on their secrets.
+        await vi.waitFor(() => expect(screen.findByTestId('saved-secret-add')).not.toBeNull());
+        expect(screen.findByTestId('saved-secret-unavailable')).toBeNull();
     });
     it('defers a former Connected Account reference to the Home deletion authority', async () => {
         const { screen, scope, entries } = await mount(false, true, scope => initializeRemovalSettings(scope, true));
@@ -903,6 +906,7 @@ describe('Saved Secrets editor continuity through the settings screen', () => {
                 harness.answer(scope.serverId, '/v1/account/saved-secrets/resources/materials', {
                     body: { resources: [materialFor(entries[1]!)] },
                 });
+                harness.answer(scope.serverId, '/v1/account/saved-secrets/resources', { body: { resources: [entries[1]!] } });
                 return { body: { resourceId: 'secret-a' } };
             }
             return { status: 409, body: { error: 'managed_resources_review_required', resources: [resource] } };

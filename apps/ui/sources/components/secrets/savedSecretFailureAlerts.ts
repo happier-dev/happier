@@ -1,3 +1,4 @@
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { savedSecretUsedByCopy } from '@/components/secrets/savedSecretRowCopy';
 import { Modal } from '@/modal';
 import { presentActionExecutionFailure, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -23,6 +24,8 @@ export function alertSavedSecretOperationFailure(reason: string,
 export function alertSavedSecretDeleteRefusal(result: Exclude<SavedSecretResourceDeleteResult, Readonly<{ ok: true }>>): void {
     // The warning was already presented by the deletion confirmation; cancelling keeps the record.
     if (result.reason === 'unreadable_references') return;
+    // The person cancelled the ordinary confirmation: nothing failed.
+    if (isActionApprovalDeclinedErrorCode(result.failure?.code)) return;
     if (result.reason === 'in_use' && result.references.length > 0) {
         Modal.alert(t('secrets.catalog.inUseTitle'), t('secrets.catalog.inUseBody', {
             places: result.references.map((reference) => {
