@@ -1,8 +1,12 @@
 import '@/testkit/async/mockNodeTimers';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import { DEFAULT_USAGE_LIMIT_RECOVERY_BACKOFF_MS } from './resolveRuntimeAuthRecoveryResultDisposition';
 import { RuntimeAuthRecoveryScheduler } from './RuntimeAuthRecoveryScheduler';
+import { createRecoveryIntentFileStore } from '../recoveryScheduler/recoveryIntentFileStore';
 import { checkRuntimeAuthUsageLimitRecovery } from './checkRuntimeAuthUsageLimitRecovery';
 import type { ConnectedServiceRuntimeFailureClassification } from './types';
 import { normalizeSessionUsageLimitRecoveryOperationResultV1 } from '@happier-dev/protocol/sessions/control/sessionUsageLimitRecoveryOperationResultV1';
@@ -111,6 +115,50 @@ describe('checkRuntimeAuthUsageLimitRecovery', () => {
     } finally {
       scheduler.dispose();
       vi.useRealTimers();
+    }
+  });
+
+  it('answers Check now and keeps the wait when its notice is delivered during the check', async () => {
+    const sessionId = 'notice-during-check-session';
+    const dir = await mkdtemp(join(tmpdir(), 'usage-limit-notice-'));
+    let answerAccount = () => {};
+    const scheduler = new RuntimeAuthRecoveryScheduler({
+      nowMs: () => 1_000,
+      durableStore: createRecoveryIntentFileStore(join(dir, 'intents.json')),
+      recover: async () => ({ status: 'recovery_superseded', reason: 'source_tuple_mismatch' }),
+      continueAfterUsageLimitReset: async () => {
+        await new Promise<void>(resolve => { answerAccount = resolve; });
+        return { status: 'not_ready' };
+      },
+    });
+    try {
+      const attempt = await scheduler.beginClassifiedFailure({ reportId: 'notice-report', sessionId, switchesThisTurn: 0,
+        classification: { kind: 'usage_limit', limitCategory: 'usage_limit', serviceId: 'happier.agent.claude/claude-subscription',
+          profileId: 'work', groupId: null, resetsAtMs: 5_000, retryAfterMs: null, quotaScope: 'account', providerLimitId: 'five_hour',
+          action: null, planType: null, rateLimits: null, source: 'structured_provider_error' } });
+      await scheduler.settleResultByKey({ sessionId, serviceId: 'happier.agent.claude/claude-subscription', profileId: 'work', groupId: null,
+        expectedAttemptId: attempt.attemptId,
+        result: { status: 'recovery_action_required', action: { kind: 'profile_action_required', reason: 'usage_limit' } },
+        classificationFailureKind: 'usage_limit', classificationResetsAtMs: 5_000 });
+      expect(scheduler.read(sessionId)?.pendingVisibleEvents ?? []).not.toEqual([]);
+      const check = checkRuntimeAuthUsageLimitRecovery({ scheduler, sessionId, attemptId: attempt.attemptId! });
+      await vi.waitFor(() => expect(scheduler.read(sessionId)?.status).toBe('checking'));
+      const delivered: string[] = [];
+      const deliver = async ({ transition }: { transition: string }) => { delivered.push(transition); };
+      const draining = scheduler.drainPendingVisibleEvents(deliver, sessionId);
+      await vi.waitFor(() => expect(delivered.length).toBeGreaterThan(0));
+      // Gives an acknowledgement that doesn't wait for the check the time to be written.
+      await new Promise(resolve => setTimeout(resolve, 100));
+      answerAccount();
+      await expect(check).resolves.toEqual({ ok: true, status: 'waiting' });
+      await draining;
+      expect(scheduler.read(sessionId)).toMatchObject({ attemptId: attempt.attemptId, status: 'waiting', nextRetryAtMs: 5_000 });
+      const before = delivered.length;
+      await scheduler.drainPendingVisibleEvents(deliver, sessionId);
+      expect(delivered).toHaveLength(before);
+    } finally {
+      scheduler.dispose();
+      await rm(dir, { recursive: true, force: true });
     }
   });
 

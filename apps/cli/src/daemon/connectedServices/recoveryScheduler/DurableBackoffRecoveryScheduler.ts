@@ -488,6 +488,11 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
     }
   }
 
+  /** Resolves once no attempt runs, so a note about the wait never counts as newer work. */
+  async waitForRunningAttempt(sessionId: string): Promise<void> {
+    await this.#wakePromisesBySessionId.get(sessionId)?.catch(() => undefined);
+  }
+
   async #performWake(input: Readonly<{ sessionId: string; reason: string; expectedCurrent?: (intent: TIntent) => boolean }>): Promise<Readonly<{ status: string }>> {
     const current = this.read(input.sessionId);
     if (!current || (input.expectedCurrent && !input.expectedCurrent(current)) || this.#getStatus(current) === 'cancelled') {

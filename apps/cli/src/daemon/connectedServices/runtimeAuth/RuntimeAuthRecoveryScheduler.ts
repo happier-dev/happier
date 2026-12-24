@@ -1717,6 +1717,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     recoveryKey: string,
     pending: RuntimeAuthRecoveryPendingVisibleEvent,
   ): Promise<void> {
+    await this.#scheduler.waitForRunningAttempt(recoveryKey);
     await this.#scheduler.transact({
       sessionId: recoveryKey,
       schedule: false,
