@@ -2279,14 +2279,6 @@ function PluginSurfaceHostMount(props: Readonly<(
         serverId, machineId: machineId ?? (refusingMachineIds.length === 1 ? refusingMachineIds[0] : null),
         enabled: needsMachineExecution,
     });
-    const machineRecovery = React.useMemo(() => (needsMachineExecution || ephemeralMachineChoice)
-        && (pluginExecution.unverified || selectionOffline) ? {
-        retry: { label: t('common.retry'), onPress: () => { void pluginExecution.retry().catch(() => {}); } },
-        ...(openMachinePicker ? { chooseMachine: {
-            label: t('settingsPlugins.targetSelection.chooseAnother'), onPress: openMachinePicker,
-        } } : {}),
-        ...(selectionOffline && homeMachineOutage ? { machineSentence: homeMachineOutage.title ?? homeMachineOutage.sentence } : {}),
-    } : null, [ephemeralMachineChoice, homeMachineOutage, needsMachineExecution, openMachinePicker, pluginExecution.retry, pluginExecution.unverified, selectionOffline]);
     const serverIdentityId = origin?.serverIdentityId ?? (serverId ? resolvePortableServerIdentityForRoutingId(serverId) : null);
     const refusingMachineShared = useServerScopedMachine(serverId, refusingMachineIds.length === 1 ? refusingMachineIds[0] : null,
         machine => machine?.isShared === true);
@@ -2332,10 +2324,21 @@ function PluginSurfaceHostMount(props: Readonly<(
     const accountLifetime: ActiveServerAccountScopeLifetime | null = addressed ? addressed.accountLifetime : serverId
         ? routedAccountBindings.values().next().value ?? null
         : activeAccountLifetime;
+    // Machines that are all off answer nothing either: the same way forward as having none.
+    const everyMachineOff = homeMachineAvailability.kind === 'unreachable';
     const missingMachine = useMissingMachineRecovery({
         serverId: accountLifetime?.scope.serverId ?? null,
-        missing: needsMachineExecution && homeMachineAvailability.kind === 'empty',
+        missing: needsMachineExecution && (homeMachineAvailability.kind === 'empty' || everyMachineOff),
     });
+    const machineRecovery = React.useMemo(() => (needsMachineExecution || ephemeralMachineChoice)
+        && (pluginExecution.unverified || selectionOffline) ? {
+        retry: { label: t('common.retry'), onPress: () => { void pluginExecution.retry().catch(() => {}); } },
+        ...(openMachinePicker ? { chooseMachine: {
+            label: t('settingsPlugins.targetSelection.chooseAnother'), onPress: openMachinePicker,
+        } } : {}),
+        ...(everyMachineOff ? { addMachine: missingMachine.action } : {}),
+        ...(selectionOffline && homeMachineOutage ? { machineSentence: homeMachineOutage.title ?? homeMachineOutage.sentence } : {}),
+    } : null, [ephemeralMachineChoice, everyMachineOff, homeMachineOutage, missingMachine.action, needsMachineExecution, openMachinePicker, pluginExecution.retry, pluginExecution.unverified, selectionOffline]);
     const daemonInteraction = usePluginSurfaceDaemonInteraction({
         machineId,
         serverId,

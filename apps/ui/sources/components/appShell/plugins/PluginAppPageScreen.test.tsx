@@ -348,6 +348,7 @@ vi.mock('expo-router/build/react-navigation/native/index', async () => {
 vi.mock('@/components/plugins/reactNative/PluginReactNativeSurface', async () => {
     const ReactModule = await import('react');
     const { PluginSurfaceInteractionBoundary } = await import('@/components/plugins/shared/PluginSurfaceInteractionBoundary');
+    const { PluginUiSurfaceNoticeContext } = await import('@happier-dev/plugin-ui/advanced');
     return {
         PluginReactNativeSurface: (props: any) => {
             const instance = ReactModule.useRef({});
@@ -361,8 +362,11 @@ vi.mock('@/components/plugins/reactNative/PluginReactNativeSurface', async () =>
             return ReactModule.createElement(PluginSurfaceInteractionBoundary, {
                 surfaceId: props.surfaceId, snapshotTitle: props.surfaceId,
                 enabled: props.interactionEnabled, hasContent: true,
-                children: ReactModule.createElement(ReactModule.Fragment, null, renderHeader?.(), ReactModule.createElement('PluginReactNativeSurfaceMock', {
-                    testID: 'plugin-react-native-surface-proxy',
+                children: ReactModule.createElement(ReactModule.Fragment, null, renderHeader?.(), ReactModule.createElement(PluginUiSurfaceNoticeContext.Consumer, {
+                    // What the host offers a body that has nothing cached to show.
+                    children: notice => ReactModule.createElement('PluginReactNativeSurfaceMock', {
+                        testID: 'plugin-react-native-surface-proxy', offeredAction: notice?.action?.label,
+                    }),
                 })),
             });
         },
@@ -1167,6 +1171,7 @@ describe('plugin app page host route (EU-5b)', () => {
         expect(screen.getTextContent()).toContain('settingsPlugins.targetSelection.unknown');
         expect(screen.getTextContent()).toContain('common.retry');
         expect(screen.getTextContent()).toContain('settingsPlugins.targetSelection.chooseAnother');
+        expect(screen.findByTestId('plugin-react-native-surface-proxy')?.props.offeredAction).toBe('common.retry');
         expect(screen.findByTestId('plugin-page-execution.chip')).toBeTruthy();
         await screen.pressByTestIdAsync(`plugin-surface-machine-unavailable:${surface.surfaceId}-secondary-action`);
         expect(screen.findByTestId('plugin-page-execution.picker-list')).toBeTruthy();
@@ -1196,6 +1201,17 @@ describe('plugin app page host route (EU-5b)', () => {
         expect(screen.findByTestId('plugin-page-execution.picker-list')).toBeTruthy();
         await screen.unmount();
     }, pagePopoverWebGlobals()));
+
+    it('leads a page with nothing cached to adding a Machine while every Machine of the Home is off', async () => {
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        await publishMachineInventoryForTest(pluginSurfaceAccountLifetime.value!.scope, [
+            { ...storage.getState().machines['machine-1']!, active: false, activeAt: 1 },
+        ]);
+        const screen = await renderPage({ machineId: null, serverId: null });
+        await vi.waitFor(() => expect(screen.findByTestId('plugin-react-native-surface-proxy')?.props.offeredAction)
+            .toBe('settings.addMachine'));
+        await screen.unmount();
+    });
 
     it('keeps the exact mounted page and context through a selected-origin presence drop', async () => {
         const render = await createPageRenderer();

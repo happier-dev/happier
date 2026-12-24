@@ -46,6 +46,8 @@ export const PluginSurfacePageHeaderContext = React.createContext<PluginSurfaceP
 export const PluginSurfaceMachineRecoveryContext = React.createContext<Readonly<{
     retry?: SurfaceStateAction;
     chooseMachine?: SurfaceStateAction;
+    /** Set while every Machine of the Home is off: what a body with nothing cached offers instead of Retry. */
+    addMachine?: SurfaceStateAction;
     /** The presence owner's words naming the one Machine that cannot answer ("MacBook Pro is offline"). */
     machineSentence?: string;
 }> | null>(null);
@@ -212,19 +214,19 @@ export function useOfflineSurfaceNotice(available: boolean, snapshotTitle: strin
  * The offline notice of a surface that was live, offered to the body as its one sentence (the plugin-ui claim seam,
  * `PluginUiSurfaceNoticeContext`). A body that still shows cached content claims nothing, and the boundary says
  * "showing the last available content" above it. A body with nothing cached for this part says so where it would have
- * shown it, with the boundary's Retry, by claiming the notice from its failure state. The boundary then draws no line
+ * shown it, with the boundary's one action, by claiming the notice from its failure state. The boundary then draws no line
  * of its own, and tells the frame the body is one line so the card shrinks to it (owner 2026-11-11, B capture).
  */
-export function useClaimableOfflineNotice(input: Readonly<{ offline: boolean; retry?: SurfaceStateAction }>): Readonly<{
+export function useClaimableOfflineNotice(input: Readonly<{ offline: boolean; action?: SurfaceStateAction }>): Readonly<{
     claimed: boolean;
     provide: (children: React.ReactNode) => React.ReactNode;
 }> {
     const outer = React.useContext(PluginUiSurfaceNoticeContext);
-    const retry = input.retry;
+    const action = input.action;
     const content = React.useMemo(() => input.offline ? {
         sentence: t('pluginSurfaces.state.offline.nothingCached'),
-        ...(retry ? { action: { label: retry.label, onPress: () => { void retry.onPress(); } } } : {}),
-    } : null, [input.offline, retry]);
+        ...(action ? { action: { label: action.label, onPress: () => { void action.onPress(); } } } : {}),
+    } : null, [action, input.offline]);
     const { notice, claimed } = useClaimableSurfaceNotice(content);
     const provide = React.useCallback((children: React.ReactNode) => React.createElement(
         PluginUiSurfaceNoticeContext.Provider, { value: notice ?? outer }, children,
