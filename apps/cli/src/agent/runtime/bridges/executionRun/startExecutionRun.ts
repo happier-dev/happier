@@ -82,6 +82,7 @@ import {
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { evaluateOrganizationPolicyLaunchCeiling } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { configuration } from '@/configuration';
+import { describeInvalidOrganizationPolicy } from '@/configuration/organizationPolicy';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { formatExecutionRunTranscriptCallId } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { resolveExecutionRunImplicitRoleIdV1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
@@ -174,7 +175,7 @@ function admitExecutionRunMachinePolicy(params: StartExecutionRunArgs['params'])
     permissionMode(params.permissionMode));
   if (decision.ok) return;
   throw markExecutionRunStartFailure(Object.assign(new Error(decision.issueCode
-    ? `Machine policy is invalid at ${decision.path} (${decision.issueCode}).`
+    ? describeInvalidOrganizationPolicy(decision.path, decision.issueCode)
     : `Machine policy refused this Run at ${decision.path}.`), { code: decision.code, policyPath: decision.path }), 'noRunCreated');
 }
 

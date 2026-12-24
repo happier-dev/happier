@@ -2118,7 +2118,7 @@ export const pl: TranslationStructure = {
     launchAgentRefused: "Zasady tego komputera blokują wybranego agenta. Wybierz dozwolonego agenta lub inny komputer.",
     launchPermissionRefused: "Zasady tego komputera ograniczają uprawnienia sesji. Wybierz tryb z mniejszymi uprawnieniami lub inny komputer.",
     permissionModeChangeRefused: "Ten tryb uprawnień przekracza limit wynikający z zasad organizacji dla tego komputera. Wybierz niższy tryb uprawnień.",
-    launchPolicyRefused: "Zasady organizacji na tym komputerze zablokowały sesję. Poproś administratora o sprawdzenie zasad.",
+    launchPolicyRefused: "Happier nie może odczytać zasad organizacji na tym komputerze (policy.json), więc nie można tu uruchamiać sesji. Poproś administratora komputera o poprawienie pliku i ponowne uruchomienie Happier.",
     managedBy: ({ organization }: { organization: string }) => `Zarządzane przez ${organization}`,
     lockedExplanation: "Tę opcję ustala Twoja organizacja. Aby ją zmienić, skontaktuj się z administratorem.",
     pluginBlocked: "Zablokowane przez Twoją organizację",

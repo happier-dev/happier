@@ -2100,7 +2100,7 @@ export const zhHans: TranslationStructure = {
     personalHome: "个人 Home",
     launchAgentRefused: "这台机器的策略阻止了所选智能体。请选择允许的智能体或换一台机器。",
     launchPermissionRefused: "这台机器的策略限制了会话权限。请选择权限较低的模式或换一台机器。",
-    launchPolicyRefused: "这台机器的组织策略阻止了会话。请让管理员检查策略。",
+    launchPolicyRefused: "Happier 无法读取这台机器的组织策略（policy.json），因此无法在此启动会话。请让这台机器的管理员修复该文件并重新启动 Happier。",
     managedBy: ({ organization }: { organization: string }) => `管理方： ${organization}`,
     lockedExplanation: "此选项由您的组织设置。请联系管理员进行更改。",
     pluginBlocked: "已被您的组织阻止",

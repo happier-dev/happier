@@ -1878,7 +1878,7 @@ export const de: TranslationStructure = {
     launchAgentRefused: "Die Richtlinie dieses Computers blockiert den ausgewählten Agenten. Wähle einen zulässigen Agenten oder einen anderen Computer.",
     launchPermissionRefused: "Die Richtlinie dieses Computers begrenzt Session-Berechtigungen. Wähle einen Modus mit weniger Berechtigungen oder einen anderen Computer.",
     permissionModeChangeRefused: "Dieser Berechtigungsmodus überschreitet das Limit der Organisationsrichtlinie dieses Computers. Wähle einen Modus mit weniger Berechtigungen.",
-    launchPolicyRefused: "Die Organisationsrichtlinie dieses Computers hat die Session blockiert. Bitte deine Administration, die Richtlinie zu prüfen.",
+    launchPolicyRefused: "Happier kann die Organisationsrichtlinie dieses Computers (policy.json) nicht lesen, deshalb starten hier keine Sessions. Bitte die Administration des Computers, die Datei zu korrigieren und Happier neu zu starten.",
     managedBy: ({ organization }: { organization: string }) => `Verwaltet von ${organization}`,
     lockedExplanation: "Deine Organisation legt diese Auswahl fest. Wende dich für Änderungen an die Administration.",
     pluginBlocked: "Von deiner Organisation gesperrt",

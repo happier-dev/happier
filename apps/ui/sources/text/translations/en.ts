@@ -26504,7 +26504,7 @@ const enOrganizationPolicy = {
     launchAgentRefused: "This Machine’s policy blocks the selected Agent. Choose an allowed Agent or a different Machine.",
     launchPermissionRefused: "This Machine’s policy limits session permissions. Choose a lower permission mode or a different Machine.",
     permissionModeChangeRefused: "This permission mode exceeds the Machine’s organization policy limit. Choose a lower permission mode.",
-    launchPolicyRefused: "This Machine’s organization policy blocked the session. Ask your administrator to check the policy.",
+    launchPolicyRefused: "Happier can’t read this Machine’s organization policy (policy.json), so sessions can’t start here. Ask the Machine’s administrator to fix that file and restart Happier.",
     managedBy: ({ organization }: { organization: string }) => `Managed by ${organization}`,
     lockedExplanation: "This choice is set by your organization. Contact your administrator to change it.",
     pluginBlocked: "Blocked by your organization",

@@ -2100,7 +2100,7 @@ export const it: TranslationStructure = {
     launchAgentRefused: "I criteri di questa macchina bloccano l’agente selezionato. Scegli un agente consentito o un’altra macchina.",
     launchPermissionRefused: "I criteri di questa macchina limitano le autorizzazioni della sessione. Scegli una modalità più restrittiva o un’altra macchina.",
     permissionModeChangeRefused: "Questa modalità di autorizzazione supera il limite dei criteri dell’organizzazione per la macchina. Scegli una modalità più restrittiva.",
-    launchPolicyRefused: "I criteri dell’organizzazione su questa macchina hanno bloccato la sessione. Chiedi all’amministratore di verificare i criteri.",
+    launchPolicyRefused: "Happier non riesce a leggere i criteri dell’organizzazione di questa macchina (policy.json), quindi qui non si possono avviare sessioni. Chiedi all’amministratore della macchina di correggere il file e riavviare Happier.",
     managedBy: ({ organization }: { organization: string }) => `Gestito da ${organization}`,
     lockedExplanation: "Questa scelta è definita dalla tua organizzazione. Contatta l’amministratore per modificarla.",
     pluginBlocked: "Bloccato dalla tua organizzazione",

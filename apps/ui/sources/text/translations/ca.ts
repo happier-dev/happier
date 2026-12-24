@@ -2068,7 +2068,7 @@ export const ca: TranslationStructure = {
     launchAgentRefused: "La política d’aquesta màquina bloqueja l’agent seleccionat. Tria un agent permès o una altra màquina.",
     launchPermissionRefused: "La política d’aquesta màquina limita els permisos de la sessió. Tria un mode amb menys permisos o una altra màquina.",
     permissionModeChangeRefused: "Aquest mode de permisos supera el límit de la política d’organització de la màquina. Tria un mode amb menys permisos.",
-    launchPolicyRefused: "La política d’aquesta màquina ha bloquejat la sessió. Demana a l’administrador que revisi la política.",
+    launchPolicyRefused: "Happier no pot llegir la política d’organització d’aquesta màquina (policy.json) i per això no s’hi poden iniciar sessions. Demana a l’administrador de la màquina que corregeixi el fitxer i reiniciï Happier.",
     managedBy: ({ organization }: { organization: string }) => `Gestionat per ${organization}`,
     lockedExplanation: "La teva organització estableix aquesta opció. Contacta amb l’administrador per canviar-la.",
     pluginBlocked: "Bloquejat per la teva organització",

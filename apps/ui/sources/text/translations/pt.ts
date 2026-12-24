@@ -2136,7 +2136,7 @@ export const pt: TranslationStructure = {
     personalHome: "Home pessoal",
     launchAgentRefused: "A política desta máquina bloqueia o agente selecionado. Escolha um agente permitido ou outra máquina.",
     launchPermissionRefused: "A política desta máquina limita as permissões da sessão. Escolha um modo com menos permissões ou outra máquina.",
-    launchPolicyRefused: "A política da organização nesta máquina bloqueou a sessão. Peça ao administrador para verificar a política.",
+    launchPolicyRefused: "O Happier não consegue ler a política da organização nesta máquina (policy.json), por isso não é possível iniciar sessões aqui. Peça ao administrador da máquina para corrigir o arquivo e reiniciar o Happier.",
     managedBy: ({ organization }: { organization: string }) => `Gerido por ${organization}`,
     lockedExplanation: "Esta escolha é definida pela sua organização. Contacte o administrador para a alterar.",
     pluginBlocked: "Bloqueado pela sua organização",

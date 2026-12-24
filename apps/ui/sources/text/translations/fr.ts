@@ -2050,7 +2050,7 @@ export const fr: TranslationStructure = {
     launchAgentRefused: "La politique de cette machine bloque l’agent sélectionné. Choisissez un agent autorisé ou une autre machine.",
     launchPermissionRefused: "La politique de cette machine limite les autorisations de session. Choisissez un mode plus restrictif ou une autre machine.",
     permissionModeChangeRefused: "Ce mode d’autorisation dépasse la limite fixée par la politique d’organisation de la machine. Choisissez un mode plus restrictif.",
-    launchPolicyRefused: "La politique d’organisation de cette machine a bloqué la session. Demandez à votre administrateur de vérifier la politique.",
+    launchPolicyRefused: "Happier ne peut pas lire la politique d’organisation de cette machine (policy.json) : aucune session ne peut y démarrer. Demandez à l’administrateur de la machine de corriger ce fichier et de redémarrer Happier.",
     managedBy: ({ organization }: { organization: string }) => `Géré par ${organization}`,
     lockedExplanation: "Ce choix est défini par votre organisation. Contactez votre administrateur pour le modifier.",
     pluginBlocked: "Bloqué par votre organisation",

@@ -1987,7 +1987,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         personalHome: "個人 Home",
         launchAgentRefused: "這台機器的原則封鎖了所選代理程式。請選擇允許的代理程式，或換一台機器。",
         launchPermissionRefused: "這台機器的原則限制了工作階段權限。請選擇權限較低的模式，或換一台機器。",
-        launchPolicyRefused: "這台機器的組織原則封鎖了工作階段。請聯絡管理員檢查原則。",
+        launchPolicyRefused: "Happier 無法讀取這台機器的組織原則（policy.json），因此無法在此啟動工作階段。請聯絡這台機器的管理員修正該檔案並重新啟動 Happier。",
         managedBy: ({ organization }: { organization: string }) => `管理方：${organization}`,
         lockedExplanation: '此選項由您的組織設定。請聯絡管理員進行變更。',
         pluginBlocked: '已被您的組織封鎖',

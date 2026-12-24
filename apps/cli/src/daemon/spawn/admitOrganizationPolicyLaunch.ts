@@ -8,6 +8,7 @@ import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime
 
 import { resolvePermissionModeForStartup } from '@/agent/runtime/mergeSessionMetadataForStartup';
 import type { PermissionMode } from '@/api/types';
+import { describeInvalidOrganizationPolicy } from '@/configuration/organizationPolicy';
 import { resolvePermissionModeSeedForAgentStart } from '@/settings/permissions/permissionModeSeed';
 
 /** Both native launch entries converge here after choosing the Account, Agent and effective launch inputs. */
@@ -46,7 +47,7 @@ export function admitOrganizationPolicyLaunch(input: Readonly<{
     if (decision.ok) return { ok: true as const, permissionMode, permissionModeUpdatedAt };
     return { ok: false as const, error: {
         kind: 'launch_error' as const, code: decision.code, policyPath: decision.path,
-        message: decision.issueCode ? `Machine policy is invalid at ${decision.path} (${decision.issueCode}).`
+        message: decision.issueCode ? describeInvalidOrganizationPolicy(decision.path, decision.issueCode)
             : `Machine policy refused this launch at ${decision.path}.`,
     } };
 }

@@ -2084,7 +2084,7 @@ export const ja: TranslationStructure = {
     personalHome: "個人用ホーム",
     launchAgentRefused: "このマシンのポリシーでは、選択したエージェントを使用できません。許可されたエージェントか別のマシンを選んでください。",
     launchPermissionRefused: "このマシンのポリシーによってセッションの権限が制限されています。権限の低いモードか別のマシンを選んでください。",
-    launchPolicyRefused: "このマシンの組織ポリシーによりセッションがブロックされました。管理者にポリシーの確認を依頼してください。",
+    launchPolicyRefused: "このマシンの組織ポリシー（policy.json）を読み取れないため、ここではセッションを開始できません。マシンの管理者に、ファイルを修正して Happier を再起動するよう依頼してください。",
     managedBy: ({ organization }: { organization: string }) => `管理元: ${organization}`,
     lockedExplanation: "この選択は組織によって設定されています。変更するには管理者にお問い合わせください。",
     pluginBlocked: "組織によってブロックされています",
