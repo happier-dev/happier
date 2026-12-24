@@ -3,7 +3,7 @@ import { KeyChallengeV2IssueResponseSchema, type KeyChallengeProofSuite, type Ke
 
 import { encodeBase64 } from '@/encryption/base64';
 import type { ServerFetch } from '@/sync/http/client';
-import { authChallengeProofV3 } from './challenge';
+import { authChallengeProofV3, readReportedHomeAddress } from './challenge';
 import { discoverAccountProofSuite } from './discoverAccountProofSuite';
 import { confirmAlternateIssuedHomeAddress } from './homeAddressTrust';
 
@@ -41,6 +41,7 @@ export async function finalizeKeyedExternalOAuth(input: Readonly<{
         const proof = await authChallengeProofV3(input.secret, {
             proofSuite, purpose: operation.kind, credentialKind: input.credentialKind,
             challenge, expectedAudience: input.expectedAudience,
+            readReportedAddress: () => readReportedHomeAddress(input.request),
             continuation: { operation, credentialKind: input.credentialKind },
             ...(acceptAlternateOrigin ? { acceptAlternateOrigin: true } : {}),
         });

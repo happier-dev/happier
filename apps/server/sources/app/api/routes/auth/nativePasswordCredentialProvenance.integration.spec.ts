@@ -119,16 +119,21 @@ describe("native password credential provenance through Key Challenge finalizati
         };
     }
 
-    it("stamps email_password only for the challenge the verified unlock issued", async () => {
-        const enrolled = await createEnrolledAccount("provenance@example.test");
+    it.each([
+        { address: "https://provenance.example.test", email: "provenance@example.test" },
+        { address: "", email: "provenance-without-address@example.test" },
+    ])("stamps email_password only for the challenge the verified unlock issued at the address '$address'", async ({ address, email }) => {
+        harness.resetEnv({ HAPPIER_CANONICAL_SERVER_URL: address });
+        const enrolled = await createEnrolledAccount(email);
         const app = createApp();
         await app.ready();
         try {
             const unlockResponse = await app.inject({ method: "POST", url: "/v1/auth/email/unlock",
-                payload: { v: 1, email: "provenance@example.test", authKey: encodePasswordCredentialFieldV1(authKey) } });
+                payload: { v: 1, email, authKey: encodePasswordCredentialFieldV1(authKey) } });
             expect(unlockResponse.statusCode, unlockResponse.body).toBe(200);
             const unlocked = NativeEmailPasswordUnlockResponseV1Schema.parse(unlockResponse.json());
             expect(unlocked.expectedAccountId).toBe(enrolled.account.id);
+            expect(unlocked.challenge.audience.origin).toBe(address || null);
 
             const redeemed = await app.inject({ method: "POST", url: "/v1/auth",
                 payload: redeemPayload(enrolled, unlocked.challenge, "terminal") });

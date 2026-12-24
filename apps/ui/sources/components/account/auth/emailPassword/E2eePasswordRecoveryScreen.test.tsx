@@ -46,7 +46,8 @@ installHomeGovernanceBoundaries(homes);
 const HOME_A_URL = 'https://home-a.example.test';
 const HOME_B_URL = 'https://home-b.example.test';
 const HOME_C_URL = 'http://192.0.2.10:3005';
-const HOME_URLS = { a: HOME_A_URL, b: HOME_B_URL, c: HOME_C_URL };
+const HOME_D_URL = 'https://home-d.tail1234.ts.net';
+const HOME_URLS = { a: HOME_A_URL, b: HOME_B_URL, c: HOME_C_URL, d: HOME_D_URL };
 type HomeKey = keyof typeof HOME_URLS;
 const SECURITY = '/v1/account/security';
 const PREPARE = '/v1/auth/password/mutation/challenge';
@@ -62,15 +63,15 @@ let local: ReturnType<typeof installLocalStorageMock>;
 let blockFocus = false;
 let restorePortal: (() => void) | null = null;
 
-function challenge(home: HomeKey) {
+function challenge(home: HomeKey, origin: string | null = HOME_URLS[home]) {
     return keyChallengeV2Fixture({ challengeId: `challenge-${home}`,
-        audience: { origin: HOME_URLS[home], serverIdentityId: `srv_home_${home}` },
+        audience: { origin, serverIdentityId: `srv_home_${home}` },
     });
 }
 function answerSecurity(serverId: string, mode: 'plain' | 'e2ee' = 'e2ee') {
     homes.answer(serverId, SECURITY, { body: AccountSecurityGetResponseV1Schema.parse({ v: 1, encryptionMode: mode, nativeEmail: 'person@example.test', password: { status: 'enrolled', revision: 7 } }) });
 }
-function answerPreparation(serverId: string, home: HomeKey, respondAfter?: Promise<void>, proofSuite?: 'ml-dsa-65') {
+function answerPreparation(serverId: string, home: HomeKey, respondAfter?: Promise<void>, proofSuite?: 'ml-dsa-65', origin?: string | null) {
     homes.answer(serverId, PREPARE, { select: input => {
         const request = PasswordMutationPreparationRequestV1Schema.parse(input);
         if (!('newE2eePassword' in request)) throw new Error('Expected E2EE password material');
@@ -81,19 +82,19 @@ function answerPreparation(serverId: string, home: HomeKey, respondAfter?: Promi
         const mutation = { v: 1 as const, action: request.action, accountId: 'account-1', expectedCredentialRevision: request.expectedCredentialRevision,
             normalizedNativeEmail: request.normalizedNativeEmail, newCredentialDigest: createPasswordCredentialTargetDigestV1(targetCredential) };
         return { respondAfter, body: PasswordMutationPreparationResponseV1Schema.parse({ targetCredential, ...(proofSuite ? { proofSuite } : {}), challenge: PasswordMutationChallengeV1Schema.parse({
-            ...challenge(home), v: 1, expectedAccountId: 'account-1', operationKind: 'password_credential_mutation_v1', operationDigest: createPasswordCredentialMutationDigestV1(mutation),
+            ...challenge(home, origin), v: 1, expectedAccountId: 'account-1', operationKind: 'password_credential_mutation_v1', operationDigest: createPasswordCredentialMutationDigestV1(mutation),
         }) }) };
     } });
 }
-function answerHome(id: string, home: HomeKey) {
+function answerHome(id: string, home: HomeKey, origin?: string | null) {
     const features = createRootLayoutFeaturesResponse({ capabilities: {
         serverIdentity: { serverIdentityId: `srv_home_${home}` }, auth: { keyChallenge: { v2: true } },
     } });
     homes.answer(id, '/v1/features', { body: features });
     homes.answer(id, '/v1/features/authenticated', { body: features });
-    homes.answer(id, '/v1/auth/challenge', { body: challenge(home) });
+    homes.answer(id, '/v1/auth/challenge', { body: challenge(home, origin) });
     homes.answer(id, '/v1/auth', { body: { token } });
-    answerSecurity(id); answerPreparation(id, home);
+    answerSecurity(id); answerPreparation(id, home, undefined, undefined, origin);
     homes.answer(id, CHANGE, { body: AccountPasswordMutationResponseV1Schema.parse({ v: 1, status: 'updated' }) });
     homes.answer(id, '/v1/account/encryption/currentness', { body: createLegacyAccountEncryptionCurrentnessFixture({ secret }) });
 }
@@ -262,6 +263,16 @@ it('retires password preparation before effects when the exact Home target chang
     await act(async () => { release(); });
     expect(homes.requestsFor(CHANGE)).toHaveLength(0);
     expect(await TokenStorage.getCredentialsForServerUrl(HOME_A_URL, { serverId: homeAProfileId })).toBeNull();
+});
+it.each([['local', 'c'], ['private network', 'd']] as const)('replaces the password at a Home without a configured address, reached by its %s address', async (_label, home) => {
+    const url = HOME_URLS[home];
+    const id = await homes.addHome({ name: 'Own Home', serverUrl: url, serverIdentityId: `srv_home_${home}`, accountId: 'account-1', credentials: { token, secret: key }, accountEncryptionMode: 'e2ee', active: false });
+    await TokenStorage.removeCredentialsForServerUrl(url, { serverId: id });
+    answerHome(id, home, null);
+    await mount(home); await proveKey(); await replacePassword();
+    expect(KeyChallengeV2AuthRequestSchema.parse(homes.requestsFor('/v1/auth')[0]?.input)).toMatchObject({ challengeId: `challenge-${home}`, requireExistingAccount: true });
+    expect(homes.requestsFor(PREPARE)).toHaveLength(1);
+    await waitForHomeGovernance(async () => expect(await TokenStorage.getCredentialsForServerUrl(url, { serverId: resolveServerProfileScopeIdForIdentifier(id) }), screen!.getTextContent()).toEqual({ token, secret: key }));
 });
 it.each(['the Home', 'another machine', 'another machine after the first step'])('asks who answers before the replacement password leaves (%s answers)', async (answers) => {
     const home = await homes.addHome({ name: 'Home C', serverUrl: HOME_C_URL, serverIdentityId: 'srv_home_c', accountId: 'account-1', credentials: { token, secret: key }, accountEncryptionMode: 'e2ee', active: false });

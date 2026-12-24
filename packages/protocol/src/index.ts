@@ -379,12 +379,10 @@ export {
   KeyChallengeV2IssueRequestSchema,
   KeyChallengeV2IssueResponseSchema,
   KeyChallengeV2AudienceSchema,
-  HomeSignInKeyChallengeIssueResponseSchema,
   canonicalizeKeyChallengeV2AudienceOrigin,
   type KeyChallengeV2AuthRequest,
   type KeyChallengeV2IssueRequest,
   type KeyChallengeV2IssueResponse,
-  type HomeSignInKeyChallengeIssueResponse,
   type KeyChallengeV2Audience,
 } from './auth/keyChallenge.js';
 export {

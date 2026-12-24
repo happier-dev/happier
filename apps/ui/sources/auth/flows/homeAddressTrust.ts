@@ -40,11 +40,12 @@ async function hasCompletedAuthenticationWithHome(serverIdentityId: string): Pro
  * on a second address before its first sign-in.
  */
 export async function confirmAlternateIssuedHomeAddress(params: Readonly<{
-    /** The address the Home named in its challenge. */
-    issued: Readonly<{ origin: string }>;
+    /** The address the Home named in its challenge. A Home without a configured address names none, so there is nothing to confirm. */
+    issued: Readonly<{ origin: string | null }>;
     /** The address this device selected, plus the identity it expects. */
     expected: Required<KeyChallengeV2Audience>;
 }>): Promise<boolean> {
+    if (params.issued.origin === null) return false;
     if (await hasCompletedAuthenticationWithHome(params.expected.serverIdentityId)) return true;
     return await Modal.confirm(
         t('errors.homeAddressMismatchTitle'),

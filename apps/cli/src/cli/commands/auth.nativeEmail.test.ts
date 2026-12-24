@@ -834,13 +834,17 @@ describe('native email and recovery CLI commands', () => {
     }
   });
 
-  it.each([true, false])('says the Account exists when this computer cannot be registered, and email sign-in then opens the same recovery key (json=%s)', async json => {
+  it.each([
+    { json: true, address: 'http://account.test' },
+    { json: false, address: 'http://account.test' },
+    { json: true, address: null },
+  ])('says the Account exists when this computer cannot be registered, and email sign-in then opens the same recovery key (json=$json, address=$address)', async ({ json, address }) => {
     const app = fastify();
     const verificationToken = 'V'.repeat(43);
     const password = 'private-password';
     const challenge = { challengeId: 'provision-challenge', nonce: 'provision-nonce',
       issuedAt: '2026-10-11T12:00:00Z', expiresAt: '2026-10-11T13:00:00Z',
-      audience: { origin: 'http://account.test', serverIdentityId: 'srv_home' } };
+      audience: { origin: address, serverIdentityId: 'srv_home' } };
     // What the Home keeps from the request; the recovery secret reaches it only inside this envelope.
     let account: { envelope: { kdf: unknown }; proof: { publicKey: string } } | undefined;
     let registrationAvailable = false;
@@ -880,6 +884,26 @@ describe('native email and recovery CLI commands', () => {
       for (const value of [terminalBearer, formatRecoveryKey(secret), encodeBase64(secret), password, verificationToken]) {
         expect(failure).not.toContain(value);
       }
+    } finally {
+      output.restore();
+      restore();
+      await app.close();
+    }
+  });
+
+  it('creates no encrypted Account when the challenge hides the address this Home reports', async () => {
+    const app = fastify();
+    let provisioned = 0;
+    app.post('/v1/auth/challenge', async () => ({ challengeId: 'provision-challenge', nonce: 'provision-nonce',
+      issuedAt: '2026-10-11T12:00:00Z', expiresAt: '2026-10-11T13:00:00Z', audience: { origin: null, serverIdentityId: 'srv_home' } }));
+    app.post('/v1/auth/email/provision', async (_request, reply) => { provisioned += 1; return reply.code(500).send({}); });
+    const restore = installNativeAuthTransport(app, 'e2ee', false, false, 'http://account.test');
+    const output = captureConsoleJsonOutput<unknown>();
+    try {
+      await handleAuthCommand(['email', 'provision', '--email', 'person@example.test', '--mode', 'e2ee',
+        '--password', 'private-password', '--verification-token', 'V'.repeat(43), '--json']);
+      expect(output.json()).toMatchObject({ ok: false, error: { code: 'challenge_unavailable' } });
+      expect(provisioned).toBe(0);
     } finally {
       output.restore();
       restore();

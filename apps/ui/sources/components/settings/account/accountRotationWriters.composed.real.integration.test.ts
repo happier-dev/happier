@@ -885,6 +885,27 @@ it('opens newly written content after rotating an Account', async () => {
         'Pre-rotation Artifact grant reopens for rotated recipient after owner reconciliation': 'opened' });
 });
 
+it('replaces the recovery key at a Home without an address, but not when its challenge hides one', async () => {
+    database.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: '' });
+    try {
+        const account = await newAccount();
+        const send = requestFor(account.credentials);
+        await expect(prepareAccountRecoveryKeyRotation({
+            // This Home reports an address while its challenge names none.
+            request: async (path, init, options) => {
+                const response = await send(path, init, options);
+                if (path !== '/v1/features') return response;
+                const description = await response.json() as { capabilities: object };
+                return Response.json({ ...description, capabilities: { ...description.capabilities, server: { canonicalServerUrl: homeUrl } } });
+            },
+            accountId: account.accountId, homeId, homeOrigin: homeUrl, currentBackup: account.backup, password: null,
+        })).rejects.toMatchObject({ code: 'key-sign-in-unavailable' });
+        await rotate(account);
+    } finally {
+        database.resetEnv();
+    }
+});
+
 it('edits an older Artifact and Discussion after the owner replaced their recovery key, and a new person reads both', async () => {
     const owner = await newAccount();
     const newcomer = await newAccount();

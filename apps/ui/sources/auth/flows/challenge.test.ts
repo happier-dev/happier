@@ -13,6 +13,7 @@ import {
 import {
     HOME_ADDRESS_MISMATCH_AUTH_CODE,
     HOME_IDENTITY_MISMATCH_AUTH_CODE,
+    KEY_SIGN_IN_UNAVAILABLE_CODE,
 } from './authenticationFailure';
 import { HappyError } from '@/utils/errors/errors';
 
@@ -37,23 +38,40 @@ describe('Account signing', () => {
         ).toBe(true);
     });
 
-    it.each([
-        { name: 'an Account directory sign-in', purpose: 'account_directory', continuation: undefined },
-        ...([
-            'external_oauth_finalize', 'native_email_provision', 'account_encryption_migration', 'account_recovery_rotation', 'mtls_account_enrollment',
-        ] as const).map(kind => ({
-            name: kind, purpose: kind, continuation: { operation: { kind, digest: 'A'.repeat(43) }, credentialKind: 'account' as const },
-        })),
-    ])('never signs $name for a Home without an address', async ({ purpose, continuation }) => {
+    const withoutAddress = {
+        challenge: {
+            challengeId: 'challenge-123', nonce: 'nonce-abc',
+            issuedAt: '2026-08-22T12:00:00.000Z', expiresAt: '2026-08-22T12:05:00.000Z',
+            audience: { origin: null, serverIdentityId: 'srv_selected' },
+        },
+        expectedAudience: { origin: 'https://selected.example.test', serverIdentityId: 'srv_selected' },
+        proofSuite: 'ed25519' as const,
+    };
+
+    it('never signs for the Account directory without an address', async () => {
         await expect(authChallengeProofV3(new Uint8Array(32).fill(8), {
-            challenge: {
-                challengeId: 'challenge-123', nonce: 'nonce-abc',
-                issuedAt: '2026-08-22T12:00:00.000Z', expiresAt: '2026-08-22T12:05:00.000Z',
-                audience: { origin: null, serverIdentityId: 'srv_selected' },
-            },
-            expectedAudience: { origin: 'https://selected.example.test', serverIdentityId: 'srv_selected' },
-            proofSuite: 'ed25519', purpose, credentialKind: 'account', continuation,
+            ...withoutAddress, purpose: 'account_directory', credentialKind: 'account_directory',
+            readReportedAddress: async () => null,
         })).rejects.toThrow();
+    });
+
+    it.each([
+        'external_oauth_finalize', 'native_email_provision', 'account_encryption_migration', 'account_recovery_rotation', 'mtls_account_enrollment',
+    ] as const)('signs %s without an address only while the selected Home reports none', async (kind) => {
+        const operation = { kind, digest: 'A'.repeat(43) };
+        const sign = (reported: string | null, serverIdentityId = 'srv_selected') => authChallengeProofV3(new Uint8Array(32).fill(8), {
+            ...withoutAddress, expectedAudience: { ...withoutAddress.expectedAudience, serverIdentityId },
+            purpose: kind, credentialKind: 'account', continuation: { operation, credentialKind: 'account' },
+            readReportedAddress: async () => reported,
+        });
+
+        const { signature, publicKey } = await sign(null);
+        expect(sodium.crypto_sign_verify_detached(signature, createKeyChallengeProofSigningInputV3({
+            proofSuite: 'ed25519', purpose: kind, credentialKind: 'account', locator: publicKey,
+            challenge: withoutAddress.challenge, continuation: operation.digest,
+        }), publicKey)).toBe(true);
+        await expect(sign('https://selected.example.test')).rejects.toMatchObject({ code: KEY_SIGN_IN_UNAVAILABLE_CODE });
+        await expect(sign(null, 'srv_other_home')).rejects.toMatchObject({ code: HOME_IDENTITY_MISMATCH_AUTH_CODE });
     });
 
     it('refuses an issued v2 address the caller has not accepted', async () => {
@@ -73,6 +91,7 @@ describe('Account signing', () => {
         try {
             await authChallengeProofV3(secret, {
                 challenge, proofSuite: 'ed25519', purpose: 'account', credentialKind: 'account',
+                readReportedAddress: async () => null,
                 expectedAudience: {
                     origin: 'http://192.168.1.5:3005',
                     serverIdentityId: 'srv_selected',
@@ -104,6 +123,7 @@ describe('Account signing', () => {
 
         const result = await authChallengeProofV3(secret, {
             challenge, proofSuite: 'ed25519', purpose: 'account', credentialKind: 'account',
+            readReportedAddress: async () => null,
             // Same Home, reached over the LAN instead of its canonical origin.
             expectedAudience: {
                 origin: 'http://192.168.1.5:3005',
@@ -140,6 +160,7 @@ describe('Account signing', () => {
         try {
             await authChallengeProofV3(secret, {
                 challenge, proofSuite: 'ed25519', purpose: 'account', credentialKind: 'account',
+                readReportedAddress: async () => null,
                 expectedAudience: {
                     // Identical origin, different Home: a relayed challenge.
                     origin: 'https://selected.example.test',

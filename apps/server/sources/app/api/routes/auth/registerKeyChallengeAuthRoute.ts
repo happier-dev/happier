@@ -11,7 +11,7 @@ import { type Fastify } from "../../types";
 import { readAuthFeatureEnv, readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { AUTH_TOKEN_KIND_AUTHORITIES } from '@happier-dev/protocol/auth/authToken';
 import { AUTH_KEY_CHALLENGE_V2_ERROR_CODES } from '@happier-dev/protocol/auth/errors';
-import { createKeyChallengeProofSigningInputV3, KEY_CHALLENGE_SIGNATURE_MAX_BASE64_LENGTH, KeyChallengeV2AuthRequestSchema, KeyChallengeV2IssueRequestSchema, KeyChallengeV2IssueResponseSchema, HomeSignInKeyChallengeIssueResponseSchema } from '@happier-dev/protocol/auth/keyChallenge';
+import { createKeyChallengeProofSigningInputV3, KEY_CHALLENGE_SIGNATURE_MAX_BASE64_LENGTH, KeyChallengeV2AuthRequestSchema, KeyChallengeV2IssueRequestSchema, KeyChallengeV2IssueResponseSchema } from '@happier-dev/protocol/auth/keyChallenge';
 import { resolveEffectiveDefaultAccountEncryptionMode } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { shouldDenyPublicSignupProvisioningAction } from "@/app/integrations/publicUrl/publicSignupProvisioningPolicy";
 import {
@@ -47,7 +47,6 @@ import {
 import { isTeamMembershipAdmissionEnabled } from "@/app/teams/memberships/membershipService";
 
 import {
-    issueHomeSignInKeyChallengeV2,
     issueKeyChallengeV2,
     readKeyChallengeV2ForLogin,
     consumeLoginKeyChallengeV2,
@@ -144,17 +143,14 @@ function registerKeyChallengeAuthRoutesForPurpose(
         schema: {
             body: KeyChallengeV2IssueRequestSchema,
             response: {
-                200: purpose.tokenKind === "account"
-                    ? HomeSignInKeyChallengeIssueResponseSchema : KeyChallengeV2IssueResponseSchema,
+                200: KeyChallengeV2IssueResponseSchema,
                 503: KeyChallengeV2UnavailableResponseSchema,
             },
         },
     }, async (request, reply) => {
         const requestHomeEnv = await readRequestHomeEnv(request);
         const { expectedAccountId, continuation } = request.body;
-        const challenge = purpose.tokenKind === "account" && !continuation
-            ? await issueHomeSignInKeyChallengeV2({ expectedAccountId, env: requestHomeEnv })
-            : await issueKeyChallengeV2({ purpose: purpose.tokenKind, expectedAccountId, continuation, env: requestHomeEnv });
+        const challenge = await issueKeyChallengeV2({ purpose: purpose.tokenKind, expectedAccountId, continuation, env: requestHomeEnv });
         if (!challenge) {
             return reply.code(503).send({ error: AUTH_KEY_CHALLENGE_V2_ERROR_CODES.unavailable });
         }

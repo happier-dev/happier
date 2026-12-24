@@ -7,6 +7,7 @@ import {
     encodePasswordCredentialFieldV1,
     type PasswordCredentialMutationV1,
 } from "@happier-dev/protocol";
+import { createKeyChallengeProofSigningInputV3, type KeyChallengeContinuationV1 } from "@happier-dev/protocol/auth/keyChallenge";
 import {
     createPasswordMutationChallengeSigningInputV3,
     type PasswordMutationChallengeProofV1,
@@ -18,10 +19,10 @@ import { inTx } from "@/storage/inTx";
 import { setAccountStatusInTx } from "@/app/home/governance/accountLifecycle";
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import {
-    issueHomeSignInKeyChallengeV2,
     issueKeyChallengeV2,
     issuePasswordMutationKeyChallengeV1,
     consumePasswordMutationKeyChallengeInTx,
+    readAccountContinuationProof,
 } from "./keyChallengeV2";
 
 describe("Key Challenge password mutation (real database)", () => {
@@ -120,19 +121,55 @@ describe("Key Challenge password mutation (real database)", () => {
         expect(await prepared.consume()).toBe(false);
     });
 
-    it("never applies a mutation through a challenge without an address, even while the Home has none", async () => {
-        const prepared = await prepare();
-        const where = { id: prepared.challenge.challengeId };
-        const homeUrl = process.env.HAPPIER_PUBLIC_SERVER_URL;
-        process.env.HAPPIER_PUBLIC_SERVER_URL = "";
+    const address = "https://home.example.test";
+
+    it("applies a mutation once on a Home without an address, and only the prepared one", async () => {
+        harness.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: "" });
         try {
-            const signIn = await issueHomeSignInKeyChallengeV2({ expectedAccountId: prepared.account.id, env: process.env });
-            const stored = await db.keyChallengeV2.findUniqueOrThrow({ where: { id: signIn!.challengeId } });
-            await db.keyChallengeV2.update({ where, data: { audienceOrigin: stored.audienceOrigin } });
+            const prepared = await prepare();
+            const other = await prepare();
+            expect(prepared.challenge.audience).toEqual({ origin: null, serverIdentityId: "srv_password_home" });
+            expect(await prepared.consume({ ...prepared.mutation, expectedCredentialRevision: 2 })).toBe(false);
+            expect(await other.consume(other.mutation, prepared.proof)).toBe(false);
+            expect(await prepared.consume()).toBe(true);
             expect(await prepared.consume()).toBe(false);
-            expect(await db.keyChallengeV2.findUnique({ where })).toMatchObject({ consumedAt: null });
         } finally {
-            process.env.HAPPIER_PUBLIC_SERVER_URL = homeUrl;
+            harness.resetEnv();
+        }
+    });
+
+    it.each([
+        { name: "gets", issuedAt: "", redeemedAt: address },
+        { name: "loses", issuedAt: address, redeemedAt: "" },
+    ])("counts no proof from before the Home $name its address", async ({ issuedAt, redeemedAt }) => {
+        const operation: KeyChallengeContinuationV1 = { kind: "account_recovery_rotation", digest: "A".repeat(43) };
+        const signing = tweetnacl.sign.keyPair();
+        const issue = async () => {
+            const challenge = await issueKeyChallengeV2({ purpose: "account", continuation: operation, env: process.env });
+            if (!challenge) throw new Error("challenge issuance unavailable");
+            const signature = tweetnacl.sign.detached(createKeyChallengeProofSigningInputV3({
+                proofSuite: "ed25519", purpose: operation.kind, credentialKind: "account",
+                locator: signing.publicKey, challenge, continuation: operation.digest,
+            }), signing.secretKey);
+            return (as: KeyChallengeContinuationV1 = operation) => readAccountContinuationProof({
+                challengeId: challenge.challengeId, operation: as, credentialKind: "account",
+                proofSuite: "ed25519", locator: signing.publicKey, signature, env: process.env,
+            });
+        };
+        try {
+            harness.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: issuedAt });
+            const prepared = await prepare();
+            const read = await issue();
+            expect(await (await read())?.verify(null)).toBe(true);
+            expect(await read({ ...operation, digest: "B".repeat(43) })).toBeNull();
+            expect(await read({ ...operation, kind: "account_encryption_migration" })).toBeNull();
+            harness.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: redeemedAt });
+            expect(await read()).toBeNull();
+            expect(await prepared.consume()).toBe(false);
+            harness.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: issuedAt });
+            expect(await prepared.consume()).toBe(true);
+        } finally {
+            harness.resetEnv();
         }
     });
 

@@ -57,7 +57,7 @@ Then complete the provider setup in [GitHub auth](/self-hosting/auth-github) or 
 Happier's active default is a **device-key** account model where each E2EE account is tied to client encryption material:
 
 - By default, users create accounts via device-key signup (`POST /v1/auth`).
-- Set `HAPPIER_CANONICAL_SERVER_URL` to the address people use. Key signup and recovery-key sign-in also work without it, but then a dishonest Home could pass on someone's sign-in to your Home while it happens. Setting the address closes that.
+- Set `HAPPIER_CANONICAL_SERVER_URL` to the address people use. Sign-up, sign-in and changes to an encrypted account also work without it, but then a dishonest Home could pass on someone's sign-in to your Home while it happens. Setting the address closes that.
 - You can optionally require external identity providers (GitHub and/or OIDC) for signup and/or ongoing access.
 - External providers prove who someone is; they do not unlock an encrypted account's keys. On a new device or browser, users sign in with [email and password](/accounts/account-security) when your Home offers it, approve the new device from one that is already signed in, or restore with the recovery key, then connect providers from settings.
 

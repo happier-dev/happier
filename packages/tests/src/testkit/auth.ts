@@ -9,7 +9,7 @@ import { AccountPqEnrollmentMutationResponseV1Schema, enrollAccountFromRecoveryS
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 
 import { fetchJson } from './http';
-import { createKeyChallengeProofSigningInputV3, HomeSignInKeyChallengeIssueResponseSchema, type KeyChallengeProofSuite } from '@happier-dev/protocol/auth/keyChallenge';
+import { createKeyChallengeProofSigningInputV3, KeyChallengeV2IssueResponseSchema, type KeyChallengeProofSuite } from '@happier-dev/protocol/auth/keyChallenge';
 
 export type TestSigningAuth = {
   token: string;
@@ -87,7 +87,7 @@ export async function redeemTestHomeKey(baseUrl: string, seed: Uint8Array, input
   });
   const issue = await post<unknown>('/v1/auth/challenge', {});
   if (issue.status !== 200) throw new Error(`${label} challenge failed (${issue.status})`);
-  const challenge = HomeSignInKeyChallengeIssueResponseSchema.parse(issue.data);
+  const challenge = KeyChallengeV2IssueResponseSchema.parse(issue.data);
   if (input.expectedOrigin && challenge.audience.origin !== input.expectedOrigin) throw new Error('Test Account challenge audience mismatch');
   const binding = input.requireExistingAccount ? { requireExistingAccount: true as const } : {};
   const signing = tweetnacl.sign.keyPair.fromSeed(seed);

@@ -249,8 +249,13 @@ describe("connectRoutes (external auth finalize) (integration)", () => {
         await app.close();
     });
 
-    it.each(["fresh", "enrolled"] as const)("finalizes keyed OAuth for the %s Account under its proof policy", async (cohort) => {
-        applyGithubExternalAuthFinalizeEnv(harness);
+    it.each([
+        { cohort: "fresh", address: "https://home.example.test" },
+        { cohort: "enrolled", address: "https://home.example.test" },
+        { cohort: "fresh", address: "" },
+        { cohort: "enrolled", address: "" },
+    ])("finalizes keyed OAuth for the $cohort Account under its proof policy at the address '$address'", async ({ cohort, address }) => {
+        applyGithubExternalAuthFinalizeEnv(harness, { HAPPIER_PUBLIC_SERVER_URL: address });
 
         const { publicKeyHex, signingKeyPair } = createAuthBody();
         const pqSeed = new Uint8Array(32).fill(192);
@@ -320,9 +325,9 @@ describe("connectRoutes (external auth finalize) (integration)", () => {
 
         const finalize = async (proofSuite: KeyChallengeProofSuite, selectedPending = pending) => {
             const operation = createExternalOAuthFinalizeContinuationV1({ providerId: "github", pending: selectedPending });
-            const env = { ...process.env, HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test" };
-            const challenge = await issueKeyChallengeV2({ purpose: "account", continuation: operation, env });
+            const challenge = await issueKeyChallengeV2({ purpose: "account", continuation: operation, env: process.env });
             if (!challenge) throw new Error("OAuth finalization challenge unavailable");
+            expect(challenge.audience.origin).toBe(address || null);
             const locator = signingKeyPair.publicKey;
             const input = createKeyChallengeProofSigningInputV3({
                 proofSuite, purpose: operation.kind, credentialKind: "account", locator, challenge, continuation: operation.digest,

@@ -3632,11 +3632,15 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
         await app.close();
     });
 
-    it.each(["classical", "enrolled"] as const)("admits keyed plain -> e2ee under the %s Account proof policy", async (cohort) => {
+    it.each([
+        { cohort: "classical", address: "https://migration.example.test" },
+        { cohort: "enrolled", address: "https://migration.example.test" },
+        { cohort: "enrolled", address: "" },
+    ])("admits keyed plain -> e2ee under the $cohort Account proof policy at the address '$address'", async ({ cohort, address }) => {
         harness.resetEnv({
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
             HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
-            HAPPIER_PUBLIC_SERVER_URL: "https://migration.example.test",
+            HAPPIER_PUBLIC_SERVER_URL: address,
         });
 
         const recoverySecret = tweetnacl.randomBytes(32);
@@ -3777,6 +3781,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
                 purpose: "account", expectedAccountId: account.id, continuation, env: process.env,
             });
             if (!challenge || !signedRequest.keyProof) throw new Error("Missing migration proof facts");
+            expect(challenge.audience.origin).toBe(address || null);
             const input = createKeyChallengeProofSigningInputV3({
                 proofSuite: "ml-dsa-65", purpose: continuation.kind, credentialKind: "account",
                 locator: publicKey, challenge: { ...challenge, expectedAccountId: account.id }, continuation: continuation.digest,

@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { HTTPMethods } from 'fastify';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
 
@@ -150,6 +150,7 @@ describe('Account recovery key rotation', () => {
             AUTH_REQUIRED_LOGIN_PROVIDERS: '',
         } });
     }, 120_000);
+    afterEach(() => { harness.resetEnv(); });
     afterAll(async () => { await harness?.close(); });
 
     it('prepares exact rotation for a signed-in password-backed E2EE Account', async () => {
@@ -412,7 +413,11 @@ describe('Account recovery key rotation', () => {
         }, { authentication: 'real' });
     });
 
-    it('preserves admitted Task and Discussion reads after replacing a passwordless Account recovery key', async () => {
+    it.each([
+        'https://rotation.example.test',
+        '',
+    ])('preserves admitted Task and Discussion reads after replacing a passwordless Account recovery key at the address "%s"', async (address) => {
+        harness.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: address });
         const fixture = await createRotationAccountFixture(false);
         const { accountId, accountSigningPublicKey, token, enrollment, recoverySecret, contentRoot, legacySecret } = fixture;
         const locator = decodeBase64(accountSigningPublicKey, 'base64url');
@@ -538,6 +543,7 @@ describe('Account recovery key rotation', () => {
             const issued = await postRotation({ operation: 'challenge', facts });
             expect(issued.statusCode, issued.body).toBe(200);
             const challenge = KeyChallengeV2IssueResponseSchema.parse(issued.json().challenge);
+            expect(challenge.audience).toEqual({ origin: address || null, serverIdentityId: homeId });
             const operation = createAccountRecoveryRotationContinuationV1(facts);
             const signingInput = createKeyChallengeProofSigningInputV3({
                 proofSuite: 'ml-dsa-65', purpose: operation.kind, credentialKind: 'account', locator,

@@ -12,7 +12,7 @@ import { NATIVE_AUTH_PASSWORD_RESET_SUBMIT_PATH_V1, PlainPasswordResetSubmitResp
 import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
 import { parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
-import { HomeSignInKeyChallengeIssueResponseSchema, KeyChallengeV2AuthRequestSchema, KeyChallengeV2IssueResponseSchema, canonicalizeKeyChallengeV2AudienceOrigin, createKeyChallengeProofSigningInputV3 } from '@happier-dev/protocol/auth/keyChallenge';
+import { KeyChallengeV2AuthRequestSchema, KeyChallengeV2IssueResponseSchema, createKeyChallengeProofSigningInputV3 } from '@happier-dev/protocol/auth/keyChallenge';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -26,12 +26,13 @@ import { redactBugReportSensitiveText, registerSensitiveDiagnosticValues, type S
 import { createHttpStatusError, isAuthenticationStatus, readHttpStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
 import { AccountEncryptionCurrentnessUnavailableError, fetchAccountEncryptionCurrentnessFromServer } from '@/api/client/accountEncryptionCurrentness';
 import { confirmAccountSignInLogout } from '@/api/accountSignInLogout';
+import { readKeyChallengeRefusal } from '@/auth/readKeyChallengeRefusal';
 import { acceptSignInHome } from '@/api/client/savedHttpHomeAnswer';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import { resolveRecoveryHomeSelection, type RecoveryHomeAddress } from '@/configuration/serverSelection';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { fetchServerFeaturesSnapshot, isOlderHome, OLDER_HOME_CODE, OLDER_HOME_MESSAGE, observeServerFeaturesSnapshot, readMissingHomeIdentityCause } from '@/features/serverFeaturesClient';
+import { fetchServerFeaturesSnapshot, isOlderHome, OLDER_HOME_CODE, OLDER_HOME_MESSAGE, readMissingHomeIdentityCause } from '@/features/serverFeaturesClient';
 import { CliReloginRequiredError, readStoredCredentialCustodyForServerId, readStoredCredentials, saveHttpHomeIdentityId, writeCredentialsDataKey, writeCredentialsLegacy, writeCredentialsTokenOnly, writeRotatedTerminalCredentials, type StoredCredentials } from '@/persistence';
 import { admitCliReportedAccountMode, CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import {
@@ -284,30 +285,33 @@ class InvalidNativeAccountProof extends NativeEmailCommandError {
   }
 }
 
+async function assertNativeChallengeSignable(input: Readonly<{
+  captured: CapturedNativeAttempt;
+  challenge: import('@happier-dev/protocol').KeyChallengeV2IssueResponse;
+  signal?: AbortSignal;
+}>): Promise<void> {
+  const refusal = await readKeyChallengeRefusal({
+    challenge: input.challenge,
+    serverIdentityId: input.captured.serverIdentityId,
+    serverUrl: input.captured.serverUrl,
+    endpointUrl: input.captured.serverApiUrl,
+    ...(input.signal ? { signal: input.signal } : {}),
+  });
+  if (refusal) throw new NativeEmailCommandError(refusal);
+}
+
 async function redeemNativePasswordChallenge(input: Readonly<{
   captured: CapturedNativeAttempt;
   expectedAccountId?: string;
   requireExistingAccount?: true;
   credentialKind?: 'account';
-  challenge: import('@happier-dev/protocol').HomeSignInKeyChallengeIssueResponse;
+  challenge: import('@happier-dev/protocol').KeyChallengeV2IssueResponse;
   proofSuite?: 'ml-dsa-65';
   secret: Uint8Array;
   locator?: Uint8Array;
   signal?: AbortSignal;
 }>): Promise<string> {
-  const expectedOrigin = canonicalizeKeyChallengeV2AudienceOrigin(input.captured.serverUrl);
-  if (input.challenge.audience.serverIdentityId !== input.captured.serverIdentityId) {
-    throw new NativeEmailCommandError('home-identity-mismatch');
-  }
-  if (input.challenge.audience.origin === null) {
-    // Only the address the Home itself reports as configured counts here, never an inferred, saved or connected one.
-    const reported = await observeServerFeaturesSnapshot({ serverUrl: input.captured.serverApiUrl, signal: input.signal });
-    if (reported.status === 'ready' && reported.features.capabilities.server.canonicalServerUrl) {
-      throw new NativeEmailCommandError('challenge_unavailable');
-    }
-  } else if (!expectedOrigin || input.challenge.audience.origin !== expectedOrigin) {
-    throw new NativeEmailCommandError('home-address-mismatch');
-  }
+  await assertNativeChallengeSignable(input);
   const keyPair = input.locator ? null : tweetnacl.sign.keyPair.fromSeed(input.secret);
   const locator = input.locator ?? keyPair!.publicKey;
   const proofSuite = input.locator ? 'ml-dsa-65' : input.proofSuite ?? 'ed25519';
@@ -387,7 +391,7 @@ async function issueExistingAccountRecoveryChallenge(input: Readonly<{
     ...(input.signal ? { signal: input.signal } : {}),
   });
   if (issued.status < 200 || issued.status >= 300) throwNativeResponseFailure(issued.data, 'challenge_unavailable', issued.status);
-  const challenge = HomeSignInKeyChallengeIssueResponseSchema.parse(issued.data);
+  const challenge = KeyChallengeV2IssueResponseSchema.parse(issued.data);
   assertStillCaptured(input.captured);
   return challenge;
 }
@@ -852,14 +856,7 @@ async function handleNativeProvision(args: string[], signal?: AbortSignal): Prom
       });
       if (issued.status < 200 || issued.status >= 300) throwNativeResponseFailure(issued.data, 'challenge_unavailable');
       const challenge = KeyChallengeV2IssueResponseSchema.parse(issued.data);
-      const expectedOrigin = canonicalizeKeyChallengeV2AudienceOrigin(captured.serverUrl);
-      if (
-        !expectedOrigin
-        || challenge.audience.origin !== expectedOrigin
-        || challenge.audience.serverIdentityId !== captured.serverIdentityId
-      ) {
-        throw new NativeEmailCommandError('authentication_failed');
-      }
+      await assertNativeChallengeSignable({ captured, challenge, ...(signal ? { signal } : {}) });
       const signingKeyPair = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
       try {
         provisionRequest = NativeEmailPasswordProvisionRequestV1Schema.parse({

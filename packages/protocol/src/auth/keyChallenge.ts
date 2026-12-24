@@ -82,23 +82,8 @@ export type KeyChallengeV2IssueRequest = z.infer<
   typeof KeyChallengeV2IssueRequestSchema
 >;
 
+/** A Home without a configured address says so with `origin: null` and names itself only by its Home identity. */
 export const KeyChallengeV2IssueResponseSchema = lazyZodSchema(() => z.strictObject({
-    challengeId: ChallengeIdSchema,
-    nonce: ChallengeNonceSchema,
-    issuedAt: ChallengeInstantSchema,
-    expiresAt: ChallengeInstantSchema,
-    audience: KeyChallengeV2AudienceSchema,
-  }));
-export type KeyChallengeV2IssueResponse = z.infer<
-  typeof KeyChallengeV2IssueResponseSchema
->;
-
-/**
- * The answer to a key sign-in to the Home Account. A Home without a configured address says so with
- * `origin: null` and names itself only by its Home identity. Every other purpose needs an address and
- * reads `KeyChallengeV2IssueResponseSchema`.
- */
-export const HomeSignInKeyChallengeIssueResponseSchema = lazyZodSchema(() => z.strictObject({
     challengeId: ChallengeIdSchema,
     nonce: ChallengeNonceSchema,
     issuedAt: ChallengeInstantSchema,
@@ -109,24 +94,24 @@ export const HomeSignInKeyChallengeIssueResponseSchema = lazyZodSchema(() => z.s
     }).check(z.refine(({ origin, serverIdentityId }) => origin !== null || serverIdentityId !== undefined,
       'a challenge without an origin must name its Home identity')),
   }));
-export type HomeSignInKeyChallengeIssueResponse = z.infer<
-  typeof HomeSignInKeyChallengeIssueResponseSchema
+export type KeyChallengeV2IssueResponse = z.infer<
+  typeof KeyChallengeV2IssueResponseSchema
 >;
 
-const KeyChallengeV2SigningFactsSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(HomeSignInKeyChallengeIssueResponseSchema, {
+const KeyChallengeV2SigningFactsSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(KeyChallengeV2IssueResponseSchema, {
   expectedAccountId: z.optional(ExpectedAccountIdSchema),
   requireExistingAccount: z.optional(z.literal(true)),
 })));
 
-type KeyChallengeV2SigningFacts = HomeSignInKeyChallengeIssueResponse & {
+type KeyChallengeV2SigningFacts = KeyChallengeV2IssueResponse & {
   expectedAccountId?: string;
   requireExistingAccount?: true;
 };
 
 /**
  * Bind the admitted route and credential kind to the issued challenge and stable Account locator.
- * Signer and Home both build the bytes here, so this is where a proof without an origin is limited to
- * the plain key sign-in to the Home Account.
+ * Signer and Home both build the bytes here, so this is where a proof for the Account directory always
+ * names an address.
  */
 export function createKeyChallengeProofSigningInputV3(params: Readonly<{
   proofSuite: KeyChallengeProofSuite;
@@ -140,8 +125,9 @@ export function createKeyChallengeProofSigningInputV3(params: Readonly<{
     throw new Error('Invalid Account signing locator');
   }
   const challenge = KeyChallengeV2SigningFactsSchema.parse(params.challenge);
-  if (challenge.audience.origin === null && (params.purpose !== 'account' || params.continuation !== undefined)) {
-    throw new Error('Only a key sign-in to the Home Account may omit the audience origin');
+  if (challenge.audience.origin === null
+    && (params.purpose === 'account_directory' || params.credentialKind === 'account_directory')) {
+    throw new Error('An Account directory proof needs an audience origin');
   }
   return new TextEncoder().encode(createCanonicalJsonSigningInput({
     domain: 'happier:key-challenge-proof:v3',

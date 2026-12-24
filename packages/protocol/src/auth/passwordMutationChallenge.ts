@@ -63,9 +63,10 @@ export const PasswordMutationChallengeIssueRequestV1Schema = lazyZodSchema(() =>
 
 export const PasswordMutationChallengeV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(KeyChallengeV2IssueResponseSchema, {
   v: z.literal(1),
-  audience: (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(KeyChallengeV2AudienceSchema, {
+  audience: z.strictObject({
+    origin: z.nullable(KeyChallengeV2AudienceSchema.shape.origin),
     serverIdentityId: z.string().check(z.regex(SERVER_IDENTITY_ID_PATTERN)),
-  })),
+  }),
   expectedAccountId: AccountIdSchema,
   operationKind: z.literal(PASSWORD_CREDENTIAL_MUTATION_OPERATION_V1),
   operationDigest: PasswordCredentialMutationDigestV1Schema,

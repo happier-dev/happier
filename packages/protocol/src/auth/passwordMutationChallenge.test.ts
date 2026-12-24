@@ -62,7 +62,10 @@ describe('password mutation challenge proof', () => {
     ]) expect(createPasswordMutationChallengeSigningInputV1({ ...challenge, ...change })).not.toEqual(bytes);
     expect(PasswordMutationChallengeV1Schema.safeParse({ ...challenge, operationKind: null }).success).toBe(false);
     expect(PasswordMutationChallengeV1Schema.safeParse({ ...challenge, audience: { origin: challenge.audience.origin } }).success).toBe(false);
-    expect(PasswordMutationChallengeV1Schema.safeParse({ ...challenge, audience: { ...challenge.audience, origin: null } }).success).toBe(false);
+    // A Home without a configured address says so, and the signed bytes keep that apart from any address.
+    const withoutAddress = { ...challenge, audience: { ...challenge.audience, origin: null } };
+    expect(PasswordMutationChallengeV1Schema.parse(withoutAddress)).toEqual(withoutAddress);
+    expect(createPasswordMutationChallengeSigningInputV1(withoutAddress)).not.toEqual(bytes);
     expect(PasswordMutationChallengeV1Schema.safeParse({ ...challenge, audience: { ...challenge.audience, extra: true } }).success).toBe(false);
   });
 });

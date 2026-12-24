@@ -2,7 +2,7 @@ import { projectAccountEncryptionIdentity } from '@happier-dev/sync-client';
 import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { resolveScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncryption';
 import { AccountPqEnrollmentConflictError, requestAccountPqEnrollmentAtHome } from '@/auth/flows/enrollCreatedAccountPq';
-import { authChallengeProofV3 } from '@/auth/flows/challenge';
+import { authChallengeProofV3, readReportedHomeAddress } from '@/auth/flows/challenge';
 import { KeyChallengeV2IssueResponseSchema } from '@happier-dev/protocol/auth/keyChallenge';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1, verifyAccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
@@ -383,6 +383,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                         const { signature } = await authChallengeProofV3(preparedE2eeKey.seed, {
                             proofSuite: 'ml-dsa-65', credentialKind: 'account', purpose: operation.kind,
                             challenge, expectedAudience, expectedAccountId: accountId,
+                            readReportedAddress: () => readReportedHomeAddress(homeRequest),
                             continuation: { operation, credentialKind: 'account' },
                         });
                         requireCurrentScope();

@@ -9,6 +9,7 @@ import type { z } from 'zod/mini';
 
 import type { ServerFetch } from '@/sync/http/client';
 import { createHomeIdentityMismatchFailure } from '@/auth/flows/authenticationFailure';
+import { assertChallengeAddressPresence, readReportedHomeAddress } from '@/auth/flows/challenge';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { HappyError } from '@/utils/errors/errors';
 import type { PasswordWrappedRecoverySecret } from '@happier-dev/protocol/auth/accountPasswordCredential';
@@ -150,24 +151,32 @@ type E2eePasswordMutationCommon = Readonly<{
     expectedAudience: Required<KeyChallengeV2Audience>;
 }>;
 
-async function prepareE2eePasswordMutation(request: ServerFetch, input: Readonly<{
+/** The Home prepares every password change here, together with the challenge its proof answers. */
+async function preparePasswordMutation(
+    request: ServerFetch,
+    body: Readonly<Record<string, unknown>>,
+) {
+    const prepared = PasswordMutationPreparationResponseV1Schema.parse(
+        await call(request, ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1, { v: 1, ...body }),
+    );
+    if (prepared.challenge) {
+        await assertChallengeAddressPresence(prepared.challenge.audience, () => readReportedHomeAddress(request));
+    }
+    return prepared;
+}
+
+function prepareE2eePasswordMutation(request: ServerFetch, input: Readonly<{
     action: 'connect' | 'change' | 'recover';
     expectedCredentialRevision: number | null;
     normalizedNativeEmail: string | null;
     preparedCredentialMaterial: PreparedPasswordCredentialMaterialV1<PasswordWrappedRecoverySecret>;
-}>): Promise<unknown> {
-    const prepared = PasswordMutationPreparationResponseV1Schema.parse(await call(
-        request,
-        ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1,
-        {
-            v: 1,
-            action: input.action,
-            expectedCredentialRevision: input.expectedCredentialRevision,
-            normalizedNativeEmail: input.normalizedNativeEmail,
-            newE2eePassword: input.preparedCredentialMaterial,
-        },
-    ));
-    return prepared;
+}>) {
+    return preparePasswordMutation(request, {
+        action: input.action,
+        expectedCredentialRevision: input.expectedCredentialRevision,
+        normalizedNativeEmail: input.normalizedNativeEmail,
+        newE2eePassword: input.preparedCredentialMaterial,
+    });
 }
 
 /**
@@ -300,16 +309,11 @@ export async function prepareE2eeAccountPasswordRemove(
     request: ServerFetch,
     input: E2eePasswordMutationCommon,
 ): Promise<Extract<AccountPasswordRemoveRequestV1, { kind: 'e2ee' }>> {
-    const prepared = PasswordMutationPreparationResponseV1Schema.parse(await call(
-        request,
-        ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1,
-        {
-            v: 1,
-            action: 'remove',
-            expectedCredentialRevision: input.expectedCredentialRevision,
-            normalizedNativeEmail: input.normalizedNativeEmail,
-        },
-    ));
+    const prepared = await preparePasswordMutation(request, {
+        action: 'remove',
+        expectedCredentialRevision: input.expectedCredentialRevision,
+        normalizedNativeEmail: input.normalizedNativeEmail,
+    });
     if (!('challenge' in prepared) || !prepared.challenge) {
         throw new HappyError('Account security request failed', false, {
             kind: 'auth', code: 'credential_inconsistent',
@@ -377,18 +381,13 @@ export async function prepareAccountEncryptionModePasswordCredential(
         accountId: input.accountId,
         sourceMode: 'e2ee',
     });
-    const prepared = PasswordMutationPreparationResponseV1Schema.parse(await call(
-        request,
-        ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1,
-        {
-            v: 1,
-            action: 'change',
-            expectedCredentialRevision: input.expectedCredentialRevision,
-            normalizedNativeEmail: input.normalizedNativeEmail,
-            newPlainPassword: input.password,
-            transitionRequestDigest,
-        },
-    ));
+    const prepared = await preparePasswordMutation(request, {
+        action: 'change',
+        expectedCredentialRevision: input.expectedCredentialRevision,
+        normalizedNativeEmail: input.normalizedNativeEmail,
+        newPlainPassword: input.password,
+        transitionRequestDigest,
+    });
     assertAccountEncryptionMigrationScopeCurrent(input.scope);
     if (!('targetCredential' in prepared) || prepared.targetCredential.kind !== 'plain_password_hash'
         || !prepared.challenge) {

@@ -122,6 +122,7 @@ describe('buildAccountEncryptionMigrateToE2eeRequest', () => {
         challenge, expectedAudience: challenge.audience, expectedAccountId: CURRENTNESS.accountId,
         purpose: operation.kind, proofSuite: 'ml-dsa-65', credentialKind: 'account',
         continuation: { operation, credentialKind: 'account' },
+        readReportedAddress: async () => null,
       });
       return { proofSuite: 'ml-dsa-65' as const, challengeId: challenge.challengeId,
         signature: Buffer.from(signature).toString('base64') };

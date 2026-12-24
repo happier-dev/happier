@@ -10,13 +10,14 @@ import {
 } from '@happier-dev/cli-common/firstPartyRuntime';
 import type { PersonalHomeRuntimeTarget } from '@happier-dev/cli-common/systemTasks';
 import { runPersonalHomeBootstrapFromSystemTasks } from '@happier-dev/cli-common/firstPartyRuntime/personalHome/bootstrapSystemTasks';
-import { canonicalizeKeyChallengeV2AudienceOrigin, createKeyChallengeProofSigningInputV3, KeyChallengeV2IssueResponseSchema } from '@happier-dev/protocol/auth/keyChallenge';
+import { createKeyChallengeProofSigningInputV3, KeyChallengeV2IssueResponseSchema } from '@happier-dev/protocol/auth/keyChallenge';
 import { SYSTEM_TASK_PROTOCOL_VERSION } from '@happier-dev/protocol/system/tasks/spec';
 import type { HomeConnectionDescriptorV1, SystemTaskSpec } from '@happier-dev/protocol';
 import { resolvePublicReleaseRingIdForLabel } from '@happier-dev/release-runtime/releaseRings';
 
 import { encodeBase64, getRandomBytes } from '@/api/encryption';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
+import { readKeyChallengeRefusal } from '@/auth/readKeyChallengeRefusal';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import {
@@ -74,8 +75,9 @@ async function requestToken(endpoint: string, secret: Uint8Array, home: {
   const issued = await post('/v1/auth/challenge', {});
   if (!issued.ok) throw new Error(`Personal Home proof challenge returned HTTP ${issued.status}`);
   const challenge = KeyChallengeV2IssueResponseSchema.parse(await issued.json());
-  if (challenge.audience.origin !== canonicalizeKeyChallengeV2AudienceOrigin(home.canonicalServerUrl)
-    || challenge.audience.serverIdentityId !== home.serverIdentityId) {
+  if (await readKeyChallengeRefusal({
+    challenge, serverIdentityId: home.serverIdentityId, serverUrl: home.canonicalServerUrl, endpointUrl: baseUrl,
+  })) {
     throw new Error('Personal Home proof challenge did not match the admitted Home');
   }
   const pair = tweetnacl.sign.keyPair.fromSeed(secret);

@@ -799,9 +799,9 @@ challenge material:
      origin and the server identity, and can be redeemed exactly once.
    - A Home without a configured address says so: `audience.origin` is `null`,
      never an address taken from the request, Tailscale or saved settings. Only
-     the plain key sign-in to the Home Account gets such a challenge. Without a
-     canonical URL every other purpose, and without a server identity this one
-     too, returns `503 { "error": "key_challenge_v2_unavailable" }`.
+     the Account directory needs one: without a canonical URL its challenge, and
+     without a server identity every challenge, returns
+     `503 { "error": "key_challenge_v2_unavailable" }`.
 
 2. **Sign** — the client builds the canonical signing input from the issued
    facts (domain `happier:key-challenge-proof:v3`, `challengeId`, `nonce`,
@@ -847,9 +847,12 @@ proof. What a client refuses depends on what it already knows about the Home:
 - **A Home without a configured address** issues `audience.origin: null`. The
   null is part of the signed bytes, so a Home with an address refuses such a
   proof, and a Home without one refuses a proof that names an address. A client
-  signs it for every key sign-in to the Home Account: sign-up, the recovery key,
-  the exchange of a stored 0.2 sign-in, quiet renewal, the repair of a missing
-  content key and a computer's upgrade. It refuses it when the Home's current
+  signs it for every proof of the Home Account: sign-up (also through an outside
+  sign-in, a certificate or email and password), the recovery key and its
+  replacement, a password change, a change of encryption mode, the exchange of a
+  stored 0.2 sign-in, quiet renewal, the repair of a missing content key and a
+  computer's upgrade. A proof for the Account directory always names an address.
+  The client refuses the null when the Home's current
   feature answer reports `capabilities.server.canonicalServerUrl`. An address
   that Tailscale inferred, the client connected to or a profile saved does not
   count, so it can appear, change or go away between two sign-ins. Nothing in the

@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { z } from '../zodRuntimePolicy.js';
 
 import {
-  HomeSignInKeyChallengeIssueResponseSchema,
   KeyChallengeV2AuthRequestSchema,
   KeyChallengeV2IssueResponseSchema,
   canonicalizeKeyChallengeV2AudienceOrigin,
@@ -205,7 +204,7 @@ describe('auth/keyChallenge', () => {
     expect(() => createKeyChallengeProofSigningInputV3({ ...proof, locator: locator.slice(1) })).toThrow();
   });
 
-  it('lets only the plain Home Account sign-in name no address, inside the signed bytes', () => {
+  it('lets a Home Account proof name no address, inside the signed bytes, and never a directory one', () => {
     const challenge = {
       challengeId: 'challenge-123',
       nonce: 'nonce-abc',
@@ -219,10 +218,12 @@ describe('auth/keyChallenge', () => {
       '{"challenge":{"audience":{"origin":null,"serverIdentityId":"srv_challenge_1"},"challengeId":"challenge-123","expiresAt":"2026-08-22T12:05:00.000Z","issuedAt":"2026-08-22T12:00:00.000Z","nonce":"nonce-abc"},"credentialKind":"account","domain":"happier:key-challenge-proof:v3","locator":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","proofSuite":"ed25519","purpose":"account"}',
     );
     expect(() => createKeyChallengeProofSigningInputV3({ ...proof, purpose: 'account_directory' })).toThrow();
-    expect(() => createKeyChallengeProofSigningInputV3({ ...proof, continuation: 'digest-one' })).toThrow();
+    expect(() => createKeyChallengeProofSigningInputV3({ ...proof, purpose: 'external_oauth_finalize', credentialKind: 'account_directory', continuation: 'digest-one' })).toThrow();
+    const continued = createKeyChallengeProofSigningInputV3({ ...proof, purpose: 'external_oauth_finalize', continuation: 'digest-one' });
+    expect(continued).not.toEqual(createKeyChallengeProofSigningInputV3({ ...proof, purpose: 'external_oauth_finalize', continuation: 'digest-two' }));
+    expect(continued).not.toEqual(createKeyChallengeProofSigningInputV3({ ...proof, purpose: 'account_recovery_rotation', continuation: 'digest-one' }));
 
-    expect(HomeSignInKeyChallengeIssueResponseSchema.parse(challenge)).toEqual(challenge);
-    expect(HomeSignInKeyChallengeIssueResponseSchema.safeParse({ ...challenge, audience: { origin: null } }).success).toBe(false);
-    expect(KeyChallengeV2IssueResponseSchema.safeParse(challenge).success).toBe(false);
+    expect(KeyChallengeV2IssueResponseSchema.parse(challenge)).toEqual(challenge);
+    expect(KeyChallengeV2IssueResponseSchema.safeParse({ ...challenge, audience: { origin: null } }).success).toBe(false);
   });
 });

@@ -12,7 +12,7 @@ import {
 import * as serverHttp from '@/sync/http/client';
 import type { ServerFetch, ServerFetchOptions } from '@/sync/http/client';
 import { bufferResponse } from '@/sync/http/bufferResponse';
-import { canonicalizeKeyChallengeV2AudienceOrigin, HomeSignInKeyChallengeIssueResponseSchema, type HomeSignInKeyChallengeIssueResponse, type KeyChallengeProofSuite, type KeyChallengeV2AuthRequest, type KeyChallengeV2IssueResponse } from '@happier-dev/protocol/auth/keyChallenge';
+import { canonicalizeKeyChallengeV2AudienceOrigin, KeyChallengeV2IssueResponseSchema, type KeyChallengeProofSuite, type KeyChallengeV2AuthRequest, type KeyChallengeV2IssueResponse } from '@happier-dev/protocol/auth/keyChallenge';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import type { TeamInvitationAccountAdmissionV1 } from '@happier-dev/protocol/auth/accountAdmission';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
@@ -164,7 +164,7 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
 
     const expectedAudience = params.resolveAudience(serverFeaturesSnapshot);
     const prepareBody = async (proofSuite: KeyChallengeProofSuite): Promise<KeyChallengeV2AuthRequest> => {
-        let issuedChallenge: HomeSignInKeyChallengeIssueResponse | undefined = params.issuedChallenge;
+        let issuedChallenge: KeyChallengeV2IssueResponse | undefined = params.issuedChallenge;
         if (!issuedChallenge) {
             const issueResponse = await params.request(authPaths.challenge, {
                 method: 'POST',
@@ -186,18 +186,13 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
             } catch {
                 throw new Error('Authentication failed: invalid key-challenge v2 response.');
             }
-            const parsedIssue = HomeSignInKeyChallengeIssueResponseSchema.safeParse(issuePayload);
+            const parsedIssue = KeyChallengeV2IssueResponseSchema.safeParse(issuePayload);
             if (!parsedIssue.success) {
                 throw new Error('Authentication failed: invalid key-challenge v2 response.');
             }
             issuedChallenge = parsedIssue.data;
         }
         const { origin, serverIdentityId } = issuedChallenge.audience;
-        // Only the address the Home itself reports as configured counts here. One that was inferred, saved or
-        // connected to says nothing, because it can appear, change or go away between two sign-ins.
-        if (origin === null && serverFeaturesSnapshot.features.capabilities.server.canonicalServerUrl) {
-            throw createKeySignInUnavailableFailure('Authentication failed: this Home reports an address but its challenge names none.');
-        }
         const acceptAlternateOrigin =
             origin !== null
             && origin !== expectedAudience.origin
@@ -209,6 +204,7 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
         const assertion = await authChallengeProofV3(params.secret, {
             challenge: issuedChallenge,
             expectedAudience,
+            readReportedAddress: async () => serverFeaturesSnapshot.features.capabilities.server.canonicalServerUrl,
             ...(acceptAlternateOrigin ? { acceptAlternateOrigin: true as const } : {}),
             ...(params.expectedAccountId ? { expectedAccountId: params.expectedAccountId } : {}),
             ...(params.requireExistingAccount ? { requireExistingAccount: true as const } : {}),

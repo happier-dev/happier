@@ -25,6 +25,7 @@ vi.mock('@happier-dev/cli-common/firstPartyRuntime', async (importOriginal) => {
 
 vi.mock('@/features/serverFeaturesClient', () => ({
   fetchServerFeaturesSnapshot: boundaries.fetchFeatures,
+  observeServerFeaturesSnapshot: boundaries.fetchFeatures,
 }));
 
 vi.mock('@/capabilities/systemTasks/liveSystemTasksRunner', () => ({
@@ -150,6 +151,7 @@ function readyFeatures(state: RuntimeState) {
       features: {},
       capabilities: {
         serverIdentity: { serverIdentityId },
+        server: {},
         auth: { signup: { methods: [{ id: 'anonymous', enabled: state.anonymousSignupEnabled !== false }] } },
         encryption: { storagePolicy: 'plaintext_only' as const },
       },
@@ -178,7 +180,7 @@ describe('createLocalPersonalHome production adapter', () => {
     boundaries.getRunner.mockReset();
   });
 
-  it('admits the artifact and preserves seed custody throughout bootstrap', async () => {
+  it.each([canonicalServerUrl, null])('admits the artifact and preserves seed custody throughout bootstrap (configured address %s)', async configuredAddress => {
     await withTempDir('happier-local-home-adapter-', async (homeDir) => {
       envScope.patch({
         HAPPIER_HOME_DIR: homeDir,
@@ -243,7 +245,7 @@ describe('createLocalPersonalHome production adapter', () => {
       const challenge = {
         challengeId: 'local-home-bootstrap-challenge', nonce: 'random-nonce',
         issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
-        audience: { origin: canonicalServerUrl, serverIdentityId },
+        audience: { origin: configuredAddress, serverIdentityId },
       };
       vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
         const url = String(input);

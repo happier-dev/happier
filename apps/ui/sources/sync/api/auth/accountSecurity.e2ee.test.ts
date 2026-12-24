@@ -64,7 +64,7 @@ function challengeFor(input: Readonly<{
     action: 'connect' | 'change' | 'recover' | 'remove';
     targetCredential: AccountPasswordCredentialV1 | null;
     transitionRequestDigest?: string;
-}>): PasswordMutationChallengeV1 {
+}>): PasswordMutationChallengeV1 & { audience: { origin: string } } {
     const mutation = {
         v: 1 as const,
         action: input.action,
@@ -152,6 +152,36 @@ describe('E2EE Account Security mutation client', () => {
         });
 
         expect(prepared.action).toBe('recover');
+    });
+
+    it.each([
+        { reported: undefined, refused: false },
+        { reported: 'https://home.example.test', refused: true },
+    ])('signs a change without an address only while the Home reports none ($reported)', async ({ reported, refused }) => {
+        await sodium.ready;
+        const targetCredential = credential();
+        const addressed = challengeFor({ action: 'change', targetCredential });
+        const challenge = { ...addressed, audience: { ...addressed.audience, origin: null } };
+        const request: ServerFetch = async (path) => Response.json(path === '/v1/features' ? {
+            features: {},
+            capabilities: { serverIdentity: { serverIdentityId: 'srv_home' }, server: { canonicalServerUrl: reported } },
+        } : { targetCredential, challenge });
+
+        const prepared = prepareE2eeAccountPasswordChange(request, {
+            accountId: 'account-1', expectedCredentialRevision: 4, normalizedNativeEmail: 'person@example.test',
+            newPassword: 'correct horse battery staple', secret, expectedAudience: addressed.audience,
+            preparedCredentialMaterial: {
+                envelope: targetCredential.envelope,
+                authKey: encodePasswordCredentialFieldV1(new Uint8Array(32).fill(8)),
+            },
+        });
+        if (refused) return await expect(prepared).rejects.toMatchObject({ code: 'key-sign-in-unavailable' });
+        const { proof } = await prepared;
+        expect(sodium.crypto_sign_verify_detached(
+            decodeBase64(proof.signature, 'base64url'),
+            createPasswordMutationChallengeSigningInputV1(challenge),
+            decodeBase64(proof.publicKey, 'base64url'),
+        )).toBe(true);
     });
 
     it('binds an E2EE-to-Plain replacement proof to the base migration request', async () => {

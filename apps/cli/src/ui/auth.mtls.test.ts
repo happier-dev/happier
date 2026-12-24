@@ -207,6 +207,7 @@ it('accepts the exact keyed automatic instruction only when the approved Home ha
 
 it.each([
   'keyed', 'keyed, key setup refused', 'keyed, computer not confirmed', 'returning encrypted account', 'returning after enrollment closes', 'wrong challenge Home', 'keyless',
+  'keyed, Home without an address', 'challenge hides the address',
   'untrusted gateway', 'redirected gateway', 'without a TTY',
   'keyed, answer lost', 'keyed, answer lost and claim sent twice', 'keyed, answer lost and Home away once', 'keyed, answer lost and given up', 'keyed, request lost',
 ] as const)(
@@ -225,7 +226,8 @@ it.each([
     Object.defineProperty(process.stdin, 'setRawMode', { value() {}, configurable: true });
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     const lost = scenario.includes('lost');
-    const creates = scenario === 'keyed' || scenario === 'keyed, key setup refused' || scenario === 'keyed, computer not confirmed' || lost;
+    const withoutAddress = scenario === 'keyed, Home without an address';
+    const creates = scenario === 'keyed' || scenario === 'keyed, key setup refused' || scenario === 'keyed, computer not confirmed' || withoutAddress || lost;
     // Outage of the Home after the claim: how many further requests it leaves unanswered.
     let unanswered = scenario === 'keyed, answer lost and Home away once' ? 1
       : scenario === 'keyed, answer lost and given up' ? Infinity : 0;
@@ -296,7 +298,8 @@ it.each([
     const challenge = {
       challengeId: 'certificate_enrollment_challenge', nonce: 'bm9uY2U',
       issuedAt: new Date(Date.now() - 10).toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
-      audience: { origin: fakeOrigin, serverIdentityId: scenario === 'wrong challenge Home' ? 'srv_other_home' : identity },
+      audience: { origin: withoutAddress || scenario === 'challenge hides the address' ? null : fakeOrigin,
+        serverIdentityId: scenario === 'wrong challenge Home' ? 'srv_other_home' : identity },
     };
     let proofHash = '';
     let claimed = false;
@@ -307,7 +310,8 @@ it.each([
       requests.push(url.pathname);
       if (url.pathname === '/v1/features') return Response.json({
         features: {},
-        capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: identity }, server: { canonicalServerUrl: fakeOrigin } },
+        capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: identity },
+          server: withoutAddress ? {} : { canonicalServerUrl: fakeOrigin } },
       });
       if (url.pathname === '/v1/auth/entry') return Response.json({
         v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null,

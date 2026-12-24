@@ -17,7 +17,7 @@ import {
 import { createIrohTestControllerFromNativeAddon } from "@happier-dev/iroh-native/test-controller";
 import { resolvePersonalHomeRuntimeLayout } from "@happier-dev/cli-common/firstPartyRuntime";
 import { FeaturesResponseSchema, type HomeConnectionDescriptorV1 } from "@happier-dev/protocol";
-import { HomeSignInKeyChallengeIssueResponseSchema } from "@happier-dev/protocol/auth/keyChallenge";
+import { KeyChallengeV2IssueResponseSchema } from "@happier-dev/protocol/auth/keyChallenge";
 import {
     createEphemeralTlsServerFixture,
     type EphemeralTlsServerFixture,
@@ -485,7 +485,7 @@ describe("composed Home Iroh application bytes", () => {
                 body: "{}",
             });
             expect(signupChallengeResponse.status).toBe(200);
-            const signupChallenge = HomeSignInKeyChallengeIssueResponseSchema.parse(await signupChallengeResponse.json());
+            const signupChallenge = KeyChallengeV2IssueResponseSchema.parse(await signupChallengeResponse.json());
             const signupResponse = await fetch(`${runtimeOrigin}/v1/auth`, {
                 method: "POST",
                 headers: { "content-type": "application/json" },

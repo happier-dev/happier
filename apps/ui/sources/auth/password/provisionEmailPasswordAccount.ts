@@ -4,7 +4,7 @@ import { encodePasswordCredentialFieldV1 } from '@happier-dev/protocol/auth/acco
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { z } from 'zod/mini';
 
-import { authChallengeProofV3 } from '@/auth/flows/challenge';
+import { authChallengeProofV3, readReportedHomeAddress } from '@/auth/flows/challenge';
 import { confirmAlternateIssuedHomeAddress } from '@/auth/flows/homeAddressTrust';
 import type { ResolvedHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import { buildContentKeyBinding } from '@/auth/oauth/contentKeyBinding';
@@ -157,6 +157,7 @@ export async function provisionEmailPasswordAccount(
             proofSuite: "ed25519", purpose: operation.kind, credentialKind,
             challenge,
             expectedAudience,
+            readReportedAddress: () => readReportedHomeAddress(request),
             continuation: { operation, credentialKind },
             ...(acceptAlternateOrigin ? { acceptAlternateOrigin: true } : {}),
         });

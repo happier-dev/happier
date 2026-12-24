@@ -1,10 +1,10 @@
-import type { HomeSignInKeyChallengeIssueResponse } from '@happier-dev/protocol/auth/keyChallenge';
+import type { KeyChallengeV2IssueResponse } from '@happier-dev/protocol/auth/keyChallenge';
 
 /** What a Home answers when the App asks it for a sign-in challenge. */
 export function createKeyChallengeIssueFixture(
     origin: string | null,
     serverIdentityId: string,
-): HomeSignInKeyChallengeIssueResponse {
+): KeyChallengeV2IssueResponse {
     return {
         challengeId: `challenge-${serverIdentityId}`,
         nonce: `nonce-${serverIdentityId}`,

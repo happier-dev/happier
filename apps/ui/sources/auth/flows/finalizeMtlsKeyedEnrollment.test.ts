@@ -13,7 +13,7 @@ installTokenStorageWebPlatformMocks();
 const expected = { origin: 'https://policy-address.example.test', serverIdentityId: 'srv_enrollment' };
 
 /** Enrolls through a Home that names `issued` as its own address; returns the paths it was asked. */
-async function enroll(issued: string) {
+async function enroll(issued: string | null) {
     const paths: string[] = [];
     const completion = finalizeMtlsKeyedEnrollment({
         claim: { code: 'pending-code', proof: 'pending-proof' },
@@ -45,6 +45,22 @@ it.each([
     else await expect(completion).rejects.toThrow();
     expect(confirm).toHaveBeenCalledTimes(questions);
     expect(paths).toEqual(['/v1/auth/challenge', ...(enrolled ? ['/v1/auth/mtls/claim'] : [])]);
+});
+
+it.each([
+    { reported: undefined, enrolled: true },
+    { reported: expected.origin, enrolled: false },
+])('enrolls at a Home whose challenge names no address only while it reports none ($reported)', async ({ reported, enrolled }) => {
+    const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+    setRuntimeFetch(async () => Response.json({
+        features: {},
+        capabilities: { serverIdentity: { serverIdentityId: expected.serverIdentityId }, server: { canonicalServerUrl: reported } },
+    }));
+    const { completion, paths } = await enroll(null);
+    if (enrolled) expect((await completion)?.answer).toMatchObject({ json: { token: 'enrolled' } });
+    else await expect(completion).rejects.toThrow();
+    expect(paths).toEqual(['/v1/auth/challenge', ...(enrolled ? ['/v1/auth/mtls/claim'] : [])]);
+    expect(confirm).not.toHaveBeenCalled();
 });
 
 /** A Home that keeps the Accounts it created, and whose answer to the claim or to a later sign-in may never arrive. */

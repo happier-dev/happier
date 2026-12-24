@@ -1255,7 +1255,12 @@ async function enrollPassword({ scope, credentials, request }: CurrentAccount): 
 }
 
 // The Home checks a password change against the Account's original signing key, which a rotated secret no longer derives.
-it.each(['recovery', 'rotated'] as const)('turns encryption off for an Account with a password: %s', async signIn => {
+it.each([
+    { signIn: 'recovery', address: homeUrl },
+    { signIn: 'rotated', address: homeUrl },
+    { signIn: 'recovery', address: '' },
+] as const)('turns encryption off for an Account with a password: $signIn at the address "$address"', async ({ signIn, address }) => {
+    database.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: address });
     const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValue(accountPassword);
     try {
         await withCurrentAccount(async fixture => {
@@ -1272,7 +1277,7 @@ it.each(['recovery', 'rotated'] as const)('turns encryption off for an Account w
                 canonicalServerUrl: homeUrl, addressAnchorUrl: homeUrl, serverId: scope.serverId, serverIdentityId: homeId } });
             expect(await serverAuth.verifyToken(signedIn.token)).toMatchObject({ userId: scope.accountId });
         }, signIn);
-    } finally { prompt.mockRestore(); }
+    } finally { prompt.mockRestore(); database.resetEnv(); }
 });
 
 it('presents the restore step and leaves storage encrypted when a data-key device has no content root', async () => {

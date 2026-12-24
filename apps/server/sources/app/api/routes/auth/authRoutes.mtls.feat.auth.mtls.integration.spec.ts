@@ -2292,13 +2292,17 @@ describe("authRoutes (mTLS) (integration)", () => {
         await app.close();
     });
 
-    it.each(["account", "terminal"] as const)("completes proof-bound certificate enrollment as %s on a required-E2EE Home", async (credentialKind) => {
+    it.each([
+        { credentialKind: "account", address: "https://stable.example.test/home" },
+        { credentialKind: "terminal", address: "https://stable.example.test/home" },
+        { credentialKind: "account", address: "" },
+    ] as const)("completes proof-bound certificate enrollment as $credentialKind on a required-E2EE Home at '$address'", async ({ credentialKind, address }) => {
         harness.resetEnv({
             HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1",
             AUTH_ANONYMOUS_SIGNUP_ENABLED: "0",
             AUTH_SIGNUP_PROVIDERS: "mtls",
-            HAPPIER_CANONICAL_SERVER_URL: "https://stable.example.test/home",
-            HAPPIER_PUBLIC_SERVER_URL: "https://gateway.example.test",
+            HAPPIER_CANONICAL_SERVER_URL: address,
+            HAPPIER_PUBLIC_SERVER_URL: address && "https://gateway.example.test",
             HAPPIER_SERVER_IDENTITY_ID: "srv_mtls_keyed_enrollment",
 
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "required_e2ee",
@@ -2483,6 +2487,12 @@ describe("authRoutes (mTLS) (integration)", () => {
         expect(closedProjection.actions.flatMap(action =>
             action.kind === "authenticate" && action.methodId === "mtls" ? [{ action: action.action, mode: action.mode }] : [],
         )).toEqual([{ action: "login", mode: "keyed" }]);
+
+        // The browser round needs the address of the certificate gateway.
+        if (!address) {
+            await app.close();
+            return;
+        }
 
         const proof = "returning-encrypted-account-browser-proof";
         const query = new URLSearchParams({ returnTo: "happier://auth/return", proofHash: createHash("sha256").update(proof).digest("hex") });

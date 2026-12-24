@@ -1,4 +1,4 @@
-import type { HomeSignInKeyChallengeIssueResponse } from "@happier-dev/protocol/auth/keyChallenge";
+import type { KeyChallengeV2IssueResponse } from "@happier-dev/protocol/auth/keyChallenge";
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
@@ -48,7 +48,7 @@ function createContentKeyBinding(
 }
 
 function createKeyChallengeV2LoginPayload({ challenge, ...params }: Parameters<typeof signHomeKeyChallenge>[1] & Readonly<{
-    challenge: HomeSignInKeyChallengeIssueResponse;
+    challenge: KeyChallengeV2IssueResponse;
 }>) {
     return signHomeKeyChallenge(challenge, params);
 }
@@ -1011,7 +1011,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             const headers = { host: "attacker.example.test" };
             const issued = await app.inject({ method: "POST", url: "/v1/auth/challenge", headers, payload: {} });
             expect(issued.statusCode, issued.body).toBe(200);
-            const challenge = issued.json() as HomeSignInKeyChallengeIssueResponse;
+            const challenge = issued.json() as KeyChallengeV2IssueResponse;
             expect(challenge.audience).toEqual({ origin: null, serverIdentityId: "srv_challenge_a" });
 
             const signing = tweetnacl.sign.keyPair();
@@ -1029,19 +1029,13 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
         }
     });
 
-    it.each([
-        { purpose: "the Account directory", url: "/v1/auth/account-directory/challenge", payload: {} },
-        { purpose: "a certificate enrollment", url: "/v1/auth/challenge",
-            payload: { continuation: { kind: "mtls_account_enrollment", digest: "A".repeat(43) } } },
-        { purpose: "a recovery-key replacement", url: "/v1/auth/challenge",
-            payload: { continuation: { kind: "account_recovery_rotation", digest: "A".repeat(43) } } },
-    ])("issues no challenge for $purpose on a Home without an address", async ({ url, payload }) => {
+    it("issues no Account directory challenge on a Home without an address", async () => {
         harness.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: "" });
         const app = createTestApp();
         registerKeyChallengeAuthRoute(app);
         await app.ready();
         try {
-            const response = await app.inject({ method: "POST", url, payload });
+            const response = await app.inject({ method: "POST", url: "/v1/auth/account-directory/challenge", payload: {} });
             expect(response.statusCode).toBe(503);
             expect(response.json()).toEqual({ error: "key_challenge_v2_unavailable" });
         } finally {
@@ -1068,7 +1062,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             } });
             const issued = await app.inject({ method: "POST", url: "/v1/auth/challenge", payload: {} });
             expect(issued.statusCode, issued.body).toBe(200);
-            const challenge = issued.json() as HomeSignInKeyChallengeIssueResponse;
+            const challenge = issued.json() as KeyChallengeV2IssueResponse;
             const response = await app.inject({ method: "POST", url: "/v1/auth", payload: createKeyChallengeV2LoginPayload({
                 challenge: { ...challenge, audience: { ...challenge.audience, origin: signedFor } }, signing,
             }) });
@@ -1102,7 +1096,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
                 await tailscale.infer(issuedUnder);
                 const issued = await app.inject({ method: "POST", url: "/v1/auth/challenge", payload: {} });
                 expect(issued.statusCode, issued.body).toBe(200);
-                const challenge = issued.json() as HomeSignInKeyChallengeIssueResponse;
+                const challenge = issued.json() as KeyChallengeV2IssueResponse;
                 expect(challenge.audience.origin).toBeNull();
                 await tailscale.infer(redeemedUnder);
                 const response = await app.inject({ method: "POST", url: "/v1/auth",
@@ -1130,7 +1124,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             const issue = async (expectedAccountId: string) => {
                 const issued = await app.inject({ method: "POST", url: "/v1/auth/challenge", payload: { expectedAccountId } });
                 expect(issued.statusCode, issued.body).toBe(200);
-                return issued.json() as HomeSignInKeyChallengeIssueResponse;
+                return issued.json() as KeyChallengeV2IssueResponse;
             };
             const redeem = async (payload: object) => (await app.inject({ method: "POST", url: "/v1/auth", payload })).statusCode;
             const elsewhere = "account-on-the-relaying-home";
@@ -1193,7 +1187,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             payload: {},
         });
         expect(issued.statusCode).toBe(200);
-        const challenge = issued.json() as HomeSignInKeyChallengeIssueResponse;
+        const challenge = issued.json() as KeyChallengeV2IssueResponse;
         expect(challenge).toMatchObject({
             challengeId: expect.any(String),
             nonce: expect.any(String),
@@ -1253,7 +1247,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             payload: {},
         });
         expect(issued.statusCode).toBe(200);
-        const challenge = issued.json() as HomeSignInKeyChallengeIssueResponse;
+        const challenge = issued.json() as KeyChallengeV2IssueResponse;
         const unsignedConstraintResponse = await app.inject({
             method: "POST",
             url: "/v1/auth",
@@ -1293,7 +1287,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             method: "POST",
             url: "/v1/auth",
             payload: createKeyChallengeV2LoginPayload({
-                challenge: retryIssued.json() as HomeSignInKeyChallengeIssueResponse,
+                challenge: retryIssued.json() as KeyChallengeV2IssueResponse,
                 signing,
                 requireExistingAccount: true,
             }),
@@ -1343,7 +1337,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             method: "POST",
             url: "/v1/auth",
             payload: createKeyChallengeV2LoginPayload({
-                challenge: existingIssued.json() as HomeSignInKeyChallengeIssueResponse,
+                challenge: existingIssued.json() as KeyChallengeV2IssueResponse,
                 signing,
                 requireExistingAccount: true,
                 contentPublicKey: contentKey.publicKey, contentPublicKeySig,
@@ -1369,7 +1363,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             const renewed = await app.inject({ method: 'POST', url: '/v1/auth',
                 headers: { authorization: `Bearer ${expiredBearer}` },
                 payload: createKeyChallengeV2LoginPayload({
-                    challenge: renewalChallenge.json() as HomeSignInKeyChallengeIssueResponse,
+                    challenge: renewalChallenge.json() as KeyChallengeV2IssueResponse,
                     signing, requireExistingAccount: true,
                     expectedAccountId: account.id,
                     contentPublicKey: contentKey.publicKey, contentPublicKeySig,
@@ -1384,7 +1378,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             const removed = await app.inject({ method: 'POST', url: '/v1/auth',
                 headers: { authorization: `Bearer ${expiredBearer}` },
                 payload: createKeyChallengeV2LoginPayload({
-                    challenge: removedChallenge.json() as HomeSignInKeyChallengeIssueResponse,
+                    challenge: removedChallenge.json() as KeyChallengeV2IssueResponse,
                     signing, requireExistingAccount: true,
                     expectedAccountId: account.id,
                     contentPublicKey: contentKey.publicKey, contentPublicKeySig,
@@ -1424,7 +1418,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
                     url: "/v1/auth",
                     ...(replacement ? { headers: { authorization: `Bearer ${replacement.token}` } } : {}),
                     payload: createKeyChallengeV2LoginPayload({
-                        challenge: issued.json() as HomeSignInKeyChallengeIssueResponse,
+                        challenge: issued.json() as KeyChallengeV2IssueResponse,
                         signing,
                         contentPublicKey,
                         contentPublicKeySig,
@@ -1490,7 +1484,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             } });
             const issued = await app.inject({ method: "POST", url: "/v1/auth/challenge", payload: {} });
             expect(issued.statusCode).toBe(200);
-            const challenge = issued.json() as HomeSignInKeyChallengeIssueResponse;
+            const challenge = issued.json() as KeyChallengeV2IssueResponse;
             await db.keyChallengeV2.update({ where: { id: challenge.challengeId }, data: operation });
             const response = await app.inject({
                 method: "POST", url: "/v1/auth",
@@ -1541,7 +1535,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             method: "POST",
             url: "/v1/auth",
             payload: createKeyChallengeV2LoginPayload({
-                challenge: issued.json() as HomeSignInKeyChallengeIssueResponse,
+                challenge: issued.json() as KeyChallengeV2IssueResponse,
                 signing,
             }),
         });
@@ -1575,7 +1569,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             payload: {},
         });
         expect(issued.statusCode).toBe(200);
-        const challenge = issued.json() as HomeSignInKeyChallengeIssueResponse;
+        const challenge = issued.json() as KeyChallengeV2IssueResponse;
         await db.keyChallengeV2.update({
             where: { id: challenge.challengeId },
             data: { audienceServerIdentityId: null },
@@ -1621,7 +1615,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             payload: {},
         });
         expect(issued.statusCode).toBe(200);
-        const challenge = issued.json() as HomeSignInKeyChallengeIssueResponse;
+        const challenge = issued.json() as KeyChallengeV2IssueResponse;
         const expiresAt = new Date(Date.now() - 1_000);
         await db.keyChallengeV2.update({
             where: { id: challenge.challengeId },
@@ -1669,7 +1663,7 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
         });
         expect(issued.statusCode).toBe(200);
         const payload = createKeyChallengeV2LoginPayload({
-            challenge: issued.json() as HomeSignInKeyChallengeIssueResponse,
+            challenge: issued.json() as KeyChallengeV2IssueResponse,
             signing,
         });
 

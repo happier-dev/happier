@@ -982,8 +982,13 @@ describe("native fresh Account admission through the registered method", () => {
         } finally { await server.close(); }
     });
 
-    it.each(["validation", "wrong purpose"] as const)("applies %s checks before E2EE Account provisioning", async (scenario) => {
-        harness.resetEnv({ HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "0" });
+    it.each([
+        { scenario: "validation", address: "https://home.example.test" },
+        { scenario: "validation", address: "" },
+        { scenario: "wrong purpose", address: "https://home.example.test" },
+        { scenario: "wrong purpose", address: "" },
+    ])("applies $scenario checks before E2EE Account provisioning at the address '$address'", async ({ scenario, address }) => {
+        harness.resetEnv({ HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "0", HAPPIER_PUBLIC_SERVER_URL: address });
         const server = app();
         try {
             const issued = await proof();
@@ -998,6 +1003,7 @@ describe("native fresh Account admission through the registered method", () => {
                     payload: wrongPurpose ? {} : { continuation } });
                 expect(response.statusCode, response.body).toBe(200);
                 const challenge = KeyChallengeV2IssueResponseSchema.parse(response.json());
+                expect(challenge.audience.origin).toBe(address || null);
                 const signingInput = createKeyChallengeProofSigningInputV3({
                     challenge, proofSuite: "ed25519", credentialKind: "account", locator: signing.publicKey,
                     purpose: wrongPurpose ? "account" : continuation.kind,

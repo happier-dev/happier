@@ -17,7 +17,7 @@ import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { authChallengeProofV3, deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
+import { authChallengeProofV3, deriveAccountSigningPublicKey, readReportedHomeAddress } from '@/auth/flows/challenge';
 import { sealRotatedPasswordEnvelope } from '@/auth/password/passwordEnvelope';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { deriveLegacyAccountContentKey } from '@/sync/encryption/encryption';
@@ -126,6 +126,7 @@ export async function prepareAccountRecoveryKeyRotation(input: Readonly<{
             proofSuite: 'ml-dsa-65', purpose: operation.kind, credentialKind: 'account', locator,
             challenge: issued.challenge, expectedAccountId: scope.accountId,
             expectedAudience: { origin: input.homeOrigin, serverIdentityId: input.homeId },
+            readReportedAddress: () => readReportedHomeAddress(input.request),
             continuation: { operation, credentialKind: 'account' },
         });
         const payload = {

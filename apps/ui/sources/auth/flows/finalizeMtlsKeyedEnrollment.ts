@@ -6,7 +6,7 @@ import {
     type KeyChallengeV2Audience,
 } from '@happier-dev/protocol/auth/keyChallenge';
 
-import { authChallengeProofV3 } from '@/auth/flows/challenge';
+import { authChallengeProofV3, readReportedHomeAddress } from '@/auth/flows/challenge';
 import { createAuthenticationFailure } from '@/auth/flows/authenticationFailure';
 import { authGetTokenAtEndpoint, type AuthGetTokenAtEndpointParams } from '@/auth/flows/getToken';
 import { confirmAlternateIssuedHomeAddress } from '@/auth/flows/homeAddressTrust';
@@ -18,6 +18,7 @@ import { presentFirstKeyCredentialLifecycle } from '@/components/account/present
 import { encodeBase64 } from '@/encryption/base64';
 import { Modal } from '@/modal';
 import { getRandomBytesAsync } from '@/platform/cryptoRandom';
+import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { guardAccountEncryptionFirstKeyCredentialMutation } from '@/sync/ops/account/accountEncryptionFirstKeyExternalAuth';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
@@ -89,6 +90,9 @@ export async function finalizeMtlsKeyedEnrollment(input: Readonly<{
         const assertion = await authChallengeProofV3(secret, {
             challenge, expectedAudience: audience, proofSuite: 'ed25519', purpose: operation.kind, credentialKind: 'account',
             continuation: { operation, credentialKind: 'account' },
+            readReportedAddress: () => readReportedHomeAddress(createServerFetchAtEndpoint({
+                ...input.endpoint, credentials: null, signal: input.signal,
+            })),
             ...(acceptAlternateOrigin ? { acceptAlternateOrigin: true } : {}),
         });
         const contentBinding = await buildContentKeyBinding(secret);

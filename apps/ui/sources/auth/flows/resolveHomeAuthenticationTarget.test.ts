@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { adoptHomeProfile } from '@/sync/domains/server/serverProfiles';
 
-import { resolveHomeAuthenticationTarget } from './resolveHomeAuthenticationTarget';
+import { resolveHomeAuthenticationTarget, resolveHomeKeyChallengeExpectedAudience } from './resolveHomeAuthenticationTarget';
 
 describe('resolveHomeAuthenticationTarget', () => {
     it('preserves descriptor identity and separates request endpoint from canonical audience', () => {
@@ -64,6 +64,15 @@ describe('resolveHomeAuthenticationTarget', () => {
             canonicalServerUrl,
             serverIdentityId,
         });
+    });
+
+    it.each(['http://192.168.1.5:3005', 'https://own-home.tail1234.ts.net'])('expects the selected address %s of a Home without a configured one', async (serverUrl) => {
+        const serverIdentityId = `srv_${new URL(serverUrl).hostname.replace(/[^a-z0-9]/g, '_')}`;
+        const profile = await adoptHomeProfile({ descriptor: { serverUrl, homeServerIdentityId: serverIdentityId }, source: 'manual' });
+        const target = { kind: 'saved_profile', profileRef: profile.id } as const;
+
+        expect(resolveHomeAuthenticationTarget(target)).toMatchObject({ canonicalServerUrl: serverUrl, serverIdentityId });
+        expect(resolveHomeKeyChallengeExpectedAudience(target)).toEqual({ origin: serverUrl, serverIdentityId });
     });
 
     it('uses the saved canonical gateway when it is declared after another HTTPS endpoint', async () => {

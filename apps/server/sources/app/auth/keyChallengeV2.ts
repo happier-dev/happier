@@ -30,10 +30,9 @@ type KeyChallengeV2Operation = KeyChallengeContinuationV1 | Readonly<{
  */
 const NO_AUDIENCE_ORIGIN = "no-origin";
 
-type IssuedKeyChallenge<Origin extends string | null> = Omit<KeyChallengeV2IssueResponse, "audience"> & {
-    audience: { origin: Origin; serverIdentityId: string };
+export type IssuedKeyChallengeV2 = Omit<KeyChallengeV2IssueResponse, "audience"> & {
+    audience: { origin: string | null; serverIdentityId: string };
 };
-export type IssuedKeyChallengeV2 = IssuedKeyChallenge<string>;
 
 /** Request hosts and ephemeral ingress origins never establish the proof audience. */
 export function resolveStableKeyChallengeV2AudienceOrigin(env: NodeJS.ProcessEnv): string | null {
@@ -92,28 +91,13 @@ type KeyChallengeV2IssueParams = Readonly<{
     writer?: Pick<Tx, "keyChallengeV2" | "simpleCache">;
 }>;
 
-/** Issues the incumbent five-minute challenge. A Home without a configured address gets none. */
+/**
+ * Issues the incumbent five-minute challenge and is the sole writer of its rows. A Home without a configured
+ * address says so instead of taking one from the request. Only the Account directory needs an address.
+ */
 export async function issueKeyChallengeV2(params: KeyChallengeV2IssueParams): Promise<IssuedKeyChallengeV2 | null> {
     const audienceOrigin = resolveStableKeyChallengeV2AudienceOrigin(params.env);
-    return audienceOrigin === null ? null : createKeyChallengeV2(params, audienceOrigin);
-}
-
-/**
- * Issues the challenge for a key sign-in to the Home Account. This is the one purpose that also works on
- * a Home without a configured address: its challenge says so instead of taking an address from the request.
- */
-export function issueHomeSignInKeyChallengeV2(params: Readonly<{
-    expectedAccountId?: string;
-    env: NodeJS.ProcessEnv;
-}>): Promise<IssuedKeyChallenge<string | null> | null> {
-    return createKeyChallengeV2({ ...params, purpose: "account" }, resolveStableKeyChallengeV2AudienceOrigin(params.env));
-}
-
-/** The sole writer of challenge rows. */
-async function createKeyChallengeV2<Origin extends string | null>(
-    params: KeyChallengeV2IssueParams,
-    audienceOrigin: Origin,
-): Promise<IssuedKeyChallenge<Origin> | null> {
+    if (audienceOrigin === null && params.purpose === "account_directory") return null;
     if (params.passwordMutation && (params.purpose !== "account"
         || params.expectedAccountId !== params.passwordMutation.accountId || params.continuation)) {
         throw new Error("Password mutation challenge Account/purpose mismatch");
@@ -248,8 +232,7 @@ export async function readAccountContinuationProof(params: Readonly<{
 }> | null> {
     if (params.locator.length !== tweetnacl.sign.publicKeyLength) return null;
     const challenge = await readCurrentKeyChallengeV2(params.reader ?? db, { ...params, purpose: "account" });
-    // A challenge without an origin is only for the plain key sign-in to the Home Account.
-    if (!challenge || challenge.audienceOrigin === null) return null;
+    if (!challenge || (challenge.audienceOrigin === null && params.credentialKind === "account_directory")) return null;
     const signingInput = createKeyChallengeProofSigningInputV3({
         proofSuite: params.proofSuite,
         purpose: params.operation.kind,
@@ -311,7 +294,7 @@ export async function consumePasswordMutationKeyChallengeInTx(tx: Tx, params: Re
         operation,
         env: params.env,
     });
-    if (!challenge || challenge.audienceOrigin === null) return false;
+    if (!challenge) return false;
     const account = await tx.account.findUnique({
         where: { id: params.mutation.accountId },
         select: { publicKey: true, pqSigningPublicKey: true, encryptionMode: true, status: true },

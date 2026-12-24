@@ -4,7 +4,6 @@ import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { fetchWithCredentialRedirectRefusal, resolveHomeCertificateTarget, type ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import {
-  canonicalizeKeyChallengeV2AudienceOrigin,
   createKeyChallengeProofSigningInputV3,
   createMtlsAccountEnrollmentContinuationV1,
   KeyChallengeV2IssueResponseSchema,
@@ -18,6 +17,7 @@ import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDeri
 import { fetchCliHomeAuthEntry } from '@/auth/accountService/cliAuthEntryClient';
 import { assertRecoveryKeySignInAllowed } from '@/auth/assertRecoveryKeySignInAllowed';
 import { createExternalAuthProof } from '@/auth/externalAuthProof';
+import { readKeyChallengeRefusal } from '@/auth/readKeyChallengeRefusal';
 import { resolveCliHomeCertificateTarget } from '@/auth/resolveCliHomeCertificateTarget';
 import type { TerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentClient';
 import type { OpenTerminalProvisioningResponseResult } from '@/auth/terminalProvisioningResponse';
@@ -193,9 +193,10 @@ export async function signInWithCliHomeCertificate(input: Readonly<{
   const issued = await post(input.runtime.runtimeOrigin, '/v1/auth/challenge', { continuation: operation }, input.signal);
   if (!issued.ok) return { kind: 'refused' };
   const challenge = KeyChallengeV2IssueResponseSchema.safeParse(await issued.json());
-  const audience = canonicalizeKeyChallengeV2AudienceOrigin(input.canonicalServerUrl);
-  if (!audience || !challenge.success || challenge.data.audience.origin !== audience
-      || challenge.data.audience.serverIdentityId !== input.serverIdentityId) return { kind: 'destination_unavailable' };
+  if (!challenge.success || await readKeyChallengeRefusal({
+    challenge: challenge.data, serverIdentityId: input.serverIdentityId,
+    serverUrl: input.canonicalServerUrl, endpointUrl: input.runtime.runtimeOrigin, signal: input.signal,
+  })) return { kind: 'destination_unavailable' };
 
   const secret = randomBytes(32);
   const signing = tweetnacl.sign.keyPair.fromSeed(secret);

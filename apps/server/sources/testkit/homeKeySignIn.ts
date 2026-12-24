@@ -1,7 +1,7 @@
 import {
     createKeyChallengeProofSigningInputV3,
-    HomeSignInKeyChallengeIssueResponseSchema,
-    type HomeSignInKeyChallengeIssueResponse,
+    KeyChallengeV2IssueResponseSchema,
+    type KeyChallengeV2IssueResponse,
 } from "@happier-dev/protocol/auth/keyChallenge";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
@@ -19,7 +19,7 @@ type HomeKeySignInParams = Readonly<{
 const encode = (bytes: Uint8Array) => privacyKit.encodeBase64(new Uint8Array(bytes));
 
 /** The body a client sends once it signed this Home's challenge with its Ed25519 Account key. */
-export function signHomeKeyChallenge(challenge: HomeSignInKeyChallengeIssueResponse, params: HomeKeySignInParams) {
+export function signHomeKeyChallenge(challenge: KeyChallengeV2IssueResponse, params: HomeKeySignInParams) {
     const proofSuite = "ed25519";
     const purpose = params.purpose ?? "account";
     const binding = {
@@ -51,5 +51,5 @@ export async function createHomeKeySignIn(app: Readonly<{
         payload: params.expectedAccountId ? { expectedAccountId: params.expectedAccountId } : {},
     });
     if (issued.statusCode !== 200) throw new Error(`Key challenge failed (${issued.statusCode}): ${issued.body}`);
-    return signHomeKeyChallenge(HomeSignInKeyChallengeIssueResponseSchema.parse(issued.json()), params);
+    return signHomeKeyChallenge(KeyChallengeV2IssueResponseSchema.parse(issued.json()), params);
 }
