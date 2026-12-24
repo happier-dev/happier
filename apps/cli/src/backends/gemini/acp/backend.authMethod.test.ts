@@ -24,7 +24,10 @@ import { executionRunBackendFactory } from '../executionRuns/executionRunBackend
 import { createGeminiBackendInstance } from '../runtime/createGeminiBackendInstance';
 import { findGeminiChatSessionFile } from '../connectedServices/geminiChatSessionFiles';
 
-const filesystem = vi.hoisted(() => ({ checkpointWithRemovalError: null as string | null }));
+const filesystem = vi.hoisted(() => ({
+  checkpointWithRemovalError: null as string | null,
+  failCheckpointPublication: false,
+}));
 vi.mock('node:fs/promises', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs/promises')>();
   return {
@@ -34,6 +37,12 @@ vi.mock('node:fs/promises', async (importOriginal) => {
         throw Object.assign(new Error('Checkpoint unlink failed'), { code: 'EIO' });
       }
       return fs.rm(...args);
+    },
+    async rename(...args: Parameters<typeof fs.rename>) {
+      if (filesystem.failCheckpointPublication && String(args[1]).endsWith('session-happier.jsonl')) {
+        throw Object.assign(new Error('Checkpoint publication failed'), { code: 'ENOSPC' });
+      }
+      return fs.rename(...args);
     },
   };
 });
@@ -69,6 +78,7 @@ describe('createGeminiBackend auth method', () => {
 
   afterEach(() => {
     filesystem.checkpointWithRemovalError = null;
+    filesystem.failCheckpointPublication = false;
     envScope.restore();
     reloadConfiguration();
     envScope = createEnvKeyScope(envKeys);
@@ -965,6 +975,25 @@ main().catch((error) => {
       });
     });
   }, 20_000);
+
+  it('disposes the outgoing backend even when its checkpoint cannot be saved', async () => {
+    await withTempDir('happier-gemini-home-', async (homeDir) => {
+      await withTempDir('happier-gemini-project-', async (cwd) => {
+        await withFakeGeminiAcpCli({ newSessionLogPath: join(cwd, 'sessions.jsonl'), projectSlug: 'workspace' }, async () => {
+          envScope.patch({ HAPPIER_HOME_DIR: join(homeDir, 'happier') });
+          reloadConfiguration();
+          const options = { cwd, env: { GEMINI_CLI_HOME: homeDir }, happierSessionId: 'resumable' };
+          const { backend } = createGeminiBackend(options);
+          const cliHomeDir = (backend as unknown as AcpBackendLike).options.env?.GEMINI_CLI_HOME;
+          if (!cliHomeDir) throw new Error('Missing private Gemini launch home');
+          await backend.startSession();
+          filesystem.failCheckpointPublication = true;
+          await expect(backend.dispose()).resolves.toBeUndefined();
+          expect(existsSync(cliHomeDir)).toBe(false);
+        });
+      });
+    });
+  }, 15_000);
 
   it.each(['resume', 'terminate during resume'] as const)('uses the exact materialized connected journal on %s', async (operation) => {
     await withTempDir('happier-gemini-connected-home-', async (homeDir) => {

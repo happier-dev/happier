@@ -10,6 +10,7 @@ import {
 } from '@/backends/gemini/connectedServices/geminiChatSessionFiles';
 import { resolveGeminiConfigPaths } from '@/backends/gemini/utils/resolveGeminiConfigPaths';
 import { configuration } from '@/configuration';
+import { logger } from '@/ui/logger';
 import {
   removeProtectedLocalStateFile,
   verifyProtectedLocalStatePath,
@@ -119,12 +120,17 @@ export class GeminiAcpBackend extends AcpBackend {
         await this.journalWork?.catch(() => undefined);
       });
       if (!this.checkpointFile || !this.liveSessionId) return;
-      const chat = await findGeminiChatSessionFile({
-        cwd: this.cwd,
-        geminiDir: resolveGeminiConfigPaths(this.launchEnv).geminiDir,
-        sessionId: this.liveSessionId,
-      });
-      if (chat) await writeProtectedLocalStateFileAtomic(this.checkpointFile, await readFile(chat.filePath));
+      try {
+        const chat = await findGeminiChatSessionFile({
+          cwd: this.cwd,
+          geminiDir: resolveGeminiConfigPaths(this.launchEnv).geminiDir,
+          sessionId: this.liveSessionId,
+        });
+        if (chat) await writeProtectedLocalStateFileAtomic(this.checkpointFile, await readFile(chat.filePath));
+      } catch (error) {
+        // A replacement session can still start with Happier's conversation history.
+        logger.warnFile('[Gemini] Could not save the native conversation checkpoint.', error);
+      }
     } finally {
       this.launch.cleanup();
     }
