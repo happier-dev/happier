@@ -509,7 +509,8 @@ import { SearchConversationsInputV1Schema } from './actionSpecs.js';
 import { resolveSubagentLaunchStructuredSend } from '../messages/structured/subagentLaunchV1.js';
 import { resolveSubagentCommandStructuredSend } from '../messages/structured/subagentCommandV1.js';
 import { ParticipantRecipientRoutingIdentityV1Schema } from '../messages/structured/participantMessageV1.js';
-import { APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1, ApprovalExecutionOriginV1Schema, StoredApprovalRequestSchema, isHistoricalPublishApprovalRequestV2, isSessionDiscussionApprovalPublicationV1, readApprovalRequesterDecisionV1, admitApprovalRequesterDecisionV1, resolveApprovalRequesterConfirmationV1, type ApprovalRequest, type ApprovalRequestV1, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
+import { refuseExecutionRunSendV1 } from './actionRefusalDiagnostic.js';
+import { APPROVAL_REQUESTER_NOT_ASKABLE_MESSAGE_V1, ApprovalExecutionOriginV1Schema, StoredApprovalRequestSchema, isHistoricalPublishApprovalRequestV2, isSessionDiscussionApprovalPublicationV1, readApprovalRequesterDecisionV1, admitApprovalRequesterDecisionV1, resolveApprovalRequesterConfirmationV1, type ApprovalRequest, type ApprovalRequestV1, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { projectApprovalExecutionFailureV2 } from '../approvals/approvalExecutionFailure.js';
 import { canClaimOpenApprovalRequestV2, canReplayApprovalResultDeliveryV1, canSendApprovalResultAgainV1, isApprovalResultRouteRefusalV1, isApprovalResultRouteUnavailableV1, reopenRefusedApprovalRequestV2, resolveApprovalRequestExecutionInput, settleApprovalRequestReplayInputs } from '../approvals/approvalRequestTransition.js';
 import { isMachineRequestReachabilityFailureV1 } from '../machines/machineReachabilityV1.js';
@@ -1158,7 +1159,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // Requester confirmation resumes at its persona Session; a daemon-local
     // retained invocation has no recipient on that routed decision path.
     if (args.retainedInvocation && requesterConfirmation) {
-      return { ok: false, errorCode: 'approval_requester_unavailable', error: APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1 };
+      return { ok: false, errorCode: 'approval_requester_unavailable', error: APPROVAL_REQUESTER_NOT_ASKABLE_MESSAGE_V1 };
     }
     const originAdmission = await prepareApprovalExecutionOrigin({ actionId, input: args.actionArgs,
       admittedInput: input, preview: args.preview, context: ctx, targetSessionId, hostChild: args.hostChild === true,
@@ -10591,11 +10592,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     if (workspaceFailure) return settlePrepareResult(actionId, workspaceFailure);
     // Released attached send cannot be approximated by the Session queue's delivery modes.
     if (actionId === 'execution.run.send' && isReleasedAttachedExecutionRunSend(input, ctx)) {
-      return settlePrepareResult(actionId, {
-        ok: false,
-        errorCode: 'session_input_target_update_required',
-        error: 'session_input_target_update_required',
-      });
+      return settlePrepareResult(actionId, refuseExecutionRunSendV1('not_continuing'));
     }
     if (ctx.surface === 'plugin' && ctx.actionCaller?.kind !== 'plugin') {
       return settlePrepareResult(actionId, classifyExecutionRunStartPreDispatchFailure(actionId, {

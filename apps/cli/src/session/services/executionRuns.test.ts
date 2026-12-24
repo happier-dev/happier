@@ -1751,7 +1751,7 @@ describe('execution run control fallback', () => {
         expect(result).toEqual({
             ok: false,
             code: 'session_input_target_update_required',
-            message: 'session_input_target_update_required',
+            message: expect.stringContaining('session.message.send'),
         });
         expect(callSessionRpc).not.toHaveBeenCalled();
         expect(listExecutionRunMarkers).not.toHaveBeenCalled();

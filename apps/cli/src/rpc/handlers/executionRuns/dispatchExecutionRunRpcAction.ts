@@ -10,6 +10,7 @@ import { resolveExecutionRunLaunchAuthority } from '@/agent/runtime/bridges/exec
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isExecutionRunObservationActionIdV1, isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { refuseExecutionRunSendV1 } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
 import { ActionFailureCauseV1Schema, createActionExecuteFailureError, parseActionExecuteFailure, readUnexpectedActionErrorDiagnosticV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -1069,12 +1070,14 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       if (sessionId !== null) {
         // Ordinary attached input uses Session Pending. Exact recovery takes
         // the same checkpoint lifecycle decision the host publishes to callers.
+        const recoverable = run.intent !== 'side_question'
+          && params.manager.projectPublicState(run).lifecycle?.state === 'recoverable_with_input';
         const canSend = run.intent === 'side_question'
           ? run.promoted === true
-          : parsed.resume === true && parsed.localInputId !== undefined
-            && params.manager.projectPublicState(run).lifecycle?.state === 'recoverable_with_input';
+          : parsed.resume === true && parsed.localInputId !== undefined && recoverable;
         if (!canSend) {
-          return { ok: false, errorCode: 'session_input_target_update_required', error: 'session_input_target_update_required' };
+          return refuseExecutionRunSendV1(recoverable ? 'not_continuing'
+            : run.status === 'running' && run.intent !== 'side_question' ? 'working' : 'closed');
         }
       }
       const refusal = admitExecutionRunCallerTurn(run, actionOptions?.authority, actionOptions?.runtimeAccountContext);

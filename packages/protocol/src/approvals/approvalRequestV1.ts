@@ -603,6 +603,10 @@ export function isExternalSenderRequestV1(params: Readonly<{
 export const APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1 =
   'This action needs confirmation, but the person who requested it could not be identified. Send a new request from your signed-in Happier app.';
 
+/** The person is known, but this turn has no signed way to bring them the question and use their answer. */
+export const APPROVAL_REQUESTER_NOT_ASKABLE_MESSAGE_V1 =
+  'This action needs confirmation from the person who requested it, but Happier can\u2019t ask them for it here. The Session owner can send this request instead.';
+
 /** Signed Account Workflow roots may open an ordinary Account Ask without asserting a person started the Run. */
 function isOwnAccountDeploymentWorkflowApprovalV1(input: Readonly<{
   authorization?: z.infer<typeof ExternalActionExecutionAuthorizationV1Schema> | null;

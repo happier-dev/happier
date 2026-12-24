@@ -29,6 +29,17 @@ export function describeToolPermissionRefusalV1(reasonCode: string): string | un
   return reasonCode === 'causal_permission_authority_invalid' ? REQUESTER_UNKNOWN_MESSAGE_V1 : undefined;
 }
 
+const EXECUTION_RUN_SEND_REFUSALS = {
+  working: 'This Run is still working. Use session.message.send with this Run as its recipient, or wait until it has finished.',
+  closed: 'This Run can\u2019t take another message. Start a new Run for what comes next.',
+  not_continuing: 'To message a Run that is working, use session.message.send with the Run as its recipient. To go on with a finished Run, send this again with resume: true and a localInputId.',
+} as const;
+
+/** Why execution.run.send takes no message for this Session's Run, and what works instead. */
+export function refuseExecutionRunSendV1(reason: keyof typeof EXECUTION_RUN_SEND_REFUSALS) {
+  return { ok: false, errorCode: 'session_input_target_update_required', error: EXECUTION_RUN_SEND_REFUSALS[reason] } as const satisfies ActionExecuteResult;
+}
+
 export function actionTargetUnavailable(reason: ActionRefusalReasonV1) {
   return { ok: false, errorCode: 'target_unavailable', error: REFUSAL_SENTENCES[reason] ?? 'target_unavailable',
     details: createActionRefusalDetailsV1('target_unavailable', reason) } as const satisfies ActionExecuteResult;

@@ -3,6 +3,7 @@ import { ExecutionRunListRequestSchema, ExecutionRunGetRequestSchema, ExecutionR
 import { executionRunAttentionWaitEndsAtTerminal, normalizeExecutionRunWaitTimeoutMs, isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import type { ExecutionRunListRequest, ExecutionRunPublicState, ExecutionRunStartFailureDetailsV1, ExecutionRunStartRunCreation, ExecutionRunTerminalStatus as ProtocolExecutionRunTerminalStatus, ExecutionRunWaitLoopResult, ExecutionRunWaitCondition, ExecutionRunGetRequest, ExecutionRunGetResponse } from '@happier-dev/protocol';
 import { SIDE_QUESTION_PROMOTE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { refuseExecutionRunSendV1 } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
 import { ActionFailureCauseV1Schema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readConfirmedRpcForbiddenFailure } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -823,11 +824,8 @@ export async function sendExecutionRunMessage(
             transportTimeoutMs: null,
         });
     }
-    return {
-        ok: false,
-        code: 'session_input_target_update_required',
-        message: 'session_input_target_update_required',
-    };
+    const refusal = refuseExecutionRunSendV1('not_continuing');
+    return { ok: false, code: refusal.errorCode, message: refusal.error };
 }
 
 export async function stopExecutionRun(

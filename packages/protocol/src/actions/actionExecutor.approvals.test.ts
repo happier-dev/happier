@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { isDeepStrictEqual } from 'node:util';
 import tweetnacl from 'tweetnacl';
 
-import { ApprovalRequestSchema, ApprovalRequestPublicSettlementSchema, ApprovalRequestV1Schema, ApprovalRequestV2Schema, StoredApprovalRequestSchema, type ApprovalRequest, type ApprovalRequestV1, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
+import { APPROVAL_REQUESTER_NOT_ASKABLE_MESSAGE_V1, ApprovalRequestSchema, ApprovalRequestPublicSettlementSchema, ApprovalRequestV1Schema, ApprovalRequestV2Schema, StoredApprovalRequestSchema, type ApprovalRequest, type ApprovalRequestV1, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { resolveApprovalExecutor } from '../approvals/resolveApprovalExecutor.js';
 import { TargetActionApprovalRequestV1Schema } from '../approvals/targetActionApprovalRequestV1.js';
 import { readLiveCliApprovalOriginScope } from '../approvals/liveCliOrigin.js';
@@ -1416,6 +1416,8 @@ describe('createActionExecutor (approvals)', () => {
       : await executor.execute('approval.request.create', { actionId: 'discussion.post', actionArgs: input,
         summary: 'Publish Workflow output', createdBy: { surface: 'agent' } }, context);
     expect(result).toMatchObject({ ok: false, errorCode: 'approval_requester_unavailable' });
+    // Bob is known; only the way to ask him is missing. The refusal must not send him back to sign in.
+    expect(result).toMatchObject({ error: APPROVAL_REQUESTER_NOT_ASKABLE_MESSAGE_V1 });
     expect(requests).toEqual([]);
     expect(appends).toEqual([]);
   });

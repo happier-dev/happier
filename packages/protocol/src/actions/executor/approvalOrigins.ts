@@ -1,4 +1,4 @@
-import { APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1, ApprovalExecutionOriginV1Schema, ApprovalRequestOriginV1Schema, isApprovalRequesterConfirmationBoundToOriginV1, type ApprovalRequesterConfirmationV1, type ApprovalExecutionOriginCallerV1, type ApprovalExecutionOriginV1, type ApprovalRequest, type ApprovalRequestOriginV1 } from '../../approvals/approvalRequestV1.js';
+import { APPROVAL_REQUESTER_NOT_ASKABLE_MESSAGE_V1, ApprovalExecutionOriginV1Schema, ApprovalRequestOriginV1Schema, isApprovalRequesterConfirmationBoundToOriginV1, type ApprovalRequesterConfirmationV1, type ApprovalExecutionOriginCallerV1, type ApprovalExecutionOriginV1, type ApprovalRequest, type ApprovalRequestOriginV1 } from '../../approvals/approvalRequestV1.js';
 import type { ActionExecuteResult } from '../actionExecutionResult.js';
 import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, isLocalServiceStopActionIdV1, isWorkspaceSyncRelationshipControlActionId, type ActionId } from '../actionIds.js';
 import { deriveWorkflowSessionInputLocalIdV2 } from '../../sessions/messages/sessionInputAdmission.js';
@@ -211,7 +211,7 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
     return {
       ok: false as const,
       errorCode,
-      error: params.requesterConfirmation ? APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1 : errorCode,
+      error: params.requesterConfirmation ? APPROVAL_REQUESTER_NOT_ASKABLE_MESSAGE_V1 : errorCode,
       failureCause: { phase: `approval.origin.${check}`, errorClass, errorCode, httpStatus: null },
     };
   };

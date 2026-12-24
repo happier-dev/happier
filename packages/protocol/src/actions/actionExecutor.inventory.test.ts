@@ -1319,7 +1319,8 @@ describe('createActionExecutor (inventory/discovery)', () => {
     const result = await executor.execute('execution.run.send', {
       sessionId: 'session_1', runId: 'run_1', message: 'Continue',
     }, { defaultSessionId: 'session_1' });
-    expect(result).toMatchObject({ ok: false, errorCode: 'session_input_target_update_required' });
+    expect(result).toMatchObject({ ok: false, errorCode: 'session_input_target_update_required',
+      error: expect.stringContaining('session.message.send') });
     expect(deps.detachedExecutionRunSend).not.toHaveBeenCalled();
     const schema = getActionSpec('execution.run.send').inputSchema;
     expect(schema.safeParse({ runId: 'run_1', message: 'Continue' }).success).toBe(false);
