@@ -3915,6 +3915,7 @@ function BindingEditConfirmationSummary(props: Readonly<{
 }>): React.ReactElement {
   const { draft, t } = props;
   const summarizeRecipe = useRouterRecipeSummary(t);
+  const targetLabel = useBindingEditorTargetLabel(draft.target, t);
   return (
     <Stack gap="medium">
       <Metadata
@@ -3922,7 +3923,7 @@ function BindingEditConfirmationSummary(props: Readonly<{
         entries={[
           { label: t('plugins.channels.surface.bindingCreateConversation', 'Conversation'), value: draft.endpointLabel },
           { label: t('plugins.channels.surface.bindingCreateAllowedSender', 'Allowed senders'), value: draft.allowedPrincipalIds.join(', ') },
-          { label: t('plugins.channels.surface.bindingCreateTarget', 'Target'), value: bindingEditorTargetLabel(draft.target, t) },
+          { label: t('plugins.channels.surface.bindingCreateTarget', 'Target'), value: targetLabel },
           ...(draft.target.kind === 'session' ? [
             {
               label: t('plugins.channels.surface.bindingCreateDeliveryMode', 'Session delivery'),
@@ -3960,7 +3961,7 @@ function BindingEditConfirmationSummary(props: Readonly<{
             label: t('plugins.channels.surface.bindingCreateInputMode', 'Incoming messages'),
             value: bindingInputModeLabel(draft.inputMode, t),
           },
-          { label: t('plugins.channels.surface.bindingEditDebounce', 'Message grouping delay'), value: draft.inboundDebounceMs },
+          { label: t('plugins.channels.surface.bindingEditDebounce', 'Message grouping delay'), value: bindingInboundDelayLabel(Number(draft.inboundDebounceMs), t) },
           {
             label: t('plugins.channels.surface.bindingCreateLinkPreview', 'Link previews'),
             value: bindingCreateLinkPreviewPolicyLabel(draft.linkPreviewPolicy, t),
@@ -4842,7 +4843,11 @@ function bindingEditorDraftFromBinding(binding: ConversationBindingV1): BindingE
   };
 }
 
-function bindingEditorTargetLabel(target: BindingEditorTarget, t: Translate): string {
+/** A Session is named as everywhere else, never by its id. */
+function useBindingEditorTargetLabel(target: BindingEditorTarget | undefined, t: Translate): string {
+  const session = useSessionState(target?.kind === 'session' ? target.sessionId : null, { select: selectChannelsSessionTitle, includeActivity: false });
+  const nameSession = useSessionReadTitle();
+  if (target === undefined) return '';
   if (target.kind === 'threadRouter') {
     return t('plugins.channels.surface.routerTargetSummary', '{routes} routes, {groups} sender groups', {
       routes: target.routes.length,
@@ -4850,7 +4855,7 @@ function bindingEditorTargetLabel(target: BindingEditorTarget, t: Translate): st
     });
   }
   return target.kind === 'session'
-    ? `${bindingTargetKindLabel(target.kind, t)}: ${target.sessionId}`
+    ? `${bindingTargetKindLabel(target.kind, t)}: ${nameSession(session, session.state)}`
     : target.kind === 'discussion'
       ? `${bindingTargetKindLabel(target.kind, t)}: ${target.discussionId}`
     : `${bindingTargetKindLabel(target.kind, t)}: ${target.automationId}`;
@@ -4868,6 +4873,10 @@ function bindingApprovalAudienceLabel(target: BindingEditorTarget, t: Translate)
     'Selected admitted principals: {principals}',
     { principals: target.policy.approvals.principalIds.join(', ') },
   );
+}
+
+function bindingInboundDelayLabel(value: number, t: Translate): string {
+  return value === 0 ? t('plugins.channels.surface.bindingEditDebounceNone', 'No delay') : formatDuration(value, t);
 }
 
 function bindingEditorDebounceMs(value: string): number | undefined {
@@ -7850,11 +7859,8 @@ function BindingPolicyControls(props: Readonly<{
             testID="channels-binding-inbound-debounce"
             presentation="field"
             label={debounceLabel}
-            options={durationPresetOptions(INBOUND_GROUPING_PRESETS_MS, fields.inboundDebounceMs, props.t).map((option) => (
-              option.value === '0'
-                ? { ...option, label: props.t('plugins.channels.surface.bindingEditDebounceNone', 'No delay') }
-                : option
-            ))}
+            options={durationPresetOptions(INBOUND_GROUPING_PRESETS_MS, fields.inboundDebounceMs, props.t)
+              .map((option) => ({ ...option, label: bindingInboundDelayLabel(Number(option.value), props.t) }))}
             value={fields.inboundDebounceMs}
             disabled={props.disabled}
             onChange={(inboundDebounceMs) => {
@@ -7990,6 +7996,7 @@ function BindingEditJourney(props: Readonly<{
   const providerControlsAvailable = currentConnection !== undefined
     && currentConnection.deletionState === 'none';
   const debounceMs = draft === undefined ? undefined : bindingEditorDebounceMs(draft.inboundDebounceMs);
+  const targetLabel = useBindingEditorTargetLabel(draft?.target, props.t);
   const selectedAudienceIncludesBot = draft?.audienceSelection?.principalSelection.selected.some((principal) => (
     principal.kind === 'bot'
   )) === true;
@@ -8652,7 +8659,7 @@ function BindingEditJourney(props: Readonly<{
             {draft.target.kind === 'threadRouter' ? null : (
               <Item
                 title={props.t('plugins.channels.surface.bindingCreateTarget', 'Target')}
-                subtitle={bindingEditorTargetLabel(draft.target, props.t)}
+                subtitle={targetLabel}
                 accessoryOutsidePressable
                 accessory={(
                   <Button
@@ -8827,7 +8834,7 @@ function BindingEditJourney(props: Readonly<{
       {stage === 'target' && draft !== undefined ? (
         <Stack gap="small">
           <Heading level={2} value={props.t('plugins.channels.surface.bindingCreateTarget', 'Choose a target')} focusTarget={stageFocusTarget} />
-          <Text tone="secondary" value={bindingEditorTargetLabel(draft.target, props.t)} />
+          <Text tone="secondary" value={targetLabel} />
           <BindingTargetCandidateList
             sessionCandidates={sessionCandidates}
             discussionCandidates={discussionPages.candidates}
@@ -9610,6 +9617,7 @@ function AccountLocalBindingPolicyEditor(props: Readonly<{
   const outcomeUnknown = operation.execution.status === 'outcomeUnknown';
   const saving = operation.execution.status === 'pending';
   const debounceMs = draft === undefined ? undefined : bindingEditorDebounceMs(draft.inboundDebounceMs);
+  const targetLabel = useBindingEditorTargetLabel(draft?.target, props.t);
   const finalizingDelete = detail !== undefined && detail.binding.deletionState !== 'none';
   const summaryChanged = detail !== undefined
     && props.presentation !== undefined
@@ -9866,7 +9874,7 @@ function AccountLocalBindingPolicyEditor(props: Readonly<{
           },
           {
             label: props.t('plugins.channels.surface.bindingCreateTarget', 'Target'),
-            value: bindingEditorTargetLabel(draft.target, props.t),
+            value: targetLabel,
           },
         ]}
       />

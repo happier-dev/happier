@@ -6125,6 +6125,8 @@ describe('Channels mounted binding editor', () => {
         selectActionInput: async () => ({ kind: 'cancelled' as const }),
         executeAction,
         readResource: bindingResourceReader(),
+        readSession: ({ sessionId }) => ({ sessionId, title: 'Fern release', lifecycle: 'active', runtime: 'idle', operational: 'none',
+          pendingPermissions: [], workStatus: { state: 'waiting', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Idle' } }),
       },
     });
 
@@ -6145,7 +6147,11 @@ describe('Channels mounted binding editor', () => {
         state: { checked: true },
       })).resolves.toBeDefined();
 
+      await expect(fixture.getByText('Session: Fern release')).resolves.toBeDefined();
       await fixture.press(await fixture.getByRole('button', { name: 'Review changes' }));
+      await expect(fixture.getByText('Session: Fern release')).resolves.toBeDefined();
+      await expect(fixture.getByText('1.25 seconds')).resolves.toBeDefined();
+      expect(document.body.textContent).not.toContain('session-private-7');
       await fixture.press(await fixture.getByRole('button', { name: 'Save binding' }));
 
       await vi.waitFor(() => {
