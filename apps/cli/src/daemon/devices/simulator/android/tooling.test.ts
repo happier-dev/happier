@@ -1,3 +1,4 @@
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
@@ -151,6 +152,23 @@ describe('resolveAndroidAdbTooling', () => {
             command: join('/sdk-root', 'platform-tools', 'adb'),
             source: 'android_sdk',
         });
+    });
+
+    it.each([
+        { platform: 'linux', root: join(homedir(), 'Android', 'Sdk'), adb: 'adb' },
+        { platform: 'darwin', root: join(homedir(), 'Library', 'Android', 'sdk'), adb: 'adb' },
+        { platform: 'win32', root: join('/local-app-data', 'Android', 'Sdk'), adb: 'adb.exe' },
+    ] as const)('finds the SDK where Android Studio puts it on $platform, which sets no variable', async ({ platform, root, adb }) => {
+        const original = process.platform;
+        Object.defineProperty(process, 'platform', { value: platform });
+        try {
+            await expect(resolveAndroidAdbTooling({
+                env: { PATH: '/bin', LOCALAPPDATA: '/local-app-data' },
+                pathExists: async (path) => path === join(root, 'platform-tools', adb),
+                findOnPath: async () => null,
+                runner: createVersionRunner(),
+            })).resolves.toMatchObject({ ok: true, command: join(root, 'platform-tools', adb), source: 'android_sdk' });
+        } finally { Object.defineProperty(process, 'platform', { value: original }); }
     });
 
     it('uses PATH only through the injected executable finder', async () => {

@@ -1,5 +1,6 @@
 import { access } from 'node:fs/promises';
 import { constants as fsConstants } from 'node:fs';
+import { homedir } from 'node:os';
 import { delimiter as PATH_DELIMITER, dirname, join } from 'node:path';
 
 import {
@@ -50,6 +51,15 @@ type AndroidAdbCandidate = Readonly<{
 
 function adbExecutableName(): string {
     return process.platform === 'win32' ? 'adb.exe' : 'adb';
+}
+
+/** Where Android Studio installs the SDK. It sets no variable, so nothing else points there. */
+function defaultSdkRoot(env: Readonly<Record<string, string | undefined>>): string | null {
+    if (process.platform === 'win32') {
+        const local = readNonEmpty(env.LOCALAPPDATA);
+        return local ? join(local, 'Android', 'Sdk') : null;
+    }
+    return process.platform === 'darwin' ? join(homedir(), 'Library', 'Android', 'sdk') : join(homedir(), 'Android', 'Sdk');
 }
 
 function readNonEmpty(value: string | undefined): string | null {
@@ -233,6 +243,13 @@ async function collectCandidates(input: Required<Pick<AndroidAdbToolingResolverI
             source: 'android_sdk',
             command: sdkAdb,
         });
+    }
+
+    const defaultRoot = defaultSdkRoot(input.env);
+    const defaultAdb = defaultRoot ? join(defaultRoot, 'platform-tools', adbExecutableName()) : null;
+    if (defaultAdb && await input.pathExists(defaultAdb)) {
+        candidates.push({ command: defaultAdb, source: 'android_sdk' });
+        return { candidates, diagnostics };
     }
 
     const pathAdb = await input.findOnPath(adbExecutableName(), input.env);
