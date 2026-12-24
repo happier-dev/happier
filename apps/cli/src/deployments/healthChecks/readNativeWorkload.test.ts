@@ -79,10 +79,10 @@ describe('current workload aggregate', () => {
                 isCurrent: () => true, releaseObservation: async () => {}, nativeEffects: { keys: [
                     { kind: 'composeProject', dockerEndpoint: 'production-recovery-engine', projectName: 'production-compose' },
                 ] }, processSpec: { mode: { kind: 'native', observationOnly: true, builtinLifecycle: capture.lifecycle } } });
-            const health = await observeNativeWorkload({ environment: createDeploymentEnvironmentDetailV1({ environment,
+            const { health } = await observeNativeWorkload({ environment: createDeploymentEnvironmentDetailV1({ environment,
                     targetLinks: [{ targetLink, content: {} }] }), receipts: (async function* () { yield receipt; })(),
                 signal: lifetime.signal, observedAtMs: 1000, local: { machineId: 'machine-a', installationId: 'installation-a',
-                    rows: services.machineServiceRows, resolve: () => handle } });
+                    rows: services.machineServiceRows, resolve: () => handle } }) ?? {};
             if (!health || !dockerEvent) throw new Error('Expected the retained workload and Docker event subscription');
             const published = vi.fn();
             health.observe(published);
@@ -126,7 +126,7 @@ describe('current workload aggregate', () => {
             createdAtMs: 1000, updatedAtMs: 1000 });
         const check = HealthCheckDefinitionV1Schema.parse({ checkId: 'http',
             kind: { pluginId: 'happier.machine.services', localId: 'http' },
-            binding: { kind: 'domain', domainId: domain.id, targetLinkId: targetLink.id, condition: 'domain_probe_failed' },
+            binding: { kind: 'environmentHealth', domainId: domain.id, targetLinkId: targetLink.id },
             config: {}, periodMs: 1000, consecutiveFailuresBeforeAlerting: 1 });
         const proof = { sourceInstanceId: 'saved', sourceRevision: '1', checkId: check.checkId, kind: 'http',
             caller: { pluginId: 'happier.machine.services', machineId: observer.machineId, materializationId: 'installed' },
@@ -141,7 +141,7 @@ describe('current workload aggregate', () => {
                 rows: { read: () => { throw new Error('no retained native handle'); }, subscribe: () => ({ dispose() {} }) },
                 resolve: () => null },
             edge: { ...edge, readAggregateObservations: readEdge } };
-        const lease = await observeNativeWorkload(input);
+        const lease = (await observeNativeWorkload(input))?.health;
         expect(lease?.snapshot()).toMatchObject({ n: 2, edgeUnreachable: true,
             members: expect.arrayContaining([expect.objectContaining({ machineId: 'edge', status: 'down' })]) });
         readEdge.mockClear();
@@ -150,8 +150,7 @@ describe('current workload aggregate', () => {
         const otherLink = createDeploymentTargetLinkHeaderV1({ ...targetLink, id: 'other-link', environmentId: otherEnvironment.id });
         edge.publish({ ...proof, environment: otherEnvironment, targetLink: otherLink,
             domain: { ...domain, id: 'other-domain', environmentId: otherEnvironment.id, targetLinkId: otherLink.id },
-            check: { ...check, binding: { kind: 'domain', domainId: 'other-domain', targetLinkId: otherLink.id,
-                condition: 'domain_probe_failed' } } });
+            check: { ...check, binding: { kind: 'environmentHealth', domainId: 'other-domain', targetLinkId: otherLink.id } } });
         edge.withdrawDomain(otherEnvironment.id, 'other-domain');
         expect(readEdge).not.toHaveBeenCalled();
         // A Domain mutation retires the old check result at the controller's next action boundary.
@@ -279,7 +278,7 @@ describe('current workload aggregate', () => {
             }, { signal: lifetime.signal, http, now: () => 2000 });
             expect(memberResult).toMatchObject({ status: 'down', cause: { httpStatus: 503, expectStatus: 200, reason: 'http_status_mismatch' } });
 
-            const lease = await observeNativeWorkload({
+            const { health: lease } = await observeNativeWorkload({
                 environment: createDeploymentEnvironmentDetailV1({ environment, targetLinks: [{ targetLink, content: {} }] }),
                 receipts: (async function* () { yield receipt; })(),
                 signal: lifetime.signal,
@@ -291,7 +290,7 @@ describe('current workload aggregate', () => {
                     rows: services.machineServiceRows,
                     resolve: () => handle,
                 },
-            });
+            }) ?? {};
             if (!lease) throw new Error('Expected retained native workload lease');
 
             const memberCheck = HealthCheckDefinitionV1Schema.parse({

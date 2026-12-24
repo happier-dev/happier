@@ -714,9 +714,9 @@ describe('saved source finite native producer binding', () => {
             const observer = { machineId: home.machineId, installationId: home.installationId };
             const readEnvironment = async () => createDeploymentEnvironmentDetailV1({ environment,
                 targetLinks: [{ targetLink, content: {} }] });
-            const aggregate = await observeNativeWorkload({ environment: await readEnvironment(),
+            const { health: aggregate } = await observeNativeWorkload({ environment: await readEnvironment(),
                 receipts: (async function* () {})(), signal: lifetime.signal, observedAtMs: 1000,
-                edge: currentDomain, local: { ...observer, rows: createMachineServiceRowProjection(watch => watch.watchId), resolve: () => null } });
+                edge: currentDomain, local: { ...observer, rows: createMachineServiceRowProjection(watch => watch.watchId), resolve: () => null } }) ?? {};
             if (!aggregate) throw new Error('Expected the Environment aggregate');
             notices = attachDeploymentServiceHealthNotices({ credentials, serverId: home.serverId, homeServerIdentityId: home.serverId,
                 serverHttpBaseUrl: home.baseUrl, machineId: home.machineId, environment: { environment }, readEnvironment,
@@ -857,7 +857,7 @@ describe('saved source finite native producer binding', () => {
             const store = createCredentialedAccountArtifactStore(credentials);
             const { items } = await runWithServerHttpBaseUrl(home.baseUrl, () => store.list({ kinds: ['account_notice.v1'] }));
             const healthItems = items.filter(item => item.header.source?.topic === 'service_health');
-            expect(healthItems).toEqual([expect.objectContaining({ header: expect.objectContaining({ title: '1 of 3 servers down' }) })]);
+            expect(healthItems).toEqual([expect.objectContaining({ header: expect.objectContaining({ title: expect.stringContaining('1 of 3 servers down') }) })]);
             const persisted = await runWithServerHttpBaseUrl(home.baseUrl, () => store.read(healthItems[0]!.artifactId, { includeSharedAudience: false }));
             const notice = persisted && readOwnedNoticeArtifactV1(persisted, home.accountId);
             expect(notice).toMatchObject({ kind: 'account_notice.v1', body: expect.stringContaining('Member B'),

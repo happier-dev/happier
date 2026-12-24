@@ -27,8 +27,12 @@ function nativeObservation(row: MachineServiceRowV1,
 }
 
 /** Finite receipt acquisition followed only by existing native owner pushes.
- * Remote/unsupported services retain unknown coverage; handles never decide membership. */
-export async function observeNativeWorkload(input: NativeWorkloadInput): Promise<DeploymentHealthAggregateLeaseV1 | null> {
+ * Remote/unsupported services retain unknown coverage; handles never decide membership.
+ * `covered` names the local services whose state this aggregate really follows. */
+export async function observeNativeWorkload(input: NativeWorkloadInput): Promise<Readonly<{
+    health: DeploymentHealthAggregateLeaseV1;
+    covered: ReadonlySet<EnvironmentProjectManagedServiceHandle>;
+}> | null> {
     input.signal.throwIfAborted();
     const environment = input.environment.environment;
     const links = input.environment.targetLinks.map(value => value.targetLink);
@@ -87,5 +91,5 @@ export async function observeNativeWorkload(input: NativeWorkloadInput): Promise
     }, { environmentId: environment.id, targetLinkId: targetLink.id });
     health.retirementSignal.addEventListener('abort', () => { subscription.dispose(); edgeSubscription?.dispose(); }, { once: true });
     if (health.retirementSignal.aborted) { subscription.dispose(); edgeSubscription?.dispose(); }
-    return health;
+    return { health, covered: new Set(retained.map(({ handle }) => handle)) };
 }

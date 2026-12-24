@@ -47,6 +47,7 @@ function createServiceHarness(params: Readonly<{
         const handle = {
             kind: 'environment',
             serverId: params.serverId,
+            machineId: params.machineId,
             serviceId,
             deploymentId: 'deployment-a',
             instanceId: `gen-${composeService}`,
@@ -96,7 +97,7 @@ function createServiceHarness(params: Readonly<{
         const current = rows.get(handle)!;
         const next: MachineServiceRowV1 = {
             ...current,
-            health: { status, ...(reason ? { reason } : {}) },
+            health: { status, observedAtMs: Date.now(), ...(reason ? { reason } : {}) },
             native: {
                 phase: reason === 'stopped' ? 'stopped' : 'running',
                 readiness: status === 'up' ? 'ready' : reason ? 'not_reported' : 'not_ready',
@@ -512,7 +513,7 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
     it.each([
         { down: 'stopped', closes: true },
         { down: undefined, closes: false },
-    ] as const)('closes a service and an Environment alert when a service without a health check runs again only after a stop ($down)', async ({ down, closes }) => {
+    ] as const)('writes one Environment alert that names a stopped service and closes it when the service runs again only after a stop ($down)', async ({ down, closes }) => {
         const http = createHttpHarness(accountId);
         const environment = createDeploymentEnvironmentDetailV1();
         const targetLink = environment.targetLinks[0]!.targetLink;
@@ -540,12 +541,13 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
             harness.setHealth(harness.handles[0]!, 'down', down);
             health.adopt(database('down', down, 2));
             await attachment.settled();
-            expect(phases()).toEqual(['open', 'open']);
+            expect(phases()).toEqual(['open']);
+            expect(http.readStoredHeaders()[0]).toMatchObject({ title: `${environment.content!.name}: db ${down === 'stopped' ? 'stopped' : 'needs attention'}` });
 
             harness.setHealth(harness.handles[0]!, 'unknown', 'running_unverified');
             health.adopt(database('unknown', 'running_unverified', 3));
             await attachment.settled();
-            expect(phases()).toEqual(closes ? ['recovered', 'recovered'] : ['open', 'open']);
+            expect(phases()).toEqual([closes ? 'recovered' : 'open']);
         } finally {
             lifetime.abort();
             attachment.dispose();
@@ -584,7 +586,7 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
             health.adopt({ environment: environment.environment, targetLink, observations: observations('down', 2) });
             await attachment.settled();
             expect(http.readStoredHeaders()).toEqual([expect.objectContaining({
-                healthPhase: 'open', title: '1 of 2 servers down — Edge Gateway West down: app unreachable',
+                healthPhase: 'open', title: `${environment.content!.name}: 1 of 2 servers down — Edge Gateway West down: app unreachable`,
             })]);
             const [opened] = http.stored.keys();
             health.adopt({ environment: environment.environment, targetLink, observations: observations('up', 3) });
@@ -834,6 +836,7 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
             await attachment.settled();
             expect(receiptStreamCalls, 'outage reuses the single admitted receipt stream').toBe(1);
             expect(totalReceiptsConsumed, 'outage drains remaining receipts once without re-reading the first').toBe(allReceipts.length);
+            expect(http.readStoredHeaders()).toEqual([expect.objectContaining({ title: `${environment.content!.name}: web needs attention` })]);
         } finally {
             attachment.dispose();
             http.restore();

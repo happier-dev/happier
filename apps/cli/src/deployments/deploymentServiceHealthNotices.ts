@@ -427,10 +427,16 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
             () => store.readOpenServiceHealthNoticeKeys({
                 accountId, subjects: initialNoticeSubjects, signal: controller.signal,
             }));
-        for (const service of services) attachService(service, readInitialAlertDelivery, readInitialOpenNotices);
+        // One outage is one notice: the Environment's notice names the services it follows, so they write none beside it.
+        const attachServices = (covered?: ReadonlySet<(typeof services)[number]['handle']>) => {
+            for (const service of services) if (!covered?.has(service.handle)) attachService(service, readInitialAlertDelivery, readInitialOpenNotices);
+        };
         if (health) attachHealth(health, accountId, readInitialOpenNotices);
         const native = input.nativeWorkload;
-        if (!native || environment.controllerMachineId !== input.machineId) return;
+        if (!native || environment.controllerMachineId !== input.machineId) {
+            if (!health) attachServices();
+            return;
+        }
         const stream = openReceiptStream(native.receipts(fresh, controller.signal)[Symbol.asyncIterator]());
         sharedReceiptStream = stream;
         const owned = await observeNativeWorkload({ environment: fresh,
@@ -442,14 +448,18 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
                     && handle.identity.composeService === identity.composeService && handle.identity.environmentId === identity.environmentId
                     && handle.identity.machineId === identity.machineId) ?? null },
         });
-        if (!owned) return;
-        if (controller.signal.aborted) {
-            owned.dispose();
+        if (!owned) {
+            if (!health && !controller.signal.aborted) attachServices();
             return;
         }
-        health = owned;
-        cleanups.push(() => owned.dispose());
-        attachHealth(owned, accountId, readInitialOpenNotices);
+        if (controller.signal.aborted) {
+            owned.health.dispose();
+            return;
+        }
+        health = owned.health;
+        cleanups.push(() => owned.health.dispose());
+        attachHealth(owned.health, accountId, readInitialOpenNotices);
+        attachServices(owned.covered);
     }
     function attachHealth(health: DeploymentHealthAggregateLeaseV1, accountId: string,
         readInitialOpenNotices: () => Promise<ReadonlySet<string> | null>) {
@@ -493,7 +503,11 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
                 const affectedRows = rows.filter(row => row.health?.expectedDown !== 'stop' && (row.health?.status === 'down' || row.health?.status === 'degraded'));
                 const recovery = !recovered ? await recoveryChoices(fresh, affectedRows) : {};
                 if (!currentHealth()) return;
-                let title = recovered ? 'Environment recovered' : `${aggregate.down} of ${aggregate.n} servers down`;
+                const serviceNames = [...new Set(affectedRows.map(row => row.deployment?.service.composeService ?? row.name))];
+                const outage = aggregate.n > 1 && aggregate.down > 0 ? `${aggregate.down} of ${aggregate.n} servers down`
+                    : !serviceNames.length ? 'needs attention'
+                        : `${serviceNames.join(', ')} ${affectedRows.every(row => row.health?.reason === 'stopped') ? 'stopped' : 'needs attention'}`;
+                let title = `${fresh.content?.name ?? 'Environment'}: ${recovered ? 'services recovered' : outage}`;
                 if (aggregate.edgeUnreachable) {
                     const edge = aggregate.members.find(member => member.roles.includes('edge'));
                     const edgeLabel = edge && labels.get(edge.machineId);
