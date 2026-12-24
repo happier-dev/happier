@@ -1,18 +1,17 @@
+import { existsSync, readdirSync } from 'node:fs';
+
 import { expect, it } from 'vitest';
 
 import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, SUPPORTED_LANGUAGE_CODES } from '@/text';
 import { collectStaticTranslationKeys } from '../../../../../../scripts/testing/assertPluginTranslationCoverage';
 import { resolvePluginUiFrameworkTranslations } from './pluginUiFrameworkTranslations';
 
-it('projects every shared Collection, Tabs, Capture, Form and Review publication message in every app locale', async () => {
-    const sourceRoot = new URL('../../../../../../packages/plugin-ui/src/', import.meta.url);
-    const keys = collectStaticTranslationKeys([
-        { sourceRoot, prefix: 'happier.plugin-ui.capture.' },
-        { sourceRoot, prefix: 'happier.plugin-ui.form.' },
-        { sourceRoot, prefix: 'happier.plugin-ui.collection.' },
-        { sourceRoot, prefix: 'happier.plugin-ui.tabs.' },
-        { sourceRoot, prefix: 'happier.plugin-ui.reviewPublication.' },
-    ]);
+it('projects every shared plugin-ui message that plugin-ui or a bundled plugin asks for, in every app locale', async () => {
+    const packages = new URL('../../../../../../packages/', import.meta.url);
+    const pluginRoots = readdirSync(new URL('plugins/', packages), { withFileTypes: true })
+        .map(entry => new URL(`plugins/${entry.name}/src/`, packages)).filter(root => existsSync(root));
+    const keys = collectStaticTranslationKeys([new URL('plugin-ui/src/', packages), ...pluginRoots]
+        .map(sourceRoot => ({ sourceRoot, prefix: 'happier.plugin-ui.' })));
     expect(keys.size).toBeGreaterThan(0);
 
     const previous = getPreferredLanguage();

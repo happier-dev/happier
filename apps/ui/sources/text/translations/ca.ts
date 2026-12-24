@@ -34,6 +34,7 @@ import { mcpOAuthConsent } from './features/mcpOAuthConsent.ca';
 import { managedMachines } from './features/managedMachines.ca';
 import { projectWorkers } from './features/projectWorkers.ca';
 import { actionPicker } from './features/actionPicker.ca';
+import { pluginUiFramework } from './features/pluginUiFramework.ca';
 import { deploymentRecovery } from './features/deploymentRecovery.ca';
 import { approvalProfilePage } from './features/approvalProfilePage.ca';
 import { apiTokenRecord } from './features/apiTokenRecord.ca';
@@ -21873,6 +21874,7 @@ La meva pregunta: `,
    ...managedMachines,
    ...projectWorkers,
    ...actionPicker,
+   ...pluginUiFramework,
    ...deploymentRecovery,
    ...approvalProfilePage,
    ...apiTokenRecord,

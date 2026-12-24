@@ -13,10 +13,31 @@ export function collectStaticTranslationKeys(scopes: readonly TranslationSourceS
             if (!/\.tsx?$/u.test(path) || /(?:^|\.)(?:test|spec|d)\.tsx?$/u.test(path)) continue;
 
             const source = ts.createSourceFile(path, readFileSync(new URL(path, sourceRoot), 'utf8'), ts.ScriptTarget.Latest);
+            // A module may name its key's base once (`const KEY = 'x.y'`) and write `${KEY}.title`: the base is no key itself.
+            const bases = new Map<string, string>();
+            const baseNodes = new Set<ts.Node>();
+            function markBase(node: ts.Expression): void {
+                if (ts.isConditionalExpression(node)) { markBase(node.whenTrue); markBase(node.whenFalse); } else baseNodes.add(node);
+            }
+            function collectBases(node: ts.Node): void {
+                if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer
+                    && source.text.includes(`\${${node.name.text}}`)) {
+                    if (ts.isStringLiteralLike(node.initializer) && node.initializer.text.startsWith(prefix)) bases.set(node.name.text, node.initializer.text);
+                    markBase(node.initializer);
+                }
+                ts.forEachChild(node, collectBases);
+            }
             function collect(node: ts.Node): void {
-                if (ts.isStringLiteralLike(node) && node.text.startsWith(prefix)) keys.add(node.text);
+                if (ts.isStringLiteralLike(node) && node.text.startsWith(prefix) && !baseNodes.has(node)) keys.add(node.text);
+                if (ts.isTemplateExpression(node) && !baseNodes.has(node)) {
+                    const parts = node.templateSpans.map(({ expression, literal }) =>
+                        ts.isIdentifier(expression) && bases.has(expression.text) ? `${bases.get(expression.text)}${literal.text}` : null);
+                    const key = node.head.text === '' && parts.every(part => part !== null) ? parts.join('') : null;
+                    if (key?.startsWith(prefix)) keys.add(key);
+                }
                 ts.forEachChild(node, collect);
             }
+            collectBases(source);
             collect(source);
         }
     }

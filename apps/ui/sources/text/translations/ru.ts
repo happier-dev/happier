@@ -34,6 +34,7 @@ import { mcpOAuthConsent } from './features/mcpOAuthConsent.ru';
 import { managedMachines } from './features/managedMachines.ru';
 import { projectWorkers } from './features/projectWorkers.ru';
 import { actionPicker } from './features/actionPicker.ru';
+import { pluginUiFramework } from './features/pluginUiFramework.ru';
 import { deploymentRecovery } from './features/deploymentRecovery.ru';
 import { approvalProfilePage } from './features/approvalProfilePage.ru';
 import { apiTokenRecord } from './features/apiTokenRecord.ru';
@@ -22956,6 +22957,7 @@ settingsSession: {
    ...managedMachines,
    ...projectWorkers,
    ...actionPicker,
+   ...pluginUiFramework,
    ...deploymentRecovery,
    ...approvalProfilePage,
    ...apiTokenRecord,

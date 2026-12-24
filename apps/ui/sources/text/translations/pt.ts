@@ -34,6 +34,7 @@ import { mcpOAuthConsent } from './features/mcpOAuthConsent.pt';
 import { managedMachines } from './features/managedMachines.pt';
 import { projectWorkers } from './features/projectWorkers.pt';
 import { actionPicker } from './features/actionPicker.pt';
+import { pluginUiFramework } from './features/pluginUiFramework.pt';
 import { deploymentRecovery } from './features/deploymentRecovery.pt';
 import { approvalProfilePage } from './features/approvalProfilePage.pt';
 import { apiTokenRecord } from './features/apiTokenRecord.pt';
@@ -23105,6 +23106,7 @@ settingsSession: {
    ...managedMachines,
    ...projectWorkers,
    ...actionPicker,
+   ...pluginUiFramework,
    ...deploymentRecovery,
    ...approvalProfilePage,
    ...apiTokenRecord,
