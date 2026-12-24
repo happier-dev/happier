@@ -192,6 +192,7 @@ export type WorkflowsActionInputById = {
                 costConsent?: boolean | undefined;
                 scope?: 'all_changes' | 'new_commits' | undefined;
                 reviewerIds?: string[] | undefined;
+                reviewers?: Record<string, unknown> | undefined;
                 agentOverride?: undefined | {
                     sourceKey: string;
                     blockId: string;

@@ -287,6 +287,7 @@ export type TeamsActionInputById = {
         defaultSessionHistoryAccess?: 'all_existing' | 'from_membership' | undefined;
         admissionMode?: 'invite_only' | 'jit' | 'provisioned' | undefined;
         userBrowserExtension?: 'allow' | 'capture_only' | 'deny' | undefined;
+        autoApproveSeats?: boolean | undefined;
         previousAuthenticationPolicy?: null | undefined | ActionDtoShape_3e0d333c38119d5b | {
             v: 1;
             status: 'repair_required';
@@ -820,12 +821,14 @@ export type TeamsActionResultById = {
             status: 'pending_approval' | 'pending_confirmation';
             createdAt: string;
         }[];
+        nextSeatDueNowMinor?: number | undefined;
         full?: true | undefined;
         billingActions?: undefined | {
             portalAvailable: boolean;
             cancellationAvailable: boolean;
             cancellationPending: boolean;
             cancellationScheduled: boolean;
+            paymentOverdue?: true | undefined;
         };
     };
     readonly "teams.billing.cancel": {

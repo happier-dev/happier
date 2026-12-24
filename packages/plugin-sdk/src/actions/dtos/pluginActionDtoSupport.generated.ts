@@ -7908,6 +7908,7 @@ export type PluginEventAutomationDeclarationV1 = {
         webhookContributionRef?: ActionDtoShape_0b407b549a3822d0;
         sourceConfigSchema: PluginJsonSchemaV2;
         setupActionRef: ActionDtoShape_ced0351403049665;
+        strangersCanWrite?: true | undefined;
         observationOnly?: undefined | {
             kind: 'observationOnly';
         };

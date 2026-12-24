@@ -6242,12 +6242,6 @@ export type ActionDtoShape_18a4c7776ffd97ef = [
         reason?: string | undefined;
     }
 ][0];
-export type ActionDtoShape_18a999983dee176c = [
-    {
-        kind: 'refused';
-        code: 'account_mode_mismatch' | 'acquisition_disabled' | 'admission_unavailable' | 'automation_rearm_required' | 'automation_resource_consent_required' | 'controller_retired' | 'controller_unavailable' | 'credential_unavailable' | 'enrollment_attendance_required' | 'enrollment_identity_review_required' | 'enrollment_retired' | 'full_access_required' | 'hosted_launch_requires_plain_preset' | 'insufficient_credits' | 'intent_changed' | 'invalid_request' | 'lease_unavailable' | 'managed_not_found' | 'managed_power_required' | 'native_intent_unsupported' | 'no_trusted_machine_online' | 'permission_denied' | 'plan_lapsed' | 'pool_no_available_machine' | 'preset_archived' | 'preset_limit_reached' | 'preset_not_found' | 'provider_unavailable' | 'request_conflict' | 'resource_mismatch' | 'spend_limit_reached' | 'team_seat_required' | 'terms_acceptance_required';
-    }
-][0];
 export type ActionDtoShape_18ab035d9724c8bb = [
     {
         kind: 'literal';
@@ -7196,6 +7190,9 @@ export type ActionDtoShape_1cd4a978f341e255 = [
         materializationId: string;
     }
 ][0];
+export type ActionDtoShape_1cd6360ce580d1f2 = [
+    ActionDtoShape_ba5f192fd11e343f | ActionDtoShape_3db55cef320ee960 | ActionDtoShape_4c871a5baf1938da
+][0];
 export type ActionDtoShape_1cd782eb72bb7696 = [
     {
         homeId: string;
@@ -7754,6 +7751,9 @@ export type ActionDtoShape_1f9eddfbf3656019 = [
 ][0];
 export type ActionDtoShape_1fa6393d6edb2974 = [
     undefined | ActionDtoShape_35771a3f166873c1
+][0];
+export type ActionDtoShape_1fb0b06631a7d841 = [
+    undefined | ActionDtoShape_90812374e563ab53
 ][0];
 export type ActionDtoShape_1fc47d5c84ca0dde = [
     undefined | ActionDtoShape_697d0c358c0fb8a0
@@ -9164,6 +9164,9 @@ export type ActionDtoShape_2470cf8055ad54c0 = [
     } | ActionDtoShape_6f9fbb3af62df9d1 | {
         t: 'session_not_running';
     }
+][0];
+export type ActionDtoShape_247706edf8d1d199 = [
+    undefined | ActionDtoShape_c97e224e7bd3c9ed | ActionDtoShape_b4f4d86c36aa8e01
 ][0];
 export type ActionDtoShape_247f96f86a6f217f = [
     {
@@ -12912,9 +12915,6 @@ export type ActionDtoShape_33be173a0bce38ec = [
         envByPlatform?: Partial<Record<'darwin-arm64' | 'darwin-x64' | 'linux-arm64' | 'linux-x64' | 'win32-arm64' | 'win32-x64', Record<string, string>>> | undefined;
     }
 ][0];
-export type ActionDtoShape_33c049447d8fb136 = [
-    ActionDtoShape_e4710c2e865c34fd | ActionDtoShape_ba5f192fd11e343f | ActionDtoShape_18a999983dee176c
-][0];
 export type ActionDtoShape_33e6ec91e2fcb029 = [
     ActionDtoShape_c859d30439ba7f6c | ActionDtoShape_1962343b2561b09f | {
         kind: 'home';
@@ -15114,6 +15114,12 @@ export type ActionDtoShape_3dadec6686587218 = [
         toolCallId?: string | undefined;
         mcpRequestId?: string | undefined;
         toolName?: string | undefined;
+    }
+][0];
+export type ActionDtoShape_3db55cef320ee960 = [
+    {
+        kind: 'refused';
+        code: 'account_mode_mismatch' | 'acquisition_disabled' | 'admission_unavailable' | 'automation_rearm_required' | 'automation_resource_consent_required' | 'controller_pairing_required' | 'controller_retired' | 'controller_unavailable' | 'credential_unavailable' | 'enrollment_attendance_required' | 'enrollment_identity_review_required' | 'enrollment_retired' | 'full_access_required' | 'hosted_launch_requires_plain_preset' | 'insufficient_credits' | 'intent_changed' | 'invalid_request' | 'lease_unavailable' | 'managed_not_found' | 'managed_power_required' | 'native_intent_unsupported' | 'no_trusted_machine_online' | 'permission_denied' | 'plan_lapsed' | 'pool_no_available_machine' | 'preset_archived' | 'preset_limit_reached' | 'preset_not_found' | 'provider_unavailable' | 'request_conflict' | 'resource_mismatch' | 'spend_limit_reached' | 'team_seat_required' | 'terms_acceptance_required';
     }
 ][0];
 export type ActionDtoShape_3dc0fb022150c080 = [
@@ -25579,6 +25585,9 @@ export type ActionDtoShape_6ac21a46e069ad50 = [
         source: ActionDtoShape_9fa2dbd3616133b7;
     }
 ][0];
+export type ActionDtoShape_6ac44bc2daf9d840 = [
+    ActionDtoShape_e4710c2e865c34fd | ActionDtoShape_ba5f192fd11e343f | ActionDtoShape_3db55cef320ee960
+][0];
 export type ActionDtoShape_6acac9fbcfc826c9 = [
     {
         service: string;
@@ -28851,13 +28860,6 @@ export type ActionDtoShape_7906efbc2472c3e6 = [
         version: number;
     }
 ][0];
-export type ActionDtoShape_790bffddcccf1a9c = [
-    {
-        kind: 'unavailable';
-        presetId: string;
-        code: 'account_mode_mismatch' | 'acquisition_disabled' | 'admission_unavailable' | 'automation_rearm_required' | 'automation_resource_consent_required' | 'controller_retired' | 'controller_unavailable' | 'credential_unavailable' | 'enrollment_attendance_required' | 'enrollment_identity_review_required' | 'enrollment_retired' | 'full_access_required' | 'hosted_launch_requires_plain_preset' | 'insufficient_credits' | 'intent_changed' | 'invalid_request' | 'lease_unavailable' | 'managed_not_found' | 'managed_power_required' | 'native_intent_unsupported' | 'no_trusted_machine_online' | 'permission_denied' | 'plan_lapsed' | 'pool_no_available_machine' | 'preset_archived' | 'preset_limit_reached' | 'preset_not_found' | 'provider_unavailable' | 'request_conflict' | 'resource_mismatch' | 'spend_limit_reached' | 'team_preset_key_pending' | 'team_seat_required' | 'terms_acceptance_required';
-    }
-][0];
 export type ActionDtoShape_79116863f8d0a940 = [
     {
         status: 'updated';
@@ -30481,9 +30483,6 @@ export type ActionDtoShape_7f7c0b13daab44e4 = [
 ][0];
 export type ActionDtoShape_7f9254a92b25ba0e = [
     undefined | ActionDtoShape_f51ef7602a95373d
-][0];
-export type ActionDtoShape_7f9b5b5bb3f2305b = [
-    undefined | ActionDtoShape_c97e224e7bd3c9ed | ActionDtoShape_790bffddcccf1a9c
 ][0];
 export type ActionDtoShape_7f9e1ad29076f42a = [
     {
@@ -35378,9 +35377,6 @@ export type ActionDtoShape_952e110d2a58e409 = [
         name: string;
         format: 'bearer' | 'raw';
     }
-][0];
-export type ActionDtoShape_9530141dcd7d16d3 = [
-    ActionDtoShape_ba5f192fd11e343f | ActionDtoShape_18a999983dee176c | ActionDtoShape_4c871a5baf1938da
 ][0];
 export type ActionDtoShape_9534d6423393e373 = [
     {
@@ -42925,6 +42921,13 @@ export type ActionDtoShape_b4ed903f4153fcdc = [
         protocol: string;
         capabilities: ActionDtoShape_27c89868e482a9cc;
         modelIdPattern?: string | undefined;
+    }
+][0];
+export type ActionDtoShape_b4f4d86c36aa8e01 = [
+    {
+        kind: 'unavailable';
+        presetId: string;
+        code: 'account_mode_mismatch' | 'acquisition_disabled' | 'admission_unavailable' | 'automation_rearm_required' | 'automation_resource_consent_required' | 'controller_pairing_required' | 'controller_retired' | 'controller_unavailable' | 'credential_unavailable' | 'enrollment_attendance_required' | 'enrollment_identity_review_required' | 'enrollment_retired' | 'full_access_required' | 'hosted_launch_requires_plain_preset' | 'insufficient_credits' | 'intent_changed' | 'invalid_request' | 'lease_unavailable' | 'managed_not_found' | 'managed_power_required' | 'native_intent_unsupported' | 'no_trusted_machine_online' | 'permission_denied' | 'plan_lapsed' | 'pool_no_available_machine' | 'preset_archived' | 'preset_limit_reached' | 'preset_not_found' | 'provider_unavailable' | 'request_conflict' | 'resource_mismatch' | 'spend_limit_reached' | 'team_preset_key_pending' | 'team_seat_required' | 'terms_acceptance_required';
     }
 ][0];
 export type ActionDtoShape_b4f6c7eb5ebdcabe = [

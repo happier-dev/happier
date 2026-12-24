@@ -1123,6 +1123,39 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.column.paused'
     | 'plugins.channels.column.search'
     | 'plugins.channels.column.unavailable'
+    | 'plugins.channels.failure.channels_attachment_connection_changed'
+    | 'plugins.channels.failure.channels_attachment_connection_unavailable'
+    | 'plugins.channels.failure.channels_attachment_fetch_unavailable'
+    | 'plugins.channels.failure.channels_attachment_fetch_unsupported'
+    | 'plugins.channels.failure.channels_attachment_session_unavailable'
+    | 'plugins.channels.failure.channels_binding_endpoint_resolve_result_invalid'
+    | 'plugins.channels.failure.channels_binding_principal_resolve_result_invalid'
+    | 'plugins.channels.failure.channels_binding_read_corrupt'
+    | 'plugins.channels.failure.channels_binding_resolution_connection_corrupt'
+    | 'plugins.channels.failure.channels_binding_set_enabled_corrupt'
+    | 'plugins.channels.failure.channels_connection_identity_key_unavailable'
+    | 'plugins.channels.failure.channels_connection_reserved_by_another_connection'
+    | 'plugins.channels.failure.channels_connection_retest_corrupt'
+    | 'plugins.channels.failure.channels_connection_setup_result_invalid'
+    | 'plugins.channels.failure.channels_connection_test_result_invalid'
+    | 'plugins.channels.failure.channels_connection_transport_role_unavailable'
+    | 'plugins.channels.failure.channels_conversation_start_audience_not_found'
+    | 'plugins.channels.failure.channels_conversation_start_router_not_found'
+    | 'plugins.channels.failure.channels_conversation_start_router_required'
+    | 'plugins.channels.failure.channels_conversation_start_session_unavailable'
+    | 'plugins.channels.failure.channels_pr_link_binding_not_verified'
+    | 'plugins.channels.failure.channels_pr_link_conflict'
+    | 'plugins.channels.failure.channels_pr_link_session_not_verified'
+    | 'plugins.channels.failure.channels_pr_notification_unavailable'
+    | 'plugins.channels.failure.channels_pr_watch_conflict'
+    | 'plugins.channels.failure.channels_pr_watch_not_exhausted'
+    | 'plugins.channels.failure.channels_pr_watch_not_fixing'
+    | 'plugins.channels.failure.channels_pr_watch_session_unavailable'
+    | 'plugins.channels.failure.channels_session_projection_notice_recovery_pending'
+    | 'plugins.channels.failure.channels_session_projection_notice_stale'
+    | 'plugins.channels.failure.channels_session_projection_notice_unavailable'
+    | 'plugins.channels.failure.channels_thread_spawn_failed'
+    | 'plugins.channels.failure.discussion_content_unavailable'
     | 'plugins.channels.page.activityEmpty'
     | 'plugins.channels.page.activityHidden'
     | 'plugins.channels.page.activityUnread'
@@ -2490,10 +2523,18 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.export.title'
     | 'plugins.database.export.titleSelected'
     | 'plugins.database.export.titleSelectedOne'
+    | 'plugins.database.failure.analytics_view_invalid'
+    | 'plugins.database.failure.analytics_view_invalid_source_result'
+    | 'plugins.database.failure.collection_unavailable'
     | 'plugins.database.failure.database_cancelled'
+    | 'plugins.database.failure.database_connection_already_shared'
     | 'plugins.database.failure.database_connection_refused'
     | 'plugins.database.failure.database_connection_unavailable'
+    | 'plugins.database.failure.database_editing_off'
+    | 'plugins.database.failure.database_not_an_editor'
     | 'plugins.database.failure.database_outcome_unknown'
+    | 'plugins.database.failure.database_read_access_setup_unavailable'
+    | 'plugins.database.failure.database_read_only_share_unsupported'
     | 'plugins.database.failure.database_read_role_binding_failed'
     | 'plugins.database.failure.database_read_role_database_unavailable'
     | 'plugins.database.failure.database_read_role_mandatory_roles'
@@ -2502,7 +2543,16 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.failure.database_read_role_setup_failed'
     | 'plugins.database.failure.database_read_role_setup_incomplete'
     | 'plugins.database.failure.database_read_role_tls_hostname_required'
+    | 'plugins.database.failure.database_saved_queries_unavailable'
+    | 'plugins.database.failure.database_saved_query_revision_unavailable'
+    | 'plugins.database.failure.database_saved_query_share_separately'
+    | 'plugins.database.failure.database_service_stopped'
+    | 'plugins.database.failure.database_shared_computer_refused'
+    | 'plugins.database.failure.database_shared_login_password_missing'
+    | 'plugins.database.failure.database_statistics_manage_required'
+    | 'plugins.database.failure.database_target_unavailable'
     | 'plugins.database.failure.database_team_login_not_disabled'
+    | 'plugins.database.failure.deployment_target_role_unavailable'
     | 'plugins.database.failure.read_role_invalid'
     | 'plugins.database.failure.target_mismatch'
     | 'plugins.database.file.backToTables'
@@ -3102,6 +3152,29 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.actions.work.refresh-block.confirm'
     | 'plugins.design.actions.work.update'
     | 'plugins.design.actions.work.update.confirm'
+    | 'plugins.design.failure.cloud_link_destination_unavailable'
+    | 'plugins.design.failure.design_content_unavailable'
+    | 'plugins.design.failure.design_evidence_unavailable'
+    | 'plugins.design.failure.design_figma_binary_unsupported'
+    | 'plugins.design.failure.design_figma_invalid_document'
+    | 'plugins.design.failure.design_google_font_unavailable'
+    | 'plugins.design.failure.design_invalid_edit'
+    | 'plugins.design.failure.design_invalid_snapshot'
+    | 'plugins.design.failure.design_layer_locked'
+    | 'plugins.design.failure.design_media_unavailable'
+    | 'plugins.design.failure.design_package_invalid'
+    | 'plugins.design.failure.design_preview_source_unavailable'
+    | 'plugins.design.failure.design_renderer_unavailable'
+    | 'plugins.design.failure.design_repo_file_invalid'
+    | 'plugins.design.failure.design_source_approval_required'
+    | 'plugins.design.failure.design_source_unavailable'
+    | 'plugins.design.failure.design_template_invalid_values'
+    | 'plugins.design.failure.invalid_input'
+    | 'plugins.design.failure.local_inference_unavailable'
+    | 'plugins.design.failure.server_target_mismatch'
+    | 'plugins.design.failure.session_target_unavailable'
+    | 'plugins.design.failure.source_unavailable'
+    | 'plugins.design.failure.version_mismatch'
     | 'plugins.design.owner.all'
     | 'plugins.design.owner.filter'
     | 'plugins.design.owner.fromTeam'
@@ -4655,6 +4728,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.speckle'
     | 'plugins.design.ui.spread'
     | 'plugins.design.ui.squareCaps'
+    | 'plugins.design.ui.stackLayer'
     | 'plugins.design.ui.standalonePage'
     | 'plugins.design.ui.star'
     | 'plugins.design.ui.start1Round'
@@ -9641,7 +9715,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.text.saveThisDraftQuestion'
     | 'plugins.social.text.scheduleAFollowUpReply'
     | 'plugins.social.text.scheduleASocialPost'
-    | 'plugins.social.text.schedulePostsForTheseAccountsQuestion'
     | 'plugins.social.text.scheduleThesePostsQuestion'
     | 'plugins.social.text.scheduleThisFollowUpReplyQuestion'
     | 'plugins.social.text.scheduledPost'
@@ -10381,7 +10454,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.sourceSettings.failure.unknown'
     | 'plugins.triage.sourceSettings.failure.unsupportedContract'
     | 'plugins.triage.sourceSettings.failures.title'
-    | 'plugins.triage.sourceSettings.followsProviderName'
     | 'plugins.triage.sourceSettings.heading'
     | 'plugins.triage.sourceSettings.hostingSignIn'
     | 'plugins.triage.sourceSettings.incomplete.description'
@@ -11113,8 +11185,10 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.sources.add'
     | 'plugins.triage.surface.sources.attention.one'
     | 'plugins.triage.surface.sources.attention.other'
+    | 'plugins.triage.surface.sources.change'
     | 'plugins.triage.surface.sources.changedTitle'
     | 'plugins.triage.surface.sources.conflict'
+    | 'plugins.triage.surface.sources.connecting'
     | 'plugins.triage.surface.sources.count.one'
     | 'plugins.triage.surface.sources.count.other'
     | 'plugins.triage.surface.sources.fix'
@@ -12726,6 +12800,39 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.column.paused",
   "plugins.channels.column.search",
   "plugins.channels.column.unavailable",
+  "plugins.channels.failure.channels_attachment_connection_changed",
+  "plugins.channels.failure.channels_attachment_connection_unavailable",
+  "plugins.channels.failure.channels_attachment_fetch_unavailable",
+  "plugins.channels.failure.channels_attachment_fetch_unsupported",
+  "plugins.channels.failure.channels_attachment_session_unavailable",
+  "plugins.channels.failure.channels_binding_endpoint_resolve_result_invalid",
+  "plugins.channels.failure.channels_binding_principal_resolve_result_invalid",
+  "plugins.channels.failure.channels_binding_read_corrupt",
+  "plugins.channels.failure.channels_binding_resolution_connection_corrupt",
+  "plugins.channels.failure.channels_binding_set_enabled_corrupt",
+  "plugins.channels.failure.channels_connection_identity_key_unavailable",
+  "plugins.channels.failure.channels_connection_reserved_by_another_connection",
+  "plugins.channels.failure.channels_connection_retest_corrupt",
+  "plugins.channels.failure.channels_connection_setup_result_invalid",
+  "plugins.channels.failure.channels_connection_test_result_invalid",
+  "plugins.channels.failure.channels_connection_transport_role_unavailable",
+  "plugins.channels.failure.channels_conversation_start_audience_not_found",
+  "plugins.channels.failure.channels_conversation_start_router_not_found",
+  "plugins.channels.failure.channels_conversation_start_router_required",
+  "plugins.channels.failure.channels_conversation_start_session_unavailable",
+  "plugins.channels.failure.channels_pr_link_binding_not_verified",
+  "plugins.channels.failure.channels_pr_link_conflict",
+  "plugins.channels.failure.channels_pr_link_session_not_verified",
+  "plugins.channels.failure.channels_pr_notification_unavailable",
+  "plugins.channels.failure.channels_pr_watch_conflict",
+  "plugins.channels.failure.channels_pr_watch_not_exhausted",
+  "plugins.channels.failure.channels_pr_watch_not_fixing",
+  "plugins.channels.failure.channels_pr_watch_session_unavailable",
+  "plugins.channels.failure.channels_session_projection_notice_recovery_pending",
+  "plugins.channels.failure.channels_session_projection_notice_stale",
+  "plugins.channels.failure.channels_session_projection_notice_unavailable",
+  "plugins.channels.failure.channels_thread_spawn_failed",
+  "plugins.channels.failure.discussion_content_unavailable",
   "plugins.channels.page.activityEmpty",
   "plugins.channels.page.activityHidden",
   "plugins.channels.page.activityUnread",
@@ -14093,10 +14200,18 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.export.title",
   "plugins.database.export.titleSelected",
   "plugins.database.export.titleSelectedOne",
+  "plugins.database.failure.analytics_view_invalid",
+  "plugins.database.failure.analytics_view_invalid_source_result",
+  "plugins.database.failure.collection_unavailable",
   "plugins.database.failure.database_cancelled",
+  "plugins.database.failure.database_connection_already_shared",
   "plugins.database.failure.database_connection_refused",
   "plugins.database.failure.database_connection_unavailable",
+  "plugins.database.failure.database_editing_off",
+  "plugins.database.failure.database_not_an_editor",
   "plugins.database.failure.database_outcome_unknown",
+  "plugins.database.failure.database_read_access_setup_unavailable",
+  "plugins.database.failure.database_read_only_share_unsupported",
   "plugins.database.failure.database_read_role_binding_failed",
   "plugins.database.failure.database_read_role_database_unavailable",
   "plugins.database.failure.database_read_role_mandatory_roles",
@@ -14105,7 +14220,16 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.failure.database_read_role_setup_failed",
   "plugins.database.failure.database_read_role_setup_incomplete",
   "plugins.database.failure.database_read_role_tls_hostname_required",
+  "plugins.database.failure.database_saved_queries_unavailable",
+  "plugins.database.failure.database_saved_query_revision_unavailable",
+  "plugins.database.failure.database_saved_query_share_separately",
+  "plugins.database.failure.database_service_stopped",
+  "plugins.database.failure.database_shared_computer_refused",
+  "plugins.database.failure.database_shared_login_password_missing",
+  "plugins.database.failure.database_statistics_manage_required",
+  "plugins.database.failure.database_target_unavailable",
   "plugins.database.failure.database_team_login_not_disabled",
+  "plugins.database.failure.deployment_target_role_unavailable",
   "plugins.database.failure.read_role_invalid",
   "plugins.database.failure.target_mismatch",
   "plugins.database.file.backToTables",
@@ -14705,6 +14829,29 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.actions.work.refresh-block.confirm",
   "plugins.design.actions.work.update",
   "plugins.design.actions.work.update.confirm",
+  "plugins.design.failure.cloud_link_destination_unavailable",
+  "plugins.design.failure.design_content_unavailable",
+  "plugins.design.failure.design_evidence_unavailable",
+  "plugins.design.failure.design_figma_binary_unsupported",
+  "plugins.design.failure.design_figma_invalid_document",
+  "plugins.design.failure.design_google_font_unavailable",
+  "plugins.design.failure.design_invalid_edit",
+  "plugins.design.failure.design_invalid_snapshot",
+  "plugins.design.failure.design_layer_locked",
+  "plugins.design.failure.design_media_unavailable",
+  "plugins.design.failure.design_package_invalid",
+  "plugins.design.failure.design_preview_source_unavailable",
+  "plugins.design.failure.design_renderer_unavailable",
+  "plugins.design.failure.design_repo_file_invalid",
+  "plugins.design.failure.design_source_approval_required",
+  "plugins.design.failure.design_source_unavailable",
+  "plugins.design.failure.design_template_invalid_values",
+  "plugins.design.failure.invalid_input",
+  "plugins.design.failure.local_inference_unavailable",
+  "plugins.design.failure.server_target_mismatch",
+  "plugins.design.failure.session_target_unavailable",
+  "plugins.design.failure.source_unavailable",
+  "plugins.design.failure.version_mismatch",
   "plugins.design.owner.all",
   "plugins.design.owner.filter",
   "plugins.design.owner.fromTeam",
@@ -16258,6 +16405,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.speckle",
   "plugins.design.ui.spread",
   "plugins.design.ui.squareCaps",
+  "plugins.design.ui.stackLayer",
   "plugins.design.ui.standalonePage",
   "plugins.design.ui.star",
   "plugins.design.ui.start1Round",
@@ -21244,7 +21392,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.text.saveThisDraftQuestion",
   "plugins.social.text.scheduleAFollowUpReply",
   "plugins.social.text.scheduleASocialPost",
-  "plugins.social.text.schedulePostsForTheseAccountsQuestion",
   "plugins.social.text.scheduleThesePostsQuestion",
   "plugins.social.text.scheduleThisFollowUpReplyQuestion",
   "plugins.social.text.scheduledPost",
@@ -21984,7 +22131,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.sourceSettings.failure.unknown",
   "plugins.triage.sourceSettings.failure.unsupportedContract",
   "plugins.triage.sourceSettings.failures.title",
-  "plugins.triage.sourceSettings.followsProviderName",
   "plugins.triage.sourceSettings.heading",
   "plugins.triage.sourceSettings.hostingSignIn",
   "plugins.triage.sourceSettings.incomplete.description",
@@ -22716,8 +22862,10 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.sources.add",
   "plugins.triage.surface.sources.attention.one",
   "plugins.triage.surface.sources.attention.other",
+  "plugins.triage.surface.sources.change",
   "plugins.triage.surface.sources.changedTitle",
   "plugins.triage.surface.sources.conflict",
+  "plugins.triage.surface.sources.connecting",
   "plugins.triage.surface.sources.count.one",
   "plugins.triage.surface.sources.count.other",
   "plugins.triage.surface.sources.fix",
