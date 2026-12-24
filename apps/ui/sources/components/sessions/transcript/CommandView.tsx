@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { HappierApprovalFirstFactContext } from '@happier-dev/plugin-ui/presentation';
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
@@ -152,10 +153,13 @@ export const CommandView = React.memo<CommandViewProps>(({
 
     const styles = stylesheet;
     const presentation = React.useContext(CommandViewPresentationContext);
+    // In a request the command is what is decided: the card keeps its whole line in view.
+    const reportFirstFact = React.useContext(HappierApprovalFirstFactContext);
 
     if (presentation === 'line' && command !== undefined) {
         return (
-            <View style={styles.lineWell}>
+            <View style={styles.lineWell}
+                onLayout={reportFirstFact ? (event) => reportFirstFact(Math.ceil(event.nativeEvent.layout.height)) : undefined}>
                 <Text variant="meta" style={styles.linePrompt}>{prompt}</Text>
                 <Text selectable variant="meta" style={styles.lineCommand} numberOfLines={1} ellipsizeMode="tail">
                     <FindHighlightedText text={command} ranges={commandFindRanges} />

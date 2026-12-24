@@ -59,7 +59,7 @@ vi.mock('@expo/vector-icons', () => ({
 
 vi.mock('@/components/tools/catalog', () => ({
     knownTools: {
-        Bash: { title: 'Bash' },
+        Bash: { title: 'Bash', extractSubtitle: ({ tool }: any) => tool.input.command ?? null },
     },
 }));
 
@@ -68,7 +68,7 @@ vi.mock('@/components/tools/normalization/policy/toolNameInference', () => ({
 }));
 
 vi.mock('@/components/tools/normalization/policy/resolveToolViewDetailLevel', () => ({
-    resolveToolViewDetailLevel: () => 'summary',
+    resolveToolViewDetailLevel: () => detailLevel,
 }));
 
 vi.mock('@/components/tools/renderers/system/MCPToolView', () => ({
@@ -138,6 +138,7 @@ vi.mock('@/components/sessions/transcript/motion/TranscriptCollapsible', () => (
 const { ToolTimelineRow } = await import('./ToolTimelineRow');
 
 let settings: Partial<Settings> = {};
+var detailLevel: 'title' | 'summary' = 'summary';
 
 describe('ToolTimelineRow (permission pending)', () => {
     beforeEach(() => {
@@ -181,6 +182,30 @@ describe('ToolTimelineRow (permission pending)', () => {
             />, createTestSessionTranscriptSource({ loadSidechain: (sidechainId) => ensureSidechainMessagesLoadedMock('s1', sidechainId) }),);
 
         expect(screen.findAllByType('PermissionFooter' as any)).toHaveLength(1);
+    });
+
+    it('shows the whole command it asks about, even where rows show only a title', async () => {
+        const command = 'rm -rf build && echo this command is too long for one line of a phone';
+        const tool: any = {
+            id: 'tool-1', name: 'Bash', state: 'running', input: { command, description: 'Tidy up' }, createdAt: 1, startedAt: 1,
+            completedAt: null, description: 'Tidy up', result: null, permission: { id: 'perm1', kind: 'command', status: 'pending' },
+        };
+        const render = async () => {
+            const screen = await renderWithSessionTranscriptSource(
+                <ToolTimelineRow tool={tool} metadata={null} sessionId="s1" messageId="m1"
+                    interaction={{ canSendMessages: true, canApprovePermissions: true }} />, createTestSessionTranscriptSource());
+            return screen.findAllByType('Text' as any).filter(node => node.props.children === command);
+        };
+        detailLevel = 'title';
+        try {
+            const shown = await render();
+            expect(shown).toHaveLength(1);
+            expect(shown[0]?.props.numberOfLines).toBeUndefined();
+            settings.permissionPromptSurface = 'composer';
+            expect(await render()).toHaveLength(0);
+        } finally {
+            detailLevel = 'summary';
+        }
     });
 
     it('renders approval prompt cards linked to the current transcript tool call', async () => {

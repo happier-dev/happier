@@ -242,7 +242,8 @@ export function HappierApprovalPromptChrome(props: HappierApprovalPromptChromePr
   // The focused control can use the minimum window even when both edge fades are present.
   const focusWindow = focusedFactHeight > 0 ? focusedFactHeight + revealClearance * 2 : 0;
   const firstFactWindow = firstFactBottom || targetHeight;
-  const clampToFacts = (height: number) => factsContent > 0 ? Math.min(factsContent, height) : firstFactBottom;
+  // A remainder that is only the body's own inset is shown too, so the last fact keeps its gap over the decision.
+  const clampToFacts = (height: number) => factsContent > 0 ? (factsContent - height <= step ? factsContent : height) : firstFactBottom;
   const comfortableFacts = clampToFacts(Math.max(focusWindow, firstFactWindow));
   // Where the decision also needs its explanation, a room the on-screen keyboard cuts short keeps the focused field
   // whole and lets the rest of the facts scroll.

@@ -48,8 +48,9 @@ export const ToolTimelineRowHeader = React.memo(function ToolTimelineRowHeader(p
     /**
      * The subtitle is a sentence to read whole (a Happier Action's own line): when it does not fit beside the
      * title it drops to its own line under it instead of ending in a one-word ellipsis.
+     * `whole` shows every line, for a row whose subtitle a person decides about.
      */
-    subtitleWraps?: boolean;
+    subtitleWraps?: boolean | 'whole';
     statusText?: string | null;
     /** Why a refused or failed call ended, in words: its own quiet line under the title, so a narrow row never clips it. */
     causeText?: string | null;
@@ -169,7 +170,7 @@ export const ToolTimelineRowHeader = React.memo(function ToolTimelineRowHeader(p
                         {findRanges('tool-title')?.length ? <FindHighlightedText text={props.title} ranges={findRanges('tool-title')} /> : props.title}
                     </Text>
                     {showSubtitleInline ? (
-                        <Text {...{ dataSet: themeSurfaceDataSet('tool-row', 'detail', 'default') }} style={[styles.subtitleInline, themeSurfaceStyles.surface({ surface: 'tool-row', part: 'detail', state: 'default' })]} numberOfLines={props.findRevealBlockId === 'tool-subtitle' ? undefined : props.subtitleWraps ? 3 : 1}>
+                        <Text {...{ dataSet: themeSurfaceDataSet('tool-row', 'detail', 'default') }} style={[styles.subtitleInline, themeSurfaceStyles.surface({ surface: 'tool-row', part: 'detail', state: 'default' })]} numberOfLines={props.findRevealBlockId === 'tool-subtitle' ? undefined : props.subtitleWraps === 'whole' ? undefined : props.subtitleWraps ? 3 : 1}>
                             {findRanges('tool-subtitle')?.length ? <FindHighlightedText text={props.subtitle!} ranges={findRanges('tool-subtitle')} /> : props.subtitle}
                         </Text>
                     ) : null}

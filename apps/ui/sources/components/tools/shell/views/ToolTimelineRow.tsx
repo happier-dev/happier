@@ -401,7 +401,6 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         toolForRendering.id ??
         `${props.sessionId ?? 'no-session'}:${normalizedToolName}:${toolForRendering.createdAt}`;
 
-    const headerSubtitle = effectiveDetailLevel === 'title' ? null : subtitle;
     const disclosure =
         primaryTapAction === 'expand' && !forceExpandedForPendingUserAction
             ? expandedByUser && isExpanded
@@ -422,12 +421,15 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         ? 'transcript'
         : resolvePermissionPromptSurface(permissionPromptSurface);
     const showPermissionPromptsInTranscript = resolvedPermissionPromptSurface === 'transcript';
+    // Whoever answers here reads all of what is asked, however little the row shows otherwise.
+    const asksPermissionHere = showPermissionPromptsInTranscript && isWaitingForPermission;
+    const headerSubtitle = effectiveDetailLevel === 'title' && !asksPermissionHere ? null : subtitle;
     const permissionFooter = renderToolPermissionFooter({
         tool: toolForRendering, toolName: normalizedToolName, sessionId: props.sessionId,
         serverId: props.serverId, messageId: props.messageId, metadata: props.metadata,
         canApprovePermissions: interaction.canApprovePermissions && sourceInteraction.canApprovePermissions && transcriptSource.actions !== null,
         disabledReason: interaction.permissionDisabledReason,
-        showPrompt: showPermissionPromptsInTranscript && isWaitingForPermission,
+        showPrompt: asksPermissionHere,
         composerPointer: !showPermissionPromptsInTranscript && isWaitingForPermission ? 'timeline' : undefined,
     });
 
@@ -483,7 +485,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         findBlocks: find?.blocks,
         findRevealBlockId: find?.reveal?.blockId,
         subtitle: headerSubtitle,
-        subtitleWraps: readHappierActionCallId(toolForRendering.name, toolForRendering.input) !== null,
+        subtitleWraps: asksPermissionHere ? 'whole' : readHappierActionCallId(toolForRendering.name, toolForRendering.input) !== null,
         statusText: headerStatusText,
         causeText: actionFailure?.summary ?? null,
         onPress: onPress,

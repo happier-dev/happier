@@ -144,6 +144,29 @@ describe('HappierApprovalPromptChrome', () => {
     } finally { view.unmount(); }
   });
 
+  it('keeps the gap over the decision when the first fact is all there is', () => {
+    const heights: Array<Readonly<{ natural: number; minimum: number; comfortable: number }>> = [];
+    function OneLine() {
+      const report = useContext(HappierApprovalFirstFactContext);
+      useEffect(() => report?.(28), [report]);
+      return <View testID="one-line" />;
+    }
+    const view = mountThroughReactNativeWeb(<HappierApprovalPromptChrome {...base} testID="card" maxHeight={136}
+      onMeasure={(value) => heights.push(value)} footer={<View testID="decision" />}><OneLine /></HappierApprovalPromptChrome>);
+    try {
+      type LayoutNode = HTMLElement & { __reactLayoutHandler?: (event: unknown) => void };
+      const report = (node: LayoutNode, height: number) => {
+        act(() => node.__reactLayoutHandler?.({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height } } }));
+      };
+      const node = (id: string) => view.container.querySelector<LayoutNode>(`[data-testid="${id}"]`)!;
+      report(node('card-head'), 56);
+      report(node('card-decision'), 143);
+      // The line (28) and the body's own inset beneath it (8).
+      report(node('card-facts').firstElementChild as LayoutNode, 36);
+      expect(heights.at(-1)?.comfortable).toBe(heights.at(-1)?.natural);
+    } finally { view.unmount(); }
+  });
+
   it('keeps the decision outside the scrolling facts when the card is bounded', () => {
     const mounted = mount(240);
     try {

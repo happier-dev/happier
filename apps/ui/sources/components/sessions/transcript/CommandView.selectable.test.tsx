@@ -53,6 +53,20 @@ describe('CommandView (selection)', () => {
     }
   });
 
+  it('tells the request that asks about it how tall its line is, so the decision never covers it', async () => {
+    const { CommandView, CommandViewPresentationProvider } = await import('./CommandView');
+    const { HappierApprovalFirstFactContext } = await import('@happier-dev/plugin-ui/presentation');
+    const report = vi.fn();
+    const { tree } = await renderScreen(
+      <HappierApprovalFirstFactContext.Provider value={report}>
+        <CommandViewPresentationProvider presentation="line"><CommandView command="rm -rf build" /></CommandViewPresentationProvider>
+      </HappierApprovalFirstFactContext.Provider>,
+    );
+    const measured = tree.findAll((node) => typeof node.type === 'string' && typeof node.props.onLayout === 'function');
+    renderer.act(() => { for (const node of measured) node.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 300, height: 27.4 } } }); });
+    expect(report).toHaveBeenLastCalledWith(28);
+  });
+
   it('renders legacy output text as selectable', async () => {
     const { CommandView } = await import('./CommandView');
 
