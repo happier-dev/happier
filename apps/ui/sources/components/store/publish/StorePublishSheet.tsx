@@ -35,6 +35,7 @@ import {
 } from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
 import type { StorePublishedAsV1 } from '@happier-dev/protocol/registries';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { requestSaveFile } from '@/sync/runtime/files/requestSaveFile';
 import { t } from '@/text';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -49,6 +50,7 @@ import { StoreFrozenDesignGalleryCapture, type StoreFrozenDesignGalleryCapturePr
 import { StoreListingGalleryField } from './StoreListingGalleryField';
 import { appendStoreGalleryUploads, EMPTY_STORE_LISTING_GALLERY, storeGalleryImageUri, storeGalleryMetadata, type StoreListingGallery } from './storeListingGallery';
 import {
+  buildStoreCatalogFile,
   buildStorePublishInput,
   deriveStoreListingSlug,
   STORE_PUBLISH_LICENCES,
@@ -72,6 +74,9 @@ export type StorePublishSheetProps = CustomModalInjectedProps &
     destinations?: readonly StorePublishDestination[];
     onPublished?: (receipt: Readonly<{ slug: string; version: string; indexUrl: string }>) => Promise<void | boolean> | void | boolean;
   }>;
+
+/** The destination that is no Index: a file the person hosts as their own catalog. */
+const CATALOG_FILE_DESTINATION_ID = 'catalog-file';
 
 type PublicationReceipt = Readonly<{ slug: string; version: string; destination: StorePublishDestination }>;
 type Phase =
@@ -150,6 +155,7 @@ export function StorePublishSheet(
   const selectedDestination = props.publishedAs
     ? storePublishDestinationForListing(destinations, props.publishedAs)
     : selectedDestinationId === null ? destinations[0] : destinations.find(item => item.id === selectedDestinationId);
+  const toFile = !props.publishedAs && (selectedDestinationId === CATALOG_FILE_DESTINATION_ID || destinations.length === 0);
   // A Crew's author can still write what it works best with, which freezes its copy again.
   const [publication, setPublication] = React.useState(props.publication);
   const [settled, setSettled] = React.useState(true);
@@ -195,12 +201,12 @@ export function StorePublishSheet(
     setDraft(current => ({ ...current, gallery: change(current.gallery ?? EMPTY_STORE_LISTING_GALLERY) }));
   }, []);
   const byline = existingListing?.publisherByline ?? publicByline ?? draft.byline.trim();
-  const { setChrome, onClose, publishedAs, onPublished } = props;
+  const { setChrome, onClose, publishedAs, onPublished, scope } = props;
 
   const frozenGallery = !publishedAs && publication.payload.kind === 'designTemplate' ? publication.payload.contentBase64 : null;
   const [galleryCapture, setGalleryCapture] = React.useState<'preparing' | 'done' | { reason: StoreFrozenDesignGalleryFailure }>('preparing');
   const galleryPreparing = frozenGallery !== null && galleryCapture === 'preparing';
-  const input = !galleryPreparing && publisherFacts && !listingSlug
+  const input = (toFile || !galleryPreparing && publisherFacts) && !listingSlug
     ? buildStorePublishInput({ ...draft, byline }, publication)
     : null;
   const completeGallery = React.useCallback<StoreFrozenDesignGalleryCaptureProps['onComplete']>(images => {
@@ -227,6 +233,15 @@ export function StorePublishSheet(
   }, [onPublished]);
 
   const publish = React.useCallback(async () => {
+    if (toFile) {
+      if (!input) return;
+      setPhase({ kind: 'publishing' });
+      const saved = await requestSaveFile({ fileName: `${input.slug}.catalog.json`,
+        source: { kind: 'text', text: JSON.stringify(buildStoreCatalogFile(input), null, 2) } }, scope);
+      if (saved.status === 'saved') onClose();
+      else setPhase({ kind: 'draft', failure: saved.status === 'failed' ? { ok: false, code: 'action', failure: saved } : null });
+      return;
+    }
     if (!consent || !selectedDestination || !(publishedAs ? existingListing : input)) return;
     setPhase({ kind: 'publishing' });
     const result = publishedAs
@@ -238,13 +253,13 @@ export function StorePublishSheet(
       : await publishCommunityListingToDestination(selectedDestination, input!);
     if (result.ok) await saveSourceLink({ ...result.value, destination: selectedDestination });
     else setPhase({ kind: 'draft', failure: result });
-  }, [consent, existingListing, expectedWorkflowVersion, input, publication.payload, publishedAs, saveSourceLink, selectedDestination]);
+  }, [consent, existingListing, expectedWorkflowVersion, input, publication.payload, publishedAs, saveSourceLink, selectedDestination, toFile, scope, onClose]);
 
   const published = phase.kind === 'published';
   const publishedSlug = published ? phase.slug : null;
   const publishedDestinationId = published ? phase.destination.id : null;
   const listingTarget = usePublishedListingTarget(published ? { ...phase, listingKind: publication.registryKind } : null);
-  const canPublish = phase.kind === 'draft' && settled && consent && (existingListing !== undefined || input !== null);
+  const canPublish = phase.kind === 'draft' && settled && (consent || toFile) && (existingListing !== undefined || input !== null);
   const title = existingListing?.title ?? (draft.title.trim() || props.name);
   const summary = existingListing?.summary ?? draft.summary.trim();
   const license = existingListing?.license ?? (publishedAs ? '' : storePublishLicenceName(draft));
@@ -288,7 +303,7 @@ export function StorePublishSheet(
       ) : (
         <ModalCardFooterActions
           cancel={{ onPress: onClose, testID: 'store.publish.cancel' }}
-          lead={
+          lead={toFile ? null :
             <Checkbox
               testID="store.publish.consent"
               checked={consent}
@@ -301,7 +316,7 @@ export function StorePublishSheet(
           }
         >
           <RoundButton
-            title={t('capabilities.store.community.publish.primary')}
+            title={t(toFile ? 'capabilities.store.community.publish.saveFile' : 'capabilities.store.community.publish.primary')}
             testID="store.publish.primary"
             disabled={!canPublish}
             loading={phase.kind === 'publishing'}
@@ -330,6 +345,7 @@ export function StorePublishSheet(
     router,
     setChrome,
     title,
+    toFile,
   ]);
 
   const bylineFact = { label: t('capabilities.store.community.publish.byline'), value: byline };
@@ -342,7 +358,7 @@ export function StorePublishSheet(
     licenceFact,
     bylineFact,
   ] : [
-    { label: t('capabilities.store.community.publish.visibility'), value: t('capabilities.store.community.publish.visibilityValue') },
+    ...(toFile ? [] : [{ label: t('capabilities.store.community.publish.visibility'), value: t('capabilities.store.community.publish.visibilityValue') }]),
     bylineFact,
     licenceFact,
     ...(selectedDestination ? [{ label: listedOn, value: selectedDestination.label }] : []),
@@ -428,7 +444,7 @@ export function StorePublishSheet(
       <View style={[styles.grid(phone), { paddingHorizontal: gutter }]}>
         {publishedAs && crewNeeds ? <View style={styles.form}>{crewNeeds}</View> : null}
         {!publishedAs ? <View style={styles.form}>
-          {!publishedAs && destinations.length > 1 ? (
+          {destinations.length > 0 ? (
             <HappierField
               label={t('capabilities.store.community.publish.destinationLabel')}
               description={t('capabilities.store.community.publish.destinationHint')}
@@ -437,15 +453,19 @@ export function StorePublishSheet(
               <HappierRadioChoiceList<string>
                 presentation="rows"
                 theme={pluginTheme}
-                options={destinations.map((dest) => ({
+                options={[...destinations.map((dest) => ({
                   id: dest.id,
                   title: dest.label,
-                }))}
+                })), {
+                  id: CATALOG_FILE_DESTINATION_ID,
+                  title: t('capabilities.store.community.publish.destinationFile'),
+                  description: t('capabilities.store.community.publish.destinationFileHint'),
+                }]}
                 accessibilityLabel={t('capabilities.store.community.publish.destinationLabel')}
-                value={selectedDestination?.id ?? null}
+                value={toFile ? CATALOG_FILE_DESTINATION_ID : selectedDestination?.id ?? null}
                 disabled={disabled}
                 onChange={(id) => {
-                  if (id === selectedDestination?.id) return;
+                  if (id === (toFile ? CATALOG_FILE_DESTINATION_ID : selectedDestination?.id)) return;
                   setConsent(false);
                   setPhase({ kind: 'draft', failure: null });
                   setPreviewState(null);
@@ -500,6 +520,7 @@ export function StorePublishSheet(
               testID="store.publish.summary"
             />
           </HappierField>
+          {toFile ? null : <>
           <HappierField
             label={t('capabilities.store.community.publish.descriptionLabel')}
             description={t('capabilities.store.community.publish.descriptionHint')}
@@ -526,8 +547,9 @@ export function StorePublishSheet(
                 : t('capabilities.store.community.publish.imageCaptureFailed')}
             </Text>
           ) : null}
+          </>}
           {crewNeeds}
-          <HappierField
+          {toFile ? null : <HappierField
             label={t('capabilities.store.community.publish.tagsLabel')}
             hint={t('capabilities.store.community.publish.tagsHint')}
             theme={pluginTheme}
@@ -541,7 +563,7 @@ export function StorePublishSheet(
               theme={pluginTheme}
               testID="store.publish.tags"
             />
-          </HappierField>
+          </HappierField>}
           <HappierField
             label={t('capabilities.store.community.publish.licenceLabel')}
             description={t('capabilities.store.community.publish.licenceHint')}
@@ -566,7 +588,7 @@ export function StorePublishSheet(
             <HappierTextField
               label={t('capabilities.store.community.publish.bylineLabel')}
               value={publicByline ?? draft.byline}
-              disabled={disabled || !publisherFacts || publicByline !== null}
+              disabled={disabled || !toFile && !publisherFacts || publicByline !== null}
               required
               onChangeText={(value) => update('byline', value)}
               theme={pluginTheme}
@@ -610,7 +632,7 @@ export function StorePublishSheet(
               ))
             )}
           </View> : null}
-          {phase.kind === 'draft' && (failure || !selectedDestination) ? (
+          {phase.kind === 'draft' && (failure || !selectedDestination && !toFile) ? (
             <SurfaceStateCard
               kind="error"
               size="line"

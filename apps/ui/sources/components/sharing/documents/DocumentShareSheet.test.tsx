@@ -1570,7 +1570,7 @@ describe('DocumentShareSheet', () => {
         expect(chrome?.kind === 'card' ? chrome.subtitle : undefined).toBe(`${expected} · v1.2`);
     });
 
-    it('freezes the saved Workflow into Store review only when Community Index is enabled', async () => {
+    it('freezes the saved Workflow into Store review when Community Index is enabled, and offers a catalog file without one', async () => {
         vi.useRealTimers();
         const memberId = 'c0c74514-493d-43e9-9b9d-9f247468a2cb';
         host.approvalArtifacts.set(memberId, {
@@ -1608,7 +1608,9 @@ describe('DocumentShareSheet', () => {
         const disabled = createRootLayoutFeaturesResponse();
         expect(tryWriteServerEnabledBitInPlace(disabled, 'communityIndex', false)).toBe(true);
         await React.act(async () => primeServerFeaturesSnapshot({ serverId: host.serverId, snapshot: { status: 'ready', features: disabled } }));
-        await waitForHomeGovernance(() => expect(screen.findByTestId('document-share-publish-to-store')).toBeNull());
+        // Without an Index there is nowhere to publish; the same review saves a catalog file instead.
+        const catalogFile = t('capabilities.store.community.publish.destinationFile');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(catalogFile));
         await React.act(async () => primeServerFeaturesSnapshot({ serverId: host.serverId, snapshot: { status: 'ready', features } }));
         // Prompts are Store-publishable since 20c5107235b; a memory document is not.
         await screen.update(<DocumentShareSheet artifactId={LINKED_WORKFLOW_ID} kind={MEMORY_DOC_ARTIFACT_KIND_V1} />);
@@ -1817,18 +1819,25 @@ describe('DocumentShareSheet', () => {
         push.mockClear();
         await serve(true);
         const publish = 'document-share-publish-to-store';
+        const catalogFile = t('capabilities.store.community.publish.destinationFile');
         const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" onRequestClose={onRequestClose} />);
         try {
-            await waitForHomeGovernance(() => expect(screen.findByTestId(publish)).not.toBeNull());
+            await waitForHomeGovernance(() => {
+                expect(screen.findByTestId(publish)).not.toBeNull();
+                expect(screen.getTextContent()).not.toContain(catalogFile);
+            });
             await screen.pressByTestIdAsync(publish);
             expect(onRequestClose).toHaveBeenCalledTimes(1);
             expect(push).toHaveBeenCalledWith('/settings/account');
             await serve(false);
-            await waitForHomeGovernance(() => expect(screen.findByTestId(publish)).toBeNull());
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(catalogFile));
             await serve(true);
-            await waitForHomeGovernance(() => expect(screen.findByTestId(publish)).not.toBeNull());
+            await waitForHomeGovernance(() => {
+                expect(screen.findByTestId(publish)).not.toBeNull();
+                expect(screen.getTextContent()).not.toContain(catalogFile);
+            });
             await act(async () => storage.getState().applySettingsLocal({ featureToggles: { 'happierCloud.suggest': false } }));
-            await waitForHomeGovernance(() => expect(screen.findByTestId(publish)).toBeNull());
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(catalogFile));
             await act(async () => storage.getState().applySettingsLocal({ featureToggles: {} }));
 
             host.document = { header: { kind: 'design_work.v1', title: 'Garden' }, body: '{}' };

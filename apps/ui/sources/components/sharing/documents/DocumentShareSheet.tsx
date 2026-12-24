@@ -59,18 +59,22 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
         grants: controller.model.grants });
     const publicLinkEnabled = useFeatureEnabled('sharing.public', { scopeKind: 'spawn', serverId: props.scope.serverId });
     const sharingPolicy = getArtifactKindPolicyV1(props.kind);
-    const { destinations: publishDestinations } = useStorePublishDestinations(props.scope, sharingPolicy.storePublishAllowed);
+    const { destinations: publishDestinations, loading: publishDestinationsLoading } = useStorePublishDestinations(props.scope, sharingPolicy.storePublishAllowed);
     const freezeRequest = React.useRef<AbortController | null>(null);
-    const canPublishToStore = publishDestinations.length > 0 && controller.model.owner !== null
+    const suggestCloudPublish = useHappierCloudSuggestion(props.scope, 'happierCloud.publishToCommunity');
+    // Without an Index the listing can still be saved as a catalog file, unless connecting Happier Cloud would give one.
+    const canPublishToStore = sharingPolicy.storePublishAllowed && !publishDestinationsLoading
+        && (publishDestinations.length > 0 || !suggestCloudPublish) && controller.model.owner !== null
         && !controller.loading && !controller.issue && !controller.model.stale;
     React.useEffect(() => () => freezeRequest.current?.abort(),
         [canPublishToStore, props.artifactId, props.kind, props.scope.accountId, props.scope.serverId]);
-    const suggestCloudPublish = useHappierCloudSuggestion(props.scope, 'happierCloud.publishToCommunity');
     const suggestCloudLinks = useHappierCloudSuggestion(props.scope, 'happierCloud.hostLinks');
     const connectCloud = useConnectHappierCloud(props.onRequestClose);
     const publishToStore = canPublishToStore ? {
-            label: t('capabilities.store.community.publish.entry'),
-            description: t('shareSheet.documents.publishDescription'),
+            ...(publishDestinations.length > 0
+                ? { label: t('capabilities.store.community.publish.entry'), description: t('shareSheet.documents.publishDescription') }
+                : { label: t('capabilities.store.community.publish.destinationFile'),
+                    description: t('capabilities.store.community.publish.destinationFileHint') }),
             onOpen: async () => {
                 if (freezeRequest.current) return;
                 const request = new AbortController();

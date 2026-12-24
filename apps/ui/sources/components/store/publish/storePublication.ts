@@ -2,10 +2,12 @@ import type { PortableStartOmissionV1 } from '@happier-dev/protocol/artifacts/po
 import type { PortableCrewV1 } from '@happier-dev/protocol/artifacts/portableCrewV1';
 import type { QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol/connect/connectedAccountPurposes';
 import type { SetupNeedsV1 } from '@happier-dev/protocol/sessions/creation/setupNeedsV1';
-import type {
-  CommunityIndexPublishInputV1,
-  RegistryItemPayloadV1,
-  Wave2CommunityArtifactKindV1,
+import {
+  projectRegistryAssetPackListingV1,
+  type CommunityIndexPublishInputV1,
+  type HappierCatalogV1,
+  type RegistryItemPayloadV1,
+  type Wave2CommunityArtifactKindV1,
 } from '@happier-dev/protocol/registries';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 
@@ -137,4 +139,16 @@ export function buildStorePublishInput(
     version: publication.payload.version,
     payload: publication.payload,
   };
+}
+
+/** The same listing as a catalog of one, for a static host. The catalog format has no place for images, tags or a long description. */
+export function buildStoreCatalogFile(listing: CommunityIndexPublishInputV1): HappierCatalogV1 {
+  const { slug, kind, title, summary, license, publisherByline, version, payload } = listing;
+  return { v: 1, kind: 'happier-catalog', items: [{
+    // A reader binds the source id of the catalog it opened.
+    summary: { sourceId: 'catalog', kind, itemId: slug, title, ...(summary ? { description: summary } : {}), version,
+      publisher: { name: publisherByline }, license,
+      ...(payload.kind === 'asset' ? { assetPackMetadata: projectRegistryAssetPackListingV1(payload) } : {}) },
+    payload,
+  }] };
 }

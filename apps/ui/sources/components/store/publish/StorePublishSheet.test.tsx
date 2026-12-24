@@ -2,7 +2,7 @@ import * as React from 'react';
 import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AccountDirectoryLinkReadResponseV1Schema, buildAccountDirectoryLinkHttpPathV1 } from '@happier-dev/protocol/auth/accountDirectory';
-import { freezeRegistryWorkflowV1, type RegistryAssetPackPayloadV1 } from '@happier-dev/protocol/registries';
+import { freezeRegistryWorkflowV1, parseHappierCatalogV1, readInlineHappierCatalogItemV1, type RegistryAssetPackPayloadV1 } from '@happier-dev/protocol/registries';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import {
@@ -10,6 +10,7 @@ import {
   type ServedHomeRequest,
 } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { t } from '@/text';
+import type { StorePublishDestination } from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
 import type { StorePublication } from './storePublication';
 import { chooseGalleryImageAction, galleryCoverState, galleryImageAction, galleryOrder } from './storeGallery.testSupport';
 
@@ -24,6 +25,9 @@ vi.mock('@/modal', async () => {
 const pickGalleryImages = vi.hoisted(() => vi.fn());
 // The only substituted boundary is the device photo picker.
 vi.mock('@/utils/files/nativePickImages', () => ({ nativePickImages: pickGalleryImages }));
+// Handing a file to the device is the platform's part; what is in it stays real.
+const saveClientFile = vi.hoisted(() => vi.fn());
+vi.mock('@/sync/runtime/files/saveFileBytes', async importOriginal => ({ ...await importOriginal<object>(), saveClientFile }));
 
 const { Modal, ModalProvider } = await import('@/modal');
 const { showStorePublishSheet } = await import('./showStorePublishSheet');
@@ -52,7 +56,8 @@ afterEach(async () => {
   await standardCleanup();
 });
 
-async function open(answer: (request: ServedHomeRequest) => Response, onPublished?: () => Promise<boolean>, publicByline: string | null = null, publication: StorePublication = { registryKind: 'asset', payload: pack, removed: [] }, homeUrl = 'https://home.example.test') {
+async function open(answer: (request: ServedHomeRequest) => Response, onPublished?: () => Promise<boolean>, publicByline: string | null = null, publication: StorePublication = { registryKind: 'asset', payload: pack, removed: [] }, homeUrl = 'https://home.example.test',
+  destinations?: readonly StorePublishDestination[]) {
   const posts: ServedHomeRequest[] = [];
   served = await serveActionHomes({
     homes: [{ key: 'home', serverUrl: homeUrl, accountId, currentAccount: true, profile: { name: 'Private Home Name' } }],
@@ -68,6 +73,7 @@ async function open(answer: (request: ServedHomeRequest) => Response, onPublishe
     name: 'Line icons',
     publication,
     onPublished,
+    ...(destinations ? { destinations } : {}),
   });
   const screen = await renderScreen(<ModalProvider />);
   return { screen, posts };
@@ -418,6 +424,38 @@ describe('Publish to Store', () => {
       screen.changeTextByTestId('store.publish.byline', 'Mika T.');
       await vi.waitFor(() => expect(screen.getTextContent()).toContain('“Mika T.”'));
       expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(true);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('saves the listing as a catalog file that another catalog source reads back, publishing nothing', async () => {
+    saveClientFile.mockReset().mockResolvedValueOnce({ status: 'canceled' }).mockResolvedValueOnce({ status: 'saved' });
+    // The first Action in this file loads its executor; that is not the wait under test.
+    await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+    // No Index answers here: a file needs none.
+    const { screen, posts } = await open(() => Response.json({ error: 'not_found' }, { status: 404 }), undefined, null, undefined,
+      undefined, []);
+    try {
+      expect(screen.findByTestId('store.publish.consent')).toBeNull();
+      expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(true);
+      screen.changeTextByTestId('store.publish.summary', 'Twelve calm line icons.');
+      screen.changeTextByTestId('store.publish.byline', 'Mika Tanaka');
+      await vi.waitFor(() => expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false));
+      await screen.pressByTestIdAsync('store.publish.primary');
+      await vi.waitFor(() => expect(saveClientFile).toHaveBeenCalledTimes(1));
+      // Canceling the device's own dialog keeps the draft.
+      await vi.waitFor(() => expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false));
+      await screen.pressByTestIdAsync('store.publish.primary');
+      await vi.waitFor(() => expect(screen.findByTestId('store.publish.primary')).toBeNull());
+      const { fileName, bytes } = saveClientFile.mock.calls[1]![0] as { fileName: string; bytes: Uint8Array };
+      expect(fileName).toBe('line-icons.catalog.json');
+      const catalog = parseHappierCatalogV1(JSON.parse(new TextDecoder().decode(bytes)));
+      expect(readInlineHappierCatalogItemV1(catalog, { sourceId: 'team-catalog', kind: 'asset', itemId: 'line-icons', fetchedAt: 1 }))
+        .toMatchObject({ summary: { sourceId: 'team-catalog', title: 'Line icons', description: 'Twelve calm line icons.',
+          publisher: { name: 'Mika Tanaka' }, license: 'CC BY 4.0', version: '3', assetPackMetadata: { itemType: 'icon', itemCount: 1 } },
+        payload: pack });
+      expect(posts).toEqual([]);
     } finally {
       await screen.unmount();
     }
