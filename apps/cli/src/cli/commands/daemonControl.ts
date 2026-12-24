@@ -151,16 +151,21 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
     const startupSource = resolveDaemonStartupSourceFromEnv(process.env);
     if (ownership.kind === 'compatible') {
       await exitIfDaemonStartupOwnerUnverified(ownership.owner.status, jsonRequested);
+      const homeRoute = ownership.owner.status === 'starting' ? ownership.owner.state?.homeRoute : undefined;
+      const homeWait = homeRoute?.carrier === null
+        ? await (await import('@/daemon/homeRouteStatus')).formatPublishedDaemonHomeRoute(homeRoute) : undefined;
       if (jsonRequested) {
         await printDaemonJson({
           ok: true,
           status: 'already_running',
           relay: configuration.serverUrl,
           relayId: configuration.activeServerId,
+          ...(homeWait ? { homeRoute, message: homeWait } : {}),
         });
       } else {
         console.log(ok('Daemon already running'));
         console.log(`  ${kv('Home:', configuration.serverUrl)}`);
+        if (homeWait) console.log(warn(homeWait));
       }
       process.exit(0);
     }
@@ -236,11 +241,13 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
       { readDaemonStartWaitPollMs, readDaemonStartWaitTimeoutMs },
       daemonWaitMod,
       { checkIfDaemonRunningAndCleanupStaleState, inspectDaemonRunningStateAndCleanupStaleState },
+      { formatPublishedDaemonHomeRoute, readDaemonStartBlockedByHome },
     ] = await Promise.all([
       import('@/daemon/runtime/spawnDetachedDaemonStartSync'),
       import('@/daemon/startupWaitDefaults'),
       import('@/daemon/waitForDaemonRunningWithinBudget'),
       import('@/daemon/controlClient'),
+      import('@/daemon/homeRouteStatus'),
     ]);
     // Starting waits until the daemon answers; show that as a timed step (never in --json).
     const steps = createStepPrinter({ enabled: !jsonRequested });
@@ -256,7 +263,8 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
       const pollMs = readDaemonStartWaitPollMs();
       started = await daemonWaitMod.waitForDaemonRunningWithinBudget({
         isRunning: () => checkIfDaemonRunningAndCleanupStaleState(),
-        shouldAbort: startProcessExited,
+        shouldAbort: async () => startProcessExited()
+          || readDaemonStartBlockedByHome(await inspectDaemonRunningStateAndCleanupStaleState()) !== undefined,
         // Source loading may outlast the checkpoint before ownership is published.
         // Published startup keeps the existing `starting` response below.
         isStillStarting: async () => daemonWaitMod.hasObservableDaemonStartProcessRunning(child)
@@ -302,17 +310,21 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
       if (inspection.status === 'starting') {
         // A start process that already exited is not the one still starting.
         if (startProcessExited()) await exitIfDaemonStartupOwnerUnverified(inspection.status, jsonRequested);
+        const homeRoute = 'state' in inspection ? inspection.state?.homeRoute : undefined;
+        const homeWait = homeRoute?.carrier === null ? await formatPublishedDaemonHomeRoute(homeRoute) : undefined;
         if (jsonRequested) {
           await printDaemonJson({
             ok: true,
             status: 'starting',
             relay: configuration.serverUrl,
             relayId: configuration.activeServerId,
+            ...(homeWait ? { homeRoute, message: homeWait } : {}),
             ...(latestDaemonLog?.path ? { latestDaemonLogPath: latestDaemonLog.path } : {}),
           });
         } else {
-          console.log(warn('Daemon is still starting in the background'));
+          console.log(warn(homeWait ? 'The daemon is running and waits for its Home' : 'Daemon is still starting in the background'));
           console.log(`  ${kv('Home:', configuration.serverUrl)}`);
+          if (homeWait) console.log(`  ${homeWait}`);
           if (latestDaemonLog?.path) {
             console.log(`  ${kv('Latest daemon log:', latestDaemonLog.path)}`);
           }
@@ -768,6 +780,8 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
         ? restartResult
         : null;
     const failureDetail = restartFailure ? describeDaemonRestartFailure(restartFailure) : null;
+    const homeWait = restartFailure?.homeRoute
+      ? await (await import('@/daemon/homeRouteStatus')).formatPublishedDaemonHomeRoute(restartFailure.homeRoute) : undefined;
     if (jsonRequested) {
       await printDaemonJson({
         ok: false,
@@ -781,6 +795,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
             failedPhase: restartFailure.failedPhase,
             daemonStatus: restartFailure.daemonStatusAfterFailure,
             ...(failureDetail ? { recoveryCommand: failureDetail.recoveryCommand } : {}),
+            ...(homeWait ? { homeRoute: restartFailure.homeRoute, homeConnection: homeWait } : {}),
           }
           : {}),
         ...(sessionRunnerRestart ? { sessionRunnerRestart } : {}),
@@ -794,6 +809,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
           ? [
             `Failed while ${failureDetail.failedStep}.`,
             failureDetail.daemonState,
+            ...(homeWait ? [homeWait] : []),
             failureDetail.nextStep,
           ]
           : []));

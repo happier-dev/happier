@@ -10,6 +10,7 @@ vi.mock('@/daemon/runtime/spawnDetachedDaemonStartSync', () => ({
 
 import { ensureDaemonRunningForSessionCommand } from './ensureDaemon';
 import { inspectDaemonRunningStateAndCleanupStaleState } from './controlClient';
+import { captureConsoleText } from '@/testkit/logger/captureOutput';
 import { spawnDetachedDaemonStartSync } from '@/daemon/runtime/spawnDetachedDaemonStartSync';
 
 const DAEMON_STATE = { pid: 4343, httpPort: 0, startedAt: 0, startedWithCliVersion: 'unused' };
@@ -40,6 +41,25 @@ describe('ensureDaemonRunningForSessionCommand', () => {
     await vi.advanceTimersByTimeAsync(160_000);
     await ensured;
     expect(settledAfter).toBeGreaterThanOrEqual(150_000);
+  });
+
+  it('stops waiting and says why when the daemon needs a usable Home certificate', async () => {
+    vi.useFakeTimers();
+    vi.mocked(spawnDetachedDaemonStartSync).mockResolvedValue(spawned(null));
+    vi.mocked(inspectDaemonRunningStateAndCleanupStaleState)
+      .mockResolvedValueOnce({ status: 'not-running' })
+      .mockResolvedValue({ status: 'starting', state: { ...DAEMON_STATE, homeRoute: { carrier: null, certificateReason: 'rejected' } } });
+    const output = captureConsoleText();
+    try {
+      let settled = false;
+      const ensured = ensureDaemonRunningForSessionCommand().then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(settled).toBe(true);
+      await ensured;
+      expect(output.text()).toContain('refused the configured client certificate');
+    } finally {
+      output.restore();
+    }
   });
 
   it('joins a start already in progress instead of starting a second daemon', async () => {

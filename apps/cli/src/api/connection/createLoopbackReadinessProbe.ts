@@ -1,5 +1,6 @@
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import axios from '@/api/client/credentialAxios';
+import { HomeClientCertificateFailureReasonSchema, type HomeClientCertificateFailureReason } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
 import { AxiosHeaders } from 'axios';
 import { z } from 'zod/mini';
 import { readRetryLaterHints, type ReadinessProbeResult } from '@happier-dev/connection-supervisor';
@@ -251,4 +252,15 @@ export function createLoopbackReadinessProbe(params: Readonly<{
       return readHomeProbeFailure(error, serverUrl);
     }
   };
+}
+
+/** The certificate reason behind a failed Home request. A gateway's 400 alone does not name it, so the Home is asked once. */
+export async function readHomeCertificateFailure(
+  error: unknown, serverUrl: string, signal?: AbortSignal,
+): Promise<HomeClientCertificateFailureReason | undefined> {
+  if (error instanceof HomeClientCertificateUnavailableError) return error.reason;
+  if (!axios.isAxiosError(error) || error.response?.status !== 400 || !hasConfiguredHomeCertificateForUrl(serverUrl)) return undefined;
+  const readiness = await createLoopbackHomeIdentityProbe({ serverUrl, signal })();
+  return readiness.status === 'server_unreachable' && readiness.failure?.code === 'client_certificate_unavailable'
+    ? HomeClientCertificateFailureReasonSchema.safeParse(readiness.failure.reason).data : undefined;
 }

@@ -239,7 +239,7 @@ async function resolveAgentTarget(
       : undefined;
     if (unavailable) {
       throw createPluginEnablementUnavailableError(unavailable,
-        describeUnavailableAgentPlugin(unavailable.code, 'This Agent plugin is disabled. Re-enable it in Plugins before starting a Session.'));
+        describeUnavailableAgentPlugin(unavailable, 'This Agent plugin is disabled. Re-enable it in Plugins before starting a Session.'));
     }
     invalidSessionCreateAgent(requestedTarget?.kind === 'agent' ? requestedTarget.identity.localId : selectedAgentId, 'agent_identity_unavailable');
   }

@@ -1,3 +1,5 @@
+import type { DaemonHomeRouteObservation } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
+import { readDaemonStartBlockedByHome } from '@/daemon/homeRouteStatus';
 import {
   checkIfDaemonRunningAndCleanupStaleState,
   inspectDaemonRunningStateAndCleanupStaleState,
@@ -57,6 +59,8 @@ export type RestartDaemonAndWaitFailure = Readonly<{
   ok: false;
   failedPhase: DaemonRestartFailedPhase;
   daemonStatusAfterFailure: DaemonRestartObservedDaemonStatus;
+  /** Why the replacement waits for its Home, when that is what the restart ended on. */
+  homeRoute?: DaemonHomeRouteObservation;
   stopMethod?: 'force';
   sessionRunnerRestart?: RestartAllDaemonSessionRunnersResult;
 }>;
@@ -85,12 +89,14 @@ async function restartFailed(params: Readonly<{
   observedStatus?: DaemonRestartObservedDaemonStatus;
   stopMethod?: 'force';
   sessionRunnerRestart?: RestartAllDaemonSessionRunnersResult;
+  homeRoute?: DaemonHomeRouteObservation;
 }>): Promise<RestartDaemonAndWaitFailure> {
   return {
     ok: false,
     failedPhase: params.failedPhase,
     daemonStatusAfterFailure: params.observedStatus ?? await observeDaemonStatus(),
     ...(params.stopMethod ? { stopMethod: params.stopMethod } : {}),
+    ...(params.homeRoute ? { homeRoute: params.homeRoute } : {}),
     ...(params.sessionRunnerRestart ? { sessionRunnerRestart: params.sessionRunnerRestart } : {}),
   };
 }
@@ -126,15 +132,19 @@ export async function restartDaemonAndWait(params: RestartDaemonAndWaitParams = 
 
   const timeoutMs = readDaemonStartWaitTimeoutMs();
   const pollMs = readDaemonStartWaitPollMs();
+  let homeRoute: DaemonHomeRouteObservation | undefined;
   const started = await waitForDaemonRunningWithinBudget({
     isRunning: () => checkIfDaemonRunningAndCleanupStaleState(),
-    shouldAbort: () => hasObservableDaemonStartProcessExited(child),
+    shouldAbort: async () => {
+      homeRoute = readDaemonStartBlockedByHome(await inspectDaemonRunningStateAndCleanupStaleState());
+      return homeRoute !== undefined || hasObservableDaemonStartProcessExited(child);
+    },
     isStillStarting: () => hasObservableDaemonStartProcessRunning(child),
     timeoutMs,
     pollMs,
   });
   if (!started) {
-    return await restartFailed({ failedPhase: 'start', stopMethod });
+    return await restartFailed({ failedPhase: 'start', stopMethod, homeRoute });
   }
 
   const stabilityTimeoutMs = readPositiveIntEnv(

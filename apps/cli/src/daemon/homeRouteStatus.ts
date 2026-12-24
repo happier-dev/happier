@@ -1,6 +1,6 @@
 import { DaemonHomeRouteObservationSchema, type DaemonHomeRouteObservation } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
 import type { ReadinessProbeResult } from '@happier-dev/connection-supervisor';
-import { formatHomeCertificateFailureReason } from '@/server/homeClientCertificateFiles';
+import { describeHomeCertificateFailure } from '@/server/homeClientCertificateFiles';
 
 const homeWaitingMessages = {
   home_unreachable: 'Can’t reach this Home at its saved address. This computer keeps trying and connects when the Home is back.',
@@ -17,6 +17,18 @@ export function readPublishedDaemonHomeRoute(value: unknown): DaemonHomeRouteObs
   return DaemonHomeRouteObservationSchema.safeParse(value).data;
 }
 
+/**
+ * Why a starting daemon can't go on before somebody repairs its Home connection. Waiting longer for it shows nothing new.
+ * A Home that is only away for a moment is no such reason.
+ */
+export function readDaemonStartBlockedByHome(
+  inspection: Readonly<{ status: string; state?: Readonly<{ homeRoute?: DaemonHomeRouteObservation }> | null }>,
+): DaemonHomeRouteObservation | undefined {
+  const homeRoute = inspection.status === 'starting' ? inspection.state?.homeRoute : undefined;
+  return homeRoute?.carrier === null && !('waitingReason' in homeRoute && homeRoute.waitingReason === 'home_unreachable')
+    ? homeRoute : undefined;
+}
+
 export async function formatPublishedDaemonHomeRoute(observation: DaemonHomeRouteObservation): Promise<string> {
   if (observation.carrier === null) {
     if ('waitingReason' in observation) {
@@ -29,9 +41,9 @@ export async function formatPublishedDaemonHomeRoute(observation: DaemonHomeRout
       return profile ? `${formatDifferentHomeRefusal(profile)} Otherwise do nothing: your sign-in was not sent and is kept, `
         + 'and this computer connects when your Home is back.' : message;
     }
-    return 'proxyReason' in observation
-      ? 'Protected Home proxy configuration is invalid'
-      : formatHomeCertificateFailureReason(observation.certificateReason);
+    if ('proxyReason' in observation) return 'Protected Home proxy configuration is invalid';
+    const { configuration } = await import('@/configuration');
+    return describeHomeCertificateFailure(observation.certificateReason, configuration.activeServerId);
   }
   if (observation.carrier === 'standard') return 'Standard';
   return observation.certificateReason === 'missing' ? 'Iroh (HTTPS client certificate missing)' : 'Iroh';

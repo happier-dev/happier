@@ -107,7 +107,7 @@ export async function resolveRunnerAgentSessionDescriptorForLease(
     const enablement = pluginId ? lease.registry.contributes.pluginEnablementById?.[pluginId] : undefined;
     if (pluginId && (unavailable || enablement?.enabled === false)) {
       const code = unavailable?.code ?? enablement?.unavailableCode ?? 'plugin_disabled';
-      const message = describeUnavailableAgentPlugin(code, 'This Agent plugin is disabled. Re-enable it in Plugins to resume this Session.');
+      const message = describeUnavailableAgentPlugin({ code, unavailableCause: (unavailable ?? enablement)?.unavailableCause }, 'This Agent plugin is disabled. Re-enable it in Plugins to resume this Session.');
       throw createPluginEnablementUnavailableError(unavailable ?? enablement!, message);
     }
     if (isConfigured) return null;

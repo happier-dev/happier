@@ -7,6 +7,7 @@ export {
 } from '@/daemon/daemonAutostartPolicy';
 
 import { inspectDaemonRunningStateAndCleanupStaleState } from '@/daemon/controlClient';
+import { formatPublishedDaemonHomeRoute, readDaemonStartBlockedByHome } from '@/daemon/homeRouteStatus';
 import { evaluateCurrentDaemonOwner } from '@/daemon/ownership/evaluateCurrentDaemonOwner';
 import { renderDaemonOwnerConflict } from '@/daemon/ownership/renderDaemonOwnerConflict';
 import {
@@ -46,7 +47,12 @@ export async function ensureDaemonRunningForSessionCommand(): Promise<void> {
     return;
   }
 
-  const readStatus = async () => (await inspectDaemonRunningStateAndCleanupStaleState()).status;
+  let homeRoute: ReturnType<typeof readDaemonStartBlockedByHome>;
+  const readStatus = async () => {
+    const inspection = await inspectDaemonRunningStateAndCleanupStaleState();
+    homeRoute = readDaemonStartBlockedByHome(inspection);
+    return inspection.status;
+  };
   const isAnyStartInProgress = async () => await readStatus() === 'starting';
   // Sign-in may have started the daemon already. A second start would only find it and end.
   const daemonProcess = await isAnyStartInProgress() ? null : await spawnDetachedDaemonStartSync();
@@ -58,10 +64,11 @@ export async function ensureDaemonRunningForSessionCommand(): Promise<void> {
     || await isAnyStartInProgress();
   await waitForDaemonRunningWithinBudget({
     isRunning: async () => await readStatus() === 'running',
-    shouldAbort: async () => !await isStillStarting(),
+    shouldAbort: async () => homeRoute !== undefined || !await isStillStarting(),
     isStillStarting,
     onStillStarting: () => { logger.debug('Daemon is still starting; waiting for it'); },
     timeoutMs: readDaemonStartWaitTimeoutMs(),
     pollMs: readDaemonStartWaitPollMs(DEFAULT_SESSION_AUTOSTART_DAEMON_WAIT_POLL_MS),
   });
+  if (homeRoute) console.log(warn(await formatPublishedDaemonHomeRoute(homeRoute)));
 }

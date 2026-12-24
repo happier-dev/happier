@@ -39,6 +39,7 @@ export async function readCurrentBundledPluginEnablement(params?: Readonly<{
   let accountIntents: Parameters<typeof withAccountPluginProjectScopes>[1] = [];
   const failedAccountPluginIds = new Set<string>();
   let accountFailure: Parameters<typeof resolveBundledPluginEnablement>[0]['accountFailure'];
+  let serverUrl: string | undefined;
   try {
     const [{ readStoredCredentials }, { returnNullOnCliReloginRequired }] = await Promise.all([
       import('@/persistence'),
@@ -51,8 +52,8 @@ export async function readCurrentBundledPluginEnablement(params?: Readonly<{
     if (credentials) {
       const { resolveServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
       const { readCurrentAccountPluginEnablementIntents } = await import('@/plugins/runtime/accountPluginActivationSource');
-      const intents = await readCurrentAccountPluginEnablementIntents({ credentials,
-        serverUrl: params?.accountStorageDependencies?.resolveBaseUrl?.() ?? resolveServerHttpBaseUrl(),
+      serverUrl = params?.accountStorageDependencies?.resolveBaseUrl?.() ?? resolveServerHttpBaseUrl();
+      const intents = await readCurrentAccountPluginEnablementIntents({ credentials, serverUrl,
         pluginIds, failedPluginIds: failedAccountPluginIds, onDeclarationCensus: params?.onDeclarationCensus, signal: params?.signal });
       accountEnabledById = new Map([...intents].map(([pluginId, intent]) => [pluginId, intent?.enabled ?? true]));
       accountIntents = intents;
@@ -78,7 +79,14 @@ export async function readCurrentBundledPluginEnablement(params?: Readonly<{
     const errorCode = readActionErrorCodeV1(data)
       ?? (typedHttpError.success ? typedHttpError.data.error : null)
       ?? failureCause.errorCode;
-    accountFailure = Object.freeze({ failureCause: Object.freeze({ ...failureCause, errorCode }),
+    // Only these two can name a certificate: this computer's own files, or a gateway's 400.
+    const mayNameCertificate = failureCause.httpStatus === 400
+      || readActionErrorCodeV1(error) === 'client_certificate_unavailable';
+    const certificateReason = serverUrl === undefined || !mayNameCertificate ? undefined
+      : await (await import('@/api/connection/createLoopbackReadinessProbe')).readHomeCertificateFailure(error, serverUrl, params?.signal);
+    params?.signal?.throwIfAborted();
+    accountFailure = Object.freeze({ failureCause: Object.freeze({ ...failureCause, errorCode,
+      ...(certificateReason ? { errorCode: 'client_certificate_unavailable', nativeErrorReason: certificateReason } : {}) }),
       ...(requestId.success ? { requestId: requestId.data } : {}),
     });
     logger.warnLocalFile('[PLUGIN RUNTIME] Account plugin census failed', accountFailure);

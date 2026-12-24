@@ -293,7 +293,7 @@ describe('happier daemon start output', () => {
     } satisfies DaemonLocallyPersistedState;
     inspectDaemonRunningStateMock
       .mockResolvedValueOnce({ status: 'not-running' })
-      .mockResolvedValueOnce({ status: 'starting', state: startingState });
+      .mockResolvedValue({ status: 'starting', state: startingState });
     getLatestDaemonLogMock.mockResolvedValue({ path: '/tmp/happier-daemon.log' });
 
     const envScope = createEnvKeyScope(['HAPPIER_DAEMON_START_WAIT_TIMEOUT_MS']);
@@ -309,6 +309,33 @@ describe('happier daemon start output', () => {
       envScope.restore();
     }
   }, 60_000);
+
+  it.each([
+    { homeRoute: { carrier: null, certificateReason: 'rejected' } as const, text: 'The Home gateway refused the configured client certificate.' },
+    { homeRoute: { carrier: null, certificateReason: 'expired' } as const, text: 'outside its validity period' },
+  ])('ends the wait and names the repair once the daemon waits for its Home: $homeRoute.certificateReason', async ({ homeRoute, text }) => {
+    vi.useRealTimers();
+    checkIfDaemonRunningMock.mockResolvedValue(false);
+    inspectDaemonRunningStateMock
+      .mockResolvedValueOnce({ status: 'not-running' })
+      .mockResolvedValue({ status: 'starting', state: {
+        pid: 12345, httpPort: 0, startedAt: Date.now(), startedWithCliVersion: '0.0.0-test', homeRoute,
+      } });
+    const envScope = createEnvKeyScope(['HAPPIER_DAEMON_START_WAIT_TIMEOUT_MS', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL']);
+    try {
+      // The default checkpoint is a minute; the published reason ends the wait long before it.
+      envScope.patch({ HAPPIER_DAEMON_START_WAIT_TIMEOUT_MS: undefined, HAPPIER_ACTIVE_SERVER_ID: 'cert_home',
+        HAPPIER_SERVER_URL: 'https://home.example.test' });
+
+      const output = await runDaemonStartAndCapture(0);
+
+      expect(output).not.toContain('Daemon is still starting in the background');
+      expect(output).toContain(text);
+      expect(output).toContain('happier server set --server-id cert_home --client-certificate <pem> --client-key <pem>');
+    } finally {
+      envScope.restore();
+    }
+  }, 10_000);
 
   it('fails with the recovery step when the start process exited on a PID-only lock of another program', async () => {
     vi.useRealTimers();
@@ -348,7 +375,7 @@ describe('happier daemon start output', () => {
     } satisfies DaemonLocallyPersistedState;
     inspectDaemonRunningStateMock
       .mockResolvedValueOnce({ status: 'not-running' })
-      .mockResolvedValueOnce({ status: 'starting', state: startingState });
+      .mockResolvedValue({ status: 'starting', state: startingState });
     getLatestDaemonLogMock.mockResolvedValue({ path: '/tmp/happier-daemon.log' });
 
     const envScope = createEnvKeyScope([

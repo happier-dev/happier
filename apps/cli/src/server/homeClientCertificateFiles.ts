@@ -30,6 +30,14 @@ export function formatHomeCertificateFailureReason(reason: HomeClientCertificate
   return unavailableReasons[reason];
 }
 
+/** The reason with the way to repair it. The reasons only an administrator or `server set` can settle already name it. */
+export function describeHomeCertificateFailure(reason: HomeClientCertificateFailureReason, serverId: string): string {
+  const message = formatHomeCertificateFailureReason(reason);
+  if (reason === 'managed_identity_unavailable') return message;
+  return `${message} Replace the certificate and key files, or choose others with `
+    + `\`happier server set --server-id ${serverId} --client-certificate <pem> --client-key <pem>\`.`;
+}
+
 export class HomeClientCertificateUnavailableError extends Error {
   readonly code = 'client_certificate_unavailable';
 

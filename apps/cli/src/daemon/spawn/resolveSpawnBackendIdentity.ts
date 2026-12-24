@@ -116,7 +116,7 @@ async function resolveSpawnAgentRouting(identity: AgentExecutionTargetV1['identi
       return { ok: false, error: { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
         errorMessage: censusFailure.message, errorDetail: censusFailure } };
     }
-    const message = describeUnavailableAgentPlugin(resolution.code, 'This Agent plugin is disabled. Re-enable it in Plugins to resume this Session.');
+    const message = describeUnavailableAgentPlugin(resolution, 'This Agent plugin is disabled. Re-enable it in Plugins to resume this Session.');
     return { ok: false, error: { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
       errorMessage: message, errorDetail: { kind: 'launch_error', code: resolution.code, message } } };
   }

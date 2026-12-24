@@ -6,7 +6,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { configuration } from '@/configuration';
 import { readDaemonState, writeDaemonState } from '@/persistence';
-import { spawnInlineNodeTestProcess } from '@/testkit/process/spawn';
+import { spawnInlineNodeTestProcess, spawnTestProcess } from '@/testkit/process/spawn';
 import { spawnStoppableHttpDaemon, withConfiguredDaemonTestHome, writeDaemonStateFixture } from './testkit/fakeDaemonLifecycle.testkit';
 import { reserveEphemeralPort, waitForHttpReady } from '@/testkit/http/portUtils';
 
@@ -151,6 +151,29 @@ describe('daemon restart readiness', () => {
       }
     });
   });
+
+  it('ends a restart whose replacement waits for a usable Home certificate, with the reason', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'daemon-restart-certificate-', env: {
+      HAPPIER_DAEMON_START_WAIT_TIMEOUT_MS: '1',
+      HAPPIER_DAEMON_START_WAIT_POLL_MS: '1',
+    } }, async () => {
+      // Its command line names the daemon, so the presence owner recognises the published PID.
+      const child = spawnTestProcess(process.execPath, ['-e', 'setInterval(() => {}, 1000)', '/repo/dist/index.mjs', 'daemon', 'start-sync']);
+      const homeRoute = { carrier: null, certificateReason: 'rejected' } as const;
+      spawnDaemon.mockImplementationOnce(async () => {
+        writeDaemonState({ pid: child.pid!, httpPort: 0, startedAt: Date.now(), startedWithCliVersion: 'test',
+          startedWithPublicReleaseChannel: 'dev', startupSource: 'self-restart', machineControlReady: false, homeRoute });
+        return Object.assign(child, { detachedDaemonPid: child.pid });
+      });
+      try {
+        await expect(restartDaemonAndWait()).resolves.toEqual({
+          ok: false, failedPhase: 'start', daemonStatusAfterFailure: 'starting', homeRoute,
+        });
+      } finally {
+        await stopChild(child);
+      }
+    });
+  }, 20_000);
 
   it('reports start failure when the owned successor exits before publishing readiness', async () => {
     await withConfiguredDaemonTestHome({ prefix: 'daemon-restart-exited-', env: {

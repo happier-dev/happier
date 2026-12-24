@@ -5,7 +5,7 @@ import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugin
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { readGithubStarRootActionV1 } from '@happier-dev/protocol/plans/githubStarV1';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { ACCOUNT_PLUGIN_CENSUS_UNAVAILABLE_MESSAGE, ORGANIZATION_BLOCKED_PLUGIN_MESSAGE } from '@/plugins/projection/registry/builtIn/enablement';
+import { describeAccountPluginCensusFailure, ORGANIZATION_BLOCKED_PLUGIN_MESSAGE } from '@/plugins/projection/registry/builtIn/enablement';
 import { readPluginName } from '@/plugins/projection/registry/builtIn/locators';
 import type { ActionExecutorContext, ActionId, QualifiedPluginActionId } from '@happier-dev/protocol/actions';
 import { buildApprovalExecutionOriginV1, isHostAdmittedReviewedChildPolicyV1, readHostReviewedChildOperationV1, type HostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
@@ -504,7 +504,7 @@ export async function executeContributedAction(params: Readonly<{
     const admission = identity && contributes.pluginEnablementById?.[identity.pluginId];
     if (identity && admission?.unavailableCode === 'plugin_account_census_failed') {
       return { matched: true, result: {
-        ...actionHandlerNotStartedFailure(admission.unavailableCode, `${readPluginName(contributes, identity.pluginId)}: ${ACCOUNT_PLUGIN_CENSUS_UNAVAILABLE_MESSAGE}`),
+        ...actionHandlerNotStartedFailure(admission.unavailableCode, `${readPluginName(contributes, identity.pluginId)}: ${describeAccountPluginCensusFailure(admission.unavailableCause)}`),
         retryable: true,
         data: {
           ...(admission.unavailableCause ? { failureCause: admission.unavailableCause } : {}),
