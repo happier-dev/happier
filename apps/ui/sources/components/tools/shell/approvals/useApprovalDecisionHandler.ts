@@ -97,7 +97,10 @@ export function presentApprovalFailure(
     const code = typeof error === 'object' && error !== null
         ? 'errorCode' in error ? error.errorCode : 'code' in error ? error.code : null
         : error;
-    if (isAccessChangedCode(code)) return { reason: t('approvals.accessChanged'), code };
+    // A step inside the Action still needs its own approval: nobody's access changed, and the refusal names what is required.
+    const needsApproval = typeof error === 'object' && error !== null && 'failureCause' in error
+        && readActionFailureCauseV1(error.failureCause).errorCode === 'approval_required';
+    if (isAccessChangedCode(code) && !needsApproval) return { reason: t('approvals.accessChanged'), code };
     const refusal = readActionFailurePresentationV1(code,
         typeof error === 'object' && error !== null && 'details' in error ? error.details : undefined);
     if (refusal) return { reason: refusal.message ?? t('common.requestFailed'), code: typeof code === 'string' ? code : null };
