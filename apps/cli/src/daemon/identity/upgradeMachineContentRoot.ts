@@ -103,23 +103,25 @@ async function deriveCredentialRecipientKey(encryption: AccountEncryptionCredent
  * Consume an exact enrolled-Account wake. All credentials and installation keys are local to the daemon.
  * A computer that just received the Account key only saves it: the daemon that asked still runs with the sign-in it
  * started with, so a fresh daemon confirms the key and the Home hands out no work before that.
+ * Returns whether the Home has this computer's confirmation.
  */
 export async function upgradeOwnMachineContentRoot(scope: UpgradeScope & Readonly<{
     installation: CurrentMachineInstallation;
     /** A recovery-key login may supply its live proof after registering this exact installation. */
     recovery?: Readonly<{ secret: Uint8Array; locator?: Uint8Array }>;
-}>): Promise<void> {
+}>): Promise<boolean> {
     const { credentials, installation, signal } = scope;
-    if (!hasStoredSessionCredentialProvenance(credentials) || readAccountE2eeCustody(credentials) !== 'active') return;
-    if (!credentials.encryption) return;
+    if (!hasStoredSessionCredentialProvenance(credentials) || readAccountE2eeCustody(credentials) !== 'active') return false;
+    if (!credentials.encryption) return false;
     const accountId = readAccountIdFromToken(credentials.token);
-    if (!accountId) return;
+    if (!accountId) return false;
     let signInId = readAccountSignInIdFromToken(credentials.token);
-    if ((scope.recovery || credentials.encryption.type === 'rotatedContent') && !signInId) return;
+    if ((scope.recovery || credentials.encryption.type === 'rotatedContent') && !signInId) return false;
     let transport = createTransport(scope, installation.machineId);
     let matchingLocalRecipient = false;
     const state = await transport.read(installation);
-    if (!state || state.slot?.phase === 'ready') return;
+    if (!state) return false;
+    if (state.slot?.phase === 'ready') return true;
     const { enrollment } = state;
     const secret = scope.recovery?.secret ?? (credentials.encryption.type === 'legacy' ? credentials.encryption.secret : null);
     const legacySecret = credentials.encryption.type === 'dataKey' ? credentials.encryption.machineKey : null;
@@ -129,24 +131,24 @@ export async function upgradeOwnMachineContentRoot(scope: UpgradeScope & Readonl
         ? deriveLocalRecoveryLocator(secret)
         : enrollment.binding.ed25519Pk;
     const expectedAccount = { homeId: scope.homeId, accountId, ed25519Pk: pinnedLocator };
-    if (!await verifyAccountPqCurrentBinding(enrollment, expectedAccount)) return;
-    if (credentials.encryption.type === 'rotatedContent' && enrollment.binding.v !== 2) return;
+    if (!await verifyAccountPqCurrentBinding(enrollment, expectedAccount)) return false;
+    if (credentials.encryption.type === 'rotatedContent' && enrollment.binding.v !== 2) return false;
     const installationPublicKey = decodeBase64(installation.identity.publicKey, 'base64url');
     if (!signInId) {
         if (enrollment.binding.v !== 1 || !enrollment.binding.predecessorInstallations.includes(
             computeAccountPqEnrollmentPredecessorInstallationId(installation.machineId, installationPublicKey),
-        )) return;
+        )) return false;
         if (secret && !recoveryLocator) {
             // Validate local recipient custody before replacing the incumbent terminal bearer.
             matchingLocalRecipient = await deriveCredentialRecipientKey(credentials.encryption) === enrollment.binding.xWingDraft11Pk;
-            if (!matchingLocalRecipient) return;
+            if (!matchingLocalRecipient) return false;
             const { authenticateExistingAccountWithLegacySecret } = await import('@/cli/commands/auth/nativeEmail');
             const token = await runWithServerHttpBaseUrl(scope.serverHttpBaseUrl, () =>
                 authenticateExistingAccountWithLegacySecret({ secret, expectedAccountId: accountId,
                     serverApiUrl: scope.serverHttpBaseUrl, serverIdentityId: scope.homeId, signal }));
             signInId = readAccountSignInIdFromToken(token);
             if (!signInId || readAccountIdFromToken(token) !== accountId
-                || !await commitMachineRecoverySignIn(scope.serverId, credentials, token, signal)) return;
+                || !await commitMachineRecoverySignIn(scope.serverId, credentials, token, signal)) return false;
             signal.throwIfAborted();
             const updated = { ...credentials, token };
             const { registerMachineWithAuthenticatedHomeRuntime } = await import('@/ui/auth');
@@ -154,10 +156,10 @@ export async function upgradeOwnMachineContentRoot(scope: UpgradeScope & Readonl
                 rePair: { serverId: scope.serverId, accountId, machineId: installation.machineId, installation: installation.identity } });
             transport = createTransport({ ...scope, credentials: updated }, installation.machineId);
         } else if (!legacySecret) {
-            return;
+            return false;
         }
     }
-    if (signInId && credentials.encryption.type === 'dataKey' && !credentials.encryption.contentRoot) return;
+    if (signInId && credentials.encryption.type === 'dataKey' && !credentials.encryption.contentRoot) return false;
 
     signal.throwIfAborted();
     const installationXWingSeed = await readOrCreateInstallationXWingSeed(installation.identity);
@@ -179,7 +181,7 @@ export async function upgradeOwnMachineContentRoot(scope: UpgradeScope & Readonl
                 source: secret ? 'local-recovery' : 'paired',
             };
             // The local key must independently match the admitted recipient before asserting custody.
-            if (!matchingLocalRecipient && await deriveCredentialRecipientKey(credentials.encryption) !== ack.accountXWingPk) return;
+            if (!matchingLocalRecipient && await deriveCredentialRecipientKey(credentials.encryption) !== ack.accountXWingPk) return false;
             const message = createMachineContentRootDirectAcknowledgementInputV1(ack);
             const installationSignature = encodeBase64(signEd25519Message(message, installationSecret), 'base64url');
             const signingSeed = secret ? deriveAccountSigningSeedV2(secret) : undefined;
@@ -190,37 +192,37 @@ export async function upgradeOwnMachineContentRoot(scope: UpgradeScope & Readonl
                 if (scope.recovery && status !== 200) {
                     logger.warnLocalFile('[AUTH] Machine content-root acknowledgment refused', { status });
                 }
+                return status === 200;
             } finally {
                 signingSeed?.fill(0);
             }
-            return;
         }
-        if (!isInitialAccountPqBindingProof(enrollment) || !legacySecret) return;
+        if (!isInitialAccountPqBindingProof(enrollment) || !legacySecret) return false;
         // A trusted device answers only a computer that proves it holds the Account's 0.2 content key.
         const accountKeyProof = createMachineContentRootAccountKeyProofV1(request, legacySecret);
         if (!state.slot || (state.slot.phase === 'pending' && state.slot.request.accountKeyProof !== accountKeyProof)) {
             await transport.write({ ...proposal, accountKeyProof });
-            return;
+            return false;
         }
         if (state.slot.phase !== 'delivered'
-            || computeMachineContentRootRequestIdV1(state.slot.request.request) !== computeMachineContentRootRequestIdV1(request)) return;
+            || computeMachineContentRootRequestIdV1(state.slot.request.request) !== computeMachineContentRootRequestIdV1(request)) return false;
         const capsule = decodeMachineContentRootCapsuleV1(state.slot.sealed.capsule);
-        if (!capsule) return;
+        if (!capsule) return false;
         const root = await openMachineContentRootDeliveryV1({
             operation: state.slot.request, enrollment, expectedAccount,
             installed: { machineId: installation.machineId, installationId: installation.identity.installationId, publicKey: installationPublicKey },
             sealed: { ...state.slot.sealed, capsule }, installationXWingSeed, legacySecret,
         });
-        if (!root) return;
+        if (!root) return false;
         try {
             signal.throwIfAborted();
-            if (!await commitMachineContentRootToCredentials(scope.serverId, credentials, root)) return;
-            if (credentials.encryption.type === 'dataKey' && !credentials.encryption.contentRoot) return;
+            if (!await commitMachineContentRootToCredentials(scope.serverId, credentials, root)) return false;
+            if (credentials.encryption.type === 'dataKey' && !credentials.encryption.contentRoot) return false;
             const delivery = state.slot.sealed.delivery;
-            await transport.write({ op: 'acknowledge', delivery,
+            return await transport.write({ op: 'acknowledge', delivery,
                 installationSignature: encodeBase64(signEd25519Message(
                     createMachineContentRootAcknowledgementInputV1(delivery), installationSecret,
-                ), 'base64url') });
+                ), 'base64url') }) === 200;
         } finally {
             root.fill(0);
         }

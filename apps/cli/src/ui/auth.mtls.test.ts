@@ -206,7 +206,7 @@ it('accepts the exact keyed automatic instruction only when the approved Home ha
 });
 
 it.each([
-  'keyed', 'keyed, key setup refused', 'returning encrypted account', 'returning after enrollment closes', 'wrong challenge Home', 'keyless',
+  'keyed', 'keyed, key setup refused', 'keyed, computer not confirmed', 'returning encrypted account', 'returning after enrollment closes', 'wrong challenge Home', 'keyless',
   'untrusted gateway', 'redirected gateway', 'without a TTY',
   'keyed, answer lost', 'keyed, answer lost and claim sent twice', 'keyed, answer lost and Home away once', 'keyed, answer lost and given up', 'keyed, request lost',
 ] as const)(
@@ -225,7 +225,7 @@ it.each([
     Object.defineProperty(process.stdin, 'setRawMode', { value() {}, configurable: true });
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     const lost = scenario.includes('lost');
-    const creates = scenario === 'keyed' || scenario === 'keyed, key setup refused' || lost;
+    const creates = scenario === 'keyed' || scenario === 'keyed, key setup refused' || scenario === 'keyed, computer not confirmed' || lost;
     // Outage of the Home after the claim: how many further requests it leaves unanswered.
     let unanswered = scenario === 'keyed, answer lost and Home away once' ? 1
       : scenario === 'keyed, answer lost and given up' ? Infinity : 0;
@@ -241,7 +241,7 @@ it.each([
       const { pathname } = new URL(url);
       if (pathname === machinePath) {
         confirmations.push(MachineContentRootUpgradeOperationV1Schema.parse(body));
-        return answer(200, { phase: 'ready' });
+        return scenario === 'keyed, computer not confirmed' ? answer(403, { error: 'forbidden' }) : answer(200, { phase: 'ready' });
       }
       if (!creates || !pathname.startsWith('/v1/auth') || pathname === '/v1/auth/request') throw new Error('Unexpected pairing request');
       if (unanswered > 0) {
@@ -396,7 +396,8 @@ it.each([
         const setupRefused = scenario === 'keyed, key setup refused';
         expect(enrolled === null).toBe(setupRefused);
         expect(confirmations).toMatchObject(setupRefused ? [] : [{ op: 'acknowledge', ack: { source: 'local-recovery' }, accountSignature: expect.any(String) }]);
-        expect(log.mock.calls.some(([line]) => String(line).includes('happier auth recovery-key login'))).toBe(setupRefused);
+        expect(log.mock.calls.some(([line]) => String(line).includes('happier auth recovery-key login')))
+          .toBe(setupRefused || scenario === 'keyed, computer not confirmed');
         expect(terminal.answers).toEqual([]);
         expect(claimed, `Reached Home paths: ${requests.join(', ')}`).toBe(true);
         expect(outcome).toMatchObject({ token, encryption: { type: 'dataKey' } });

@@ -427,23 +427,23 @@ export async function finishCreatedAccountWithRecoverySecret(input: SelectedReco
   token: string;
   secret: Uint8Array;
   signal?: AbortSignal;
-}>): Promise<void> {
+}>): Promise<boolean> {
   const { token, secret, signal } = input;
   const captured = captureSelectedRecoveryHome(input);
   const accountId = readAccountIdFromToken(token);
   if (!accountId) throw new NativeEmailCommandError('authentication_failed');
   await enrollWhileRecoverySecretHeld({ captured, accountId, token, secret, signal });
-  await acknowledgeMachineWhileRecoverySecretHeld({ captured, token, recovery: { secret }, signal });
+  return await acknowledgeMachineWhileRecoverySecretHeld({ captured, token, recovery: { secret }, signal });
 }
 
-/** The registered Machine confirms the Account's keys while this process still holds the Account proof. */
+/** The registered Machine confirms the Account's keys while this process still holds the Account proof. Returns whether the Home has it. */
 async function acknowledgeMachineWhileRecoverySecretHeld(input: Readonly<{
   captured: CapturedNativeAttempt;
   token: string;
   recovery: Readonly<{ secret: Uint8Array; locator?: Uint8Array }>;
   expected?: Readonly<{ machineId: string; installationId?: string }>;
   signal?: AbortSignal;
-}>): Promise<void> {
+}>): Promise<boolean> {
   const { captured, token, recovery, expected, signal } = input;
   const [{ readCurrentMachineInstallation }, { upgradeOwnMachineContentRoot }] = await Promise.all([
     import('@/daemon/identity/currentMachineInstallation'),
@@ -455,8 +455,8 @@ async function acknowledgeMachineWhileRecoverySecretHeld(input: Readonly<{
   assertStillCaptured(captured);
   if (!installation || persisted?.token !== token
     || (expected && installation.machineId !== expected.machineId)
-    || (expected?.installationId && installation.identity.installationId !== expected.installationId)) return;
-  await upgradeOwnMachineContentRoot({
+    || (expected?.installationId && installation.identity.installationId !== expected.installationId)) return false;
+  return await upgradeOwnMachineContentRoot({
     installation, credentials: persisted, homeId: captured.serverIdentityId, serverId: captured.serverId,
     serverHttpBaseUrl: captured.serverApiUrl, signal: signal ?? new AbortController().signal, recovery,
   });
