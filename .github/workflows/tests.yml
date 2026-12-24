@@ -2250,6 +2250,13 @@ jobs:
         part: [1, 2, 3, 4]
     runs-on: ubuntu-24.04
     timeout-minutes: 360
+    env:
+      # These build or start the real Server, so they need the built shared packages. Part 1 runs them last.
+      BUILT_SERVER_TESTS: >-
+        scripts/dev.light.spec.ts
+        scripts/runtime/buildRuntime.spec.ts
+        scripts/runtime/buildRuntime.lightBoot.integration.spec.ts
+        sources/main.light.shutdown.integration.spec.ts
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -2275,7 +2282,7 @@ jobs:
 
       - name: Run unit tests
         # One process for all unit files lost its hosted machine after an hour.
-        run: ./apps/stack/bin/hstack-exec -- pnpm --dir apps/server exec vitest run --isolate -c vitest.config.ts --shard=${{ matrix.part }}/4
+        run: ./apps/stack/bin/hstack-exec -- pnpm --dir apps/server exec vitest run --isolate -c vitest.config.ts --shard=${{ matrix.part }}/4 $(printf -- '--exclude %s ' $BUILT_SERVER_TESTS)
 
       - name: Run unit checks
         if: ${{ !cancelled() && matrix.part == 1 }}
@@ -2283,7 +2290,7 @@ jobs:
 
       - name: Run integration tests
         if: ${{ !cancelled() }}
-        run: ./apps/stack/bin/hstack-exec -- pnpm --dir apps/server exec vitest run --isolate -c vitest.integration.config.ts --shard=${{ matrix.part }}/4
+        run: ./apps/stack/bin/hstack-exec -- pnpm --dir apps/server exec vitest run --isolate -c vitest.integration.config.ts --shard=${{ matrix.part }}/4 $(printf -- '--exclude %s ' $BUILT_SERVER_TESTS)
 
       - name: Run public page integration tests
         if: ${{ !cancelled() && matrix.part == 1 }}
@@ -2291,6 +2298,16 @@ jobs:
         run: |
           node apps/ui/tools/atmosphere/buildAtmosphereRenderers.mjs
           ./apps/stack/bin/hstack-exec -- pnpm --dir apps/server exec vitest run --isolate -c vitest.ui.integration.config.ts
+
+      - name: Build the shared packages
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        run: pnpm --dir apps/server run build:shared
+
+      - name: Run tests of the built Server
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        run: |
+          ./apps/stack/bin/hstack-exec -- pnpm --dir apps/server exec vitest run --isolate -c vitest.config.ts $BUILT_SERVER_TESTS
+          ./apps/stack/bin/hstack-exec -- pnpm --dir apps/server exec vitest run --isolate -c vitest.integration.config.ts $BUILT_SERVER_TESTS
 
   home-iroh-real:
     if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_home_iroh_real) }}

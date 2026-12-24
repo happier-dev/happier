@@ -60,6 +60,7 @@ export async function buildServerRuntime(params: BuildServerRuntimeParams): Prom
   }
   await mkdir(outDir, { recursive: true });
 
+  await preparePublicRendererAssets({ projectDir });
   await bundleServerRuntimeEntrypoints({ projectDir, outDir, releaseChannel: params.releaseChannel });
   await stagePublicProfileAssets({ projectDir, outDir });
 
@@ -97,7 +98,6 @@ export async function bundleServerRuntimeEntrypoints(params: Readonly<{
   releaseChannel?: PublicReleaseRingId;
 }>): Promise<void> {
   const { projectDir, outDir } = params;
-  await preparePublicRendererAssets({ projectDir });
   const external = await readRuntimeExternalPackages(projectDir);
   await build({
     absWorkingDir: projectDir,
