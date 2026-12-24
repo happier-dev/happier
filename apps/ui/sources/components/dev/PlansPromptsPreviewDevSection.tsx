@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { SupporterThanks } from '@/components/plans/offer/SupporterThanks';
 import { formatSupporterNumber } from '@/components/plans/planSurfaceCopy';
+import { showHomeCopiesPreview } from '@/components/sessions/keepOrLetGo/HomeCopiesSheet';
 import {
   showKeepOrLetGoPreview,
   type KeepOrLetGoPreview,
@@ -155,6 +156,20 @@ function SupporterThanksPreview(props: CustomModalInjectedProps) {
   );
 }
 
+function homeCopiesSample(): Parameters<typeof showHomeCopiesPreview>[0] {
+  return {
+    home: 'Mira’s Home',
+    phase: 'ready',
+    copies: [
+      { id: 'a', title: 'Fix the flaky checkout test', machine: 'Mira’s MacBook', state: 'found' },
+      { id: 'b', title: 'Move invoices to the new template', machine: 'Mira’s MacBook', state: 'found' },
+      { id: 'c', title: 'Read the crash log from last night', machine: 'studio-linux', state: 'missing' },
+      { id: 'd', title: 'Plan the trip planner’s offline mode', machine: 'Old ThinkPad', state: 'unreachable' },
+      { id: 'e', title: 'Update dependencies', machine: 'Mira’s MacBook', state: 'running' },
+    ],
+  };
+}
+
 export function PlansPromptsPreviewDevSection() {
   const { theme } = useUnistyles();
   const developerEnabled = useSessionDebugInformationEnabled();
@@ -193,6 +208,13 @@ export function PlansPromptsPreviewDevSection() {
         subtitle="Four sample sessions leaving Happier Cloud"
         icon={icon('clock')}
         onPress={() => showKeepOrLetGoPreview(keepOrLetGoSample())}
+      />
+      <Item
+        testID="dev-preview-home-copies"
+        title="Preview Copies of Direct Sessions"
+        subtitle="Sample sessions from 0.2, one in each state"
+        icon={icon('clock')}
+        onPress={() => showHomeCopiesPreview(homeCopiesSample())}
       />
       <Item
         testID="dev-preview-supporter-thanks"

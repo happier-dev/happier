@@ -26563,6 +26563,27 @@ const enKeepOrLetGo = {
         exportThese: ({ count }: { count: number }) => (count === 1 ? 'Export this one' : `Export these ${count}`),
         planKeepsFor: ({ plan, period }: { plan: string; period: string }) => `${plan} keeps them for ${period}`,
         planKeepsAll: ({ plan }: { plan: string }) => `${plan} keeps everything`,
+        homeCopies: {
+            foot: ({ home }: { home: string }) => `Your direct sessions stay on your computer. Messages from them are also stored on ${home}.`,
+            title: ({ home }: { home: string }) => `Delete the copies on ${home}?`,
+            subtitle: "You can delete a copy when the conversation is also on its computer.",
+            effects: "Without the copy, you can read a conversation only while its computer is on and as long as the agent keeps it there. People you shared it with lose it, its public link stops working, schedules in the session are removed, and your Usage totals lose what it used.",
+            checking: ({ machine }: { machine: string }) => `Checking ${machine}…`,
+            found: ({ machine }: { machine: string }) => `The conversation is on ${machine}.`,
+            missing: ({ machine }: { machine: string }) => `Couldn’t find all of it on ${machine}, so this copy stays.`,
+            unreachable: ({ machine }: { machine: string }) => `${machine} can’t be reached. Turn it on to delete this copy.`,
+            running: "Running now. Stop it to delete this copy.",
+            waiting: "A message is still waiting here, so this copy stays.",
+            deleting: "Deleting the copy…",
+            deleted: "Copy deleted.",
+            failed: "Couldn’t delete the copy. Try again.",
+            loading: "Looking for your direct sessions…",
+            loadFailed: "Couldn’t load your sessions.",
+            deleteAll: ({ count }: { count: number }) => (count === 1 ? "Delete the copy" : `Delete ${count} copies`),
+            keep: "Keep the copies",
+            confirm: ({ count, title }: { count: number; title: string }) => (count === 1 ? `Delete the copy of “${title}”?` : `Delete ${count} copies?`),
+            cannotUndo: "You can’t undo this.",
+        },
     };
 
 const enTranscriptExport = {

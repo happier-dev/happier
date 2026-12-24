@@ -1252,6 +1252,7 @@ export const zhHant = {
     session_retention_leaving_list: "列出即將移出的工作階段",
     session_retention_leaving_dismiss: "關閉移出通知",
     session_retention_leaving_keep: "將工作階段保留在 Happier Cloud",
+    session_retention_copy_delete: "刪除 Home 上的工作階段副本",
     session_retention_summary_get: "讀取工作階段保留摘要",
     session_export: "匯出工作階段",
     memory_decision_save: "儲存一項決策",

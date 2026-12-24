@@ -1252,6 +1252,7 @@ export const es = {
     session_retention_leaving_list: "Listar sesiones que se retirarán",
     session_retention_leaving_dismiss: "Descartar el aviso de retirada",
     session_retention_leaving_keep: "Conservar la sesión en Happier Cloud",
+    session_retention_copy_delete: "Eliminar la copia de la sesión en el Home",
     session_retention_summary_get: "Consultar el resumen de retención",
     session_export: "Exportar sesiones",
     memory_decision_save: "Guardar una decisión",

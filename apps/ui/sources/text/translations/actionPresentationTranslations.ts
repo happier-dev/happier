@@ -1265,6 +1265,7 @@ const en = {
         session_retention_leaving_list: "List Sessions leaving",
         session_retention_leaving_dismiss: "Dismiss leaving notice",
         session_retention_leaving_keep: "Keep Session in Happier Cloud",
+        session_retention_copy_delete: "Delete the Home’s copy of a conversation",
         session_retention_summary_get: "Get retention summary",
         session_export: "Export Sessions",
         memory_decision_save: "Save a decision",

@@ -1252,6 +1252,7 @@ export const ru = {
     session_retention_leaving_list: "Показать сессии, срок хранения которых истекает",
     session_retention_leaving_dismiss: "Скрыть уведомление об истечении срока хранения сессии",
     session_retention_leaving_keep: "Сохранить сессию в Happier Cloud",
+    session_retention_copy_delete: "Удалить копию сессии на Home",
     session_retention_summary_get: "Получить сводку о хранении сессий",
     session_export: "Экспортировать сессии",
     memory_decision_save: "Сохранить решение",

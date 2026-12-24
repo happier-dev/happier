@@ -26,7 +26,7 @@ import { serializeActionSpec } from './actionCatalog.js';
 import { isActionDiscoverableOnToolSurface } from './actionToolExposure.js';
 import { getActionSpec, listActionSpecMcpToolBindings, listActionSpecs, PublicActionIdSchema } from './actionSpecs.js';
 import { PluginInvocableActionIdSchema } from './pluginActionSurface.js';
-import { AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1, SUPPORTER_ASK_CLOSE_ACTION_ID_V1 } from './actionIds.js';
+import { SESSION_RETENTION_COPY_DELETE_ACTION_ID_V1, AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1, SUPPORTER_ASK_CLOSE_ACTION_ID_V1 } from './actionIds.js';
 import { PLUGIN_WEBHOOK_PRIVATE_CREDENTIAL_WRITE_ACTION_ID_V1 } from '../plugins/webhooks/endpointActionIdsV1.js';
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from './actionIdsReviewHumanV1.js';
 import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
@@ -891,6 +891,8 @@ describe('Home and Teams Action family', () => {
       HOSTED_DATA_VIEW_PREPARE_DELIVERY_ACTION_ID_V1,
       PLUGIN_WEBHOOK_PRIVATE_CREDENTIAL_WRITE_ACTION_ID_V1,
       SUPPORTER_ASK_CLOSE_ACTION_ID_V1,
+      // Only the App first asks the computer for the original.
+      SESSION_RETENTION_COPY_DELETE_ACTION_ID_V1,
     ]);
     const pluginOnly = new Set<string>([
       HOSTED_DATA_VIEW_INVALIDATE_ACTION_ID_V1,

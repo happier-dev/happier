@@ -1252,6 +1252,7 @@ export const ja = {
     session_retention_leaving_list: "クラウドの保存期限が近いセッションを一覧表示",
     session_retention_leaving_dismiss: "保存期限のお知らせを閉じる",
     session_retention_leaving_keep: "セッションを Happier Cloud に残す",
+    session_retention_copy_delete: "Home にあるセッションのコピーを削除",
     session_retention_summary_get: "保存期間の概要を表示",
     session_export: "セッションをエクスポート",
     memory_decision_save: "決定事項を保存",

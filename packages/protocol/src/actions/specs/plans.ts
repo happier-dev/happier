@@ -1,4 +1,4 @@
-import { APP_ICON_LIST_ACTION_ID_V1, APP_ICON_SET_ACTION_ID_V1, SESSION_RETENTION_LEAVING_DISMISS_ACTION_ID_V1, SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1, SESSION_RETENTION_SUMMARY_GET_ACTION_ID_V1 } from '../actionIds.js';
+import { APP_ICON_LIST_ACTION_ID_V1, APP_ICON_SET_ACTION_ID_V1, SESSION_RETENTION_LEAVING_DISMISS_ACTION_ID_V1, SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1, SESSION_RETENTION_COPY_DELETE_ACTION_ID_V1, SESSION_RETENTION_SUMMARY_GET_ACTION_ID_V1 } from '../actionIds.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -36,7 +36,7 @@ import { SUPPORTER_ASK_CLOSE_PATH_V1, SUPPORTER_RING_PATH_V1, SupporterAskCloseI
   SupporterCodeV1Schema, SupporterCreditsResultV1Schema, SupporterRingSetInputV1Schema, SupporterRingSetResultV1Schema } from '../../plans/supporterV1.js';
 import { GITHUB_STAR_ACTION_ID_V1, GITHUB_STAR_STATUS_ACTION_ID_V1, GithubStarResultV1Schema, GithubStarStatusResultV1Schema } from '../../plans/githubStarV1.js';
 import { SESSION_RETENTION_SUMMARY_PATH_V1, SessionRetentionSummaryV1Schema } from '../../retention/sessionRetentionSummaryV1.js';
-import { SESSION_RETENTION_LEAVING_KEEP_PATH_V1, SessionLeavingKeepInputV1Schema, SessionLeavingKeepResultV1Schema } from '../../retention/sessionLeavingV1.js';
+import { SESSION_RETENTION_COPY_DELETE_PATH_V1, SESSION_RETENTION_LEAVING_KEEP_PATH_V1, SessionLeavingKeepInputV1Schema, SessionLeavingKeepResultV1Schema, SessionRetentionCopyDeleteInputV1Schema, SessionRetentionCopyDeleteResultV1Schema } from '../../retention/sessionLeavingV1.js';
 import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1, TEAM_BILLING_PORTAL_OPEN_ACTION_ID_V1 } from '../../teams/actionIdsV1.js';
 import { TeamBillingCheckoutOpenedV1Schema } from '../../teams/teamSeatsV1.js';
 import { SUPPORTER_ASK_CLOSE_ACTION_ID_V1, SUPPORTER_GITHUB_LINK_ACTION_ID_V1, SUPPORTER_RING_SET_ACTION_ID_V1 } from '../actionIds.js';
@@ -785,6 +785,28 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     inputHints: {
       description: 'Keep your Session in Happier Cloud and return it to your list if it was archived.',
       title: 'Keep session in Happier Cloud',
+      fields: [{ path: 'sessionId', title: 'Session id', widget: 'text', required: true }],
+    },
+  },
+  {
+    id: SESSION_RETENTION_COPY_DELETE_ACTION_ID_V1,
+    title: 'Delete the Home’s copy of a conversation',
+    description: 'Delete what the Home stores of a conversation whose original is on your computer. The Session stays.',
+    confirmVerb: { key: 'common.delete', fallback: 'Delete' }, irreversible: true,
+    safety: 'danger',
+    sideEffectClass: 'danger', changesAccount: true,
+    approval: { result: 'none' },
+    placements: [],
+    executionPlacement: 'account',
+    sessionTarget: { field: 'sessionId', cardinality: 'one' },
+    // The App asks the computer for the original first. The Home can't, so an agent, token or plugin could delete the last copy.
+    requiredAuthority: 'present_user',
+    surfaces: UI_SURFACES,
+    serverTransport: { method: 'DELETE', path: SESSION_RETENTION_COPY_DELETE_PATH_V1 },
+    outputSchema: SessionRetentionCopyDeleteResultV1Schema,
+    inputSchema: SessionRetentionCopyDeleteInputV1Schema,
+    inputHints: {
+      title: 'Delete the Home’s copy',
       fields: [{ path: 'sessionId', title: 'Session id', widget: 'text', required: true }],
     },
   },

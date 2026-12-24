@@ -47,6 +47,14 @@ Agent-session browsing also powers the browse icon in the **Resume ID** field wh
 
 In released 0.2, when **Direct sessions** is enabled and the selected agent supports it, the new-session screen lets you choose **Happier** (Happier-managed from the start) or **Direct** (agent-backed from the start).
 
+## Delete the messages released 0.2 stored on your Home
+
+In released 0.2, a session started as **Direct**, or an agent conversation you took over, also stored messages on your Home. That can be only part of the conversation. After you move to 0.3 (development), a notice under the session list tells you once. Choose **Review** to see these sessions, archived ones included, and delete the copy of one or of all.
+
+- You can delete a copy only when Happier finds the whole conversation on its computer. If the computer is off, turn it on first. Happier compares everything you wrote. If any of it is only on your Home, for example because you used `/clear` in released 0.2, the copy stays. It also stays if a message was a slash command or only an attachment.
+- The session stays in your list and opens from the computer, so you can read it only while that computer is on and as long as the agent keeps the conversation. Claude Code deletes conversations after 30 days unless [you keep them longer](/agents/claude#local-session-retention-development-source).
+- People you shared the session with lose it, its public link stops working, schedules in the session are removed, and what it used no longer counts in your Usage totals. You can't undo this.
+
 ## Take over or import a direct session
 
 When you open a direct session, Happier may offer **Take over**. Available choices depend on the agent, session state, and whether Happier can verify that no other writer is still changing the session. If safety cannot be established, takeover stays unavailable and the session remains read-only—stop the external CLI when prompted and choose **Re-check** (there is no "take over anyway" override).

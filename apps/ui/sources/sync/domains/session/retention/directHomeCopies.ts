@@ -1,0 +1,225 @@
+import { buildSessionMessagesPath } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { readUnsupportedContentMeta } from '@happier-dev/session-core/messages';
+
+import { serverFetch } from '@/sync/http/client';
+import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { readExternalSessionLink, type ExternalSessionLink } from '@/sync/domains/session/external/readExternalSessionLink';
+import { ensureSessionMetadataInventoryForServerAccountScope } from '@/sync/domains/session/fetchSessionMetadataInventoryForServerAccountScope';
+import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { readSessionListRowsForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { storage } from '@/sync/domains/state/storage';
+import type { Session } from '@/sync/domains/state/storageTypes';
+import { runSessionMessagesPagePipeline } from '@/sync/engine/sessions/sessionMessagesPagePipeline';
+import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { machineExternalSessionTranscriptPage } from '@/sync/ops/machineExternalSessions';
+import { normalizeExternalSessionTranscriptMessages } from '@/sync/runtime/external/normalizeExternalSessionTranscriptMessages';
+import { runWithServerRequestAuthorityForServerAccountScope, type ServerAccountRequestAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
+import { readSessionSnapshotsForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
+
+/**
+ * A "Direct" Session brought from 0.2: its conversation belongs to the Agent on a computer, and 0.2 stored
+ * messages of it on the Home as well. 0.3 never makes this pair: a conversation that stays with the Agent is
+ * `machine_only` on the Home, and keeping one on the Home removes its link. One that was only opened has no rows.
+ */
+export function isDirectHomeCopy(row: SessionListRenderableSession): boolean {
+    return row.currentStorageState === 'hosted' && row.seq > 0
+        && row.metadata?.externalSessionV1 != null
+        && isSessionAccessOwner(row.access, row.accessLevel);
+}
+
+/** Every such Session of this Account, archived ones included, newest first. */
+export async function readDirectHomeCopies(account: ServerAccountScopeLifetime, signal: AbortSignal): Promise<readonly SessionListRenderableSession[]> {
+    await ensureSessionMetadataInventoryForServerAccountScope({ scope: account.scope, accountLifetime: account, signal });
+    const rows = readSessionListRowsForServerId(storage.getState().sessionListRowsByServerId, account.scope.serverId) ?? {};
+    return Object.values(rows).filter(isDirectHomeCopy).sort((left, right) => right.updatedAt - left.updatedAt);
+}
+
+/**
+ * `missing`: the computer didn't show the whole of what the Home holds, so the copy may be the only place for some of
+ * it. `unreachable`: it couldn't be asked.
+ */
+export type DirectOriginal = 'found' | 'missing' | 'unreachable';
+
+const sameLineEnds = (text: string) => text.replace(/\r\n?/g, '\n').trim();
+
+/** How far a computer's clock may run behind the Home's. */
+const CLOCK_DIFFERENCE_MS = 5 * 60_000;
+
+type ReadableSession = Pick<Session, 'id' | 'encryptionMode' | 'createdAt'>;
+/** What the person wrote, oldest first, and whether the Agent answered after the last of it. */
+type HomeConversation = Readonly<{ questions: readonly string[]; answered: boolean }>;
+type ComputerMessage = Readonly<{ role: 'user' | 'agent'; text: string }>;
+
+/** `null` when anything the person wrote in what the Home holds can't be read. */
+async function readHomeConversation(authority: ServerAccountRequestAuthority, session: ReadableSession, isCurrent: () => boolean): Promise<HomeConversation | null> {
+    const readRows = async (role: 'user' | 'agent', beforeSeq?: number, limit?: number) => {
+        const result = await runSessionMessagesPagePipeline({
+            sessionId: session.id,
+            sessionEncryptionMode: session.encryptionMode === 'plain' ? 'plain' : 'e2ee',
+            page: { direction: 'older', scope: 'main', beforeSeq, limit,
+                requestPath: buildSessionMessagesPath({ sessionId: session.id, scope: 'main', roles: [role], beforeSeq, limit }) },
+            purpose: 'older',
+            lifecyclePolicy: 'suppress',
+            getSessionEncryption: id => authority.context.encryption?.getSessionEncryption(id) ?? null,
+            sessionReceivedMessages: new Map(),
+            request: path => authority.request(path),
+            shouldContinue: isCurrent,
+            applyMessages: () => {},
+            // The words of a conversation never reach a log.
+            log: { log: () => {} },
+        });
+        return result.skippedSuperseded || result.skippedMissingSession ? null : result;
+    };
+    const pages: string[][] = [];
+    let lastQuestion = -1;
+    let lastAnswer = -1;
+    let beforeSeq: number | undefined;
+    for (;;) {
+        const rows = await readRows('user', beforeSeq);
+        if (!rows) return null;
+        const opened = new Map(rows.normalizedMessages.map(message => [message.id, message]));
+        const texts: string[] = [];
+        for (const row of [...rows.page.messages].sort((left, right) => left.seq - right.seq)) {
+            const message = opened.get(row.id);
+            if (!message || readUnsupportedContentMeta(message.meta)) return null;
+            if (message.role !== 'user') {
+                // 0.2 stored some of the person's messages, such as one with a picture, in another shape.
+                if (row.messageRole === 'user') return null;
+                // A row without a role may turn out to be the Agent's.
+                if (message.role === 'agent') lastAnswer = Math.max(lastAnswer, row.seq);
+                continue;
+            }
+            const text = sameLineEnds(message.content.text);
+            if (!text) return null;
+            texts.push(text);
+            lastQuestion = Math.max(lastQuestion, row.seq);
+        }
+        pages.unshift(texts);
+        if (!rows.page.hasMore) break;
+        const next = rows.page.nextBeforeSeq;
+        if (typeof next !== 'number' || next === beforeSeq) return null;
+        beforeSeq = next;
+    }
+    const newest = await readRows('agent', undefined, 1);
+    if (!newest) return null;
+    for (const row of newest.page.messages) if (row.messageRole === 'agent') lastAnswer = Math.max(lastAnswer, row.seq);
+    return { questions: pages.flat(), answered: lastAnswer > lastQuestion };
+}
+
+/**
+ * The Agent's own conversation, oldest first; `null` when it can't be read to its end. What the person wrote before
+ * the Session began isn't what the Home stored of it, even when the words are the same, so it is left out.
+ */
+async function readComputerConversation(account: ServerAccountScopeLifetime, session: ReadableSession, link: ExternalSessionLink,
+    signal: AbortSignal): Promise<readonly ComputerMessage[] | null> {
+    const { serverId, accountId } = account.scope;
+    const began = session.createdAt - CLOCK_DIFFERENCE_MS;
+    let direction: 'newer' | 'older' = 'newer';
+    let cursor: string | undefined;
+    const pages: ComputerMessage[][] = [];
+    for (;;) {
+        const page = await machineExternalSessionTranscriptPage({
+            machineId: link.machineId, agentId: link.agentId, remoteSessionId: link.remoteSessionId, source: link.source,
+            direction, ...(cursor === undefined ? {} : { cursor }),
+        }, { serverId, accountId, signal });
+        if (!page.ok) {
+            // Some Agents can only be read backwards from the end.
+            if (direction === 'older' || cursor !== undefined) return null;
+            direction = 'older';
+            continue;
+        }
+        // An opened message shows a neighbour's time when it has none of its own.
+        const ownTime = new Map(page.items.map(item => [item.id, item.createdAtMs]));
+        const messages = normalizeExternalSessionTranscriptMessages(page.items).flatMap((message): ComputerMessage[] => {
+            if (message.isSidechain) return [];
+            if (message.role === 'agent') return [{ role: 'agent', text: '' }];
+            return message.role === 'user' && (ownTime.get(message.id) ?? -Infinity) >= began
+                ? [{ role: 'user', text: sameLineEnds(message.content.text) }] : [];
+        });
+        if (direction === 'newer') pages.push(messages);
+        else pages.unshift(messages);
+        if (!page.hasMore) return pages.flat();
+        if (!page.nextCursor || page.nextCursor === cursor) return null;
+        cursor = page.nextCursor;
+    }
+}
+
+/**
+ * Whether each text the Home holds stands in the computer's conversation, in the same order, and an answer after the
+ * last one when the Home has one. Happier or the Agent may have put lines around a text, or sent two waiting messages
+ * as one; but it must fill whole lines, so that "ok" isn't found inside another word. Every text needs its own place:
+ * the same text twice is looked for twice.
+ */
+function holdsConversation(computer: readonly ComputerMessage[], home: HomeConversation): boolean {
+    let message = 0;
+    let from = 0;
+    const holdsQuestions = home.questions.every(text => {
+        for (; message < computer.length; message++, from = 0) {
+            const { role, text: written } = computer[message]!;
+            const at = role === 'user' ? `\n${written}\n`.indexOf(`\n${text}\n`, from) : -1;
+            if (at < 0) continue;
+            // The line break after this text can begin the next one.
+            from = at + text.length + 1;
+            return true;
+        }
+        return false;
+    });
+    return holdsQuestions && (!home.answered || computer.slice(message).some(({ role }) => role === 'agent'));
+}
+
+/**
+ * `found` only when everything the person wrote on the Home's side is in the linked conversation. In 0.2, `/clear` and
+ * `/resume` pointed a Session at another conversation while the Home kept what came before.
+ */
+async function readOriginal(account: ServerAccountScopeLifetime, authority: ServerAccountRequestAuthority, session: ReadableSession,
+    link: ExternalSessionLink, signal: AbortSignal): Promise<DirectOriginal> {
+    const machine = resolveServerScopedMachine(storage.getState(), account.scope.serverId, link.machineId);
+    if (machine && resolveMachineReachability(account.scope, machine) === 'unreachable') return 'unreachable';
+    const home = await readHomeConversation(authority, session, () => !signal.aborted && account.isCurrent()).catch(() => null);
+    if (!home?.questions.length) return 'missing';
+    try {
+        const computer = await readComputerConversation(account, session, link, signal);
+        return computer && holdsConversation(computer, home) ? 'found' : 'missing';
+    } catch {
+        return 'unreachable';
+    }
+}
+
+/**
+ * Asks each computer for the Agent's own conversation, through the reader that opens a linked one. One question at
+ * a time per computer; computers answer side by side.
+ */
+export async function findDirectOriginals(input: Readonly<{
+    account: ServerAccountScopeLifetime;
+    sessionIds: readonly string[];
+    signal: AbortSignal;
+    onResult: (sessionId: string, original: DirectOriginal) => void;
+}>): Promise<void> {
+    const { account, signal, onResult } = input;
+    const links = new Map<string, [ReadableSession, ExternalSessionLink][]>();
+    await runWithServerRequestAuthorityForServerAccountScope({
+        scope: account.scope, signal, activeRequest: (path, init) => serverFetch(path, init),
+    }, async authority => {
+        // A list row names the link without its folder; the owner's own record holds it.
+        const snapshots = await readSessionSnapshotsForAuthority({
+            authority, sessionIds: input.sessionIds, includeTurns: false, ownerMetadataOnly: true, signal, isCurrent: account.isCurrent,
+        });
+        for (const sessionId of input.sessionIds) {
+            const result = snapshots.get(sessionId);
+            const session = result?.ok ? result.snapshot.session : null;
+            const link = session ? readExternalSessionLink(readSessionOwnerMetadataView(session)) : null;
+            if (!session || !link) onResult(sessionId, 'missing');
+            else links.set(link.machineId, [...links.get(link.machineId) ?? [], [session, link]]);
+        }
+        await Promise.all([...links.values()].map(async sessions => {
+            for (const [session, link] of sessions) {
+                const original = await readOriginal(account, authority, session, link, signal);
+                if (signal.aborted || !account.isCurrent()) return;
+                onResult(session.id, original);
+            }
+        }));
+    });
+}

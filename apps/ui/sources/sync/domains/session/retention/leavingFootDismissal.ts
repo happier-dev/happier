@@ -1,7 +1,7 @@
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { createPersistentUiState, usePersistentUiStateValue } from '@/sync/domains/state/persistentUiState';
 
-type LeavingFootDismissal = Readonly<{ leavingThrough?: number; batchId?: string; policyStartsAt?: number }>;
+type LeavingFootDismissal = Readonly<{ leavingThrough?: number; batchId?: string; policyStartsAt?: number; homeCopies?: true }>;
 
 function parseLeavingFootDismissal(value: unknown): LeavingFootDismissal {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
@@ -10,6 +10,7 @@ function parseLeavingFootDismissal(value: unknown): LeavingFootDismissal {
         ...(typeof record.leavingThrough === 'number' ? { leavingThrough: record.leavingThrough } : {}),
         ...(typeof record.batchId === 'string' ? { batchId: record.batchId } : {}),
         ...(typeof record.policyStartsAt === 'number' ? { policyStartsAt: record.policyStartsAt } : {}),
+        ...(record.homeCopies === true ? { homeCopies: true as const } : {}),
     };
 }
 

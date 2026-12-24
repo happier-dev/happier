@@ -1252,6 +1252,7 @@ export const zhHans = {
     session_retention_leaving_list: "列出即将离开云端的会话",
     session_retention_leaving_dismiss: "隐藏会话即将离开云端的通知",
     session_retention_leaving_keep: "将会话保留在 Happier Cloud",
+    session_retention_copy_delete: "删除 Home 上的会话副本",
     session_retention_summary_get: "读取保留情况摘要",
     session_export: "导出会话",
     memory_decision_save: "保存决策",

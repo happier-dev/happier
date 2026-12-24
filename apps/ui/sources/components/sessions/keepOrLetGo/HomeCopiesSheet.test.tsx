@@ -1,0 +1,265 @@
+import 'fake-indexeddb/auto';
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
+import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+
+import { createMachineFixture, createPlainAccountEncryptionCurrentnessFixture, createPlainV2SessionRecordFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createCompactSessionListFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { Modal } from '@/modal';
+import { ModalProvider } from '@/modal/ModalProvider';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { readDirectHomeCopies } from '@/sync/domains/session/retention/directHomeCopies';
+import { storage } from '@/sync/domains/state/storage';
+
+import { showHomeCopiesSheet } from './HomeCopiesSheet';
+import { LeavingFoot } from './LeavingFoot';
+import { LeavingSessionsProvider } from './leavingSessionsView';
+
+vi.mock('socket.io-client', async (importOriginal) =>
+    (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
+
+/** When the Sessions were made on the Home. */
+const BEGAN = 1_760_000_000_000;
+const MINUTE = 60_000;
+
+/** A Session as the released 0.2 command line left it: one metadata document that names the Agent's own conversation. */
+function direct02(id: string, facts: Partial<V2SessionRecord> = {}): V2SessionRecord {
+    const { ownerMetadata: _owner, ...record } = createPlainV2SessionRecordFixture({ id, seq: 4 });
+    return { ...record, metadataLayoutVersion: 0, currentStorageState: 'hosted', createdAt: BEGAN, metadata: JSON.stringify({
+        path: '/home/mira/project', host: 'laptop', machineId: 'laptop-1', flavor: 'claude', claudeSessionId: `remote-${id}`,
+        summary: { text: `Title of ${id}`, updatedAt: 1 },
+        directSessionV1: { v: 1, providerId: 'claude', machineId: 'laptop-1', remoteSessionId: `remote-${id}`,
+            source: { kind: 'claudeConfig', configDir: null, projectId: null }, linkedAtMs: 1 },
+    }), ...facts } as V2SessionRecord;
+}
+
+let homeNumber = 0;
+let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
+let restoreActionLoader: (() => void) | undefined;
+let listed: V2SessionRecord[];
+let archived: V2SessionRecord[];
+let deleted: string[];
+/** What the computer answers for one conversation. */
+type Page = Readonly<{ remoteSessionId: string; direction: string; cursor?: string }>;
+let onComputer: (page: Page) => unknown;
+
+/** What the person wrote in the Session, as the Home holds it; the shapes on both sides are what released 0.2 and Claude Code wrote. */
+let onHome: Record<string, readonly unknown[]>;
+const ASKED = ['Please answer ONE', 'And again TWO'];
+type HomeRow = Readonly<{ messageRole: string | null; content: unknown }>;
+const asked = (text: unknown): HomeRow => ({ messageRole: 'user', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text }, meta: { sentFrom: 'cli', source: 'ui' } } } });
+const answered = (messageRole: 'agent' | null = 'agent'): HomeRow => ({ messageRole, content: { t: 'plain', v: { role: 'agent',
+    content: { type: 'acp', provider: 'claude', data: { type: 'message', message: 'Done.' } } } } });
+/** A text stands for the question and its answer. */
+const homeRows = (entries: readonly unknown[]) => entries
+    .flatMap(entry => entry && typeof entry === 'object' && 'messageRole' in entry ? [entry as HomeRow] : [asked(entry), answered()])
+    .map((row, index) => ({ ...row, id: `row-${index}`, seq: index + 1, localId: null, createdAt: index, updatedAt: index }));
+let itemNumber = 0;
+const item = (text: string, role = 'user', createdAtMs: number | null = BEGAN + MINUTE) => ({ id: `item-${++itemNumber}`, ...(createdAtMs === null ? {} : { createdAtMs }),
+    raw: role === 'user' ? { role, content: { type: 'text', text } }
+        : { role: 'agent', content: { type: 'output', data: { type: 'assistant', uuid: `item-${itemNumber}`, message: { role: 'assistant', content: [{ type: 'text', text }] } } } } });
+const page = (items: unknown[], older?: string) => ({ ok: true, items, hasMore: older !== undefined, ...(older ? { nextCursor: older } : {}) });
+
+beforeEach(async () => {
+    deleted = [];
+    listed = [direct02('there'), direct02('gone'), createPlainV2SessionRecordFixture({ id: 'ordinary', seq: 4 }),
+        // Only opened, never written to: the Home holds no message of it.
+        direct02('only-opened', { seq: 0 }),
+        direct02('stays-on-computer', { currentStorageState: 'machine_only' })];
+    archived = [direct02('archived', { archivedAt: 2 })];
+    onHome = {};
+    onComputer = ({ remoteSessionId }) => remoteSessionId === 'remote-gone'
+        ? { ok: false, errorCode: 'invalid_request', error: 'candidate_not_found' } : page(ASKED.flatMap(text => [item(text), item('Done.', 'agent')]));
+    installDisconnectedServerSocketBoundary(socket => {
+        configureConnectedServerSocketBoundary(socket);
+        vi.spyOn(socket, 'emitWithAck').mockImplementation(async (event, payload: unknown) => {
+            if (event !== SOCKET_RPC_EVENTS.CALL) return { v: 1, ok: true, admittedSessionIds: [] };
+            const call = payload as { method: string; params: Page };
+            return { ok: true, result: call.method.endsWith(`:${RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_PAGE}`)
+                ? onComputer(call.params) : { ok: false, errorCode: 'agent_unavailable', error: 'not asked here' } };
+        });
+    });
+    const now = Date.now();
+    const published = MachinePublishedRowV1Schema.parse({ id: 'laptop-1', storageMode: 'plain', seq: 0, createdAt: now, updatedAt: now,
+        active: true, activeAt: now, revokedAt: null, metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+        dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER });
+    restoreActionLoader = await installRealActionExecutorModuleLoader();
+    connection = await restoreServerAccountForTest({
+        serverUrl: `https://copies-${++homeNumber}.example.test`, accountId: 'account-a',
+        request: createCompactSessionListFetchBoundary(async (input, init) => {
+            const url = new URL(String(input), 'https://copies.example.test');
+            const path = url.pathname;
+            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+            if (path === '/v1/machines/read-batch' && init?.method === 'POST') {
+                return createMachineReadBatchResponseFixture(init.body, id => id === published.id ? published : null);
+            }
+            if (path === '/v1/machines/laptop-1') return Response.json({ machine: published });
+            if (path === '/v2/sessions/active') return Response.json({ sessions: [], nextCursor: null, hasNext: false });
+            if (path === '/v2/sessions') return Response.json({ sessions: listed, nextCursor: null, hasNext: false });
+            if (path === '/v2/sessions/archived') return Response.json({ sessions: archived, nextCursor: null, hasNext: false });
+            const copy = /^\/v2\/sessions\/([^/]+)\/retention\/copy$/.exec(path)?.[1];
+            if (copy && init?.method === 'DELETE') {
+                deleted.push(copy);
+                return Response.json({ success: true });
+            }
+            const messagesOf = /^\/v1\/sessions\/([^/]+)\/messages$/.exec(path)?.[1];
+            if (messagesOf) {
+                // The Home pages from the newest row back and keeps to the roles it is asked for.
+                const before = Number(url.searchParams.get('beforeSeq') ?? Infinity);
+                const roles = url.searchParams.get('roles')?.split(',');
+                const rows = homeRows(onHome[messagesOf] ?? ASKED).filter(row => row.seq < before
+                    && (!roles || roles.includes(row.messageRole ?? 'user'))).reverse();
+                if (url.searchParams.has('afterSeq')) return Response.json({ messages: rows.reverse(), hasMore: false });
+                return Response.json({ messages: rows.slice(0, 1), hasMore: rows.length > 1, nextBeforeSeq: rows.length > 1 ? rows[0]!.seq : null });
+            }
+            const held = [...listed, ...archived].find(record => path === `/v2/sessions/${record.id}`);
+            return held ? Response.json({ session: held }) : null;
+        }),
+    });
+    storage.setState({ machineListByServerId: { [getActiveServerSnapshot().serverId]: [createMachineFixture({
+        id: 'laptop-1', activeAt: now, updatedAt: now,
+    })] } });
+});
+
+afterEach(async () => {
+    await standardCleanup();
+    await connection?.dispose();
+    restoreActionLoader?.();
+});
+
+async function renderFoot() {
+    const account = captureActiveServerAccountScopeLifetime();
+    if (!account) throw new Error('The test Account is not connected');
+    // The Session list reads these rows in the product.
+    await act(async () => { await readDirectHomeCopies(account, new AbortController().signal); });
+    return renderScreen(<ModalProvider><LeavingSessionsProvider enabled><LeavingFoot /></LeavingSessionsProvider></ModalProvider>);
+}
+
+it('tells once about the copies from 0.2, and deletes only one whose conversation is on its computer', async () => {
+    const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+    const screen = await renderFoot();
+    await vi.waitFor(() => expect(screen.findByTestId('home-copies-foot')).not.toBeNull());
+
+    await act(async () => { showHomeCopiesSheet(); });
+    await vi.waitFor(() => expect(screen.findByTestId('home-copies-delete-there')).not.toBeNull());
+    await vi.waitFor(() => expect(screen.findByTestId('home-copies-delete-archived')).not.toBeNull());
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Couldn’t find all of it on'));
+    // The only copy, an ordinary Session and one the Home holds nothing of are never offered.
+    expect(screen.findByTestId('home-copies-delete-gone')).toBeNull();
+    expect(screen.findByTestId('home-copies-row-ordinary')).toBeNull();
+    expect(screen.findByTestId('home-copies-row-stays-on-computer')).toBeNull();
+    expect(screen.findByTestId('home-copies-row-only-opened')).toBeNull();
+    expect(deleted).toEqual([]);
+
+    await screen.pressByTestIdAsync('home-copies-delete-all');
+    await vi.waitFor(() => expect([...deleted].sort()).toEqual(['archived', 'there']));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(confirm.mock.calls[0]?.[0]).toBe('Delete 2 copies?');
+    // Only the copy that has to stay is left, so there is nothing more to ask.
+    await vi.waitFor(() => expect(screen.findByTestId('home-copies-done')).not.toBeNull());
+    await screen.pressByTestIdAsync('home-copies-done');
+    await vi.waitFor(() => expect(screen.findByTestId('home-copies-foot')).toBeNull());
+});
+
+it('offers nothing to delete while the computer cannot be asked, and stays away once dismissed', async () => {
+    onComputer = () => { throw new Error('The computer is off'); };
+    const screen = await renderFoot();
+    await act(async () => { showHomeCopiesSheet(); });
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('can’t be reached'));
+    expect(screen.findByTestId('home-copies-delete-there')).toBeNull();
+
+    // Turned on again: the sheet asks once more, without being closed.
+    onComputer = () => page(ASKED.flatMap(text => [item(text), item('Done.', 'agent')]));
+    await screen.pressByTestIdAsync('home-copies-retry');
+    await vi.waitFor(() => expect(screen.findByTestId('home-copies-delete-there')).not.toBeNull());
+
+    await screen.pressByTestIdAsync('home-copies-foot-dismiss');
+    await vi.waitFor(() => expect(screen.findByTestId('home-copies-foot')).toBeNull());
+    await screen.unmount();
+    const again = await renderFoot();
+    expect(again.findByTestId('home-copies-foot')).toBeNull();
+});
+
+it('offers a copy only where everything the person wrote is in the conversation the Session is linked to', async () => {
+    const [ONE, TWO] = ASKED as [string, string];
+    const cases: Record<string, Readonly<{ home?: readonly unknown[]; computer: readonly (string | ReturnType<typeof item>)[]; deletable: boolean }>> = {
+        whole: { computer: ASKED, deletable: true },
+        // Taken over: the conversation began days before the Session, and the Home holds only what came after.
+        'taken-over': { home: [TWO], computer: [item(ONE, 'user', BEGAN - 9_000 * MINUTE), item('Done.', 'agent', BEGAN - 9_000 * MINUTE), TWO], deletable: true },
+        // Taken over, and the Home was given the old part too: written before the Session, so it isn't proven.
+        'taken-over-with-the-old-part': { computer: [item(ONE, 'user', BEGAN - 9_000 * MINUTE), item('Done.', 'agent', BEGAN - 9_000 * MINUTE), TWO], deletable: false },
+        // The computer's clock runs a little behind.
+        'clock-behind': { computer: ASKED.flatMap(text => [item(text, 'user', BEGAN - 2 * MINUTE), item('Done.', 'agent', BEGAN - 2 * MINUTE)]), deletable: true },
+        undated: { computer: ASKED.flatMap(text => [item(text, 'user', null), item('Done.', 'agent', null)]), deletable: false },
+        // `/clear` began a new conversation and the Session was linked to that one; the Home kept both parts.
+        cleared: { computer: [TWO], deletable: false },
+        // The first question was stopped before any answer, then `/clear`, then the same words again.
+        'cleared-before-answer': { home: [ONE, ONE], computer: [ONE], deletable: false },
+        // `/resume` picked an older conversation and went on there.
+        resumed: { computer: ['Something from last week', TWO], deletable: false },
+        // Begun with "hi"; the older conversation picked with `/resume` has a "hi" as well.
+        'resumed-same-words': { home: ['hi', TWO], computer: [item('hi', 'user', BEGAN - 9_000 * MINUTE), item('Done.', 'agent', BEGAN - 9_000 * MINUTE), TWO], deletable: false },
+        // The last answer is on the Home only, with and without a role on its row.
+        'last-answer-cut': { computer: [ONE, item(TWO)], deletable: false },
+        'last-answer-cut-no-role': { home: [ONE, asked(TWO), answered(null)], computer: [ONE, item(TWO)], deletable: false },
+        // Stopped before any answer: there is none to miss.
+        'never-answered': { home: [ONE, asked(TWO)], computer: [ONE, item(TWO)], deletable: true },
+        // Typed in the terminal with a picture: 0.2 stored the person's words in the shape of the Agent's output.
+        'text-and-picture': { home: [ONE, { messageRole: 'user', content: { t: 'plain', v: { role: 'agent', content: { type: 'output', data: { type: 'user', uuid: 'picture',
+            message: { role: 'user', content: [{ type: 'text', text: 'What is this?' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } }] } } } } } }, TWO],
+        computer: [ONE, TWO], deletable: false },
+        'cut-at-the-end': { computer: [ONE], deletable: false },
+        'other-order': { computer: [TWO, ONE], deletable: false },
+        // Lines put around the text, other line ends, and two waiting messages sent as one.
+        wrapped: { home: ['First line\r\nsecond line ', TWO], computer: [`<note>\nfrom the phone\n</note>\nFirst line\nsecond line\n${TWO}`], deletable: true },
+        'only-inside-a-word': { home: ['ok'], computer: ['Have a look at the book, ok?'], deletable: false },
+        'slash-command': { home: [ONE, '/compact'], computer: [ONE, '<command-name>/compact</command-name>'], deletable: false },
+        'only-an-attachment': { home: [ONE, ''], computer: [ONE, '[Image]'], deletable: false },
+        // Neither side can say what this was, so the two marks for it must not count as the same text.
+        unreadable: { home: [ONE, { no: 'text' }], computer: [ONE, '[Unparsed user message]'], deletable: false },
+        // An Agent that can only be read backwards from the end.
+        backwards: { computer: ASKED, deletable: true },
+    };
+    listed = Object.keys(cases).map(id => direct02(id));
+    archived = [];
+    onHome = Object.fromEntries(Object.entries(cases).flatMap(([id, { home }]) => home ? [[id, home]] : []));
+    onComputer = ({ remoteSessionId, direction, cursor }) => {
+        const id = remoteSessionId.replace('remote-', '');
+        const items = cases[id]!.computer.flatMap(entry => typeof entry === 'string' ? [item(entry), item('Done.', 'agent')] : [entry]);
+        if (id === 'backwards') return direction === 'newer' ? { ok: false, errorCode: 'agent_unavailable', error: 'unsupported' }
+            : cursor ? page(items.slice(0, 2)) : page(items.slice(2), 'older-page');
+        // One item a page, from the beginning.
+        const at = Number(cursor ?? 0);
+        return page([items[at]], at + 1 < items.length ? String(at + 1) : undefined);
+    };
+    const screen = await renderFoot();
+    await act(async () => { showHomeCopiesSheet(); });
+    await vi.waitFor(() => expect(screen.findByTestId('home-copies-delete-all')?.props.disabled).toBe(false));
+    const offered = Object.keys(cases).filter(id => screen.findByTestId(`home-copies-delete-${id}`));
+    expect(offered).toEqual(Object.keys(cases).filter(id => cases[id]!.deletable));
+});
+
+it('names the Session it deletes, and asks its computer once more before it does', async () => {
+    const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+    const screen = await renderFoot();
+    await act(async () => { showHomeCopiesSheet(); });
+    await vi.waitFor(() => expect(screen.findByTestId('home-copies-delete-there')).not.toBeNull());
+
+    // The Agent cleared it away while the sheet stood open.
+    onComputer = () => ({ ok: false, errorCode: 'invalid_request', error: 'candidate_not_found' });
+    await screen.pressByTestIdAsync('home-copies-delete-there');
+    await vi.waitFor(() => expect(screen.findByTestId('home-copies-delete-there')).toBeNull());
+    expect(confirm.mock.calls[0]?.[0]).toContain('Title of there');
+    expect(deleted).toEqual([]);
+});

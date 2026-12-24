@@ -48,6 +48,7 @@ export const APP_ICON_LIST_ACTION_ID_V1 = 'app.icon.list' as const;
 export const APP_ICON_SET_ACTION_ID_V1 = 'app.icon.set' as const;
 export const SESSION_RETENTION_LEAVING_DISMISS_ACTION_ID_V1 = 'session.retention.leaving.dismiss' as const;
 export const SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1 = 'session.retention.leaving.keep' as const;
+export const SESSION_RETENTION_COPY_DELETE_ACTION_ID_V1 = 'session.retention.copy.delete' as const;
 export const SESSION_RETENTION_SUMMARY_GET_ACTION_ID_V1 = 'session.retention.summary.get' as const;
 import {
   ACCOUNT_MACHINE_DRIVE_REACH_GET_ACTION_ID_V1,
@@ -784,6 +785,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'session.retention.leaving.list',
     SESSION_RETENTION_LEAVING_DISMISS_ACTION_ID_V1,
     SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1,
+    SESSION_RETENTION_COPY_DELETE_ACTION_ID_V1,
     SESSION_RETENTION_SUMMARY_GET_ACTION_ID_V1,
     'session.export',
   ],

@@ -15,19 +15,22 @@ import { HAPPIER_TERMS_OF_SALE_URL } from '@/constants/legalUrls';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
+import { useHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { useServerFeaturesRuntimeSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
 import { useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { isDirectHomeCopy } from '@/sync/domains/session/retention/directHomeCopies';
 import { readLeavingSessionPolicy, useLeavingSessionsValue, type LeavingSessionsEntry } from '@/sync/domains/session/retention/leavingSessionsResource';
-import { useLeavingFootDismissal } from '@/sync/domains/session/retention/leavingFootDismissal';
+import { useLeavingFootDismissal, writeLeavingFootDismissal } from '@/sync/domains/session/retention/leavingFootDismissal';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { useMachineListForServerSelection } from '@/sync/store/hooks';
+import { useMachineListForServerSelection, useSessionListRowsByServerId, type SessionListRowChanges } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
 
 import { formatLeavingDate } from './keepOrLetGoCopy';
+import { showHomeCopiesSheet } from './HomeCopiesSheet';
 import { dismissLeavingNotice } from './keepOrLetGoActions';
 import { showKeepOrLetGoSheet } from './KeepOrLetGoSheet';
 import { useLeavingSessionsView } from './leavingSessionsView';
@@ -117,6 +120,44 @@ function LocalHistoryLeavingFoot({ serverId }: Readonly<{ serverId: string }>) {
     );
 }
 
+type SessionRowsByServerId = ReturnType<typeof useSessionListRowsByServerId>;
+
+/** Whether any listed Session has a copy 0.2 left. After the first look, only changed rows are read again. */
+function createHomeCopySelector() {
+    let known = new Set<string>();
+    return (rowsByServerId: SessionRowsByServerId, changes: SessionListRowChanges | null): boolean => {
+        const next = changes ? new Set(known) : new Set<string>();
+        for (const rows of Object.values(rowsByServerId)) {
+            for (const id of changes ? changes.sessionIds : Object.keys(rows)) {
+                const row = rows[id];
+                if (row && isDirectHomeCopy(row)) next.add(id);
+                else next.delete(id);
+            }
+        }
+        known = next;
+        return known.size > 0;
+    };
+}
+
+/** Told once, to a person who comes from 0.2: their "Direct" Sessions also have a copy on this Home. */
+function HomeCopiesFoot({ serverId }: Readonly<{ serverId: string }>) {
+    const [selectHasCopies] = React.useState(createHomeCopySelector);
+    const hasCopies = useSessionListRowsByServerId([serverId], selectHasCopies);
+    const home = useHomeSentenceLabel(getServerProfileById(serverId));
+    if (!hasCopies) return <LocalHistoryLeavingFoot serverId={serverId} />;
+    return (
+        <FootArrival testID="home-copies-foot" style={stylesheet.well}>
+            <View style={stylesheet.text}>
+                <Text style={stylesheet.detail}>{t('keepOrLetGo.homeCopies.foot', { home })}</Text>
+            </View>
+            <RoundButton size="small" display="inverted" title={t('keepOrLetGo.review')}
+                onPress={showHomeCopiesSheet} testID="home-copies-foot-review" />
+            <IconButton variant="plain" iconName="x" size={24} accessibilityLabel={t('keepOrLetGo.dismiss')}
+                onPress={() => writeLeavingFootDismissal(serverId, { homeCopies: true })} testID="home-copies-foot-dismiss" />
+        </FootArrival>
+    );
+}
+
 export const LeavingFoot = React.memo(function LeavingFoot() {
     const styles = stylesheet;
     const view = useLeavingSessionsView();
@@ -198,7 +239,7 @@ export const LeavingFoot = React.memo(function LeavingFoot() {
         );
     }
 
-    return <LocalHistoryLeavingFoot serverId={serverId} />;
+    return dismissal?.homeCopies ? <LocalHistoryLeavingFoot serverId={serverId} /> : <HomeCopiesFoot serverId={serverId} />;
 });
 
 function renderMachineFoot(count: number | null, machineName: string | null, onReview?: () => void, onRetry?: () => void) {

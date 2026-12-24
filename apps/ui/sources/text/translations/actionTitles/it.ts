@@ -1252,6 +1252,7 @@ export const it = {
     session_retention_leaving_list: "Elenca le sessioni che stanno per essere rimosse",
     session_retention_leaving_dismiss: "Chiudi l’avviso di rimozione",
     session_retention_leaving_keep: "Conserva la sessione su Happier Cloud",
+    session_retention_copy_delete: "Elimina la copia della sessione sul Home",
     session_retention_summary_get: "Visualizza il riepilogo di conservazione",
     session_export: "Esporta le sessioni",
     memory_decision_save: "Salva una decisione",

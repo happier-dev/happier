@@ -1252,6 +1252,7 @@ export const de = {
     session_retention_leaving_list: "Cloud-Sessions mit ablaufender Aufbewahrung auflisten",
     session_retention_leaving_dismiss: "Hinweis zur ablaufenden Aufbewahrung ausblenden",
     session_retention_leaving_keep: "Session in Happier Cloud behalten",
+    session_retention_copy_delete: "Kopie einer Session auf dem Home löschen",
     session_retention_summary_get: "Übersicht zur Aufbewahrung abrufen",
     session_export: "Sessions exportieren",
     memory_decision_save: "Entscheidung speichern",

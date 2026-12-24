@@ -1252,6 +1252,7 @@ export const ca = {
     session_retention_leaving_list: "Llista les sessions que sortiran de Happier Cloud",
     session_retention_leaving_dismiss: "Descarta l’avís de sortida",
     session_retention_leaving_keep: "Mantén la sessió a Happier Cloud",
+    session_retention_copy_delete: "Suprimeix la còpia de la sessió al Home",
     session_retention_summary_get: "Consulta el resum de retenció",
     session_export: "Exporta les sessions",
     memory_decision_save: "Desa una decisió",
