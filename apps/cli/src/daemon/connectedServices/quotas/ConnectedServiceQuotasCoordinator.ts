@@ -175,7 +175,7 @@ import {
   resolveQualifiedConnectedAccountServiceForIngressServiceId,
 } from '@/plugins/projection/registry/connectedAccountPurposeCompatibility';
 
-/** `cannot_check`: this account has no usage reading, so nobody can say before the reset. */
+/** `cannot_check`: this account gives no usage reading, so nobody can say before the reset. `unavailable`: ask again. */
 export type ConnectedServiceAccountLimitAnswer = 'ready' | 'waiting' | 'unavailable' | 'cannot_check' | 'reconnect_required';
 
 const PLUGIN_USAGE_UNAVAILABLE = 'plugin_connected_account_usage_unavailable';
@@ -822,7 +822,7 @@ export class ConnectedServiceQuotasCoordinator {
     QualifiedConnectedAccountQuotaRuntime | null;
   private readonly qualifiedHealth: Pick<ConnectedServiceRefreshCoordinator,
     'prepareScheduledQualifiedHealth' | 'retainScheduledQualifiedHealthAccounts'>
-    & Partial<Pick<ConnectedServiceRefreshCoordinator, 'refreshQualifiedConnectedAccountCredentialForRequestAuth'>> | null;
+    & Partial<Pick<ConnectedServiceRefreshCoordinator, 'refreshQualifiedCredential'>> | null;
   private readonly runtimeAccountIdentities: RuntimeAccountIdentityIndex;
   private readonly failureStateByBindingKey = new Map<string, FailureState>();
   private readonly readAccountSettings: () => unknown;
@@ -924,7 +924,7 @@ export class ConnectedServiceQuotasCoordinator {
     readAccountSettings?: () => unknown;
     qualifiedHealth?: Pick<ConnectedServiceRefreshCoordinator,
       'prepareScheduledQualifiedHealth' | 'retainScheduledQualifiedHealthAccounts'>
-      & Partial<Pick<ConnectedServiceRefreshCoordinator, 'refreshQualifiedConnectedAccountCredentialForRequestAuth'>> | null;
+      & Partial<Pick<ConnectedServiceRefreshCoordinator, 'refreshQualifiedCredential'>> | null;
   }>) {
     this.api = params.api;
     this.qualifiedHealth = params.qualifiedHealth ?? null;
@@ -3541,19 +3541,21 @@ export class ConnectedServiceQuotasCoordinator {
     providerLimitId: string | null;
   }>): Promise<ConnectedServiceAccountLimitAnswer> {
     const runtime = this.qualifiedConnectedAccountRuntime;
-    const readProfile = async () => (await runtime!.listAccounts!({ service: input.account.service }))
-      .find(candidate => candidate.ref.accountId === input.account.accountId
-        && matchesQualifiedService(candidate.ref.service, input.account.service));
-    if (!runtime?.listAccounts) return 'cannot_check';
+    if (!runtime?.listAccounts) return 'unavailable';
     let storage: QuotaAccountStorage | undefined;
+    const refresh: { status?: Awaited<ReturnType<ConnectedServiceRefreshCoordinator['refreshQualifiedCredential']>>['status'] } = {};
     try {
-      const profile = await readProfile();
+      const profile = (await runtime.listAccounts({ service: input.account.service }))
+        .find(candidate => candidate.ref.accountId === input.account.accountId
+          && matchesQualifiedService(candidate.ref.service, input.account.service));
       if (!profile) return 'unavailable';
       if (!isConnectedServiceCredentialHealthStatusUsable(profile.status)) return 'reconnect_required';
       const accountStatus = await this.resolveQualifiedAccountStatusConsent(profile);
-      if (!accountStatus.consented || !this.shouldRunQualifiedQuotaOperation(profile, 'quota_poll')) return 'cannot_check';
+      if (!accountStatus.consented) return 'cannot_check';
+      if (!this.shouldRunQualifiedQuotaOperation(profile, 'quota_poll')) return 'unavailable';
       storage = await this.admitAccountStorage();
-      const reading = await this.invokeQualifiedAccountQuota({ profile, storage, accountStatus });
+      const reading = await this.invokeQualifiedAccountQuota({ profile, storage, accountStatus,
+        onUnauthorizedRefresh: status => { refresh.status = status; } });
       if (!reading?.basis.isCurrent()) return 'unavailable';
       if (!reading.result) return 'cannot_check';
       const snapshot = normalizeAcquiredProviderAccountUsageSnapshot(buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota({
@@ -3569,10 +3571,11 @@ export class ConnectedServiceQuotasCoordinator {
       }
       return readQuotaLimitState(snapshot.meters, input.providerLimitId) ?? 'cannot_check';
     } catch (error) {
-      if (!isRecord(error) || error.status !== 401) return 'unavailable';
-      // The one refresh is spent. Only a refresh that failed for now leaves the sign-in open.
-      const status = (await readProfile().catch(() => null))?.status;
-      return status === 'connected' || status === 'needs_reauth' ? 'reconnect_required' : 'unavailable';
+      // The sign-in may work and only lack permission to read usage.
+      if (isRecord(error) && error.status === 403) return 'cannot_check';
+      // A 401 is a refused sign-in only once the refresh owner could settle that sign-in.
+      return isRecord(error) && error.status === 401 && refresh.status !== undefined && refresh.status !== 'refresh_failed'
+        ? 'reconnect_required' : 'unavailable';
     } finally {
       storage?.recoveryReader.dispose();
     }
@@ -4274,6 +4277,7 @@ export class ConnectedServiceQuotasCoordinator {
     fetchTimeoutMs?: number | null;
     scheduledHealth?: Readonly<{ work: ScheduledQualifiedAccountHealth; dispatched(): void }>;
     stageDaySummaries?: (recordId: string, throughMs: number) => void;
+    onUnauthorizedRefresh?: (status: Awaited<ReturnType<ConnectedServiceRefreshCoordinator['refreshQualifiedCredential']>>['status']) => void;
   }>) {
     const runtime = this.qualifiedConnectedAccountRuntime;
     if (!runtime) return null;
@@ -4323,11 +4327,13 @@ export class ConnectedServiceQuotasCoordinator {
         recoverUnauthorized: async signal => {
           signal?.throwIfAborted();
           if (!admittedBasis?.credentialRevision || !admittedBasis.isCurrent()
-            || !this.qualifiedHealth?.refreshQualifiedConnectedAccountCredentialForRequestAuth) return false;
-          return this.qualifiedHealth.refreshQualifiedConnectedAccountCredentialForRequestAuth({
+            || !this.qualifiedHealth?.refreshQualifiedCredential) return false;
+          const { status } = await this.qualifiedHealth.refreshQualifiedCredential({
             account: input.profile.ref, expectedCredentialRevision: admittedBasis.credentialRevision,
             ...(signal ? { signal } : {}),
           });
+          input.onUnauthorizedRefresh?.(status);
+          return status === 'refreshed';
         },
         assertProviderCallAllowed: () => {
           if (!isDeferredByBackoff()) {

@@ -150,6 +150,7 @@ describe('readAgentControllerWorkspaceSupport', () => {
 });
 
 describe('readAgentSessionUsageLimitRecoveryOperations', () => {
+    const serviceId = 'happier.agent.claude/claude-subscription';
     it('exposes the exact recovery kinds for the matching Agent and Session activity', () => {
         const read = (agentId: string) => readCurrentProjectedAgentCapabilities({
             projection: projection as any,
@@ -176,6 +177,21 @@ describe('readAgentSessionUsageLimitRecoveryOperations', () => {
                 agentRuntimeCapabilitiesV1: { sessionCapabilities: { usageLimitRecovery: { checkNow: 'unsupported' } } },
             },
         })).toEqual(['checkNow']);
+    });
+
+    it.each([
+        ['one connected account waits', {}, ['checkNow']],
+        ['the wait has ended', { status: 'cancelled' }, []],
+        ['no daemon owns the wait', { runtimeAuthRecoveryAttemptId: undefined }, []],
+        ['a pool recovers by itself', { selectedAuth: { kind: 'group', serviceId, groupId: 'team', profileId: 'work' } }, []],
+    ])('offers Check now without an Agent declaration only while one account can be asked: %s', (_name, wait, operations) => {
+        expect(readAgentSessionUsageLimitRecoveryOperations({
+            agentId: 'claude', sessionActive: false,
+            currentAgentCapabilities: readCurrentProjectedAgentCapabilities({ projection: projection as any, agentId: 'claude' }),
+            metadata: { sessionUsageLimitRecoveryV1: { v: 1, status: 'waiting', resumePromptMode: 'standard',
+                issueFingerprint: 'usage-limit:claude:turn', armedAtMs: 1, runtimeAuthRecoveryAttemptId: 'attempt', resetAtMs: 5, nextCheckAtMs: 5,
+                attemptCount: 0, maxAttempts: 0, lastProbeError: null, selectedAuth: { kind: 'profile', serviceId, profileId: 'work' }, ...wait } },
+        })).toEqual(operations);
     });
 
     it('offers a declared reset-credit spend only where the opened Session publishes support', () => {

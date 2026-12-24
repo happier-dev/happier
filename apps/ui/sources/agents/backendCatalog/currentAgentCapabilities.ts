@@ -25,6 +25,10 @@ import {
     type AgentSessionCapabilityKey,
 } from '@happier-dev/agents';
 import type { SessionRollbackMode } from '@happier-dev/protocol/sessions/rollback';
+import {
+    isPendingUsageLimitRecoveryStatus,
+    readSessionUsageLimitRecoveryFromMetadata,
+} from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 
 export type CurrentProjectedAgentSessionOpenOperation = NonNullable<
     PluginAgentCapabilitiesV2['sessions']
@@ -198,8 +202,18 @@ function readLifecycleAgentId(query: Pick<AgentLifecycleCapabilityQuery, 'agentI
 
 const NO_USAGE_LIMIT_RECOVERY_OPERATIONS: readonly CurrentProjectedAgentUsageLimitRecoveryOperation[] = Object.freeze([]);
 
-/** The exact declaration is authoritative for executable recovery operations. */
+/** The Agent's exact declaration, plus Check now while the daemon waits for one connected account, which it asks for every Agent. */
 export function readAgentSessionUsageLimitRecoveryOperations(
+    query: Omit<AgentLifecycleCapabilityQuery, 'capability'> & Readonly<{ sessionActive: boolean }>,
+): readonly CurrentProjectedAgentUsageLimitRecoveryOperation[] {
+    const declared = readDeclaredUsageLimitRecoveryOperations(query);
+    const wait = readSessionUsageLimitRecoveryFromMetadata(query.metadata);
+    return !declared.includes('checkNow') && wait?.runtimeAuthRecoveryAttemptId && wait.selectedAuth.kind === 'profile'
+        && isPendingUsageLimitRecoveryStatus(wait.status)
+        ? [...declared, 'checkNow'] : declared;
+}
+
+function readDeclaredUsageLimitRecoveryOperations(
     query: Omit<AgentLifecycleCapabilityQuery, 'capability'> & Readonly<{ sessionActive: boolean }>,
 ): readonly CurrentProjectedAgentUsageLimitRecoveryOperation[] {
     const agentId = readLifecycleAgentId(query);

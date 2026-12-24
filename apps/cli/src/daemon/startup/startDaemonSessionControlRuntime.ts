@@ -9822,7 +9822,7 @@ export async function startDaemonSessionControlRuntime(
                 ...(probeRequired ? { checkAccount: async () => await (accountContext
                   ? accountContext.connectedServiceQuotasCoordinator : params.getConnectedServiceQuotasCoordinator('account_limit_check'))
                   ?.checkAccountLimit({ account: { service, accountId: profileId },
-                    providerLimitId: intent.classification.providerLimitId ?? null }) ?? 'cannot_check' } : {}),
+                    providerLimitId: intent.classification.providerLimitId ?? null }) ?? 'unavailable' } : {}),
                 resolveResumePromptMode: () => resolveContinuationResumePromptMode({
                   serviceId: intent.serviceId,
                   groupId: intent.groupId,

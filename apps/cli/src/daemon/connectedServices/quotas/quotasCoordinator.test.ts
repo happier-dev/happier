@@ -1575,14 +1575,21 @@ it('moves a pool on after a used-up limit when its service has no usage reader',
 });
 
 it.each([
-  { name: 'free again', limits: [{ id: 'five_hour', used: 10, remaining: 90 }, { id: 'weekly', used: 100, remaining: 0 }], answer: 'ready' },
+  { name: 'free again', limits: [{ id: 'five_hour', used: 10, remaining: 90 }, { id: 'weekly', used: 90, remaining: 10 }], answer: 'ready' },
+  { name: 'free while another limit is used up', limits: [{ id: 'five_hour', used: 10, remaining: 90 }, { id: 'weekly', used: 100, remaining: 0 }], answer: 'waiting' },
+  { name: 'free while only one model is used up', limits: [{ id: 'five_hour', used: 10, remaining: 90 },
+    { id: 'weekly_model', used: 100, remaining: 0, modelId: 'some-model' }], answer: 'ready' },
   { name: 'used up', limits: [{ id: 'five_hour', used: 100, remaining: 0 }, { id: 'weekly', used: 10, remaining: 90 }], answer: 'waiting' },
   { name: 'another limit used up', limits: [{ id: 'weekly', used: 100, remaining: 0 }], answer: 'waiting' },
   { name: 'no limits reported', limits: [], answer: 'cannot_check' },
   { name: 'no usage reader', withoutQuotaReader: true, answer: 'cannot_check' },
   { name: 'a temporary failure', failure: { status: 503 }, answer: 'unavailable' },
-  { name: 'a refused sign-in', failure: { status: 401 }, answer: 'reconnect_required' },
-  { name: 'a refused sign-in whose refresh failed for now', failure: { status: 401 }, after: 'refresh_failed_retryable', answer: 'unavailable' },
+  { name: 'a sign-in without permission to read usage', failure: { status: 403 }, answer: 'cannot_check' },
+  { name: 'a sign-in the refresh finds refused', failure: { status: 401 }, refresh: 'reconnect_required', answer: 'reconnect_required' },
+  { name: 'a sign-in refused although the refresh had nothing to renew', failure: { status: 401 }, refresh: 'unchanged', answer: 'reconnect_required' },
+  { name: 'a sign-in refused again after its refresh', failure: { status: 401 }, refresh: 'refreshed', asked: 2, answer: 'reconnect_required' },
+  { name: 'a sign-in somebody else renews right now', failure: { status: 401 }, refresh: 'refresh_failed', answer: 'unavailable' },
+  { name: 'a refused token nothing could refresh', failure: { status: 401 }, answer: 'unavailable' },
   { name: 'a sign-in known as refused', before: 'needs_reauth', answer: 'reconnect_required' },
 ] as const)('answers whether an account limit still holds: $name', async scenario => {
   const now = 1_000_000;
@@ -1597,7 +1604,7 @@ it.each([
     ...('withoutQuotaReader' in scenario ? { withoutQuotaReader: true as const } : {}),
     ...('failure' in scenario ? { nativeFailure: scenario.failure } : {}),
   });
-  let lists = 0;
+  const refreshed = 'refresh' in scenario ? scenario.refresh : null;
   const coordinator = createQuotaCoordinatorFixture({
     api: { getAccountEncryptionMode: async () => 'plain', getConnectedServiceQuotaSnapshotSealed: async () => null,
       getConnectedServiceCredentialSealed: async () => null } satisfies QuotaApi,
@@ -1605,13 +1612,29 @@ it.each([
     accountUsageStore: createProviderAccountUsageStore(),
     qualifiedConnectedAccountRuntime: { resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner: fixture.owner,
       listScheduledAccounts: async () => [profile],
-      listAccounts: async () => [lists++ > 0 && 'after' in scenario ? { ...profile, status: scenario.after } : profile],
+      listAccounts: async () => [profile],
       readQuota: async () => null, writeProviderAccountUsage: async () => ({ success: true }) },
+    ...(refreshed ? { qualifiedHealth: {
+      prepareScheduledQualifiedHealth: () => null, retainScheduledQualifiedHealthAccounts() {},
+      refreshQualifiedCredential: async ({ expectedCredentialRevision }) => refreshed === 'refreshed' || refreshed === 'unchanged'
+        ? { status: refreshed, credentialRevision: expectedCredentialRevision, metadata: { scopes: [] } } : { status: refreshed },
+    } } : {}),
   });
   onTestFinished(() => coordinator.disposeInBandQuotaPersistence());
   await expect(coordinator.checkAccountLimit({ account: profile.ref, providerLimitId: 'five_hour' })).resolves.toBe(scenario.answer);
   expect(await readFile(fixture.marker, 'utf8').catch(() => '')).toBe(
-    'before' in scenario || 'withoutQuotaReader' in scenario ? '' : 'work\n');
+    'before' in scenario || 'withoutQuotaReader' in scenario ? '' : 'work\n'.repeat('asked' in scenario ? scenario.asked : 1));
+});
+
+it('keeps an account limit open while this computer cannot list its accounts yet', async () => {
+  const account = { service: { pluginId: 'example.limit-check', localId: 'account' }, accountId: 'work' };
+  const coordinator = createQuotaCoordinatorFixture({
+    api: { getAccountEncryptionMode: async () => 'plain', getConnectedServiceQuotaSnapshotSealed: async () => null,
+      getConnectedServiceCredentialSealed: async () => null } satisfies QuotaApi,
+    credentials: { token: 'quota-token', encryption: null }, now: () => 1_000_000, randomBytes: length => new Uint8Array(length),
+  });
+  onTestFinished(() => coordinator.disposeInBandQuotaPersistence());
+  await expect(coordinator.checkAccountLimit({ account, providerLimitId: null })).resolves.toBe('unavailable');
 });
 
 it('carries the qualified provider Retry-After through current-member observation to the recovery timer', async () => {

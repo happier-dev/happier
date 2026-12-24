@@ -678,11 +678,14 @@ the timer, so a token refresh in between doesn't end it.
 `ConnectedServiceQuotasCoordinator.checkAccountLimit` answers with a fresh usage
 reading, for every Agent, and only while the Session's latest failed turn still
 waits and the Session isn't archived. Before the reset the wait continues only when
-the limit is free; while it is used up, or after a temporary error, it keeps its
-reset time, or asks again after the unknown-reset backoff. An account without a
-usage reading can't be checked: with a reset time the check says so and the wait
-goes on at the reset; without one the next backoff check tries the turn once. A
-refused sign-in ends the wait with the reconnect answer.
+that limit and the account's other limits are free. A limit of one model counts only
+when it stopped the turn. While a limit is used up, after a temporary error, or while
+the daemon can't read accounts yet, the wait keeps its reset time, or asks again
+after the unknown-reset backoff. Some accounts give no usage reading, or their
+sign-in isn't allowed to read usage: their wait goes on at the reset, and without a
+reset time the next backoff check tries the turn once. The wait ends with the
+reconnect answer only when the refresh owner settled the refused sign-in; a refresh
+that failed for now, or that another process holds, leaves it waiting.
 
 After local daemon-state publication, runtime-auth recovery re-arms persisted
 deadlines and initial in-band attempts restored from a previous process. Initial

@@ -1821,7 +1821,8 @@ export class ConnectedServiceRefreshCoordinator {
     };
   }
 
-  private async refreshQualifiedCredential(input: Readonly<{
+  /** Renews one account's sign-in and says why it couldn't; `refresh_failed` leaves the sign-in open. */
+  async refreshQualifiedCredential(input: Readonly<{
     account: QualifiedConnectedAccountRef;
     expectedCredentialRevision: ConnectedServiceCredentialRevisionV1;
     signal?: AbortSignal;

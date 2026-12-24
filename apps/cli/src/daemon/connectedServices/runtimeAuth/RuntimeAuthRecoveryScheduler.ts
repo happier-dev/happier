@@ -1146,10 +1146,6 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
           if (probeRequired && asRecord(result)?.status === 'not_ready') {
             return keepAccountWait();
           }
-          if (probeRequired && asRecord(result)?.status === 'cannot_check') {
-            return { ...keepAccountWait(), wakeResult: { status: 'waiting',
-              errorCode: 'session_usage_limit_recovery_control_provider_unsupported' } };
-          }
           if (probeRequired && asRecord(result)?.status === 'reconnect_required') {
             const errorCode = CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired;
             return { status: 'terminal' as const, lastError: errorCode, intent: { ...intent, terminalReason: errorCode },

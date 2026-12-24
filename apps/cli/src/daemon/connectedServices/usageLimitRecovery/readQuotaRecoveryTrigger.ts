@@ -1,6 +1,6 @@
 import { normalizeBundledAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
 import type { ConnectedServiceQuotaMeterV1, ProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol';
-import { isConnectedServiceQuotaCreditMeter } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
+import { isConnectedServiceQuotaCreditMeter, isConnectedServiceQuotaMeterApplicableToModel } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
 import { isConnectedServiceQuotaObservationFresh } from '@happier-dev/protocol/connect/quotaObservationTime';
 
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
@@ -11,18 +11,19 @@ function allowanceMeters(meters: readonly ConnectedServiceQuotaMeterV1[]) {
     meter.applicable && (meter.limitCategory === 'usage_limit' || meter.limitCategory === 'rate_limit'));
 }
 
-/** Whether a fresh reading shows the limit that stopped the work as free. Null: the reading doesn't tell. */
+/** Whether a fresh reading lets the work go on: the limit that stopped it and every limit of the whole account are free. Null: it doesn't tell. */
 export function readQuotaLimitState(
   meters: readonly ConnectedServiceQuotaMeterV1[],
   providerLimitId: string | null,
 ): 'ready' | 'waiting' | null {
-  const known = (candidates: readonly ConnectedServiceQuotaMeterV1[]) => allowanceMeters(
-    candidates.filter(meter => !isConnectedServiceQuotaCreditMeter(meter)),
-  ).filter(meter => meter.reliable && meter.remainingPct !== null);
-  const named = providerLimitId === null ? [] : known(meters)
-    .filter(meter => meter.providerLimitId === providerLimitId || meter.meterId === providerLimitId);
-  // A limit of one model says nothing about an unnamed account limit.
-  const relevant = named.length > 0 ? named : known(meters.filter(meter => !meter.modelId));
+  const isNamed = (meter: ConnectedServiceQuotaMeterV1) => providerLimitId !== null
+    && (meter.providerLimitId === providerLimitId || meter.meterId === providerLimitId);
+  const hasNamed = meters.some(isNamed);
+  // The model isn't known here: a limit of some models counts when it stopped the work, or when nothing named one.
+  const relevant = allowanceMeters(meters.filter(meter => !isConnectedServiceQuotaCreditMeter(meter) && (isNamed(meter)
+    || (isConnectedServiceQuotaMeterApplicableToModel(meter, { modelId: null, modelFamily: null })
+      && !(hasNamed && meter.modelFamilies?.length)))))
+    .filter(meter => meter.reliable && meter.remainingPct !== null);
   if (relevant.length === 0) return null;
   return relevant.some(meter => meter.remainingPct! <= 0) ? 'waiting' : 'ready';
 }

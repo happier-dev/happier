@@ -114,37 +114,27 @@ describe('checkRuntimeAuthUsageLimitRecovery', () => {
     }
   });
 
-  it.each([
-    ['cannot be checked', 'cannot_check', { errorCode: 'session_usage_limit_recovery_control_provider_unsupported' }, 'waiting'],
-    ['needs a new sign-in', 'reconnect_required', { errorCode: 'connected_service_credential_reconnect_required',
-      uxDiagnostic: { code: 'connected_service_credential_reconnect_required', profileId: 'work',
-        suggestedActions: expect.arrayContaining(['reconnect_profile']) } }, 'cancelled'],
-  ] as const)('says so when the account %s before its reset', async (_name, answer, refusal, settled) => {
-    const sessionId = 'unanswered-account-session';
-    const serviceId = 'happier.agent.claude/claude-subscription';
-    let nowMs = 1_000;
+  it('ends the wait and asks for a new sign-in when the account refuses its sign-in before the reset', async () => {
+    const sessionId = 'refused-account-session';
     const scheduler = new RuntimeAuthRecoveryScheduler({
-      nowMs: () => nowMs,
+      nowMs: () => 1_000,
       recover: async () => ({ status: 'recovery_superseded', reason: 'source_tuple_mismatch' }),
-      continueAfterUsageLimitReset: async (_intent, { probeRequired }) => ({ status: probeRequired ? answer : 'continuation_enqueued' }),
+      continueAfterUsageLimitReset: async () => ({ status: 'reconnect_required' }),
     });
     try {
-      const attempt = await scheduler.beginClassifiedFailure({ reportId: 'unanswered-account-report', sessionId, switchesThisTurn: 0,
-        classification: { kind: 'usage_limit', limitCategory: 'usage_limit', serviceId, profileId: 'work', groupId: null,
-          resetsAtMs: 5_000, retryAfterMs: null, quotaScope: 'account', providerLimitId: 'five_hour',
+      const attempt = await scheduler.beginClassifiedFailure({ reportId: 'refused-account-report', sessionId, switchesThisTurn: 0,
+        classification: { kind: 'usage_limit', limitCategory: 'usage_limit', serviceId: 'happier.agent.claude/claude-subscription',
+          profileId: 'work', groupId: null, resetsAtMs: 5_000, retryAfterMs: null, quotaScope: 'account', providerLimitId: 'five_hour',
           action: null, planType: null, rateLimits: null, source: 'structured_provider_error' } });
       const result = await checkRuntimeAuthUsageLimitRecovery({ scheduler, sessionId, attemptId: attempt.attemptId! });
-      expect(normalizeSessionUsageLimitRecoveryOperationResultV1(result, { sessionId })).toMatchObject({ ok: false, ...refusal });
-      const kept = scheduler.readForSession(sessionId)[0]!;
-      expect(kept).toMatchObject({ attemptId: attempt.attemptId, status: settled });
-      if (answer === 'reconnect_required') {
-        expect(kept.pendingVisibleEvents).toContainEqual(expect.objectContaining({ transition: 'terminal',
-          transcriptEvent: expect.objectContaining({ diagnostic: expect.objectContaining({ code: 'connected_service_credential_reconnect_required' }) }) }));
-        return;
-      }
-      nowMs = 5_000;
-      await scheduler.wake({ sessionId, reason: 'timer' });
-      expect(scheduler.readForSession(sessionId)[0]).toMatchObject({ attemptId: attempt.attemptId, status: 'resumed_awaiting_proof' });
+      expect(normalizeSessionUsageLimitRecoveryOperationResultV1(result, { sessionId })).toMatchObject({
+        ok: false, errorCode: 'connected_service_credential_reconnect_required',
+        uxDiagnostic: { code: 'connected_service_credential_reconnect_required', profileId: 'work',
+          suggestedActions: expect.arrayContaining(['reconnect_profile']) } });
+      const ended = scheduler.readForSession(sessionId)[0]!;
+      expect(ended).toMatchObject({ attemptId: attempt.attemptId, status: 'cancelled' });
+      expect(ended.pendingVisibleEvents).toContainEqual(expect.objectContaining({ transition: 'terminal',
+        transcriptEvent: expect.objectContaining({ diagnostic: expect.objectContaining({ code: 'connected_service_credential_reconnect_required' }) }) }));
     } finally {
       scheduler.dispose();
     }

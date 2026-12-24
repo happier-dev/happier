@@ -20,7 +20,7 @@ import type { ConnectedServiceRuntimeBindingIdentity } from '../runtimeRegistry/
 import type { ConnectedServiceAccountLimitAnswer } from '../quotas/ConnectedServiceQuotasCoordinator';
 
 export type UsageLimitContinuationResult = Readonly<{
-  status: 'continued' | 'suppressed' | 'disabled' | 'superseded' | 'not_ready' | 'cannot_check' | 'reconnect_required';
+  status: 'continued' | 'suppressed' | 'disabled' | 'superseded' | 'not_ready' | 'reconnect_required';
 }>;
 
 export async function continueAccountQualifiedSessionAfterUsageLimitReset(input: Readonly<{
@@ -29,7 +29,7 @@ export async function continueAccountQualifiedSessionAfterUsageLimitReset(input:
   readAccount: () => Promise<Readonly<{ providerAccountId: string | null; providerOrganizationId?: string | null; requiresProviderOrganizationId?: boolean; credentialRevision: string | null }> | null>;
   readActiveBinding: () => ConnectedServiceRuntimeBindingIdentity | undefined;
 }>): Promise<Readonly<{
-  status: 'continuation_enqueued' | 'continuation_cancelled' | 'recovery_superseded' | 'not_ready' | 'cannot_check' | 'reconnect_required';
+  status: 'continuation_enqueued' | 'continuation_cancelled' | 'recovery_superseded' | 'not_ready' | 'reconnect_required';
   credentialRevision?: string | null;
 }>> {
   let admittedCredentialRevision: string | null = null;
@@ -45,7 +45,7 @@ export async function continueAccountQualifiedSessionAfterUsageLimitReset(input:
       return true;
     },
   });
-  if (result.status === 'not_ready' || result.status === 'cannot_check' || result.status === 'reconnect_required') {
+  if (result.status === 'not_ready' || result.status === 'reconnect_required') {
     return { status: result.status };
   }
   if (result.status !== 'continued') {
@@ -129,9 +129,8 @@ export async function continueSessionAfterUsageLimitReset(input: Readonly<{
   if (input.checkAccount) {
     const answer = await input.checkAccount();
     if (answer === 'reconnect_required') return { status: answer };
-    if (answer === 'waiting' || answer === 'unavailable') return { status: 'not_ready' };
-    // Without a reset time, trying is the only answer there can be.
-    if (answer === 'cannot_check' && dueAtMs !== null) return { status: answer };
+    // Without a reading the reset time decides; without a reset time, trying is the only answer there can be.
+    if (answer !== 'ready' && (answer !== 'cannot_check' || dueAtMs !== null)) return { status: 'not_ready' };
   } else if (input.readiness !== 'provider_ready' && (dueAtMs === null || input.nowMs < dueAtMs)) return { status: 'not_ready' };
   // The wait may outlive a policy change. A failed policy read remains retryable
   // through the recovery scheduler rather than silently enabling continuation.
