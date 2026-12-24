@@ -126,6 +126,11 @@ const stylesheet = StyleSheet.create((theme) => ({
         minWidth: 0,
     },
     // The Details tab's Board line sits on the views strip's own inset.
+    // Drawn over the grid's cards, so it lines up with their edges.
+    editor: {
+        paddingHorizontal: GRID_GAP,
+        paddingTop: GRID_GAP,
+    },
     viewsLine: {
         paddingHorizontal: theme.space.s12,
         paddingTop: theme.space.s4,
@@ -152,16 +157,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         gap: theme.space.s8,
         paddingHorizontal: GRID_GAP,
         paddingTop: GRID_GAP,
-    },
-    freshnessSlot: {
-        height: 0,
-        zIndex: 1,
-    },
-    freshnessFloat: {
-        position: 'absolute',
-        top: 0,
-        left: 0,
-        right: 0,
     },
     freshness: {
         ...Typography.variant('meta'),
@@ -794,13 +789,26 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
     const headerIconColor = theme.colors.text.secondary;
     // The same line serves the pane header (sidebar, phone) and, in the Details tab, which has no pane
     // header, the left of the views row (lab cwidgets WB).
-    const boardLine = React.useMemo<PaneHeaderLine | null>(() => (!snapshotPresent ? null : {
+    // Offline and stale are explained there too, in place of the counts: nothing moves when that arrives
+    // or leaves, and it never covers a card's title and menu.
+    const retainedFreshness = snapshot ? resolveSessionBoardRetainedFreshness(snapshot) : null;
+    const boardLine = React.useMemo<PaneHeaderLine | null>(() => (!snapshotPresent ? null : retainedFreshness ? {
+        leading: (
+            <SurfaceFreshnessLine
+                testID={`${testID}-freshness`}
+                presentation="inline"
+                reason={t(retainedFreshness === 'offline' ? 'sessionBoard.board.offline' : 'sessionBoard.board.stale')}
+                tone={retainedFreshness === 'offline' ? 'warning' : 'neutral'}
+            />
+        ),
+        segments: [],
+    } : {
         leading: <Icon name="users" size={13} color={headerIconColor} />,
         segments: [
             t('sessionBoard.sidebar.sharedWithEveryone'),
             ...(widgetCount === null ? [] : [t('sessionBoard.sidebar.widgetCount', { count: widgetCount })]),
         ],
-    }), [headerIconColor, snapshotPresent, widgetCount]);
+    }), [headerIconColor, retainedFreshness, snapshotPresent, testID, widgetCount]);
     const headerLine = headerHost ? boardLine : null;
     const inlineLine = props.host === 'details' || props.host === 'focusedDetails' ? boardLine : null;
     // The views strip draws itself only for several views or a lone view being renamed; the line takes its place otherwise.
@@ -858,14 +866,9 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
             ? () => { void controller.run({ kind: 'item.prepareEncryption' }); }
             : undefined} />;
 
-    // Offline and stale are explained, never faked: the last content the person
-    // loaded stays on screen and the freshness line says why it may be behind.
     // Nothing retained is never a stale line over an empty body (pane-states): it is a state card.
     const hasRetainedContent = snapshot.itemsById.size > 0;
     const offline = snapshot.reachability === 'offline';
-    const retainedFreshness = resolveSessionBoardRetainedFreshness(snapshot);
-    const freshnessLabel = retainedFreshness === 'offline' ? t('sessionBoard.board.offline')
-        : retainedFreshness === 'stale' ? t('sessionBoard.board.stale') : null;
     const offlineEmptyCard = offline && !hasRetainedContent ? (
         <SurfaceStateCard
             testID={`${testID}-offline`}
@@ -1319,19 +1322,6 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
                     {controller.announcement}
                 </Text>
             ) : null}
-            {freshnessLabel ? (
-                // A zero-height slot at the body's top edge: the line floats over it, so the cards never
-                // move when it arrives or leaves ("healthy state is quiet; nothing moves").
-                <View style={styles.freshnessSlot} pointerEvents="box-none">
-                    <View style={styles.freshnessFloat} pointerEvents="box-none">
-                        <SurfaceFreshnessLine
-                            testID={`${testID}-freshness`}
-                            reason={freshnessLabel}
-                            tone={offline ? 'warning' : 'neutral'}
-                        />
-                    </View>
-                </View>
-            ) : null}
             {layoutCard ?? offlineEmptyCard ?? (
 
                 <PluginUiScrollActivityProvider tracker={widgetViewport}>
@@ -1381,7 +1371,7 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
                             placeholder={t('sessionBoard.mobile.searchPlaceholder')}
                         />
                     ) : null}
-                    {props.editor}
+                    {props.editor ? <View style={styles.editor}>{props.editor}</View> : null}
                     {/*
                       * An open editor or picker owns the interaction layer of an
                       * EMPTY Board: its invitation controls are not simultaneously

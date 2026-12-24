@@ -269,6 +269,8 @@ describe('SessionBoardSurface', () => {
         const populated = snapshot({ layout: POPULATED, items: [{ itemId: 'note-1', item: note('Plan') }] });
         const screen = await renderScreen(<Harness snapshot={{ ...populated, freshness: 'stale' }} />);
         expect(screen.findByTestId('session-board-freshness-text')?.props.children).toBe(t('sessionBoard.board.stale'));
+        // It takes the place of the Board's own line: over the cards it would hide their titles and menus.
+        expect(screen.findByTestId('session-board-line')?.findAllByProps({ testID: 'session-board-freshness-text' }).length).toBeGreaterThan(0);
         expect(screen.findHostByTestId('session-board-item-note-1')).not.toBeNull();
     });
 
