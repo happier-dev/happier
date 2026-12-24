@@ -176,6 +176,7 @@ function ContinuityField(props: Readonly<{
             selectedId={props.selectedId}
             items={props.items}
             onSelect={props.onSelect}
+            matchTriggerWidth={false}
             itemTrigger={{ title: props.title, itemProps: { testID: props.testIDPrefix } }}
         />
     );
