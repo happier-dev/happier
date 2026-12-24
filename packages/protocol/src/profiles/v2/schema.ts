@@ -39,6 +39,12 @@ export {
 export const SESSION_PRESET_BODY_VERSION = 3;
 export const MAX_SESSION_PRESET_NAME_LENGTH = 100;
 
+/** The name a copied Preset takes when its own is in use: "Name (2)", within the name's limit. */
+export function numberSessionPresetName(name: string, copy: number): string {
+  const suffix = ` (${copy})`;
+  return name.slice(0, MAX_SESSION_PRESET_NAME_LENGTH - suffix.length).trimEnd() + suffix;
+}
+
 export const LaunchProfileV2Schema = lazyZodSchema(() => z.safeExtend(SessionSetupBodyV1Schema, {
   v: z.literal(SESSION_PRESET_BODY_VERSION),
   id: LaunchProfileIdV2Schema,

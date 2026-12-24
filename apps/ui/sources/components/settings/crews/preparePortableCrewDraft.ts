@@ -1,6 +1,6 @@
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { materializePortableCrewV1, type PortableCrewV1 } from '@happier-dev/protocol/artifacts/portableCrewV1';
-import { MAX_SESSION_PRESET_NAME_LENGTH, type LaunchProfileV2 } from '@happier-dev/protocol/profiles/v2/schema';
+import { numberSessionPresetName, type LaunchProfileV2 } from '@happier-dev/protocol/profiles/v2/schema';
 import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/profiles/profileActionsV1';
 import type { RoleArtifactV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
@@ -95,8 +95,7 @@ export function preparePortableCrewDraft(
             if (!result.ok) return result;
             const saved = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.create'].parse(result.result);
             if (saved.status === 'invalid' && saved.reason === 'duplicate-name') {
-                const suffix = ` (${copy})`;
-                profile = { ...source, name: source.name.slice(0, MAX_SESSION_PRESET_NAME_LENGTH - suffix.length).trimEnd() + suffix };
+                profile = { ...source, name: numberSessionPresetName(source.name, copy) };
                 continue;
             }
             if (saved.status !== 'updated') return failure(saved.status === 'conflict' ? 'currentness_conflict' : saved.reason);

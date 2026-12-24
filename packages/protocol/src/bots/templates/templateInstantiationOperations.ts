@@ -19,6 +19,7 @@ import { admitSessionSpawnNewTargetedAuthoringInputV2, SessionSpawnNewMachineAct
 import { needsEnrolledSessionProjectFilesOpenV1, sessionProjectFilesOpenChildrenV1 } from '../../sessions/creation/sessionProjectFilesOpenV1.js';
 import { readBotTemplateInstance, type BotTemplateInstance } from './templateInstanceV1.js';
 import { projectBotTemplateArtifactHeaderV1 } from './botTemplateV1.js';
+import { numberSessionPresetName } from '../../profiles/v2/schema.js';
 import { BotTemplateInstantiateInputV1Schema, type BotTemplatePreviewResultV1, type BotTemplatePetOutcomeV1,
   type BotTemplateSavedSetupV1 } from './botTemplateActionsV1.js';
 import type { BotTemplateOperationPortV1 } from './botTemplateOperations.js';
@@ -138,7 +139,7 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
         ? sessionProjectFilesOpenChildrenV1(spawnInput) : []),
       ...(selectedPet ? [{ action: PET_IMPORT_ACTION_ID_V1, role: 'template_pet', input: projectNativeJsonValueForTransport({ source: selectedPet.source }) }] : []),
       { action: 'roles.create', role: 'template_role', input: projectNativeJsonValueForTransport(roleInput) },
-      { action: 'launch_profiles.create', role: 'template_preset', input: projectNativeJsonValueForTransport(presetInput) },
+      { action: 'launch_profiles.create', role: 'template_preset' },
       { action: 'roles.get', role: 'template_role_recovery', input: roleAddress },
       { action: 'launch_profiles.read', role: 'template_preset_recovery', input: presetAddress },
       ...content.memoryRules.map(rule => ({ action: 'memory.remember' as const, role: `memory:${rule.key}` })),
@@ -187,15 +188,20 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
             role = { roleId: existing.roleId, revision: existing.revision };
           }
           if (role.roleId !== roleInput.roleId) return fail('invalid_action_output');
-          const savedPreset = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.create'].parse(
-            await invoke('launch_profiles.create', 'template_preset', presetInput));
+          const createPreset = async (name: string) => PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.create'].parse(
+            await invoke('launch_profiles.create', 'template_preset', { ...presetInput, profile: { ...presetInput.profile, name } }));
+          let savedPreset = await createPreset(presetInput.profile.name);
+          // Each Bot keeps its own Preset, so another one from the same template takes the next free name.
+          for (let copy = 2; savedPreset.status === 'invalid' && savedPreset.reason === 'duplicate-name'; copy += 1) {
+            savedPreset = await createPreset(numberSessionPresetName(presetInput.profile.name, copy));
+          }
           let preset: { id: string; revision: number };
           if (savedPreset.status === 'conflict') {
             const existing = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.read'].parse(
               await invoke('launch_profiles.read', 'template_preset_recovery', presetAddress));
             if (existing.status !== 'present') return fail(existing.status === 'conflict' ? 'currentness_conflict' : existing.reason);
             if (!('record' in existing) || existing.location.kind !== 'account_row' || existing.record.definition.kind !== 'inline'
-              || !sameStrictJsonValue(existing.record.definition.profile, presetInput.profile, { omitUndefinedObjectMembers: true })) return fail('currentness_conflict');
+              || !sameStrictJsonValue({ ...existing.record.definition.profile, name: presetInput.profile.name }, presetInput.profile, { omitUndefinedObjectMembers: true })) return fail('currentness_conflict');
             preset = { id: existing.record.id, revision: existing.revision };
           } else {
             if (savedPreset.status !== 'updated') return fail(savedPreset.reason);

@@ -90,6 +90,7 @@ function fixture(carried = false, operations = false, observeCommit = false, fai
   let births = 0;
   let launches = 0;
   let refuseNextBirth = false;
+  let losePresetAnswer = false;
   let spawnContext: ActionExecutorContext | undefined;
   let birthInput: unknown;
   let admittedWorkflows: SessionInitialTriggerAdmissionV1[] = [];
@@ -161,6 +162,7 @@ function fixture(carried = false, operations = false, observeCommit = false, fai
         if (deletedRevision !== undefined) return { status: 'conflict', id: record.id, revision: deletedRevision };
         presetRows.set(record.id, { record, revision: 1 });
         events.push('preset-created');
+        if (losePresetAnswer) { losePresetAnswer = false; throw new Error('The answer was lost'); }
         return { status: 'updated', id: record.id, revision: 1 };
       },
       deleteRecord: async ({ id, expectedRevision }) => {
@@ -323,7 +325,7 @@ function fixture(carried = false, operations = false, observeCommit = false, fai
     executor.execute('roles.delete', { roleId, expectedRevision }, executionContextFor(false, undefined, 'delete-copy-role'));
   const removeSavedPreset = (id: string, expectedRevision: number) => executor.execute('launch_profiles.delete',
     { id, expectedRevision }, executionContextFor(false, undefined, 'delete-copy-preset'));
-  return { run, removeSavedRole, removeSavedPreset, refuseNextBirth: () => { refuseNextBirth = true; },
+  return { run, removeSavedRole, removeSavedPreset, refuseNextBirth: () => { refuseNextBirth = true; }, losePresetAnswer: () => { losePresetAnswer = true; },
     prepare: () => execute.prepareInstantiation({ input: actionInput, context: executionContextFor(),
     invokeChild: child => {
       if (typeof child.action !== 'string') throw new Error('Unexpected contributed preparation');
@@ -423,6 +425,25 @@ describe('template instantiation through ordinary creation', () => {
     expect(f.presetRows.size).toBe(1);
     expect(f.events.filter(event => event === 'role-created' || event === 'preset-created'))
       .toEqual(['role-created', 'preset-created']);
+  });
+
+  it.each(['birth refused', 'Preset answer lost'] as const)('numbers the Preset of another Bot started from the same template, and rejoins that Bot by its own Preset (%s)', async (stop) => {
+    const f = fixture();
+    await f.run();
+    const [first] = [...f.presetRows.values()];
+    const again = { ...f.input, creation: { ...f.input.creation, creationKey: 'template-copy-2' } };
+    // The first attempt stops after its Preset is saved, so the retry below meets that Preset.
+    if (stop === 'birth refused') f.refuseNextBirth();
+    else f.losePresetAnswer();
+    expect(await f.run(true, false, again, 'second-bot')).toMatchObject({ ok: false });
+    const names = () => [...f.presetRows.values()].map(row => row.record.definition.kind === 'inline' ? row.record.definition.profile.name : null);
+    const name = release.content.startsAs.preset.name;
+    expect(names()).toEqual([name, `${name} (2)`]);
+    const retry = await f.run(true, false, again, 'second-bot-retry');
+    expect(retry, JSON.stringify(retry)).toMatchObject({ ok: true });
+    expect(names()).toEqual([name, `${name} (2)`]);
+    expect(readRecord(f.birthInput()).profileId).toBe([...f.presetRows.keys()][1]);
+    expect(readRecord(f.birthInput()).profileId).not.toBe(first?.record.id);
   });
 
   it.each([undefined, 'authored-copy-key'])('keeps an agent Copy creation identity through approval and replay (%s)', async creationKey => {
