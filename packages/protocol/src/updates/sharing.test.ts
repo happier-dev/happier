@@ -24,6 +24,11 @@ describe('updates sharing', () => {
     expect(EphemeralUpdateSchema.safeParse({ ...hint, prompt: 'private' }).success).toBe(false);
     expect(EphemeralUpdateSchema.safeParse({ ...hint, target: { ...hint.target, bearer: 'private' } }).success).toBe(false);
   });
+  it('accepts only a content-free wake for another person’s waiting Session', () => {
+    const wake = { type: 'session-follow-receiver-changed', machineId: 'machine', sessionId: 'session' };
+    expect(EphemeralUpdateSchema.parse(wake)).toEqual(wake);
+    expect(EphemeralUpdateSchema.safeParse({ ...wake, text: 'private' }).success).toBe(false);
+  });
   it('validates private Artifact revision metadata separately from public content updates', () => {
     const update = { t: 'update-artifact', artifactId: 'artifact', body: { value: 'AQIDBA==', version: 2 } };
     expect(UpdateBodySchema.safeParse({ ...update, provenance: 'AQIDBA==', provenanceDataEncryptionKey: 'AQIDBA==' }).success).toBe(true);

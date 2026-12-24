@@ -1,4 +1,5 @@
 import { z } from '../../zodRuntimePolicy.js';
+import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { SessionIdSchema } from '../idsV1.js';
 
 /**
@@ -22,6 +23,17 @@ export function readSessionFollowReceiverChangeV1(change: Readonly<{ kind: strin
   const sessionId = SessionIdSchema.safeParse(change.entityId.slice(SESSION_FOLLOW_RECEIVER_CHANGE_PREFIX_V1.length));
   return sessionId.success ? sessionId.data : null;
 }
+
+/**
+ * Tells one computer that a Session on it has something waiting, when the Session belongs to someone
+ * other than the computer's owner. It may be lost: the computer asks again whenever it connects.
+ */
+export const SessionFollowReceiverWakeV1Schema = lazyZodSchema(() => z.strictObject({
+  type: z.literal('session-follow-receiver-changed'),
+  machineId: z.string().check(z.minLength(1)),
+  sessionId: z.string().check(z.minLength(1)),
+}));
+export type SessionFollowReceiverWakeV1 = z.infer<typeof SessionFollowReceiverWakeV1Schema>;
 
 /**
  * A Session-scoped Follow change. The V1 consumer reloads the complete exact-Home

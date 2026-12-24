@@ -24,6 +24,7 @@ import { UsageSourcesInvalidationV1Schema } from '../usage/usageSources.js';
 import { SessionStoredMessageContentSchema } from '../sessions/messages/sessionStoredMessageContent.js';
 import { PrimaryTurnStatusV1Schema, SessionRuntimeIssueV1Schema } from '../sessions/control/runtimeIssueV1.js';
 import { ExecutionRunIdSchema, TurnIdSchema } from '../sessions/idsV1.js';
+import { SessionFollowReceiverWakeV1Schema } from '../sessions/follow/changes.js';
 import { SessionFollowStalledOccurrenceV1Schema } from '../sessions/follow/sessionFollowSourceOccurrenceV1.js';
 import {
   ActionOperationRevisionEphemeralV1Schema,
@@ -480,6 +481,7 @@ export const EphemeralUpdateSchema = lazyZodSchema(() => z.union([z.discriminate
   ScmDiffSummaryResultUpdateEphemeralSchema,
   SessionMessageReplyPendingHintV1Schema,
   PendingActivationRequestedEphemeralV1Schema,
+  SessionFollowReceiverWakeV1Schema,
   // Hottest live event first: delta ticks stream at the live cadence (~25Hz per active segment).
   z.looseObject({
     type: z.literal('transcript-stream-segment-delta'),

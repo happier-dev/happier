@@ -448,7 +448,7 @@ import {
     publishMachineOperationProtocolCapabilitiesOnSocket,
 } from '@/api/machine/publishMachineOperationProtocolCapabilities';
 import { publishSessionFollowWakeInvalidation, publishSessionWorkflowOriginInvalidation } from '@/agent/runtime/session/follow/sessionFollowWakeSignal';
-import { readSessionFollowReceiverChangeV1 } from '@happier-dev/protocol/sessions/follow/changes';
+import { readSessionFollowReceiverChangeV1, SessionFollowReceiverWakeV1Schema } from '@happier-dev/protocol/sessions/follow/changes';
 import { readMachineOwnerConflictFromSocketError, type MachineOwnerConflictDetails } from '@/api/machine/machineOwnerConflict';
 import { readAccountSettingsVersionFromHint } from '@/settings/accountSettings/accountSettingsVersion';
 import { buildInstallationProofForMachine } from '@/daemon/identity/proof';
@@ -729,7 +729,9 @@ function readSocketConnectErrorDiagnostic(error: unknown): Readonly<{
 }
 
 type SessionFollowSourceInvalidation = Readonly<{ full: boolean; workflowRunIds: readonly string[]; discussionIds?: readonly string[];
-    receiverSessionIds?: readonly string[]; continuityReset?: true; replayedReceivers?: true; receiversCaughtUp?: true; receiverContinuityLost?: true }>;
+    receiverSessionIds?: readonly string[];
+    /** The named receivers belong to someone other than this computer's owner. */
+    requesterOnly?: true; continuityReset?: true; replayedReceivers?: true; receiversCaughtUp?: true; receiverContinuityLost?: true }>;
 type SessionFollowRulesChangedListener = (change?: SessionFollowSourceInvalidation,
     discussionAudience?: HostEventAccountAudience) => void | Promise<void>;
 
@@ -7372,6 +7374,14 @@ export class ApiMachineClient {
                 for (const listener of this.restrictedSessionBirthPublishedListeners) {
                     listener(birth.data.sessionId);
                 }
+                return;
+            }
+            const receiver = SessionFollowReceiverWakeV1Schema.safeParse(raw);
+            if (receiver.success) {
+                if (receiver.data.machineId !== this.machine.id) return;
+                void this.notifySessionFollowRulesChanged({ full: false, workflowRunIds: [], receiverSessionIds: [receiver.data.sessionId], requesterOnly: true })
+                    .catch(error => logger.warn('[API MACHINE] Waiting Session wake failed; it is asked for again on the next connect',
+                        serializeAxiosErrorForLog(error)));
                 return;
             }
             const hint = PendingActivationRequestedEphemeralV1Schema.safeParse(raw);

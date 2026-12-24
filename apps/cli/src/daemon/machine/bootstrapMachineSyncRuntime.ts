@@ -1984,6 +1984,7 @@ export async function bootstrapMachineSyncRuntime(
         sessionId: string,
         reconcile: (context?: RequesterSessionRuntimeContext) => Promise<void>,
         requireCurrent: boolean,
+        requesterOnly = false,
       ): Promise<void> => {
         const discovery = await params.readRequesterSessionCredentialBindings?.();
         const custody = discovery ? findRequesterSessionCredentialBinding(discovery, sessionId) : { status: 'absent' } as const;
@@ -1992,7 +1993,8 @@ export async function bootstrapMachineSyncRuntime(
           if (requireCurrent) throw new Error('manager_notice_requester_bindings_unavailable');
           return;
         }
-        if (custody.status === 'absent') return reconcile();
+        // Someone else's Session without their sign-in here waits until it is next opened.
+        if (custody.status === 'absent') return requesterOnly ? undefined : reconcile();
         const binding = custody.binding;
         // A known requester never falls back to the Machine custodian's Account.
         if (binding.attribution.machineId !== params.machineId) return;
@@ -2009,8 +2011,8 @@ export async function bootstrapMachineSyncRuntime(
           await params.releaseRequesterSessionRuntimeContext(context);
         }
       };
-      const reconcileFollowReceiver = async (sessionId: string, sourceSessionId?: string): Promise<void> =>
-        await withFollowReceiverContext(sessionId, context => reconcileFollowReceiverAtHome(sessionId, context, sourceSessionId), false);
+      const reconcileFollowReceiver = async (sessionId: string, sourceSessionId?: string, requesterOnly = false): Promise<void> =>
+        await withFollowReceiverContext(sessionId, context => reconcileFollowReceiverAtHome(sessionId, context, sourceSessionId), false, requesterOnly);
       const recoverFollowReceivers = async (context?: RequesterSessionRuntimeContext, receivers?: ReadonlySet<string>): Promise<void> => {
         const installation = readInstallationIdentityIfExistsSync();
         if (!installation || followLifetime.signal.aborted || params.isShuttingDown()
@@ -2188,13 +2190,13 @@ export async function bootstrapMachineSyncRuntime(
         });
         for (const sessionId of new Set(change.receiverSessionIds ?? [])) {
           try {
-            await withFollowReceiverContext(sessionId, context => reconcileManagerNoticeAtHome(sessionId, context), true);
+            await withFollowReceiverContext(sessionId, context => reconcileManagerNoticeAtHome(sessionId, context), true, change.requesterOnly);
           } catch (error) {
             followLifetime.signal.throwIfAborted();
             // Its Home retains the unacknowledged notice for the next receiver hint or recovery.
             reportPendingManagerNotice(sessionId, error);
           }
-          if (!change.replayedReceivers) await reconcileFollowReceiver(sessionId);
+          if (!change.replayedReceivers) await reconcileFollowReceiver(sessionId, undefined, change.requesterOnly);
         }
         if (change.full || change.workflowRunIds.length || change.discussionIds?.length) {
           await params.dispatchSessionFollowOccurrence?.({ accountFollowSourcesChanged: change.full ? { configurationChanged: true } : {

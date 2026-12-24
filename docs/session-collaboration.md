@@ -740,6 +740,12 @@ refresh that projection; a recreated Account lifetime loads it on first demand.
 After a connect the daemon first reads what changed on the Home and then asks once
 which Sessions wait for a Follow original, so an outcome that landed while it was
 connecting is offered as well.
+That Account list covers only the computer owner's Sessions. When a waiting Session
+belongs to someone else, the Home sends the computer it runs on a content-free
+`session-follow-receiver-changed` wake; the daemon then reads and delivers with that
+person's own sign-in. A lost wake is recovered by the same read after the next connect.
+Without that sign-in on the computer the daemon does nothing: it never asks with the
+owner's, and the Session hears when it is next opened there.
 Session arrivals select only that Session's Run interests from the projection,
 without another Follow-list request or an inventory scan. Exact Run/output,
 Workflow and Discussion changes retain their source-scoped reads. These interests

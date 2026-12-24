@@ -23,6 +23,7 @@ import type { ActionOperationRevisionEphemeralV1 } from '@happier-dev/protocol/a
 import type { SessionDraftSocketUpdateV1 } from '@happier-dev/protocol/drafts/sessionDrafts';
 import type { SessionDraftSocketUpdateV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import type { SessionTranscriptObservationProvenanceV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
+import type { SessionFollowReceiverWakeV1 } from '@happier-dev/protocol/sessions/follow/changes';
 import type { PendingActivationRequestedEphemeralV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { SessionMessageReplyPendingHintV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import type { UsageSourcesInvalidationV1 } from '@happier-dev/protocol/usage/usageSources';
@@ -371,7 +372,7 @@ export type UpdateEvent = {
 
 // === EPHEMERAL EVENT TYPES (Transient) ===
 
-export type EphemeralEvent = Extract<EphemeralUpdate, { type: 'local-service-public-preview-changed' }> | ScmDiffSummaryResultUpdateEphemeral | SessionPersonalEventEphemeralV1 | PendingActivationRequestedEphemeralV1 | SessionMessageReplyPendingHintV1 | UsageSourcesInvalidationV1 | ExecutionRunMachineActivityEphemeralV1 | {
+export type EphemeralEvent = Extract<EphemeralUpdate, { type: 'local-service-public-preview-changed' }> | ScmDiffSummaryResultUpdateEphemeral | SessionPersonalEventEphemeralV1 | PendingActivationRequestedEphemeralV1 | SessionFollowReceiverWakeV1 | SessionMessageReplyPendingHintV1 | UsageSourcesInvalidationV1 | ExecutionRunMachineActivityEphemeralV1 | {
     type: 'activity';
     id: string;
     active: boolean;

@@ -9,13 +9,19 @@ import { SESSION_MANAGER_NOTICE_HTTP_PATH_V1 } from '@happier-dev/protocol/sessi
 import { buildSessionFollowReceiverChangeEntityIdV1 } from '@happier-dev/protocol/sessions/follow/changes';
 import { CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1 } from '../../../../../cli/src/api/apiMachine';
 import { ApiClient } from '../../../../../cli/src/api/api';
+import { mintSessionTrackingKey, trackSession, type TrackedSessionMap } from '../../../../../cli/src/daemon/sessions/sessionTrackingKey';
 import { runWithServerHttpBaseUrl } from '../../../../../cli/src/api/client/serverHttpBaseUrl';
 import { configuration } from '../../../../../cli/src/configuration';
+import { fetchServerFeaturesSnapshot } from '../../../../../cli/src/features/serverFeaturesClient';
 import { ConnectedServiceRuntimeRegistry } from '../../../../../cli/src/daemon/connectedServices/runtimeRegistry/registry';
-import { readOrCreateInstallationIdentity } from '../../../../../cli/src/daemon/identity/store';
+import { readInstallationIdentityIfExistsSync, readOrCreateInstallationIdentity } from '../../../../../cli/src/daemon/identity/store';
 import { bootstrapMachineSyncRuntime, retireMachineSyncRuntimeAttempt } from '../../../../../cli/src/daemon/machine/bootstrapMachineSyncRuntime';
 import { withConfiguredDaemonTestHome } from '../../../../../cli/src/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { createRequesterSessionControlRuntimeFixture } from '../../../../../cli/src/daemon/testkit/requesterSessionControlRuntimeFixture';
+import { createRequesterSessionRuntimeContext } from '../../../../../cli/src/daemon/sessionEncryption/createRequesterSessionRuntimeContext';
+import { bindRequesterSessionRuntimeMachineAdmissionCurrentness, createRequesterSessionCredentialCustody, createRequesterSessionRuntimeContextResolver,
+    listRequesterSessionCredentialBindings, resolveRequesterSessionBootstrapFromCustody, type RequesterSessionRuntimeContext } from '../../../../../cli/src/daemon/sessionEncryption/requesterSessionCredentials';
+import { releaseUnretainedRequesterSessionRuntimeContext } from '../../../../../cli/src/daemon/sessionEncryption/requesterSessionRuntimeContextLifetime';
 import { readStoredCredentialsForServerId, writeStoredCredentialsForServerId } from '../../../../../cli/src/persistence';
 import { createCliRegistryHostV1 } from '../../../../../cli/src/registries/createCliRegistryHost';
 import { buildSessionMetadataEnvelopeCreateFields } from '../../../../../cli/src/session/metadata/buildSessionMetadataEnvelopeCreateFields';
@@ -38,7 +44,9 @@ import { createPresentUserSessionAccessAuthentication } from '@/app/session/acce
 import { readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
 import { applySessionTurnMutation } from '@/app/session/sessionWriteService';
 import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
 import { createAutomationSessionLifecycleFixtureFields } from '@/testkit/automationSessionLifecycleFixture';
+import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { sourceKeyForSessionFollowSourceV1 } from './sessionFollowSourceIdentity';
 
@@ -61,18 +69,25 @@ describe('Crew lead notice after a member turn-end Run', () => {
         ['outcome_uncertain', 'while the daemon is connected'],
         // Turn and Run both end while the daemon's own connect reads run, before it reads what changed.
         ['cancelled', 'just as the daemon connects'],
-    ] as const)('tells the lead "finished" once when the Run ends %s %s, and nothing while it is open', async (ending, moment) => {
+        // The crew belongs to a person who only uses this computer; its daemon is signed in as the computer's owner.
+        ['cancelled', 'while the daemon is connected', 'guest'],
+        // Its own open sign-in hears of the change as well, so the lead is asked twice.
+        ['cancelled', 'while the daemon is connected', 'guest whose lead is running'],
+        ['cancelled', 'while the daemon is connected', 'guest who is not signed in on it'],
+    ] as const)('tells the lead "finished" once when the Run ends %s %s, and nothing while it is open (crew of the %s)', async (ending, moment, person = 'owner') => {
         await withConfiguredDaemonTestHome({ prefix: 'follow-turn-end-run-', env: { HAPPIER_SOCKET_TRANSPORTS: 'websocket' } }, async ({ homeDir }) => {
             const serverId = configuration.activeServerId;
             const homeId = await getOrCreateServerIdentityId();
-            const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+            const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+            const isGuest = person !== 'owner';
+            const account = !isGuest ? owner : await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
             const installation = await readOrCreateInstallationIdentity();
-            const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, active: true,
+            const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, active: true,
                 installationId: installation.installationId, installationPublicKey: Uint8Array.from(Buffer.from(installation.publicKey, 'base64url')),
                 metadata: encodePlainMachineStoredContent({ host: 'crew', platform: process.platform, happyCliVersion: 'test', homeDir, happyHomeDir: homeDir }),
                 dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
                 operationProtocolCapabilities: CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1, operationProtocolCapabilitiesRevision: 1 } });
-            const token = await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
+            const token = await auth.createToken(owner.id, undefined, { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
             await db.machine.update({ where: { id: machine.id }, data: { signInId: (await auth.verifyToken(token))?.signIn?.id } });
             await writeStoredCredentialsForServerId(serverId, { token, encryption: null });
             const credentials = await readStoredCredentialsForServerId(serverId);
@@ -87,6 +102,13 @@ describe('Crew lead notice after a member turn-end Run', () => {
                 return await db.session.update({ where: { id: session.id }, data: { runtimeMachineTarget: { homeId, accountId: account.id,
                     sessionId: session.id, machineId: machine.id, installationId: installation.installationId } } });
             };
+            if (isGuest) expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId: machine.id,
+                principal: { kind: 'account', accountId: account.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });
+            // The guest's Run belongs on a computer of their own; only its end matters here.
+            const runMachine = !isGuest ? machine : await db.machine.create({ data: { id: randomUUID(), accountId: account.id, active: true,
+                installationId: randomUUID(), metadata: encodePlainMachineStoredContent({ host: 'own', platform: process.platform, happyCliVersion: 'test', homeDir, happyHomeDir: homeDir }),
+                dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+                operationProtocolCapabilities: CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1, operationProtocolCapabilitiesRevision: 1 } });
             const member = await createSession();
             const lead = await createSession();
             await db.sessionFollowEdge.create({ data: { sourceKey: sourceKeyForSessionFollowSourceV1({ kind: 'session', sessionId: member.id }),
@@ -94,12 +116,12 @@ describe('Crew lead notice after a member turn-end Run', () => {
                 policyJson: JSON.stringify({ preset: 'important' }) } });
             const definition = serializeAutomationStoredDefinitionExecutionRecipeV1({ v: 1, templateVersion: 1,
                 template: { t: 'plain', v: { v: 1, prompt: 'Review the completed turn.' } }, triggerEvidence: null,
-                target: { kind: 'newSession', spawn: { executionTarget: { serverId: homeId, machineId: machine.id },
+                target: { kind: 'newSession', spawn: { executionTarget: { serverId: homeId, machineId: runMachine.id },
                     directory: { kind: 'path', path: homeDir }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } } });
             if (definition.kind !== 'available') throw new Error('Turn-end Run definition unavailable');
             const automation = await db.automation.create({ data: { accountId: account.id, name: 'Turn review', enabled: true,
                 targetType: 'new_session', templateCiphertext: definition.serialized, templateVersion: 1,
-                assignments: { create: { machineId: machine.id, enabled: true } } } });
+                assignments: { create: { machineId: runMachine.id, enabled: true } } } });
             await db.automationTrigger.create({ data: { automationId: automation.id, kind: 'sessionLifecycle',
                 ...await createAutomationSessionLifecycleFixtureFields({ automationId: automation.id, kind: 'sessionLifecycle',
                     sourceSessionId: member.id, events: ['parentTurnCompleted'], policy: { kind: 'everyMatch' } }) } });
@@ -107,6 +129,10 @@ describe('Crew lead notice after a member turn-end Run', () => {
             const app = createAuthenticatedTestApp({ authentication: 'real' });
             let leadReads = 0;
             app.addHook('onResponse', async request => { if (request.url === `/v2/sessions/${lead.id}/follows/inactive-observations`) leadReads++; });
+            const ownerReadsOfLead: string[] = [];
+            app.addHook('onResponse', async request => {
+                if (request.headers.authorization === `Bearer ${token}` && request.url.includes(lead.id)) ownerReadsOfLead.push(request.url);
+            });
             const connectReads = Promise.withResolvers<void>();
             const endedOnConnect = Promise.withResolvers<void>();
             let endOnConnect = moment === 'just as the daemon connects';
@@ -132,24 +158,84 @@ describe('Crew lead notice after a member turn-end Run', () => {
             const api = await runWithServerHttpBaseUrl(origin, () => ApiClient.create(credentials));
             const opened = await runWithServerHttpBaseUrl(origin, () => api.getMachine(machine.id));
             if (!opened) throw new Error('Machine snapshot fixture was not readable');
-            const client = await runWithServerHttpBaseUrl(origin, () => api.machineSyncClient(opened));
+            const client = await runWithServerHttpBaseUrl(origin, () => api.machineSyncClient(opened, undefined, {
+                getServerFeaturesSnapshot: () => fetchServerFeaturesSnapshot({ serverUrl: origin }) }));
             // Connecting also pushes changes of its own, so only the daemon knows which read is its catch-up.
             const feed = client as unknown as { syncChangesOnConnect(demand: { reason: string }, signal?: AbortSignal): Promise<void> };
             const syncChanges = feed.syncChangesOnConnect.bind(client);
             feed.syncChangesOnConnect = (demand, signal) => { catchingUp = demand.reason !== 'live'; return syncChanges(demand, signal); };
             const caughtUpLeads: string[] = [];
             client.onSessionFollowRulesChanged(async change => { if (change?.continuityReset) caughtUpLeads.push(...change.receiverSessionIds ?? []); });
+            // Counts what the daemon has finished doing about the lead since it connected.
+            let handledWakes = 0;
+            const followChanges = client as unknown as { notifySessionFollowRulesChanged(change: { receiverSessionIds?: readonly string[] }): Promise<void> };
+            const notifyFollowChange = followChanges.notifySessionFollowRulesChanged.bind(client);
+            followChanges.notifySessionFollowRulesChanged = async (change, ...rest) => {
+                await notifyFollowChange(change, ...rest);
+                if (change.receiverSessionIds?.includes(lead.id)) handledWakes++;
+            };
             const connectCatchUp = new Promise<void>(resolve => { client.onSessionFollowRulesChanged(async change => { if (change?.continuityReset) resolve(); }); });
             const resolveCurrentMachineExecutionOriginContext = async () => ({ serverIdentityId: homeId, machineId: machine.id });
+            const registry = new ConnectedServiceRuntimeRegistry();
+            const trackedSessions: TrackedSessionMap = new Map();
+            const attribution = { serverId, accountId: account.id, machineId: machine.id, installationId: installation.installationId };
+            const boundary = { machineId: machine.id, daemonToken: credentials.token, readInstallation: readInstallationIdentityIfExistsSync,
+                getObservedServerIdentityId: async () => homeId, isHomeCurrent: () => true };
+            if (isGuest && person !== 'guest who is not signed in on it') for (const session of [member, lead]) await createRequesterSessionCredentialCustody({ happyHomeDir: homeDir,
+                sessionId: session.id, attribution, homeServerIdentityId: homeId, credentials: { encryption: null,
+                    token: await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' }) } });
+            const requesterContexts = createRequesterSessionRuntimeContextResolver({ trackedSessions,
+                recoverBootstrap: ({ sessionId, attribution: expectedAttribution, signal }) => resolveRequesterSessionBootstrapFromCustody({
+                    happyHomeDir: homeDir, serverId, serverHttpBaseUrl: origin, sessionId, signal, machineAdmissionBoundary: boundary,
+                    readInstalledAccountCredentials: async () => credentials, ...(expectedAttribution ? { expectedAttribution } : {}) }),
+                getCreateRuntime: () => async bootstrap => {
+                    bindRequesterSessionRuntimeMachineAdmissionCurrentness({ bootstrap, boundary });
+                    return await createRequesterSessionRuntimeContext({ bootstrap, activeServerDir: configuration.activeServerDir,
+                        providerAccountUsageStore: host.runtime.resolveProviderAccountUsageStore(bootstrap.attribution),
+                        connectedServicesMaterializationBaseDir: join(homeDir, 'materialized'), resolveQualifiedConnectedAccountV4Support: () => 'indeterminate',
+                        coordinatorInput: { machineId: machine.id, machineIdProvider: () => machine.id, runtimeId: 'crew', happyHomeDir: homeDir,
+                            logger: { debug() {}, info() {}, warn() {} }, processEnv: { HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: '0', HAPPIER_CONNECTED_SERVICES_QUOTAS_ENABLED: '0' },
+                            trackedSessionsByKey: trackedSessions, connectedServiceRuntimeRegistry: registry,
+                            connectedServiceAuthGroupPreTurnSwitchCoordinator: host.runtime.connectedServiceAuthGroupPreTurnSwitchCoordinator } });
+                } });
+            // Tells the case when the daemon has finished asking for the guest's own Sessions on connect.
+            let openContexts = 0, usedContexts = 0;
+            const resolveRequesterSessionRuntimeContext: typeof requesterContexts = async (...args) => {
+                openContexts++;
+                const context = await requesterContexts(...args);
+                if (context) usedContexts++; else openContexts--;
+                return context;
+            };
+            const releaseRequesterSessionRuntimeContext = async (context: RequesterSessionRuntimeContext) => {
+                await releaseUnretainedRequesterSessionRuntimeContext(context, [...trackedSessions.values()].map(tracked => tracked.requesterSessionRuntimeContext));
+                openContexts--;
+            };
             const host = await createRequesterSessionControlRuntimeFixture({ happyHomeDir: homeDir, activeServerDir: configuration.activeServerDir,
-                serverId, serverHttpBaseUrl: origin, machineId: machine.id, custodianAccountId: account.id, credentials,
-                connectedServicesMaterializationBaseDir: join(homeDir, 'materialized'), registry: new ConnectedServiceRuntimeRegistry(),
-                trackedSessions: new Map(), getRequester: () => null, getApiMachineForSessions: () => client,
+                serverId, serverHttpBaseUrl: origin, machineId: machine.id, custodianAccountId: owner.id, credentials,
+                connectedServicesMaterializationBaseDir: join(homeDir, 'materialized'), registry, trackedSessions,
+                getRequester: () => null, resolveRequesterSessionRuntimeContext, releaseRequesterSessionRuntimeContext, getApiMachineForSessions: () => client,
                 resolveQualifiedConnectedAccountV4Support: () => 'indeterminate', startup: { resolveCurrentMachineExecutionOriginContext } });
+            let ownSignInAsks = 0;
+            const runLead = async () => {
+                const context = await requesterContexts(lead.id, attribution);
+                if (!context) throw new Error('The running lead has no sign-in');
+                trackSession(trackedSessions, { trackingKey: mintSessionTrackingKey(), startedBy: 'daemon', pid: process.pid, happySessionId: lead.id,
+                    requesterWorkAttributionV1: attribution, requesterSessionRuntimeContext: { ...context,
+                        bindSessionFollowSourceReconciliation: (reconcile, signal) => context.bindSessionFollowSourceReconciliation(
+                            async source => { await reconcile(source); ownSignInAsks++; }, signal) } });
+            };
             const unexpectedStart = async () => { throw new Error('The running lead must not be started again'); };
             const notices = () => db.sessionPendingMessage.findMany({ where: { sessionId: lead.id } });
             // The daemon moves its feed position only after it has acted on every change before it.
+            // A guest's changes are not in that feed: there it has acted once it asked again for the lead and let go of the guest's sign-in.
+            let answeredReads = 0;
             const daemonCaughtUp = () => vi.waitFor(async () => {
+                if (isGuest) {
+                    expect(leadReads, 'the daemon asks for the lead of a guest').toBeGreaterThan(answeredReads);
+                    expect(openContexts).toBe(0);
+                    answeredReads = leadReads;
+                    return;
+                }
                 const latest = await db.accountChange.findFirstOrThrow({ where: { accountId: account.id, OR: [{ kind: 'session' },
                     { entityId: buildSessionFollowReceiverChangeEntityIdV1(lead.id) }] }, orderBy: { cursor: 'desc' } });
                 expect(client.readAccountChangesCheckpoint()?.after).toBeGreaterThanOrEqual(latest.cursor);
@@ -185,6 +271,9 @@ describe('Crew lead notice after a member turn-end Run', () => {
                 isSessionAlreadyRunning: async () => true, resolveCurrentMachineExecutionOriginContext,
                 // This Account has no connected accounts to reconcile.
                 reconcileConnectedServicesProjection: async () => {},
+                resolveRequesterSessionRuntimeContext, releaseRequesterSessionRuntimeContext,
+                readRequesterSessionCredentialBindings: () => listRequesterSessionCredentialBindings({ happyHomeDir: homeDir, serverId,
+                    machineId: machine.id, installationId: installation.installationId }),
                 dispatchSessionFollowOccurrence: host.runtime.dispatchSessionFollowOccurrence, loadLocalSessionMetadataForHandoff: async () => null,
                 beforeShutdown: async () => {}, requestShutdown: () => {}, directPeerServerLifecycle: null,
                 directTransferRegistryHost: createCliRegistryHostV1(), connectedServiceRefreshLoopHandle: null,
@@ -193,12 +282,25 @@ describe('Crew lead notice after a member turn-end Run', () => {
                 await vi.waitFor(() => expect(client.isMachineControlRegistrationReady()).toBe(true), { timeout: 15_000 });
                 await connectCatchUp;
                 await vi.waitFor(() => expect(client.hasCurrentAccountChangesFeed()).toBe(true), { timeout: 15_000 });
+                if (person === 'guest who is not signed in on it') {
+                    await cancelRun((await completeTurn()).id);
+                    // One wake for the turn and one for the Run.
+                    await vi.waitFor(() => expect(handledWakes).toBeGreaterThanOrEqual(2), { timeout: 15_000 });
+                    expect(ownerReadsOfLead, 'the computer owner never asks for a guest').toEqual([]);
+                    expect(await notices()).toEqual([]);
+                    return;
+                }
                 if (moment === 'just as the daemon connects') {
                     await endedOnConnect.promise;
                     await daemonCaughtUp();
                     expect(caughtUpLeads, 'the catch-up is what named the lead').toContain(lead.id);
                     await vi.waitFor(async () => expect(await notices()).not.toEqual([]), { timeout: 15_000 });
                 } else {
+                    if (isGuest) {
+                        await vi.waitFor(() => { expect(usedContexts).toBeGreaterThan(0); expect(openContexts).toBe(0); }, { timeout: 15_000 });
+                        if (person === 'guest whose lead is running') await runLead();
+                        answeredReads = leadReads;
+                    }
                     const run = await completeTurn();
                     await daemonCaughtUp();
                     expect(leadReads).toBeGreaterThan(0);
@@ -222,6 +324,9 @@ describe('Crew lead notice after a member turn-end Run', () => {
                     }
                 }
                 await daemonCaughtUp();
+                // One change can reach the daemon as several hints; the guest's last one is known only by its notice.
+                if (isGuest) await vi.waitFor(async () => expect(await notices()).not.toEqual([]), { timeout: 15_000 });
+                if (person === 'guest whose lead is running') await vi.waitFor(() => { expect(handledWakes).toBeGreaterThanOrEqual(2); expect(ownSignInAsks).toBeGreaterThan(0); }, { timeout: 15_000 });
                 const delivered = await notices();
                 expect(delivered.map(row => readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt)?.followDeliveryV1)).toMatchObject([
                     { original: { sourceSessionId: member.id, sourceTurn: { id: turn.turnId, status: 'completed' } } }]);
@@ -234,6 +339,7 @@ describe('Crew lead notice after a member turn-end Run', () => {
                 expect((await notices()).map(row => row.localId)).toEqual(delivered.map(row => row.localId));
             } finally {
                 await retireMachineSyncRuntimeAttempt(runtime);
+                for (const tracked of trackedSessions.values()) await tracked.requesterSessionRuntimeContext?.dispose();
                 await client.shutdown();
                 await host.dispose();
                 await closeSockets();
