@@ -52,6 +52,36 @@ describe('createExternalSessionTerminalFollowProjector', () => {
     } })]);
   });
 
+  it('leaves what was said before a conversation was linked with the Agent', async () => {
+    const published: Array<string | undefined> = [];
+    const materializeTranscriptMedia = vi.fn(async () => undefined);
+    const observed: string[] = [];
+    const publish = createExternalSessionTerminalFollowProjector({
+      sessionId: 'session-1', agentId: 'claude', materializeTranscriptMedia,
+      historyKeptByAgentBeforeMs: () => 100,
+      observeSourceTranscript: async (input) => {
+        observed.push(input.sourceId);
+        for (const emittedAtMs of [99, 100]) await input.publishHistorical?.({ kind: 'transcript-message-committed',
+          messageId: `${input.sourceId}:${emittedAtMs}`, role: 'assistant', text: 'answer', emittedAtMs });
+      },
+      projectRuntimeEvent: async (event) => {
+        published.push(event.kind === 'transcript-message-committed' ? event.messageId : event.kind);
+        return { projected: true as const };
+      },
+    });
+    const image = (id: string, timestampMs?: number) => ({ id, ...(timestampMs === undefined ? {} : { timestampMs }), kind: 'event' as const,
+      toolResultMedia: { sourceMessageId: id, toolCallId: id },
+      data: { role: 'agent', content: { type: 'acp', agentId: 'claude', data: {
+        type: 'tool-result', callId: id, output: [{ type: 'image' }] } } } });
+    const source = { kind: 'claudeConfig', projectId: 'project' };
+    await publish({ kind: 'data', phase: 'initial_replay', providerSessionId: 'native-1', source, fromCursor: null, nextCursor: 'cursor-1',
+      items: [image('older', 99), image('undated'), { id: 'row', kind: 'source_observation', data: {} }, image('since', 100)] });
+    expect(observed).toEqual(['row']);
+    expect(published).toEqual(['row:100', 'tool-result']);
+    expect(materializeTranscriptMedia).toHaveBeenCalledOnce();
+    expect(materializeTranscriptMedia).toHaveBeenCalledWith(expect.objectContaining({ itemId: 'since' }));
+  });
+
   it('materializes image-bearing source rows only after their semantic item reaches durable admission', async () => {
     const order: string[] = [];
     const materializeTranscriptMedia = vi.fn(async () => { order.push('media'); });

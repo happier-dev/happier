@@ -77,6 +77,14 @@ function assignIfDifferent(
   return true;
 }
 
+/** Nothing the stored link says has changed. Details it lacked, as links of release 0.2 do, may have been filled in. */
+function keepsEveryStoredDetail(stored: unknown, next: unknown): boolean {
+  const storedRecord = asMetadataRecord(stored);
+  const nextRecord = asMetadataRecord(next);
+  if (!storedRecord || !nextRecord) return deepEqual(stored, next);
+  return Object.entries(storedRecord).every(([key, value]) => keepsEveryStoredDetail(value, nextRecord[key]));
+}
+
 const EXISTING_LINK_TOP_LEVEL_CANONICAL_SKIP_KEYS = new Set([
   'tag',
   'path',
@@ -215,10 +223,12 @@ function resolveRefreshedExternalSessionMetadata(params: Readonly<{
       ...currentExternalSessionWithoutGeneration,
       ...canonicalExternalSessionWithoutGeneration,
     };
-    const linkIdentityChanged = !deepEqual(
-      currentExternalSessionWithoutGeneration,
-      nextExternalSessionWithoutGeneration,
-    );
+    // A source named more exactly has another key, and a follower of the old one starts again only for a new link.
+    const linkIdentityChanged = params.resolveSourceKey(params.source) !== expectedSourceKey
+      || !keepsEveryStoredDetail(
+        currentExternalSessionWithoutGeneration,
+        nextExternalSessionWithoutGeneration,
+      );
     const currentLinkGeneration =
       typeof currentExternalSession.linkedAtMs === 'number'
       && Number.isSafeInteger(currentExternalSession.linkedAtMs)

@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
-import { realpath } from 'node:fs/promises';
+import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
+import { join } from 'node:path';
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { externalSessionIdentityBackfillKvKey } from '@happier-dev/protocol/account/accountJsonKv';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { evaluateVendorResumeEligibility } from '@happier-dev/agents';
@@ -37,6 +38,7 @@ import {
   createUnavailableAgentExternalSessionsManagedEndpointRead,
 } from '@/session/external/agentExternalSessionsInvocation';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { createClaudeExternalSessionsContribution } from '../../../../../../../packages/plugins/claude/src/agent/surfaces/sessions/external/contribution';
 import {
   resolveExternalSessionTagLookupCandidates,
 } from './externalSessionTagLookupCandidates';
@@ -143,6 +145,9 @@ const externalSessionSurfaces = new Map<ExternalSessionsAgentId, ExternalSession
   )],
   ['opencode', createAgentExternalSessionsExecutionSurface(
     bindExternalSessionsFixture(openCodeExternalSessionsContribution, 'opencode'),
+  )],
+  ['claude', createAgentExternalSessionsExecutionSurface(
+    bindExternalSessionsFixture(createClaudeExternalSessionsContribution(), 'claude'),
   )],
 ]);
 let currentAgentPluginIdOverride: string | null = null;
@@ -522,7 +527,7 @@ describe('ensureExternalSessionLink', () => {
       },
       externalSessionV1: {
         agentId: 'codex',
-        linkedAtMs: 123,
+        linkedAtMs: 1,
         remoteSessionId: 'thread_group',
         source: { connectedServiceGroupId: 'primary-pool' },
         runtimeDescriptorV1: {
@@ -1228,7 +1233,8 @@ describe('ensureExternalSessionLink', () => {
         },
       },
       externalSessionV1: {
-        linkedAtMs: 124,
+        // Only details the link lacked were filled in: it is the same link.
+        linkedAtMs: 123,
         remoteSessionId: 'thread_runtime',
         qualifiedIdentity: {
           v: 1,
@@ -1265,11 +1271,9 @@ describe('ensureExternalSessionLink', () => {
       },
     });
     expect(refreshedMetadata).not.toHaveProperty('directSessionV1');
-    expect(refreshedMetadata).not.toHaveProperty('externalAgentObservationV1');
     expect(refreshedMetadata).not.toHaveProperty('codexBackendMode');
     expect(Reflect.get(refreshedMetadata ?? {}, 'externalSessionV1')).not.toHaveProperty('codexBackendMode');
-    expect(Reflect.get(refreshedMetadata ?? {}, 'externalSessionV1')).not.toHaveProperty('followStatusV1');
-    expect(Reflect.get(refreshedMetadata ?? {}, 'externalSessionV1')).not.toHaveProperty('lastFollowIssueV1');
+    expect(Reflect.get(refreshedMetadata ?? {}, 'externalSessionV1')).toHaveProperty('followStatusV1');
   });
 
   it.each([
@@ -1516,6 +1520,62 @@ describe('ensureExternalSessionLink', () => {
       lastFollowIssueV1,
     });
     expect(refreshedMetadata).not.toHaveProperty('directSessionV1');
+  });
+
+  it.each([
+    { label: 'gives a link opened in release 0.2 a new time, because its source now names the project', storedProject: {}, changed: false, linkedAtMs: 200 },
+    { label: 'keeps the time of a link run by release 0.2, which only gains details', storedProject: { projectId: 'project-a' }, changed: false, linkedAtMs: 100 },
+    { label: 'gives a link a new time when a stored detail changes', storedProject: { projectId: 'project-a' }, changed: true, linkedAtMs: 200 },
+  ])('$label', async ({ storedProject, changed, linkedAtMs }) => {
+    const configDir = await realpath(await createTempDir('happier-link-claude-'));
+    onTestFinished(() => removeTempDir(configDir));
+    await mkdir(join(configDir, 'projects', 'project-a'), { recursive: true });
+    await writeFile(join(configDir, 'projects', 'project-a', 'remote-1.jsonl'), `${JSON.stringify({
+      type: 'user', uuid: 'first', timestamp: '2026-06-08T00:00:00.000Z', cwd: '/repo', message: { content: 'First question' },
+    })}\n`);
+    const followStatusV1 = { v: 1, status: 'active', reason: 'viewer_attached', updatedAtMs: 121 } as const;
+    const source = { kind: 'claudeConfig' as const, configDir, ...storedProject };
+    const releasedMetadata = {
+      tag: `direct:v1:${sha256Hex(`machine_1|claude|remote-1|${resolveExternalSessionsSourceKey(source)}`)}`,
+      machineId: 'machine_1', path: '/repo', flavor: 'claude', claudeSessionId: 'remote-1',
+      ...(changed ? { externalSessionV1: {
+        v: 1, agentId: 'claude', machineId: 'machine_1', remoteSessionId: 'remote-1',
+        source, linkedAtMs: 100, followStatusV1, linkData: { projectId: 'project-old' },
+      } } : { directSessionV1: {
+        v: 1, providerId: 'claude', machineId: 'machine_1', remoteSessionId: 'remote-1',
+        source, linkedAtMs: 100, followStatusV1,
+      } }),
+    };
+    const rawSession = { id: 'sess_released_link', metadata: 'encrypted-metadata-placeholder' };
+    fetchSessionsPageMock.mockResolvedValueOnce({ sessions: [rawSession], hasNext: false, nextCursor: null });
+    fetchSessionByIdMock.mockResolvedValue(rawSession);
+    tryDecryptSessionMetadataMock.mockReturnValue(releasedMetadata);
+    getOrCreateSessionByTagMock.mockResolvedValue({ session: rawSession, created: false });
+    let refreshedMetadata: Record<string, unknown> = {};
+    updateSessionMetadataWithRetryMock.mockImplementationOnce(async ({ updater }: {
+      updater: (metadata: Record<string, unknown>) => Record<string, unknown>;
+    }) => {
+      refreshedMetadata = updater(releasedMetadata);
+    });
+
+    await expect(ensureExternalSessionLink({
+      credentials: { token: 'token', encryption: { type: 'legacy' as const, secret: new Uint8Array([1]) } },
+      machineId: 'machine_1',
+      agentId: 'claude' as const,
+      remoteSessionId: 'remote-1',
+      source,
+      nowMs: () => 200,
+    })).resolves.toMatchObject({ sessionId: 'sess_released_link', created: false });
+
+    expect(readNonAuthoritativeLinkedExternalSessionV1FromMetadata(refreshedMetadata)).toMatchObject({
+      linkedAtMs,
+      source: { configDir, projectId: 'project-a' },
+      linkData: { projectId: 'project-a' },
+      qualifiedIdentity: { agent: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+    });
+    // What was seen while following belongs to the link it was seen on.
+    expect(readNonAuthoritativeLinkedExternalSessionV1FromMetadata(refreshedMetadata)?.followStatusV1)
+      .toEqual(linkedAtMs === 100 ? followStatusV1 : undefined);
   });
 
   it('does not let a replacement plugin overwrite an existing qualified link during relink', async () => {

@@ -5038,6 +5038,55 @@ describe('native Agent session host adapter', () => {
         expect(enqueueAgentMessageCommitted).toHaveBeenCalledTimes(
             transcriptCountBeforeAuthorityRefusal,
         );
+
+        // What an Agent said while its Session was away comes back at the next start, as after a crash. Only what was
+        // said before a conversation was linked without a copy stays with the Agent.
+        const ordinarySessionMetadata = currentSessionMetadata;
+        const linkedSessionMetadata = {
+            ...ordinarySessionMetadata,
+            externalSessionV1: {
+                v: 1,
+                agentId,
+                machineId: 'machine-1',
+                remoteSessionId: 'acme-native-conversation',
+                source: { kind: 'acmeHistory' },
+                linkedAtMs: 100,
+            },
+        };
+        for (const [sessionKind, metadata, stored] of [
+            ['ordinary', ordinarySessionMetadata, ['ordinary:99', 'ordinary:100']],
+            ['linked', linkedSessionMetadata, ['linked:100']],
+        ] as const) {
+            currentSessionMetadata = metadata;
+            const storedBefore = enqueueAgentMessageCommitted.mock.calls.length;
+            executeFollow.mockImplementationOnce(async (request) => {
+                activeTerminalFollowListener = request.listener;
+                await request.listener({
+                    kind: 'data',
+                    phase: 'initial_replay',
+                    items: [99, 100].map((timestampMs) => ({
+                        id: `${sessionKind}:${timestampMs}`,
+                        timestampMs,
+                        kind: 'agent' as const,
+                        data: { role: 'agent', content: { type: 'message', message: `${sessionKind}:${timestampMs}` } },
+                    })),
+                    fromCursor: `cursor-${sessionKind}-0`,
+                    nextCursor: `cursor-${sessionKind}-1`,
+                });
+                return {
+                    status: 'following' as const,
+                    startingCursor: `cursor-${sessionKind}-0`,
+                    subscription: { dispose: disposeFollow },
+                };
+            });
+            await expect(
+                modeLoop?.runTerminal({ entry: 'initial' }),
+            ).resolves.toEqual({ type: 'switch' });
+            expect(
+                enqueueAgentMessageCommitted.mock.calls.slice(storedBefore).map((call) => call[1]),
+            ).toEqual(stored.map((message) => expect.objectContaining({ message })));
+        }
+
         const terminalSignal = terminalLaunch.mock.calls[0]?.[0].signal;
         expect(terminalSignal?.aborted).toBe(false);
         const retiredRemoteResult = modeLoop?.runRemote();

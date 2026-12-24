@@ -66,7 +66,7 @@ import { readSessionWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/role
 import { supportsAgentWorkspaceWriteDenial } from '@happier-dev/protocol/plugins/contributions/agentSessionCapabilities';
 import { readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { isSessionTerminalPermanentlyAbsent } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
-import { resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
+import { resolveLinkedExternalSessionAuthorityV1, resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { SessionActivityHeadlineBundleV1Schema } from '@happier-dev/protocol/sessions/work/sessionActivityHeadlineBundleV1';
 import type { ExternalSessionsSource, SessionEnvOverlayV1, SessionRuntimeIssueV1, PluginMachineMaterializationRefV1, PluginSourceCustodyV1, CodingPromptBehaviorV1 } from '@happier-dev/protocol';
 import {
@@ -3061,6 +3061,11 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     publish: createExternalSessionTerminalFollowProjector({
                         sessionId,
                         agentId: identity.agentId,
+                        // Linked without a copy: what was said before the link stays with the Agent. An import removes the link.
+                        historyKeptByAgentBeforeMs: () => {
+                            const link = resolveLinkedExternalSessionAuthorityV1(hostRuntimeParams.session.getMetadataSnapshot?.());
+                            return link.ok && link.transcriptStorage === 'direct' ? link.linkedSession.linkedAtMs ?? null : null;
+                        },
                         materializeTranscriptMedia: async request => {
                             if (!providerOps?.materializeTranscriptMedia) {
                                 throw new Error('external_session_transcript_media_unavailable');

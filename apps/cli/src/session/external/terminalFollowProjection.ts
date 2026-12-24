@@ -195,6 +195,11 @@ export function createExternalSessionTerminalFollowProjector(params: Readonly<{
   sessionId: string;
   agentId: string;
   observeSourceTranscript?: AgentSessionRuntime['observeSourceTranscript'];
+  /**
+   * When the person took a conversation over without copying it, what the Agent said before this time stays
+   * with the Agent. Null when the Session keeps its whole conversation.
+   */
+  historyKeptByAgentBeforeMs?(): number | null;
   materializeTranscriptMedia?(request: Readonly<{
     source: ExternalSessionsSource;
     remoteSessionId: string;
@@ -214,6 +219,8 @@ export function createExternalSessionTerminalFollowProjector(params: Readonly<{
   let sequence = 0;
   return async (event, admission) => {
     if (event.kind !== 'data') return;
+    const keptByAgentBeforeMs = params.historyKeptByAgentBeforeMs?.() ?? null;
+    const staysWithAgent = (atMs: number | undefined) => keptByAgentBeforeMs !== null && (atMs ?? 0) < keptByAgentBeforeMs;
     const project = async (
       runtimeEvent: AgentSessionRuntimeEvent,
       source?: RuntimeTranscriptSource,
@@ -244,6 +251,7 @@ export function createExternalSessionTerminalFollowProjector(params: Readonly<{
             row: item.data,
             ...(event.phase ? { phase: event.phase } : {}),
             publishHistorical: async (historicalEvent) => {
+              if (staysWithAgent(historicalEvent.emittedAtMs)) return;
               const sourceLifetime = admission?.sourceLifetime;
               if (!observing && !sourceLifetime) throw new Error('external_session_terminal_source_binding_unavailable');
               const custody = observing ? admission : sourceLifetime && { signal: sourceLifetime };
@@ -260,6 +268,8 @@ export function createExternalSessionTerminalFollowProjector(params: Readonly<{
         }
         continue;
       }
+      const historical = event.phase === 'initial_replay';
+      if (historical && staysWithAgent(item.timestampMs)) continue;
       const runtimeEvent = toRuntimeTranscriptEvent({
         sessionId: params.sessionId,
         item,
@@ -268,7 +278,6 @@ export function createExternalSessionTerminalFollowProjector(params: Readonly<{
         ...(event.phase ? { phase: event.phase } : {}),
       });
       if (!runtimeEvent) continue;
-      const historical = event.phase === 'initial_replay';
       await project(runtimeEvent, historical || admission?.replay ? {
         sourceReplayLocalId: item.localId ?? item.id,
         ...(historical ? { historicalSource: true } : {}),
