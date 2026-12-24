@@ -1049,6 +1049,7 @@ describe('Services (pfc-redesign svcApps · svcDb)', () => {
       projectSourceName: 'Harbor Dispatch · Design Review',
       currentDeployment: {
         ...createDeploymentReceiptHeaderV1({ id: 'receipt-harbor', environmentId: env.id, state: 'succeeded' }),
+        source: { kind: 'repository' as const, projectSourceId: env.projectSourceId, sourceRevision: 1, sha: 'c'.repeat(40) },
         commitSubject,
       },
       healthAggregate,
@@ -1077,6 +1078,13 @@ describe('Services (pfc-redesign svcApps · svcDb)', () => {
       const bylineId = 'all-deployments.row.env-harbor.byline';
       const byline = screen.findHostByTestId(bylineId);
       expect(byline?.props.accessibilityLabel).toContain(commitSubject);
+      // A narrow row cuts who and where first: the version is said whole or it says nothing.
+      const { deploymentRevisionLabel } = await import('./deploymentPresentation');
+      const version = deploymentRevisionLabel(degraded.currentDeployment.source);
+      const versionText = byline!.findAll(node => typeof node.type === 'string' && typeof node.props.children === 'string'
+        && node.props.children.includes(version))[0]!;
+      expect(versionText.props.children).not.toContain(commitSubject);
+      expect(StyleSheet.flatten(versionText.props.style)).toMatchObject({ flexShrink: 0 });
       const cause = screen.findHostByTestId('all-deployments.row.env-harbor.causeWrap');
       expect(cause?.props.accessibilityLabel).toContain('Harbor arrival p95');
 

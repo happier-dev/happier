@@ -22323,7 +22323,7 @@ settingsSession: {
         headlineUnknown: ({ sha }: { sha: string }) => `${sha} を確認できませんでした`,
         waitingBody: "誰かが受信トレイで承認するまで何も実行されません。",
         unknownBody: "処理はこのあと完了する可能性があります。再試行する前に、デプロイ履歴と稼働中のアプリを確認してください。",
-        unverifiedBody: "ヘルスチェックがないため、正常に動いているか Happier には判断できません。Compose ファイルでこのサービスに healthcheck を追加して、もう一度デプロイしてください。",
+        unverifiedBody: "ヘルスチェックがないため、正常に動いているか Happier には判断できません。Compose ファイルに healthcheck を追加して、もう一度デプロイしてください。",
         openComposeFile: "Compose ファイルを開く",
         healthHealthy: "正常",
         healthUnhealthy: "異常",

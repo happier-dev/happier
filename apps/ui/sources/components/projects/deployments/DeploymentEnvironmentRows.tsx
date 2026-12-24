@@ -298,7 +298,7 @@ function DeploymentEnvironmentRowsBody(props: DeploymentEnvironmentRowsProps & R
       const onOpen = () => openEnvironment(row);
       const bylineReadout = { testID: `${rowId}.byline`, onOpen };
       return <View pointerEvents="box-none" style={rowStyles.byline}>
-        {age !== null ? <DeploymentRowAge atMs={age} prefix={[line, row.lastDeployVersion].filter(Boolean).join(' · ')}
+        {age !== null ? <DeploymentRowAge atMs={age} line={line} version={row.lastDeployVersion}
           readout={bylineReadout} /> : line !== null ? <DeploymentBylineText text={line} {...bylineReadout} /> : null}
         {facts.map(fact => <ServiceBylineFact key={fact.field.id} fact={fact}
           environmentId={row.environmentId} collectorMachineId={row.collectorMachineId} testID={`${rowId}:byline:${fact.field.id}`}
@@ -344,7 +344,7 @@ function renderDeploymentEnvironmentColumn(column: DeploymentEnvironmentColumn, 
   switch (column.key) {
     case 'lastDeploy':
       if (row.steps) return <DeploymentRowStepDots steps={row.steps} testID={`${testID}.steps`} />;
-      return row.lastDeployAtMs === null ? EMPTY_ENVIRONMENT_COLUMN_VALUE : <DeploymentRowAge atMs={row.lastDeployAtMs} prefix={row.lastDeployVersion} />;
+      return row.lastDeployAtMs === null ? EMPTY_ENVIRONMENT_COLUMN_VALUE : <DeploymentRowAge atMs={row.lastDeployAtMs} version={row.lastDeployVersion} />;
     case 'runsOn':
       return row.runsOn ? <MiddleEllipsisText value={row.runsOn} style={rowStyles.meta} /> : EMPTY_ENVIRONMENT_COLUMN_VALUE;
     case 'state':
@@ -390,18 +390,20 @@ function DeploymentBylineText(props: DeploymentBylineReadout & Readonly<{ text: 
 
 function DeploymentRowAge(props: Readonly<{
   atMs: number;
-  prefix: string | null;
+  line?: string | null;
+  version: string | null;
   readout?: DeploymentBylineReadout;
 }>) {
   const age = useCompactRelativeTime(props.atMs);
-  const text = props.prefix ? `${props.prefix} · ${age}` : age;
+  const deployed = [props.version, age].filter(Boolean).join(' · ');
+  const text = [props.line, deployed].filter(Boolean).join(' · ');
   if (!props.readout) return <Text variant="meta" style={rowStyles.meta} numberOfLines={1}>{text}</Text>;
-  // A narrow row cuts what leads the line, never the time (R6-LIVE N15).
+  // A narrow row cuts what leads the line, never the version or the time (R6-LIVE N15).
   return <DeploymentBylineText text={text} {...props.readout}>
-    {props.prefix ? (
+    {props.line ? (
       <View style={rowStyles.ageLine}>
-        <Text variant="meta" style={rowStyles.meta} numberOfLines={1}>{props.prefix}</Text>
-        <Text variant="meta" style={rowStyles.age} numberOfLines={1}>{` · ${age}`}</Text>
+        <Text variant="meta" style={rowStyles.meta} numberOfLines={1}>{props.line}</Text>
+        <Text variant="meta" style={rowStyles.age} numberOfLines={1}>{` · ${deployed}`}</Text>
       </View>
     ) : undefined}
   </DeploymentBylineText>;
