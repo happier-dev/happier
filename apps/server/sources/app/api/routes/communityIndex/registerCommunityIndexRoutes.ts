@@ -258,29 +258,23 @@ export function registerCommunityIndexRoutes(app: Fastify): void {
         ...request.body, slug: request.params.slug, kind: 'appeal_counter_notice', reporterAccountId: request.userId,
     })));
 
-    app.get(homeDomainActionPathForMethod(action.reports, 'GET'), { ...native, schema: { response: { 200: CommunityIndexReportsV1Schema } } }, async (request, reply) =>
+    app.get(homeDomainActionPathForMethod(action.reports, 'GET'), { ...admittedAction(action.reports), schema: { response: { 200: CommunityIndexReportsV1Schema } } }, async (request, reply) =>
         sendResult(reply, await readCommunityIndexOperatorReports(request.userId)));
-    const listingModerationOperations = {
-        restrict: native,
-        restore: native,
-        verificationGrant: admittedAction(action.verificationGrant),
-        verificationRevoke: admittedAction(action.verificationRevoke),
-    };
-    for (const operation of Object.keys(listingModerationOperations) as Array<keyof typeof listingModerationOperations>) {
+    for (const operation of ['restrict', 'restore', 'verificationGrant', 'verificationRevoke'] as const) {
         app.post(homeDomainActionPathForMethod(action[operation], 'POST'), {
-            ...listingModerationOperations[operation], schema: { params, body: CommunityIndexModerateInputV1Schema, response: { 200: CommunityIndexModerationReceiptV1Schema } },
+            ...admittedAction(action[operation]), schema: { params, body: CommunityIndexModerateInputV1Schema, response: { 200: CommunityIndexModerationReceiptV1Schema } },
         }, async (request, reply) => sendResult(reply, await moderateCommunityIndex(request.userId, {
             operation, slug: request.params.slug, reason: request.body.reason,
         })));
     }
     app.post(homeDomainActionPathForMethod(action.dismiss, 'POST'), {
-        ...native, schema: { params: CommunityIndexReportParamsV1Schema, body: CommunityIndexModerateInputV1Schema,
+        ...admittedAction(action.dismiss), schema: { params: CommunityIndexReportParamsV1Schema, body: CommunityIndexModerateInputV1Schema,
             response: { 200: CommunityIndexModerationReceiptV1Schema } },
     }, async (request, reply) => sendResult(reply, await moderateCommunityIndex(request.userId, {
         operation: 'dismiss', reportId: request.params.reportId, reason: request.body.reason,
     })));
     app.post(homeDomainActionPathForMethod(action.purge, 'POST'), {
-        ...native, schema: { params, body: CommunityIndexPurgeInputV1Schema,
+        ...admittedAction(action.purge), schema: { params, body: CommunityIndexPurgeInputV1Schema,
             response: { 200: CommunityIndexModerationReceiptV1Schema } },
     }, async (request, reply) => sendResult(reply, await moderateCommunityIndex(request.userId, {
         operation: 'purge', slug: request.params.slug, ...request.body,
