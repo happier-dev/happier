@@ -761,6 +761,59 @@ describe("sessionRoutes current shared-participant reads (integration)", () => {
         });
     });
 
+    it.each(["plain", "e2ee"] as const)("lets a collaborator change only rows they wrote in a %s Session", async (encryptionMode) => {
+        const fixture = await createSharedSessionFixture(encryptionMode);
+        await db.sessionGrant.update({
+            where: { principalKind: 'account', sessionId_accountId: { sessionId: fixture.sessionId, accountId: fixture.collaboratorId } },
+            data: { accessLevel: "admin" },
+        });
+        const words = (role: "user" | "agent", text: string) => encryptionMode === "e2ee"
+            ? { t: "encrypted" as const, c: Buffer.from(`${role}:${text}`).toString("base64") }
+            : { t: "plain" as const, v: { role, content: { type: "text", text } } };
+        // Rows the Session's own process wrote carry no input receipt.
+        const runtimeRows = [
+            { localId: "agent-answer", messageRole: "agent", content: words("agent", "original answer") },
+            { localId: "agent-event", messageRole: "event", content: words("agent", "original event") },
+            { localId: "terminal-message", messageRole: "user", content: words("user", "original terminal message") },
+        ];
+        await db.sessionMessage.createMany({ data: runtimeRows.map((row, index) => ({ ...row, sessionId: fixture.sessionId, seq: index + 2 })) });
+        await db.session.update({ where: { id: fixture.sessionId }, data: { seq: 4 } });
+        const stored = (localId: string) => db.sessionMessage.findUniqueOrThrow({
+            where: { sessionId_localId: { sessionId: fixture.sessionId, localId } },
+        });
+
+        await withAuthenticatedTestApp((app) => sessionRoutes(app), async (app) => {
+            const post = (accountId: string, payload: Record<string, unknown>) => app.inject({
+                method: "POST", url: `/v2/sessions/${fixture.sessionId}/messages`,
+                headers: { "content-type": "application/json", "x-test-user-id": accountId }, payload,
+            });
+            for (const row of runtimeRows) {
+                const before = await stored(row.localId);
+                const role = row.messageRole === "user" ? "user" : "agent";
+                // Other words, and the same words sent back to claim the row.
+                for (const content of [words(role, "replaced"), row.content]) {
+                    const refused = await post(fixture.collaboratorId, { content, localId: row.localId, messageRole: row.messageRole });
+                    expect(refused.statusCode, refused.body).toBe(400);
+                    expect(refused.json()).toMatchObject({ code: "session_input_idempotency_conflict" });
+                    expect(await stored(row.localId)).toEqual(before);
+                }
+            }
+
+            const own = { content: words("agent", "invocation"), localId: "own-row", messageRole: "event" };
+            expect((await post(fixture.collaboratorId, own)).json()).toMatchObject({ didWrite: true });
+            const retry = await post(fixture.collaboratorId, own);
+            expect(retry.statusCode, retry.body).toBe(200);
+            expect(retry.json()).toMatchObject({ didWrite: false });
+            const changed = await post(fixture.collaboratorId, { ...own, content: words("agent", "invocation settled") });
+            expect(changed.statusCode, changed.body).toBe(200);
+            expect(changed.json()).toMatchObject({ didUpdate: true });
+
+            const continued = await post(fixture.ownerId, { content: words("agent", "longer answer"), localId: "agent-answer", messageRole: "agent" });
+            expect(continued.statusCode, continued.body).toBe(200);
+            expect(continued.json()).toMatchObject({ didUpdate: true });
+        });
+    });
+
     it("does not page messages after a collaborator share is revoked before the deciding transaction", async () => {
         const fixture = await createSharedSessionFixture();
         const reached = deferred();

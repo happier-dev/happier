@@ -2473,6 +2473,12 @@ async function createSessionMessageAttempt(
                         || admittedReceipt !== null && !isSameSessionInputAdmissionIssuer(storedReceipt.data, admittedReceipt))) {
                         return { ok: false as const, error: "local-id-conflict" as const };
                     }
+                    // Every row another Account wrote carries that Account's receipt. A row without one
+                    // came from the Session's own process or its owner, so only the owner may change it.
+                    // Compare Accounts, not access levels: the owner's restricted Runner has edit access.
+                    if (storedReceipt === null && actorUserId !== access.sessionOwnerId) {
+                        return { ok: false as const, error: "local-id-conflict" as const };
+                    }
                     const settledReceipt = storedReceipt?.success ? storedReceipt.data : admittedReceipt;
                     const derivedAuthor = deriveSessionMessageAuthorAccountIdV1({
                         messageRole: parseSessionMessageRole(existing.messageRole) ?? resolvedRole,

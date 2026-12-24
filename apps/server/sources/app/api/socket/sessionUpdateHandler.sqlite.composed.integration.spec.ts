@@ -330,6 +330,34 @@ describe("session update handler on SQLite", () => {
         }
     });
 
+    it("refuses a collaborator's socket message over a row they did not write", async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional" });
+        const owner = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: "plain" } });
+        const collaborator = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: "plain" } });
+        const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), seq: 1,
+            encryptionMode: "plain", metadata: JSON.stringify({ t: "plain", v: {} }) } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id, createdByAccountId: owner.id,
+            accountId: collaborator.id, accessLevel: "edit" } });
+        const words = (text: string) => ({ t: "plain" as const, v: { role: "agent", content: { type: "text", text } } });
+        const answer = await db.sessionMessage.create({ data: { sessionId: session.id, seq: 1, localId: "agent-answer",
+            messageRole: "agent", content: words("original answer") } });
+        const send = async (accountId: string, localId: string, text: string) => {
+            const socket = createAuthenticatedFakeSocket({ id: randomUUID() });
+            sessionUpdateHandler(accountId, socket as never, { connectionType: "user-scoped", socket, userId: accountId } as never);
+            const acks: unknown[] = [];
+            await getSocketHandler(socket, "message")({ sid: session.id, localId, messageRole: "agent", message: words(text) },
+                (ack: unknown) => acks.push(ack));
+            return acks;
+        };
+
+        expect(await send(collaborator.id, "agent-answer", "replaced")).toEqual([{ ok: false, error: "local-id-conflict" }]);
+        expect(await db.sessionMessage.findUniqueOrThrow({ where: { id: answer.id } })).toEqual(answer);
+
+        expect(await send(collaborator.id, "own-row", "mine")).toEqual([expect.objectContaining({ ok: true, didWrite: true })]);
+        expect(await send(collaborator.id, "own-row", "mine")).toEqual([expect.objectContaining({ ok: true, didWrite: false })]);
+        expect(await send(owner.id, "agent-answer", "longer answer")).toEqual([expect.objectContaining({ ok: true, didUpdate: true })]);
+    });
+
     it("ACKs the canonical Runtime Activity publisher claim only after active reachability commits", async () => {
         const owner = await db.account.create({
             // A Session-owning Account is current: terminal turn settlement

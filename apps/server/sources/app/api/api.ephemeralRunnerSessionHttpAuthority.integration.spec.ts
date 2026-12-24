@@ -411,6 +411,27 @@ describe("ephemeral Runner Session HTTP authority (integration)", () => {
         }
     });
 
+    it("lets the Session's own Runner update a row its process wrote", async () => {
+        const fixture = await createFixture();
+        const words = (text: string) => ({ t: "plain" as const, v: { role: "agent", content: { type: "text", text } } });
+        await db.sessionMessage.create({ data: { sessionId: fixture.sessionId, seq: 2, localId: "agent-answer",
+            messageRole: "agent", content: words("partial") } });
+        const app = createProductionCompositionApp();
+        try {
+            await app.ready();
+            const updated = await app.inject({
+                method: "POST",
+                url: `/v2/sessions/${fixture.sessionId}/messages`,
+                headers: { ...compatibilityHeaders, authorization: `Bearer ${fixture.token}` },
+                payload: { content: words("complete"), localId: "agent-answer", messageRole: "agent" },
+            });
+            expect(updated.statusCode, updated.body).toBe(200);
+            expect(updated.json()).toMatchObject({ didUpdate: true });
+        } finally {
+            await app.close();
+        }
+    });
+
     it("gives the released unqualified detail the same runtime authority", async () => {
         // The released owner/direct seam projection and the version-qualified
         // current projection are two presentations of one access decision. A

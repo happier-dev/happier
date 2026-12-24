@@ -328,9 +328,9 @@ describe('original Session input reply custody', () => {
             invocation.targets[0]!.immediate.status = 'rejected';
             const replaced = await app.inject({ method: 'POST', url: `/v2/sessions/${source.id}/messages`,
                 headers: { 'x-test-user-id': editor.id }, payload: body });
-            // This is ordinary editable presentation, not protected replay
-            // custody. Editing it still cannot admit input or start a turn.
-            expect(replaced.statusCode).toBe(200);
+            // Its author may edit this presentation, as above; another person may not.
+            expect(replaced.statusCode, replaced.body).toBe(400);
+            expect(replaced.json()).toMatchObject({ code: 'session_input_idempotency_conflict' });
         });
         expect(await db.sessionMessage.count({ where: { sessionId: source.id } })).toBe(2);
         expect((await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: source.id, localId: 'self-input' } } })).messageRole).toBe('user');
