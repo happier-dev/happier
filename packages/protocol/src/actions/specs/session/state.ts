@@ -343,7 +343,8 @@ function createSessionStateActionSpecs() {
     id: 'session.context.update', approval: {result: 'none'}, title: 'Update Session context',
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     description: 'Apply one context-entry, inherited-entry switch or Plan Doc selection intent against its reviewed metadata revision.',
-    safety: 'safe', sideEffectClass: 'write', changesAccount: false, executionPlacement: 'account', placements: [],
+    // A new entry puts a document from the owner's library into the prompt.
+    safety: 'safe', sideEffectClass: 'write', changesAccount: (input: unknown) => readRecord(readRecord(input).intent).entry !== undefined, executionPlacement: 'account', placements: [],
     bindings: { mcpToolName: 'session_context_update', voiceClientToolName: 'updateSessionContext' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     inputHints: { description: 'Edit session context or select an existing Doc as its Plan with set_plan; a null entryId clears the selection.', title: 'Update context', fields: [
@@ -359,7 +360,7 @@ function createSessionStateActionSpecs() {
   {
     id: 'session.instructions.set', approval: {result: 'none'}, title: 'Set Session instructions',
     description: 'Select or detach the reserved Session instruction entry; the document remains in the library.',
-    safety: 'safe', sideEffectClass: 'write', changesAccount: false, executionPlacement: 'account', placements: [],
+    safety: 'safe', sideEffectClass: 'write', changesAccount: (input: unknown) => readRecord(readRecord(input).ref).artifactId !== undefined, executionPlacement: 'account', placements: [],
     bindings: { mcpToolName: 'session_instructions_set', voiceClientToolName: 'setSessionInstructions' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     inputHints: { description: 'Choose the instructions a session follows, or remove them.', title: 'Set instructions', fields: [

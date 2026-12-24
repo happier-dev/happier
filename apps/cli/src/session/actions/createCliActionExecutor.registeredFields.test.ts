@@ -505,6 +505,17 @@ describe('headless registered Session field Actions', () => {
       .toMatchObject({ ok: false, errorCode: 'attachment_unavailable' });
     expect(boundary.patches).toEqual([]);
     const ref = { kind: 'doc', artifactId: 'instructions', serverId: 'home' };
+    // Another person's turn can't put the owner's document into the prompt it writes.
+    const guestTurn: ActionExecutorContext = { surface: 'agent', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'account',
+      defaultSessionId: sessionId, actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+      actionRequestAttributionV1: { requestRef: 'message', requester: { serverId: 'home', accountId: 'guest' },
+        persona: { serverId: 'home', sessionId }, origin: null } };
+    for (const [actionId, choice] of [
+      ['session.context.update', { intent: { kind: 'attach', entry: { id: 'theirs', ref } } }],
+      ['session.instructions.set', { ref }],
+    ] as const) expect(await owner.execute(actionId, { ...target, ...choice }, guestTurn))
+      .toMatchObject({ ok: false, errorCode: 'permission_denied' });
+    expect(boundary.patches).toEqual([]);
     expect(await owner.execute('session.instructions.set', { ...target, ref }, context))
       .toMatchObject({ ok: true, result: { version: 5, work: { memoryEnabled: false, sessionRolesV1: { notes: 'Keep notes' }, promptStack: [
         { id: 'neighbor', placement: 'composer_insert' }, { id: 'session.instructions', ref, required: true, placement: 'system_append' },
