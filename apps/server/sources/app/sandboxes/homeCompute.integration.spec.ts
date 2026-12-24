@@ -54,9 +54,10 @@ async function openHome(entries: readonly HomeComputeProviderV1[], access?: obje
         return answer!;
     };
     const presetId = randomUUID();
+    const savedContent = { t: 'plain', v: { v: 1, name: 'Cloud computer', funding: { kind: 'home', size: 'small', ...fundedBy }, ...content } };
     const saved = await post('/v1/machines/presets/create', { homeId, id: presetId, owner: { kind: 'account', accountId: account.id },
         contentEncryptionMode: 'plain', ...(retention ? { retention, wakeOnAcceptedMessage: true } : {}),
-        content: { t: 'plain', v: { v: 1, name: 'Cloud computer', funding: { kind: 'home', size: 'small', ...fundedBy }, ...content } }, recipients: [] });
+        content: savedContent, recipients: [] });
     expect(saved.status, JSON.stringify(saved.body)).toBe(200);
     const { revision } = await db.managedMachinePreset.findUniqueOrThrow({ where: { id: presetId } });
     const web = createE2bWeb(homeId);
@@ -71,9 +72,9 @@ async function openHome(entries: readonly HomeComputeProviderV1[], access?: obje
         const answer = await web.request(url, init);
         return net.answer?.(path, init) ?? answer;
     }, onError, now: () => new Date(Date.now() + clock.ahead) });
-    const press = async () => {
+    const press = async (more: object = {}) => {
         const requestId = randomUUID();
-        const input = { selection: { kind: 'preset', homeId, id: presetId, revision } };
+        const input = { selection: { kind: 'preset', homeId, id: presetId, revision }, ...more };
         const originalActionEnvelope = { v: 1 as const, requestId, input };
         return await post('/v1/machines/managed/controller/admit', { input, requestId, continuationPresent: false,
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope), originalActionEnvelope });
@@ -98,7 +99,7 @@ async function openHome(entries: readonly HomeComputeProviderV1[], access?: obje
         }, { authentication: 'real' });
         return answer;
     };
-    return { offer, account, configure, web, net, clock, press, post, row, lease, signedIn, power, control, look, errors };
+    return { savedContent, offer, account, configure, web, net, clock, press, post, row, lease, signedIn, power, control, look, errors };
 }
 
 it('makes a computer with the first provider in the operator\'s order for a person without a provider account', async () => {
@@ -113,6 +114,14 @@ it('makes a computer with the first provider in the operator\'s order for a pers
     expect(shown.status).toBe(200);
     expect(JSON.stringify([pressed.body, shown.body])).not.toContain('key-of-');
     expect(JSON.stringify([...web.sandboxes.values()].map(({ guest }) => guest.commands))).not.toContain('key-of-');
+}, 60_000);
+
+it('starts when the App sends the saved content along', async () => {
+    const { savedContent, web, press, signedIn } = await openHome([entry('first')]);
+    const pressed = await press({ presetContentOverride: { content: savedContent } });
+    expect(pressed.status, JSON.stringify(pressed.body)).toBe(200);
+    await signedIn(pressed.body.machine.id);
+    expect(web.sandboxes.size).toBe(1);
 }, 60_000);
 
 it('moves on to the next provider only when the first certainly made nothing', async () => {
