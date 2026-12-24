@@ -1,5 +1,5 @@
 import Fastify from 'fastify';
-import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
+import { type ZodTypeProvider } from 'fastify-type-provider-zod';
 import type { Server } from 'socket.io';
 import tweetnacl from 'tweetnacl';
 import { decodeBase64 } from 'privacy-kit';
@@ -16,6 +16,7 @@ import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
 import { auth } from '@/app/auth/auth';
 import { db } from '@/storage/db';
+import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { seedBundledManagedAvailability } from '@/app/machines/managed/managedProjectionVolume.composed.testkit';
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
@@ -25,7 +26,7 @@ import { managedQb56Input } from './managedQb56Input.testkit';
 // compute name/size differ from the existing QB56 capture; identities match.
 const requestId = '4da26e14-aaf6-44e5-b8e7-e5f328176206';
 const launch = { ...managedQb56Input.selection.launch, name: 'happier-qb87-defaults',
-    choices: { ...managedQb56Input.selection.launch.choices, instance: 'happier-qb87-defaults',
+    choices: { ...managedQb56Input.selection.launch.choices,
         cpus: 2, memoryGiB: 4, diskGiB: 16 } };
 const input = ManagedAcquireInputV1Schema.parse({ ...managedQb56Input,
     selection: { ...managedQb56Input.selection, launch },
@@ -60,8 +61,7 @@ describe('QB87 Create admission through the real Home route', () => {
         await seedBundledManagedAvailability(account.id, homeId, controller);
         const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const instance = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
-        instance.setValidatorCompiler(validatorCompiler);
-        instance.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(instance);
         enableAuthentication(instance);
         let reachedController = false;
         registerExternalActionRoutes(instance, { dispatch: createExternalActionDaemonDispatcher({ io: {} as Server,
@@ -73,11 +73,11 @@ describe('QB87 Create admission through the real Home route', () => {
                 payload: { v: 1, requestId, target: { kind: 'machine', machineId: controller.machineId }, input } });
             expect(response.statusCode, response.body).toBe(200);
             const body = ExternalActionResponseEnvelopeV1Schema.parse(response.json());
-            expect(body).toMatchObject({ requestId, actionId: 'machines.managed.acquire',
+            expect(body, response.body).toMatchObject({ requestId, actionId: 'machines.managed.acquire',
                 execution: { ok: false, errorCode: 'target_unavailable' } });
             expect(reachedController).toBe(true);
             expect(await db.managedMachine.findFirst({ where: { homeId, admittedActionRequestId: requestId } }))
-                .toMatchObject({ allocation: 'unsubmitted', creationState: 'active', intentRevision: 0 });
+                .toMatchObject({ allocation: 'confirmed-absent', creationState: 'canceled', intentRevision: 1 });
             // Inject at the persistent database boundary; route, dispatcher,
             // admission, retained-row lookup and strict response reader stay real.
             const findUnique = db.managedMachine.findUnique.bind(db.managedMachine);

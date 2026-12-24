@@ -232,7 +232,7 @@ export function registerAccountChildAuthorizationComposedTests(): void {
             const restoreAxios = installAxiosFastifyAdapter({ app: f.app, origin: f.origin });
             try {
                 for (const migration of captureMigrations) await migration.up(sqlite.db);
-                const runtime = createCaptureRuntime({ database: sqlite.db,
+                const runtime = await createCaptureRuntime({ database: sqlite.db,
                     normalizeStatement: createPostgresqlObservationNormalizer(), publish() {} });
                 const tokens = { input: 10, output: 2, cacheRead: null, cacheWrite: null, reasoning: null, total: null };
                 const guestTokens = { ...tokens, input: 20 };
@@ -324,7 +324,11 @@ export function registerAccountChildAuthorizationComposedTests(): void {
                     label: plainPrivateLabel('Guest Usage'), grant: { ...grant, targets: null } });
                 try {
                     await expectTotals(await query(guestToken.token, guest.machine.id, guestEnvironment.id), 'guest root, shared collector', 22);
-                    await expectTotals(await query(guestToken.token, f.machine.id, guestEnvironment.id), 'guest root on shared Machine', 22);
+                    // A key brings no sign-in, so somebody else's computer adds up nothing for it (316bb0975a7).
+                    const borrowed = await query(guestToken.token, f.machine.id, guestEnvironment.id);
+                    expect.soft(parseExternalActionResponseEnvelopeV1(borrowed.json())?.execution, borrowed.body).toMatchObject({ ok: true, result: { results: [{
+                        sources: expect.arrayContaining([{ source: 'accounting', status: 'error', errorCode: 'authorityChanged' }]),
+                    }] } });
                     const hidden = await query(guestToken.token, guest.machine.id, selected.id);
                     const execution = parseExternalActionResponseEnvelopeV1(hidden.json())?.execution;
                     expect.soft(execution).toMatchObject({ ok: true, result: { results: [{

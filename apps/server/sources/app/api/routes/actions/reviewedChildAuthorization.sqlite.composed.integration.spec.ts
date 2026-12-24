@@ -44,6 +44,9 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { resolveMachineAdmission, setMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import type { ActionExecutorContext, ActionExecuteResult, HostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { machineSecretGrantTestKeys } from '@/testkit/machineSecretGrantKeys.testkit';
+import { GITHUB_CONNECTED_ACCOUNT_SERVICE } from '../../../../../../../packages/plugin-sdk/src/connected-accounts/serviceDeclarations';
+import { AutomationEventAdmitDefinitionSelectorV1Schema } from '@happier-dev/protocol/automations/automationEventV1';
 import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { prepareForkPreviewCreateForHost } from '../../../../../../cli/src/deployments/forkPreviewCreateForHost';
@@ -131,6 +134,9 @@ describe('public roots through real reviewed-child packet producers', () => {
     }>) {
         const f = await createReviewedChildAuthorizationFixture(undefined, options?.machineCustodianAccountId);
         const serverId = await getOrCreateServerIdentityId();
+        // A current installation carries the key its Environment secrets are sealed to.
+        const { xWingPublicKey } = await machineSecretGrantTestKeys(f.keyPair.secretKey);
+        await db.machine.update({ where: { id: f.machine.id }, data: { installationXWingPublicKey: new Uint8Array(xWingPublicKey) } });
         const source = await inTx(tx => createProjectSourceInTx(tx, f.account.id, { serverId,
             requestKey: crypto.randomUUID(), name: 'Reviewed child', audience: [] }));
         if (!source.ok) throw new Error(source.error);
@@ -1368,9 +1374,13 @@ describe('public roots through real reviewed-child packet producers', () => {
             } finally { await f.close(); }
         });
 
+    const previewSourceEnrollment = AutomationEventAdmitDefinitionSelectorV1Schema.parse({ automationId: 'preview-automation',
+        triggerId: 'preview-trigger', triggerRevision: 1, sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631' });
+
     function reviewedPreviewContent(preview: NonNullable<ReturnType<typeof DeploymentEnvironmentCreateInputV1Schema.parse>['preview']>) {
         return DeploymentEnvironmentContentV1Schema.parse({ ...createDeploymentEnvironmentDetailV1().content,
             definition: { kind: 'repository', ref: 'a'.repeat(40), compose: { path: 'compose.yaml', profiles: [], services: [] } },
+            previewSourceEnrollment,
             previewProvenance: { v: 1, templateEnvironmentId: preview.templateEnvironmentId,
                 runtimeTargetLinkId: preview.runtimeTargetLinkId, pullRequestId: preview.pullRequestId,
                 pullRequestNumber: 1, author: { id: 'author', login: 'author' },
@@ -1419,7 +1429,13 @@ describe('public roots through real reviewed-child packet producers', () => {
                             domain: { domainId: 'preview', url: 'https://app.example.test', content: {
                                 hostname: 'app.example.test', target: { service: 'web', containerPort: 80 },
                                 healthCheck: { path: '/', expectStatus: 200 } } },
-                        }, { storage, readEnvironment: async () => { throw new Error('No retained preview in this Home inventory'); } });
+                            checkCurrentBeforeReview: true,
+                        }, { storage, readEnvironment: async () => { throw new Error('No retained preview in this Home inventory'); },
+                            // The code host is the boundary: the pull request still stands at the reviewed commit.
+                            readCurrentPullRequest: async ({ provenance }) => ({ enrollment: previewSourceEnrollment, current: {
+                                id: provenance.pullRequestId, number: provenance.pullRequestNumber, action: 'synchronize',
+                                headSha: 'a'.repeat(40), baseRepository: provenance.repository,
+                                headRepository: provenance.headRepository, author: { ...provenance.author, kind: 'human' } } }) });
                     },
                 };
             } });
@@ -1489,6 +1505,9 @@ describe('public roots through real reviewed-child packet producers', () => {
                 return response.json();
             };
             const enrollment = createPreviewEnrollmentForHost({ machineId: f.machine.id, serverId: f.serverId,
+                // The person's only connected GitHub account; the enrollment picks it by itself.
+                listActionFormConnectedAccountOptions: async () => [{ label: 'GitHub', value: {
+                    service: GITHUB_CONNECTED_ACCOUNT_SERVICE, accountId: 'connected-account' } }],
                 acquirePluginRuntimeRegistryLease: async () => ({ registry: { contributes }, release: async () => {} }),
                 readEnvironment: request => readDeploymentEnvironmentForHost(request, {
                     readMetadata: async ({ environmentId }) => {

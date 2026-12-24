@@ -1,4 +1,3 @@
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { expect, it } from 'vitest';
 import nacl from 'tweetnacl';
 import type { Server } from 'socket.io';
@@ -25,12 +24,12 @@ import { registerManagedMachineRoutes } from '@/app/machines/managed/managedRout
 import { createNativeSessionTeamCredentialFixture, TEST_AUTHENTICATION } from '@/app/teams/credentials/sessionBinding.testkit';
 import { stampSessionTeamCredentialNativeDeliveryInTx } from '@/app/teams/credentials/sessionBinding';
 import { readSessionTeamCredentialNativeSelectionInTx } from '@/app/teams/credentials/nativeDeliveryRead';
-import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
 import { prepareLayout1SessionCreate } from '@/app/session/create/prepareLayout1SessionCreate';
 import { createOrRejoinLayout1SessionByTagInTx } from '@/app/session/create/createOrRejoinLayout1SessionByTag';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { startPlainAccountE2eeInterval } from '@/testkit/plainAccountE2eeInterval.testkit';
+import { registerAccountEncryptionRoutes } from '../account/registerAccountEncryptionRoutes';
 import { createExternalActionMachineRpcExecution, createExternalActionSourceMachineRpcExecution,
     dispatchManagedMachineAgentIsolation, projectExternalActionRequesterHttpAuthorization } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
 import { createMachineContentCodec } from '../../../../../../cli/src/api/machine/machineStoredContent';
@@ -41,7 +40,7 @@ import { registerExternalActionRoutes } from './registerExternalActionRoutes';
 export function registerManagedChildAuthorizationCharacterization(): void {
     it.each(['plain', 'e2ee'] as const)('admits the real Acquire isolation child and refuses a freshly signed different effect (%s)', async mode => {
         const f = await createReviewedChildAuthorizationFixture();
-        const material = { type: 'dataKey' as const, machineKey: nacl.randomBytes(32) };
+        const material: { type: 'dataKey'; machineKey: Uint8Array; contentRoot?: Uint8Array } = { type: 'dataKey', machineKey: nacl.randomBytes(32) };
         const codec = createMachineContentCodec(mode === 'plain' ? { encryptionMode: 'plain' }
             : { encryptionKey: material.machineKey, encryptionVariant: 'dataKey' });
         const content = codec.mode === 'plain' ? { mode: 'plain' as const } : { mode: 'e2ee' as const,
@@ -102,6 +101,7 @@ export function registerManagedChildAuthorizationCharacterization(): void {
                 actionId: packet.actionId, requestId: packet.envelope.requestId, execution: previewExecution })) };
         } }) });
         registerManagedMachineRoutes(app);
+        registerAccountEncryptionRoutes(app);
         const origin = await app.listen({ host: '127.0.0.1', port: 0 });
         try {
             const provisioner = await createNativeSessionTeamCredentialFixture();
@@ -119,16 +119,15 @@ export function registerManagedChildAuthorizationCharacterization(): void {
                     retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } });
             let root = await f.root('machines.managed.acquire', input);
             if (mode === 'e2ee') {
-                const contentKeys = nacl.box.keyPair();
-                await db.account.update({ where: { id: f.account.id }, data: {
-                    encryptionMode: 'e2ee', ...createSignedAccountContentBinding(contentKeys.publicKey) } });
+                const account = await startPlainAccountE2eeInterval(f.account.id, material.machineKey);
+                material.contentRoot = account.contentRoot;
                 await db.machine.updateMany({ where: { id: { in: [f.machine.id, guest.id] } }, data: {
                     metadata: codec.encodeStored(decodePlainMachineStoredContent(f.machine.metadata)),
                     dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: material.machineKey,
-                        recipientPublicKey: contentKeys.publicKey, randomBytes: nacl.randomBytes }) } });
+                        recipientPublicKey: account.contentPublicKey, randomBytes: nacl.randomBytes }) } });
                 const binding = root.binding;
                 if (!('authentication' in binding)) throw new Error('managed_acquire_account_binding_required');
-                const envelope = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                const envelope = sealExternalActionRequestV2({ writePolicy: account.writePolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                     binding: { serverIdentityId: binding.serverIdentityId, accountId: binding.accountId,
                         actionId: binding.actionId, requestId: crypto.randomUUID(), target: binding.target,
                         authentication: { kind: binding.authentication.kind, tokenEpoch: binding.authentication.tokenEpoch } },
@@ -164,7 +163,11 @@ export function registerManagedChildAuthorizationCharacterization(): void {
                 child: { action: 'machines.agentIsolation.preview', role: 'machines.agentIsolation.preview', input: childInput }, execute: async context =>
                     dispatchManagedMachineAgentIsolation({ context, actionId: 'machines.agentIsolation.preview', input: childInput,
                         serverId, authorization: root, installationId: controller.installationId, privateKey: f.keyPair.secretKey,
-                        ...(mode === 'e2ee' ? { material } : {}),
+                        ...(mode === 'e2ee' ? { encryption: { serverIdentityId: serverId, material } } : {}),
+                        // The requester's own computer seals the child with the Account keys it holds.
+                        credentials: { token: f.presentUserToken, encryption: material.contentRoot ? { type: 'dataKey',
+                            machineKey: material.machineKey, contentRoot: material.contentRoot,
+                            publicKey: nacl.box.keyPair.fromSecretKey(material.machineKey).publicKey } : null },
                         serverHttpBaseUrl: origin, homeTarget,
                         continuation: { managedId: admitted.machine.id, creationRequestId: root.binding.requestId, expectedIntentRevision: 0 } }) });
             expect(prepared.parent).toMatchObject({ actionId: 'machines.managed.acquire' });
@@ -215,8 +218,8 @@ export function registerManagedChildAuthorizationCharacterization(): void {
             const birth = await inTx(tx => createOrRejoinLayout1SessionByTagInTx(tx, prepared.prepared, TEST_AUTHENTICATION, root.binding));
             if (birth.kind !== 'created') throw new Error('native_child_session_birth_required');
             await db.session.update({ where: { id: birth.session.id }, data: { active: true } });
-            expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId: f.account.id,
-                machineId: f.machine.id, sessionId: birth.session.id, data: 'native-child-session-access' }))).toMatchObject({ ok: true });
+            // The Session's birth on its person's own computer already binds the two.
+            expect(await db.accessKey.count({ where: { accountId: f.account.id, machineId: f.machine.id, sessionId: birth.session.id } })).toBe(1);
             expect(await inTx(tx => stampSessionTeamCredentialNativeDeliveryInTx(tx, { sessionId: birth.session.id,
                 accountId: f.account.id, response: native.sourceResponse, authentication: TEST_AUTHENTICATION }))).toMatchObject({ ok: true });
             const selected = await inTx(tx => readSessionTeamCredentialNativeSelectionInTx(tx, { sessionId: birth.session.id }));

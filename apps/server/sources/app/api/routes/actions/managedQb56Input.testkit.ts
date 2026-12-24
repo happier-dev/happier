@@ -2,12 +2,12 @@ import { ManagedAcquireInputV1Schema } from '@happier-dev/protocol/machines/mana
 
 // Credential-free capture: impl-C/qa-shots5/qb56/{attempt,prepared}.json,
 // 2026-10-18T04:52:56.574Z. Preserve the captured choices and request correlation.
-// The current admission fixture explicitly reviews a sandbox identity.
+// The current admission fixture explicitly reviews a sandbox identity; the machine's name no longer repeats in the choices.
 export const managedQb56RequestId = '887f79a3-8bf6-4152-a141-312b294b1b23';
 const controller = { machineId: '8af4e544-25b4-4d2a-a5e2-5cf759e40b46',
     installationId: '204630bf-252c-4541-b841-2413b155c606' };
 const launch = { provider: { pluginId: 'happier.machine.lima', localId: 'lima' }, schemaVersion: 1,
-    name: 'happier-qb56-defaults', choices: { instance: 'happier-qb56-defaults', store: '/home/happier/.lima',
+    name: 'happier-qb56-defaults', choices: { store: '/home/happier/.lima',
         image: 'https://cloud-images.ubuntu.com/releases/noble/release-20260926/ubuntu-24.04-server-cloudimg-amd64.img',
         arch: 'x86_64', vmType: 'qemu', cpus: 1, memoryGiB: 1, diskGiB: 4, mounts: [] } };
 const retention = { kind: 'unused', afterMs: 3_600_000, effect: 'stop' };
