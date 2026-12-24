@@ -48,7 +48,7 @@ import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
-import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeDisplayLabel, resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
 import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
 import { useTeamBinding } from '@/hooks/teams/useTeamBinding';
 import { Modal } from '@/modal';
@@ -1817,7 +1817,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 onChange={(dimension, id) => setDraft(current => current ? chooseDimension(current, dimension, id) : current)} />
                 : <ManagedFlowFields cells={[...before, ...imageCells, ...locationCells, ...after]} />}
             {accountAcquire && !signInNeedsMachine ? <ManagedFlowFactLine testID="managed-config.flow.no-controller" text={createsFromSavedPreset
-                ? t('managedOneOff.noMachineNeededHome', { home: homeName, provider: title }) : billedAccount
+                ? t('managedOneOff.noMachineNeededHome', { home: resolveHomeSentenceLabel(getServerProfileById(props.serverId), props.serverId), provider: title }) : billedAccount
                 ? t('managedOneOff.noMachineNeeded', { account: billedAccount, provider: title })
                 : t('managedOneOff.noMachineNeededYours', { provider: title })} /> : null}
             {accountAcquire && !signInNeedsMachine && !homeCreates && !createsFromSavedPreset && !finiteOnly ? <ManagedFlowFactLine
