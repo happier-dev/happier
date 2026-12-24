@@ -1,6 +1,7 @@
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { projectSessionActionOriginContextV1 } from '@happier-dev/protocol/actions/executor/callerContext';
 import axios, { AxiosHeaders } from 'axios';
 import { validatePreparedDeploymentHead } from './prepareDeploymentValidation.composed.testkit';
 import childProcess from 'child_process';
@@ -509,7 +510,7 @@ function fixture(options: Readonly<{ isCredentialCurrent?: () => boolean; signal
         } }) });
       const ingress = { machineAdmission, verifyMachineAdmissionCurrent: async () => current };
       return { authorization: carrier, envelope, receiver, ingress, accountSettings: admitted.accountSettingsContext!.settings,
-        approveAndReplay: async (options: Readonly<{ retainIngress?: boolean; replayAs?: 'differentApproval' | 'differentAccount' }> = {}) => {
+        approveAndReplay: async (options: Readonly<{ retainIngress?: boolean; replayAs?: 'differentApproval' | 'differentAccount'; askedBySession?: true }> = {}) => {
           // Artifact persistence and Home HTTP/socket/OS adapters are boundaries.
           // Keep policy, approve/CAS, origin verification, private-port reopening,
           // reviewed-child admission and the native Session adapter real.
@@ -518,6 +519,8 @@ function fixture(options: Readonly<{ isCredentialCurrent?: () => boolean; signal
             createDaemonApprovalExecutionOriginCurrentnessFromCredentials({
               credentials: { token: credentialsToken, encryption: null }, machineId: workspace.machineId,
               serverId: workspace.serverId, serverApiUrl: 'https://prepare-home.test',
+              // The daemon's own Session records answer for the asking Session.
+              isSessionCallerCurrent: async () => true, resolveCurrentPermissionMode: async () => 'default',
               resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: workspace.machineId,
                 serverIdentityId: workspace.serverId }),
             });
@@ -550,6 +553,10 @@ function fixture(options: Readonly<{ isCredentialCurrent?: () => boolean; signal
                 purpose: { kind: 'external_action' },
                 machineId: workspace.machineId, serverId: workspace.serverId, serverHttpBaseUrl: 'https://prepare-home.test',
                 ownCredentials: { token: daemonToken, encryption: null },
+                // This Machine's own record of the asking Session holds its person's sign-in.
+                resolveRequesterSessionBootstrap: async (sessionId, attribution) => ({ credentials: { token, encryption: null }, attribution,
+                  serverHttpBaseUrl: 'https://prepare-home.test', homeServerIdentityId: workspace.serverId, accountEncryptionMode: 'plain',
+                  savedSecretOperationContext: admitted.savedSecretOperationContext, getBoundSessionId: () => sessionId, isCurrent: async () => current, release: async () => {} }),
                 resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: workspace.machineId,
                   serverIdentityId: workspace.serverId }),
                 createExecutor: () => createActionExecutor(receiver),
@@ -583,7 +590,8 @@ function fixture(options: Readonly<{ isCredentialCurrent?: () => boolean; signal
               privateKey: installationKeys.secretKey }),
           };
           return runWithServerHttpBaseUrl('https://prepare-home.test', async () => {
-            const pending = await executor.execute('deployments.prepare', next, context);
+            const pending = await executor.execute('deployments.prepare', next, options.askedBySession && origin
+              ? { ...context, surface: 'agent', actionCaller: origin.caller, ...projectSessionActionOriginContextV1(origin) } : context);
             expect(pending, JSON.stringify(pending)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
             expect(launches).toEqual([]);
             const decision = await executor.execute('approval.request.decide', { artifactId: 'prepare-review', decision: 'approve' },
@@ -916,6 +924,19 @@ describe('Prepare native workspace to normal Session handoff', () => {
     expect(f.birthProofs).toMatchObject([{ sourceExecution: {
       requestId: identity.requestId, params: { creationKey: identity.creationKey },
     } }]);
+  });
+
+  it('starts the preparation Session an Agent asked for once the person approves it', async () => {
+    const f = fixture();
+    const caller = { kind: 'session' as const, sessionId: 'prepare-caller', starterDepth: 0, turnDepth: 1 };
+    const custody = await f.admit(false, f.input, { v: 1, caller, sourceTurnId: 'prepare-turn', sourceInputId: 'prepare-input',
+      callerPermissionMode: 'default', causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+      requestId: 'prepare-request' }, undefined, () => 1);
+    const result = await custody.approveAndReplay({ askedBySession: true });
+    expect(result.request.executionOriginV1.caller).toMatchObject(caller);
+    expect(result.request.execution, JSON.stringify({ result, boundaryErrors: f.boundaryErrors })).toMatchObject({ ok: true, result: { kind: 'handedOff' } });
+    expect(f.launches).toMatchObject([{ originSessionId: 'prepare-caller' }]);
+    expect(f.accepted).toHaveLength(1);
   });
 
   it('retains the native birth refusal cause in the approved Prepare receipt when receiving custody is unavailable', async () => {

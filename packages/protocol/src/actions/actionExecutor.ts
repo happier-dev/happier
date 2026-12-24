@@ -877,6 +877,12 @@ function readWorkflowDiscussionReservation(
     ? caller.discussionModelReservation : undefined;
 }
 
+/** The one Session start a signed Prepare reviewed with its own input. */
+function startsReviewedPreparation(ctx: ActionExecutorContext, actionId: ActionId, input: unknown): boolean {
+  return ctx.externalActionExecutionAuthorization?.binding.actionId === DEPLOYMENT_PREPARE_ACTION_ID_V1
+    && readHostAdmittedReviewedChildRoleV1(ctx, actionId, input) === DEPLOYMENT_PREPARE_SESSION_CHILD_ROLE_V1;
+}
+
 export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Readonly<{
   /** The ordinary Artifact viewer uses the addressed audience without the Inbox's private notice admission. */
   artifactGetAudience?: 'addressed';
@@ -3598,8 +3604,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           preparedInput = startOperand.withInput(input);
         }
       };
-      const prepare = ctx.externalActionExecutionAuthorization?.binding.actionId === DEPLOYMENT_PREPARE_ACTION_ID_V1
-        && readHostAdmittedReviewedChildRoleV1(ctx, actionId, input) === DEPLOYMENT_PREPARE_SESSION_CHILD_ROLE_V1
+      const prepare = startsReviewedPreparation(ctx, actionId, input)
         ? undefined : deps.prepareSessionSpawnNewInput;
       try {
         const input = readStartInput();
@@ -4780,8 +4785,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
                 : nestedStartField ? readRecord(request[nestedStartField]) : request;
             // Fan-out inherits only after each concrete child target and route
             // are known. Role projection still precedes downstream admission.
-            const selectedInput = start.kind === 'spawn_new'
-              ? stampAgentStartSelectionV1(startInput, admission.stamped, start.kind, startContext!)
+            // A Prepare start is exactly its reviewed recipe: nothing of the asking Session is copied into it.
+            const selectedInput = start.kind === 'spawn_new' && startsReviewedPreparation(ctx, actionId, request) ? startInput
+              : start.kind === 'spawn_new' ? stampAgentStartSelectionV1(startInput, admission.stamped, start.kind, startContext!)
               : !ctx.startedCrewRunRow && admission.stamped.roleId && admission.stamped.engine
                 ? projectAgentStartSelectionV1(startInput, { ...admission.stamped, engine: admission.stamped.engine }, start.kind,
                     startContext!.caller.kind === 'session' ? startContext!.baseline
