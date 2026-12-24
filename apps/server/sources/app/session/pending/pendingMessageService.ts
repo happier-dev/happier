@@ -108,7 +108,7 @@ import { resolveEncryptionWriteRejectionCode, type EncryptionPolicyRejectionCode
 import { inPendingQueuePositionTx, peekNextPendingQueuePosition, reserveNextPendingQueuePosition } from "@/app/session/pending/reserveNextPendingQueuePosition";
 import { parseStoredSessionTurnTranscriptAnchors } from '@/app/session/turns/parseSessionTurnState';
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
-import { parseSessionMessageRole, resolveSessionMessageRole } from "@/app/session/messageRole/resolveSessionMessageRole";
+import { parseSessionMessageRole, readSuppliedMessageRole, resolveSessionMessageRole } from "@/app/session/messageRole/resolveSessionMessageRole";
 import { hasExactCurrentPublisherAuthorityInTx, readExactCurrentPublisherSessionInTx, type HomeSessionPublisherAuthority } from "@/app/session/pending/hasExactCurrentPublisherAuthorityInTx";
 import type { CurrentSessionPublisherAuthority } from "@/app/presence/sessionPublisherPresence";
 import {
@@ -1563,7 +1563,8 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
             const sessionEncryptionMode: "e2ee" | "plain" = session.encryptionMode === "plain" ? "plain" : "e2ee";
             const messageRole = resolveSessionMessageRole({
                 content,
-                suppliedRole: directTokenInput ? (content.t === "encrypted" ? "user" : undefined) : params.messageRole,
+                suppliedRole: readSuppliedMessageRole({ actorAccountId: actorUserId, ownerAccountId: session.accountId,
+                    withApiToken: directTokenInput, content, messageRole: params.messageRole, waitsToBeSent: true }),
                 telemetry: {
                     sessionId,
                     storageMode: sessionEncryptionMode,
@@ -3839,6 +3840,7 @@ export async function updatePendingMessage(params: {
             const session = await tx.session.findUnique({
                 where: { id: sessionId },
                 select: {
+                    accountId: true,
                     encryptionMode: true,
                     pendingCount: true,
                     pendingBlockedCount: true,
@@ -3850,7 +3852,8 @@ export async function updatePendingMessage(params: {
             const sessionEncryptionMode: "e2ee" | "plain" = session.encryptionMode === "plain" ? "plain" : "e2ee";
             const messageRole = resolveSessionMessageRole({
                 content,
-                suppliedRole: directTokenInput ? (content.t === "encrypted" ? "user" : undefined) : params.messageRole,
+                suppliedRole: readSuppliedMessageRole({ actorAccountId: actorUserId, ownerAccountId: session.accountId,
+                    withApiToken: directTokenInput, content, messageRole: params.messageRole, waitsToBeSent: true }),
                 telemetry: {
                     sessionId,
                     storageMode: sessionEncryptionMode,

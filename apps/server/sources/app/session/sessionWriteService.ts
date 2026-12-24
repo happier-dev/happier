@@ -92,7 +92,7 @@ import {
     type SessionReadCursorOperation,
 } from "./readCursor/resolveSessionReadCursorOperation";
 import { applyViewerReadCursorOperation, applyViewerReadCursorOperationInTx, type ApplyViewerReadCursorOperationResult } from "./personal/readState";
-import { parseSessionMessageRole, resolveSessionMessageRole } from "./messageRole/resolveSessionMessageRole";
+import { parseSessionMessageRole, readSuppliedMessageRole, resolveSessionMessageRole } from "./messageRole/resolveSessionMessageRole";
 import type { CurrentSessionPublisherAuthority } from "@/app/presence/sessionPublisherPresence";
 import type { VerifiedEphemeralSessionRunnerPrincipal } from "@happier-dev/protocol/ephemeralRunner/principal";
 import { verifyCurrentMaterializedRunnerPrincipalInTx } from "@/app/ephemeralRunner/materializedRunnerPrincipalCurrentness";
@@ -2057,10 +2057,11 @@ async function createSessionMessageAttempt(
 
     const encryptionPolicy = readEncryptionFeatureEnv(process.env);
 
-    const resolveRoleForStorageMode = (storageMode: "e2ee" | "plain") =>
+    const resolveRoleForStorageMode = (storageMode: "e2ee" | "plain", ownerAccountId = actorUserId) =>
         resolveSessionMessageRoleForWrite({
             content,
-            suppliedRole: directTokenInput ? (content.t === "encrypted" ? "user" : undefined) : params.messageRole,
+            suppliedRole: readSuppliedMessageRole({ actorAccountId: actorUserId, ownerAccountId, withApiToken: directTokenInput, content,
+                messageRole: params.messageRole }),
             sessionId,
             storageMode,
         });
@@ -2155,7 +2156,7 @@ async function createSessionMessageAttempt(
                     return accessResult;
                 }
                 access = accessResult;
-                resolvedRole = resolveRoleForStorageMode(access.sessionEncryptionMode);
+                resolvedRole = resolveRoleForStorageMode(access.sessionEncryptionMode, access.sessionOwnerId);
                 const trustedLocalIdAttentionImpact = access.sessionOwnerId === actorUserId && resolvedRole === "event"
                     ? agentEventLocalIdAttentionImpact(localId)
                     : null;
@@ -2463,7 +2464,7 @@ async function createSessionMessageAttempt(
                             : { ok: false as const, error: "invalid-params" as const };
                     }
 
-                    const resolvedRole = resolveRoleForStorageMode(access.sessionEncryptionMode);
+                    const resolvedRole = resolveRoleForStorageMode(access.sessionEncryptionMode, access.sessionOwnerId);
                     const storedReceipt = existing.inputAdmissionReceipt == null ? null
                         : createStoredReadSchema(SessionInputAdmissionReceiptV1Schema).safeParse(existing.inputAdmissionReceipt);
                     const admittedReceipt = params.inputAdmission === "authenticatedAccount"

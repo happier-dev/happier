@@ -86,7 +86,6 @@ describe('handleSessionNewMessageUpdate', () => {
 
   it.each([
     ['without an id of its own', { localId: null, messageRole: 'user' }, 'message-1'],
-    ['stored with another role', { messageRole: 'agent' }, 'local-1'],
     ['stored without a role', {}, 'local-1'],
   ])('names who sent a message %s', (_case, row, requestRef) => {
     const update = createUserUpdate();
@@ -98,6 +97,24 @@ describe('handleSessionNewMessageUpdate', () => {
     const emit = vi.fn();
     handle(update, { emit });
     expect(emit.mock.calls[0]?.[1]).toMatchObject({ actionRequestAttributionV1: { requestRef, requester: { accountId: 'bob' } } });
+  });
+
+  it.each([
+    { messageRole: 'event', legacy: false },
+    { messageRole: 'event', legacy: true },
+    { messageRole: 'agent', legacy: false },
+  ] as const)('takes no input from a row the Home admitted as $messageRole, whatever its body says (legacy: $legacy)', ({ messageRole, legacy }) => {
+    const update = createUserUpdate();
+    if (update.body?.t !== 'new-message' || update.body.delivery !== 'full' || update.body.message.content.t !== 'plain') throw new Error('unexpected fixture');
+    if (legacy) (update.body.message.content.v as Record<string, unknown>).content = 'typed text';
+    Object.assign(update.body.message, { messageRole,
+      inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'bob', sessionRelationship: 'sharedEditor' } });
+    const emit = vi.fn();
+    const onConnectedServiceTurnLifecycleEvent = vi.fn();
+    const result = handle(update, { emit, onConnectedServiceTurnLifecycleEvent });
+    expect(emit.mock.calls.map(([event]) => event)).toEqual(['message']);
+    expect(onConnectedServiceTurnLifecycleEvent).not.toHaveBeenCalled();
+    expect(result.lastObservedUserMessageSeq).toBe(0);
   });
 
   it.each([

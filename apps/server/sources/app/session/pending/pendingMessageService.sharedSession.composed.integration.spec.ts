@@ -1173,6 +1173,35 @@ describe("pendingMessageService (shared sessions)", () => {
         expect(isPermissionModeGrantedV1(receipt.callerInputConstraints!, "yolo")).toBe(false);
     });
 
+    it("keeps an editor's input as their message, whatever role its client named", async () => {
+        const owner = await createAccount("input-role-owner");
+        const editor = await createAccount("input-role-editor");
+        const session = await createSession(owner.id);
+        await shareSession({ sessionId: session.id, ownerId: owner.id, participantId: editor.id, accessLevel: "edit" });
+        const direct = async (actorUserId: string, localId: string, messageRole?: "agent" | "event") => await createSessionMessage({
+            inputAdmission: "authenticatedAccount", authentication, actorUserId, sessionId: session.id, localId,
+            content: { t: "encrypted", c: localId }, ...(messageRole ? { messageRole } : {}) });
+        const pending = async (actorUserId: string, localId: string, messageRole?: "agent" | "event") => await enqueuePendingMessage({
+            actorUserId, sessionId: session.id, localId, ciphertext: localId, ...(messageRole ? { messageRole } : {}) });
+        expect(await direct(editor.id, "direct-unnamed")).toMatchObject({ ok: true, message: { messageRole: "user" } });
+        expect(await direct(editor.id, "direct-agent", "agent")).toMatchObject({ ok: true, message: { messageRole: "user" } });
+        // A note the App leaves beside the conversation is nobody's input.
+        expect(await direct(editor.id, "direct-note", "event")).toMatchObject({ ok: true, message: { messageRole: "event" } });
+        // A retry finds the message it already sent.
+        expect(await direct(editor.id, "direct-agent", "agent")).toMatchObject({ ok: true, didWrite: false });
+        expect(await pending(editor.id, "pending-unnamed")).toMatchObject({ ok: true, pending: { messageRole: "user" } });
+        expect(await pending(editor.id, "pending-agent", "agent")).toMatchObject({ ok: true, pending: { messageRole: "user" } });
+        expect(await pending(editor.id, "pending-event", "event")).toMatchObject({ ok: true, pending: { messageRole: "user" } });
+        expect(await pending(owner.id, "edited", "agent")).toMatchObject({ ok: true });
+        expect(await updatePendingMessage({ actorUserId: editor.id, sessionId: session.id, localId: "edited", ciphertext: "their-words",
+            messageRole: "agent", authentication })).toMatchObject({ ok: true });
+        expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId: "edited" } } }))
+            .toMatchObject({ messageRole: "user", inputAdmissionReceipt: { actorAccountId: editor.id } });
+        // The owner's own computer also writes what the Agent said.
+        expect(await direct(owner.id, "owner-agent", "agent")).toMatchObject({ ok: true, message: { messageRole: "agent" } });
+        expect(await pending(owner.id, "owner-pending-agent", "agent")).toMatchObject({ ok: true, pending: { messageRole: "agent" } });
+    });
+
     it("projects Pending authors from immutable receipts after access loss and Account deletion", async () => {
         const owner = await createAccount("actor-owner");
         const editor = await createAccount("actor-editor");

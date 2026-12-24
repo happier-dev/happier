@@ -60,6 +60,24 @@ function recordRoleMismatch(sessionId: string | null, mismatch: SessionMessageRo
     );
 }
 
+/**
+ * The role a sender may name. What an API token or another Account sends is that person's message; only the Session's own
+ * Account, whose computer also writes what the Agent said, names any role. Another person's App may still leave an `event`
+ * beside the conversation, which is nobody's input; what waits to be sent always is. A token's plain content must say so itself.
+ */
+export function readSuppliedMessageRole(input: Readonly<{
+    actorAccountId: string;
+    ownerAccountId: string;
+    withApiToken: boolean;
+    content: SessionMessageRoleContent;
+    messageRole: unknown;
+    waitsToBeSent?: boolean;
+}>): unknown {
+    if (input.withApiToken) return input.content.t === "encrypted" ? "user" : undefined;
+    if (input.actorAccountId === input.ownerAccountId) return input.messageRole;
+    return input.messageRole === "event" && !input.waitsToBeSent ? "event" : "user";
+}
+
 export function resolveSessionMessageRole(input: Readonly<{
     content: SessionMessageRoleContent;
     suppliedRole?: unknown;

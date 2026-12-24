@@ -255,8 +255,11 @@ export function handleSessionNewMessageUpdate(params: {
     params.debugLargeJson('[SOCKET] [UPDATE] Received update:', bodyWithTransportFields);
     let shouldMarkReceivedMessageId = !hasMessageId;
 
+    // The Home admitted this row as something other than input, so its body can't make it input here.
+    const storedRole = params.update.body.message.messageRole;
+    const isAdmittedAsOther = admittedReceipt !== undefined && (storedRole === 'event' || storedRole === 'agent');
     // Try to parse as user message first (UserMessageSchema requires role === 'user').
-    const rawRole = (bodyWithTransportFields as { role?: unknown })?.role;
+    const rawRole = isAdmittedAsOther ? undefined : (bodyWithTransportFields as { role?: unknown })?.role;
     const userResult = rawRole === 'user' ? UserMessageSchema.safeParse(bodyWithTransportFields) : null;
     if (userResult?.success) {
         if (!isTranscriptObservation) {
@@ -278,7 +281,7 @@ export function handleSessionNewMessageUpdate(params: {
             params.emit('user-message', userResult.data);
         }
     } else {
-        const coerced = coerceSessionUserPromptV1(bodyWithTransportFields);
+        const coerced = isAdmittedAsOther ? null : coerceSessionUserPromptV1(bodyWithTransportFields);
         if (coerced) {
             const candidate = {
                 role: 'user' as const,
