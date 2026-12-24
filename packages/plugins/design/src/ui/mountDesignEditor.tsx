@@ -2133,15 +2133,18 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   type RenderExports = NonNullable<Parameters<typeof DesignCanvasEditor>[0]['renderExports']>;
   type ExportTarget = Parameters<RenderExports['preflight']>[0];
-  function renderTarget(target: ExportTarget) {
-    if (writes > 0 || repo?.failure) throw new Error(say('plugins.design.ui.saveTheCurrentDesignChanges', 'Save the current Design changes before exporting or checking the frame.'));
+  async function renderTarget(target: ExportTarget) {
+    // An edit made a moment ago belongs in the picture: wait for it to be saved.
+    await savedWork();
+    input.signal.throwIfAborted();
+    if (repo?.failure) throw new Error(say('plugins.design.ui.saveTheCurrentDesignChanges', 'Save the current Design changes before exporting or checking the frame.'));
     const scene = { ...target, modeId: target.modeId ?? DEFAULT_DESIGN_RENDER_MODE };
     if (repo) return { ...scene, ref: repo.ref, repoSaveBasis: repo.basis };
     const { ref, revision } = artifactBasis();
     return { ...scene, ref, revision };
   }
 
-  type AddressedExport = ReturnType<typeof renderTarget>;
+  type AddressedExport = Awaited<ReturnType<typeof renderTarget>>;
   type ExportScale = NonNullable<Parameters<RenderExports['preflight']>[1]>;
   async function checkFrame(target: AddressedExport, scale: ExportScale = 1, filledValues?: DesignBulkRow['values']) {
     const result = await input.executeAction(DESIGN_ACTION_IDS.lint, {
@@ -2172,7 +2175,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   async function sendFormatsToSocial(formats: readonly { target: ExportTarget; altText?: string }[], filledValues?: DesignBulkRow['values']) {
     if (!openSurface) throw new Error(say('plugins.design.ui.socialIsUnavailable', 'Social is unavailable.'));
     const scenes = await Promise.all(formats.map(async ({ target, altText }) => {
-      const addressed = renderTarget(target);
+      const addressed = await renderTarget(target);
       if (altText === undefined) {
         const scene = resolveDesignRenderScene(work, addressed, breakpointProjection, repoTokenModes);
         if (!scene.ok) throw new PluginError({ code: scene.code, message: say('plugins.design.ui.theSelectedDesignFrameIs', 'The selected Design frame is unavailable.') });
@@ -2196,7 +2199,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     async pdf(target, pages = []) {
       try {
         const result = await input.executeAction(DESIGN_ACTION_IDS.screenshot, {
-          ...renderTarget(target), format: 'pdf',
+          ...await renderTarget(target), format: 'pdf',
           ...(pages.length ? { pages: pages.map(page => ({ ...page, modeId: page.modeId ?? DEFAULT_DESIGN_RENDER_MODE })) } : {}),
         }, options);
         if (!isRecord(result) || typeof result.pdfBase64 !== 'string') throw new Error(say('plugins.design.ui.theRenderedPdfIsUnavailable', 'The rendered PDF is unavailable.'));
@@ -2209,11 +2212,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
     },
     async preflight(target, scale) {
-      const result = await checkFrame(renderTarget(target), scale);
+      const result = await checkFrame(await renderTarget(target), scale);
       return { checks: result.checks, issues: result.issues.map(issue => ({ issue, viewportId: target.viewportId })) };
     },
     ...(!input.readOnly ? { saveImage: async (target: ExportTarget) => {
-      const addressed = renderTarget(target);
+      const addressed = await renderTarget(target);
       const check = await checkedFrame(addressed);
       if (!readDesignCaptureReceipt(await captureImage(addressed))) {
         throw new Error(say('plugins.design.ui.theSavedImageReceiptIs', 'The saved image receipt is unavailable.'));

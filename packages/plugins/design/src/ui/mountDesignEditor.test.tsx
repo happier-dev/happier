@@ -3404,7 +3404,7 @@ describe('Studio editing commands', () => {
             target.dispatchEvent(event);
             return event.defaultPrevented;
         };
-        return { host, frameId, layerId, key, clipboard, status, confirm, persist, reopen, nodes: () => head.work.frames[frameId]!.layerTree.nodes,
+        return { host, executeAction, frameId, layerId, key, clipboard, status, confirm, persist, reopen, nodes: () => head.work.frames[frameId]!.layerTree.nodes,
             media: () => head.media, scene: () => head.work, called: () => executeAction.mock.calls.map(([id]) => id),
             conflict: (error?: Error) => { rejectEdit = error ?? new Error('The Design work changed.'); }, recover: () => { rejectEdit = undefined; }, writes: () => executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.edit) };
     }
@@ -3788,6 +3788,32 @@ describe('Studio editing commands', () => {
         await act(async () => { f.key('y', { ctrlKey: true }); });
         expect(f.nodes()[f.layerId]).toEqual(unlocked);
         expect(f.confirm).not.toHaveBeenCalled();
+    });
+
+    it('waits for an edit that is still being saved before it checks the frame for export', async () => {
+        const f = await studio({ locked: true });
+        const run = f.executeAction.getMockImplementation()!;
+        let save!: () => void;
+        const saving = new Promise<void>(resolve => { save = resolve; });
+        const checked: JsonValue[] = [];
+        f.executeAction.mockImplementation(async (id, value) => {
+            if (id === DESIGN_ACTION_IDS.lint) {
+                checked.push(value);
+                return { issues: [], summary: { errors: 0, warnings: 0 } };
+            }
+            if (id === DESIGN_ACTION_IDS.edit) await saving;
+            return run(id, value);
+        });
+        const press = (label: string) => act(async () => [...f.host.querySelectorAll<HTMLButtonElement>('button')]
+            .find(button => button.textContent?.trim() === label || button.getAttribute('aria-label') === label)!.click());
+        await press('Unlock');
+        await press('Export / Code');
+        await press('Image');
+        await press('Run checks');
+        expect(checked).toHaveLength(0);
+        await act(async () => { save(); await saving; });
+        await vi.waitFor(() => expect(checked).toEqual([expect.objectContaining({ revision: { headerVersion: 1, bodyVersion: 2 } })]));
+        expect(f.host.textContent).not.toContain('Save the current Design changes');
     });
 
     it('submits a parameterized repository Work from Studio Fill using the template Action contract', async () => {
