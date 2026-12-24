@@ -280,6 +280,8 @@ function canBorrowAccountCurrentness(token: string, headers?: Readonly<Record<st
  * - Writes and seals keep `fetchAccountEncryptionCurrentness`: their exact
  *   witness must carry the Account-wide cursor, which an observation cannot
  *   supply (a claim advances that cursor before its socket wake).
+ *   One exception: an Account KV write (`accountKvJsonTransport.ts`) carries no
+ *   cursor and seals with a held E2EE identity; the Home refuses a retired one.
  */
 export { runWithAccountEncryptionCurrentnessAttempt };
 

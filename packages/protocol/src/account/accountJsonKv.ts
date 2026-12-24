@@ -16,7 +16,11 @@ export function externalSessionIdentityBackfillKvKey(machineId: string): string 
     return externalSessionIdentityBackfillPrefix + machineId;
 }
 
-/** The keys that use Account-mode writes and take part in the same mode transition. */
+/**
+ * The keys that use Account-mode writes and take part in the same mode transition. A new Account JSON key outside
+ * `todo.` and `workspace:` must be added here: clients seal with a held identity and rely on the Home to refuse a
+ * row in the wrong form.
+ */
 export const ACCOUNT_JSON_KV_MODE_KEYS: Readonly<Record<AccountJsonKvNamespace, Readonly<{
     exact: readonly string[];
     prefixes: readonly string[];

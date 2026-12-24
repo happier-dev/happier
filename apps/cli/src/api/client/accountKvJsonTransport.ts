@@ -13,7 +13,7 @@ import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCrypt
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { createSessionDataKeyCipher } from '@/api/encryption';
 import { clearRecoverySelectedResealHistory, createRecoverySelectedResealHistoryReader, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
-import { readAccountEncryptionCurrentnessForRead } from './accountEncryptionCurrentnessObservation';
+import { peekObservedAccountEncryptionCurrentness, readAccountEncryptionCurrentnessForRead } from './accountEncryptionCurrentnessObservation';
 import { fetchAccountEncryptionCurrentness, isAccountEncryptionCurrentnessRouteAbsent } from './accountEncryptionCurrentness';
 import { readAccountEncryptionModeOnce } from './accountEncryptionMode';
 import { resolveServerHttpBaseUrl } from './serverHttpBaseUrl';
@@ -410,7 +410,13 @@ export function createCliAccountKvJsonCollectionTransport(params: Omit<CliAccoun
       }
     },
     mutate: async mutations => {
-      check(); const admitted = await context('fresh-authority');
+      check();
+      // A held encrypted identity seals without asking again: once the mode or key changed, the Home refuses the row.
+      // Readable content cannot be taken back, so without that held identity the Home is asked before it leaves.
+      const held = peekObservedAccountEncryptionCurrentness({ token: params.credentials.token, serverBaseUrl: base });
+      let admitted = await context(held?.mode === 'e2ee' ? 'identity' : 'fresh-authority');
+      // The held identity can go away before it is used; an older answer must not turn this write readable.
+      if (held?.mode === 'e2ee' && admitted.mode !== 'e2ee') admitted = await context('fresh-authority');
       const codec = createCliAccountKvCipher(admitted);
       const result = await mutateEncoded(await Promise.all(mutations.map(async row => ({ key: row.key, value: await codec.seal(row.value), version: row.version }))));
       if (result.success) {

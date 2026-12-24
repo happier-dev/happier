@@ -23,6 +23,7 @@ import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
 import { ActionsSettingsV1Schema, setScopedActionApprovalPreference } from '@happier-dev/protocol/actions/actionSettings';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { runWithAccountEncryptionCurrentnessAttempt } from './accountEncryptionCurrentnessAttempt';
 import { acquireRequesterAccountEncryptionCurrentness } from './accountEncryptionCurrentnessObservation';
 import { createCliAccountKvJsonTransport } from './accountKvJsonTransport';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
@@ -42,7 +43,6 @@ async function accountKvAuthorityFixture() {
         createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } }).contentPublicKeyFingerprint);
     let currentness: AccountEncryptionCurrentnessResponse = { mode: 'e2ee', version: 1, signingKeyFingerprint: 'signing-current',
         contentKeyFingerprint: fingerprint, updatedAt: 1 };
-    let revoked = false;
     let currentnessReads = 0;
     let holdRead = false;
     const rowRequested = deferred();
@@ -52,9 +52,8 @@ async function accountKvAuthorityFixture() {
         try {
             if (request.url === '/v1/account/encryption/currentness') {
                 currentnessReads++;
-                response.statusCode = revoked ? 401 : 200;
                 response.setHeader('Content-Type', 'application/json');
-                response.end(JSON.stringify(revoked ? { error: 'unauthorized' } : currentness));
+                response.end(JSON.stringify(currentness));
             } else {
                 if (holdRead && request.method === 'GET') { rowRequested.resolve(); await releaseRow.promise; }
                 if (!await storage.handle(request, response)) { response.statusCode = 404; response.end(); }
@@ -67,16 +66,11 @@ async function accountKvAuthorityFixture() {
     const transport = (key: string) => createCliAccountKvJsonTransport({ credentials: { token, encryption: { type: 'legacy', secret } },
         key, serverBaseUrl: base, resolveAuthorizationHeaders: () => ({ Authorization: `Bearer ${token}` }) });
     return {
+        base, accountId, token, holder, setCurrentness: (next: AccountEncryptionCurrentnessResponse) => { currentness = next; },
         storage, transport, rowRequested, releaseRow,
         warm: () => holder.read(),
         currentnessReads: () => currentnessReads,
         holdRead: () => { holdRead = true; },
-        change: (change: 'mode' | 'key' | 'epoch') => {
-            if (change === 'epoch') revoked = true;
-            else currentness = { ...currentness, version: 2, updatedAt: 2,
-                ...(change === 'mode' ? { mode: 'plain', contentKeyFingerprint: null, signingKeyFingerprint: null }
-                    : { contentKeyFingerprint: 'changed-content-key' }) };
-        },
         seed: async (key: string, value: string) => { await axios.post(`${base}/v1/kv`, { mutations: [{ key, value, version: -1 }] }); },
         async close() {
             releaseRow.resolve();
@@ -103,9 +97,10 @@ it('uses the warm admitted identity for pure Account KV reads without recurring 
     } finally { await fixture.close(); }
 });
 
-// p03redesign.F3 flow shape (PLAN 2026-11-14-p03-redesign X0): `client mode reads per write = 0`,
-// `observation reads = 1 per Account+Home connection`. Registered as it.fails until R1/R2 land; their lane flips it.
-it.fails('p03redesign.F3: N Account KV writes on a held observation cost 0 mode reads beyond the one connect read', async () => {
+// p03redesign.F3 flow shape: `client mode reads per write = 0`, `observation reads = 1 per Account+Home connection`.
+// The refusals this relies on after a mode or key change run against a real Home in the server's
+// accountKvHeldIdentity.sqlite.composed.integration.spec.ts, which also covers Plain Accounts asking again.
+it('p03redesign.F3: N Account KV writes on a held observation cost 0 mode reads beyond the one connect read', async () => {
     const fixture = await accountKvAuthorityFixture();
     const writes = 3;
     try {
@@ -115,7 +110,6 @@ it.fails('p03redesign.F3: N Account KV writes on a held observation cost 0 mode 
                 .resolves.toEqual({ success: true, version: 0 });
         }
         const modeReadsPerWrite = (fixture.currentnessReads() - 1) / writes;
-        // it.fails hides the assertion message, so the measured count is printed for the flow-budgets row.
         console.info(`[p03redesign.F3] currentness reads=${fixture.currentnessReads()} for 1 connect + ${writes} writes`);
         expect({ observationReads: Math.min(fixture.currentnessReads(), 1), modeReadsPerWrite },
             `F3 current: ${fixture.currentnessReads()} currentness reads for 1 connect + ${writes} writes`)
@@ -123,20 +117,27 @@ it.fails('p03redesign.F3: N Account KV writes on a held observation cost 0 mode 
     } finally { await fixture.close(); }
 });
 
-it.each(['mode', 'key', 'epoch'] as const)('freshly admits a KV write after a committed %s change before socket delivery', async change => {
+it('asks the Home before readable content leaves when the held encrypted identity gives way to an older Plain answer', async () => {
     const fixture = await accountKvAuthorityFixture();
+    const { base, accountId, token } = fixture;
     try {
-        await fixture.warm();
-        fixture.change(change);
-        const value = { title: 'Freshly admitted write' };
-        const write = fixture.transport('todo.write').compareAndSet(value, -1);
-        await expect(write).rejects.toMatchObject({
-            code: change === 'mode' ? 'account_mode_downgrade_unverified'
-                : change === 'epoch' ? 'account_encryption_currentness_unavailable' : 'account_storage_currentness_unavailable',
+        await fixture.holder.dispose();
+        await runWithAccountEncryptionCurrentnessAttempt(async () => {
+            let whileAuthorizing: (() => Promise<void>) | undefined;
+            // This computer has no Account keys, so only the Home's answer stops readable content.
+            const transport = createCliAccountKvJsonTransport({ credentials: { token, encryption: null }, key: 'todo.readable', serverBaseUrl: base,
+                resolveAuthorizationHeaders: async () => { await whileAuthorizing?.(); return { Authorization: `Bearer ${token}` }; } });
+            fixture.setCurrentness({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
+            await expect(transport.read()).resolves.toEqual({ value: null, version: -1 });
+
+            fixture.setCurrentness({ mode: 'e2ee', version: 2, signingKeyFingerprint: 'signing', contentKeyFingerprint: 'content', updatedAt: 2 });
+            const held = acquireRequesterAccountEncryptionCurrentness({ accountId, token, serverBaseUrl: base });
+            await expect(held.read()).resolves.toMatchObject({ mode: 'e2ee' });
+            // The socket goes away between choosing the held identity and using it.
+            whileAuthorizing = () => held.dispose();
+            await expect(transport.compareAndSet({ title: 'Readable' }, -1)).rejects.toMatchObject({ code: 'account_storage_currentness_unavailable' });
+            expect(fixture.storage.readRequests().filter(request => request.method === 'POST')).toEqual([]);
         });
-        expect(fixture.storage.read('todo.write')).toBeUndefined();
-        expect(fixture.storage.readRequests().filter(request => request.method === 'POST')).toHaveLength(0);
-        expect(fixture.currentnessReads()).toBe(2);
     } finally { await fixture.close(); }
 });
 
