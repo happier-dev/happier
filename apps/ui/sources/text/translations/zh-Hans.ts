@@ -299,6 +299,7 @@ const zhHansAcpCatalogSettingsExtension = {
     acpCatalogCapabilities: '能力',
     acpCatalogTransportProfile: '传输配置',
     acpCatalogSupportsLoadSession: '支持恢复会话',
+    acpCatalogSupportsInFlightSteer: '支持在回合进行中接收消息',
     acpCatalogSupportsModes: '支持模式',
     acpCatalogSupportsModels: '支持模型',
     acpCatalogSupportsConfigOptions: '支持配置选项',

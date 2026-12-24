@@ -294,6 +294,7 @@ const caAcpCatalogSettingsExtension = {
     acpCatalogCapabilities: 'Capacitats',
     acpCatalogTransportProfile: 'Perfil de transport',
     acpCatalogSupportsLoadSession: 'Admet reprendre sessions',
+    acpCatalogSupportsInFlightSteer: 'Admet missatges durant un torn',
     acpCatalogSupportsModes: 'Admet modes',
     acpCatalogSupportsModels: 'Admet models',
     acpCatalogSupportsConfigOptions: 'Admet opcions de configuració',

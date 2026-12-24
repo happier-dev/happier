@@ -262,6 +262,21 @@ export const AcpBackendEditorScreen = React.memo(function AcpBackendEditorScreen
                             />
                         )}
                     />
+                    <Item
+                        title={t('settings.acpCatalogSupportsInFlightSteer')}
+                        icon={<Icon name="paper-plane-tilt" size={29} color={theme.colors.accent.blue} />}
+                        rightElement={(
+                            <Switch
+                                testID="settings.acpCatalog.backendEditor.supportsInFlightSteer"
+                                accessibilityLabel={t('settings.acpCatalogSupportsInFlightSteer')}
+                                value={draft.capabilities.supportsInFlightSteer === true}
+                                onValueChange={(value) => updateDraft((current) => withUpdatedAt({
+                                    ...current,
+                                    capabilities: { ...current.capabilities, supportsInFlightSteer: value },
+                                }))}
+                            />
+                        )}
+                    />
                     <DropdownMenu
                         open={supportsModesMenuOpen}
                         onOpenChange={setSupportsModesMenuOpen}

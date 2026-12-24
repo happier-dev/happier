@@ -55,6 +55,7 @@ export function createConfiguredAcpRuntime(params: CreateConfiguredAcpRuntimePar
           kind: 'runtime-only',
           reason: 'vendor-resume-unsupported',
         },
+    inFlightSteer: { enabled: params.backend.capabilities.supportsInFlightSteer === true },
     memoryRecallGuidance: params.memoryRecallGuidance,
     pendingQueue: {
       drainAfterStartOrLoad: true,

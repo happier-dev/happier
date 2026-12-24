@@ -301,6 +301,7 @@ const jaAcpCatalogSettingsExtension = {
     acpCatalogCapabilities: '機能',
     acpCatalogTransportProfile: '転送プロファイル',
     acpCatalogSupportsLoadSession: 'セッションの再開をサポート',
+    acpCatalogSupportsInFlightSteer: 'ターン中のメッセージをサポート',
     acpCatalogSupportsModes: 'モードをサポート',
     acpCatalogSupportsModels: 'モデルをサポート',
     acpCatalogSupportsConfigOptions: '設定オプションをサポート',

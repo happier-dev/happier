@@ -294,6 +294,7 @@ const plAcpCatalogSettingsExtension = {
     acpCatalogCapabilities: 'Możliwości',
     acpCatalogTransportProfile: 'Profil transportu',
     acpCatalogSupportsLoadSession: 'Obsługuje wznawianie sesji',
+    acpCatalogSupportsInFlightSteer: 'Obsługuje wiadomości w trakcie tury',
     acpCatalogSupportsModes: 'Obsługuje tryby',
     acpCatalogSupportsModels: 'Obsługuje modele',
     acpCatalogSupportsConfigOptions: 'Obsługuje opcje konfiguracji',
