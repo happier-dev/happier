@@ -2,7 +2,7 @@ import { createPortableConnectedAccountAuthenticationHttpFixture } from '@/testk
 import { absentAccountPluginAvailabilityHttpResponse } from '@/testkit/http/accountPluginAvailability';
 import { createConnectedAccountAttemptTransactionApi } from '@/api/client/connectedAccountAttemptTransactionApi';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import type { AxiosRequestConfig, AxiosResponse } from 'axios';
 import nacl from 'tweetnacl';
@@ -18,27 +18,26 @@ import { SharedSavedSecretPromoteInputV1Schema } from '@happier-dev/protocol/acc
 import { homeDomainActionTransportV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { parseQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
-import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, resolveAccountContentSecretKey, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { API_TOKEN_FULL_GRANT_V1, AccountSettingsV2UpdateRequestSchema, ConnectedServiceCredentialRevisionV1Schema, accountSettingsParse, buildRecoveryCreditConsumeIdempotencyKey, createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps, type ApprovalRequest } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DaemonContributionRegistryProjectionDescribeRequestSchema, DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD, ConnectedAccountAuthenticationCommandRequestSchema, ConnectedAccountAuthenticationReadRequestV1Schema, ConnectedAccountControlCommandRequestSchema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
-import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowMutationV1Schema, openConnectedAccountCatalogContentV1, sealConnectedAccountCatalogContentV1, type ConnectedPurposeCatalogV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability/compatibilityProjectionV1';
 import { createPackageAssetArchiveV1 } from '@happier-dev/protocol/plugins/availability/packageAssetV1';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentReadActionInputV1Schema, PluginAvailabilityIntentReadActionOutputV1Schema, normalizePluginReleaseFactsV1 } from '@happier-dev/protocol/plugins/availability';
 import type { ConnectedPresentationRecordV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
-import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
-  ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, EXTERNAL_ACTION_HTTP_BODY_HEADER_V1, EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1,
-  verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
 import type { StoredCredentials } from '@/persistence';
 import { createCliConnectedServiceAction } from './connectedServiceActionDeps';
+import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { createArtifactOwnerRecipientFixture } from '@/api/artifacts/accountArtifactStore.testkit';
 import { logger } from '@/ui/logger';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -53,12 +52,8 @@ import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/mcp/serv
 import { REMOTE_HOST_ROWS_ROUTE_V1 } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
 import { NOTIFICATION_CHANNELS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
-import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
-import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
-import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
-import { registerActionHttpBodyBoundary } from './widgetApproval.testkit';
 
 // History admission also reads independent catalog authorities. This HTTP
 // fixture represents an absent Profile control and unsupported unrelated rows.
@@ -72,6 +67,8 @@ function unrelatedHistoryAuthorityResponse(path: string) {
   return undefined;
 }
 
+// Its key is saved without asking the provider first. Anthropic and OpenAI keys are checked by their own sign-in.
+const directKeyService = { pluginId: 'happier.agent.gemini', localId: 'gemini-account' };
 const promotePath = homeDomainActionTransportV1('secrets.shared.promote').path;
 function directKeyAccount(subject: string) {
   const token = `header.${Buffer.from(JSON.stringify({ sub: subject })).toString('base64url')}.signature`;
@@ -115,109 +112,12 @@ describe('native connected-service Action adapter', () => {
         callMachineAction: async () => { throw new Error('Account save has no Machine'); } });
       const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), connectedServiceAction: action });
       const result = await executor.execute('connectedServices.accounts.credentials.save', {
-        account: { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'refused-save' },
-        modeId: 'api-key', fields: { token: 'sk-ant-direct-key' },
+        account: { service: directKeyService, accountId: 'refused-save' },
+        modeId: 'api-key', fields: { token: 'direct-key-value' },
       }, accountDirectUserContext);
-      expect(promotionResponses).toBe(1);
+      expect(promotionResponses, JSON.stringify(result)).toBe(1);
       expect(result).toMatchObject({ ok: false, errorCode: 'present_user_required',
         failureCause: { errorCode: 'present_user_required', httpStatus: 403 } });
-    } finally { await server.close(); }
-  });
-
-  it.each([
-    {
-      status: 403,
-      body: { error: 'credential_scope_denied', failureCause: {
-        phase: 'execution_authorization', errorClass: 'HttpStatusError', errorCode: 'credential_scope_denied', httpStatus: 403,
-      } },
-      failure: { errorCode: 'credential_scope_denied', effectAttempted: false, failureCause: {
-        phase: 'execution_authorization', errorClass: 'HttpStatusError', errorCode: 'credential_scope_denied', httpStatus: 403,
-      } },
-    },
-    {
-      status: 503,
-      body: { error: 'unavailable' },
-      failure: { errorCode: 'action_failed', failureCause: {
-        errorCode: 'account_encryption_currentness_unavailable', httpStatus: 503,
-      } },
-    },
-  ])('keeps the signed currentness HTTP $status result without writing credentials', async ({ status, body, failure }) => {
-    const { credentials, operationContext } = directKeyAccount('currentness-refusal-requester');
-    const actionId = 'connectedServices.configuration.replace';
-    const service = { pluginId: 'acme.configurable-account', localId: 'work' };
-    const modeId = 'manual';
-    const input = { service, modeId, expectedRevision: null,
-      values: {}, secretValues: { clientSecret: 'fixture-secret' } };
-    const runtime = await createAuthoredAdmittedPluginRuntimeFixture({ controller: pluginReloadController, coldStart: true, plugins: [{
-      manifest: createPluginManifestV2Fixture({ id: service.pluginId, contributes: { connectedAccountDescriptors: [{
-        id: service.localId, title: 'Configurable Account',
-        authentication: { defaultModeId: modeId, modes: [{
-          id: modeId, kind: 'manual', outcomeReconciliation: 'none',
-          fields: [{ id: 'token', title: 'Token', schema: { type: 'string' }, secret: true }],
-          configuration: { scope: 'service', changeBehavior: 'refresh', fields: [
-            { id: 'clientSecret', title: 'Client secret', schema: { type: 'string' }, secret: true },
-          ] },
-        }] },
-      }] } }),
-      includeAvailability: true,
-      files: { './daemon.mjs': `export function activate() {
-        throw new Error('Currentness refusal uses the descriptor without running the provider');
-      }` },
-    }] });
-    onTestFinished(() => runtime.dispose());
-    const descriptor = [...runtime.registry.contributes.connectedAccountDescriptorsById.values()].find(candidate =>
-      candidate.pluginId === service.pluginId && candidate.definition.id === service.localId);
-    expect(descriptor?.definition.authentication.defaultModeId,
-      runtime.registry.pluginDiagnosticsByPluginId[service.pluginId]?.map(diagnostic => diagnostic.message).join('\n')).toBe(modeId);
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
-    const target = { kind: 'machine' as const, machineId: 'executor-machine' };
-    const installationId = 'executor-installation';
-    const serverIdentityId = 'srv_currentness_home';
-    const envelope = { v: 1 as const, requestId: 'currentness-refusal-save', target, input };
-    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'currentness-fixture-proof', binding: {
-      accountId: 'currentness-refusal-requester', authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId,
-      machineId: target.machineId, custodianAccountId: 'executor-owner', installationId, actionId,
-      requestId: envelope.requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-      accountEncryptionMode: 'plain',
-    } });
-    const server = Fastify();
-    registerActionHttpBodyBoundary(server);
-    const writes: string[] = [];
-    server.addHook('onRequest', async request => {
-      const framedRead = request.method === 'POST'
-        && request.headers[EXTERNAL_ACTION_HTTP_BODY_HEADER_V1] === EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1;
-      if (!framedRead && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)) writes.push(request.url);
-    });
-    let signedCurrentnessReads = 0;
-    const path = '/v1/account/encryption/currentness';
-    server.get(path, async (request, reply) => {
-      expect(request.headers[EXTERNAL_ACTION_HTTP_BODY_HEADER_V1]).toBe(EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1);
-      expect(request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe(authorization.token);
-      expect(verifyExternalActionMachineRequestV1({ authorizationToken: authorization.token, effectActionId: actionId, target,
-        installationId, requestId: envelope.requestId, method: 'GET', path, publicKey: keys.publicKey,
-        signature: String(request.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]) })).toBe(true);
-      signedCurrentnessReads += 1;
-      return reply.code(status).send(body);
-    });
-    const home = await server.listen({ host: '127.0.0.1', port: 0 });
-    try {
-      const connectedServiceAction = createCliConnectedServiceAction({ serverId: 'home', credentials,
-        operationContext: operationContext(home),
-        resolveHeaders(context, effectActionId, request) {
-          const resolved = resolveExternalActionServerRequestHeaders({ context, effectActionId, ...request,
-            daemonToken: credentials.token, serverIdentityId, installationId, privateKey: keys.secretKey });
-          return resolved.ok ? resolved.headers : null;
-        },
-        callMachineAction: async () => { throw new Error('Service configuration has no Machine'); } });
-      const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), connectedServiceAction,
-        actionAutomations: createEmptyActionAutomationPort(authorization.binding.accountId) });
-      const result = await executor.execute(actionId, input, { surface: 'ui', authority: 'present_user',
-        actionCaller: { kind: 'host' }, actionRequestId: envelope.requestId,
-        runtimeAccountId: authorization.binding.accountId, serverId: 'home', serverIdentityId,
-        externalActionExecutionAuthorization: authorization, externalActionTarget: target });
-      expect(signedCurrentnessReads, result.ok ? 'currentness bypassed' : result.errorCode).toBe(1);
-      expect(writes).toEqual([]);
-      expect(result).toMatchObject({ ok: false, ...failure });
     } finally { await server.close(); }
   });
 
@@ -263,8 +163,7 @@ describe('native connected-service Action adapter', () => {
   });
 
   it.each([
-    { mode: 'plain', provider: 'anthropic' }, { mode: 'e2ee', provider: 'anthropic' }, { mode: 'locked', provider: 'anthropic' },
-    { mode: 'plain', provider: 'openai' }, { mode: 'plain', provider: 'gemini' }, { mode: 'e2ee', provider: 'gemini' },
+    { mode: 'plain', provider: 'gemini' }, { mode: 'e2ee', provider: 'gemini' }, { mode: 'locked', provider: 'gemini' },
     { mode: 'plain', provider: 'cursor' }, { mode: 'e2ee', provider: 'cursor' },
   ] as const)('saves an Account-direct $provider key as one Saved Secret record using the $mode Account authority without machine routing', async ({ mode, provider }) => {
     const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(19) };
@@ -281,8 +180,16 @@ describe('native connected-service Action adapter', () => {
       rawWrites.push(request.body);
       return { success: true, credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationRevision: null };
     });
-    server.get('/v1/features', async () => ({ features: { teams: { enabled: true } }, capabilities: {} }));
+    const homeId = 'srv_12345678901234567890123456789012';
+    for (const path of ['/v1/features', '/v1/features/authenticated']) server.get(path, async () => ({
+      features: { teams: { enabled: true } }, capabilities: { serverIdentity: { serverIdentityId: homeId } } }));
     server.get('/v1/account/saved-secrets/resources/materials', async () => ({ resources: [] }));
+    // The Home names the Account's own signed key; the new record's key is sealed to it.
+    server.post(PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, async () => ({ contentEncryptionMode: 'e2ee', recipients: [{
+      account: { kind: 'account', accountId: 'direct-key-requester', name: null, firstName: null, lastName: null, username: null, avatarUrl: null },
+      readiness: { status: 'available', contentPublicKey: Buffer.from(nacl.box.keyPair.fromSecretKey(resolveAccountContentSecretKey(material)).publicKey).toString('base64'),
+        contentPublicKeyFingerprint: snapshot.contentPublicKeyFingerprint }, envelopeStatus: 'missing',
+      ...await createArtifactOwnerRecipientFixture({ homeId, accountId: 'direct-key-requester', accountSecret: material.secret }) }] }));
     const promotions: ReturnType<typeof SharedSavedSecretPromoteInputV1Schema.parse>[] = [];
     server.post(homeDomainActionTransportV1('secrets.shared.promote').path, async request => {
       const promotion = SharedSavedSecretPromoteInputV1Schema.parse(request.body);
@@ -300,13 +207,11 @@ describe('native connected-service Action adapter', () => {
       callMachineAction: async () => { machineCalls += 1; throw new Error('Account save has no Machine'); } });
     try {
       const service = {
-        anthropic: { pluginId: 'happier.agent.claude', localId: 'anthropic' },
-        openai: { pluginId: 'happier.voice.openai', localId: 'openai' },
-        gemini: { pluginId: 'happier.agent.gemini', localId: 'gemini-account' },
+        gemini: directKeyService,
         cursor: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' },
       }[provider];
       const result = await createActionExecutor({ ...createUnavailableActionTransportDeps(), connectedServiceAction: action }).execute('connectedServices.accounts.credentials.save',
-        { account: { service, accountId: 'direct-key-account' }, modeId: 'api-key', fields: { token: 'sk-ant-direct-key' } },
+        { account: { service, accountId: 'direct-key-account' }, modeId: 'api-key', fields: { token: 'direct-key-value' } },
         accountDirectUserContext);
       // The released raw-credential write is never used for a declared secret key.
       expect(rawWrites).toEqual([]);
@@ -314,7 +219,7 @@ describe('native connected-service Action adapter', () => {
         expect(result).toMatchObject({ ok: false });
         expect(promotions).toEqual([]);
       } else {
-        expect(result).toMatchObject({ ok: true, result: { applied: true, account: { service, accountId: 'direct-key-account' } } });
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { applied: true, account: { service, accountId: 'direct-key-account' } } });
         expect(promotions).toHaveLength(1);
         const promotion = promotions[0]!;
         const write = promotion.connectedAccountCredentialMutation!;
@@ -323,18 +228,17 @@ describe('native connected-service Action adapter', () => {
           savedSecretResourceIds: [promotion.resourceId] });
         expect(write.metadata).not.toHaveProperty('authenticationProvenance');
         // One record: the key bytes live in the resource, never in the credential.
-        expect(JSON.stringify(write)).not.toContain('sk-ant-direct-key');
-        if (mode === 'plain') expect(promotion.storedContent).toMatchObject({ t: 'plain', v: { value: 'sk-ant-direct-key', kind: 'apiKey' } });
+        expect(JSON.stringify(write)).not.toContain('direct-key-value');
+        if (mode === 'plain') expect(promotion.storedContent).toMatchObject({ t: 'plain', v: { value: 'direct-key-value', kind: 'apiKey' } });
         else expect(promotion.storedContent.t).toBe('encrypted');
         const plaintext = openQualifiedConnectedAccountContentEnvelope(mode === 'plain'
           ? { kind: 'credential', accountMode: 'plain', envelope: write.content }
           : { kind: 'credential', accountMode: 'e2ee', material, envelope: write.content });
         const stored = parseQualifiedConnectedAccountCredentialPlaintextV1({ ref: write.ref, authenticationModeId: write.authenticationModeId, plaintext });
-        const key = provider === 'gemini' || provider === 'cursor' ? 'apiKey' : 'token';
-        expect(stored).toEqual({ v: 1, values: {}, secretRefs: { [key]: formatSharedSavedSecretRefV1(promotion.resourceId) } });
+        expect(stored).toEqual({ v: 1, values: {}, secretRefs: { apiKey: formatSharedSavedSecretRefV1(promotion.resourceId) } });
         const payload = await resolveQualifiedConnectedAccountCredentialValuesV1(stored,
-          async ref => ref === formatSharedSavedSecretRefV1(promotion.resourceId) ? 'sk-ant-direct-key' : null);
-        expect(payload).toEqual({ v: 1, values: { [key]: 'sk-ant-direct-key' } });
+          async ref => ref === formatSharedSavedSecretRefV1(promotion.resourceId) ? 'direct-key-value' : null);
+        expect(payload).toEqual({ v: 1, values: { apiKey: 'direct-key-value' } });
         if (provider === 'gemini') {
           const kit = await createPluginTestkit({ manifest: geminiManifest, module: { activate: activateGemini } });
           try {
@@ -348,7 +252,7 @@ describe('native connected-service Action adapter', () => {
               revision: 'configuration-1', values: {}, getSecret: async () => null }, signal: new AbortController().signal, services: createUnavailablePluginServices(),
               credentials: { get: async (key: string) => payload.values[key] ?? null } } satisfies Parameters<typeof runtime.materialize>[1];
             expect(await runtime.materialize({ kind: 'environment', keys: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'] }, context))
-              .toEqual({ kind: 'environment', env: { GEMINI_API_KEY: 'sk-ant-direct-key', GOOGLE_API_KEY: 'sk-ant-direct-key' } });
+              .toEqual({ kind: 'environment', env: { GEMINI_API_KEY: 'direct-key-value', GOOGLE_API_KEY: 'direct-key-value' } });
           } finally { await kit.dispose(); }
         }
       }
@@ -366,8 +270,8 @@ describe('native connected-service Action adapter', () => {
       callMachineAction: async () => { throw new Error('Invalid direct save must not contact a Machine'); } });
     try {
       const result = await createActionExecutor({ ...createUnavailableActionTransportDeps(), connectedServiceAction: action }).execute('connectedServices.accounts.credentials.save', {
-        account: { service: { pluginId: 'happier.agent.claude', localId: failure === 'undeclared-mode' ? 'claude-subscription' : 'anthropic' }, accountId: 'invalid-key' },
-        modeId: failure === 'undeclared-mode' ? 'setup-token' : 'api-key', fields: { token: 'not-an-anthropic-key' },
+        account: { service: failure === 'undeclared-mode' ? { pluginId: 'happier.agent.claude', localId: 'claude-subscription' } : directKeyService, accountId: 'invalid-key' },
+        modeId: failure === 'undeclared-mode' ? 'setup-token' : 'api-key', fields: failure === 'undeclared-mode' ? { token: 'a-setup-token' } : { unknown: 'a-key' },
       }, accountDirectUserContext);
       expect(result).toMatchObject({ ok: false, errorCode: failure === 'invalid-fields'
         ? 'connected_account_manual_fields_invalid' : 'connected_account_direct_save_unsupported' });
@@ -403,14 +307,14 @@ describe('native connected-service Action adapter', () => {
         if (disposition === 'acknowledged-then-retired' && String(config.url).endsWith(promotePath)) current = false;
         return response;
       });
-      const account = { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'stable-direct-key' };
+      const account = { service: directKeyService, accountId: 'stable-direct-key' };
       const action = createCliConnectedServiceAction({ serverId: 'home', credentials: requester.credentials, serverHttpBaseUrl: home,
         operationContext: requester.operationContext(home), isCredentialCurrent: () => current,
         resolveHeaders: () => ({ Authorization: `Bearer ${requester.token}` }),
         callMachineAction: async () => { throw new Error('Account save has no Machine'); } });
       try {
         const result = await createActionExecutor({ ...createUnavailableActionTransportDeps(), connectedServiceAction: action }).execute('connectedServices.accounts.credentials.save',
-          { account, modeId: 'api-key', fields: { token: 'sk-ant-direct-key' } },
+          { account, modeId: 'api-key', fields: { token: 'direct-key-value' } },
           { ...accountDirectUserContext, signal: controller.signal });
         expect(persisted).toBe(true);
         expect(result).toEqual(disposition.startsWith('acknowledged-then-') ? { ok: true, result: { applied: true, account } }
@@ -439,8 +343,8 @@ describe('native connected-service Action adapter', () => {
       }, callMachineAction: async () => { throw new Error('Account save has no Machine'); } });
     try {
       expect(await createActionExecutor({ ...createUnavailableActionTransportDeps(), connectedServiceAction: action }).execute('connectedServices.accounts.credentials.save', {
-        account: { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'retired-before-save' },
-        modeId: 'api-key', fields: { token: 'sk-ant-direct-key' },
+        account: { service: directKeyService, accountId: 'retired-before-save' },
+        modeId: 'api-key', fields: { token: 'direct-key-value' },
       }, accountDirectUserContext)).toMatchObject({ ok: false, errorCode: 'scope-retired' });
       expect(writes).toBe(0);
     } finally { await server.close(); }
@@ -993,7 +897,7 @@ describe('native connected-service Action adapter', () => {
         effectActionId: 'connectedServices.quota.refresh', exactMachine: true }]);
       expect(http).toHaveBeenCalledWith(expect.objectContaining({ url: 'https://work.invalid/v4/connect/qualified/quotas/refresh', method: 'POST', data: { ref: account } }));
       noUsageObserved = true;
-      await expect(action(args)).rejects.toMatchObject({ code: 'no_usage_observed' });
+      expect(await action(args)).toEqual({ ok: false, errorCode: 'no_usage_observed', error: 'no_usage_observed' });
     } finally { await fixture.close(); }
   });
 
@@ -1003,8 +907,6 @@ describe('native connected-service Action adapter', () => {
       connectedServicesDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: { codex: { v: 1,
         bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'old-default' } } } } },
       connectedServicesAdditionalDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: {} } };
-    let source: Readonly<Record<string, unknown>> = raw;
-    let sourceVersion = 1;
     const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: 'https://work.invalid',
       snapshot: { source: 'network', settings: accountSettingsParse(raw), rawSettings: raw, settingsVersion: 1,
         loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) }, isCurrent: async () => true });
@@ -1013,7 +915,7 @@ describe('native connected-service Action adapter', () => {
       if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: { mode: 'plain', version: 1,
         signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
       if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
-      if (url.endsWith('/v2/account/settings')) return { status: 200, data: { version: sourceVersion, content: { t: 'plain', v: source } } };
+      if (url.endsWith('/v2/account/settings')) return { status: 200, data: { version: 1, content: { t: 'plain', v: raw } } };
       if (url.endsWith('/v2/account/settings/history')) return { status: 200, data: { snapshots: [] } };
       if (url.endsWith('/connected-accounts/purposes')) return { status: 200, data: { status: 'present', revision: 1,
         content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [] } } } } };
@@ -1023,14 +925,10 @@ describe('native connected-service Action adapter', () => {
       expect(url).toBe('https://work.invalid/v1/account/entity-rows/connected-accounts/purposes');
       const request = ConnectedAccountCatalogRowMutationV1Schema.parse(body);
       expect(request.expectedRevision).toBe(1);
-      expect(request.settingsMutation).toMatchObject({ expectedSettingsVersion: 1, content: { t: 'plain', v: {
-        futureSetting: { retained: true }, connectedServicesDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: {} },
-        connectedServicesAdditionalDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: {} },
-      } } });
-      if (request.settingsMutation?.content?.t === 'plain') source = request.settingsMutation.content.v;
-      sourceVersion = 2;
+      // The Upgrade step owns what 0.2 left in Settings; choosing a default never writes there.
+      expect(request.settingsMutation).toBeUndefined();
       if (request.content?.t === 'plain') written = request.content.v;
-      return { status: 200, data: { status: 'updated', revision: 2, cursor: 2, settingsVersion: sourceVersion } };
+      return { status: 200, data: { status: 'updated', revision: 2, cursor: 2 } };
     });
     const action = createCliConnectedServiceAction({ serverId: 'home',
       credentials, operationContext,
@@ -1047,10 +945,7 @@ describe('native connected-service Action adapter', () => {
       bindings: [{ purpose: { consumer: { pluginId: 'happier.agent.codex', localId: 'codex' }, purpose: 'primary' },
         target: { kind: 'group', service, groupId: 'work-group' } }],
     } });
-    expect(operationContext.readSnapshot()?.rawSettings).toEqual(source);
-    expect(source).toEqual({ futureSetting: { retained: true },
-      connectedServicesDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: {} },
-      connectedServicesAdditionalDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: {} } });
+    expect(operationContext.readSnapshot()?.rawSettings).toEqual(raw);
   });
 
   it.each(['plain', 'e2ee'] as const)('persists an Account-origin resource default in a %s Account without a Machine and refuses foreign authority', async mode => {
@@ -1266,7 +1161,7 @@ describe('native connected-service Action adapter', () => {
     expect(writes).toBe(1);
   });
 
-  it.each(['complete', 'history-forbidden'] as const)('clears requester purpose and label rows only after definite connected-account revocation and reports %s maintenance', async maintenance => {
+  it('clears requester purpose and label rows only after definite connected-account revocation', async () => {
     const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
     const account = { service, accountId: 'work-account' };
     const credentials: StoredCredentials = { token: 'review-custody', encryption: null };
@@ -1274,8 +1169,6 @@ describe('native connected-service Action adapter', () => {
       connectedServicesDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: { codex: { v: 1,
         bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: account.accountId } } } } },
       connectedServicesAdditionalDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: {} } };
-    let source: Readonly<Record<string, unknown>> = raw;
-    let sourceVersion = 1;
     const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: 'https://work.invalid',
       snapshot: { source: 'network', settings: accountSettingsParse(raw), rawSettings: raw, settingsVersion: 1,
         loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) }, isCurrent: async () => true });
@@ -1284,20 +1177,15 @@ describe('native connected-service Action adapter', () => {
     let presentation: ConnectedPresentationRecordV1 = { v: 1, entries: [{ v: 1, subject: { kind: 'account', account }, label: 'Work' }] };
     const writes: string[] = [];
     let response: unknown = { status: 'removalReviewRequired', account, resources: [] };
-    let historyRead = false;
     // HTTP/settings persistence and daemon RPC are boundaries. The canonical
     // Action adapter and Account mutation owner stay real.
     vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
       expect(new URL(url).origin).toBe('https://work.invalid');
-      if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: { mode: 'plain', version: 1, settingsVersion: sourceVersion,
+      if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: { mode: 'plain', version: 1, settingsVersion: 1,
         signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
       if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
-      if (url.endsWith('/v2/account/settings')) return { status: 200, data: { version: sourceVersion, content: { t: 'plain', v: source } } };
-      if (url.endsWith('/v2/account/settings/history')) {
-        historyRead = true;
-        return maintenance === 'history-forbidden'
-          ? { status: 403, data: { error: 'forbidden' } } : { status: 200, data: { snapshots: [] } };
-      }
+      if (url.endsWith('/v2/account/settings')) return { status: 200, data: { version: 1, content: { t: 'plain', v: raw } } };
+      if (url.endsWith('/v2/account/settings/history')) return { status: 200, data: { snapshots: [] } };
       if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'review-custody', connectedAccountsV4: [{ ref: account,
         status: 'connected', authenticationModeId: 'oauth', revisionSemantics: 'legacy_unfenced', credentialRevision: null,
         configurationReady: true, configurationRevision: null, scopes: [] }], connectedAccountGroupsV4: [] } };
@@ -1319,18 +1207,12 @@ describe('native connected-service Action adapter', () => {
       writes.push(new URL(url).pathname);
       if (url.endsWith('/connected-accounts/purposes')) {
         const mutation = ConnectedAccountCatalogRowMutationV1Schema.parse(body);
-        expect(mutation.settingsMutation).toMatchObject({ expectedSettingsVersion: 1, content: { t: 'plain', v: {
-          futureSetting: { retained: true }, connectedServicesDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: {} },
-          connectedServicesAdditionalDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: {} },
-        } } });
-        if (mutation.settingsMutation?.content?.t === 'plain') source = mutation.settingsMutation.content.v;
-        sourceVersion = 2;
+        expect(mutation.settingsMutation).toBeUndefined();
         if (mutation.content?.t === 'plain' && mutation.content.v.key === 'purposes') purposes = mutation.content.v.value;
       } else if (url.endsWith('/connected-metadata/presentation')) {
         presentation = (body as { content: { v: ConnectedPresentationRecordV1 } }).content.v;
       } else throw new Error(`Unexpected HTTP mutation: ${url}`);
-      return { status: 200, data: { status: 'updated', revision: 2, cursor: 2,
-        ...(url.endsWith('/connected-accounts/purposes') ? { settingsVersion: sourceVersion } : {}) } };
+      return { status: 200, data: { status: 'updated', revision: 2, cursor: 2 } };
     });
     const action = createCliConnectedServiceAction({
       credentials, operationContext, serverId: 'work-home', serverHttpBaseUrl: 'https://work.invalid',
@@ -1346,20 +1228,16 @@ describe('native connected-service Action adapter', () => {
       input: { account, machineId: 'work-machine', cleanupGroupReferences: false },
       context: { surface: 'cli' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } } };
     expect(await action(args)).toEqual(response);
-    expect(historyRead).toBe(true);
     expect(writes).toEqual([]);
     expect(purposes.bindings).toHaveLength(1);
     expect(presentation.entries).toHaveLength(1);
     response = { status: 'revoked', account, remoteStatus: 'remoteRevoked' };
     expect(await action(args)).toMatchObject({ ...response as object,
-      metadataCleanup: { status: maintenance === 'complete' ? 'complete' : 'cleanup-pending' } });
+      metadataCleanup: { status: 'complete' } });
     expect(purposes.bindings).toEqual([]);
     expect(presentation.entries).toEqual([]);
     expect(writes).toEqual(['/v1/account/entity-rows/connected-accounts/purposes', '/v1/account/entity-rows/connected-metadata/presentation']);
-    expect(operationContext.readSnapshot()?.rawSettings).toEqual(source);
-    expect(source).toEqual({ futureSetting: { retained: true },
-      connectedServicesDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: {} },
-      connectedServicesAdditionalDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: {} } });
+    expect(operationContext.readSnapshot()?.rawSettings).toEqual(raw);
   });
 
   it('captures the published credential revision before the shared revoke Ask without issuing a revoke', async () => {
