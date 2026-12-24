@@ -64,6 +64,17 @@ it('reads Claude assistant accounting through its existing live codec without tr
   expect(JSON.stringify(result)).not.toContain('PRIVATE_TRANSCRIPT');
   expect(JSON.stringify(result)).not.toContain(configDir);
 });
+it('leaves out the replies a forked conversation copied from the one it came from', async () => {
+  const configDir = await mkdtemp(join(tmpdir(), 'happier-claude-accounting-')); roots.push(configDir);
+  const dir = join(configDir, 'projects', 'project'); await mkdir(dir, { recursive: true });
+  const reply = (id: string, fields: object) => JSON.stringify({ type: 'assistant', sessionId: 'fork', uuid: `record-${id}`, cwd: '/project',
+    timestamp: '2026-01-02T00:00:00.000Z', message: { id, model: 'claude-opus-5', usage: { input_tokens: 10, output_tokens: 5 } }, ...fields }) + '\n';
+  await writeFile(join(dir, 'fork.jsonl'), reply('copied', { forkedFrom: { sessionId: 'first', messageUuid: 'first-record' } }) + reply('own', {}));
+  expect(await createClaudeExternalSessionsContribution({ env: { CLAUDE_CONFIG_DIR: configDir } }).readAccounting?.({
+    source: { kind: 'claudeConfig', configDir }, signal: new AbortController().signal, deadlineAtMs: Date.now() + 30_000, maxSerializedBytes: 100_000,
+  })).toMatchObject({ ok: true, value: { coverage: { complete: true }, observations: [{ nativeSessionId: 'fork', inferenceId: 'own' }] } });
+});
+
 it('takes the thinking part from records that report it and leaves it unknown in older ones', async () => {
   const configDir = await mkdtemp(join(tmpdir(), 'happier-claude-accounting-')); roots.push(configDir);
   const dir = join(configDir, 'projects', 'project'); await mkdir(dir, { recursive: true });

@@ -20,6 +20,8 @@ export function readClaudeNativeAccounting(request: AgentExternalSessionsReadAcc
       const nativeSessionId = readClaudeTranscriptProviderSessionId(record) ?? state.sessionId;
       const cwd = readString(record.cwd) ?? (nativeSessionId === state.sessionId ? state.cwd : undefined);
       const nextState = nativeSessionId ? { sessionId: nativeSessionId, ...(cwd ? { cwd } : {}) } : state;
+      // A fork starts with a copy of the conversation it came from, which counts its own replies.
+      if (isRecord(record.forkedFrom)) return { state: nextState, observations: [] };
       const message = isRecord(record.message) ? record.message : null;
       const observedAt = parseTimestampMs(record.timestamp);
       const nativeRecordId = readString(record.uuid);
