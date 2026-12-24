@@ -955,6 +955,33 @@ describe('continueSessionAfterUsageLimitReset', () => {
     expect(http.post).not.toHaveBeenCalled();
   });
 
+  it.each([['archived', { archivedAt: 150 }], ['completed since', { latestTurnStatus: 'completed' }]] as const)(
+    'does not ask the account about a Session that is %s', async (_name, session) => {
+      const checkAccount = vi.fn(async () => 'waiting' as const);
+      expect(await continueSessionAfterUsageLimitReset({ ...fixture(session), nowMs: 150, checkAccount })).toEqual({ status: 'superseded' });
+      expect(checkAccount).not.toHaveBeenCalled();
+    });
+
+  it.each([
+    ['ready', 200, 'continuation_enqueued'], ['waiting', 200, 'not_ready'], ['unavailable', 200, 'not_ready'],
+    ['reconnect_required', 200, 'reconnect_required'], ['cannot_check', 200, 'cannot_check'],
+    // Without a reset time the next try is the only answer there can be.
+    ['cannot_check', null, 'continuation_enqueued'], ['unavailable', null, 'not_ready'],
+  ] as const)('lets the account answer %s decide before the reset (reset at %s)', async (answer, resetAtMs, status) => {
+    const input = fixture({ lastRuntimeIssue: { ...issue, usageLimit: { ...issue.usageLimit!, resetAtMs } } });
+    const waiting = { ...recovery, resetAtMs };
+    input.metadata.sessionUsageLimitRecoveryV1 = { ...input.metadata.sessionUsageLimitRecoveryV1, resetAtMs };
+    input.rawSession.metadata = JSON.stringify(input.metadata);
+    expect(await continueAccountQualifiedSessionAfterUsageLimitReset({
+      classification: { kind: 'usage_limit', limitCategory: 'usage_limit', serviceId, profileId: 'account-1', groupId: null,
+        resetsAtMs: resetAtMs, retryAfterMs: null, quotaScope: 'account', providerLimitId: null, planType: null, rateLimits: null,
+        source: 'structured_provider_error', sourceProviderAccountId: 'quota-subject' },
+      readAccount: async () => ({ providerAccountId: 'quota-subject', credentialRevision: null }), readActiveBinding: () => undefined,
+      continuation: { ...input, recovery: waiting, nowMs: 150, checkAccount: async () => answer },
+    })).toMatchObject({ status });
+    expect(http.post).toHaveBeenCalledTimes(status === 'continuation_enqueued' ? 1 : 0);
+  });
+
   it('waits until the reset, then starts only the queued message when resume prompts are off', async () => {
     const input = fixture();
     expect(await continueSessionAfterUsageLimitReset({ ...input, nowMs: 199 })).toEqual({ status: 'not_ready' });

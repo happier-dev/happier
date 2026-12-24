@@ -14,7 +14,6 @@ export async function readTemporaryThrottleUsageLimitReadiness(input: Readonly<{
   sessionId: string;
   credentials: StoredCredentials;
   currentMachineId: string;
-  requireProviderProbe?: boolean;
 }>): Promise<SessionUsageLimitRecoveryReadinessProbeResult> {
   const transport = await resolveSessionTransportContext({ ...input, reason: 'session-control',
     idOrPrefix: input.sessionId, exact: true });
@@ -27,10 +26,6 @@ export async function readTemporaryThrottleUsageLimitReadiness(input: Readonly<{
     sessionMachineId: typeof transport.rawSession.machineId === 'string' ? transport.rawSession.machineId : null,
     cwd: resolveSessionMachineWorkspacePath({ metadata, currentMachineId: input.currentMachineId, candidatePath: metadata.path }),
   };
-  if (input.requireProviderProbe) {
-    return await adapter?.probeProviderReadiness?.(adapterInput)
-      ?? { status: 'unavailable', errorCode: 'session_usage_limit_recovery_control_provider_unsupported' };
-  }
   // Agents without a quota probe retain their existing reported-reset/backoff contract.
   if (!adapter?.checkNow) return { status: 'ready' };
   const raw = await adapter.checkNow(adapterInput);

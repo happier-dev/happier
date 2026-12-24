@@ -23,6 +23,7 @@ import { logger } from '@/ui/logger';
 import { mapWithConcurrency } from '../../../utils/async/mapWithConcurrency';
 import { matchesCurrentQuotaObservationCredential } from './proof/quotaProbeFreshProof';
 import { invokeQuota } from './invokeQuota';
+import { readQuotaLimitState } from '../usageLimitRecovery/readQuotaRecoveryTrigger';
 import type { SingleFlightLoopSchedule } from '@/daemon/lifecycle/singleFlightIntervalLoop';
 import { buildProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { buildRecoveryCreditConsumeIdempotencyKey } from '@happier-dev/protocol/connect/recoveryCreditConsumeIdempotencyKey';
@@ -173,6 +174,9 @@ import {
   resolveFirstPartyQualifiedConnectedAccountServiceForLegacyServiceInput,
   resolveQualifiedConnectedAccountServiceForIngressServiceId,
 } from '@/plugins/projection/registry/connectedAccountPurposeCompatibility';
+
+/** `cannot_check`: this account has no usage reading, so nobody can say before the reset. */
+export type ConnectedServiceAccountLimitAnswer = 'ready' | 'waiting' | 'unavailable' | 'cannot_check' | 'reconnect_required';
 
 const PLUGIN_USAGE_UNAVAILABLE = 'plugin_connected_account_usage_unavailable';
 
@@ -3528,6 +3532,49 @@ export class ConnectedServiceQuotasCoordinator {
       input.signal?.throwIfAborted();
     } finally {
       storage.recoveryReader.dispose();
+    }
+  }
+
+  /** Reads one account's usage now to answer whether the limit that stopped its work still holds. */
+  public async checkAccountLimit(input: Readonly<{
+    account: QualifiedConnectedAccountRef;
+    providerLimitId: string | null;
+  }>): Promise<ConnectedServiceAccountLimitAnswer> {
+    const runtime = this.qualifiedConnectedAccountRuntime;
+    const readProfile = async () => (await runtime!.listAccounts!({ service: input.account.service }))
+      .find(candidate => candidate.ref.accountId === input.account.accountId
+        && matchesQualifiedService(candidate.ref.service, input.account.service));
+    if (!runtime?.listAccounts) return 'cannot_check';
+    let storage: QuotaAccountStorage | undefined;
+    try {
+      const profile = await readProfile();
+      if (!profile) return 'unavailable';
+      if (!isConnectedServiceCredentialHealthStatusUsable(profile.status)) return 'reconnect_required';
+      const accountStatus = await this.resolveQualifiedAccountStatusConsent(profile);
+      if (!accountStatus.consented || !this.shouldRunQualifiedQuotaOperation(profile, 'quota_poll')) return 'cannot_check';
+      storage = await this.admitAccountStorage();
+      const reading = await this.invokeQualifiedAccountQuota({ profile, storage, accountStatus });
+      if (!reading?.basis.isCurrent()) return 'unavailable';
+      if (!reading.result) return 'cannot_check';
+      const snapshot = normalizeAcquiredProviderAccountUsageSnapshot(buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota({
+        profile: reading.profile, quota: reading.result, staleAfterMs: this.polledQuotaStaleAfterMs,
+        usageIdentity: reading.usageIdentity,
+      }), { kind: 'acquired', acquiredAtMs: reading.acquiredAtMs });
+      if (await this.persistQualifiedConnectedAccountQuota({ storage, profile: reading.profile, snapshot, basis: reading.basis })) {
+        await this.recordQualifiedPolledAccountUsageLocally({
+          profile: reading.profile, snapshot, usageIdentity: reading.usageIdentity, storage,
+          sourceProviderAccountId: reading.profile.providerIdentity?.accountId?.trim() ?? '',
+          groupContexts: [], qualifiedGroupTargets: [], switchEvaluationTargets: [], emitLiveLifecycle: true,
+        });
+      }
+      return readQuotaLimitState(snapshot.meters, input.providerLimitId) ?? 'cannot_check';
+    } catch (error) {
+      if (!isRecord(error) || error.status !== 401) return 'unavailable';
+      // The one refresh is spent. Only a refresh that failed for now leaves the sign-in open.
+      const status = (await readProfile().catch(() => null))?.status;
+      return status === 'connected' || status === 'needs_reauth' ? 'reconnect_required' : 'unavailable';
+    } finally {
+      storage?.recoveryReader.dispose();
     }
   }
 

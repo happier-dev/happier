@@ -1340,7 +1340,7 @@ export async function startDaemonSessionControlRuntime(
     releaseSessionOwnedNativeBindings?: Parameters<typeof createOnChildExited>[0]['releaseSessionOwnedNativeBindings'];
     prepareNativeTeamCredentialBinding?: Parameters<typeof executeSpawnSessionRequest>[0]['prepareNativeTeamCredentialBinding'];
     getConnectedServiceRefreshCoordinator: () => ConnectedServiceRefreshCoordinator | null;
-    getConnectedServiceQuotasCoordinator: (purpose?: 'manual_recovery_credit' | 'hydrate_accepted_quota') => ConnectedServiceQuotasCoordinator | null;
+    getConnectedServiceQuotasCoordinator: (purpose?: 'manual_recovery_credit' | 'hydrate_accepted_quota' | 'account_limit_check') => ConnectedServiceQuotasCoordinator | null;
     resolveQualifiedConnectedAccountV4Support?: () => QualifiedConnectedAccountV4Support;
     resolveQualifiedConnectedAccountRequestAuthTransport?: (
       service: QualifiedConnectedAccountServiceRef,
@@ -9813,18 +9813,16 @@ export async function startDaemonSessionControlRuntime(
             });
             const recovery = buildRuntimeAuthUsageLimitRecoveryProjection(intent);
             if (!metadata || metadata.machineId !== params.machineId || !recovery) return { status: 'recovery_superseded' };
-            if (probeRequired) {
-              const probe = await readTemporaryThrottleUsageLimitReadiness({ sessionId: intent.sessionId, credentials,
-                currentMachineId: params.machineId, requireProviderProbe: true });
-              if (probe.status !== 'ready') return { status: 'not_ready' };
-            }
             return await continueAccountQualifiedSessionAfterUsageLimitReset({
               classification: intent.classification, readAccount,
               readActiveBinding: () => connectedServiceRuntimeRegistry.getBySessionId(intent.sessionId)
                 ?.activeBindings.find((binding) => binding.serviceId === intent.serviceId),
               continuation: {
                 credentials, sessionId: intent.sessionId, rawSession, metadata, recovery, nowMs: Date.now(),
-                ...(probeRequired ? { readiness: 'provider_ready' as const } : {}),
+                ...(probeRequired ? { checkAccount: async () => await (accountContext
+                  ? accountContext.connectedServiceQuotasCoordinator : params.getConnectedServiceQuotasCoordinator('account_limit_check'))
+                  ?.checkAccountLimit({ account: { service, accountId: profileId },
+                    providerLimitId: intent.classification.providerLimitId ?? null }) ?? 'cannot_check' } : {}),
                 resolveResumePromptMode: () => resolveContinuationResumePromptMode({
                   serviceId: intent.serviceId,
                   groupId: intent.groupId,

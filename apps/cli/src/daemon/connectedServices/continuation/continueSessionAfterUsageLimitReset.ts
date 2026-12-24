@@ -17,9 +17,10 @@ import { createConnectedServiceContinuationMessageDispatcher } from './createCon
 import { isCurrentUsageLimitRecoveryAccount } from '../runtimeAuth/isCurrentUsageLimitRecoveryAccount';
 import type { ConnectedServiceRuntimeFailureClassification } from '../runtimeAuth/types';
 import type { ConnectedServiceRuntimeBindingIdentity } from '../runtimeRegistry/target';
+import type { ConnectedServiceAccountLimitAnswer } from '../quotas/ConnectedServiceQuotasCoordinator';
 
 export type UsageLimitContinuationResult = Readonly<{
-  status: 'continued' | 'suppressed' | 'disabled' | 'superseded' | 'not_ready';
+  status: 'continued' | 'suppressed' | 'disabled' | 'superseded' | 'not_ready' | 'cannot_check' | 'reconnect_required';
 }>;
 
 export async function continueAccountQualifiedSessionAfterUsageLimitReset(input: Readonly<{
@@ -28,7 +29,7 @@ export async function continueAccountQualifiedSessionAfterUsageLimitReset(input:
   readAccount: () => Promise<Readonly<{ providerAccountId: string | null; providerOrganizationId?: string | null; requiresProviderOrganizationId?: boolean; credentialRevision: string | null }> | null>;
   readActiveBinding: () => ConnectedServiceRuntimeBindingIdentity | undefined;
 }>): Promise<Readonly<{
-  status: 'continuation_enqueued' | 'continuation_cancelled' | 'recovery_superseded';
+  status: 'continuation_enqueued' | 'continuation_cancelled' | 'recovery_superseded' | 'not_ready' | 'cannot_check' | 'reconnect_required';
   credentialRevision?: string | null;
 }>> {
   let admittedCredentialRevision: string | null = null;
@@ -44,6 +45,9 @@ export async function continueAccountQualifiedSessionAfterUsageLimitReset(input:
       return true;
     },
   });
+  if (result.status === 'not_ready' || result.status === 'cannot_check' || result.status === 'reconnect_required') {
+    return { status: result.status };
+  }
   if (result.status !== 'continued') {
     return result.status === 'suppressed' || result.status === 'disabled'
       ? { status: 'continuation_cancelled' }
@@ -84,6 +88,8 @@ export async function continueSessionAfterUsageLimitReset(input: Readonly<{
   resolveResumePromptMode?: () => Promise<SessionUsageLimitRecoveryV1['resumePromptMode']>;
   customResumePrompt?: string | null;
   readiness?: 'provider_ready';
+  /** Before the reset the account itself decides; it is asked only while this Session still waits. */
+  checkAccount?: () => Promise<ConnectedServiceAccountLimitAnswer>;
   nowMs: number;
   isCurrent: () => boolean | Promise<boolean>;
   /** Outside the daemon, the Session's own Machine transport. */
@@ -120,7 +126,13 @@ export async function continueSessionAfterUsageLimitReset(input: Readonly<{
   if (!interruptedOriginId) return { status: 'superseded' };
   const dueAtMs = owned ? recovery.resetAtMs : recovery.nextCheckAtMs ?? recovery.resetAtMs
     ?? (recovery.status === 'paused' ? input.nowMs : null);
-  if (input.readiness !== 'provider_ready' && (dueAtMs === null || input.nowMs < dueAtMs)) return { status: 'not_ready' };
+  if (input.checkAccount) {
+    const answer = await input.checkAccount();
+    if (answer === 'reconnect_required') return { status: answer };
+    if (answer === 'waiting' || answer === 'unavailable') return { status: 'not_ready' };
+    // Without a reset time, trying is the only answer there can be.
+    if (answer === 'cannot_check' && dueAtMs !== null) return { status: answer };
+  } else if (input.readiness !== 'provider_ready' && (dueAtMs === null || input.nowMs < dueAtMs)) return { status: 'not_ready' };
   // The wait may outlive a policy change. A failed policy read remains retryable
   // through the recovery scheduler rather than silently enabling continuation.
   // Off adds no prompt; the message that is already queued still starts a stopped Session.

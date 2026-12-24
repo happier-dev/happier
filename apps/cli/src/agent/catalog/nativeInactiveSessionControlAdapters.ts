@@ -702,9 +702,6 @@ export function createNativeInactiveUsageAdapter(params: Readonly<{
     });
   };
   return Object.freeze({
-    ...(params.native.checkNow ? {
-      probeProviderReadiness: async (input: SessionUsageLimitRecoveryControlAdapterParams) => await probeNative('checkNow', input),
-    } : {}),
     ...(params.native.checkNow || params.backoffPolicy ? {
       checkNow: async (input: SessionUsageLimitRecoveryControlAdapterParams) => await execute(
         'checkNow',

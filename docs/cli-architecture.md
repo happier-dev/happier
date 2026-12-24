@@ -674,9 +674,15 @@ current failure fingerprint qualifies that route; a superseded attempt cannot
 capture a new failure's check. An unavailable daemon check retains its custody
 instead of starting another provider-local scheduler. The wait of one connected
 account asks that account at every check, by the person, a new limit reading or
-the timer, so a token refresh in between doesn't end it. Before the reset it
-continues only when the provider is ready; otherwise, or after a temporary error,
-it keeps its reset time, or tries again after the unknown-reset backoff.
+the timer, so a token refresh in between doesn't end it.
+`ConnectedServiceQuotasCoordinator.checkAccountLimit` answers with a fresh usage
+reading, for every Agent, and only while the Session's latest failed turn still
+waits and the Session isn't archived. Before the reset the wait continues only when
+the limit is free; while it is used up, or after a temporary error, it keeps its
+reset time, or asks again after the unknown-reset backoff. An account without a
+usage reading can't be checked: with a reset time the check says so and the wait
+goes on at the reset; without one the next backoff check tries the turn once. A
+refused sign-in ends the wait with the reconnect answer.
 
 After local daemon-state publication, runtime-auth recovery re-arms persisted
 deadlines and initial in-band attempts restored from a previous process. Initial

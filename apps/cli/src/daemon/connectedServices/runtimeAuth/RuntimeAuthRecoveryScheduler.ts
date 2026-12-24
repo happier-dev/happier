@@ -868,6 +868,15 @@ function endShownWait(intent: RuntimeAuthRecoveryIntent, shown: RuntimeAuthRecov
     ? withRuntimeAuthWaitPresentation(intent) : intent;
 }
 
+function buildReconnectRequiredUxDiagnostic(classification: ConnectedServiceRuntimeFailureClassification): ConnectedServiceUxDiagnosticV1 {
+  return buildConnectedServiceUxDiagnostic({
+    code: CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired,
+    failurePhase: 'runtime_auth_recovery', source: 'runtime_auth_recovery',
+    serviceId: classification.serviceId, profileId: classification.profileId, groupId: classification.groupId,
+    retryable: false,
+  });
+}
+
 function settleVisibleTransition(
   intent: RuntimeAuthRecoveryIntent,
   transition: Extract<RuntimeAuthRecoveryTransition, 'terminal' | 'recovered'>,
@@ -882,6 +891,8 @@ function settleVisibleTransition(
     nextRetryAtMs,
     terminal: true,
     reason,
+    ...(reason === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
+      ? { uxDiagnostic: buildReconnectRequiredUxDiagnostic(intent.classification) } : {}),
   });
   return {
     ...intent,
@@ -1134,6 +1145,15 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
               });
           if (probeRequired && asRecord(result)?.status === 'not_ready') {
             return keepAccountWait();
+          }
+          if (probeRequired && asRecord(result)?.status === 'cannot_check') {
+            return { ...keepAccountWait(), wakeResult: { status: 'waiting',
+              errorCode: 'session_usage_limit_recovery_control_provider_unsupported' } };
+          }
+          if (probeRequired && asRecord(result)?.status === 'reconnect_required') {
+            const errorCode = CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired;
+            return { status: 'terminal' as const, lastError: errorCode, intent: { ...intent, terminalReason: errorCode },
+              wakeResult: { status: 'terminal', errorCode, uxDiagnostic: buildReconnectRequiredUxDiagnostic(intent.classification) } };
           }
           if (asRecord(result)?.status === 'continuation_cancelled') {
             return { status: 'terminal' as const, lastError: 'usage_limit_continuation_cancelled', intent: {
