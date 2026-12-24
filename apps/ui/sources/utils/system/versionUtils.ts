@@ -18,6 +18,8 @@ export const MINIMUM_CLI_SESSION_USER_MESSAGE_RPC_VERSION = '0.1.0-dev.0';
 export const MINIMUM_CLI_BACKEND_TARGET_SPAWN_VERSION = '0.1.0-dev.0';
 // First CLI build whose strict session-fork request schema accepts requestId.
 export const MINIMUM_CLI_SESSION_FORK_REQUEST_ID_VERSION = '0.2.10-dev.41';
+// First CLI line whose daemon runs a browser sign-in for a web App.
+export const MINIMUM_CLI_BROWSER_SIGN_IN_VERSION = '0.3.0-dev.0';
 export type VersionSupportState = 'supported' | 'unsupported' | 'unknown';
 /**
  * Check if a version meets the minimum requirement

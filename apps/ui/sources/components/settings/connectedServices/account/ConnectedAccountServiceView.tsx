@@ -37,7 +37,7 @@ import {
 import { MachineAdministrationTargetSelector, type MachineAdministrationTargetSelectorProps } from '@/components/settings/machines/MachineAdministrationTargetSelector';
 import type { FeaturesResponse } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { readConnectedAccountHomeOAuthClientState, usesConnectedAccountHomeOAuthClient } from '@/sync/domains/connectedServices/connectedAccountHomeOAuthClient';
-import { readConnectedAccountBrowserSignInMachineSupport } from '@/sync/domains/connectedServices/connectedAccountBrowserSignInMachineSupport';
+import { BROWSER_SIGN_IN_MACHINE_RECONNECTING, readConnectedAccountBrowserSignInMachineSupport } from '@/sync/domains/connectedServices/connectedAccountBrowserSignInMachineSupport';
 import { presentMachineAddSheet } from '@/components/machines/add/presentMachineAddSheet';
 import { isMachineAdministrationCandidateSelectable, machineAdministrationTargetsEqual } from '@/sync/domains/machines/administration/targetSelection';
 import { reviewManagedResourceRemoval } from '@/components/settings/machines/managed/reviewManagedResourceRemoval';
@@ -596,23 +596,28 @@ const ConnectedAccountServiceController = React.memo(
         };
         if (!isMachineAdministrationCandidateSelectable(candidate)) return undefined;
         return support === 'supported' ? undefined : {
-            detail: support === 'cli_update_required'
-                ? t('sessionInfo.cliVersionOutdated') : resolveConnectedServiceSettingsErrorMessage({ code: support }),
+            detail: support === 'cli_update_required' ? t('sessionInfo.cliVersionOutdated')
+                : support === BROWSER_SIGN_IN_MACHINE_RECONNECTING ? t('connectionStatus.summary.reconnecting') : resolveConnectedServiceSettingsErrorMessage({ code: support }),
             selectable: false,
         };
     }, [browserRequiresMachine, targetSelection.pickerRows]);
     const browserMachineAvailability = browserRequiresMachine ? resolveBrowserMachineAvailability : undefined;
-    const hasOnlineBrowserMachine = browserRequiresMachine && targetSelection.pickerRows.some(row =>
-        isMachineAdministrationCandidateSelectable(row.candidate)
-        && readConnectedAccountBrowserSignInMachineSupport(row.machine) !== 'custodian_only');
-    const hasSupportedBrowserMachine = hasOnlineBrowserMachine && targetSelection.pickerRows.some(row =>
-        isMachineAdministrationCandidateSelectable(row.candidate)
-        && readConnectedAccountBrowserSignInMachineSupport(row.machine) === 'supported');
+    const onlineBrowserMachineSupports = browserRequiresMachine ? targetSelection.pickerRows
+        .filter(row => isMachineAdministrationCandidateSelectable(row.candidate))
+        .map(row => readConnectedAccountBrowserSignInMachineSupport(row.machine)).filter(support => support !== 'custodian_only') : [];
+    const hasOnlineBrowserMachine = onlineBrowserMachineSupports.length > 0;
+    const hasSupportedBrowserMachine = onlineBrowserMachineSupports.includes('supported');
     const selectedExecutionTarget = targetSelection.resolveExecutionTarget();
     const executionTarget = machineRequired ? selectedExecutionTarget : null;
     const selectedBrowserMachineSupport = browserRequiresMachine && executionTarget !== null
         ? readConnectedAccountBrowserSignInMachineSupport(executionTarget.machine) : null;
-    const selectedBrowserMachineNeedsUpdate = selectedBrowserMachineSupport === 'cli_update_required';
+    // An online Machine that can't run the sign-in is reconnecting or too old: the chosen one speaks for itself, and
+    // with none chosen a reconnecting one is worth waiting for. The sign-in goes on once its support is published.
+    const waitingBrowserMachineSupport = selectedBrowserMachineSupport === 'cli_update_required'
+        || selectedBrowserMachineSupport === BROWSER_SIGN_IN_MACHINE_RECONNECTING ? selectedBrowserMachineSupport
+        : hasOnlineBrowserMachine && !hasSupportedBrowserMachine
+            ? onlineBrowserMachineSupports.includes(BROWSER_SIGN_IN_MACHINE_RECONNECTING) ? BROWSER_SIGN_IN_MACHINE_RECONNECTING : 'cli_update_required'
+            : undefined;
     const selectedMachineId = targetSelection.selectedTargetServerMatchesActiveAccount
         && selectedExecutionTarget?.target.serverIdentityId === targetSelection.selectedTarget?.serverIdentityId
         && selectedExecutionTarget?.target.machineId === targetSelection.selectedTarget?.machineId
@@ -623,8 +628,7 @@ const ConnectedAccountServiceController = React.memo(
         && !hasSupportedBrowserMachine && targetSelection.inventoryStatus === 'loading';
     const browserMachineUnavailableCode = !browserMachineInventoryLoading && !machineId && !attempt && !configuration
         && browserRequiresMachine && accountAuthenticationModes?.status === 'available'
-        ? selectedBrowserMachineNeedsUpdate || hasOnlineBrowserMachine && !hasSupportedBrowserMachine
-            ? 'cli_update_required' : accountAuthenticationModes.machineUnavailableCode : undefined;
+        ? waitingBrowserMachineSupport ?? accountAuthenticationModes.machineUnavailableCode : undefined;
     // A Machine change retires native work, but cannot retire a portable Account attempt.
     const nativeMachineId = machineRequired ? targetSelection.selectedTarget?.machineId : undefined;
     const nativeServerIdentityId = machineRequired ? targetSelection.selectedTarget?.serverIdentityId : undefined;
@@ -1711,13 +1715,13 @@ const ConnectedAccountServiceController = React.memo(
     );
 
     const browserMachineRequirementMessage = browserMachineUnavailableCode
-        ? browserMachineUnavailableCode === 'cli_update_required' || !hasOnlineBrowserMachine
+        ? waitingBrowserMachineSupport !== undefined || !hasOnlineBrowserMachine
             ? resolveConnectedServiceSettingsErrorMessage({ code: browserMachineUnavailableCode })
             : t('connectedServicesSettings.setupChooseMachine') : undefined;
     const machineRequirement = browserMachineInventoryLoading ? <ConnectedServiceSetupFlowBody state="preparing" />
         : browserMachineRequirementMessage ? <SurfaceStateCard
         testID="connected-account-browser-machine-unavailable"
-        size="line" kind="unavailable"
+        size="line" kind={browserMachineUnavailableCode === BROWSER_SIGN_IN_MACHINE_RECONNECTING ? 'loading' : 'unavailable'}
         title={browserMachineRequirementMessage}
     /> : <ConnectedServiceSetupFlowBody state="chooseMachine" />;
 

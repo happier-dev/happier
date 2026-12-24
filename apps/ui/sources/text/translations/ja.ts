@@ -6182,6 +6182,7 @@ localTailscale: {
       accountMachineUnavailable: "選択したマシンは現在この接続を処理できません。オンラインで Happier が動いていることを確認し、このページを更新してください。",
       browserSignInMachineUnavailable: "ブラウザーでこのサインインを行うには、自分のマシンが1台オンラインになっている必要があります。マシンをオンラインにするか、Happierのスマートフォンまたはデスクトップアプリでサインインしてください。",
       browserSignInMachineUpdateRequired: "このサインインに使うマシンの Happier を更新するか、スマートフォンまたはデスクトップの Happier アプリでサインインしてください。",
+      browserSignInMachineReconnecting: "このマシンは再接続中です。復帰すると、ここでサインインが続きます。",
       browserSignInMachineCustodianRequired: "このマシンでサインインできるのは、その所有者だけです",
       accountAuthenticationUnavailable: "サインインサービスを一時的に利用できません。しばらくしてからもう一度お試しください。",
       accountAppServiceUnavailable: "アプリでこのサインインサービスを利用できません。プラグインの設定を確認し、このページを更新してください。",

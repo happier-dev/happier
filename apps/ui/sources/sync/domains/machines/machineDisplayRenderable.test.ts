@@ -28,7 +28,7 @@ function makeMachineDisplay(partial: Partial<MachineDisplayRenderable> & Pick<Ma
 
 describe('machine display renderables', () => {
     it('publishes sign-in support changes and withdrawal through the Machine display projection', () => {
-        const machine = createMachineFixture({ metadata: null });
+        const machine = createMachineFixture({ metadata: { ...createMachineFixture().metadata!, happyCliVersion: '0.2.10' } });
         const unavailable = buildMachineDisplayRenderableFromMachine(machine);
         const capable = buildMachineDisplayRenderableFromMachine({ ...machine,
             operationProtocolCapabilities: { connectedAccountAuthentication: { protocolVersions: [1] } },

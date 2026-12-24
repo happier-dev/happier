@@ -221,7 +221,7 @@ function PortableSetup(props: Readonly<{ credentials: NonNullable<Awaited<Return
     </InjectedAuthProvider>;
 }
 
-async function restorePortableFixture(requestedService = service, homeClient = false, vendorResponseReady?: Promise<void>, machinePresence: boolean | 'online' | 'legacy' | 'guests' | 'mixed' = false, offlineMachineId?: string, vendorStatus = 503,
+async function restorePortableFixture(requestedService = service, homeClient = false, vendorResponseReady?: Promise<void>, machinePresence: boolean | 'online' | 'legacy' | 'reconnecting' | 'guests' | 'mixed' = false, offlineMachineId?: string, vendorStatus = 503,
     accountsReady?: Promise<void>, rejectVercelToken?: string, machineInventoryReady?: Promise<void>,
     providerRpc?: ProviderSettingsHarness, vercelProjects = false, vercelTeamStatus = 200) {
     const accountId = 'portable-controller';
@@ -271,7 +271,9 @@ async function restorePortableFixture(requestedService = service, homeClient = f
     const machines = typeof machinePresence === 'string' ? ['online-controller-a', 'online-controller-b'].map((id, index) =>
         createPlainMachineRowFixture({ id, accountId, machine: createMachineFixture({ id, active: id !== offlineMachineId, activeAt: id === offlineMachineId ? 0 : Date.now(),
             operationProtocolCapabilitiesRevision: 111,
-            ...(machinePresence !== 'legacy' ? { operationProtocolCapabilities: { connectedAccountAuthentication: { protocolVersions: [1] } } }
+            ...(machinePresence === 'reconnecting' ? { operationProtocolCapabilities: {},
+                metadata: { ...createMachineFixture().metadata!, host: 'reconnecting-controller', happyCliVersion: '0.3.0' } }
+                : machinePresence !== 'legacy' ? { operationProtocolCapabilities: { connectedAccountAuthentication: { protocolVersions: [1] } } }
                 : { metadata: { ...createMachineFixture().metadata!, host: 'legacy-controller', happyCliVersion: '0.2.10' } }),
             ...(machinePresence === 'guests' || machinePresence === 'mixed' && index === 1 ? {
                 access: { custodian: { accountId: 'other-custodian', displayName: 'Other custodian' },
@@ -449,7 +451,7 @@ it.each([false, true])('explains Claude browser OAuth needs an available Machine
     } finally { await screen.unmount(); }
 });
 
-async function restoreClaudeBrowserMachineFixture(machinePresence: 'online' | 'legacy' | 'guests' | 'mixed', intent: 'add' | 'reconnect') {
+async function restoreClaudeBrowserMachineFixture(machinePresence: 'online' | 'legacy' | 'reconnecting' | 'guests' | 'mixed', intent: 'add' | 'reconnect') {
     const offlineMachineId = machinePresence === 'guests' && intent === 'reconnect' ? 'online-controller-b' : undefined;
     const fixture = await restorePortableFixture(claude, false, undefined, machinePresence, offlineMachineId);
     const { storage } = await import('@/sync/domains/state/storageStore');
@@ -710,6 +712,37 @@ it.each([
             }
         });
         expect(screen.getTextContent()).toContain(t('sessionInfo.cliVersionOutdated'));
+    } finally { await screen.unmount(); }
+}));
+
+it.each([false, true])('waits for a reconnecting Machine and goes on by itself once it is back (selected: %s)', selected => withPortableSheetBrowser(async () => {
+    const fixture = await restoreClaudeBrowserMachineFixture('reconnecting', 'add');
+    const { getServerProfileById, resolveServerProfileScopeId } = await import('@/sync/domains/server/serverProfiles');
+    const profile = getServerProfileById(fixture.serverId);
+    if (!profile) throw new Error('Missing fixture Home');
+    const screen = await renderScreen(<PortableSetup credentials={fixture.credentials} service={claude} connectSheet
+        initialTarget={selected ? { serverIdentityId: resolveServerProfileScopeId(profile), machineId: 'online-controller-a' } : null} onCancel={() => {}} />);
+    try {
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-service-setup:method:oauth')).not.toBeNull());
+        await screen.pressByTestIdAsync('connected-service-setup:method:oauth');
+        const reconnecting = t('connectedServices.errors.browserSignInMachineReconnecting');
+        await vi.waitFor(async () => {
+            await flushHookEffects();
+            expect(screen.getTextContent()).toContain(reconnecting);
+        }, { timeout: 10_000 });
+        expect(screen.getTextContent()).not.toContain(t('connectedServices.errors.browserSignInMachineUpdateRequired'));
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        await act(async () => publishMachineInventoryForTest(captureActiveServerAccountScopeLifetime()!.scope, ['online-controller-a', 'online-controller-b'].map(id =>
+            createMachineFixture({ id, active: true, activeAt: Date.now(), operationProtocolCapabilitiesRevision: 112,
+                metadata: { ...createMachineFixture().metadata!, host: 'reconnecting-controller', happyCliVersion: '0.3.0' },
+                operationProtocolCapabilities: { connectedAccountAuthentication: { protocolVersions: [1] } } }))));
+        await vi.waitFor(async () => {
+            await flushHookEffects();
+            expect(screen.getTextContent()).not.toContain(reconnecting);
+            if (selected) expect(screen.findHostByTestId('connected-account-browser-machine-unavailable')).toBeNull();
+            else expect(screen.getTextContent()).toContain(t('connectedServicesSettings.setupChooseMachine'));
+        }, { timeout: 10_000 });
     } finally { await screen.unmount(); }
 }));
 

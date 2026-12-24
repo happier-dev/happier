@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createMachineMetadataFixture, createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { resolveConnectedServiceSettingsErrorMessage } from '@/components/settings/connectedServices/connectedServiceSettingsErrors';
 import { t } from '@/text';
@@ -158,7 +158,10 @@ async function restorePlacementAccount(input: Readonly<{
     const bootstrap = createDeferred<void>();
     let vendorRequests = 0;
     let machineReads = 0;
-    const publishedMachine = input.machineId ? { ...createPlainMachineRowFixture({ id: input.machineId, accountId }),
+    // A Machine without the operation is one whose version is known to be too old, not one that is reconnecting.
+    const publishedMachine = input.machineId ? { ...createPlainMachineRowFixture({ id: input.machineId, accountId,
+        ...(input.supportsAuthentication ? {} : { machine: createMachineFixture({ id: input.machineId, activeAt: Date.now(),
+            metadata: createMachineMetadataFixture({ happyCliVersion: '0.2.29' }) }) }) }),
         ...(input.supportsAuthentication ? { operationProtocolCapabilities: { connectedAccountAuthentication: { protocolVersions: [1] } },
             operationProtocolCapabilitiesRevision: 1 } : {}) } : null;
     if (publishedMachine && input.guestRole) {

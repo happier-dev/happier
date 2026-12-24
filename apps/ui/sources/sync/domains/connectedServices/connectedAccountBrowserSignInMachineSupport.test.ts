@@ -1,12 +1,29 @@
 import { describe, expect, it } from 'vitest';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import type { PluginConnectedAccountAuthenticationModeV2 } from '@happier-dev/protocol/connect/pluginConnectedAccountAuthenticationV2';
 
-import { connectedAccountSignInNeedsMachine, readConnectedAccountModePlacement } from './connectedAccountBrowserSignInMachineSupport';
+import { connectedAccountSignInNeedsMachine, readConnectedAccountBrowserSignInMachineSupport, readConnectedAccountModePlacement } from './connectedAccountBrowserSignInMachineSupport';
 
 // Only the fields the placement owner reads; the protocol resolver decides from them.
 const mode = (id: string, extra: object): PluginConnectedAccountAuthenticationModeV2 =>
   ({ id, kind: 'manual', credentialKind: 'token', ...extra }) as unknown as PluginConnectedAccountAuthenticationModeV2;
 const unreachable = [mode('oauth', { browserReachability: 'unreachable' }), mode('token', { browserReachability: 'unreachable' })];
+
+describe('connected account browser sign-in Machine support', () => {
+  const machine = (happyCliVersion: string | null, extra: object = {}) => createMachineFixture({
+    metadata: happyCliVersion ? { ...createMachineFixture().metadata!, happyCliVersion } : null, ...extra });
+
+  it('asks for an update only when the version is known to be too old, else waits for the Machine to say what it supports', () => {
+    expect(readConnectedAccountBrowserSignInMachineSupport(machine('0.2.10'))).toBe('cli_update_required');
+    // A daemon that just reconnected has not published its sign-in support yet.
+    for (const version of ['0.3.0', '0.3.0-dev.12', null]) {
+      expect(readConnectedAccountBrowserSignInMachineSupport(machine(version, { operationProtocolCapabilities: {} })))
+        .toBe('connected_account_browser_sign_in_machine_reconnecting');
+    }
+    expect(readConnectedAccountBrowserSignInMachineSupport(machine('0.3.0', {
+      operationProtocolCapabilities: { connectedAccountAuthentication: { protocolVersions: [1] } } }))).toBe('supported');
+  });
+});
 
 describe('connected account sign-in placement', () => {
   it('moves every browser-unreachable method to a Machine on the web and none off it', () => {

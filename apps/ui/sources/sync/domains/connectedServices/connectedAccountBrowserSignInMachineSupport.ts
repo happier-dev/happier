@@ -2,16 +2,25 @@ import { resolveConnectedAccountAuthenticationModeMachineRequirement, type Plugi
 import { supportsMachineOperationProtocolCapabilityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 
 import type { Machine } from '@/sync/domains/state/storageTypes';
+import { getVersionSupportState, MINIMUM_CLI_BROWSER_SIGN_IN_VERSION } from '@/utils/system/versionUtils';
 
 export const BROWSER_SIGN_IN_MACHINE_UNAVAILABLE = 'connected_account_browser_sign_in_machine_unavailable';
+export const BROWSER_SIGN_IN_MACHINE_RECONNECTING = 'connected_account_browser_sign_in_machine_reconnecting';
 
+/**
+ * A Machine publishes this support again on every connect, so its absence alone says only that the Machine has not
+ * answered yet. The version explains it: known to be too old asks for an update, anything else waits.
+ */
 export function readConnectedAccountBrowserSignInMachineSupport(
-    machine: Pick<Machine, 'isShared' | 'operationProtocolCapabilities'> | null | undefined,
-): 'supported' | 'custodian_only' | 'cli_update_required' | typeof BROWSER_SIGN_IN_MACHINE_UNAVAILABLE {
+    machine: (Pick<Machine, 'isShared' | 'operationProtocolCapabilities'>
+        & Readonly<{ metadata: Readonly<{ happyCliVersion?: string | null }> | null }>) | null | undefined,
+): 'supported' | 'custodian_only' | 'cli_update_required' | typeof BROWSER_SIGN_IN_MACHINE_UNAVAILABLE
+    | typeof BROWSER_SIGN_IN_MACHINE_RECONNECTING {
     if (!machine) return BROWSER_SIGN_IN_MACHINE_UNAVAILABLE;
     if (machine.isShared) return 'custodian_only';
-    return supportsMachineOperationProtocolCapabilityV1(machine.operationProtocolCapabilities, 'connectedAccountAuthentication')
-        ? 'supported' : 'cli_update_required';
+    if (supportsMachineOperationProtocolCapabilityV1(machine.operationProtocolCapabilities, 'connectedAccountAuthentication')) return 'supported';
+    return getVersionSupportState(machine.metadata?.happyCliVersion ?? undefined, MINIMUM_CLI_BROWSER_SIGN_IN_VERSION) === 'unsupported'
+        ? 'cli_update_required' : BROWSER_SIGN_IN_MACHINE_RECONNECTING;
 }
 
 /**

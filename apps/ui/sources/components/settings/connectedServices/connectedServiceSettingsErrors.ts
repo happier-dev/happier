@@ -187,6 +187,8 @@ export function resolveConnectedServiceSettingsErrorMessage(error: unknown, cont
             return t('connectedServices.errors.browserSignInMachineUnavailable');
         case 'cli_update_required':
             return t('connectedServices.errors.browserSignInMachineUpdateRequired');
+        case 'connected_account_browser_sign_in_machine_reconnecting':
+            return t('connectedServices.errors.browserSignInMachineReconnecting');
         case 'plugin_account_execution_unavailable':
         case 'plugin_ui_declaration_pending':
         case 'plugin_ui_declaration_invalid':

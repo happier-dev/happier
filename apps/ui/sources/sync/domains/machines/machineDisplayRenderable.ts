@@ -10,6 +10,8 @@ export interface MachineDisplayMetadata {
     platform?: string | null;
     /** The machine's published CPU architecture (platform fit for registry agents). */
     arch?: string | null;
+    /** What the daemon last said it runs; only an explanation of support it has not published. */
+    happyCliVersion?: string | null;
     agentInventory?: MachineMetadata['agentInventory'];
 }
 
@@ -49,6 +51,7 @@ export function buildMachineDisplayMetadata(metadata: MachineMetadata | null | u
         homeDir: typeof metadata.homeDir === 'string' ? metadata.homeDir : null,
         platform: typeof metadata.platform === 'string' ? metadata.platform : null,
         ...(typeof metadata.arch === 'string' ? { arch: metadata.arch } : {}),
+        ...(typeof metadata.happyCliVersion === 'string' ? { happyCliVersion: metadata.happyCliVersion } : {}),
         ...(metadata.agentInventory ? { agentInventory: metadata.agentInventory } : {}),
     };
 }
@@ -147,6 +150,7 @@ function areMachineDisplayValuesEqual(
         && (previous.metadata?.homeDir ?? null) === (next.metadata?.homeDir ?? null)
         && (previous.metadata?.platform ?? null) === (next.metadata?.platform ?? null)
         && (previous.metadata?.arch ?? null) === (next.metadata?.arch ?? null)
+        && (previous.metadata?.happyCliVersion ?? null) === (next.metadata?.happyCliVersion ?? null)
         && areSnapshotProjectionsEquivalent(previous.metadata?.agentInventory ?? null, next.metadata?.agentInventory ?? null);
 }
 

@@ -5565,6 +5565,7 @@ export const ru: TranslationStructure = {
       accountMachineUnavailable: "Выбранная машина сейчас не может обработать это подключение. Проверьте, что она в сети и Happier на ней запущен, затем обновите страницу.",
       browserSignInMachineUnavailable: "Для этого входа в браузере одна из ваших машин должна быть в сети. Подключите машину к сети или войдите через приложение Happier на телефоне или компьютере.",
       browserSignInMachineUpdateRequired: "Обновите Happier на Машине, которую хотите использовать для этого входа, или войдите через приложение Happier на телефоне или компьютере.",
+      browserSignInMachineReconnecting: "Эта Машина переподключается. Вход продолжится здесь, как только она вернётся.",
       browserSignInMachineCustodianRequired: "Только владелец Машины может войти в аккаунт на ней",
       accountAuthenticationUnavailable: "Сервис входа временно недоступен. Повторите попытку через некоторое время.",
       accountAppServiceUnavailable: "Этот сервис входа недоступен в приложении. Проверьте настройки плагина и обновите страницу.",
