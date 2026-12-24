@@ -23,6 +23,7 @@ export async function startBridgeRequestAuth(root: string, resource: string, cre
   let reports = 0;
   let lookups = 0;
   let active = true;
+  let signedIn = true;
   const scopes: string[] = [];
   const account = { service: HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1, accountId: 'server-one' };
   const binding = { purpose: bridgePurpose, target: { kind: 'account' as const, account } };
@@ -50,12 +51,13 @@ export async function startBridgeRequestAuth(root: string, resource: string, cre
   const address = app.server.address();
   if (!address || typeof address === 'string') throw new Error('request_auth_address_unavailable');
   const descriptor = await registry.activate({
-    subject: { subjectId: 'bridge-operation', parentSessionId: 'parent-session', isCurrent: () => active,
+    subject: { subjectId: 'bridge-operation', parentSessionId: 'parent-session', isCurrent: () => active, validateCurrent: async () => signedIn,
       registerRedaction: () => undefined, resolvePurposeUse: () => ({ binding, use }), listPurposeUses: () => [{ binding, use }] },
     materializedRootDir: root, materializationId: 'server-one', httpPort: address.port,
   });
   return { capabilityFile: descriptor.path, rotate: () => { revision++; },
     revoke: () => { active = false; },
+    signOut: () => { signedIn = false; },
     counts: () => ({ reports, lookups }), scopes,
     stop: async () => { await registry.retire(descriptor); await app.close(); } };
 }

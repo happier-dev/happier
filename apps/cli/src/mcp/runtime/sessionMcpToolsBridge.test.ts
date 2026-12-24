@@ -45,6 +45,11 @@ it('preserves the revoked Request Auth refusal in the Session tool result withou
     expect(await bridge.call(call)).toMatchObject({ ok: true, result: { structuredContent: { echoed: 'controlled' } } });
     const afterSuccessfulCall = upstreamRequests;
 
+    // The Agent repeats this to the person: it names the server and says where to sign in, never only a code.
+    auth.signOut();
+    expect(await bridge.call(call)).toEqual({ ok: false, errorCode: 'request_auth_not_active',
+      error: expect.stringMatching(new RegExp(`${server.source}.*sign in`, 'i')) });
+
     auth.revoke();
     const issuer = await createConnectedAccountRequestAuthClient({ capabilityFile: auth.capabilityFile });
     await expect(issuer.lookupConnectedAccountRequestAuth({ purpose: MCP_REQUEST_AUTH_PURPOSE }))
