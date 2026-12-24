@@ -115,7 +115,7 @@ it('seals Workflow Session findings with the admitted hosted patch from the orig
       const modelFinding = { severity: 'high', category: 'correctness', filePath: path, startLine: 1, endLine: 2,
         title: 'Empty average raises', summary: 'The empty input divides by zero.' };
       const reviewRecords = createInMemoryReviewRecordPortV1();
-      const authorizeSession = async (sessionId: string) => sessionId === originSessionId;
+      const authorizeSession = async (sessionId: string | undefined) => sessionId === originSessionId;
       const boundary = { originSessionId, root, comments, reviewRecords,
         executeCapturedFile: async (request: ScmDiffFileActionRequest) => {
           if (!('captured' in request) || !request.captured) throw new Error('A retained read is required');
