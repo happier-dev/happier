@@ -48,7 +48,7 @@ describe('registered Discussion candidate Action', () => {
                 return Response.json({ sessions: ['joined', 'available', 'read-only'].map(id => {
                     const row = createCompactSessionListRowFixture(createPlainSessionCurrentProjectionRecordFixture({ id }));
                     return { ...row, effectiveAccess: { ...row.effectiveAccess,
-                        capabilities: { ...row.effectiveAccess.capabilities, submitAgentInput: id !== 'read-only' } },
+                        capabilities: { ...row.effectiveAccess?.capabilities, submitAgentInput: id !== 'read-only' } },
                         viewer: createSessionOwnerViewerFixture(createSessionFixture({ id })) };
                 }), nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false });
             } });

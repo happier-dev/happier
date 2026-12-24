@@ -752,7 +752,7 @@ export function createDiscussionStoredContentCodec(key: ResourceDataKey) {
 }
 
 type SessionStartRefusal = Extract<SessionSpawnNewResultV1, { type: 'error' }>;
-type DiscussionClientFailure = Readonly<{
+export type DiscussionClientFailure = Readonly<{
     kind: 'failed';
     errorCode: string;
     requestId?: string;

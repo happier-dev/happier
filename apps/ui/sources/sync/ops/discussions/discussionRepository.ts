@@ -14,7 +14,7 @@ import type {
     DiscussionMessageContentV1} from '@happier-dev/protocol/discussions/content';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionDraftCurrentness } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
-import type { createDiscussionClient, DiscussionClientOutcome, DiscussionMutationKeyContext, DiscussionPostOutcome } from '@/sync/api/discussions/discussionActions';
+import type { createDiscussionClient, DiscussionClientFailure, DiscussionClientOutcome, DiscussionMutationKeyContext, DiscussionPostOutcome } from '@/sync/api/discussions/discussionActions';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { watchMountedDiscussions, type DiscussionMessageChanges, type MountedDiscussionChangeWatch } from '@/sync/domains/discussions/discussionChangeWatch';
 import type { DiscussionAnchorV1, DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
@@ -1540,7 +1540,7 @@ export function createDiscussionRepository(options: Readonly<{
 
     const applyAccessOutcome = async <TOutcome extends DiscussionClientOutcome<unknown>
         | Readonly<{ kind: 'checking'; value?: unknown }>>(discussionId: string,
-        operation: () => Promise<TOutcome>, signal?: AbortSignal, refresh = true): Promise<TOutcome | Readonly<{ kind: 'failed'; errorCode: string }>> => {
+        operation: () => Promise<TOutcome>, signal?: AbortSignal, refresh = true): Promise<TOutcome | DiscussionClientFailure> => {
         const epoch = captureOperation(discussionId);
         const outcome = await operation();
         if (!isCurrentOperation(epoch)) return { kind: 'failed', errorCode: 'discussion_read_denied' };
