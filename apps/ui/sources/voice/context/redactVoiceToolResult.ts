@@ -269,7 +269,8 @@ function stripGatedKeys(
   for (const key in privacyProjected) {
     if (!Object.prototype.hasOwnProperty.call(privacyProjected, key)) continue;
     if (shouldDropKey(key, prefs, preservePresentationLabels)) continue;
-    output[key] = stripGatedKeys(privacyProjected[key], prefs, depth + 1, preservePresentationLabels);
+    // A form on a page the person shared keeps its field names, whichever answer asks about it.
+    output[key] = stripGatedKeys(privacyProjected[key], prefs, depth + 1, preservePresentationLabels || key === 'browserForm');
   }
   return output;
 }

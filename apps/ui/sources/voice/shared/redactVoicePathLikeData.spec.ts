@@ -24,10 +24,23 @@ describe('redactVoicePathLikeString', () => {
     });
 
     it('leaves a web address readable, and still takes a home folder out of one', () => {
-        for (const address of ['https://shop.example/pay', 'https://shop.example/orders/2026/42', 'http://localhost:3000/']) {
+        for (const address of ['https://shop.example/pay', 'https://shop.example/orders/42', 'http://localhost:3000/']) {
             expect(redactVoicePathLikeString(`Send to ${address} now`)).toBe(`Send to ${address} now`);
         }
         expect(redactVoicePathLikeString('https://files.example/home/alice/SECRET')).toBe('https://files.example<path_redacted>');
+    });
+
+    it.each([
+        ['a folder in the query', 'https://code.example/?folder=/srv/work/client', 'https://code.example/'],
+        ['an encoded home folder', 'https://code.example/open?file=%2FUsers%2Falice%2Fclient', 'https://code.example/open'],
+        ['a folder in the page path', 'http://localhost:3000/@fs/srv/work/client', 'http://localhost:3000<path_redacted>'],
+        ['a file in a repository', 'https://code.example/team/repo/blob/main/src/client.ts', 'https://code.example<path_redacted>'],
+        ['a path after a comma', 'https://shop.example/pay,/srv/work/client', 'https://shop.example<path_redacted>'],
+        ['a sign-in code', 'https://shop.example/callback?code=abc123#key=def456', 'https://shop.example/callback'],
+        ['a user name and password', 'https://alice:hunter2@shop.example/pay', 'https://shop.example/pay'],
+        ['another kind of address', 'postgres://alice:hunter2@db.example/orders', 'postgres:'],
+    ])('takes %s out of an address', (_what, address, said) => {
+        expect(redactVoicePathLikeString(`Open ${address} now`)).toBe(`Open ${said} now`);
     });
 
     it('does not treat an arbitrary colon-delimited value as a path', () => {

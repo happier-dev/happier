@@ -817,6 +817,12 @@ describe('redactVoiceToolResultForProvider', () => {
     }
   });
 
+  it('names the fields of a form that is asked again in the answer to a decision', () => {
+    const browserForm = { fields: [{ label: 'Amount', value: '20' }], submit: { name: 'Pay' } };
+    expect(redactVoiceActionExecutionResultForProvider('approval.request.decide', { ok: true, result: { title: 'Private', browserForm } },
+      { ...SHARE_ALL, shareSessionSummary: false })).toEqual({ ok: true, result: { browserForm } });
+  });
+
   it('gives Voice only which Runs there are, and no computer names while the inventory is not shared', () => {
     const marker = { runId: 'run-1', happySessionId: 's1', status: 'failed', intent: 'delegate', startedAtMs: 1, updatedAtMs: 2, finishedAtMs: 2 };
     expect(redactVoiceActionExecutionResultForProvider('machines.runs.list', { ok: true, result: { runs: [{ ...marker, pid: 41, callId: 'call-1',

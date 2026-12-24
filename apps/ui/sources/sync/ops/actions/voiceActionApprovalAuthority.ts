@@ -35,9 +35,13 @@ export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
   let currentTurnSeq = 0;
   const pendingReadout = new Set<string>();
   const presentedAtTurn = new Map<string, number>();
-  /** Read out before a newer request was: a yes now is for the newer one, until this one is asked again. */
+  /** Read out before a newer request came: a yes now is for the newer one, until this one is asked again. */
   const superseded = new Set<string>();
   const consumedTurns = new Set<number>();
+  const supersedeReadOut = () => {
+    for (const key of presentedAtTurn.keys()) superseded.add(key);
+    presentedAtTurn.clear();
+  };
 
   const canDecide = (
     requestKey: string,
@@ -68,6 +72,7 @@ export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
       // only an unknown request or a newly created one starts as pending read-out.
       if (options?.created) {
         presentedAtTurn.delete(requestKey);
+        supersedeReadOut();
         pendingReadout.add(requestKey);
       } else if (!presentedAtTurn.has(requestKey)) {
         pendingReadout.add(requestKey);
@@ -80,8 +85,7 @@ export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
       if (pendingReadout.size === 0) return;
       const targets = keys ? [...keys].filter(key => pendingReadout.has(key)) : [...pendingReadout];
       if (targets.length === 0) return;
-      for (const key of presentedAtTurn.keys()) superseded.add(key);
-      presentedAtTurn.clear();
+      supersedeReadOut();
       for (const key of targets) {
         presentedAtTurn.set(key, currentTurnSeq);
         pendingReadout.delete(key);
@@ -151,10 +155,10 @@ export function readLocalVoiceSpokenDecisionLedger(fallbackOwner?: object): Voic
   return fallbackOwner ? readOrCreateVoiceSpokenDecisionLedger(fallbackOwner) : undefined;
 }
 
-export function recordActiveVoiceSpokenRequestObserved(requestKey: string): void {
+export function recordActiveVoiceSpokenRequestObserved(requestKey: string, options?: Readonly<{ created?: boolean }>): void {
   if (!requestKey) return;
   for (const ledger of activeVoiceDecisionLedgers.keys()) {
-    ledger.recordRequestObserved(requestKey);
+    ledger.recordRequestObserved(requestKey, options);
   }
 }
 

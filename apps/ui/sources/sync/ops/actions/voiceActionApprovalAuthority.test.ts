@@ -100,6 +100,20 @@ describe('VoiceSpokenDecisionLedger', () => {
     expect(ledger.consumeDecision('approval:ask-a', 'person', again)).toBe(true);
   });
 
+  it('takes no yes for an earlier request once a newer one is being asked, even when the person cuts in', () => {
+    const ledger = createVoiceSpokenDecisionLedger();
+    const ask = (artifactId: string) => {
+      ledger.beginPersonTurn();
+      recordVoiceSpokenDecisionRequestsFromResult(ledger, 'session.message.send', { ok: true, result: { kind: 'approval_request_created', artifactId } });
+    };
+    ask('ask-a');
+    ledger.markObservedRequestsReadOut(ledger.snapshotPendingReadout());
+    ask('ask-b');
+    const cutIn = ledger.beginPersonTurn();
+    expect(ledger.consumeDecision('approval:ask-a', 'person', cutIn)).toBe(false);
+    expect(ledger.canDecide('approval:ask-b', 'person', cutIn)).toBe(false);
+  });
+
   it('fails closed when sessionId is missing (e.g. sessionTitle only) and enforces session.user_action.answer approve', () => {
     expect(isVoiceSpokenDecisionAction('session.permission.respond', { sessionTitle: 'My Session', requestId: 'req-1', decision: 'allow' })).toBe(true);
     expect(resolveVoiceSpokenDecisionRequestKey('session.permission.respond', { sessionTitle: 'My Session', requestId: 'req-1', decision: 'allow' })).toBeNull();

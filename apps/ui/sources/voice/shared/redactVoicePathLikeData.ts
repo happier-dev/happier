@@ -1,3 +1,5 @@
+import { stripBrowserDiagnosticUrlValues } from '@happier-dev/protocol/browser/diagnostics/egress/url';
+
 export const REDACTED_PATH_TOKEN = '<path_redacted>';
 
 const ABSOLUTE_PATH_PATTERNS = [
@@ -9,8 +11,8 @@ const ABSOLUTE_PATH_PATTERNS = [
     /\\\\[^\s"'<>]+/g,
 ] as const;
 
-// A web address is matched whole, so that its own slashes are not read as folders.
-const CANDIDATE_PATH_TOKEN_PATTERN = /https?:\/\/[^\s"'<>]+|[~./A-Za-z0-9_-][A-Za-z0-9._~\\/-]*[\\/][A-Za-z0-9._~\\/-]*/g;
+// An address is matched whole: its site stays readable, and only its page is judged as a path.
+const CANDIDATE_PATH_TOKEN_PATTERN = /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s"'<>]+|[~./A-Za-z0-9_-][A-Za-z0-9._~\\/-]*[\\/][A-Za-z0-9._~\\/-]*/g;
 const COMMON_RELATIVE_PATH_ROOTS = new Set([
     '.project',
     '.vscode',
@@ -64,10 +66,18 @@ function replaceAbsolutePathPatterns(value: string): string {
     return current;
 }
 
+/** The site stays. User name, query and fragment go, and the page goes too when it reads like a path. */
+function redactAddress(address: string): string {
+    const plain = stripBrowserDiagnosticUrlValues(address);
+    const page = plain.indexOf('/', plain.indexOf('://') + 3);
+    if (!plain.includes('://') || page < 0) return plain;
+    return looksLikeRelativePathLike(plain.slice(page)) ? plain.slice(0, page) + REDACTED_PATH_TOKEN : plain;
+}
+
 function redactPathLikeTokens(value: string, preserveCatalogRelativePaths = false): string {
     if (!value.includes('/') && !value.includes('\\')) return value;
     return value.replace(CANDIDATE_PATH_TOKEN_PATTERN, (candidate) => {
-        if (/^https?:/.test(candidate)) return candidate;
+        if (candidate.includes('://')) return redactAddress(candidate);
         const trimmed = stripWrappingPunctuation(candidate);
         if (!trimmed) return candidate;
         if (preserveCatalogRelativePaths) {

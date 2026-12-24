@@ -174,7 +174,7 @@ export function createVoiceBrowserWork(host: Readonly<{
     /** Voice reads this review out; the ledger admits a yes only in a later turn, once that read-out completed. */
     function handReviewToVoice(open: Pick<NonNullable<VoiceBrowserWorkState['review']>, 'id' | 'form' | 'changed'>): VoiceBrowserActionResult {
         const { id, form, changed } = open;
-        recordActiveVoiceSpokenRequestObserved(`approval:${id}`);
+        recordActiveVoiceSpokenRequestObserved(`approval:${id}`, { created: true });
         patch({ review: { id, form, changed, spoken: true } });
         return {
             ok: true,
