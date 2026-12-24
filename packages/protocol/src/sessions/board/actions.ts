@@ -11,7 +11,7 @@ import {
 import { OperationUpdateRequiredV1Schema } from '../../compat/operationUpdateRequiredV1.js';
 import { FeatureDecisionSchema } from '../../features/decision.js';
 import { SessionSystemRecordRevisionSchema } from '../system/records/sessionSystemRecordRevision.js';
-import { SESSION_SYSTEM_RECORD_LIST_LIMIT_MAX, SessionSystemRecordCountResponseSchema } from '../system/records/sessionSystemRecordRoutes.js';
+import { SESSION_SYSTEM_RECORD_LIST_LIMIT_MAX } from '../system/records/sessionSystemRecordRoutes.js';
 import {
   SESSION_BOARD_ACTION_IDS_V1,
   SessionBoardActionIdV1Schema,
@@ -74,6 +74,7 @@ export const SessionBoardGetInputV1Schema = lazyZodSchema(() => z.union([z.stric
   limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(SESSION_BOARD_GET_MAX_LIMIT_V1))),
 }), z.strictObject({
   sessionId: SessionBoardActionSessionIdSchema,
+  /** Only the number of widgets placed on the Board. */
   projection: z.literal('count'),
 })]));
 export type SessionBoardGetInputV1 = z.infer<typeof SessionBoardGetInputV1Schema>;
@@ -114,7 +115,7 @@ export const SessionBoardGetCountResultV1Schema = lazyZodSchema(() => z.strictOb
   v: z.literal(1),
   serverId: z.string().check(z.trim(), z.minLength(1)),
   sessionId: z.string().check(z.trim(), z.minLength(1)),
-  count: SessionSystemRecordCountResponseSchema.shape.count,
+  count: z.number().check(z.int(), z.minimum(0), z.maximum(Number.MAX_SAFE_INTEGER)),
 }));
 export type SessionBoardGetCountResultV1 = z.infer<typeof SessionBoardGetCountResultV1Schema>;
 const SessionBoardGetOutputV1Schema = lazyZodSchema(() => z.union([SessionBoardGetResultV1Schema, SessionBoardGetCountResultV1Schema]));

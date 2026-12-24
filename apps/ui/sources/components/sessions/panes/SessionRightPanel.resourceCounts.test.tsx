@@ -12,8 +12,9 @@ import { createSessionPaneScopeId } from './sessionPaneScopeId';
 
 installSessionDetailsPanelCommonModuleMocks();
 
-let boardCount = 2;
-let scalarReads = 0;
+let boardItems = ['note', 'chart'];
+let layoutReads = 0;
+const layoutAddress = { owner: 'host', namespace: 'surface', kind: 'layout.v1', localId: 'layout' } as const;
 const runtime = installSessionPaneRuntimeTestHarness({
     scopeId: ({ sessionId, serverId }) => createSessionPaneScopeId(sessionId, serverId),
     features: () => {
@@ -23,9 +24,13 @@ const runtime = installSessionPaneRuntimeTestHarness({
     },
     request: async (url) => {
         const parsed = new URL(String(url));
-        if (parsed.pathname === '/v2/sessions/s1/system-records' && parsed.searchParams.get('projection') === 'count') {
-            scalarReads++;
-            return Response.json({ count: boardCount });
+        if (parsed.pathname === '/v2/sessions/s1/system-records/record' && parsed.searchParams.get('kind') === 'layout.v1') {
+            layoutReads++;
+            return Response.json({ record: { id: 'layout-row', address: layoutAddress,
+                revision: `ssr1.AAAACHN5c3JlY18xAAAAA${layoutReads === 1 ? 'Q' : 'g'}`,
+                content: { t: 'plain', v: { v: 1, tabs: [{ id: 'overview', title: 'Overview',
+                    items: boardItems.map(itemId => ({ itemId, width: 'full' })) }] } },
+                createdAt: '2026-09-05T00:00:00.000Z', updatedAt: '2026-09-05T00:00:00.000Z' } });
         }
         return null;
     },
@@ -46,8 +51,6 @@ it('mounts numeric Services and Board badge leaves without rereading or rebuildi
         metadata: { path: '/repo', host: 'test', homeDir: '/home/test', machineId: machine.id } })]);
     storage.getState().applyMachines([machine], false, { sourceServerId: runtime.serverId, sourceAccountId: 'account-a' });
     await publishMachineInventoryForTest({ serverId: runtime.serverId, accountId: 'account-a' }, [machine]);
-    boardCount = 2;
-    scalarReads = 0;
     const screen = await renderScreen(<runtime.Wrapper>
         <SessionRightSidebarProvider sessionId="s1" scopeId={createSessionPaneScopeId('s1', runtime.serverId)}><SessionActionRail /></SessionRightSidebarProvider>
     </runtime.Wrapper>);
@@ -62,15 +65,15 @@ it('mounts numeric Services and Board badge leaves without rereading or rebuildi
             return badge?.props.variant === 'count' ? badge.props.value : undefined;
         };
         expect(badgeCount('services')).toBe(3);
-        expect(badgeCount('board')).toBe(2);
-        expect(scalarReads).toBe(1);
+        await expect.poll(() => badgeCount('board')).toBe(2);
+        expect(layoutReads).toBe(1);
         const placed = actions();
-        boardCount = 9;
+        boardItems = Array.from({ length: 9 }, (_, index) => `item-${index}`);
         await act(async () => {
             await getSyncSingleton().withSessionSystemRecordRuntime({ serverId: runtime.serverId, sessionId: 's1' },
-                current => current.repository.fetchBoardItemCount({ serverId: runtime.serverId, sessionId: 's1' }));
+                async current => current.repository.invalidate({ serverId: runtime.serverId, sessionId: 's1' }, [layoutAddress]));
         });
-        expect(badgeCount('board')).toBe(9);
+        await expect.poll(() => badgeCount('board')).toBe(9);
         expect(actions()).toBe(placed);
         await act(async () => storage.getState().applyMachines([{ ...machine, daemonStateVersion: 2,
             daemonState: { ...machine.daemonState, localServices: { v: 1, state: 'ready', runningCount: 5 } } }], false,
@@ -81,7 +84,7 @@ it('mounts numeric Services and Board badge leaves without rereading or rebuildi
             sessionRail: { orderedIds: [], placements: { services: 'overflow', board: 'overflow' } },
         } }, { persist: false }));
         expect(screen.findByTestId('session-action-rail:more')?.props.accessibilityLabel).toContain('9');
-        expect(scalarReads).toBe(2); // One open read, then the explicit owner update above; placement spends nothing.
+        expect(layoutReads).toBe(2); // One open read, then the changed layout above; rail placement spends nothing.
     } finally { await screen.unmount(); }
 });
 

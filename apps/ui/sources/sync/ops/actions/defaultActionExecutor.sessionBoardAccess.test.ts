@@ -187,71 +187,87 @@ describe('Session Board Action access gate', () => {
         restoreSessionState = undefined;
     });
 
-    it('shares unopened Board scalar demand through the real Session runtime and keeps positive layout facts stable', async () => {
+    it('counts the widgets placed on the Board, shares one read, and keeps positive layout facts stable', async () => {
         const serverId = await addBoardHome();
         const address = { serverId, sessionId: SESSION_ID };
-        let count = 2;
-        const countPath = `/v2/sessions/${SESSION_ID}/system-records?owner=host&namespace=surface&kind=item.v1&projection=count`;
-        harness.answer(serverId, countPath, { select: () => ({ body: { count } }) });
+        const layoutAddress = { owner: 'host', namespace: 'surface', kind: 'layout.v1', localId: 'layout' } as const;
+        // Two views were published; only `note` is placed, the other stays in the conversation.
+        let placed: string[][] = [['note']];
+        let revision = 0;
+        harness.answer(serverId, LAYOUT_READ_PATH, { select: () => ({ body: { record: { ...storedLayout.record,
+            revision: `ssr1.AAAACHN5c3JlY18xAAAA${['AQ', 'Ag', 'Aw', 'BA'][revision]}`,
+            content: { t: 'plain', v: { v: 1, tabs: placed.map((items, index) => ({ id: `view-${index}`, title: `View ${index}`,
+                items: items.map(itemId => ({ itemId, width: 'full' })) })) } },
+        } } }) });
         const { useSessionBoardHasItems, useSessionBoardItemCount } = await import('@/sync/domains/sessionSystemRecords/useSessionSystemRecordBinding');
         const { SessionBoardRailBadge } = await import('@/components/sessions/panes/SessionResourceRailBadge');
         const { TabBadge } = await import('@/components/ui/navigation/tabBadge/TabBadge');
         const { getSyncSingleton } = await import('@/sync/runtime/getSyncSingleton');
         const options = { ...address, enabled: true };
+        const off = await renderHook(() => useSessionBoardItemCount({ ...address, enabled: false }));
+        const requests = () => harness.requests.filter(request => request.path.includes('/system-records'));
+        expect(requests()).toHaveLength(0);
         const first = await renderHook(() => useSessionBoardHasItems(options));
         const second = await renderHook(() => useSessionBoardItemCount(options));
         let overflowSignal: AppRailBadgeSignal | null = null;
-        let signalComputations = 0;
         const badges = await renderScreen(React.createElement(React.Fragment, null,
             React.createElement(SessionBoardRailBadge, options),
             React.createElement(SessionBoardRailBadge, { ...options, renderSignal: signal => {
-                signalComputations++;
                 overflowSignal = signal;
                 return null;
             } }),
         ));
-        await vi.waitFor(() => expect([first.getCurrent(), second.getCurrent()]).toEqual([true, 2]));
-        expect(badges.findAllByType(TabBadge).map(badge => badge.props.value)).toEqual([2]);
-        expect(overflowSignal).toEqual({ kind: 'count', value: 2, tone: 'neutral' });
-        const requests = () => harness.requests.filter(request => request.path.includes('projection=count'));
+        await vi.waitFor(() => expect([first.getCurrent(), second.getCurrent()]).toEqual([true, 1]));
+        expect(badges.findAllByType(TabBadge).map(badge => badge.props.value)).toEqual([1]);
+        expect(overflowSignal).toEqual({ kind: 'count', value: 1, tone: 'neutral' });
         expect(requests()).toHaveLength(1);
+        expect(off.getCurrent()).toBeNull();
         let commits = 0;
         const stop = first.subscribe(() => { commits++; });
         let countCommits = 0;
         const stopCount = second.subscribe(() => { countCommits++; });
-        count = 9;
-        await act(async () => {
-            await getSyncSingleton().withSessionSystemRecordRuntime(address, runtime => runtime.repository.fetchBoardItemCount(address));
-        });
-        expect(first.getCurrent()).toBe(true);
-        expect(commits).toBe(0);
-        expect(second.getCurrent()).toBe(9);
-        expect(countCommits).toBe(1);
-        expect(badges.findAllByType(TabBadge).map(badge => badge.props.value)).toEqual([9]);
-        expect(overflowSignal).toEqual({ kind: 'count', value: 9, tone: 'neutral' });
-        const computationsBeforeEqualCount = signalComputations;
-        await act(async () => {
-            await getSyncSingleton().withSessionSystemRecordRuntime(address, runtime => runtime.repository.fetchBoardItemCount(address));
-        });
-        expect(commits).toBe(0);
-        expect(countCommits).toBe(1);
-        expect(signalComputations).toBe(computationsBeforeEqualCount);
-        count = 0;
-        await act(async () => {
-            await getSyncSingleton().withSessionSystemRecordRuntime(address, runtime => runtime.repository.fetchBoardItemCount(address));
-        });
-        expect(first.getCurrent()).toBe(false);
-        expect(commits).toBe(1);
-        expect(second.getCurrent()).toBe(0);
-        expect(countCommits).toBe(2);
+        /** A colleague's layout write arrives as the ordinary addressed invalidation. */
+        const change = async (next: string[][]) => {
+            placed = next;
+            revision++;
+            await act(async () => {
+                await getSyncSingleton().withSessionSystemRecordRuntime(address, async runtime => {
+                    runtime.repository.invalidate(address, [layoutAddress]);
+                    await runtime.repository.refresh(address, { type: 'read', address: layoutAddress });
+                });
+            });
+        };
+        // The same widget in two views is one widget.
+        await change([['note', 'chart'], ['note', 'table']]);
+        await vi.waitFor(() => expect(second.getCurrent()).toBe(3));
+        expect([first.getCurrent(), commits, countCommits]).toEqual([true, 0, 1]);
+        expect(badges.findAllByType(TabBadge).map(badge => badge.props.value)).toEqual([3]);
+        expect(overflowSignal).toEqual({ kind: 'count', value: 3, tone: 'neutral' });
+        await change([['note'], ['chart', 'table']]);
+        expect([second.getCurrent(), commits, countCommits]).toEqual([3, 0, 1]);
+        // Everything left the Board; published views may still stand in the conversation.
+        await change([[]]);
+        await vi.waitFor(() => expect(second.getCurrent()).toBe(0));
+        expect([first.getCurrent(), commits, countCommits]).toEqual([false, 1, 2]);
         expect(badges.findAllByType(TabBadge)).toHaveLength(0);
         expect(overflowSignal).toBeNull();
+        expect(requests()).toHaveLength(4); // One read for five readers, then one per change.
         await badges.unmount();
         stopCount(); stop(); await first.unmount(); await second.unmount();
         const remounted = await renderHook(() => useSessionBoardItemCount(options));
         expect(remounted.getCurrent()).toBe(0);
-        expect(requests()).toHaveLength(4); // Initial acquisition plus three explicit owner reads, including the unchanged reply.
-        await remounted.unmount();
+        expect(requests()).toHaveLength(4);
+        await remounted.unmount(); await off.unmount();
+    });
+
+    it('shows no Board number for a Session that only published views into the conversation', async () => {
+        const serverId = await addBoardHome({ serverUrl: 'https://transcript-only-home.example' });
+        harness.answer(serverId, LAYOUT_READ_PATH, { body: { record: null } });
+        const { useSessionBoardHasItems, useSessionBoardItemCount } = await import('@/sync/domains/sessionSystemRecords/useSessionSystemRecordBinding');
+        const options = { serverId, sessionId: SESSION_ID, enabled: true };
+        const read = await renderHook(() => ({ hasItems: useSessionBoardHasItems(options), count: useSessionBoardItemCount(options) }));
+        await vi.waitFor(() => expect(read.getCurrent()).toEqual({ hasItems: false, count: 0 }));
+        await read.unmount();
     });
 
     it('rejects an explicit UI proposal without writing shared layout', async () => {

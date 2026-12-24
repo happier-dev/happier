@@ -203,20 +203,20 @@ describe('CLI Board Action family', () => {
         .toMatchObject({ status: 'executed', execution: { ok: true } });
     });
   });
-  it('reads the strict scalar projection without crypto, item bodies or layout', async () => {
-    rawSession.encryptionMode = 'e2ee';
+  it('counts the widgets placed in the layout without reading any item', async () => {
     let reads = 0;
-    app.get('/v2/sessions/session-one/system-records', async request => {
+    app.get('/v2/sessions/session-one/system-records/record', async request => {
       reads++;
-      expect(request.query).toEqual({ owner: 'host', namespace: 'surface', kind: 'item.v1', projection: 'count' });
-      return { count: 1200 };
+      expect(request.query).toEqual({ owner: 'host', namespace: 'surface', kind: 'layout.v1', localId: 'layout' });
+      return { record: { id: 'layout-row', address: request.query, revision, createdAt: '2026-09-05T00:00:00.000Z', updatedAt: '2026-09-05T00:00:00.000Z',
+        content: { t: 'plain', v: { v: 1, tabs: ['one', 'two'].map(id => ({ id, title: id, items: [{ itemId: 'note', width: 'full' }] })) } } } };
     });
     const deps = createSessionBoardActionDeps({ credentials: { token: 'daemon-token', encryption: null },
       serverId: 'home-a', serverHttpBaseUrl: 'http://board.test' });
     await expect(deps.sessionBoardAction!({ actionId: 'session.board.get', context: {
       surface: 'cli', authority: 'present_user', serverId: 'home-a',
     }, input: { sessionId: 'session-one', projection: 'count' } }))
-      .resolves.toEqual({ v: 1, serverId: 'home-a', sessionId: 'session-one', count: 1200 });
+      .resolves.toEqual({ v: 1, serverId: 'home-a', sessionId: 'session-one', count: 1 });
     expect(reads).toBe(1);
   });
   it.each(['counter', 'snapshot-counter'].flatMap(localId => [false, true].map(native => ({ localId, native }))))('admits the recorded installed $localId Board inputs (native Account: $native) through real type and options owners', async ({ localId, native }) => {

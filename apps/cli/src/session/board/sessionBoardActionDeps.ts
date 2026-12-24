@@ -5,7 +5,7 @@ import { applySessionBoardItemPlacementV1, applySessionBoardLayoutOperationV1, r
 import { isSessionSurfaceItemSourceCompatible, SessionSurfaceItemV1Schema, SessionSurfaceItemV1StoredSchema, type SessionSurfaceItemV1 } from '@happier-dev/protocol/sessions/board/item';
 import { bindSessionBoardMutationRequestV1, classifySessionBoardMutationTransportResultV1, createSessionBoardFailureV1, createSessionBoardOutcomeUnknownFailureV1, projectSessionBoardActionFailureV1, projectSessionBoardAdapterFailureV1, SESSION_BOARD_ACTION_INPUT_SCHEMAS_V1, SessionBoardGetInputV1Schema, SessionBoardItemRemoveInputV1Schema, SessionBoardLayoutUpdateInputV1Schema, SessionBoardItemUpsertInputV1Schema, SessionBoardMutationActionResultV1Schema, SessionBoardActionFailureV1Schema, projectSessionBoardGetResultV1, sessionBoardActionUsesLayoutV1 } from '@happier-dev/protocol/sessions/board/actions';
 import { projectSessionBoardFeatureDecisionFailureV1 } from '@happier-dev/protocol/sessions/board/errors';
-import { SessionBoardLayoutV1Schema } from '@happier-dev/protocol/sessions/board/layout';
+import { countSessionBoardPlacedItemsV1, SessionBoardLayoutV1Schema } from '@happier-dev/protocol/sessions/board/layout';
 import { SessionBoardMutationV1Schema } from '@happier-dev/protocol/sessions/board/mutations';
 import type { SessionBoardItemPlacementParticipantV1, SessionBoardLayoutV1, SessionBoardReadProjectionEntryV1, SessionBoardActionIdV1 } from '@happier-dev/protocol/sessions/board';
 import { SessionSystemRecordListQuerySchema } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
@@ -19,7 +19,7 @@ import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/
 import { resolveCliFeatureDecision, resolveCliFeatureDecisionForServer } from '@/features/featureDecisionService';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
-import { readSessionSystemRecordV1, listSessionSystemRecordsV1, countSessionBoardItemsV1 } from '@/session/transport/http/sessionSystemRecordsHttp';
+import { readSessionSystemRecordV1, listSessionSystemRecordsV1 } from '@/session/transport/http/sessionSystemRecordsHttp';
 import { openSessionSystemRecord, sealSessionSystemRecordContent, validateSessionSystemRecordOpenedContent } from '@/session/systemRecords/sessionSystemRecordCodec';
 import {
   resolveExactSessionOrCredentialCryptoContext,
@@ -220,10 +220,6 @@ export function createSessionBoardActionDeps(options: Readonly<{
     const capabilities = rawSession.effectiveAccess?.capabilities;
     if (!capabilities?.readTranscript || (actionId !== 'session.board.get' && !capabilities.editSessionRecords)) return createSessionBoardFailureV1('session_board_forbidden');
     const transport = { token: options.credentials.token, serverUrl, sessionId, signal, resolveAuthorizationHeaders };
-    if (actionId === 'session.board.get' && 'projection' in common) {
-      const counted = await countSessionBoardItemsV1(transport);
-      return { v: 1 as const, serverId, sessionId, count: counted.count };
-    }
     const crypto = await resolveExactSessionOrCredentialCryptoContext({
       credentials: options.credentials,
       ...(options.resolveExactSessionEncryptionMaterial
@@ -238,7 +234,7 @@ export function createSessionBoardActionDeps(options: Readonly<{
     };
     if (actionId === 'session.board.get') {
       const args = SessionBoardGetInputV1Schema.parse(common);
-      if ('projection' in args) return createSessionBoardFailureV1('session_board_invalid');
+      if ('projection' in args) return { v: 1 as const, serverId, sessionId, count: countSessionBoardPlacedItemsV1((await readLayout())?.document ?? null) };
       const layout = args.itemIds !== undefined && decision.state !== 'enabled' ? null : await readLayout();
       const page = args.itemIds === undefined ? await listSessionSystemRecordsV1({ ...transport,
         query: SessionSystemRecordListQuerySchema.parse({ owner: 'host', namespace: 'surface', kind: 'item.v1', limit: args.limit, cursor: args.cursor }),

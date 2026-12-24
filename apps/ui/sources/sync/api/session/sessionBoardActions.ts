@@ -1,4 +1,5 @@
 import {
+    countSessionBoardPlacedItemsV1,
     applySessionBoardItemPlacementV1, applySessionBoardLayoutOperationV1, resolveSessionBoardItemPlacementDestinationV1, removeSessionBoardItemPlacementsV1,
     isSessionSurfaceItemSourceCompatible, bindSessionBoardMutationRequestV1,
     classifySessionBoardMutationTransportResultV1,
@@ -177,11 +178,11 @@ export function createSessionBoardActionAdapter(options: SessionSystemRecordTran
             if (sessionId !== options.session.sessionId) return createSessionBoardFailureV1('session_board_forbidden');
             const session = { serverId: options.scope.serverId, sessionId };
             if ('projection' in args) {
-                const result = await options.repository.fetchBoardItemCount(session, signal);
+                const layout = await readLayout(session, actionId);
                 if (signal?.aborted) return createSessionBoardFailureV1('cancelled');
-                return result.status === 'ok'
-                    ? { v: 1 as const, serverId: options.session.serverId, sessionId, count: result.value.count }
-                    : projectRecordOwnerFailure(actionId, result.status);
+                return layout.ok
+                    ? { v: 1 as const, serverId: options.session.serverId, sessionId, count: countSessionBoardPlacedItemsV1(layout.layout?.document ?? null) }
+                    : layout;
             }
             const layoutPromise = args.itemIds !== undefined && options.boardEnabled !== true
                 ? Promise.resolve({ ok: true as const, layout: null })

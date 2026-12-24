@@ -1,60 +1,12 @@
 import * as React from 'react';
+import { countSessionBoardPlacedItemsV1, SessionBoardLayoutV1StoredSchema } from '@happier-dev/protocol/sessions/board/layout';
+import type { SessionSystemRecordStored } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import type { SessionSystemRecordObservationBase, SessionSystemRecordUnavailableReason } from './observation';
-import { projectSessionSystemRecordFetchFailure } from './transport';
-
-type BoardCountInput = Readonly<{ serverId: string | null; sessionId: string; enabled: boolean }>;
-type BoardCountRuntime = Pick<SessionSystemRecordObservationBase, 'repository' | 'isCurrent' | 'readCapabilities'>;
-const selectBoardItemCount = (count: number | null) => count;
-const selectBoardHasItems = (count: number | null) => count === null ? null : count > 0;
-
-/** Scalar demand belongs to the mounted Session model, independently of pane presentation. */
-function useSessionBoardCountProjection<T extends number | boolean | null>(input: BoardCountInput, select: (count: number | null) => T): T {
-    const address = React.useMemo(() => normalizeSessionAddress(input.serverId, input.sessionId), [input.serverId, input.sessionId]);
-    const resolution = useServerCredentialAccountScopeResolution(address?.serverId);
-    const sync = getSyncSingleton();
-    const lifetime = React.useMemo(() => ({ address, resolution }), [address, resolution]);
-    const [observed, setObserved] = React.useState<Readonly<{ lifetime: typeof lifetime; runtime: BoardCountRuntime }> | null>(null);
-    const retained = input.enabled && address ? sync.readSessionSystemRecordObservation(address) : null;
-    const retainedAllowed = retained && (resolution.kind === 'resolving'
-        || (resolution.kind === 'bound' && resolution.scope.accountId === retained.repository.scope.accountId));
-    const runtime = observed?.lifetime === lifetime ? observed.runtime : retainedAllowed ? retained : null;
-    React.useEffect(() => {
-        if (!input.enabled || !address || resolution.kind !== 'bound') return;
-        let stopped = false;
-        let release: (() => void) | undefined;
-        const start = (current: BoardCountRuntime) => {
-            if (stopped || !current.isCurrent() || current.readCapabilities()?.readTranscript !== true
-                || (resolution.kind === 'bound' && current.repository.scope.accountId !== resolution.scope.accountId)) return;
-            release = current.repository.acquireBoardItemCount(address, current);
-            setObserved({ lifetime, runtime: current });
-        };
-        if (retainedAllowed && retained) start(retained);
-        else void sync.withSessionSystemRecordRuntime(address, async current => start({
-            repository: current.repository, isCurrent: current.isCurrent,
-            readCapabilities: () => current.readSession()?.access?.capabilities ?? null,
-        })).catch(() => undefined);
-        return () => { stopped = true; release?.(); };
-    // Retained wrappers do not own demand; the exact Session/credential lifetime does.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [address, input.enabled, lifetime, resolution]);
-    const subscribe = React.useCallback((listener: () => void) => input.enabled && address && runtime
-        ? runtime.repository.subscribeBoardItemCount(address, listener) : () => undefined, [address, input.enabled, runtime]);
-    const getSnapshot = React.useCallback(() => select(input.enabled && address && runtime?.isCurrent()
-        && runtime.readCapabilities()?.readTranscript === true ? runtime.repository.readBoardItemCount(address) : null), [address, input.enabled, runtime, select]);
-    return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-}
-
-export function useSessionBoardItemCount(input: BoardCountInput): number | null {
-    return useSessionBoardCountProjection(input, selectBoardItemCount);
-}
-
-/** Positive-to-positive updates leave rail placement consumers untouched. */
-export function useSessionBoardHasItems(input: BoardCountInput): boolean | null {
-    return useSessionBoardCountProjection(input, selectBoardHasItems);
-}
+import { openSessionSystemRecord } from './codec';
+import { projectSessionSystemRecordFetchFailure, type HostSessionSystemRecordAddress } from './transport';
 
 export type SessionSystemRecordUnavailable = Readonly<{ status: 'unavailable'; reason: SessionSystemRecordUnavailableReason }>;
 type Unavailable<Reason extends string> = Readonly<{ status: 'unavailable'; reason: SessionSystemRecordUnavailableReason | Reason }>;
@@ -139,4 +91,71 @@ export function useSessionSystemRecordBinding<Binding extends { status: 'ready' 
     const ready = binding.status === 'ready' ? binding : null;
     const reason = binding.status === 'unavailable' ? binding.reason : 'forbidden';
     return React.useMemo(() => ready ? { ...ready, refresh } : { status: 'unavailable' as const, reason, refresh }, [ready, reason, refresh]);
+}
+
+type BoardFact = number | boolean;
+type BoardFactBinding<T extends BoardFact> = Readonly<{ status: 'ready'; value: T | null }>;
+type BoardFactInput = Readonly<{ serverId: string | null; sessionId: string; enabled: boolean }>;
+const BOARD_LAYOUT_ADDRESS: HostSessionSystemRecordAddress = { owner: 'host', namespace: 'surface', kind: 'layout.v1', localId: 'layout' };
+const BOARD_LAYOUT_QUERY = { type: 'read' as const, address: BOARD_LAYOUT_ADDRESS };
+const BOARD_FACT_UNKNOWN = { status: 'ready' as const, value: null };
+/** Opened numbers live as long as the repository keeps the record they came from. */
+const placedItemCounts = new WeakMap<SessionSystemRecordStored, number>();
+
+/** The shared layout record says what is on the Board; stored items also include conversation-only views. */
+function createBoardFact<T extends BoardFact>(select: (count: number) => T) {
+    type Base = Pick<SessionSystemRecordObservationBase, 'session' | 'repository' | 'isCurrent' | 'readCapabilities'>;
+    /** Null is not known; undefined is a record still to open. */
+    const readHeld = (options: Base): T | null | undefined => {
+        if (!options.isCurrent() || !options.readCapabilities()?.readTranscript) return null;
+        const { data, lastError } = options.repository.getSnapshot(options.session, BOARD_LAYOUT_QUERY);
+        if (!data) return lastError?.status === 'not_found' ? select(0) : null;
+        const count = placedItemCounts.get(data);
+        return count === undefined ? undefined : select(count);
+    };
+    return {
+        read: (options: Base): BoardFactBinding<T> => ({ status: 'ready', value: readHeld(options) ?? null }),
+        observe: (options: SessionSystemRecordObservationOptions<BoardFactBinding<T>>) => {
+            let revision = 0;
+            let published: T | null | undefined;
+            const publish = (value: T | null) => {
+                if (value === published) return;
+                published = value;
+                options.onChange({ status: 'ready', value });
+            };
+            const changed = () => {
+                const observed = ++revision;
+                const held = readHeld(options);
+                if (held !== undefined) { publish(held); return; }
+                const record = options.repository.getSnapshot(options.session, BOARD_LAYOUT_QUERY).data!;
+                void openSessionSystemRecord({ record, address: BOARD_LAYOUT_ADDRESS, context: options.readContentContext(), decode: value => {
+                    const parsed = SessionBoardLayoutV1StoredSchema.safeParse(value);
+                    return parsed.success ? { status: 'ready', value: parsed.data } : { status: 'malformed' };
+                } }).then(opened => {
+                    if (opened.status === 'ready') placedItemCounts.set(record, countSessionBoardPlacedItemsV1(opened.value));
+                    if (observed === revision) publish(readHeld(options) ?? null);
+                });
+            };
+            const release = options.repository.subscribe(options.session, BOARD_LAYOUT_QUERY, changed);
+            changed();
+            return () => { revision++; release(); };
+        },
+    };
+}
+const boardItemCount = createBoardFact(count => count);
+const boardHasItems = createBoardFact(count => count > 0);
+
+function useBoardFact<T extends BoardFact>(input: BoardFactInput, fact: ReturnType<typeof createBoardFact<T>>): T | null {
+    const binding = useSessionSystemRecordBinding<BoardFactBinding<T>>({ ...input, loading: BOARD_FACT_UNKNOWN, ...fact });
+    return input.enabled && binding.status === 'ready' ? binding.value : null;
+}
+
+/** Widgets placed on the Session's Board; null while unknown, locked or not permitted. */
+export function useSessionBoardItemCount(input: BoardFactInput): number | null {
+    return useBoardFact(input, boardItemCount);
+}
+
+/** Positive-to-positive updates leave rail placement consumers untouched. */
+export function useSessionBoardHasItems(input: BoardFactInput): boolean | null {
+    return useBoardFact(input, boardHasItems);
 }

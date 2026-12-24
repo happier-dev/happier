@@ -1,6 +1,5 @@
 import { SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER, SESSION_SYSTEM_RECORDS_PROTOCOL_V1_HTTP_HEADER_VALUE, readSessionSystemRecordErrorCodeV1, SessionSystemRecordStoredPageResponseSchema, SessionSystemRecordStoredReadResponseSchema, type SessionSystemRecordListQuery, type SessionSystemRecordStored, type SessionSystemRecordStoredPageResponse } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
 import type { SessionSystemRecordAddress } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordAddress';
-import { SessionSystemRecordCountResponseSchema, type SessionSystemRecordCountResponse } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
 import { projectSessionBoardAdapterFailureV1, type SessionBoardSimpleFailureCodeV1 } from '@happier-dev/protocol/sessions/board/actions';
 import { log } from '@/log';
 import { isExplicitlyRetryableError, isTransientConnectivityError, RetryableServerResponseError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
@@ -81,12 +80,6 @@ export function createSessionSystemRecordTransport(options: SessionSystemRecordT
         } catch (error) { return projectSessionSystemRecordFetchFailure(error); }
     }
     return {
-        async countBoardItems(session: SessionAddress, signal?: AbortSignal): Promise<SessionSystemRecordFetchResult<SessionSystemRecordCountResponse>> {
-            const result = await request(session, '', { owner: 'host', namespace: 'surface', kind: 'item.v1', projection: 'count' }, signal);
-            if (result.status !== 'ok') return result;
-            const parsed = SessionSystemRecordCountResponseSchema.safeParse(result.value);
-            return parsed.success ? { status: 'ok', value: parsed.data } : { status: 'invalid_response' };
-        },
         async read(session: SessionAddress, address: HostSessionSystemRecordAddress, signal?: AbortSignal): Promise<SessionSystemRecordFetchResult<SessionSystemRecordStored>> {
             const result = await request(session, '/record', address, signal);
             if (result.status !== 'ok') return result;

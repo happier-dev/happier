@@ -26,16 +26,18 @@ function createSessionBoardActionAdapter(options: Omit<Parameters<typeof createA
 }
 
 describe('Session Board Action adapter', () => {
-    it('returns a scalar count through the existing record route without layout or body reads', async () => {
+    it('counts the widgets placed in the layout without reading any item', async () => {
         const requests: string[] = [];
-        const execute = createSessionBoardActionAdapter({ scope, session, contentContext: null, boardEnabled: true,
+        const execute = createSessionBoardActionAdapter({ scope, session, contentContext: { mode: 'plain' }, boardEnabled: true,
             capabilities: { readTranscript: true, editSessionRecords: false }, request: async path => {
                 requests.push(path);
-                return new Response(JSON.stringify({ count: 321 }));
+                return Response.json({ record: { id: 'layout-row', address: { owner: 'host', namespace: 'surface', kind: 'layout.v1', localId: 'layout' },
+                    content: { t: 'plain', v: { v: 1, tabs: ['one', 'two'].map(id => ({ id, title: id, items: [{ itemId: 'note', width: 'full' }] })) } },
+                    revision: 'ssr1.AAAACHN5c3JlY18xAAAAAQ', createdAt: '2026-09-05T00:00:00.000Z', updatedAt: '2026-09-05T00:00:00.000Z' } });
             } });
         await expect(execute({ actionId: 'session.board.get', context: {}, input: { projection: 'count', sessionId: session.sessionId } }))
-            .resolves.toEqual({ v: 1, serverId: session.serverId, sessionId: session.sessionId, count: 321 });
-        expect(requests).toEqual([`/v2/sessions/${session.sessionId}/system-records?owner=host&namespace=surface&kind=item.v1&projection=count`]);
+            .resolves.toEqual({ v: 1, serverId: session.serverId, sessionId: session.sessionId, count: 1 });
+        expect(requests).toEqual([`/v2/sessions/${session.sessionId}/system-records/record?owner=host&namespace=surface&kind=layout.v1&localId=layout`]);
     });
     it('refuses workspace publication at preapproval preparation, before any mutation adapter runs', async () => {
         await expect(prepareSessionBoardItemForUi({ context: {}, input: {

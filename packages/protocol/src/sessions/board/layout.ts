@@ -45,3 +45,8 @@ export type SessionBoardLayoutV1 = Readonly<{
     }>[];
   }>[];
 }>;
+
+/** How many widgets are on the Board: each placed item once, in however many views it stands. */
+export function countSessionBoardPlacedItemsV1(layout: SessionBoardLayoutV1 | null): number {
+  return new Set(layout?.tabs.flatMap((tab) => tab.items.map((item) => item.itemId))).size;
+}

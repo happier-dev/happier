@@ -15,7 +15,6 @@ import {
     getLatestSessionSystemRecord,
     getSessionSystemRecord,
     listSessionSystemRecordsV1,
-    countSessionBoardItemsV1,
     listSessionSystemRecords,
     listPermissionMediationRecords,
     prunePermissionMediationRecord,
@@ -399,19 +398,6 @@ describe("sessionSystemRecordService account scoping", () => {
         tx.sessionGrant.findMany.mockResolvedValue([]);
         expect(await write(result.result.layoutRevision, 'Second')).toMatchObject({ ok: true, result: { outcome: 'updated' } });
         expect(testState.publications.map(change => change.accountId)).toEqual(['owner-account']);
-    });
-    it('counts only stored Board item identities with one aggregate and no record body reads', async () => {
-        const tx = testState.currentTx!;
-        tx.session.findUnique.mockResolvedValue({ accountId: 'owner-account', encryptionMode: 'plain' });
-        tx.sessionSystemRecord.count.mockResolvedValue(1200);
-        await expect(countSessionBoardItemsV1({ actorUserId: 'shared-editor', sessionId: 's1', authentication }))
-            .resolves.toEqual({ ok: true, count: 1200 });
-        expect(tx.sessionSystemRecord.count).toHaveBeenCalledExactlyOnceWith({ where: expect.objectContaining({
-            accountId: 'owner-account', sessionId: 's1', ownerKind: 'host', pluginId: null,
-            namespace: 'surface', kind: 'item.v1', session: expect.anything(),
-        }) });
-        expect(tx.sessionSystemRecord.findMany).not.toHaveBeenCalled();
-        expect(tx.sessionSystemRecord.findFirst).not.toHaveBeenCalled();
     });
     const diagnosticV1Params = {
         actorUserId: "owner-account", sessionId: "s1", authentication, pluginId: "acme.notes",
