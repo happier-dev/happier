@@ -280,6 +280,8 @@ export type ApprovalActionReference =
   | Readonly<{ kind: 'homeAccount'; id: string }>
   /** A Discussion, read by the title its viewer can read. */
   | Readonly<{ kind: 'discussion'; id: string }>
+  /** A review comment, read by its finding's title or the first line it says. */
+  | Readonly<{ kind: 'reviewComment'; id: string }>
   /** A saved Home layout item, read through the presenting Account's existing layout projection. */
   | Readonly<{ kind: 'homeLayoutItem'; id: string }>
   | Readonly<{ kind: 'homeSetupStep'; id: string }>
@@ -391,9 +393,9 @@ function describeApprovalKeyReferenceEntries(key: string | undefined, label: str
  */
 function isTechnicalApprovalKey(key: string | undefined): boolean {
   // Every `expected…Revision` or `expectedUpdatedAt` operand is an optimistic-concurrency check (item, layout, metadata, intent…).
-  return key === 'v' || (key !== undefined && /^expected(?:[A-Z][A-Za-z]*)?(?:Revision|UpdatedAt)$/.test(key))
+  return key === 'v' || (key !== undefined && /^expected(?:[A-Z][A-Za-z]*)?(?:Revisions?|UpdatedAt)$/.test(key))
     // A retry key makes a request idempotent; it says nothing about what the request does.
-    || key === 'creationKey' || key === 'idempotencyKey';
+    || key === 'creationKey' || key === 'idempotencyKey' || key === 'clientMutationId';
 }
 
 /**

@@ -7,13 +7,13 @@ const REVIEW_COMMENT_ACTION_PRESENTATION: Readonly<Record<ReviewCommentActionIdV
   'reviews.comments.create': { title: 'Create review comment' },
   'reviews.comments.list': { title: 'List review comments' },
   'reviews.comments.get': { title: 'Get review comment' },
-  'reviews.comments.transition': { title: 'Transition review comment' },
+  'reviews.comments.transition': { title: 'Change review comment status' },
   'reviews.comments.edit': { title: 'Edit review comment', titleKey: 'files.reviewComments.durable.editPromptTitle' },
   'reviews.comments.reply': { title: 'Reply to review comment', titleKey: 'files.reviewComments.durable.replyPromptTitle' },
   'reviews.comments.redact': { title: 'Redact review comment' },
   'reviews.comments.setDisposition': { title: 'Set review comment disposition' },
   'reviews.comments.attachEvidence': { title: 'Attach review comment evidence' },
-  'reviews.comments.bulkTransition': { title: 'Bulk transition review comments' },
+  'reviews.comments.bulkTransition': { title: 'Change status of review comments' },
   'reviews.comments.claimPublicationDispatch': { title: 'Claim review comment publication dispatch' },
 });
 
@@ -73,6 +73,9 @@ export const REVIEW_COMMENT_ACTION_VOICE_EXAMPLES = {
   'reviews.comments.bulkTransition': '{"workspace":{"machineId":"machine-1","path":"/repo"},"commentIds":["comment-1"],"expectedServerRevisions":{"comment-1":1},"expectedState":"open","toState":"resolved","reason":"The regression test passes.","clientMutationId":"bulk-1"}',
 } as const satisfies Record<Exclude<ReviewCommentActionIdV1, 'reviews.comments.claimPublicationDispatch'>, string>;
 
+/** Operands that name a comment. */
+const REVIEW_COMMENT_REFERENCE_PATHS: ReadonlySet<string> = new Set(['commentId', 'parentCommentId', 'commentIds']);
+
 export function createReviewCommentActionSpec(actionId: ReviewCommentActionIdV1): PreNormalizedActionSpec {
   const isRead = actionId === 'reviews.comments.list' || actionId === 'reviews.comments.get';
   const isReversibleMutation = actionId === 'reviews.comments.transition' || actionId === 'reviews.comments.bulkTransition'
@@ -115,6 +118,12 @@ export function createReviewCommentActionSpec(actionId: ReviewCommentActionIdV1)
     outputSchema: ReviewCommentActionOutputSchemasV1[actionId],
     inputSchema: ReviewCommentActionInputSchemasV1[actionId],
     inputHints: { description: REVIEW_COMMENT_ACTION_SUMMARIES[actionId], fields: [] },
+    approvalPresentation: {
+      // What the requester last saw, checked again on save.
+      technicalInputPaths: ['expectedState', 'expectedBodyVersion'],
+      referenceForField: (path, value) => REVIEW_COMMENT_REFERENCE_PATHS.has(path) && typeof value === 'string'
+        ? { kind: 'reviewComment', id: value } : undefined,
+    },
     ...(actionId === 'reviews.comments.claimPublicationDispatch' ? {} : {
       examples: { voice: { argsExample: REVIEW_COMMENT_ACTION_VOICE_EXAMPLES[actionId] } },
     }),

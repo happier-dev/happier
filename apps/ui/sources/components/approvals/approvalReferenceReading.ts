@@ -96,7 +96,10 @@ import { describeWidgetGroupAmong } from '@/components/widgets/group/widgetGroup
 import { ACCOUNT_API_TOKENS_LIST_ACTION_ID_V1, ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { AccountSignIn } from '@happier-dev/protocol/auth/accountSignIns';
 import { listAccountSignIns } from '@/sync/api/account/accountSignIns';
+import { resolveReviewCommentBodyPromptDefault } from '@/components/reviews/content';
+import { createReviewCommentExecutor } from '@/sync/domains/reviews/comments/reviewRunComments';
 import { listCurrentAccountApiTokens } from '@/sync/api/account/apiTokens';
+import { ReviewCommentGetResponseV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { accountApiTokenLabelBindingV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 import { nameListedAccountSignIn } from '@/components/settings/account/accountSignInPresentation';
@@ -278,6 +281,10 @@ export async function readApprovalReferenceForConfirmation(reference: ApprovalRe
         sources.apiTokenName = await readApprovalApiTokenName(reference.id, account, signal);
         account.assertCurrent();
     }
+    if (reference.kind === 'reviewComment') {
+        sources.reviewCommentName = await readApprovalReviewCommentName(reference.id, account, signal);
+        account.assertCurrent();
+    }
     if (reference.kind === 'accountSignIn') {
         sources.signIns = await readApprovalSignIns(account, signal);
         account.assertCurrent();
@@ -334,6 +341,20 @@ async function readApprovalApiTokenName(tokenId: string, account: LazyActionAcco
             readPolicy: { kind: 'account-owned', contentEncryptionMode: await account.resolveAccountMode(signal) },
         });
         return name ? [name, t('settingsApiTokens.detail.created', { date: formatCalendarDate(Date.parse(token.createdAt), getPreferredLanguage()) })].join(' · ') : null;
+    } catch {
+        return null;
+    }
+}
+
+/** A review comment by its finding's title, else the first line it says; null when it can't be read or has no text. */
+async function readApprovalReviewCommentName(commentId: string, account: LazyActionAccountContext, signal?: AbortSignal): Promise<string | null> {
+    try {
+        const read = await readConfirmationGetUnlessAskFirst(account, 'reviews.comments.get', () => createReviewCommentExecutor({
+            serverId: account.serverId, accountId: account.accountId })('reviews.comments.get', { commentId }, { signal }));
+        if (!read) return null;
+        const { comment } = ReviewCommentGetResponseV1Schema.parse(read);
+        const title = comment.finding?.title ?? resolveReviewCommentBodyPromptDefault(comment.body)?.trim().split('\n', 1)[0];
+        return title?.trim() || null;
     } catch {
         return null;
     }
@@ -558,6 +579,7 @@ function approvalReferenceLookup(reference: ApprovalReference | undefined): Read
         return { key, read: account => readApprovalUsageText(reference, account, readUsageSourceHomeDir(reference, account.serverId)) };
     }
     if (reference.kind === 'accountApiToken') return { key, read: account => readApprovalApiTokenName(reference.id, account) };
+    if (reference.kind === 'reviewComment') return { key, read: account => readApprovalReviewCommentName(reference.id, account) };
     if (reference.kind === 'privateLabel') return { key, read: account => readApprovalPrivateLabel(reference, account) };
     if (reference.kind === 'machinePreset' || reference.kind === 'machinePool') {
         return { key: JSON.stringify([reference.kind, reference.id, reference.kind === 'machinePreset' && reference.homeId]),
@@ -712,6 +734,8 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
         teamCredentialResourceName, teamCredentialExternalKeyName, signInIdentityName, teamDirectorySourceName, teamInvitationName, homeLayoutItemName,
         apiTokenName: reference?.kind === 'accountApiToken' ? lookup.value : null,
         apiTokenResolving: reference?.kind === 'accountApiToken' && lookup.resolving,
+        reviewCommentName: reference?.kind === 'reviewComment' ? lookup.value : null,
+        reviewCommentResolving: reference?.kind === 'reviewComment' && lookup.resolving,
         privateLabelName: privateLabel ? lookup.value : null,
         privateLabelResolving: privateLabel !== null && lookup.resolving,
         teamDomainName: teamReference ? lookup.value : null,
@@ -883,6 +907,8 @@ type ApprovalReferenceSources = {
     teamDirectorySourceName?: string | null;
     apiTokenName?: string | null;
     apiTokenResolving?: boolean;
+    reviewCommentName?: string | null;
+    reviewCommentResolving?: boolean;
     privateLabelName?: string | null;
     privateLabelResolving?: boolean;
     teamDomainName?: string | null;
@@ -983,6 +1009,10 @@ function resolveApprovalReferenceReading(reference: ApprovalReference | undefine
     if (reference?.kind === 'accountApiToken') {
         return { text: sources.apiTokenName ?? t(sources.apiTokenResolving ? 'common.loading' : 'common.unavailable'),
             named: sources.apiTokenName != null, ...(sources.apiTokenResolving ? { resolving: true } : {}) };
+    }
+    if (reference?.kind === 'reviewComment') {
+        return { text: sources.reviewCommentName ?? t(sources.reviewCommentResolving ? 'common.loading' : 'common.unavailable'),
+            named: sources.reviewCommentName != null, ...(sources.reviewCommentResolving ? { resolving: true } : {}) };
     }
     if (reference?.kind === 'privateLabel') {
         return { text: sources.privateLabelName ?? t(sources.privateLabelResolving ? 'common.loading' : 'common.unavailable'),

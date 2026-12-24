@@ -27,6 +27,11 @@ it('says a Home server failure as one, keeping home_unknown as its code', () => 
     expect(outcome.code).toBe('home_unknown');
 });
 
+it('says a review comment changed after the request, keeping its code', () => {
+    const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'review_comment_conflict', error: 'review_comment_conflict' });
+    expect(presentRecordedApprovalFailure(failure)).toEqual({ reason: t('approvals.conflictFailure'), code: 'review_comment_conflict' });
+});
+
 it('says cancelled approved work stopped before it finished, wherever its record is read', () => {
     const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'cancelled', error: 'cancelled' });
     const outcome = presentActionFailureOutcome(failure, undefined, t('approvals.failureNoReason'));

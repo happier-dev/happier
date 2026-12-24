@@ -114,6 +114,7 @@ export function presentApprovalFailure(
     if (code === 'content_unavailable') return { reason: t('workflows.contentUnavailable'), code };
     if (code === 'workflow_check_project_required') return { reason: t('workflows.triggers.checks.projectRequired'), code };
     if (code === 'conflict') return { reason: t('approvals.conflictFailure'), code: null };
+    if (code === 'review_comment_conflict') return { reason: t('approvals.conflictFailure'), code };
     // The approved plugin change never reached the Machine's plugin service; the code stays in Technical details.
     if (code === 'plugin_change_daemon_unavailable') return { reason: t('approvals.pluginChangeDaemonUnavailable'), code };
     if (typeof error === 'object' && error !== null && 'details' in error) {
