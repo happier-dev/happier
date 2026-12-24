@@ -702,7 +702,6 @@ describe('session host launch', () => {
     const targetId = 'cancelled-in-add';
     const siblingId = 'surviving-in-add';
     const cancellation = new AbortController();
-    const hostWarnings = vi.spyOn(logger, 'warn');
     try {
       const sibling = await harness.spawnSession(siblingId);
       expect(sibling.result).toMatchObject({ type: 'success', sessionId: siblingId });
@@ -725,14 +724,11 @@ describe('session host launch', () => {
       await tracked.acceptedSpawnMarkerGate;
       expect(await readSessionMarker(tracked.trackingKey)).toMatchObject({ happySessionId: targetId, pid: sibling.record.pid });
       expect(host.host.watchSession(sibling.record.trackingKey)).not.toBeNull();
-      await vi.waitFor(() => expect(hostWarnings).toHaveBeenCalledWith(
-        expect.any(String), expect.objectContaining({ trackingKey, status: 'termination_unavailable' })));
-      await expect(pending).resolves.toMatchObject({ type: 'error' });
 
+      // The cancellation reached the host before the runner could take it; no second Stop is needed.
       registerStop.resolve();
       await stopReady.promise;
-      const stop = createStopSession({ trackedSessionsByKey: harness.tracked });
-      await expect(stop(targetId)).resolves.toEqual({ status: 'stopped' });
+      await expect(pending).resolves.toMatchObject({ type: 'error' });
       expect(harness.tracked.has(tracked.trackingKey)).toBe(false);
       expect(harness.exits.map(({ exit }) => exit.trackingKey)).toEqual([tracked.trackingKey]);
       expect(retireUnstarted).not.toHaveBeenCalled();
@@ -746,7 +742,6 @@ describe('session host launch', () => {
       registerStop.resolve();
       finishTarget.resolve();
       finishSibling.resolve();
-      hostWarnings.mockRestore();
     }
   });
 
@@ -1294,7 +1289,13 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
       stopRequested.resolve();
       await finishCommand.promise;
     });
-    const harness = await createHarness(undefined, undefined, async () => {
+    let refuseNextCaller = false;
+    const readCaller = async () => {
+      if (!refuseNextCaller) return captureProcessBirthWitness(process.pid);
+      refuseNextCaller = false;
+      return null;
+    };
+    const harness = await createHarness(undefined, readCaller, async () => {
       if (sessionProcessEnvironment().HAPPIER_TEST_STARTUP_STOP_SIBLING) {
         await finishSibling.promise;
         return;
@@ -1333,6 +1334,7 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
       expect(target.record.pid).toBe(sibling.record.pid);
       expect(await useConsumer()).toBe('provider available');
       let refusal: unknown;
+      refuseNextCaller = true;
       void stop(targetId).then(result => { refusal = result; });
       await expect.poll(() => refusal, { timeout: 15_000 }).toEqual({ status: 'incomplete', reason: 'runner_signal_incomplete' });
       expect(harness.tracked.get(target.record.trackingKey)).toBe(target.record);
@@ -1442,7 +1444,13 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
 
   it('preserves ready hosted command-secret delivery when Stop is definitively refused', { timeout: 120_000 }, async () => {
     const finishCommand = Promise.withResolvers<void>();
-    const harness = await createHarness(undefined, undefined, async () => { await finishCommand.promise; });
+    let refuseNextCaller = false;
+    const readCaller = async () => {
+      if (!refuseNextCaller) return captureProcessBirthWitness(process.pid);
+      refuseNextCaller = false;
+      return null;
+    };
+    const harness = await createHarness(undefined, readCaller, async () => { await finishCommand.promise; });
     harness.setExitObserver(observeHostedStartupExit(harness));
     const sessionId = 'ready-hosted-stop-refused';
     const { record, result } = await harness.spawnSession(sessionId);
@@ -1461,6 +1469,7 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
         markStopRequested: () => {}, prepareStopIntent: async () => {}, registerPhysicalStopEffect: () => {},
       });
       if (record.processStartTimeMs === undefined) throw new Error('Expected the hosted process birth');
+      refuseNextCaller = true;
       await expect(processAction.stopExactSession({ sessionId, pid: record.pid, start: { startTimeMs: record.processStartTimeMs } }))
         .resolves.toEqual({ status: 'incomplete', reason: 'runner_signal_incomplete' });
       const after = await deliverHostedCommandSecret(target);
@@ -1524,7 +1533,13 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
 
   it('completes shutdown drain with incomplete retirement when the hosted startup refuses Stop', { timeout: 120_000 }, async () => {
     const finishCommand = Promise.withResolvers<void>();
-    const harness = await createHarness(undefined, undefined, async () => { await finishCommand.promise; });
+    let refuseNextCaller = false;
+    const readCaller = async () => {
+      if (!refuseNextCaller) return captureProcessBirthWitness(process.pid);
+      refuseNextCaller = false;
+      return null;
+    };
+    const harness = await createHarness(undefined, readCaller, async () => { await finishCommand.promise; });
     harness.setExitObserver(observeHostedStartupExit(harness));
     try {
       const { record, pending } = await startUnacknowledgedHostedSession(harness, 'drain-before-hosted-registration');
@@ -1537,6 +1552,7 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
         buildIncompleteRetirementResult: () => incomplete,
       });
       let drained = false;
+      refuseNextCaller = true;
       void drain().then(() => { drained = true; });
       await expect.poll(() => drained, { timeout: 15_000 }).toBe(true);
       await expect(pending).resolves.toEqual(incomplete);

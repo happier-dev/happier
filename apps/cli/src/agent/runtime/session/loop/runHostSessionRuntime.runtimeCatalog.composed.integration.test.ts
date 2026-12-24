@@ -8000,6 +8000,41 @@ describe('runHostSessionRuntime', () => {
     expect(runSessionLoopLifecycleFn).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])('starts no Agent and leaves the message waiting when Stop came before the runtime loaded (Stop: %s)', async stopFirst => {
+    const harness = createHarness();
+    harness.queue.pushIsolate({ text: 'Must wait for Resume', localId: 'waiting-original' }, { permissionMode: 'default' });
+    const createSessionRuntime = vi.fn(harness.config.createSessionRuntime!);
+    const runSessionLoopLifecycleFn = vi.fn(async () => undefined);
+    harness.config.createSessionRuntime = createSessionRuntime;
+    harness.deps.runSessionLoopLifecycleFn = runSessionLoopLifecycleFn;
+    const [{ EventEmitter }, { startSessionHost }] = await Promise.all([
+      import('node:events'), import('@/agent/runtime/lifecycle/sessionHost'),
+    ]);
+    const hostProcess = new EventEmitter();
+    const runnerLoaded = createDeferred<void>();
+    const host = await startSessionHost({ process: hostProcess, exit: vi.fn(),
+      readTrustedCaller: () => captureProcessBirthWitness(process.pid),
+      runSessionCommand: async () => {
+        await runnerLoaded.promise;
+        await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+      } });
+    try {
+      const ended = host.addSession({ trackingKey: 'stop-while-loading', argv: [], env: {}, cwd: '/repo' });
+      const answer = stopFirst ? host.endSession('stop-while-loading') : null;
+      runnerLoaded.resolve();
+      await expect(ended).resolves.toEqual({ exitCode: 0 });
+      expect(createSessionRuntime).toHaveBeenCalledTimes(stopFirst ? 0 : 1);
+      expect(runSessionLoopLifecycleFn).toHaveBeenCalledTimes(stopFirst ? 0 : 1);
+      if (stopFirst) expect(harness.session.endSessionAndClose).toHaveBeenCalledOnce();
+      expect(harness.session.observeProviderInputSettlement).not.toHaveBeenCalled();
+      expect(harness.queue.size()).toBe(1);
+      if (stopFirst) expect(answer).toEqual({ status: 'termination_requested' });
+    } finally {
+      hostProcess.emit('SIGTERM');
+      await host.whenEnded;
+    }
+  });
+
   it('preserves native return identity when Stop arrives during MCP preparation before Agent admission', async () => {
     const harness = createHarness();
     const home = await mkdtemp(join(tmpdir(), 'native-return-stopped-startup-'));

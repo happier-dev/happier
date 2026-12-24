@@ -158,7 +158,6 @@ import { createProjectNativeIo } from '@/workspaces/projectSetup/projectNativeIo
 import { AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { createDaemonAdmissionDrain } from '../lifecycle/admissionDrain';
 import { createBeforeShutdownDrain } from '../lifecycle/createBeforeShutdownDrain';
-import { createStopSession } from '../sessions/stopSession';
 import { installAxiosRequestMethodAdapter } from '@/testkit/http/axiosAdapter';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -1029,15 +1028,6 @@ describe('Custom ACP fresh daemon launch composition', () => {
       }
       return Reflect.apply(emit, this, [event, ...args]);
     });
-    const warn = logger.warn.bind(logger);
-    const stopRefused = Promise.withResolvers<unknown>();
-    const warnings = vi.spyOn(logger, 'warn').mockImplementation((message, ...details) => {
-      const [detail] = details;
-      if (detail && typeof detail === 'object' && Reflect.get(detail, 'status') === 'termination_unavailable') {
-        stopRefused.resolve(detail);
-      }
-      warn(message, ...details);
-    });
     const launch = params('alpha', async () => true);
     const trackedSession = observeTrackedSession(launch.trackedSessionsByKey);
     let daemon: Awaited<ReturnType<typeof startDaemonSessionControlRuntime>> | undefined;
@@ -1134,17 +1124,17 @@ describe('Custom ACP fresh daemon launch composition', () => {
 
       const tracked = await trackedSession;
       expect(tracked.requesterSessionRuntimeContext).toBe(requester);
-      await expect(stopRefused.promise).resolves.toMatchObject({ trackingKey: tracked.trackingKey });
+      await expect(tracked.acceptedSpawnMarkerGate).resolves.toBe(true);
+      await vi.waitFor(() => expect(tracked.stopRequestedAtMs).toEqual(expect.any(Number)));
       await expect(readSessionMarker(tracked.trackingKey)).resolves.toMatchObject({
         happySessionId: sessionId, requesterWorkAttributionV1: attribution,
       });
       expect(launch.trackedSessionsByKey.get(tracked.trackingKey)).toBe(tracked);
       await expect(tracked.requesterSessionRuntimeContext!.isCurrent()).resolves.toBe(true);
 
+      // The cancellation reached the host before the runner could take it; no second Stop is needed.
       registerStop.resolve();
-      const stop = createStopSession({ trackedSessionsByKey: launch.trackedSessionsByKey });
-      await expect(stop(sessionId)).resolves.toEqual({ status: 'stopped' });
-      expect(launch.trackedSessionsByKey.has(tracked.trackingKey)).toBe(false);
+      await expect.poll(() => launch.trackedSessionsByKey.has(tracked.trackingKey), { timeout: 15_000 }).toBe(false);
       await expect(requester.isCurrent()).resolves.toBe(false);
     } finally {
       allowBirth.resolve();
@@ -1156,7 +1146,6 @@ describe('Custom ACP fresh daemon launch composition', () => {
       storage.runnerWrapperPid = 0;
       storage.runnerCommand = '';
       hostRequests.mockRestore();
-      warnings.mockRestore();
       try { await daemon?.stopControlServer(); }
       finally {
         if (requester) await requester.dispose();
@@ -1169,7 +1158,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     }
   });
 
-  it('retains the hosted launch bootstrap after an incomplete startup shutdown drain', async () => {
+  it('retains the hosted launch bootstrap until a start that shutdown cancelled has ended', async () => {
     installPlainLaunchHomeBoundary();
     const allowStopRegistration = Promise.withResolvers<void>();
     const runnerStarted = Promise.withResolvers<string>();
@@ -1215,16 +1204,13 @@ describe('Custom ACP fresh daemon launch composition', () => {
         buildUnexpectedSpawnResult: errorMessage => ({ type: 'error', errorCode: 'UNEXPECTED', errorMessage }),
         buildIncompleteRetirementResult: () => incomplete,
       });
-      let result: Awaited<typeof pending> | undefined;
-      void pending.then(settled => { result = settled; });
-      void drain();
-      await expect.poll(() => result, { timeout: 15_000 }).toMatchObject(incomplete);
+      const drained = drain();
       expect(input.trackedSessionsByKey.get(tracked.trackingKey)).toBe(tracked);
       AgentRuntimeRunnerBootstrapV1Schema.parse(JSON.parse(await readFile(path, 'utf8')));
 
       allowStopRegistration.resolve();
-      const stop = createStopSession({ trackedSessionsByKey: input.trackedSessionsByKey });
-      await expect(stop(tracked.happySessionId!)).resolves.toEqual({ status: 'stopped' });
+      await drained;
+      await expect(pending).resolves.toMatchObject({ type: 'error', errorCode: 'CHILD_EXITED_BEFORE_WEBHOOK' });
       await expect(lstat(path)).rejects.toMatchObject({ code: 'ENOENT' });
       expect(input.trackedSessionsByKey.has(tracked.trackingKey)).toBe(false);
     } finally {

@@ -238,9 +238,8 @@ export async function startSessionHost(params: Readonly<{
   const endSession = (trackingKey: string, lifecycleStateReason?: SessionLifecycleStateReason): LocalSessionHostEndResult => {
     const scope = sessions.get(trackingKey)?.scope;
     if (!scope) return { status: 'not_hosted' };
-    return { status: requestHostedSessionTermination(scope, { kind: 'signal', signal: 'SIGTERM',
-      ...(lifecycleStateReason ? { lifecycleStateReason } : {}) })
-      ? 'termination_requested' : 'termination_unavailable' };
+    requestHostedSessionTermination(scope, { kind: 'signal', signal: 'SIGTERM', ...(lifecycleStateReason ? { lifecycleStateReason } : {}) });
+    return { status: 'termination_requested' };
   };
   const watchSession = (trackingKey: string) => sessions.get(trackingKey)?.ended ?? null;
   const readSessionLiveWork = (trackingKey: string) => sessions.get(trackingKey)?.scope?.readLiveWork?.() ?? null;

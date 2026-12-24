@@ -778,13 +778,39 @@ describe('session host', () => {
     expect(hostExit).toHaveBeenCalledTimes(1);
   });
 
-  it('distinguishes missing termination registration from an absent Session and transport refusal', async () => {
+  it('keeps a Stop that arrives before the Session can take it, for that start only', async () => {
+    const starting = deferred();
+    const starts: Array<Readonly<{ key: string; stop: ReturnType<typeof vi.fn<() => Promise<void>>> }>> = [];
+    await startHost(async ([key]) => {
+      await starting.promise;
+      const stopped = deferred();
+      const stop = vi.fn(async () => { stopped.resolve(); });
+      bindHostedSessionStop(stop);
+      starts.push({ key: key!, stop });
+      await stopped.promise;
+    });
+    const sibling = add('sibling');
+    const ended = add('starting');
+    const answer = await endLocalSessionHostSession({ hostPid: process.pid, trackingKey: 'starting' });
+    starting.resolve();
+    expect(await settledWithin(ended)).toEqual({ exitCode: 0 });
+    expect(answer).toEqual({ status: 'termination_requested' });
+    expect(await settledWithin(sibling, 50)).toBe('pending');
+    // A new start of the same Session is not stopped by the earlier Stop.
+    const again = add('starting');
+    expect(await settledWithin(again, 50)).toBe('pending');
+    expect(starts.map(({ key, stop }) => [key, stop.mock.calls.length])).toEqual([['sibling', 0], ['starting', 1], ['starting', 0]]);
+    for (const { stop } of starts) await stop();
+    await Promise.all([sibling, again]);
+  });
+
+  it('distinguishes a Session without a Stop yet from an absent Session and transport refusal', async () => {
     const turn = deferred();
     await startHost(async () => { await turn.promise; });
     const ended = add('unregistered');
     try {
       await expect(endLocalSessionHostSession({ hostPid: process.pid, trackingKey: 'unregistered' }))
-        .resolves.toEqual({ status: 'termination_unavailable' });
+        .resolves.toEqual({ status: 'termination_requested' });
       await expect(endLocalSessionHostSession({ hostPid: process.pid, trackingKey: 'absent' }))
         .resolves.toEqual({ status: 'not_hosted' });
       await expect(endLocalSessionHostSession({ hostPid: 2147483647, trackingKey: 'absent' }))

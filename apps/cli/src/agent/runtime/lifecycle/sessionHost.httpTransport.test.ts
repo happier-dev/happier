@@ -125,7 +125,7 @@ it('releases its Stop handler even when an async resource keeps the ended Sessio
   try {
     await expect(host.addSession({ trackingKey: 'ended', argv: ['ended'], env: {}, cwd: process.cwd() }))
       .resolves.toEqual({ exitCode: 0 });
-    expect(requestHostedSessionTermination(await retainedScope.promise, { kind: 'signal', signal: 'SIGTERM' })).toBe(false);
+    requestHostedSessionTermination(await retainedScope.promise, { kind: 'signal', signal: 'SIGTERM' });
     expect(stops).toBe(0);
   } finally {
     processEvents.emit('SIGTERM');

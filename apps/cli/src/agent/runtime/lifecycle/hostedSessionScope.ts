@@ -35,6 +35,8 @@ export type HostedSessionScope = {
   /** Recovery schedulers share this Session's admitted policy and lifetime. */
   transcriptRecoveryCoordinators?: Map<string, TranscriptRecoveryCoordinator>;
   termination: unknown;
+  /** A Stop came before `termination` was filled; it is carried out as soon as the runtime binds its Stop. */
+  endRequested?: true;
   /** Typed, redacted runner failure retained until this Session reports its end. */
   failureCause?: SessionRuntimeIssueV1['failureCause'];
   sessionId?: string;
