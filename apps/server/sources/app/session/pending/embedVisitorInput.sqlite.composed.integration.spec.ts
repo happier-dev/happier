@@ -9,6 +9,9 @@ import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fas
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { deriveSessionInputActionRequestAttributionV1, readAccountChangeRefusalV1, readCommitNameRefusalV1, readHostingAccountRefusalV1,
     type ActionRequestAttributionV1 } from "@happier-dev/protocol/actions/actionRequestAttributionV1";
+import { createActionExecutor } from "@happier-dev/protocol/actions/actionExecutor";
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
+import { normalizeActionsSettingsV1 } from "@happier-dev/protocol/actions/actionSettings";
 import { ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1 } from "@happier-dev/protocol/auth/accountApiTokens";
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, isPermissionModeGrantedV1, type ApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { deriveSessionCreationTagV1 } from "@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1";
@@ -31,6 +34,7 @@ import { plainPrivateLabel, preparePlainAccountApiTokenLabel } from "@/testkit/p
 import { createPermissionModeQueueState } from "../../../../../cli/src/agent/runtime/createPermissionModeQueueState";
 import { runWithServerHttpBaseUrl } from "../../../../../cli/src/api/client/serverHttpBaseUrl";
 import type { UserMessage } from "../../../../../cli/src/api/types";
+import { createCliActionDeps } from "../../../../../cli/src/session/actions/createCliActionDeps";
 import { readLastStoredTypedSender } from "../../../../../cli/src/session/services/transcript/typedSender";
 import { createMutableApiSessionClientFixture } from "../../../../../cli/src/testkit/backends/sessionFixtures";
 import { createTestMetadata } from "../../../../../cli/src/testkit/backends/sessionMetadata";
@@ -227,6 +231,32 @@ describe("whose request a message is, by the sign-in it came with", () => {
         expect(typed.inputAdmissionReceipt).not.toHaveProperty("sentByEmbedVisitor");
         expect(row.inputAdmissionReceipt).toMatchObject({ sentByEmbedVisitor: true });
         await session.home.close();
+    });
+
+    it("keeps the Agent from writing into another Session for a visitor, so nothing there starts", async () => {
+        const session = await open();
+        const other = await db.session.create({ data: { accountId: session.ownerId, tag: randomUUID(), metadata: "{}", encryptionMode: "plain", currentStorageState: "hosted" } });
+        const waiting = async () => ({ messages: await db.sessionPendingMessage.count({ where: { sessionId: other.id } }),
+            wake: (await db.session.findUniqueOrThrow({ where: { id: other.id } })).pendingActivationRequestId !== null });
+        const process = session.startProcess();
+        const uninstall = installAxiosFastifyAdapter({ app: session.home as never, origin: ORIGIN });
+        const executor = createActionExecutor(createCliActionDeps({ token: session.person, credentials: { token: session.person, encryption: null } as never,
+            mode: "plain", ctx: null, sessionId: session.id, serverId: ORIGIN, serverHttpBaseUrl: ORIGIN, serverIdentityId: await getOrCreateServerIdentityId() } as never));
+        const tell = async (turn: ActionRequestAttributionV1 | undefined) => await runWithServerHttpBaseUrl(ORIGIN, () => executor.execute(
+            SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId: other.id, message: "hi" }, { surface: "agent", authority: "account_automation",
+                defaultSessionId: session.id, runtimeAccountId: session.ownerId, approvalProfileId: null, callerPermissionMode: "yolo",
+                causalPermissionAuthority: { kind: "admittedSessionInputV1", admittedPermissionCeiling: "yolo" }, sessionInputSource: { sourceSessionId: session.id, sourceTurnId: "turn", via: "action" },
+                actionCaller: { kind: "session", sessionId: session.id, starterDepth: 0, turnDepth: 0 },
+                ...(turn ? { actionRequestAttributionV1: turn } : {}),
+                actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [SESSION_MESSAGE_SEND_ACTION_ID_V1]: ["agent"] } }) }));
+        try {
+            const visited = await process.turnOf(await session.send(await session.visitor()));
+            expect(await tell(visited)).toMatchObject({ ok: false, errorCode: "permission_denied" });
+            expect(await tell(await process.ownTurn()), "a turn the Agent starts by itself").toMatchObject({ ok: false, errorCode: "permission_denied" });
+            expect(await waiting()).toEqual({ messages: 0, wake: false });
+            // The same call in the owner's turn gets past this refusal and reaches the Home.
+            expect(await tell(await process.turnOf(await session.send(session.person)))).toMatchObject({ ok: true });
+        } finally { uninstall(); await session.home.close(); }
     });
 
     it("ends the visitors' credentials when the owner's key stops being an Embed's", async () => {
