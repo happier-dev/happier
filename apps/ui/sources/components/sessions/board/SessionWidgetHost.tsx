@@ -39,6 +39,7 @@ import { WidgetSurface } from '@/components/widgets/surface/WidgetSurface';
 import { useSessionWidgetSurface, useWidgetInputsEditor } from '@/components/widgets/surface/useWidgetInputsEditor';
 import { readSessionWidgetProvidedContext } from '@/components/widgets/surface/sessionWidgetContext';
 import { useWidgetDefinitionFlows, type WidgetDefinitionSessionItem } from '@/components/widgets/definitions/useWidgetDefinitionFlows';
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { runWidgetDefinitionCommand } from '@/components/widgets/definitions/widgetDefinitionCommands';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { WidgetSnapshotCaptureContext } from '@/components/widgets/definitions/widgetSnapshotCapture';
@@ -548,7 +549,7 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
             void runWidgetDefinitionCommand('widgets.item.size.set', {
                 ref: { surface: boardSurface.scope, instanceId: widgetInstance.id }, size,
             }, boardSurface.scope).then(outcome => {
-                if (outcome.kind === 'refused') publishPresentationNotice({
+                if (outcome.kind === 'refused' && !isActionApprovalDeclinedErrorCode(outcome.errorCode)) publishPresentationNotice({
                     key: `${props.sessionId}:${widgetInstance.id}:size`, severity: 'error', message: t('widgetAdd.saveFailed'),
                 });
                 if (outcome.kind === 'approvalPending') publishPresentationNotice({

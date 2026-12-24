@@ -9,8 +9,6 @@ import { projectLegacySessionAccessCapabilitiesV1} from '@happier-dev/protocol/s
 import { tryWriteServerEnabledBitInPlace} from '@happier-dev/protocol/features/serverEnabledBit';
 import { AccountProfileSchema} from '@happier-dev/protocol/account/profile';
 import { DaemonPluginUiArtifactBytesReadResponseSchema, DaemonPluginUiTargetedContributionsReadResponseSchema, PluginProjectionV2Schema, type PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { decodePlainArtifactStoredContent} from '@happier-dev/protocol/storage/artifactStoredContent';
-import { StoredApprovalRequestSchema} from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { computePluginUiArtifactFileSetSha256DigestV1, computePluginUiArtifactSha256DigestV1, deriveGeneratedHostedWebAssetPolicyV1, normalizePluginUiInlineSurfaceBindingV1 } from '@happier-dev/protocol/plugins/ui';
 import { projectPluginHostedWebArtifactEntryV1 } from '@happier-dev/protocol/plugins/contributions/ui';
@@ -27,7 +25,8 @@ import { createTestMessageChannel } from '@/dev/testkit/mocks/messageChannel';
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { createMachineFixture, createPlainMachineRowFixture, createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
+import { createAnsweredMachineFixture, createMachineFixture, createPlainMachineRowFixture, createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
@@ -99,8 +98,6 @@ const state = vi.hoisted(() => ({
     deferredProjection: null as Promise<unknown> | null,
     sessionResponses: {} as Record<string, Promise<Response>>,
     sessionRequests: [] as Array<{ method: string; path: string; parts?: unknown }>,
-    approvalWriteMode: 'none' as 'none' | 'refused' | 'created',
-    approvalWriteBody: null as unknown,
     requiredApprovalPolicy: null as ReturnType<typeof normalizeActionsSettingsV1> | null,
     artifactReads: 0,
     hostedArtifact: false,
@@ -314,6 +311,9 @@ const sessionContextRequest = (sessionId: string) => ({
     method: 'POST', path: '/v2/sessions/read-batch',
     parts: expect.objectContaining({ sessionIds: [sessionId], includeSnapshot: true, includeTurns: false, includeMessages: false }),
 });
+
+/** A cold bound Session is read once for the widget's context and once for the row that names it. */
+const coldSessionRequests = (sessionId: string) => [sessionContextRequest(sessionId), sessionContextRequest(sessionId)];
 
 function publicAuthoringProjection() {
     const manifest = readCanonicalPluginManifest(publicAuthoringManifest);
@@ -577,8 +577,6 @@ describe('SessionWidgetHost installed surface placements', () => {
         state.deferredProjection = null;
         state.sessionResponses = {};
         state.sessionRequests = [];
-        state.approvalWriteMode = 'none';
-        state.approvalWriteBody = null;
         state.requiredApprovalPolicy = null;
         state.artifactReads = 0;
         state.projectionRequests = [];
@@ -617,14 +615,6 @@ describe('SessionWidgetHost installed surface placements', () => {
             if (path === '/v2/account/settings' && state.requiredApprovalPolicy) return Response.json({
                 content: { t: 'plain', v: { actionsSettingsV1: state.requiredApprovalPolicy } }, version: 2,
             });
-            if (path === '/v1/artifacts' && init?.method === 'POST' && state.approvalWriteMode !== 'none') {
-                const payload: unknown = typeof init.body === 'string' ? JSON.parse(init.body) : null;
-                state.approvalWriteBody = payload;
-                if (state.approvalWriteMode === 'refused') return Response.json({ error: 'forbidden' }, { status: 403 });
-                if (!payload || typeof payload !== 'object') throw new Error('Expected Artifact creation payload');
-                return Response.json({ ...payload, ownerAccountId: 'viewer', access: 'owner', encryptionMode: 'plain',
-                    headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
-            }
             if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
             // Dynamic Widget options discover their consuming descriptor
             // through the real Board port; this Home has an empty Board.
@@ -799,44 +789,38 @@ describe('SessionWidgetHost installed surface placements', () => {
     });
 
     it.each([
-        { mode: 'refused' as const, severity: 'error' as const },
-        { mode: 'created' as const, severity: 'info' as const },
-    ])('reports a $mode size approval without changing the retained Board rectangle', async ({ mode, severity }) => {
+        // The person says yes but the Board refuses the write (this fixture answers none).
+        { decision: 'allowed', confirmed: true, notice: { key: 'session-1:widget-1:size', severity: 'error' } },
+        { decision: 'declined', confirmed: false, notice: null },
+    ])('keeps the Board rectangle after a $decision size confirmation that writes nothing', async ({ confirmed, notice }) => {
         const previous = JSON.stringify(item);
-        // This scenario requires durable Inbox approval, rather than the default
-        // present-user confirmation. Seed that exact Account policy at both
-        // its persisted HTTP boundary and its current Settings projection.
-        state.approvalWriteMode = mode;
+        // The Account asks before this Action, so the person's own control confirms in place.
+        // Seed that policy at its persisted HTTP boundary and its current Settings projection.
         state.requiredApprovalPolicy = normalizeActionsSettingsV1({ v: 1,
             actions: { 'widgets.item.size.set': { approvalRequiredSurfaces: ['ui'] } },
         });
         storage.getState().applySettingsForScope({ serverId: state.serverId, accountId: 'viewer' }, {
             ...storage.getState().settings, actionsSettingsV1: state.requiredApprovalPolicy,
         }, 2);
+        const confirmation = holdNativeConfirmation();
         const screen = await renderPlacement({ host: 'details', density: 'full',
             width: 'medium', onResize: () => {} });
         await screen.pressByTestIdAsync('widget-actions');
         await screen.pressByTestIdAsync('widget.size.large');
-        // The native Board's shared approval owner runs for real. Only its HTTP
-        // Artifact write is refused or accepted; neither outcome mutates the Board.
+        await vi.waitFor(async () => {
+            await flushHookEffects();
+            expect(confirmation.presented).toHaveLength(1);
+        });
+        expect(screen.findByTestId('widget.size.large')?.props.disabled).toBe(true);
+        await act(async () => { confirmation.settle(confirmed); });
         await vi.waitFor(async () => {
             // Let each asynchronous settlement commit before inspecting the
             // menu, rather than holding React's batch open during the wait.
             await flushHookEffects();
             expect(screen.findByTestId('widget.size.large')?.props.disabled).toBe(false);
         });
-        const payload = state.approvalWriteBody;
-        if (!payload || typeof payload !== 'object' || !('body' in payload) || typeof payload.body !== 'string')
-            throw new Error('Expected encoded approval Artifact');
-        const content: unknown = decodePlainArtifactStoredContent(payload.body);
-        if (!content || typeof content !== 'object' || !('body' in content) || typeof content.body !== 'string')
-            throw new Error('Expected approval request body');
-        const request = StoredApprovalRequestSchema.parse(JSON.parse(content.body));
-        expect(request).toMatchObject({ actionId: 'widgets.item.size.set', actionArgs: {
-            ref: { surface: { serverId: state.serverId, accountId: 'viewer', owner: { kind: 'sessionBoard', sessionId: 'session-1' } },
-                instanceId: 'widget-1' }, size: 'large',
-        } });
-        expect(readPresentationNotice()).toMatchObject({ key: 'session-1:widget-1:size', severity });
+        if (notice) expect(readPresentationNotice()).toMatchObject(notice);
+        else expect(readPresentationNotice()).toBeNull();
         expect(JSON.stringify(item)).toBe(previous);
         expect(screen.findByTestId('widget.size.medium')?.props.accessibilityState?.checked).toBe(true);
     });
@@ -1270,7 +1254,7 @@ describe('SessionWidgetHost installed surface placements', () => {
             metadata: { ...createSessionFixture().metadata!, machineId: 'machine-2' } });
         state.httpSessions[boundSession.id] = boundSession;
         storage.getState().applySessions([boundSession]);
-        const boundMachine = createMachineFixture({ id: 'machine-2', activeAt: Date.now() });
+        const boundMachine = createAnsweredMachineFixture({ id: 'machine-2', activeAt: Date.now(), daemonState: pluginArtifactTransferDaemonState });
         storage.setState(current => ({ machines: { ...current.machines, [boundMachine.id]: boundMachine },
             machineListByServerId: { ...current.machineListByServerId,
                 [state.serverId]: [...(current.machineListByServerId[state.serverId] ?? []), boundMachine] } }));
@@ -1431,7 +1415,7 @@ describe('SessionWidgetHost installed surface placements', () => {
         expect(codes).toContain('widget_session_hydrating');
         expect(codes).not.toContain('session_board_renderer_missing');
         expect(codes).not.toContain('widget_session_unavailable');
-        await vi.waitFor(() => expect(state.sessionRequests).toEqual([sessionContextRequest(session.id)]));
+        await vi.waitFor(() => expect(state.sessionRequests).toEqual(coldSessionRequests(session.id)));
         await act(async () => {
             settleSession?.(Response.json({ session: sessionHttpRecord(session) }));
         });
@@ -1444,7 +1428,7 @@ describe('SessionWidgetHost installed surface placements', () => {
                 .toMatchObject({ activeBodies: 1, sessionPresent: true });
         });
         expect(storage.getState().sessions[session.id]?.serverId).toBe(state.serverId);
-        expect(state.sessionRequests).toEqual([sessionContextRequest(session.id)]);
+        expect(state.sessionRequests).toEqual(coldSessionRequests(session.id));
     });
 
     it.each([
@@ -1457,7 +1441,7 @@ describe('SessionWidgetHost installed surface placements', () => {
         const screen = await renderPlacement({ host: 'details', density: 'full' });
         await vi.waitFor(async () => {
             await flushHookEffects();
-            expect(state.sessionRequests).toEqual([sessionContextRequest(sessionId)]);
+            expect(state.sessionRequests).toEqual(coldSessionRequests(sessionId));
             expect(screen.findByTestId(`widget-state-diagnostic-${reasonCode}`)).not.toBeNull();
         });
         expect(state.activeMountKeys.size).toBe(0);
