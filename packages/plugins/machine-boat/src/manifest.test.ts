@@ -1,12 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createHash } from 'node:crypto';
 import type { PluginAccountApi, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { ActionHandler } from '@happier-dev/plugin-sdk/actions';
 import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { executeManagedMachineAcquire } from '@happier-dev/cli-common/machines/managed';
 import { defineMachineProvisionerReconciliationSchemas, MachineProvisionerCheckResultV1Schema,
-  MachineProvisionerObservationV1Schema, MachineProvisionerOptionsResultV1Schema, MachineProvisionerPowerResultV1Schema } from '@happier-dev/plugin-sdk/machine-provisioners';
+  MachineProvisionerNativeExecResultV1Schema, MachineProvisionerObservationV1Schema, MachineProvisionerOptionsResultV1Schema, MachineProvisionerPowerResultV1Schema } from '@happier-dev/plugin-sdk/machine-provisioners';
 import * as exports from './index.js';
 import { PLUGIN, PLUGIN_MANIFEST, ROLE_SCHEMAS, prepareStoredSchemas } from './manifest.js';
 import { BoatLaunchV1Schema, BoatNativeOperationV1Schema, BoatResourceV1Schema } from './machine/schemas.js';
@@ -17,7 +16,7 @@ const DESTROY_RESULT_SCHEMA = defineMachineProvisionerReconciliationSchemas({
   nativeOperation: BoatNativeOperationV1Schema,
 }).destroyResult;
 
-async function activated(loseAcquireReply = false, snapshotCount = 0, createdSandbox: unknown = { id: 'bx_23456789', state: 'provisioning' }, createFailure?: { status: number; code: string }, observedState = 'ready', observedFacts: Readonly<Record<string, unknown>> = {}, scannedHostKey = 'ssh-ed25519 AAAAboat') {
+async function activated(loseAcquireReply = false, snapshotCount = 0, createdSandbox: unknown = { id: 'bx_23456789', state: 'provisioning' }, createFailure?: { status: number; code: string }, observedState = 'ready', observedFacts: Readonly<Record<string, unknown>> = {}) {
   const handlers = new Map<string, ActionHandler>();
   await exports.PLUGIN.activateAccount({ actions: { register(id: string, handler: ActionHandler) { handlers.set(id, handler); return { dispose() {} }; } },
     connectedAccounts: { register() { return { dispose() {} }; } },
@@ -38,15 +37,12 @@ async function activated(loseAcquireReply = false, snapshotCount = 0, createdSan
         : path.endsWith('/sandboxes/bx_23456789') && request.method === 'DELETE' ? { ok: true, type: 'sandbox.deleting', operation: { id: 'bdop_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', kind: 'sandbox', targetId: 'bx_23456789', reason: 'explicit', status: 'pending', attemptCount: 0, requestedAt: '2026-10-12T00:00:00Z', completedAt: null } }
         : path.endsWith('/sandboxes') && request.method === 'GET' ? { ok: true, type: 'sandbox.list', sandboxes: snapshotCount || loseAcquireReply && new URL(request.url).searchParams.has('label') ? [{ id: 'bx_23456789', name: 'Source', state: 'ready' }] : [] }
         : path.endsWith('/limits') ? { ok: true, type: 'limits.info', sandboxPlanKey: 'box_100', sandboxPlanDollars: 100, canStart: true, activeSandboxes: 0, maxActiveSandboxes: 100, billingStatus: 'active' }
-        : path.endsWith('/sshkey') ? { ok: true, type: 'ssh_key.configured', success: true, machineIp: '203.0.113.8', sshEndpoint: '203.0.113.8:22', sshUser: 'user', hostKey: 'ssh-ed25519 AAAAboat' }
+        : path.endsWith('/commands') ? { ok: true, type: 'command.finished', success: true, exitCode: 0, signal: null, stdout: 'done', stderr: '', stdoutTruncated: false, stderrTruncated: false, timedOut: false }
         : path.endsWith('/sandboxes') && request.method === 'POST' ? { ok: true, type: 'sandbox.created', status: 'provisioning', ttlSeconds: null, sandbox: createdSandbox }
         : { ok: true, type: 'sandbox.info', sandbox: { id: 'bx_23456789', state: observedState, ...observedFacts } };
       return { status: request.method === 'DELETE' || request.method === 'POST' && path.endsWith('/sandboxes') ? 202 : 200, finalUrl: request.url, headers: {}, body: new TextEncoder().encode(JSON.stringify(value)) };
     } },
-    exec: { systemTools: { resolve: async () => ({ executable: { kind: 'systemTool', id: 'ssh-keyscan' } }) }, run: async () => ({
-      termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } },
-      stdout: new TextEncoder().encode(`203.0.113.8 ${scannedHostKey}\n`), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false,
-    }) },
+    machineProvisioners: { waitForNativeObservation: async () => { observedState = 'archived'; } },
   } } as unknown as PluginInvocationContext;
   return { handlers, context, requests };
 }
@@ -100,14 +96,9 @@ describe('Boat machine provisioner contract', () => {
       expect(await host.invokeAction('inspect', { resource: { sandboxId: 'bx_23456789' } })).toMatchObject({
         power: 'running', nativeExpiry: observed.nativeExpiry, deletionNotices: [],
       });
-      const carrier = await host.invokeAction('bootstrap', { resource: { sandboxId: 'bx_23456789' },
-        bootstrapPublicKey: 'ssh-ed25519 AAAApublic', credentialRef: { kind: 'shared_resource', resourceId: 'bootstrap-key' },
-      });
-      expect(carrier).toMatchObject({ kind: 'ssh', address: '203.0.113.8', hostKeyEvidence: { hostKey: '203.0.113.8 ssh-ed25519 AAAAboat' } });
-      expect(carrier).not.toHaveProperty('trustedHostKey');
     } finally { await host.dispose(); }
   });
-  it('declares SSH-only browser availability and rejects through shared admission before any allocation or probe', async () => {
+  it('declares that a browser cannot reach Boat and rejects through shared admission before any allocation or probe', async () => {
     const parsed = parsePluginManifest(PLUGIN_MANIFEST);
     if (!parsed.ok) throw new Error('Expected a valid Boat manifest');
     const descriptor = parsed.manifest.contributes.machineProvisioners[0];
@@ -120,31 +111,31 @@ describe('Boat machine provisioner contract', () => {
     })).rejects.toMatchObject({ code: 'provider_unavailable' });
     expect({ admissions, allocations }).toEqual({ admissions: 0, allocations: 0 });
   });
-  it('prepares vendor-reported SSH evidence without a scanner and leaves TOFU to the host', async () => {
+  it('runs the guest through Boat itself, for a device and for a Home alike', async () => {
+    expect(PLUGIN_MANIFEST.contributes.machineProvisioners[0]).toMatchObject({ enrollmentRole: 'server',
+      bootstrapTransport: { kind: 'native', exec: 'exec', putFile: 'put-file' } });
     const runtime = await activated();
-    const host = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: PLUGIN,
-      services: { http: createPluginHttpFixture({ request: request => runtime.context.services.http.request(request) }) },
-    });
-    try {
-      const scan = vi.spyOn(runtime.context.services.exec, 'run');
-      const carrier = await host.invokeAction('bootstrap', { resource: { sandboxId: 'bx_23456789' },
-        bootstrapPublicKey: 'ssh-ed25519 AAAApublic', credentialRef: { kind: 'shared_resource', resourceId: 'bootstrap-key' },
-      });
-      expect(carrier).toMatchObject({ kind: 'ssh', address: '203.0.113.8', user: 'user', port: 22,
-        hostKeyEvidence: { hostKey: '203.0.113.8 ssh-ed25519 AAAAboat',
-          fingerprint: `SHA256:${createHash('sha256').update(Buffer.from('AAAAboat', 'base64')).digest('base64').replace(/=+$/u, '')}` },
-        credentialRef: { kind: 'shared_resource', resourceId: 'bootstrap-key' },
-      });
-      expect(carrier).not.toHaveProperty('trustedHostKey');
-      expect(scan).not.toHaveBeenCalled();
-      expect(runtime.requests.filter(request => request.method === 'POST')).toHaveLength(1);
-    } finally { await host.dispose(); }
+    const resource = { sandboxId: 'bx_23456789' };
+    // Without a process start of its own: Happier runs as a service, which Boat starts again with the sandbox.
+    expect(await runtime.handlers.get('bootstrap')!({ resource }, runtime.context)).toEqual({ kind: 'native',
+      transport: { contributionRef: { pluginId: 'happier.machine.boat', localId: 'boat' }, schemaVersion: 1 } });
+    expect(MachineProvisionerNativeExecResultV1Schema.parse(await runtime.handlers.get('exec')!({ resource,
+      argv: ['sh', '-c', "printf '%s' \"$1\"", 'sh', 'two words'], inputBase64: 'c2VjcmV0', timeoutMs: 90_000 }, runtime.context))).toEqual({
+      termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } },
+      stdoutBase64: 'ZG9uZQ==', stderrBase64: '', stdoutTruncated: false, stderrTruncated: false });
+    expect(await runtime.handlers.get('put-file')!({ resource, guestPath: '/home/user/a file', bytesBase64: 'Ynl0ZXM=' }, runtime.context))
+      .toEqual({ kind: 'confirmed' });
+    const sent = runtime.requests.filter(request => request.method === 'POST')
+      .map(request => ({ path: new URL(request.url).pathname, body: JSON.parse(new TextDecoder().decode(request.body)) }));
+    expect(sent.map(({ path }) => path)).toEqual(Array(2).fill('/api/v1/sandboxes/bx_23456789/commands'));
+    expect(sent.map(({ body }) => body)).toMatchObject([{ stdin: 'c2VjcmV0', timeoutSeconds: 90 }, { stdin: 'Ynl0ZXM=' }]);
+    // Boat keeps every command for a day, but not its stdin.
+    expect(sent.map(({ body }) => body.command).join()).not.toMatch(/c2VjcmV0|Ynl0ZXM/);
   });
-  it('refuses a changed scanned host key instead of silently accepting the vendor endpoint', async () => {
-    const runtime = await activated(false, 0, undefined, undefined, 'ready', {}, 'ssh-ed25519 AAAAnext');
-    await expect(runtime.handlers.get('bootstrap')!({ resource: { sandboxId: 'bx_23456789' },
-      bootstrapPublicKey: 'ssh-ed25519 AAAApublic', credentialRef: { kind: 'shared_resource', resourceId: 'bootstrap-key' },
-    }, runtime.context)).rejects.toThrow('native_ssh_host_key_mismatch');
+  it('reports a stop only once Boat has saved the disk and stopped', async () => {
+    const runtime = await activated(false, 0, undefined, undefined, 'archiving');
+    expect(await runtime.handlers.get('power')!({ resource: { sandboxId: 'bx_23456789' }, intent: 'stop' }, runtime.context))
+      .toEqual({ kind: 'confirmed' });
     expect(runtime.requests.filter(request => request.method === 'POST')).toHaveLength(1);
   });
   it.each([
@@ -152,8 +143,7 @@ describe('Boat machine provisioner contract', () => {
     { state: 'unrecognized-state', availability: 'unavailable' },
   ])('settles native $state without reporting an unknown state as failed', async ({ state, availability }) => {
     const runtime = await activated(false, 0, undefined, undefined, state);
-    const input = { resource: { sandboxId: 'bx_23456789' }, bootstrapPublicKey: 'ssh-ed25519 AAAApublic',
-      credentialRef: { kind: 'shared_resource', resourceId: 'key' } };
+    const input = { resource: { sandboxId: 'bx_23456789' } };
     await expect(runtime.handlers.get('bootstrap')!(input, runtime.context)).rejects.toMatchObject({ code: 'native_resource_unavailable' });
     const observed = MachineProvisionerObservationV1Schema.parse(await runtime.handlers.get('inspect')!(input, runtime.context));
     expect(observed).toMatchObject({ availability });
@@ -197,8 +187,7 @@ describe('Boat machine provisioner contract', () => {
       const input = role === 'check' || role === 'options' ? {}
         : role === 'reconcile' ? { nativeOperation: { kind: 'acquire', idempotencyKey: 'managed-retained', sandboxId: resource.sandboxId } }
         : role === 'power' ? { resource, intent: 'stop' }
-        : role === 'bootstrap' ? { resource, bootstrapPublicKey: 'ssh-ed25519 AAAApublic',
-          credentialRef: { kind: 'shared_resource', resourceId: 'retained-key' } } : { resource };
+        : { resource };
       if (role === 'bootstrap' || role === 'options') {
         await expect(runtime.handlers.get(role)!(input, context)).rejects.toMatchObject({ name: 'PluginError',
           code: 'native_request_failed', details: { nativeCause: { httpStatusClass: '4xx' } } });
@@ -318,20 +307,16 @@ describe('Boat machine provisioner contract', () => {
     expect(runtime.requests.every(request => request.method === 'GET')).toBe(true);
   });
 
-  it('retains acquire custody, reconciles readiness, and uses the shared SSH bootstrap helper', async () => {
+  it('retains acquire custody and observes readiness without exposing the key', async () => {
     const runtime = await activated();
     const acquire = ROLE_SCHEMAS.acquireResult.parse(await runtime.handlers.get('acquire')!({ managedId: 'managed-1', launch: { size: 'default', source: { kind: 'blank' } } }, runtime.context));
     expect(acquire).toMatchObject({ kind: 'bound', resource: { value: { sandboxId: 'bx_23456789' } } });
     expect(await runtime.handlers.get('inspect')!({ resource: { sandboxId: 'bx_23456789' } }, runtime.context)).toMatchObject({
       availability: 'present', power: 'running',
     });
-    expect(await runtime.handlers.get('bootstrap')!({ resource: { sandboxId: 'bx_23456789' }, bootstrapPublicKey: 'ssh-ed25519 AAAApublic',
-      credentialRef: { kind: 'shared_resource', resourceId: 'bootstrap-key' } }, runtime.context)).toMatchObject({
-      kind: 'ssh', address: '203.0.113.8', user: 'user', hostKeyEvidence: { hostKey: '203.0.113.8 ssh-ed25519 AAAAboat' },
-    });
-    expect(runtime.requests.map(request => new URL(request.url).pathname)).toEqual(expect.arrayContaining([
-      '/api/v1/sandboxes', '/api/v1/sandboxes/bx_23456789', '/api/v1/sandboxes/bx_23456789/sshkey',
-    ]));
+    expect(runtime.requests.map(request => new URL(request.url).pathname)).toEqual([
+      '/api/v1/sandboxes', '/api/v1/sandboxes/bx_23456789',
+    ]);
     expect(JSON.stringify(acquire)).not.toContain('captured-private');
   });
 

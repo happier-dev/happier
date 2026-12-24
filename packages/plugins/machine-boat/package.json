@@ -2,6 +2,7 @@
   "name": "@happier-dev/plugins-machine-boat",
   "version": "0.0.0",
   "private": true,
+  "happier": {"hostedMachineProvisioners":{"boat":{"networkAccess":"native-api","purpose":"cloud-api","credential":{"kind":"token"},"sizes":{"small":{"size":"small","source":{"kind":"blank"}},"standard":{"size":"default","source":{"kind":"blank"}},"large":{"size":"large","source":{"kind":"blank"}},"xlarge":{"size":"xlarge","source":{"kind":"blank"}}}}}},
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

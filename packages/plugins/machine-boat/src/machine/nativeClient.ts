@@ -1,12 +1,14 @@
-import { HOSTED_COMPUTE_SIZES, projectMachineProvisionerActionFailure } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { HOSTED_COMPUTE_SIZES, MANAGED_NATIVE_NO_MATCH_V1, projectMachineProvisionerActionFailure,
+  quoteMachineProvisionerShellArgument as quote } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { isPluginError } from '@happier-dev/plugin-sdk';
+import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import * as mini from 'zod/mini';
-import type { MachineProvisionerNativeCauseV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
+import type { MachineProvisionerNativeCauseV1, MachineProvisionerNativeExecResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import {
   BoatAcquireOperationV1Schema,
   BoatDeleteOperationV1Schema,
   BoatLaunchV1Schema,
   BoatNativeError,
-  BoatPublicKeySchema,
   BoatResourceV1Schema,
   isBoatAdmissionRefusalCode,
   parseBoatValue,
@@ -37,8 +39,9 @@ const sandboxesResponse = mini.object({ ...base, sandboxes: mini.array(sandbox),
 const recoveryResponse = mini.object({ ...base, sandboxes: mini.array(mini.object({ id: sandboxId })), pageInfo });
 const sandboxResponse = mini.object({ ...base, sandbox });
 const createResponse = mini.object({ ok: mini.literal(true), sandbox: mini.object({ id: sandboxId }) });
-const sshResponse = mini.object({ ...base, success: mini.literal(true), machineIp: mini.nullable(text()),
-  sshEndpoint: mini.optional(mini.nullable(text())), sshUser: mini.literal('user'), hostKey: text() });
+const commandResponse = mini.object({ ok: mini.literal(true), exitCode: mini.nullable(mini.number().check(mini.int())),
+  signal: mini.optional(mini.nullable(text())), stdout: mini.string(), stderr: mini.string(),
+  stdoutTruncated: mini.optional(mini.boolean()), stderrTruncated: mini.optional(mini.boolean()), timedOut: mini.optional(mini.boolean()) });
 const deletionOperation = mini.object({
   id: mini.string().check(mini.regex(/^bdop_[a-f0-9]{32}$/)), kind: mini.literal('sandbox'), targetId: sandboxId,
   status: mini.enum(['pending', 'processing', 'blocked', 'completed']),
@@ -74,6 +77,8 @@ const XLARGE: BoatSize = { id: 'xlarge', ...HOSTED_COMPUTE_SIZES.xlarge, diskGb:
 // Use the two-hour window supported on trial and paid accounts. PATCH resets
 // the wall deadline. https://docs.boat.dev/long-running-tasks/auto-stop.md
 const AUTO_STOP_TTL_SECONDS = 2 * 60 * 60;
+// ExecRequest.timeoutSeconds: 1 to 600, and 30 when omitted.
+const COMMAND_TIMEOUT_MAX_SECONDS = 600;
 function endpoint(launch: BoatLaunchV1, managedId: string): { path: string; body: Readonly<Record<string, unknown>> } {
   // CreateSandboxRequest.labels and fork labels: https://docs.boat.dev/openapi/boat-v1.yaml
   const common = { type: launch.size, snapshots: true, noEnv: true, ttlSeconds: AUTO_STOP_TTL_SECONDS,
@@ -87,14 +92,17 @@ export function createBoatNativeRequest(options: BoatNativeClientOptions = {}) {
   const transport = options.fetch ?? globalThis.fetch;
 
   async function request(path: string, init: RequestInit = {}): Promise<unknown> {
+    const method = init.method ?? 'GET';
     let response: Response;
     try {
       response = await transport(`${API_ORIGIN}${path}`, { ...init, redirect: 'error', signal: options.signal });
     } catch (error) {
+      // The host answers a 401 itself: Boat refused the request, so nothing was made or changed.
+      if (method !== 'GET' && isPluginError(error) && error.code === 'credential_unavailable') throw new BoatNativeError(error.code, undefined, 401);
       const transportFailure = (): never => {
           throw new BoatNativeError('native_transport_unavailable');
         };
-      return (init.method ?? 'GET') === 'GET' ? projectMachineProvisionerActionFailure(error, transportFailure) : transportFailure();
+      return method === 'GET' ? projectMachineProvisionerActionFailure(error, transportFailure) : transportFailure();
     }
     // The response class is observed at the HTTP boundary. Vendor bodies and
     // messages are never diagnostic carriers, including undecodable refusals.
@@ -207,7 +215,8 @@ export function createBoatNativeClient(options: BoatNativeClientOptions = {}) {
       }
       // List-sandboxes label/cursor, https://docs.boat.dev/openapi/boat-v1.yaml.
       // This is read-only even after the idempotency window. No match cannot
-      // disprove a submitted create; several matches cannot establish identity.
+      // disprove a submitted create, but the same Idempotency-Key returns that
+      // sandbox instead of a second one. Several matches cannot establish identity.
       const query = new URLSearchParams({ label: `happier-managed-id=${operation.idempotencyKey}` });
       let found: string | undefined;
       for (;;) {
@@ -221,7 +230,7 @@ export function createBoatNativeClient(options: BoatNativeClientOptions = {}) {
         query.set('cursor', response.pageInfo.nextCursor);
       }
       return found ? { kind: 'bound', resource: { sandboxId: found }, ready: false }
-        : { kind: 'unknown', code: 'native_identity_unavailable' };
+        : { kind: 'unknown', code: MANAGED_NATIVE_NO_MATCH_V1 };
     },
     async inspect(raw: BoatResourceV1) {
       const resource = BoatResourceV1Schema.parse(raw);
@@ -276,37 +285,57 @@ export function createBoatNativeClient(options: BoatNativeClientOptions = {}) {
         ...(deadlineAt === undefined || nativeExpiry < deadlineAt
           ? { renewAt: nativeExpiry - renewalLeadMs } : {}) };
     },
-    async bootstrap(raw: BoatResourceV1, publicKey: string) {
-      const resource = BoatResourceV1Schema.parse(raw);
-      const key = parseBoatValue(BoatPublicKeySchema, publicKey, 'native_ssh_key_invalid');
-      const observed = await this.inspect(resource);
-      if (observed.kind === 'pending') throw new BoatNativeError('native_not_ready');
+    /** A new or resumed sandbox takes commands once Boat reports it ready. */
+    async waitUntilRunning(raw: BoatResourceV1, wait: () => Promise<unknown>) {
+      let observed = await this.inspect(raw);
+      while (observed.kind === 'pending') { await wait(); observed = await this.inspect(raw); }
       if (observed.kind !== 'present' || observed.power !== 'running') throw new BoatNativeError('native_resource_unavailable');
-      const response = parseBoatValue(sshResponse, await request(`/sandboxes/${encodeURIComponent(resource.sandboxId)}/sshkey`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key }),
-      }));
-      if (!response.machineIp || !response.hostKey || response.sshUser !== 'user') throw new BoatNativeError('native_ssh_evidence_invalid');
-      let address = response.machineIp;
-      let port = 22;
-      if (response.sshEndpoint) {
-        const separator = response.sshEndpoint.lastIndexOf(':');
-        const candidatePort = Number(response.sshEndpoint.slice(separator + 1));
-        if (separator <= 0 || !Number.isInteger(candidatePort) || candidatePort < 1 || candidatePort > 65535) throw new BoatNativeError('native_ssh_evidence_invalid');
-        address = response.sshEndpoint.slice(0, separator);
-        port = candidatePort;
-      }
-      return { address, port, username: 'user' as const, hostKey: response.hostKey };
     },
-    async power(raw: BoatResourceV1, intent: 'stop' | 'resume' | 'start') {
+    /** One synchronous command as Boat's `user`, who has passwordless sudo. Input travels as stdin, never in the command.
+     * https://docs.boat.dev/api-reference/agent/execute-sandbox-command */
+    async exec(input: Readonly<{ resource: BoatResourceV1; argv: readonly string[]; inputBase64?: string; timeoutMs?: number | null }>): Promise<MachineProvisionerNativeExecResultV1> {
+      const resource = BoatResourceV1Schema.parse(input.resource);
+      const command = input.argv.map(quote).join(' ');
+      const result = parseBoatValue(commandResponse, await request(`/sandboxes/${encodeURIComponent(resource.sandboxId)}/commands`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+          ...(input.inputBase64 === undefined ? { command } : { command: `base64 -d | ${command}`, stdin: input.inputBase64 }),
+          timeoutSeconds: input.timeoutMs == null ? COMMAND_TIMEOUT_MAX_SECONDS
+            : Math.max(1, Math.min(COMMAND_TIMEOUT_MAX_SECONDS, Math.ceil(input.timeoutMs / 1000))),
+        }),
+      }));
+      return {
+        termination: {
+          observed: result.exitCode !== null ? { kind: 'exit', exitCode: result.exitCode }
+            : result.signal ? { kind: 'signal', signal: result.signal }
+              : { kind: 'failed', diagnostic: { code: 'native_exec_unconfirmed', severity: 'error' } },
+          requestedBy: { kind: result.timedOut ? 'timeout' : 'none' },
+        },
+        stdoutBase64: encodeBase64(new TextEncoder().encode(result.stdout)), stderrBase64: encodeBase64(new TextEncoder().encode(result.stderr)),
+        stdoutTruncated: result.stdoutTruncated === true, stderrTruncated: result.stderrTruncated === true,
+      };
+    },
+    /** Boat's file API only reaches the user's home and /tmp, so files go in through a command's stdin. */
+    async putFile(input: Readonly<{ resource: BoatResourceV1; guestPath: string; bytesBase64: string; mode?: number }>) {
+      const result = await this.exec({ resource: input.resource, inputBase64: input.bytesBase64, argv: ['sh', '-c',
+        'umask 077; mkdir -p -- "$(dirname -- "$1")" && cat > "$1" && chmod "$2" -- "$1"', 'sh', input.guestPath, (input.mode ?? 0o600).toString(8)] });
+      const { observed } = result.termination;
+      return observed.kind === 'exit' && observed.exitCode === 0 ? { kind: 'confirmed' as const }
+        : { kind: 'unknown' as const, code: 'native_file_unconfirmed' };
+    },
+    async power(raw: BoatResourceV1, intent: 'stop' | 'resume' | 'start', wait: () => Promise<unknown>) {
       const resource = BoatResourceV1Schema.parse(raw);
       const nativeIntent = intent === 'start' ? 'resume' : intent;
       await request(`/sandboxes/${encodeURIComponent(resource.sandboxId)}/${nativeIntent}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         ...(nativeIntent === 'resume' ? { body: JSON.stringify({ ttlSeconds: AUTO_STOP_TTL_SECONDS }) } : {}),
       });
-      const observed = await this.inspect(resource);
-      return observed.kind === 'present' && observed.power === (nativeIntent === 'stop' ? 'stopped' : 'running')
-        ? { kind: 'confirmed' as const } : { kind: 'pending' as const };
+      // Boat answers before it is done: a stop saves the disk first, a resume starts the machine again.
+      for (;;) {
+        const observed = await this.inspect(resource);
+        if (observed.kind !== 'present' && observed.kind !== 'pending') return { kind: 'pending' as const };
+        if (observed.power === (nativeIntent === 'stop' ? 'stopped' : 'running')) return { kind: 'confirmed' as const };
+        await wait();
+      }
     },
     async destroy(input: Readonly<{ resource: BoatResourceV1 }>) {
       const resource = BoatResourceV1Schema.parse(input.resource);

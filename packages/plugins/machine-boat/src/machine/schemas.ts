@@ -91,5 +91,3 @@ export function parseBoatValue<T>(schema: { safeParse(value: unknown): { success
   if (!parsed.success) throw new BoatNativeError(code);
   return parsed.data;
 }
-
-export const BoatPublicKeySchema = mini.string().check(mini.regex(/^(?:ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)) [A-Za-z0-9+/]+={0,2}(?: [^\r\n]+)?$/));

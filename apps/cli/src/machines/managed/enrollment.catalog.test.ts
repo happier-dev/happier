@@ -62,7 +62,7 @@ type Fixture = Readonly<{
 // from the provider producers. They do not reproduce production default selection.
 const fixtures: readonly Fixture[] = [
   { key: 'happier.machine.agent37/agent37', declaredRole: 'sandbox', identity: sandbox, carrier: 'native' },
-  { key: 'happier.machine.boat/boat', declaredRole: 'server', identity: dedicated, carrier: 'ssh' },
+  { key: 'happier.machine.boat/boat', declaredRole: 'server', identity: dedicated, carrier: 'native' },
   { key: 'happier.machine.coder/coder', declaredRole: 'server', identity: dedicated, carrier: 'native' },
   { key: 'happier.machine.crabbox/crabbox-coordinator', declaredRole: 'server', identity: dedicated, carrier: 'ssh' },
   { key: 'happier.machine.crabbox/crabbox', declaredRole: 'sandbox', identity: sandbox, carrier: 'ssh' },

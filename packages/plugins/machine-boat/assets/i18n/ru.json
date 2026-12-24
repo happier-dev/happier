@@ -39,6 +39,5 @@
   "plugins.machineBoat.text.selectTheAccountOrOrganizationThatShould": "Выберите в [панели управления Boat] аккаунт или организацию, которым должны принадлежать песочницы.",
   "plugins.machineBoat.text.createAnApiKeyWithSandboxCreate": "Создайте ключ API с sandbox.create, sandbox.read, sandbox.update, sandbox.stop, sandbox.resume, sandbox.fork, sandbox.delete (или sandbox.delete-own для песочниц, созданных этим ключом), ssh, exec, file.write, snapshot.read, snapshot.write и account.read.",
   "plugins.machineBoat.text.ensureTheKeyCanAccessTheSelected": "Убедитесь, что у ключа есть доступ к выбранным исходным песочницам и снимкам. У старых ключей ci может не быть resume или ssh; отдельно проверьте account.read. Скопируйте ключ и вставьте его сюда.",
-  "plugins.machineBoat.text.newBoatApiKeysStartWithBoat": "Новые ключи API Boat начинаются с boat_. Существующие ключи box_ тоже поддерживаются.",
-  "plugins.machineBoat.text.happierWillConfigureSshVerifyTheHost": "Happier настроит SSH, проверит ключ хоста и установит обычную службу демона."
+  "plugins.machineBoat.text.newBoatApiKeysStartWithBoat": "Новые ключи API Boat начинаются с boat_. Существующие ключи box_ тоже поддерживаются."
 }

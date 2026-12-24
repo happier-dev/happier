@@ -5,6 +5,7 @@ import { MachineProvisionerCheckResultV1Schema, MachineProvisionerDestroyResultV
 import { PLUGIN, PLUGIN_MANIFEST, ROLE_SCHEMAS } from './manifest.js';
 import { connectedAccountRuntime } from './account.js';
 import { BoatLaunchV1Schema, boatSetupMessage } from './machine/schemas.js';
+import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { ConnectedAccountReadContext } from '@happier-dev/plugin-sdk/connected-accounts';
 
 // Boat OpenAPI 3.1, fetched 2026-11-05: https://docs.boat.dev/openapi/boat-v1.yaml.
@@ -41,7 +42,8 @@ async function fixture(options: { trial?: boolean; permission?: string; health?:
     return { status: refusal ? refusalStatus : method === 'POST' ? 202 : 200, finalUrl: request.url, headers: {},
       body: new TextEncoder().encode(JSON.stringify(value)) };
   } });
-  const host = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: PLUGIN, services: { http } });
+  const host = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: PLUGIN, services: { http,
+    machineProvisioners: { async waitForNativeObservation() { options.state = 'ready'; return true; } } as unknown as PluginInvocationContext['services']['machineProvisioners'] } });
   return { host, requests, http };
 }
 
@@ -128,12 +130,12 @@ describe('Boat documented contract gaps', () => {
       } finally { await host.dispose(); }
     });
 
-  it.each([0, 2])('keeps %i label matches indeterminate instead of guessing or creating', async matches => {
+  it.each([[0, 'native_no_match'], [2, 'native_identity_ambiguous']] as const)('keeps %i label matches indeterminate instead of guessing or creating', async (matches, reason) => {
     const { host, requests } = await fixture({ matches });
     try {
       const result = await host.invokeAction('reconcile', { correlation: { managedId: 'managed-gaps', requestId: 'original',
         launch: { size: 'small', source: { kind: 'blank' } } } });
-      expect(ROLE_SCHEMAS.acquireResult.parse(result)).toMatchObject({ kind: 'unknown', recovery: { reference: 'managed-gaps' } });
+      expect(ROLE_SCHEMAS.acquireResult.parse(result)).toMatchObject({ kind: 'unknown', recovery: { reference: 'managed-gaps', reason } });
       expect(requests).toEqual([expect.objectContaining({ method: 'GET', label: 'happier-managed-id=managed-gaps' })]);
     } finally { await host.dispose(); }
   });
@@ -158,13 +160,12 @@ describe('Boat documented contract gaps', () => {
     } finally { await host.dispose(); }
   });
 
-  it('keeps init in the creating path and refuses bootstrap until ready', async () => {
+  it('keeps init in the creating path and hands the guest over once it is ready', async () => {
     const { host, requests } = await fixture({ state: 'init' });
     try {
       expect(MachineProvisionerObservationV1Schema.parse(await host.invokeAction('inspect', { resource: { sandboxId: 'bx_23456789' } })))
         .toMatchObject({ availability: 'present', power: 'unknown', reason: 'native_resource_creating' });
-      await expect(host.invokeAction('bootstrap', { resource: { sandboxId: 'bx_23456789' }, bootstrapPublicKey: 'ssh-ed25519 AAAApublic' }))
-        .rejects.toMatchObject({ code: 'native_not_ready' });
+      expect(await host.invokeAction('bootstrap', { resource: { sandboxId: 'bx_23456789' } })).toMatchObject({ kind: 'native' });
       expect(requests.every(request => request.method === 'GET')).toBe(true);
     } finally { await host.dispose(); }
   });
@@ -174,7 +175,7 @@ describe('Boat documented contract gaps', () => {
     try {
       expect(MachineProvisionerObservationV1Schema.parse(await host.invokeAction('inspect', { resource: { sandboxId: 'bx_23456789' } })))
         .toMatchObject({ availability: 'unavailable', power: 'unknown', reason: 'native_resource_degraded' });
-      await expect(host.invokeAction('bootstrap', { resource: { sandboxId: 'bx_23456789' }, bootstrapPublicKey: 'ssh-ed25519 AAAApublic' }))
+      await expect(host.invokeAction('bootstrap', { resource: { sandboxId: 'bx_23456789' } }))
         .rejects.toMatchObject({ code: 'native_resource_unavailable' });
       expect(requests.every(request => request.method === 'GET')).toBe(true);
     } finally { await host.dispose(); }
@@ -247,7 +248,6 @@ describe('Boat documented contract gaps', () => {
       const { host } = await fixture({ permission: 'api_key_action_forbidden' });
       const resource = { sandboxId: 'bx_23456789' };
       const input = role === 'options' ? {} : role === 'acquire' ? { managedId: 'managed-gaps', launch: { size: 'small', source: { kind: 'blank' } } }
-        : role === 'bootstrap' ? { resource, bootstrapPublicKey: 'ssh-ed25519 AAAApublic' }
         : role === 'reconcile' ? { nativeOperation: { kind: 'acquire', idempotencyKey: 'managed-gaps' } }
         : role === 'power' ? { resource, intent: 'stop' } : { resource };
       try {

@@ -39,6 +39,5 @@
   "plugins.machineBoat.text.selectTheAccountOrOrganizationThatShould": "在 [Boat 儀表板]中選取要擁有這些沙盒的帳戶或組織。",
   "plugins.machineBoat.text.createAnApiKeyWithSandboxCreate": "建立具備下列權限的 API 金鑰：sandbox.create、sandbox.read、sandbox.update、sandbox.stop、sandbox.resume、sandbox.fork、sandbox.delete（若僅針對此金鑰建立的沙盒，則為 sandbox.delete-own）、ssh、exec、file.write、snapshot.read、snapshot.write 和 account.read。",
   "plugins.machineBoat.text.ensureTheKeyCanAccessTheSelected": "請確保金鑰可以存取所選的來源沙盒和快照。較舊的 ci 金鑰可能缺少 resume 或 ssh；請務必另外確認 account.read。複製金鑰並貼到這裡。",
-  "plugins.machineBoat.text.newBoatApiKeysStartWithBoat": "新的 Boat API 金鑰以 boat_ 開頭。現有的 box_ 金鑰也支援。",
-  "plugins.machineBoat.text.happierWillConfigureSshVerifyTheHost": "Happier 將設定 SSH、驗證主機金鑰，並安裝一般的常駐程式服務。"
+  "plugins.machineBoat.text.newBoatApiKeysStartWithBoat": "新的 Boat API 金鑰以 boat_ 開頭。現有的 box_ 金鑰也支援。"
 }

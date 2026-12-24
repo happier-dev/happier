@@ -115,7 +115,7 @@ it('does not create an unused-power operation from the real Home census before g
         launch: { provider: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
         resource: { contributionRef: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, value: {} },
         desired: 'start', retention: { kind: 'unused', afterMs: 3_600_000, effect: 'stop' }, wakeOnAcceptedMessage: true } });
-    const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+    const token = await auth.createToken(owner.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
     const credentials = { token, encryption: null };
     const serverUrl = 'https://retention-home.example';
     const app = createAuthenticatedTestApp({ authentication: 'real' });
@@ -246,9 +246,9 @@ it.each([
         localId: randomUUID(), targetMachineId: guest.id, requestedAction: { v: 1, kind: reconnected ? 'send_now' : 'enqueue' },
         content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'original queued input' } } } } as const;
     if (!reconnected) expect(await enqueuePendingMessage(input)).toMatchObject({ ok: true });
-    const token = await auth.createToken(custodian.id, undefined, { kind: 'account', authority: 'present_user' });
+    const token = await auth.createToken(custodian.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
     const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
-    const ownerToken = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+    const ownerToken = await auth.createToken(owner.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
     // Approval currentness uses fetch while managed requests use Axios. Serve
     // both transports from the same real Home instead of letting fetch escape
     // the injected Axios transport to a nonexistent fixture hostname.
@@ -494,7 +494,7 @@ it.each([
             const strangerKeys = nacl.sign.keyPair();
             const strangerDaemon = await db.machine.create({ data: { id: randomUUID(), accountId: stranger.id,
                 installationId: randomUUID(), installationPublicKey: strangerKeys.publicKey, metadata: 'fixture', active: true } });
-            const strangerToken = await auth.createToken(stranger.id, undefined, { kind: 'account', authority: 'present_user' });
+            const strangerToken = await auth.createToken(stranger.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
             expect(await readManagedMachinePolicyCensus({ homeId, controller: {
                 machineId: strangerDaemon.id, installationId: strangerDaemon.installationId!,
             }, custodianAccountId: stranger.id, privateKey: strangerKeys.secretKey, token: strangerToken, serverUrl }))
@@ -671,7 +671,7 @@ it('delivers a stored-credential finite CLI entry through real Home admission wi
             resource: { contributionRef: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, value: {} },
             enrolledMachineId: guest.id, desired: 'stop', retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true,
             observation: { observedAt: 1, availability: 'present', power: 'stopped', storage: 'retained' } } });
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
         await writeStoredCredentialsForServerId(configuration.activeServerId, { token, encryption: null });
         const credentials = await readStoredCredentialsForServerId(configuration.activeServerId);
         if (!credentials) throw new Error('Expected stored credentials');
@@ -741,6 +741,8 @@ it('settles Stop through the original Action receipt when the controller next ob
                     stopRequests++;
                     if (stopBehavior === 'refused') return response(404, { ok: false, code: 'not_found' });
                     state = stopBehavior === 'immediate' ? 'archived' : 'archiving';
+                    // The provider took the stop, but its answer got lost.
+                    if (stopBehavior === 'delayed') return response(502, { ok: false, code: 'internal_error' });
                     return response(200, { ok: true });
                 }
                 expect(path).toBe(`/api/v1/sandboxes/${sandboxId}`);
@@ -777,7 +779,7 @@ it('settles Stop through the original Action receipt when the controller next ob
             launch, resource: { contributionRef: provider, schemaVersion: 1, value: {} },
             observation: { availability: 'present', power: 'running', storage: 'retained', observedAt: 1 },
         } });
-        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const token = await auth.createToken(owner.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
         const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
         const app = createAuthenticatedTestApp({ authentication: 'real' });
         machinesRoutes(app);

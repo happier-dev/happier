@@ -1,4 +1,4 @@
-import { buildMachineProvisionerPreparationInstallScript, quoteMachineProvisionerShellArgument as quote } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { MANAGED_NATIVE_NO_MATCH_V1, buildMachineProvisionerPreparationInstallScript, quoteMachineProvisionerShellArgument as quote } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
 import * as mini from 'zod/mini';
 import { createManagedMachinePresetPreparationBuildInputV1Schema, defineMachineProvisionerPreparationSchemas, projectMachineProvisionerActionFailure } from '@happier-dev/plugin-sdk/machine-provisioners';
@@ -58,7 +58,7 @@ export function createBoatPreparationClient(request: typeof fetch, signal: Abort
     if (operation.sandboxId) return operation;
     const found = await native.reconcileAcquire({ kind: 'acquire', idempotencyKey: operation.managedId });
     if (found.kind === 'bound') return { ...operation, sandboxId: found.resource.sandboxId };
-    if (found.kind === 'unknown' && found.code === 'native_identity_unavailable') return operation;
+    if (found.kind === 'unknown' && found.code === MANAGED_NATIVE_NO_MATCH_V1) return operation;
     throw new BoatNativeError(found.kind === 'unknown' || found.kind === 'refused' ? found.code : 'boat_builder_identity_unconfirmed');
   }
   async function read(operation: Operation) {

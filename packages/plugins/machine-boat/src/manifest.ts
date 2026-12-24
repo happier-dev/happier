@@ -7,12 +7,13 @@ import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin
 import { projectMachineProvisionerActionFailure,
   defineMachineProvisionerReconciliationSchemas,
   defineMachineProvisionerSchemas,
-  computeSshHostKeyFingerprint,
   MachineProvisionerBootstrapCarrierV1Schema,
   MachineProvisionerCheckResultV1Schema,
+  MachineProvisionerNativeExecResultV1Schema,
   MachineProvisionerObservationV1Schema,
   MachineProvisionerOptionsResultV1Schema,
   MachineProvisionerPowerResultV1Schema,
+  MachineProvisionerPutFileResultV1Schema,
   MachineProvisionerRenewResultV1Schema,
   prepareMachineProvisionerStoredSchemas,
   observeMachineProvisionerNativeRead,
@@ -20,7 +21,6 @@ import { projectMachineProvisionerActionFailure,
   type MachineProvisionerOptionsResultV1,
   type MachineProvisionerNativeCauseV1,
 } from '@happier-dev/plugin-sdk/machine-provisioners';
-import type { resolveMachineProvisionerSshBootstrap } from '@happier-dev/plugin-sdk/machine-provisioners/ssh';
 import { ACCOUNT_ID, ACCOUNT_PURPOSE, BOAT_NATIVE_HTTP_METHODS, connectedAccountRuntime, connectedAccountPortableRuntime, nativeFetch } from './account.js';
 import { boatOAuthScopes } from './oauth.js';
 import { BOAT_STOPPED_STORAGE_NOTICE, createBoatNativeClient, type BoatSize } from './machine/nativeClient.js';
@@ -42,7 +42,7 @@ export const PLUGIN_ID = 'happier.machine.boat';
 export const PROVISIONER_ID = 'boat';
 const nativeSchemas = { launch: BoatLaunchV1Schema, resource: BoatResourceV1Schema, nativeOperation: BoatNativeOperationV1Schema };
 const reconciliation = defineMachineProvisionerReconciliationSchemas(nativeSchemas);
-export const ROLE_SCHEMAS = { ...defineMachineProvisionerSchemas(nativeSchemas), acquireResult: reconciliation.result };
+export const ROLE_SCHEMAS = { ...defineMachineProvisionerSchemas({ ...nativeSchemas, continueAcquire: true }), acquireResult: reconciliation.result };
 export const prepareStoredSchemas = () => prepareMachineProvisionerStoredSchemas(nativeSchemas);
 const contributionRef = { pluginId: PLUGIN_ID, localId: PROVISIONER_ID } as const;
 const resourceRef = <T>(value: T) => ({ contributionRef, schemaVersion: 1, value });
@@ -62,6 +62,7 @@ const defaults = { placementBindings: [], surfaces: ['ui', 'cli', 'plugin', 'age
 const runtime = (context: Parameters<typeof nativeFetch>[0]) => createBoatNativeClient({ fetch: nativeFetch(context), signal: context.signal });
 const preparationRuntime = (context: PluginAccountActionContext | PluginInvocationContext) => createBoatPreparationClient(nativeFetch(context), context.signal,
   () => context.services.machineProvisioners.waitForNativeObservation());
+const guestSetupLabel = { key: 'plugins.machineBoat.text.happierWillInstallItselfAndStartItsService', fallback: 'Happier will be installed in the sandbox and started as a service there.' } as const;
 const PRICE_SOURCE = 'https://docs.boat.dev/pricing';
 // Static rates verified against https://docs.boat.dev/pricing.md on 2026-10-30.
 // /limits supplies current entitlement, not a fresh observation of these rates.
@@ -97,10 +98,10 @@ export const MACHINE_PROVISIONER = {
   enrollmentRole: 'server',
   kindTitle: boatPresentationLabel('kind'), description: boatPresentationLabel('description'),
   launchSchema: BoatLaunchV1Schema.jsonSchema, resourceSchema: BoatResourceV1Schema.jsonSchema, resourceIdPath: 'sandboxId', resourceIdentityPath: 'sandboxId',
-  platforms: ['darwin', 'linux', 'win32'], prerequisites: [{ kind: 'systemTool', id: 'ssh-keyscan' }],
-  billing, retention, bootstrapCredential: { kind: 'ssh' },
+  platforms: ['darwin', 'linux', 'win32'], prerequisites: [],
+  billing, retention, bootstrapTransport: { kind: 'native', exec: 'exec', putFile: 'put-file' },
   actions: { check: 'check', options: 'options', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', power: 'power', destroy: 'destroy', renew: 'renew' },
-  reconciliation: { action: 'reconcile', nativeOperationSchema: BoatNativeOperationV1Schema.jsonSchema },
+  reconciliation: { action: 'reconcile', nativeOperationSchema: BoatNativeOperationV1Schema.jsonSchema, continueAcquire: true },
   preparation: { inputSchema: BoatPreparationInputSchema.jsonSchema, artifactSchema: BoatPreparedArtifactSchema.jsonSchema,
     nativeOperationSchema: BoatPreparationOperationSchema.jsonSchema, artifactLaunchPath: 'launch',
     actions: { build: 'prepare-build', inspect: 'prepare-inspect', destroy: 'prepare-destroy' } },
@@ -116,6 +117,8 @@ type BoatActionSchemas = {
   readonly options: readonly [typeof ROLE_SCHEMAS.checkInput, typeof MachineProvisionerOptionsResultV1Schema];
   readonly acquire: readonly [typeof ROLE_SCHEMAS.acquireInput, typeof ROLE_SCHEMAS.acquireResult];
   readonly bootstrap: readonly [typeof ROLE_SCHEMAS.bootstrapInput, typeof MachineProvisionerBootstrapCarrierV1Schema];
+  readonly exec: readonly [typeof ROLE_SCHEMAS.execInput, typeof MachineProvisionerNativeExecResultV1Schema];
+  readonly 'put-file': readonly [typeof ROLE_SCHEMAS.putFileInput, typeof MachineProvisionerPutFileResultV1Schema];
   readonly inspect: readonly [typeof ROLE_SCHEMAS.resourceInput, typeof MachineProvisionerObservationV1Schema];
   readonly renew: readonly [typeof ROLE_SCHEMAS.renewInput, typeof MachineProvisionerRenewResultV1Schema];
   readonly power: readonly [typeof ROLE_SCHEMAS.powerInput, typeof MachineProvisionerPowerResultV1Schema];
@@ -136,8 +139,7 @@ type BoatPlugin = DefinedPlugin<
   DefinedContributionPointProtocolMap<Readonly<Record<string, never>>>
 >;
 
-export function createBoatPlugin(resolveSshBootstrap?: typeof resolveMachineProvisionerSshBootstrap): BoatPlugin {
-  const plugin = definePlugin({
+const plugin = definePlugin({
   id: PLUGIN_ID,
   version: '0.0.0',
   displayName: { key: 'plugin.machineBoat.name', fallback: 'Boat Machines' },
@@ -150,10 +152,7 @@ export function createBoatPlugin(resolveSshBootstrap?: typeof resolveMachineProv
       scope: { targets: [{ kind: 'fixedOrigin', origin: 'https://boat.dev' }], methods: BOAT_NATIVE_HTTP_METHODS } },
     { id: ACCOUNT_PURPOSE, capability: 'connectedAccounts', reason: 'Use only the captured Boat account.',
       scope: { serviceRefs: [ACCOUNT_ID], operations: ['use'], materializationKinds: ['httpHeaders'] } },
-    { id: 'ssh-evidence', capability: 'process', reason: 'Observe and verify the managed sandbox host key.',
-      scope: { executables: [{ kind: 'systemTool', id: 'ssh-keyscan' }] } },
   ], optional: [] },
-  systemTools: { 'ssh-keyscan': { title: { key: 'bundledPlugins.shared.opensshHostKeyScanner', fallback: 'OpenSSH host key scanner' }, executableNames: ['ssh-keyscan'] } },
   connectedAccountDescriptors: { [ACCOUNT_ID]: {
     declaration: { title: 'Boat', ui: { category: 'cloud-machines', shortName: 'Boat' }, authentication: {
       account: defaults.execution.account, defaultModeId: 'token', modes: [{
@@ -250,6 +249,8 @@ export function createBoatPlugin(resolveSshBootstrap?: typeof resolveMachineProv
       inputSchema: ROLE_SCHEMAS.acquireInput, resultSchema: ROLE_SCHEMAS.acquireResult,
       async run(input, context) {
         if (!input.managedId) return { kind: 'rejected' as const, code: 'invalid_request' as const };
+        // Create leaves nothing to finish on a sandbox that exists.
+        if (input.resource) return { kind: 'bound' as const, resource: { ...resourceRef(input.resource), origin: 'created' as const } };
         try {
           const result = await runtime(context).acquire({ launch: input.launch, idempotencyKey: input.managedId });
           if (result.kind === 'bound') return { kind: 'bound' as const, resource: { ...resourceRef(result.resource), origin: 'created' as const } };
@@ -265,30 +266,25 @@ export function createBoatPlugin(resolveSshBootstrap?: typeof resolveMachineProv
         }
       },
     },
-    bootstrap: { ...defaults, title: { key: 'plugins.machineBoat.text.prepareBoatSandboxForHappier', fallback: 'Prepare Boat sandbox for Happier' }, dangerLevel: 'writesLocal',
-      confirmation: { title: { key: 'plugins.machineBoat.text.prepareThisBoatSandboxForHappierQuestion', fallback: 'Prepare this Boat sandbox for Happier?' }, body: { key: 'plugins.machineBoat.text.happierWillConfigureSshVerifyTheHost', fallback: 'Happier will configure SSH, verify the host key, and install the ordinary daemon service.' } },
+    bootstrap: { ...defaults, title: { key: 'plugins.machineBoat.text.prepareBoatSandboxForHappier', fallback: 'Prepare Boat sandbox for Happier' }, dangerLevel: 'writesRemote',
+      confirmation: { title: { key: 'plugins.machineBoat.text.prepareThisBoatSandboxForHappierQuestion', fallback: 'Prepare this Boat sandbox for Happier?' }, body: guestSetupLabel },
       inputSchema: ROLE_SCHEMAS.bootstrapInput, resultSchema: MachineProvisionerBootstrapCarrierV1Schema,
       async run(input, context: PluginAccountActionContext | PluginInvocationContext) {
-        if (!input.bootstrapPublicKey) throw new Error('credential_unavailable');
-        const connection = await runtime(context).bootstrap(input.resource, input.bootstrapPublicKey).catch(rethrowNativeFailure);
-        const expected = connection.hostKey.trim().split(/\s+/u).slice(0, 2).join(' ');
-        if (!resolveSshBootstrap || !('exec' in context.services)) {
-          if (!input.credentialRef) throw new PluginError({ code: 'credential_unavailable' });
-          const key = expected.split(' ')[1];
-          if (!key) throw new PluginError({ code: 'native_ssh_evidence_invalid' });
-          const host = connection.port === 22 ? connection.address : `[${connection.address}]:${connection.port}`;
-          // Vendor evidence is TOFU input, never an app-generated trusted pin.
-          return { kind: 'ssh' as const, address: connection.address, user: connection.username, port: connection.port,
-            credentialRef: input.credentialRef,
-            hostKeyEvidence: { hostKey: `${host} ${expected}`, fingerprint: computeSshHostKeyFingerprint(key) } };
-        }
-        const carrier = await resolveSshBootstrap({ exec: context.services.exec, signal: context.signal,
-          connection: { address: connection.address, user: connection.username, port: connection.port }, credentialRef: input.credentialRef });
-        if (carrier.kind !== 'ssh') throw new Error('native_ssh_host_key_mismatch');
-        const observed = carrier.hostKeyEvidence.hostKey.trim().split(/\s+/u).slice(-2).join(' ');
-        if (expected !== observed) throw new Error('native_ssh_host_key_mismatch');
-        return carrier;
+        await runtime(context).waitUntilRunning(input.resource, () => context.services.machineProvisioners.waitForNativeObservation()).catch(rethrowNativeFailure);
+        // No process start of its own: a stop ends every process, and only an enabled service comes back with the sandbox.
+        // https://docs.boat.dev/long-running-tasks/always-on-services
+        return { kind: 'native' as const, transport: { contributionRef, schemaVersion: 1 } };
       },
+    },
+    exec: { ...defaults, title: { key: 'plugins.machineBoat.text.runACommandInABoatSandbox', fallback: 'Run a command in a Boat sandbox' }, dangerLevel: 'writesRemote',
+      confirmation: { title: { key: 'plugins.machineBoat.text.prepareThisBoatSandboxForHappierQuestion', fallback: 'Prepare this Boat sandbox for Happier?' }, body: guestSetupLabel },
+      inputSchema: ROLE_SCHEMAS.execInput, resultSchema: MachineProvisionerNativeExecResultV1Schema,
+      async run(input, context) { return await runtime(context).exec(input).catch(rethrowNativeFailure); },
+    },
+    'put-file': { ...defaults, title: { key: 'plugins.machineBoat.text.writeAFileInABoatSandbox', fallback: 'Write a file in a Boat sandbox' }, dangerLevel: 'writesRemote',
+      confirmation: { title: { key: 'plugins.machineBoat.text.prepareThisBoatSandboxForHappierQuestion', fallback: 'Prepare this Boat sandbox for Happier?' }, body: guestSetupLabel },
+      inputSchema: ROLE_SCHEMAS.putFileInput, resultSchema: MachineProvisionerPutFileResultV1Schema,
+      async run(input, context) { return await runtime(context).putFile(input).catch(rethrowNativeFailure); },
     },
     inspect: { ...defaults, title: { key: 'plugins.machineBoat.text.inspectBoatSandbox', fallback: 'Inspect Boat sandbox' }, dangerLevel: 'safe',
       inputSchema: ROLE_SCHEMAS.resourceInput, resultSchema: MachineProvisionerObservationV1Schema,
@@ -320,13 +316,14 @@ export function createBoatPlugin(resolveSshBootstrap?: typeof resolveMachineProv
       async run(input, context) {
         if (!['start', 'resume', 'stop'].includes(input.intent)) return { kind: 'refused' as const, code: 'native_unsupported_intent' };
         try {
-          const result = await runtime(context).power(input.resource, input.intent as 'start' | 'resume' | 'stop');
+          const result = await runtime(context).power(input.resource, input.intent as 'start' | 'resume' | 'stop',
+            () => context.services.machineProvisioners.waitForNativeObservation());
           return result.kind === 'confirmed' ? result : { kind: 'unknown' as const, code: 'native_power_pending' };
         } catch (error) {
           if (error instanceof BoatNativeError && isBoatAdmissionRefusalCode(error.code)) {
             return { kind: 'refused' as const, code: error.code, ...failureCause(error) };
           }
-          const code = error instanceof Error && error.message.startsWith('native_') ? error.message : 'provider_unavailable';
+          const code = error instanceof BoatNativeError ? error.code : 'provider_unavailable';
           return { kind: 'unknown' as const, code, ...failureCause(error) };
         }
       },
@@ -350,7 +347,7 @@ export function createBoatPlugin(resolveSshBootstrap?: typeof resolveMachineProv
           if (error instanceof BoatNativeError && boatSetupMessage(error.code)) {
             return { kind: 'refused' as const, code: error.code, ...failureCause(error) };
           }
-          const code = error instanceof Error && error.message.startsWith('native_') ? error.message : 'provider_unavailable';
+          const code = error instanceof BoatNativeError ? error.code : 'provider_unavailable';
           return { kind: 'unknown' as const, code, ...failureCause(error) };
         }
       },
@@ -386,10 +383,6 @@ export function createBoatPlugin(resolveSshBootstrap?: typeof resolveMachineProv
     "i18n-ja": { kind: 'asset', path: "assets/i18n/ja.json", contentType: 'application/json' },
   },
 });
-  const declaredPlugin: BoatPlugin = plugin;
-  return declaredPlugin satisfies typeof plugin;
-}
-
-export const PLUGIN: ReturnType<typeof createBoatPlugin> = createBoatPlugin();
+export const PLUGIN: BoatPlugin = plugin satisfies BoatPlugin;
 export const PLUGIN_MANIFEST = PLUGIN.manifest;
 export const activateAccount = PLUGIN.activateAccount;

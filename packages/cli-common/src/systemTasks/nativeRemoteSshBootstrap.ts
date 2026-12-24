@@ -57,6 +57,7 @@ export { deliverManagedNativeArchive, type ManagedNativeFileDeliveryIO } from '.
 export { buildManagedNativeGuestCommand, createManagedNativeBootstrapIO, probeManagedNativeGuestPlatform,
   resolveManagedNativeGuestStartup } from '../machines/managed/nativeBootstrap.js';
 export * from '../machineSetup/effectInternalProtocol.js';
+export { buildKeepUserServicesRunningCommand } from '../machineSetup/userLinger.js';
 export { MANAGED_SUDOERS_PATH, resolveManagedSudoersPath, buildManagedSudoersSteps, recognizeManagedSudoersDropIn } from '../machineSetup/managedSudoers.js';
 export { assertAgentIsolationLaunchPrincipal, buildAgentIsolationBootstrapSteps, buildAgentIsolationToolsRootStep } from '../machineSetup/agentIsolationBootstrap.js';
 export { buildUserManagerGroupRefreshStep } from '../machineSetup/userManagerGroups.js';

@@ -17,7 +17,7 @@ export const providerConformanceFixture: ProviderConformanceFixture = world => {
             if (path.endsWith('/sandboxes') && method === 'GET') return { value: { ok: true, type: 'sandbox.list', sandboxes: [...(s.present ? [{ id: 'bx_23456789', state: 'ready' }] : []), ...(s.foreignPresent ? [{ id: foreignId, state: 'ready' }] : [])]
                 .filter(entry => !url.searchParams.has('label') || url.searchParams.get('label') === `happier-managed-id=${entry.id === foreignId ? 'foreign-managed-id' : managedId}`) } };
             if (path.endsWith('/sandboxes') && method === 'POST') { s.allocations++; s.present = true; s.owned.add('sandbox'); return { value: { ok: true, sandbox: native() }, status: 202 }; }
-            if (path.endsWith('/sshkey')) return { value: { ok: true, type: 'ssh_key.configured', success: true, machineIp: '203.0.113.8', sshUser: 'user', hostKey: world.publicKey } };
+            if (path.endsWith('/commands')) return { value: { ok: true, type: 'command.finished', success: true, exitCode: 0, signal: null, stdout: '', stderr: '' } };
             if (path.endsWith('/stop') || path.endsWith('/resume')) { s.power = path.endsWith('/stop') ? 'stopped' : 'running'; return { value: { ok: true, sandbox: native() }, status: 202 }; }
             if (method === 'DELETE') {
                 world.remove(path.split('/').at(-1), 'bx_23456789', () => { s.present = false; s.owned.delete('sandbox'); });

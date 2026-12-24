@@ -520,6 +520,7 @@ COPY --from=server-runtime --chown=node:node /repo/packages/plugins/droid /repo/
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/kiro /repo/packages/plugins/kiro
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/klipy /repo/packages/plugins/klipy
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-agent37 /repo/packages/plugins/machine-agent37
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-boat /repo/packages/plugins/machine-boat
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-daytona /repo/packages/plugins/machine-daytona
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-digitalocean /repo/packages/plugins/machine-digitalocean
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-e2b /repo/packages/plugins/machine-e2b

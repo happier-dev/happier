@@ -6229,6 +6229,13 @@ the deadline as confirmation. These vendor bounds come from
 [OpenAPI contract](https://docs.boat.dev/openapi/boat-v1.yaml). Boat can extend
 the deadline while one of its own agent prompts is active.
 
+Boat runs commands itself, so a person's device and the Home set up a Boat sandbox
+through the same native `exec` and `put-file` roles, without SSH. A Boat stop ends
+every process and brings back only enabled system services. Its carrier therefore
+declares no `daemonStartup`, and Happier runs there as a service. When the Home
+makes the sandbox, it first keeps the user's services running without a login and
+starts them with the system.
+
 Known account-plan refusals still use the shared unavailable options fact.
 An acquire role reports a definite refusal as `kind: 'rejected'` with its own
 nonempty code. The controller records confirmed absence and preserves that
@@ -6472,7 +6479,7 @@ Retained guests without a guest public key keep the existing native
 Trust/Replace-host-key prompt. Retry never generates a replacement identity or
 retrofits a pin onto that guest; this first-connect trust decision retains its
 named MITM risk. Key observation is not trust approval. The ordinary daemon
-path retains known-host persistence. Boat, direct Crabbox and Lume use the same
+path retains known-host persistence. Direct Crabbox and Lume use the same
 scanner; Lume retains its native public-key installation after key observation.
 Cloud API requests use the Action's captured
 Connected Account purpose through host HTTP, rather than reselecting an account

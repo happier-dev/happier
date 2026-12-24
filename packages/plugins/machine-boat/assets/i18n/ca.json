@@ -39,6 +39,5 @@
   "plugins.machineBoat.text.selectTheAccountOrOrganizationThatShould": "Selecciona el compte o l’organització que ha de ser propietària dels sandboxes al [tauler de Boat].",
   "plugins.machineBoat.text.createAnApiKeyWithSandboxCreate": "Crea una clau API amb sandbox.create, sandbox.read, sandbox.update, sandbox.stop, sandbox.resume, sandbox.fork, sandbox.delete (o sandbox.delete-own per als sandboxes creats amb aquesta clau), ssh, exec, file.write, snapshot.read, snapshot.write i account.read.",
   "plugins.machineBoat.text.ensureTheKeyCanAccessTheSelected": "Assegura’t que la clau pot accedir als sandboxes i a les instantànies d’origen seleccionats. És possible que les claus ci més antigues no tinguin resume o ssh; comprova account.read explícitament. Copia la clau i enganxa-la aquí.",
-  "plugins.machineBoat.text.newBoatApiKeysStartWithBoat": "Les claus API noves de Boat comencen per boat_. Les claus box_ existents també s’admeten.",
-  "plugins.machineBoat.text.happierWillConfigureSshVerifyTheHost": "Happier configurarà SSH, verificarà la clau d’amfitrió i instal·larà el servei dimoni habitual."
+  "plugins.machineBoat.text.newBoatApiKeysStartWithBoat": "Les claus API noves de Boat comencen per boat_. Les claus box_ existents també s’admeten."
 }

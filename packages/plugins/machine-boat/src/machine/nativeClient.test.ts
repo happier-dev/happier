@@ -59,38 +59,25 @@ describe('Boat native HTTP boundary', () => {
     expect(mutations.at(-1)).toEqual({ method: 'PATCH', body: { ttlSeconds: 7200 } });
     await client.renew({ sandboxId: 'bx_23456789' }, Date.now() + 60_000);
     expect(mutations.at(-1)).toEqual({ method: 'PATCH', body: { ttlSeconds: 60 } });
-    expect(await client.power({ sandboxId: 'bx_23456789' }, 'resume')).toEqual({ kind: 'confirmed' });
+    expect(await client.power({ sandboxId: 'bx_23456789' }, 'resume', async () => {})).toEqual({ kind: 'confirmed' });
     expect(mutations.at(-1)).toEqual({ method: 'POST', body: { ttlSeconds: 7200 } });
     state = 'archived';
     expect(await client.inspect({ sandboxId: 'bx_23456789' })).toMatchObject({ kind: 'present', power: 'stopped', storage: 'retained' });
     expect(await client.renew({ sandboxId: 'bx_23456789' })).toEqual({ kind: 'unnecessary' });
   });
-  it('waits for native provisioning before configuring SSH without another allocation', async () => {
-    let state = 'provisioning';
-    const network = vi.fn<typeof globalThis.fetch>(async (_url, init) => json(init?.method === 'POST'
-      ? { ok: true, type: 'ssh_key.configured', success: true, machineIp: '203.0.113.8', sshUser: 'user', hostKey: 'ssh-ed25519 AAAAboat' }
-      : { ok: true, type: 'sandbox.info', sandbox: { id: 'bx_23456789', state } }));
-    const client = withPaidAccount(network);
-    await expect(client.bootstrap({ sandboxId: 'bx_23456789' }, 'ssh-ed25519 AAAApublic')).rejects.toMatchObject({ code: 'native_not_ready' });
-    expect(network.mock.calls.every(([, init]) => !init?.method || init.method === 'GET')).toBe(true);
-    state = 'ready';
-    await expect(client.bootstrap({ sandboxId: 'bx_23456789' }, 'ssh-ed25519 AAAApublic')).resolves.toMatchObject({ address: '203.0.113.8' });
-    expect(network.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
-  });
-
   it.each([
     { state: 'archiving', kind: 'present', power: 'unknown' },
     { state: 'archived', kind: 'present', power: 'stopped' },
     { state: 'unrecognized-state', kind: 'unknown', power: 'unknown' },
     { state: 'deleting', kind: 'unknown', power: 'unknown' },
-  ])('settles bootstrap without an SSH effect when native state is $state', async ({ state, kind, power }) => {
+  ])('settles the wait for a guest that is not starting when native state is $state', async ({ state, kind, power }) => {
     const network = vi.fn<typeof globalThis.fetch>(async () => json({ ok: true, type: 'sandbox.info',
       sandbox: { id: 'bx_23456789', state } }));
     const client = withPaidAccount(network);
     expect(await client.inspect({ sandboxId: 'bx_23456789' })).toMatchObject({ kind, power,
       ...(kind === 'present' ? { storage: state === 'archived' ? 'unknown' : 'retained' } : {}),
     });
-    await expect(client.bootstrap({ sandboxId: 'bx_23456789' }, 'ssh-ed25519 AAAApublic'))
+    await expect(client.waitUntilRunning({ sandboxId: 'bx_23456789' }, async () => {}))
       .rejects.toMatchObject({ code: 'native_resource_unavailable' });
     const operation = BoatAcquireOperationV1Schema.parse({ kind: 'acquire', idempotencyKey: 'managed-retained',
       sandboxId: 'bx_23456789' });
@@ -174,7 +161,7 @@ describe('Boat native HTTP boundary', () => {
     if (result.kind !== 'pending') throw new Error('Expected retained submission');
     expect(result.operation.sandboxId).toBeUndefined();
     fetch.mockResolvedValueOnce(json({ ok: true, type: 'sandbox.list', sandboxes: [] }));
-    expect(await client.reconcileAcquire(result.operation)).toEqual({ kind: 'unknown', code: 'native_identity_unavailable' });
+    expect(await client.reconcileAcquire(result.operation)).toEqual({ kind: 'unknown', code: 'native_no_match' });
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
@@ -217,16 +204,14 @@ describe('Boat native HTTP boundary', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
-  it('maps harness idle/running only to resource availability and validates SSH evidence', async () => {
-    const fetch = vi.fn<typeof globalThis.fetch>()
-      .mockResolvedValueOnce(json({ ok: true, type: 'sandbox.info', sandbox: { id: 'bx_23456789', state: 'idle' } }))
-      .mockResolvedValueOnce(json({ ok: true, type: 'sandbox.info', sandbox: { id: 'bx_23456789', state: 'idle' } }))
-      .mockResolvedValueOnce(json({ ok: true, type: 'ssh_key.configured', success: true, machineIp: '203.0.113.8', sshEndpoint: '203.0.113.8:22', sshUser: 'user', hostKey: 'ssh-ed25519 AAAAboat' }));
-    const client = withPaidAccount(fetch);
-    expect(await client.inspect({ sandboxId: 'bx_23456789' })).toMatchObject({ kind: 'present', power: 'running', storage: 'retained' });
-    expect(await client.bootstrap({ sandboxId: 'bx_23456789' }, 'ssh-ed25519 AAAApublic')).toEqual({
-      address: '203.0.113.8', port: 22, username: 'user', hostKey: 'ssh-ed25519 AAAAboat',
-    });
+  it.each([
+    [{ exitCode: null, signal: 'SIGKILL', timedOut: true }, { observed: { kind: 'signal', signal: 'SIGKILL' }, requestedBy: { kind: 'timeout' } }],
+    [{ exitCode: 3, signal: null, stdoutTruncated: true }, { observed: { kind: 'exit', exitCode: 3 }, requestedBy: { kind: 'none' } }],
+    [{ exitCode: null }, { observed: { kind: 'failed' }, requestedBy: { kind: 'none' } }],
+  ])('passes on how a guest command ended: %j', async (ended, termination) => {
+    const client = withPaidAccount(async () => json({ ok: true, type: 'command.finished', success: false, stdout: 'out', stderr: '', ...ended }));
+    expect(await client.exec({ resource: { sandboxId: 'bx_23456789' }, argv: ['true'] }))
+      .toMatchObject({ termination, stdoutTruncated: ended.stdoutTruncated === true });
   });
 
   it('settles deletion only from the retained operation and sends the exact confirmation header', async () => {
@@ -270,8 +255,8 @@ describe('Boat native HTTP boundary', () => {
       .mockResolvedValueOnce(json({ ok: true, type: 'sandbox.resuming', status: 'provisioning', sandbox: { id: 'bx_23456789', state: 'provisioning' } }, 202))
       .mockResolvedValueOnce(json({ ok: true, type: 'sandbox.info', sandbox: { id: 'bx_23456789', state: 'ready' } }));
     const client = withPaidAccount(fetch);
-    expect(await client.power({ sandboxId: 'bx_23456789' }, 'stop')).toEqual({ kind: 'confirmed' });
-    expect(await client.power({ sandboxId: 'bx_23456789' }, 'resume')).toEqual({ kind: 'confirmed' });
+    expect(await client.power({ sandboxId: 'bx_23456789' }, 'stop', async () => {})).toEqual({ kind: 'confirmed' });
+    expect(await client.power({ sandboxId: 'bx_23456789' }, 'resume', async () => {})).toEqual({ kind: 'confirmed' });
     expect(JSON.parse(String(fetch.mock.calls[2][1]?.body))).toEqual({ ttlSeconds: 7200 });
     expect(fetch.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
       '/api/v1/sandboxes/bx_23456789/stop', '/api/v1/sandboxes/bx_23456789',

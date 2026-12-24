@@ -4,8 +4,9 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { createHostedMachineMaterializer, hostedMachineProvisionerTargets,
-    readHostedMachineNetworkPolicy, readHostedMachineProvisionerTargetKey } from './hostedMachineProvisionerTargets';
+    readHostedMachineNetworkPolicy, readHostedMachineProvisionerSizes, readHostedMachineProvisionerTargetKey } from './hostedMachineProvisionerTargets';
 import { createManagedMachineProviderEffectContext } from './hostedMachineProviderEffectHost';
 
 describe('hosted machine provisioner discovery', () => {
@@ -72,6 +73,7 @@ describe('hosted machine provisioner discovery', () => {
             ['happier.machine.superserve', 'superserve'],
             ['happier.machine.railway', 'railway'],
             ['happier.machine.maritime', 'maritime-sandbox'],
+            ['happier.machine.boat', 'boat'],
         ]) {
             const key = readHostedMachineProvisionerTargetKey(pluginId, localId);
             expect(key).not.toBeNull();
@@ -95,10 +97,27 @@ describe('hosted machine provisioner discovery', () => {
         expect(readHostedMachineProvisionerTargetKey('example.external', 'sandbox')).toBeNull();
     });
 
+    it('declares only sizes the provider itself accepts', async () => {
+        const sized: string[] = [];
+        for (const target of new Set(Object.values(hostedMachineProvisionerTargets))) {
+            const sizes = readHostedMachineProvisionerSizes(target.pluginId, target.localId);
+            if (!sizes) continue;
+            sized.push(target.pluginId);
+            const { PLUGIN: plugin } = await target.load();
+            const { launchSchema } = plugin.manifest.contributes.machineProvisioners!.find(item => item.id === target.localId)!;
+            const schema = createPluginJsonSchemaZodValueAdapter(launchSchema!);
+            for (const [size, choices] of Object.entries(sizes)) {
+                expect(schema.safeParse(choices).success, `${target.pluginId} ${size}`).toBe(true);
+            }
+        }
+        expect(sized).toContain('happier.machine.boat');
+    });
+
     it.each([
         ['hetzner', 'https://api.hetzner.cloud', 'POST', 'authorization', 'Bearer fixture-token'],
         ['digitalocean', 'https://api.digitalocean.com', 'POST', 'authorization', 'Bearer fixture-token'],
         ['daytona', 'https://app.daytona.io', 'POST', 'authorization', 'Bearer fixture-token'],
+        ['boat', 'https://boat.dev', 'POST', 'authorization', 'Bearer fixture-token'],
         ['fly', 'https://api.machines.dev', 'POST', 'authorization', 'FlyV1 fixture-token'],
         ['freestyle', 'https://api.freestyle.sh', 'POST', 'authorization', 'Bearer fixture-token'],
         ['railway', 'https://backboard.railway.com', 'POST', 'authorization', 'Bearer fixture-token'],

@@ -69,7 +69,7 @@ describe('Boat public OAuth', () => {
       expect.objectContaining({ id: 'oauth', kind: 'oauthAuthorizationCode', pkce: 'required',
         scopes: [
           'account.read', 'sandbox.read', 'sandbox.create', 'sandbox.update', 'sandbox.stop', 'sandbox.resume',
-          'sandbox.fork', 'sandbox.delete', 'ssh', 'exec', 'file.write', 'snapshot.read', 'snapshot.write',
+          'sandbox.fork', 'sandbox.delete', 'exec', 'file.write', 'snapshot.read', 'snapshot.write',
         ],
       }),
     ]));

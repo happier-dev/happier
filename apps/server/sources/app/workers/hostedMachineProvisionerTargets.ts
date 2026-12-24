@@ -12,6 +12,8 @@ const targetSchema = z.strictObject({
     networkAccess: localKey,
     purpose: localKey,
     credential: z.strictObject({ kind: z.enum(['token', 'json']), configuration: z.array(z.string().min(1)).optional() }),
+    /** This provider's own launch choices for each standard size. Without it a Home can't offer the provider. */
+    sizes: z.partialRecord(z.enum(['small', 'standard', 'large', 'xlarge']), z.record(z.string(), z.json())).optional(),
 });
 const providerMetadataSchema = z.object({
     name: z.string().regex(/^@happier-dev\/plugins-machine-[a-z0-9-]+$/),
@@ -73,6 +75,11 @@ export type HostedMachineProvisionerTargetKey = keyof typeof hostedMachineProvis
 export function readHostedMachineProvisionerTargetKey(pluginId: string, localId: string): HostedMachineProvisionerTargetKey | null {
     const key = `${pluginId}/${localId}`;
     return Object.hasOwn(hostedMachineProvisionerTargets, key) ? key : null;
+}
+
+export function readHostedMachineProvisionerSizes(pluginId: string, localId: string): TargetDeclaration['sizes'] {
+    const key = readHostedMachineProvisionerTargetKey(pluginId, localId);
+    return key ? hostedMachineProvisionerTargets[key].sizes : undefined;
 }
 
 export function readHostedMachineNetworkPolicy(target: HostedMachineProvisionerTarget, plugin: Provider): NetworkPolicy {

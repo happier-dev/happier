@@ -9,4 +9,13 @@ describe('boat native HTTP failure boundary', () => {
     const request: typeof fetch = async () => { throw refusal; };
     await expect(createBoatNativeClient({ fetch: request }).check()).rejects.toBe(refusal);
   });
+
+  it('says a create made nothing when Boat did not take the key', async () => {
+    // The host answers a 401 itself, before this client sees the response.
+    const request: typeof fetch = async () => { throw new PluginError({ code: 'credential_unavailable' }); };
+    const client = createBoatNativeClient({ fetch: request });
+    await expect(client.acquire({ launch: { size: 'small', source: { kind: 'blank' } }, idempotencyKey: 'managed-1' }))
+      .resolves.toEqual({ kind: 'refused', code: 'credential_unavailable' });
+    await expect(client.power({ sandboxId: 'bx_abcdefgh' }, 'stop', async () => {})).rejects.toMatchObject({ code: 'credential_unavailable' });
+  });
 });

@@ -39,6 +39,5 @@
   "plugins.machineBoat.text.selectTheAccountOrOrganizationThatShould": "[Boat ダッシュボード]で、サンドボックスを所有するアカウントまたは組織を選択してください。",
   "plugins.machineBoat.text.createAnApiKeyWithSandboxCreate": "sandbox.create、sandbox.read、sandbox.update、sandbox.stop、sandbox.resume、sandbox.fork、sandbox.delete（このキーで作成したサンドボックスだけなら sandbox.delete-own）、ssh、exec、file.write、snapshot.read、snapshot.write、account.read を持つ API キーを作成してください。",
   "plugins.machineBoat.text.ensureTheKeyCanAccessTheSelected": "選択した元のサンドボックスとスナップショットにキーでアクセスできることを確認してください。古い ci キーには resume や ssh がない場合があります。account.read は必ず個別に確認してください。キーをコピーして、ここに貼り付けてください。",
-  "plugins.machineBoat.text.newBoatApiKeysStartWithBoat": "新しい Boat API キーは boat_ で始まります。既存の box_ キーにも対応しています。",
-  "plugins.machineBoat.text.happierWillConfigureSshVerifyTheHost": "HappierがSSHを設定し、ホストキーを検証して、通常のデーモンサービスをインストールします。"
+  "plugins.machineBoat.text.newBoatApiKeysStartWithBoat": "新しい Boat API キーは boat_ で始まります。既存の box_ キーにも対応しています。"
 }

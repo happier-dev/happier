@@ -39,6 +39,5 @@
   "plugins.machineBoat.text.selectTheAccountOrOrganizationThatShould": "Selecciona en el [panel de Boat] la cuenta o la organización a la que deben pertenecer los sandboxes.",
   "plugins.machineBoat.text.createAnApiKeyWithSandboxCreate": "Crea una clave de API con sandbox.create, sandbox.read, sandbox.update, sandbox.stop, sandbox.resume, sandbox.fork, sandbox.delete (o sandbox.delete-own para los sandboxes creados con esta clave), ssh, exec, file.write, snapshot.read, snapshot.write y account.read.",
   "plugins.machineBoat.text.ensureTheKeyCanAccessTheSelected": "Asegúrate de que la clave pueda acceder a los sandboxes y las instantáneas de origen seleccionados. A las claves ci antiguas puede faltarles resume o ssh; comprueba account.read expresamente. Copia la clave y pégala aquí.",
-  "plugins.machineBoat.text.newBoatApiKeysStartWithBoat": "Las claves de API nuevas de Boat empiezan por boat_. También se admiten las claves box_ existentes.",
-  "plugins.machineBoat.text.happierWillConfigureSshVerifyTheHost": "Happier configurará SSH, verificará la clave de host e instalará el servicio demonio habitual."
+  "plugins.machineBoat.text.newBoatApiKeysStartWithBoat": "Las claves de API nuevas de Boat empiezan por boat_. También se admiten las claves box_ existentes."
 }

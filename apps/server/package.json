@@ -124,6 +124,7 @@
     "@happier-dev/plugins-droid": "0.0.0",
     "@happier-dev/plugins-klipy": "0.0.0",
     "@happier-dev/plugins-machine-agent37": "0.0.0",
+    "@happier-dev/plugins-machine-boat": "0.0.0",
     "@happier-dev/plugins-machine-daytona": "0.0.0",
     "@happier-dev/plugins-machine-digitalocean": "0.0.0",
     "@happier-dev/plugins-machine-e2b": "0.0.0",

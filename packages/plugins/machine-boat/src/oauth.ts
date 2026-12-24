@@ -14,7 +14,7 @@ const oauthBase = issuer + '/api/boat/oauth2';
 
 export const boatOAuthScopes = [
   'account.read', 'sandbox.read', 'sandbox.create', 'sandbox.update', 'sandbox.stop', 'sandbox.resume',
-  'sandbox.fork', 'sandbox.delete', 'ssh', 'exec', 'file.write', 'snapshot.read', 'snapshot.write',
+  'sandbox.fork', 'sandbox.delete', 'exec', 'file.write', 'snapshot.read', 'snapshot.write',
 ] as const;
 
 const CREDENTIAL_TOKEN_RE = /^[^\s\p{Cc}]+$/u;

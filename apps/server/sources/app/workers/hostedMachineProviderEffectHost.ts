@@ -21,7 +21,7 @@ import { buildRemoteHappierInvocationCommand, createEnrollMachineFlowExecutorFro
     runManagedBootstrapRegistration, type HappierJsonExecutor } from '@happier-dev/cli-common/systemTasks';
 import { buildManagedBootstrapInput } from '@happier-dev/cli-common/machines/managed/reconcile';
 import { resolveManagedMachinePresetPreparationV1 } from '@happier-dev/cli-common/machines/managed/presetPreparation';
-import { buildManagedNativeGuestCommand, createManagedNativeBootstrapIO, deliverManagedNativeArchive, installManagedGuestCliViaRemoteDownload,
+import { buildKeepUserServicesRunningCommand, buildManagedNativeGuestCommand, createManagedNativeBootstrapIO, deliverManagedNativeArchive, installManagedGuestCliViaRemoteDownload,
     installRemoteCli, prepareDedicatedDaemonBootstrap, probeManagedNativeGuestPlatform, readManagedSshTrustedHostKey, resolveManagedGuestCliBuildIdentity, resolveManagedNativeGuestStartup,
     SystemTaskExecutionError, type ManagedNativeBootstrapIO } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
@@ -240,7 +240,7 @@ type SandboxProvisionResult = Readonly<{
     installationPublicKey: Uint8Array;
     installation: MachineInstallationPublicFactsV1;
     nativeExecutor: HappierJsonExecutor;
-    /** Happier runs as a service of its own user here, so it starts again with the server. */
+    /** Happier runs as a service here, so it starts again with the computer. */
     service?: true;
     /** The setup rights Happier got on the server, recorded with the Machine as a person's device does. */
     metadata?: Readonly<Record<string, unknown>>;
@@ -294,7 +294,7 @@ async function selectPreparedExecution(input: SandboxProvisionInput, guest: Host
 
 /** Address this Home's Happier inside a new computer, installing it first when the image does not hold it. */
 async function openHostedGuestCli(input: SandboxProvisionInput, guest: HostedGuest, { provisioner, invoke }: OpenedProvisioner,
-    resource: JsonObject, execution: ManagedMachinePresetPreparationExecutionV1 | undefined): Promise<(args: readonly string[]) => string[]> {
+    resource: JsonObject, execution: ManagedMachinePresetPreparationExecutionV1 | undefined): Promise<Readonly<{ argvFor: (args: readonly string[]) => string[]; service?: true }>> {
     const { actions, bootstrapTransport: transport } = provisioner;
     if (!actions?.bootstrap || !transport?.putFile) throw new PluginError({ code: 'provider_unavailable' });
     const { exec: execAction, putFile: putFileAction } = transport;
@@ -328,23 +328,28 @@ async function openHostedGuestCli(input: SandboxProvisionInput, guest: HostedGue
         }
     };
     const binaryPath = execution && !execution.updateCli ? execution.binaryPath : await install();
-    return args => ['sh', '-c', wrap(buildRemoteHappierInvocationCommand({ binaryPath, args, channel: guestCli.channel }))];
+    // Without a process start of its own, only the computer's enabled services come back after a stop.
+    const service = startup.home ? undefined : true;
+    if (service && (await exec({ command: buildKeepUserServicesRunningCommand(), signal })).status !== 0) throw new PluginError({ code: 'provider_unavailable' });
+    return { argvFor: args => ['sh', '-c', wrap(buildRemoteHappierInvocationCommand({ binaryPath, args, channel: guestCli.channel }))],
+        ...(service ? { service } : {}) };
 }
 
 /** Run Happier inside a computer whose provider runs commands itself. */
 async function openNativeExecutor(input: SandboxProvisionInput, opened: OpenedProvisioner, nativeResource: JsonObject,
-    execution: ManagedMachinePresetPreparationExecutionV1 | undefined): Promise<HappierJsonExecutor> {
+    execution: ManagedMachinePresetPreparationExecutionV1 | undefined): Promise<Pick<SandboxProvisionResult, 'nativeExecutor' | 'service'>> {
     const { guest } = input;
     const { provisioner: { bootstrapTransport: transport }, invoke } = opened;
     if (!transport) throw new PluginError({ code: 'provider_unavailable' });
     let argvFor: (args: readonly string[]) => string[];
+    let service: true | undefined;
     if (guest) {
-        argvFor = await openHostedGuestCli(input, guest, opened, nativeResource, execution);
+        ({ argvFor, service } = await openHostedGuestCli(input, guest, opened, nativeResource, execution));
     } else {
         const remoteHomeDir = (await readPreparationGuest(input, opened))?.remoteHomeDir;
         argvFor = args => [remoteHomeDir ? posix.join(remoteHomeDir, 'bin', 'happier') : 'happier', ...args];
     }
-    return createHappierJsonExecutorFromTextRunner(async (args, options) => {
+    const nativeExecutor = createHappierJsonExecutorFromTextRunner(async (args, options) => {
         options?.signal?.throwIfAborted();
         const execution = MachineProvisionerNativeExecResultV1Schema.safeParse(await invoke(transport.exec, {
             resource: nativeResource, argv: argvFor(args), allowWake: false,
@@ -359,6 +364,7 @@ async function openNativeExecutor(input: SandboxProvisionInput, opened: OpenedPr
             stdout: UTF8_DECODER.decode(decodeBase64(execution.data.stdoutBase64)),
             stderr: options?.includeStdoutInError === false ? '' : UTF8_DECODER.decode(decodeBase64(execution.data.stderrBase64)) };
     });
+    return { nativeExecutor, ...(service ? { service } : {}) };
 }
 
 async function readGuestInstallation(nativeExecutor: HappierJsonExecutor): Promise<MachineInstallationPublicFactsV1> {
@@ -467,12 +473,13 @@ export async function runManagedMachineProviderSandboxProvision(input: SandboxPr
         throw new PluginError({ code: 'provider_unavailable' });
     }
     const nativeResource = parsedResource.data;
-    const { nativeExecutor, close } = guest && server ? await openHostedServerCli(input, guest, server, result.resource, execution)
-        : { nativeExecutor: await openNativeExecutor(input, opened, nativeResource, execution), close: undefined };
+    const { nativeExecutor, service, close } = guest && server ? { ...await openHostedServerCli(input, guest, server, result.resource, execution), service: true as const }
+        : { ...await openNativeExecutor(input, opened, nativeResource, execution), close: undefined };
     try {
         const installation = await readGuestInstallation(nativeExecutor);
         return { nativeResource, installationPublicKey: decodeBase64(installation.installationEd25519Pk, 'base64url'), installation, nativeExecutor,
-            ...(close ? { service: true as const, close, metadata: {
+            ...(service ? { service } : {}),
+            ...(close ? { close, metadata: {
                 [MachineAdminAccessFieldV1.field]: resolveManagedMachineEnrollmentAdminAccessV1(MANAGED_SERVER_ENROLLMENT_IDENTITY_V1),
             } } : {}) };
     } catch (error) {

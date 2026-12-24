@@ -1,3 +1,5 @@
+import { buildBootstrapRootCommand } from '../systemTasks/ssh/remoteBootstrapCommandBuilder.js';
+
 /**
  * systemd-logind linger keeps an account's user manager, and the user services it
  * enabled, running without a login session. This is the one owner of the enable
@@ -69,4 +71,27 @@ export function readCurrentUserLingerOutcome(
     token === 'linger_refused'
     ? token
     : null;
+}
+
+/**
+ * Lets the signed-in user's services run without a login and start with the system,
+ * where the commands themselves come without a login session.
+ */
+export function buildKeepUserServicesRunningCommand(): string {
+  const step = buildUserLingerStep({
+    id: 'guest-user-linger',
+    username: '"$user"',
+    markerPath: `${SYSTEMD_LINGER_MARKER_DIR}/$user`,
+  });
+  return buildBootstrapRootCommand(
+    [
+      'set -eu',
+      'user="${SUDO_USER:-root}"',
+      'uid="$(id -u "$user")"',
+      [step.executable, ...step.args].join(' '),
+      // Some images keep the linger marker without starting that user at boot.
+      'systemctl add-wants -- multi-user.target "user@$uid.service"',
+      'systemctl start "user@$uid.service"',
+    ].join('; '),
+  );
 }
