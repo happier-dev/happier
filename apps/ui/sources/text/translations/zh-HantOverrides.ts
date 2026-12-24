@@ -7842,10 +7842,10 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
           title: '新機器',
         },
         temporaryComputer: {
-          publishedTitle: '另一台電腦',
+          publishedTitle: '另一台機器',
             teamAccess: { title: '從這台電腦存取團隊' },
             title: '臨時電腦',
-            subtitle: '為另一台電腦準備已驗證的 Runner 套件。',
+            subtitle: '為另一台機器準備已驗證的 Runner 套件。',
             continueLater: '稍後繼續',
             cancelConnectedTitle: '要取消這台臨時電腦嗎？',
             cancelConnectedBody: '對方電腦已經連線。取消會同時結束雙方的這次請求，你目前的草稿會保留在這裡。',

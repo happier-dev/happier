@@ -9317,9 +9317,9 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       title: 'Nueva máquina',
     },
     temporaryComputer: {
-      publishedTitle: 'Otro ordenador',
+      publishedTitle: 'Otra máquina',
         title: 'Ordenador temporal',
-        subtitle: 'Prepara un paquete Runner verificado para otro ordenador.',
+        subtitle: 'Prepara un paquete Runner verificado para otra máquina.',
         continueLater: 'Continuar más tarde',
         teamAccess: {
             title: 'Acceso al equipo desde este ordenador',

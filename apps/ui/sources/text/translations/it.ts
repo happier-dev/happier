@@ -9548,9 +9548,9 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       title: 'Nuova macchina',
     },
     temporaryComputer: {
-      publishedTitle: 'Un altro computer',
+      publishedTitle: 'Un’altra macchina',
         title: 'Computer temporaneo',
-        subtitle: 'Prepara un pacchetto Runner verificato per un altro computer.',
+        subtitle: 'Prepara un pacchetto Runner verificato per un’altra macchina.',
         continueLater: 'Continua più tardi',
         teamAccess: {
             title: 'Accesso al Team da questo computer',

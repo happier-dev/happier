@@ -9266,9 +9266,9 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
           title: 'Neue Rechner',
         },
         temporaryComputer: {
-          publishedTitle: 'Ein anderer Computer',
+          publishedTitle: 'Ein anderer Rechner',
             title: 'Temporärer Computer',
-            subtitle: 'Ein verifiziertes Runner-Paket für einen anderen Computer vorbereiten.',
+            subtitle: 'Ein verifiziertes Runner-Paket für einen anderen Rechner vorbereiten.',
             continueLater: 'Später fortsetzen',
             teamAccess: {
                 title: 'Team-Zugriff von diesem Computer',

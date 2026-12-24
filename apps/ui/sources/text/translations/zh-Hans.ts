@@ -9016,7 +9016,7 @@ export const zhHans: TranslationStructure = {
       title: '新机器',
     },
     temporaryComputer: {
-      publishedTitle: '另一台电脑',
+      publishedTitle: '另一台机器',
       teamAccess: {
         title: '从这台电脑访问团队',
         off: '团队访问关闭',
@@ -9024,7 +9024,7 @@ export const zhHans: TranslationStructure = {
         hint: '开启后，只有这台临时电脑可以使用你当前的登录证明执行受限团队操作。撤销或解除关联此登录将移除访问权限。',
       },
         title: '临时电脑',
-        subtitle: '为另一台电脑准备已验证的 Runner 安装包。',
+        subtitle: '为另一台机器准备已验证的 Runner 安装包。',
         continueLater: '稍后继续',
         cancelConnectedTitle: '要取消这台临时电脑吗？',
         cancelConnectedBody: '对方电脑已经连接。取消会同时结束双方的这次请求，你当前的草稿会保留在这里。',

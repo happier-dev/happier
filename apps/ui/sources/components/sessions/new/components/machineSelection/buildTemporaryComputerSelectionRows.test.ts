@@ -23,12 +23,23 @@ const unavailable = (
 });
 
 describe('Temporary computer destination rows', () => {
-    it('keeps a transient Home availability failure visible and routes retry to its projection owner', () => {
+    it.each([
+        ['still checking', { status: 'loading', retry: vi.fn() }],
+        ['failed to check', unavailable('request_failed')],
+    ] as const)('says nothing about Temporary computers nobody chose while the Home %s', (_label, availability) => {
+        // Whether this Home has any is not known yet, so the list neither waits for it nor explains it.
+        expect(buildTemporaryComputerSelectionRows({
+            serverId: 'server-a', availability, selectedTarget: null, launchBlockText: null,
+            unavailableText: 'Could not reach this Home.', onSelect: vi.fn(),
+        })).toEqual([]);
+    });
+
+    it('keeps the chosen Temporary computer visible through a failed check and routes retry to its projection owner', () => {
         const retry = vi.fn();
         const rows = buildTemporaryComputerSelectionRows({
             serverId: 'server-a',
             availability: unavailable('request_failed', retry),
-            selectedTarget: null,
+            selectedTarget: { kind: 'temporary_computer', serverId: 'server-a', artifactTarget: 'linux-x64', workspace: { kind: 'endpoint_home' } },
             launchBlockText: null,
             unavailableText: 'Could not reach this Home.',
             onSelect: vi.fn(),
@@ -37,9 +48,8 @@ describe('Temporary computer destination rows', () => {
         expect(rows).toHaveLength(1);
         expect(rows[0]).toMatchObject({
             serverId: 'server-a',
-            artifactTarget: null,
-            selected: false,
-            workspace: null,
+            artifactTarget: 'linux-x64',
+            selected: true,
             disabled: true,
             unavailableText: 'Could not reach this Home.',
             onRetry: retry,
@@ -53,7 +63,8 @@ describe('Temporary computer destination rows', () => {
             publicationFailure: { reason: 'rate_limited', resetAtMs },
         });
         const build = (availability: TemporaryComputerAvailability) => buildTemporaryComputerSelectionRows({
-            serverId: 'server-a', availability, selectedTarget: null, launchBlockText: null,
+            serverId: 'server-a', availability, launchBlockText: null,
+            selectedTarget: { kind: 'temporary_computer', serverId: 'server-a', artifactTarget: 'linux-x64', workspace: { kind: 'endpoint_home' } },
             unavailableText: "Can't check for temporary computers until 01:31 AM.", onSelect: vi.fn(),
         });
 
@@ -65,11 +76,11 @@ describe('Temporary computer destination rows', () => {
         expect(build(rateLimited(Date.now() - 1_000))[0]?.onRetry).toBe(retry);
     });
 
-    it('keeps the pending artifact check visible without offering a redundant retry', () => {
+    it('keeps the pending check of the chosen one visible without offering a redundant retry', () => {
         const rows = buildTemporaryComputerSelectionRows({
             serverId: 'server-a',
             availability: { status: 'loading', retry: vi.fn() },
-            selectedTarget: null,
+            selectedTarget: { kind: 'temporary_computer', serverId: 'server-a', artifactTarget: 'linux-x64', workspace: { kind: 'endpoint_home' } },
             launchBlockText: null,
             unavailableText: 'Checking available packages…',
             onSelect: vi.fn(),
@@ -78,9 +89,8 @@ describe('Temporary computer destination rows', () => {
         expect(rows).toHaveLength(1);
         expect(rows[0]).toMatchObject({
             serverId: 'server-a',
-            artifactTarget: null,
-            selected: false,
-            workspace: null,
+            artifactTarget: 'linux-x64',
+            selected: true,
             disabled: true,
             unavailableText: 'Checking available packages…',
         });

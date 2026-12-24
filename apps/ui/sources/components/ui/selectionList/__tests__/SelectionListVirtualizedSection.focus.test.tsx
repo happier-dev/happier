@@ -54,9 +54,9 @@ function makeSection(count: number): SelectionListSection {
  *   1. Mirror the focused-row visual state through `Item.focused` while
  *      keeping `Item.selected` reserved for the actual selection state.
  *   2. Imperatively scroll the focused row into view via
- *      `flashListRef.current.scrollToIndex({ index, viewPosition: 0.5,
- *      animated: true })` whenever `focusedOptionId` changes AND the focused
- *      row exists in this section.
+ *      `scrollToIndex({ index, viewPosition: 0.5 })` whenever `focusedOptionId`
+ *      changes AND the focused row exists in this section; only a move from
+ *      another row of the section is animated.
  *   3. When `focusedOptionId` does NOT match any row in this section
  *      (e.g. focus is in a different section), do NOT call scrollToIndex.
  */
@@ -150,7 +150,7 @@ describe('SelectionListVirtualizedSection focus parity (F4)', () => {
         const call = scrollToIndex.mock.calls[0][0];
         expect(call.index).toBe(30);
         expect(call.viewPosition).toBe(0.5);
-        expect(call.animated).toBe(true);
+        expect(call.animated).toBe(false);
     });
 
     it('keeps the reader where they are when options update under an unchanged focus (no jump back to the focused row)', async () => {
@@ -219,7 +219,7 @@ describe('SelectionListVirtualizedSection focus parity (F4)', () => {
         expect(scrollToIndex).toHaveBeenCalledWith({
             index: 30,
             viewPosition: 0.5,
-            animated: true,
+            animated: false,
         });
 
         legendListState.props?.onLayout?.({ nativeEvent: { layout: { x: 0, y: 0, width: 320, height: 220 } } });

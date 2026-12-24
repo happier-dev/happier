@@ -227,7 +227,8 @@ export function MachinePickerStatesSpecimen(
       publicationFailure: { reason: 'rate_limited', resetAtMs },
     };
     return buildTemporaryComputerSelectionRows({
-      serverId, availability, selectedTarget: null, launchBlockText: null,
+      serverId, availability, launchBlockText: null,
+      selectedTarget: { kind: 'temporary_computer', serverId, artifactTarget: 'darwin-arm64', workspace: { kind: 'choose_on_endpoint' } },
       unavailableText: describeTemporaryComputerUnavailability(availability), onSelect: noop,
     });
   }, [props.scene, serverId]);

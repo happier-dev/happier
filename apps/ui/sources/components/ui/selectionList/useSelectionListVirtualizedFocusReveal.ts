@@ -57,7 +57,10 @@ export function useSelectionListVirtualizedFocusReveal(args: Readonly<{
     const cellLayouts = cellLayoutsRef.current;
     const revealedCellLayoutsRef = React.useRef(cellLayouts);
     const revealedCellRef = React.useRef<Readonly<{ key: string | null; y: number }> | null>(null);
-    const revealFocusedItem = React.useCallback((onlyIfMoved = false) => {
+    // Only a move from one row to another travels. The row a list opens on, and a row kept in sight while the viewport
+    // changes size, are placed: an animated reveal there holds the rows off their places until it ends.
+    const revealFocusedItem = React.useCallback((motion: 'travel' | 'place', onlyIfMoved = false) => {
+        const animated = motion === 'travel' && !args.reducedMotion;
         const index = focusedItemIndexRef.current;
         if (index < 0) return;
         const cell = Platform.OS === 'web' && focusedCellDomIdRef.current !== null
@@ -75,7 +78,7 @@ export function useSelectionListVirtualizedFocusReveal(args: Readonly<{
             const key = focusedKeyRef.current;
             const revealCellAt = (y: number) => {
                 revealedCellRef.current = { key, y };
-                ref.scrollToIndex({ index, viewPosition: 0, viewOffset: 0 - y, animated: !args.reducedMotion });
+                ref.scrollToIndex({ index, viewPosition: 0, viewOffset: 0 - y, animated });
             };
             const focused = cellLayoutsRef.current.cells.get(key ?? '');
             if (!focused?.cell.current || !focused.block.current) {
@@ -93,7 +96,7 @@ export function useSelectionListVirtualizedFocusReveal(args: Readonly<{
         ref.scrollToIndex({
             index,
             viewPosition: 0.5,
-            animated: !args.reducedMotion,
+            animated,
         });
     }, [args.listRef, args.reducedMotion]);
 
@@ -103,7 +106,7 @@ export function useSelectionListVirtualizedFocusReveal(args: Readonly<{
         // reveal at the measured place, while data-only reorders retain the reader's current scroll position.
         if (cellLayouts.cells.get(focusedKeyRef.current ?? '')?.block === block
             && cellLayouts === cellLayoutsRef.current && cellLayouts === revealedCellLayoutsRef.current) {
-            revealFocusedItem(true);
+            revealFocusedItem('travel', true);
         }
     }, [cellLayouts, revealFocusedItem]);
 
@@ -115,9 +118,10 @@ export function useSelectionListVirtualizedFocusReveal(args: Readonly<{
             return;
         }
         if (revealedKeyRef.current === args.focusedKey) return;
+        const motion = revealedKeyRef.current === null ? 'place' : 'travel';
         revealedKeyRef.current = args.focusedKey;
         revealedCellLayoutsRef.current = cellLayoutsRef.current;
-        revealFocusedItem();
+        revealFocusedItem(motion);
     }, [args.focusedKey, args.focusedItemIndex, revealFocusedItem]);
 
     const previousViewportSizeRef = React.useRef<ViewportSize | null>(null);
@@ -129,7 +133,7 @@ export function useSelectionListVirtualizedFocusReveal(args: Readonly<{
             if (previous === null) return;
             if (previous.width === width && previous.height === height) return;
             revealedCellLayoutsRef.current = cellLayoutsRef.current;
-            revealFocusedItem();
+            revealFocusedItem('place');
         },
         [revealFocusedItem],
     );

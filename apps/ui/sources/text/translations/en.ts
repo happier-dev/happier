@@ -9755,9 +9755,9 @@ const enNewSession = {
     title: 'New machine',
   },
   temporaryComputer: {
-    publishedTitle: 'Another computer',
+    publishedTitle: 'Another machine',
     title: 'Temporary computer',
-    subtitle: 'Prepare a verified Runner package for another computer.',
+    subtitle: 'Prepare a verified Runner package for another machine.',
     continueLater: 'Continue later',
     teamAccess: {
       title: 'Team access from this computer',

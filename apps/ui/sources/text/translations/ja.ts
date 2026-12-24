@@ -9628,9 +9628,9 @@ localTailscale: {
       title: '新しいマシン',
     },
     temporaryComputer: {
-      publishedTitle: '別のコンピューター',
+      publishedTitle: '別のマシン',
         title: '一時的なコンピュータ',
-        subtitle: '別のコンピュータ向けに、検証済みの Runner パッケージを準備します。',
+        subtitle: '別のマシン向けに、検証済みの Runner パッケージを準備します。',
         continueLater: '後で続ける',
         teamAccess: {
             title: 'このコンピュータからのチームアクセス',

@@ -563,7 +563,7 @@ export const managedMachinesEn = {
             oneOff: "One-off machine…",
             oneOffHelp: "Choose where, size and image for this one",
             connectComputer: "Connect a machine…",
-            connectComputerHelp: "This computer, over SSH, or another computer",
+            connectComputerHelp: "This machine, over SSH, or another machine",
             createInCloud: "Create in the cloud",
             useOneYouHave: "Use one you have",
             /** The Kind filter's values (machine-pick-1204 p-menu). */

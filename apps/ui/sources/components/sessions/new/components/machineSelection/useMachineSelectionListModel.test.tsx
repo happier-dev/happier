@@ -1402,28 +1402,6 @@ describe('useMachineSelectionListModel', () => {
         await rendered.unmount();
     });
 
-    it('says an unavailable Temporary computer nobody chose in one quiet line with Retry, not a disabled row', async () => {
-        const retry = vi.fn();
-        const rendered = await renderHook(() => useMachineSelectionListModel({
-            groups: [], selectedMachine: null, selectedServerId: 'server-a', recentMachines: [], favoriteMachines: [],
-            onSelectMachine: vi.fn(), onSelectScopedMachine: vi.fn(),
-            temporaryComputers: [{
-                serverId: 'server-a', artifactTarget: null, selected: false, workspace: null, disabled: true,
-                unavailableText: 'newSession.temporaryComputer.unavailable.rateLimited', onRetry: retry, onSelect: vi.fn(),
-            }],
-            showFavorites: true, showRecent: true, showSearch: true, showCliGlyphs: false, autoDetectCliGlyphs: false,
-        }));
-        const section = rendered.getCurrent().rootStep.sections.find((candidate) => candidate.id === 'temporary-computer');
-        if (section?.kind !== 'static') throw new Error('expected the Temporary computer section');
-        // Store's degraded catalog reads the same way (L12 review D3): the cause once, Retry beside it.
-        expect(section.options).toHaveLength(0);
-        expect(section.resultHint).toBe('newSession.temporaryComputer.unavailable.rateLimited');
-        section.action?.onPress();
-        expect(retry).toHaveBeenCalledOnce();
-        expect(rendered.getCurrent().selectedOptionId).toBeNull();
-        await rendered.unmount();
-    });
-
     it('shows pending and retryable unavailable feedback on the selected Pool row', async () => {
         const fixture = createFixture();
         const poolId = '3a948f0c-bc30-491c-b764-37f0e6744d1f';
@@ -2096,7 +2074,7 @@ describe('useMachineSelectionListModel · Run on order (lab m-pick)', () => {
         await rendered.unmount();
     });
 
-    it('with no machine yet, asks where to run: Create in the cloud, then Use one you have (58d AF1)', async () => {
+    it('with no machine yet, asks where to run: Use one you have first, then Create in the cloud (58d AF1)', async () => {
         const fixture = { ...createFixture(), machines: [], recent: [], favorites: [] };
         fixture.groups = fixture.groups.map((group) => ({ ...group, machines: [] }));
         const onConnectMachine = vi.fn();
@@ -2109,11 +2087,11 @@ describe('useMachineSelectionListModel · Run on order (lab m-pick)', () => {
         }));
         const sections = rendered.getCurrent().rootStep.sections.filter((section) => section.kind === 'static');
         expect(sections.map((section) => [section.id, section.title])).toEqual([
-            ['managed-machines', 'managedMachines.picker.createInCloud'],
             ['use-one-you-have', 'managedMachines.picker.useOneYouHave'],
+            ['managed-machines', 'managedMachines.picker.createInCloud'],
         ]);
-        expect(sections[0]!.options.map((option) => option.id)).toEqual(['managed-machine:server-a:one-off']);
-        sections[1]!.options[0]?.onSelect?.();
+        expect(sections[1]!.options.map((option) => option.id)).toEqual(['managed-machine:server-a:one-off']);
+        sections[0]!.options[0]?.onSelect?.();
         expect(onConnectMachine).toHaveBeenCalledTimes(1);
         await rendered.unmount();
     });

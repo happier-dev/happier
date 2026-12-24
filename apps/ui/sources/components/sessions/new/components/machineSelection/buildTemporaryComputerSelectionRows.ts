@@ -20,10 +20,11 @@ type TemporaryComputerWorkspace = TemporaryComputerAuthoringTarget['workspace'];
  *
  * Both the popover picker and the full-screen picker consume it. Only exact
  * platform artifacts positively projected by the authenticated Home are ever
- * selectable. A pending or transiently failed projection retains one disabled,
- * explanatory row (and its existing retry); positively absent capability or
- * publication remains omitted. Launch readiness stays a separate explanation
- * on a genuinely published destination.
+ * selectable. While the projection is pending or transiently failed, the chosen
+ * Temporary computer keeps one disabled, explanatory row (and its existing
+ * retry); with none chosen the list says nothing until the Home offers one.
+ * Launch readiness stays a separate explanation on a genuinely published
+ * destination.
  */
 export function buildTemporaryComputerSelectionRows(input: Readonly<{
     serverId: string | null;
@@ -47,13 +48,13 @@ export function buildTemporaryComputerSelectionRows(input: Readonly<{
     const selected = input.selectedTarget?.serverId === serverId ? input.selectedTarget : null;
 
     if (input.availability.status !== 'available') {
-        if (resolveTemporaryComputerDestinationProjectionState(input.availability) === 'empty') return [];
+        if (!selected || resolveTemporaryComputerDestinationProjectionState(input.availability) === 'empty') return [];
         return [{
             serverId,
-            artifactTarget: selected?.artifactTarget ?? null,
-            selected: selected !== null,
-            workspace: selected?.workspace ?? null,
-            ...(selected?.packageExpiresAt !== undefined
+            artifactTarget: selected.artifactTarget,
+            selected: true,
+            workspace: selected.workspace,
+            ...(selected.packageExpiresAt !== undefined
                 ? { packageExpiresAt: selected.packageExpiresAt }
                 : {}),
             disabled: true,

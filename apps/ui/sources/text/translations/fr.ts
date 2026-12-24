@@ -9142,9 +9142,9 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       title: 'Nouvelle machine',
     },
     temporaryComputer: {
-      publishedTitle: 'Un autre ordinateur',
+      publishedTitle: 'Une autre machine',
         title: 'Ordinateur temporaire',
-        subtitle: 'Préparer un paquet Runner vérifié pour un autre ordinateur.',
+        subtitle: 'Préparer un paquet Runner vérifié pour une autre machine.',
         continueLater: 'Continuer plus tard',
         teamAccess: {
           title: 'Accès à l’équipe depuis cet ordinateur',

@@ -968,8 +968,8 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                 onSelect: connectMachine,
             }
             : null;
-        // No machine yet (58d AF1): the picker asks where to run in two groups, creating one in the cloud and
-        // using one you have; once a machine exists, "Connect a machine…" is the list's last row, its own group (lab m-pick).
+        // No machine yet (58d AF1): the picker asks where to run in two groups, using one you have (first, so it is the
+        // highlighted row and offers that arrive later stand under it) and creating one in the cloud; once a machine exists, "Connect a machine…" is the list's last row, its own group (lab m-pick).
         const noMachineYet = purpose === 'session' && !hasPools
             && params.groups.every((group) => !group.loading && !group.signedOut && !group.error && group.machines.length === 0);
         const buildManagedOfferOption = (offer: ManagedMachineSelectionOffer): SelectionListOption => ({
@@ -1203,13 +1203,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                     : {}),
             }
             : null;
-        // An unavailable offer nobody chose is not a choice: the section says why once, quietly, beside its Retry (the
-        // Store's degraded catalog reads the same way). A restored selection keeps its row so the draft still shows it.
-        const temporaryComputerNotice = temporaryComputers.length === 1 && temporaryComputers[0]!.disabled === true
-            && !temporaryComputers[0]!.selected
-            ? temporaryComputers[0]!.unavailableText ?? t('newSession.temporaryComputer.unavailable.unreachable')
-            : null;
-        const temporaryComputerRows: SelectionListOption[] = temporaryComputerNotice !== null ? [] : temporaryComputers.length === 1
+        const temporaryComputerRows: SelectionListOption[] = temporaryComputers.length === 1
             ? temporaryComputerOptions
             : [{
                 id: 'temporary-computer',
@@ -1222,16 +1216,15 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                     sections: [{ kind: 'static', id: 'platforms', options: temporaryComputerOptions }],
                 },
             }];
-        // In the composer picker an available Temporary computer is the actions group's last row; one that can't be
-        // checked keeps its own titled line with Retry after the group.
-        const temporaryComputerJoinsActions = presetsFirstClass && temporaryComputers.length > 0 && temporaryComputerNotice === null;
+        // In the composer picker a Temporary computer is the actions group's last row; a chosen one that can't be
+        // checked keeps its own titled section, where its Retry stands.
+        const temporaryComputerJoinsActions = presetsFirstClass && temporaryComputers.length > 0 && temporaryComputerRetry === null;
         const temporaryComputerSection: SelectionListSectionDescriptor | null = temporaryComputers.length > 0 && !temporaryComputerJoinsActions
             ? {
                 kind: 'static',
                 id: 'temporary-computer',
                 title: t('newSession.temporaryComputer.publishedTitle'),
                 ...(temporaryComputerRetry ? { action: temporaryComputerRetry } : {}),
-                ...(temporaryComputerNotice !== null ? { resultHint: temporaryComputerNotice } : {}),
                 options: temporaryComputerRows,
             }
             : null;
@@ -1261,7 +1254,8 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
         const tailSections: readonly (SelectionListSectionDescriptor | null)[] = presetsFirstClass
             // A search keeps the actions whole: what can be made when nothing matches (machine-pick-1204 p-filter).
             ? [destinationSection, actionRows.length > 0 ? { kind: 'static', id: 'actions', options: actionRows, whileSearching: 'keep' } : null, temporaryComputerSection]
-            : [destinationSection, managedMachineSection, temporaryComputerSection, connectSection];
+            : [...(noMachineYet ? [connectSection] : []), destinationSection, managedMachineSection, temporaryComputerSection,
+                ...(noMachineYet ? [] : [connectSection])];
         if (params.groups.length === 0 && !hasPools) {
             return {
                 presentationOptionIds,

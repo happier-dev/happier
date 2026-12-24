@@ -246,7 +246,7 @@ describe('SelectionListBody flat virtualized-list focused-row scroll (RV-9)', ()
         const call = scrollToIndex.mock.calls.at(-1)?.[0];
         expect(call?.index).toBe(66);
         expect(call?.viewPosition).toBe(0.5);
-        expect(call?.animated).toBe(true);
+        expect(call?.animated).toBe(false);
     });
 
     it('uses the body owner and flattened index when one eligible section has plain neighbors', async () => {
@@ -280,7 +280,7 @@ describe('SelectionListBody flat virtualized-list focused-row scroll (RV-9)', ()
         expect(scrollToIndex).toHaveBeenCalledWith({
             index: 19,
             viewPosition: 0.5,
-            animated: true,
+            animated: false,
         });
     });
 
@@ -308,7 +308,7 @@ describe('SelectionListBody flat virtualized-list focused-row scroll (RV-9)', ()
         expect(scrollToIndex).toHaveBeenCalledWith({
             index: 66,
             viewPosition: 0.5,
-            animated: true,
+            animated: false,
         });
     });
 
@@ -339,7 +339,7 @@ describe('SelectionListBody flat virtualized-list focused-row scroll (RV-9)', ()
         expect(scrollToIndex).toHaveBeenCalledWith({
             index: 5,
             viewPosition: 0.5,
-            animated: true,
+            animated: false,
         });
     });
 

@@ -9155,9 +9155,9 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       title: 'Nowa maszyna',
     },
     temporaryComputer: {
-      publishedTitle: 'Inny komputer',
+      publishedTitle: 'Inna maszyna',
         title: 'Komputer tymczasowy',
-        subtitle: 'Przygotuj zweryfikowany pakiet Runner dla innego komputera.',
+        subtitle: 'Przygotuj zweryfikowany pakiet Runner dla innej maszyny.',
         continueLater: 'Kontynuuj później',
         teamAccess: {
           title: 'Dostęp do zespołu z tego komputera',
