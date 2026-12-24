@@ -187,6 +187,22 @@ describe('WorkBoard widgets', () => {
         expect(screen.findHostByTestId('board-filters:b1.branch')).toBeNull();
         expect(screen.findHostByTestId('board-filters:b1')).toBeNull();
     });
+    it('gathers inputs without a value in one chip and names only the ones that are set', async () => {
+        const wide: WidgetCandidate = { ...CHECKS, inputs: { fields: ['branch', 'author', 'stage'].map(path => ({ path, title: path, widget: 'text' as const })) } };
+        const follows = Object.fromEntries(['branch', 'author', 'stage'].map(slot => [slot, { kind: 'context' as const, slot }]));
+        const board = boardWith([placement({ ...copy('wide', wide), bindings: follows })]);
+        const chips = async (context?: WorkBoardV1['context']) => {
+            const b = boardStore({ ...board, ...(context ? { context } : {}) });
+            await b.store.refresh();
+            const screen = await renderScreen(<BoardWidgetFilters board={b.board()} scope={surface} candidates={[wide]}
+                dispatch={b.store.queue.dispatch} />, { wrapper: Wrapper });
+            const shown = ['branch', 'author', 'stage', 'more'].filter(slot => screen.findHostByTestId(`board-filters:b1.${slot}`) !== null);
+            await screen.unmount();
+            return shown;
+        };
+        expect(await chips()).toEqual(['more']);
+        expect(await chips({ branch: { kind: 'value', value: 'main' } })).toEqual(['branch', 'more']);
+    });
     it.each(['canvas', 'status'] as const)('windows a data-sized widget body on the physical %s Board', async view => {
         const placed = placement(copy('windowed'));
         const board = boardWith([placed], { [keyOf(placed)]: { x: 0, y: 0 } });

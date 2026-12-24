@@ -56,12 +56,16 @@ export function BoardWidgetFilters(props: Readonly<{
         if (!readings.fields.some(({ field }) => field.path === path)
             && props.board.widgets?.some(({ instance }) => instance.bindings[path] !== undefined)) slots.add(path);
     }
-    const pins = [...slots].flatMap(slot => {
+    const named = [...slots].map(slot => {
         const title = readWidgetBindingFieldTitle(eligibleBySlot.get(slot) ?? slot, readings.fields.filter(field => field.slot === slot));
         const label = readings.labels[slot];
-        // Somebody who may only look reads the filters that are set; an empty one says nothing.
-        return !label && props.readOnly ? [] : [{ slot, text: label ? `${title}: ${label}` : title }];
+        return { slot, set: Boolean(label), text: label ? `${title}: ${label}` : title };
     });
+    // Each chip opens the same editor, so inputs without a value need no chip each: one stands for them all.
+    // Somebody who may only look reads the filters that are set; an empty one says nothing.
+    const unset = props.readOnly ? [] : named.filter(pin => !pin.set);
+    const pins = [...named.filter(pin => pin.set),
+        ...(unset.length > 1 ? [{ slot: 'more', text: t('files.reviewComments.durable.filtersTitle') }] : unset)];
     if (pins.length === 0) return null;
     return <View testID={`board-filters:${props.board.id}`} style={styles.bar}>
         <View ref={editor.anchorRef} collapsable={false} style={styles.pins}>
