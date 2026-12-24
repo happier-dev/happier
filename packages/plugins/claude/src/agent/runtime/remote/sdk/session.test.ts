@@ -11,6 +11,7 @@ import { AgentSessionRuntimeEventSchema } from '@happier-dev/protocol/runtime/ag
 import { projectSessionProviderInputRuntimeIssue } from '../../../../../../../agent-session-host/src/providerInputOutcome.js';
 import { INPUT_STOPPED_BEFORE_READ } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { projectClaudeJsonlLineRecord } from '../../../transcripts/projection.js';
 import { isRuntimeConfigUpdateOutcomeApplied } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
   AgentHistoricalSourceTranscriptEvent,
@@ -1189,6 +1190,46 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       const parent = events.find(event => event.kind === 'tool-call' && event.toolCallId === 'parent-agent-tool');
       expect(parent).toBeDefined();
       expect(parent).not.toHaveProperty('sidechainId');
+    } finally {
+      subscription.dispose();
+      await session.dispose();
+    }
+  });
+
+  it('publishes thinking before the answer, under the identity its transcript row has', async () => {
+    const exec = createSdkExecFixture();
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+    const operations = createClaudeAgentSdkProviderOperations({
+      ctx, directory: '/tmp/claude-project', launchEnv: {}, happierSessionId: 'sdk-thinking',
+      permissionMode: 'default', publishTranscriptMessages: true,
+    });
+    const context = { session: { services: {
+      activeInput: { bind: () => ({ dispose() {} }) },
+      models: { bind: () => ({ dispose() {} }) },
+    } } } as unknown as AgentSessionRuntimeContext;
+    const session = createClaudeNativeSessionRuntimeFromOperations(operations, {
+      kind: 'create', sessionId: 'sdk-thinking', cwd: '/tmp/claude-project',
+    }, context);
+    const committed: AgentSessionRuntimeEvent[] = [];
+    const subscription = session.watch(event => {
+      if (event.kind === 'transcript-message-committed') committed.push(event);
+    });
+    const block = (uuid: string, content: unknown) => ({ type: 'assistant', uuid, session_id: 'native-thinking',
+      parent_tool_use_id: null, message: { id: 'one-message', role: 'assistant', content: [content] } });
+    const thinking = block('thinking-row', { type: 'thinking', thinking: 'Weigh both options', signature: 'signed' });
+    try {
+      await operations.sendProviderTurnPrompt('think first');
+      await vi.waitFor(() => expect(exec.spawnClient).toHaveBeenCalledOnce());
+      await exec.emit({ type: 'system', subtype: 'init', session_id: 'native-thinking' });
+      await exec.emit(thinking);
+      await exec.emit(block('answer-row', { type: 'text', text: 'The first one' }));
+      await vi.waitFor(() => expect(committed).toHaveLength(2));
+      const fromFile = projectClaudeJsonlLineRecord({ fileRelPath: 'native-thinking.jsonl', lineStartOffsetBytes: 0,
+        lineValue: { ...thinking, sessionId: 'native-thinking', timestamp: new Date().toISOString() } });
+      expect(committed).toEqual([
+        expect.objectContaining({ role: 'reasoning', text: 'Weigh both options', messageId: fromFile.items[0]?.localId }),
+        expect.objectContaining({ role: 'assistant', text: 'The first one' }),
+      ]);
     } finally {
       subscription.dispose();
       await session.dispose();

@@ -48,6 +48,11 @@ export function buildClaudeJsonlProviderFactLocalIdFromParts(
   return `${CLAUDE_JSONL_LOCAL_ID_PREFIX}${sidechainId}:${type}:${id}`;
 }
 
+/** Identity of one content part whose row already gives its own identity to the text. */
+export function buildClaudeJsonlPartLocalId(localId: string, kind: string, index: number): string {
+  return `${localId}:${kind}:${index}`;
+}
+
 /**
  * Stable identity of one Claude JSONL fact. File offsets remain the paging
  * identity; this key is the cross-reader transcript idempotency identity.

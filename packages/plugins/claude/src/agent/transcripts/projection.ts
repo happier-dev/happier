@@ -12,7 +12,7 @@ import {
     type ClaudeNativePeerSender,
     type ClaudeNativeTranscriptRowClassification,
 } from './nativeSemanticProjection.js';
-import { buildClaudeJsonlProviderFactLocalId } from './providerFactIdentity.js';
+import { buildClaudeJsonlPartLocalId, buildClaudeJsonlProviderFactLocalId } from './providerFactIdentity.js';
 import type { RawJSONLines } from './rawJsonLines.js';
 
 export function projectClaudeJsonlLineToRawMessage(lineValue: unknown): RawJSONLines | null {
@@ -127,10 +127,9 @@ function semanticItemId(params: Readonly<{
     if (params.preserveBaseIdentity) {
         return { id: params.stableId, localId: params.localId };
     }
-    const suffix = `${params.kind}:${params.index}`;
     return {
-        id: `${params.stableId}:${suffix}`,
-        localId: params.localId === null ? null : `${params.localId}:${suffix}`,
+        id: `${params.stableId}:${params.kind}:${params.index}`,
+        localId: params.localId === null ? null : buildClaudeJsonlPartLocalId(params.localId, params.kind, params.index),
     };
 }
 

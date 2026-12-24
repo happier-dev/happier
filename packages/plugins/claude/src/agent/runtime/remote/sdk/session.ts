@@ -71,7 +71,7 @@ import type {
 import { createClaudeTaskNotificationToolResultProjector, readClaudeTaskLifecycleEnvelope } from '../../../transcripts/taskNotification.js';
 import { readClaudeNativePeerMessage } from '../../../transcripts/nativeSemanticProjection.js';
 import { readClaudeToolResultMediaRequests } from '../../../transcripts/toolResultMedia.js';
-import { buildClaudeJsonlProviderFactLocalIdFromParts } from '../../../transcripts/providerFactIdentity.js';
+import { buildClaudeJsonlPartLocalId, buildClaudeJsonlProviderFactLocalIdFromParts } from '../../../transcripts/providerFactIdentity.js';
 import { readClaudeJsonlRowTimestampMs } from '../../../transcripts/jsonlReplaySuppression.js';
 import { recordClaudeRuntimeProviderAccountUsageSnapshot } from '../../accountUsage.js';
 import { buildClaudeLiveContextUsageSnapshot } from '../../../usage/liveContextSnapshot.js';
@@ -729,6 +729,27 @@ function mapSdkTranscriptEvent(params: Readonly<{
         meta: {
             source: 'claude-agent-sdk',
         },
+    });
+}
+
+/**
+ * Claude sends a finished thinking block as its own message before the answer streams.
+ * Ordered JSONL follow reads the same block later; both publish one fact identity.
+ */
+function mapSdkThinkingEvent(message: SDKMessage, sessionId: string, turnId: string | null): ProviderEventMessage | null {
+    if (!isSdkAssistantMessage(message) || readSdkSidechainId(message)) return null;
+    const block = Array.isArray(message.message.content) ? message.message.content[0] : null;
+    const localId = buildClaudeJsonlProviderFactLocalIdFromParts({ type: 'assistant', id: readString(message.uuid) ?? '' });
+    if (!localId || !isRecord(block) || block.type !== 'thinking' || !readString(block.thinking)) return null;
+    return ClaudeProviderEventSchema.parse({
+        sessionId,
+        emittedAtMs: Date.now(),
+        kind: 'transcript-agent-message-committed',
+        ...(turnId && !isReplayClaudeAgentSdkMessage(message) ? { turnId } : {}),
+        agentId: 'claude',
+        localId: buildClaudeJsonlPartLocalId(localId, 'thinking', 0),
+        body: { type: 'message', message: block.thinking, thinking: true },
+        meta: { source: 'claude-agent-sdk' },
     });
 }
 
@@ -2361,9 +2382,13 @@ export function createClaudeAgentSdkTurnOperations(
                     && nextProviderFailure?.preview !== null
                     && (params.publishTranscriptMessages === true || params.publishSdkMessages === true)
                     && toolRuntimeEvents?.projectedTaskResult !== true) {
+                    const transcriptSessionId = readString(params.happierSessionId) ?? providerSessionId ?? 'claude-agent-sdk';
+                    if (params.publishTranscriptMessages === true) {
+                        publishRuntimeEvent(mapSdkThinkingEvent(message, transcriptSessionId, readForegroundTurnId()));
+                    }
                     const transcriptEvent = mapSdkTranscriptEvent({
                         message,
-                        sessionId: readString(params.happierSessionId) ?? providerSessionId ?? 'claude-agent-sdk',
+                        sessionId: transcriptSessionId,
                         sequence: messageSequence,
                         turnId: readForegroundTurnId(),
                     });
