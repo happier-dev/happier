@@ -28,7 +28,7 @@ import { aggregateUsageContributionCosts } from '@happier-dev/protocol/usage/usa
 import { resolveUsagePageAggregation } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { RetryableServerResponseError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
-import { captureUiUsageQueryAccountContext, decodeUsageQueryResource, getRetainedQuotaPeriodKey, getUsageQueryResourceStore, invalidateUsageQueryResources, mergeRetainedUsageAllowance, readUiUsageQueryBatch } from './usageQueryResource';
+import { captureUiUsageQueryAccountContext, decodeUsageQueryResource, getRetainedQuotaPeriodKey, getUsageQueryResourceStore, invalidateUsageQueryResources, mergeRetainedUsageAllowance, readUiUsageQueryBatch, resolveUiUsageQueryAccountContext } from './usageQueryResource';
 import type { UsageQueryReprojection } from './usageQueryProjection';
 import { buildRenderableFromRowAndCache } from '@/sync/engine/sessions/sessionSnapshot';
 import { normalizeSessionAccessProjection } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
@@ -3861,7 +3861,10 @@ describe('usage query captured Resource adapter', () => {
     const query = normalizeUsageQuery({ period: { startMs: instant, endMs: instant }, includeQuota: true,
       includeQuotaHistory: true, includeAccounting: false, includeComparison: false,
       includeSessionEvidence: false, includeWorkEvidence: false, includeActivity: false });
-    const read = () => readUiUsageQueryBatch(captured, { queries: [query] });
+    // The sign-in opens this read before the applied Account profile arrives.
+    const opened = await resolveUiUsageQueryAccountContext(captured.accountLifetime.scope);
+    if (!opened) throw new Error('Expected the signed-in Usage Account');
+    const read = () => readUiUsageQueryBatch(opened, { queries: [query] });
     const { profileScope } = storage.getState();
     storage.setState({ profileScope: null });
     try {
@@ -11061,12 +11064,10 @@ describe('usage query captured Resource adapter', () => {
         expect(exactRequests).toBe(2);
       }
       if (scenario === 'replacement 503') {
-        let completed = false;
-        outward = readForRecap().finally(() => { completed = true; });
+        // As on any opening page, the caller gets the settled accounting and is
+        // told that the interval is unavailable; the refused one never returns.
+        outward = readForRecap();
         await flushHookEffects();
-        expect(completed, 'a new outward invocation cannot read the pending display').toBe(false);
-        stop();
-        stop = () => {};
       }
       replacement.resolve();
       if (outward) {
@@ -12992,8 +12993,9 @@ describe('usage query Work composition', () => {
     }, true);
     const waitForPage = async () => {
       const expected = membership.length + page;
-      await expect.poll(() => read()?.accounting?.totals.eventCount).toBe(expected);
-      await expect.poll(() => entry.getSnapshot().pending).toBe('idle');
+      // Reading 1,300 Sessions takes longer than the ordinary one-second wait on a busy computer.
+      await expect.poll(() => read()?.accounting?.totals.eventCount, { timeout: 10_000 }).toBe(expected);
+      await expect.poll(() => entry.getSnapshot().pending, { timeout: 10_000 }).toBe('idle');
     };
     const advance = (kind: 'push' | 'account-page' | 'session-page' = 'push') => {
       const readiness = { sessionIds: [], machineIds: [] };
@@ -14115,9 +14117,11 @@ describe('usage query Work composition', () => {
     if (scoped) {
       // The Home and Account are still current while their applied socket is
       // unavailable. The real transport must take the unbound scoped path.
+      // A withdrawn request socket never connects, so no sign-in is refused.
       const { apiSocket } = await import('@/sync/api/session/apiSocket');
       apiSocket.initialize({ endpoint: home!.homes.a!.serverUrl, serverId: scope.serverId,
-        token: captured.credentials.token, isCurrent: () => false }, null);
+        token: captured.credentials.token, isCurrent: () => false,
+        request: async () => new Response(null, { status: 503 }) }, null);
       expect(apiSocket.getMachineRequestScope()).toBeNull();
       expect(captured.accountLifetime.isCurrent()).toBe(true);
       expect(storage.getState().machines[machineId]).toBeUndefined();

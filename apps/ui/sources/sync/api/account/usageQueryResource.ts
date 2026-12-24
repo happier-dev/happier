@@ -177,6 +177,15 @@ export function mergeRetainedUsageAllowance(
     return { quota: [...quotaBySource.values()], sources: [...sourceByKey.values()] };
 }
 
+/** Put newer rows where the ones they replace stood, so an unchanged page keeps its order. */
+function replaceSourceRows(sources: readonly UsageQuerySourceState[], replaced: (source: string) => boolean,
+    rows: readonly UsageQuerySourceState[]): UsageQuerySourceState[] {
+    const kept = sources.filter(({ source }) => !replaced(source));
+    const first = sources.findIndex(({ source }) => replaced(source));
+    kept.splice(first < 0 ? kept.length : first, 0, ...rows);
+    return kept;
+}
+
 /** Reconcile B once, whether its revision came from cache, read progress or a sibling. */
 function reconcileQuotaRead(input: Readonly<{
     admitted: Pick<QualifiedQuotaSnapshotStoreEntry, 'supported' | 'usageRecordId' | 'loading' | 'error'>;
@@ -2548,9 +2557,9 @@ export async function readUiUsageQueryBatch(
                 if (query.includeQuota === false) return prior ? [prior] : [];
                 const view = resolveUsageQuotaSourceSnapshot({ quota: pricedQuota, quotaByQuery: pricedQuota.quotaByQuery }, query);
                 const { sources: allowanceSources, ...fields } = projectUsageQuotaFields(query, view, poolsByKey.get(key), prior?.pools, Date.now());
-                const independentSources = prior?.sources.filter(({ source }) => usagePageReadFamily(source) !== 'quota'
-                    && !source.startsWith('selection:')) ?? [{ source: 'accounting', status: query.includeAccounting ? 'pending' : 'unsupported' } satisfies UsageQuerySourceState];
-                const sources = [...independentSources, ...allowanceSources];
+                const sources = replaceSourceRows(prior?.sources
+                    ?? [{ source: 'accounting', status: query.includeAccounting ? 'pending' : 'unsupported' }],
+                source => usagePageReadFamily(source) === 'quota' || source.startsWith('selection:'), allowanceSources);
                 return [{ ...prior, key, requestedQuery: query, shownQuery: prior?.shownQuery ?? query, sources,
                     quota: fields.quota, sharedQuota: fields.sharedQuota, pools: fields.pools, pooledHeadline: fields.pooledHeadline,
                     pending: sources.some(source => isUsageQuerySourceOutstanding(query, source)) }];
@@ -2759,10 +2768,17 @@ function withExplicitAllowanceRefresh(store: ReturnType<typeof createPluginUiRes
                         const completion = withCaller(context, 'action', () => entry.refresh({ supersede: false }));
                         read = getRead(reference);
                         if (!read) {
-                            // A retired Resource has no admitted read to join.
-                            return { accounting: completion.then(({ error }) => ({ ok: false, error: new HappyError(
-                                error?.message ?? 'Usage Resource unavailable', false, { code: error?.code ?? 'plugin_surface_retired',
-                                    details: error?.details }) })), getEvidenceContent: () => undefined };
+                            // The store runs this read after one that is just ending. Its settled
+                            // answer is the caller's answer; only a retired Resource has none.
+                            let settled: ResourceContent | undefined;
+                            const evidence = completion.then(({ value, error }) => {
+                                if (error || !value) throw new HappyError(error?.message ?? 'Usage Resource unavailable', false,
+                                    { code: error?.code ?? 'plugin_surface_retired', details: error?.details });
+                                return settled = value;
+                            });
+                            return { accounting: evidence.then(value => ({ ok: true as const, value }),
+                                (error: unknown) => ({ ok: false as const, error })),
+                                evidenceCompletion: evidence, getEvidenceContent: () => settled };
                         }
                     }
                     const joined = read;
@@ -3649,8 +3665,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                                 // A retained link and its date belong to the same Work answer.
                                 const { work, workSummary, mergedOutcomes } = workSlice;
                                 slice = { ...slice, work, workSummary, mergedOutcomes,
-                                    sources: [...slice.sources.filter(source => source.source !== 'work'),
-                                        ...(workSource ? [workSource] : [])] };
+                                    sources: replaceSourceRows(slice.sources, source => source === 'work', workSource ? [workSource] : []) };
                             }
                         } else {
                             // Work from an obsolete checkout cannot seed a replacement.
@@ -3669,7 +3684,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                     }, base);
                     const merged = sibling ? mergeRetainedUsageAllowance(retainedAllowance, sibling) : retainedAllowance;
                     return [{ ...base, quota: merged.quota,
-                        sources: [...base.sources.filter(source => source.source !== 'quota' && !source.source.startsWith('quota:')), ...merged.sources] }];
+                        sources: replaceSourceRows(base.sources, source => usagePageReadFamily(source) === 'quota', merged.sources) }];
                 });
                 const previous = previousSlices.length ? { v: 1 as const, results: previousSlices } : undefined;
                 const pendingSessionEvidence = {};
