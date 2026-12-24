@@ -1740,8 +1740,6 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/machines/managed/nativeResourceIdentityCommitmentV1': () => import('../../machines/managed/nativeResourceIdentityCommitmentV1.js'),
     '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1': () => import('../../machines/managed/privateProvisionBrokerV1.js'),
     '@happier-dev/protocol/machines/managed/providerFactsV1': () => import('../../machines/managed/providerFactsV1.js'),
-    '@happier-dev/protocol/machines/managed/repairBrokerV1': () => import('../../machines/managed/repairBrokerV1.js'),
-    '@happier-dev/protocol/machines/managed/repairCredentialV1': () => import('../../machines/managed/repairCredentialV1.js'),
     '@happier-dev/protocol/machines/managed/repositoryPresenceV1': () => import('../../machines/managed/repositoryPresenceV1.js'),
     '@happier-dev/protocol/machines/managed/requesterMachineNotice': () => import('../../machines/managed/requesterMachineNotice.js'),
     '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1': () => import('../../machines/managed/resolveMachineRetentionPolicyV1.js'),
