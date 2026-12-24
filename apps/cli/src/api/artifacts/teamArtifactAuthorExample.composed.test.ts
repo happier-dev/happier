@@ -1,17 +1,19 @@
 import { randomBytes } from 'node:crypto';
-import { ed25519, x25519 } from '@noble/curves/ed25519';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { z } from 'zod/mini';
 import type { ActionApprovalRequestCreatedResult } from '@happier-dev/plugin-sdk/actions';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { createArtifactAccessActionsV1 } from '@happier-dev/protocol/actions/executor/artifactAccessActions';
-import { createActionExecutor, encodeBase64, signAccountContentKeyBindingV1, computeContentPublicKeyFingerprint } from '@happier-dev/protocol';
+import { createActionExecutor } from '@happier-dev/protocol';
+import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { createTeamDocument, updateTeamDocument } from '../../../../../packages/plugin-sdk/examples/public-authoring/teamArtifacts';
 import { createAccountArtifactStore } from './accountArtifactStore';
+import { createEnrolledArtifactReader } from './accountArtifactStore.testkit';
 import { createCliArtifactActions } from '@/session/actions/artifactActions';
 import { createPluginInvocationActionsService } from '@/plugins/runtime/invocation/services/actions';
 import { createPluginActionCallerMaterializationFixture } from '@/plugins/runtime/invocation/services/actionCaller.testkit';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 
 // Home HTTP and approval persistence are substituted boundaries; SDK invocation,
 // Action policy, codecs, grants and recipient opening use their real owners.
@@ -23,19 +25,16 @@ vi.mock('axios', async importOriginal => {
 beforeEach(() => vi.resetAllMocks());
 
 async function fixture(mode: 'plain' | 'e2ee', deferredAction?: string) {
-    const ownerSecret = randomBytes(32);
-    const recipientSecret = randomBytes(32);
-    const recipientPublic = x25519.getPublicKey(recipientSecret);
-    const signingSeed = randomBytes(32);
-    const signingPublic = ed25519.getPublicKey(signingSeed);
-    const fingerprint = computeContentPublicKeyFingerprint(recipientPublic);
-    const store = (accountId: string, secret: Uint8Array) => createAccountArtifactStore({
-        credentials: { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
-            encryption: mode === 'plain' ? null : { type: 'dataKey', machineKey: secret, publicKey: x25519.getPublicKey(secret) } },
-        getAccountEncryptionMode: async () => mode,
-    });
-    const owner = store('owner', ownerSecret);
-    const recipient = store('recipient', recipientSecret);
+    const homeId = 'srv_home';
+    const accounts = { owner: await createEnrolledArtifactReader(homeId, 'owner', randomBytes(32)),
+        recipient: await createEnrolledArtifactReader(homeId, 'recipient', randomBytes(32)) };
+    const store = (accountId: keyof typeof accounts) => {
+        const { token, encryption } = accounts[accountId].credentials;
+        return createAccountArtifactStore({ credentials: { token, encryption: mode === 'plain' ? null : encryption },
+            serverIdentityId: homeId, getAccountEncryptionMode: async () => mode });
+    };
+    const owner = store('owner');
+    const recipient = store('recipient');
     let row: Record<string, unknown> | null = null;
     let shared = false;
     let recipientEnvelope: string | null = null;
@@ -48,13 +47,14 @@ async function fixture(mode: 'plain' | 'e2ee', deferredAction?: string) {
     const census = (recipientCall: boolean) => ({ artifactId: row!.id, ownerAccountId: 'owner',
         access: recipientCall ? 'edit' : 'owner', encryptionMode: mode, dataEncryptionKey: row!.dataEncryptionKey,
         callerDataEncryptionKey: recipientCall ? hideRecipientKey ? null : recipientEnvelope : row!.dataEncryptionKey,
-        recipients: shared && mode === 'e2ee' ? [{ recipientAccountId: 'recipient', contentPublicKeyFingerprint: fingerprint,
-            encryptedDataKey: recipientEnvelope, recipientContentPublicKeyFingerprint: recipientEnvelope ? fingerprint : null,
-            contentKey: { status: 'available', accountSigningPublicKey: Buffer.from(signingPublic).toString('hex'),
-                contentPublicKey: encodeBase64(recipientPublic), contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({
-                    accountSigningSecretKey: new Uint8Array([...signingSeed, ...signingPublic]), contentPublicKey: recipientPublic })) } }] : [] });
+        recipients: shared && mode === 'e2ee' ? [{ ...accounts.recipient.row, encryptedDataKey: recipientEnvelope,
+            recipientContentPublicKeyFingerprint: recipientEnvelope ? accounts.recipient.row.contentPublicKeyFingerprint : null }] : [] });
     get.mockImplementation(async (url: string, config) => {
         const recipientCall = isRecipient(config);
+        if (url.endsWith(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1)) {
+            const { recipientEd25519Pk, signedXWingRecipient } = accounts[recipientCall ? 'recipient' : 'owner'].row;
+            return { status: 200, data: { ...createAccountEncryptionCurrentnessFixture({ mode }), recipientEd25519Pk, signedXWingRecipient } };
+        }
         if (!row || (recipientCall && !shared)) return { status: 404, data: {} };
         if (url.endsWith('/recipients')) return { status: 200, data: census(recipientCall) };
         // artifactAccessService's exact-read owner refuses a missing recipient
@@ -109,7 +109,7 @@ async function fixture(mode: 'plain' | 'e2ee', deferredAction?: string) {
                 sourceCustody: { kind: 'development', registeredRootId: 'team-document-root' },
                 resolveCurrentPluginMaterializationRef: createPluginActionCallerMaterializationFixture(pluginId).resolveCurrentPluginMaterializationRef,
                 surface: 'background', signal: new AbortController().signal, isOccurrenceCurrent: () => true,
-                approvalContext: { serverId: 'home', serverIdentityId: 'srv_home', approvalProfileId: 'builtin:full-trust' },
+                approvalContext: { serverId: 'home', serverIdentityId: 'srv_home', approvalProfileId: null },
             },
             // The CLI host supplies Account settings after the SDK boundary
             // (createCliActionExecutor.resolveContext); policy remains real.
