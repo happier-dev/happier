@@ -28,6 +28,7 @@ import { getAuthProvider } from '@/auth/providers/registry';
 import { isSafeBadgeUrl } from '@/utils/url/urlSafety';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { projectSessionAccessLevelLabel } from '@/components/sessions/access/projectSessionAccessLevelLabel';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { Icon } from '@/components/ui/icons/Icon';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
@@ -261,7 +262,7 @@ export default function UserProfileScreen() {
                                     key={sessionAddressKey({ serverId, sessionId: session.id })}
                                     title={getSessionName(session)}
                                     icon={<Icon name="chat-circle-dots" />}
-                                    subtitle={t('session.sharing.viewOnly')}
+                                    subtitle={session.accessLevel ? projectSessionAccessLevelLabel(session.accessLevel) : undefined}
                                     onPress={() => void navigateToSession(session.id, { serverId })}
                                 />
                             );

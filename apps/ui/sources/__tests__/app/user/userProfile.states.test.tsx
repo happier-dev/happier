@@ -76,7 +76,7 @@ describe('UserProfileScreen states', () => {
         primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
         storage.setState({ isDataReady: true, sessions: {
             private: createSessionFixture({ id: 'private', serverId, owner: 'user-1', metadata: { name: 'Secret launch', path: '/secret', host: 'tester.local' } }),
-            public: createSessionFixture({ id: 'public', serverId, owner: 'user-1', metadata: { name: 'Public plan', path: '/public', host: 'tester.local' } }),
+            public: createSessionFixture({ id: 'public', serverId, owner: 'user-1', accessLevel: 'edit', metadata: { name: 'Public plan', path: '/public', host: 'tester.local' } }),
         } });
         const screen = await renderScreen(<UserProfileScreen />);
         await flushHookEffects();
@@ -87,6 +87,9 @@ describe('UserProfileScreen states', () => {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Secret launch'));
         expect(screen.getTextContent()).toContain('Public plan');
         expect(screen.getTextContent()).toContain('@ada');
+        // A friend can be allowed to steer: the row says which access this Session gives.
+        expect(screen.getTextContent()).toContain('session.access.edit');
+        expect(screen.getTextContent()).not.toContain('session.sharing.viewOnly');
         await act(async () => {
             storage.getState().applySettingsLocal({ sessionListHiddenTagIdsWhileRecording: { [serverId]: ['private'] } });
             storage.getState().setSessionTagAssignmentsOptimistic(serverId, 'private', ['private']);
