@@ -359,6 +359,15 @@ const connectedServiceMaterializationIdentity = {
     createdAt: 111,
 } as const;
 
+// Serves the real bundled Agent plugins, whose adapters decide how an account change reaches a Session.
+async function serveBundledAgents(...pluginIds: string[]) {
+    const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds } });
+    onTestFinished(() => fixture.dispose());
+    acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockImplementation(async () => ({
+        registry: fixture.registry, source: 'active', release: async () => {},
+    }));
+}
+
 // The Home of a plain Account; every other read keeps its real transport.
 function answerPlainAccountCurrentness() {
     const readHome = axios.get.bind(axios);
@@ -18015,7 +18024,8 @@ describe('startDaemonSessionControlRuntime', () => {
         await runtime.stopControlServer();
     });
 
-    it('builds a predictive soft-switch guard that requires Claude shared group auth surface while keeping Codex eligible', async () => {
+    it('switches ahead of a limit only where the Agent takes the new account without a restart', async () => {
+        await serveBundledAgents('happier.agent.claude', 'happier.agent.codex');
         const activeServerDir = '/tmp/happier-test-home/servers/default';
         const claudeSharedConfigDir = [
             activeServerDir,
@@ -18074,7 +18084,7 @@ describe('startDaemonSessionControlRuntime', () => {
 
         await expect(runtime.connectedServicePredictiveSwitchGuard({
             sessionId: 'session-claude',
-            serviceId: 'claude-subscription',
+            serviceId: 'happier.agent.claude/anthropic',
             groupId: 'claude-team',
             activeProfileId: 'batiplus',
             agentId: 'claude',
@@ -18086,7 +18096,7 @@ describe('startDaemonSessionControlRuntime', () => {
 
         await expect(runtime.connectedServicePredictiveSwitchGuard({
             sessionId: 'session-claude-shared',
-            serviceId: 'claude-subscription',
+            serviceId: 'happier.agent.claude/claude-subscription',
             groupId: 'claude-team',
             activeProfileId: 'batiplus',
             agentId: 'claude',
@@ -18095,7 +18105,7 @@ describe('startDaemonSessionControlRuntime', () => {
 
         await expect(runtime.connectedServicePredictiveSwitchGuard({
             sessionId: 'session-codex',
-            serviceId: 'openai-codex',
+            serviceId: CODEX_QUALIFIED_SERVICE_KEY,
             groupId: 'codex-team',
             activeProfileId: 'codex4',
             agentId: 'codex',
@@ -18106,6 +18116,7 @@ describe('startDaemonSessionControlRuntime', () => {
     });
 
     it('keeps quota coordinator proof applies deduplicated while awaiting passive replay acknowledgement', async () => {
+        await serveBundledAgents('happier.agent.codex');
         answerPlainAccountCurrentness();
         applyConnectedServiceAuthGenerationToTrackedSessionMock.mockClear();
         const connectedServiceRuntimeRegistry = new ConnectedServiceRuntimeRegistry();
@@ -18360,46 +18371,30 @@ describe('startDaemonSessionControlRuntime', () => {
             await webhookGenerationReconciliationGate;
             return { reconciliationDisposition: 'converged', errorCode: null };
         });
-        let webhookGenerationReconciliationSettled = false;
-        const webhookGenerationReconciliation = Promise.resolve(
-            controlServerInputForReplay?.onHappySessionWebhook?.('sess-quota-switch', {
-                ...baseSessionMetadata,
-            }),
-        ).finally(() => {
-            webhookGenerationReconciliationSettled = true;
-        });
-        const webhookGenerationReconciliationOutcome = webhookGenerationReconciliation.then(
-            () => ({ status: 'resolved' as const }),
-            (error: unknown) => ({ status: 'rejected' as const, error }),
-        );
+        // A report is accepted at once; the check behind it runs on and only logs what it can't confirm.
+        const followUpFailures = () => vi.mocked(logger.debug).mock.calls.filter(([message, details]) =>
+            message === '[DAEMON RUN] Failed to reconcile session startup follow-up'
+            && JSON.stringify(details).includes('connected_service_generation_reconciliation_not_acknowledgeable')).length;
+        const reportUnconfirmed = async (metadata: Record<string, unknown> = {}) => {
+            const before = followUpFailures();
+            await controlServerInputForReplay?.onHappySessionWebhook?.('sess-quota-switch', { ...baseSessionMetadata, ...metadata });
+            return { settled: () => followUpFailures() > before };
+        };
+        const heldReport = await reportUnconfirmed();
         await vi.waitFor(() => {
             expect(replayApplyCommittedGeneration).toHaveBeenCalledWith(expect.objectContaining({
                 credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
                 allowRestart: false,
             }));
         });
-        expect(webhookGenerationReconciliationSettled).toBe(false);
+        expect(heldReport.settled()).toBe(false);
         releaseWebhookGenerationReconciliation();
-        const webhookOutcome = await webhookGenerationReconciliationOutcome;
-        expect(webhookOutcome.status).toBe('rejected');
-        if (webhookOutcome.status !== 'rejected') {
-            throw new Error('Expected webhook generation reconciliation to reject');
-        }
-        expect(webhookOutcome.error).toEqual(expect.objectContaining({
-            message: 'connected_service_generation_reconciliation_not_acknowledgeable',
-        }));
-        expect(replayApplyCommittedGeneration).toHaveBeenCalledWith(expect.objectContaining({
-            credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
-            allowRestart: false,
-        }));
+        await vi.waitFor(() => { expect(heldReport.settled()).toBe(true); });
 
         replayApplyCommittedGeneration.mockClear();
         let generationCoordinatorCallsBeforeReplay = createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinatorMock.mock.calls.length;
-        await expect(Promise.resolve(
-            controlServerInputForReplay?.onHappySessionWebhook?.('sess-quota-switch', {
-                ...baseSessionMetadata,
-            }),
-        )).rejects.toThrow('connected_service_generation_reconciliation_not_acknowledgeable');
+        { const report = await reportUnconfirmed();
+            await vi.waitFor(() => { expect(report.settled()).toBe(true); }); }
         expect(replayApplyCommittedGeneration).toHaveBeenCalledWith(expect.objectContaining({
             credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
             allowRestart: false,
@@ -18410,9 +18405,7 @@ describe('startDaemonSessionControlRuntime', () => {
 
         replayApplyCommittedGeneration.mockClear();
         generationCoordinatorCallsBeforeReplay = createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinatorMock.mock.calls.length;
-        await expect(Promise.resolve(
-            controlServerInputForReplay?.onHappySessionWebhook?.('sess-quota-switch', {
-                ...baseSessionMetadata,
+        { const report = await reportUnconfirmed({
                 connectedServicePendingAuthGroupGenerationsV1: {
                     v: 1,
                     entries: [{
@@ -18434,8 +18427,8 @@ describe('startDaemonSessionControlRuntime', () => {
                         updatedAtMs: 1,
                     }],
                 },
-            }),
-        )).rejects.toThrow('connected_service_generation_reconciliation_not_acknowledgeable');
+            });
+            await vi.waitFor(() => { expect(report.settled()).toBe(true); }); }
         expect(replayApplyCommittedGeneration).toHaveBeenCalledWith(expect.objectContaining({
             credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
             allowRestart: false,
@@ -18447,11 +18440,8 @@ describe('startDaemonSessionControlRuntime', () => {
         // Prove the mismatched envelope did not populate the projection cache before the exact-proof check.
         replayApplyCommittedGeneration.mockClear();
         generationCoordinatorCallsBeforeReplay = createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinatorMock.mock.calls.length;
-        await expect(Promise.resolve(
-            controlServerInputForReplay?.onHappySessionWebhook?.('sess-quota-switch', {
-                ...baseSessionMetadata,
-            }),
-        )).rejects.toThrow('connected_service_generation_reconciliation_not_acknowledgeable');
+        { const report = await reportUnconfirmed();
+            await vi.waitFor(() => { expect(report.settled()).toBe(true); }); }
         expect(replayApplyCommittedGeneration).toHaveBeenCalledWith(expect.objectContaining({
             credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
             allowRestart: false,
@@ -18523,16 +18513,23 @@ describe('startDaemonSessionControlRuntime', () => {
                 },
             }),
         )).resolves.toBeUndefined();
+        await vi.waitFor(() => {
+            expect(connectedServiceRuntimeRegistry.getBySessionId('sess-quota-switch')?.activeBindings[0]?.profileId).toBe('backup');
+        });
         const accountProfileGetCalls = accountProfileGet.mock.calls.length;
         expect(replayApplyCommittedGeneration).not.toHaveBeenCalled();
         expect(accountProfileGetCalls).toBeGreaterThan(0);
         expect(createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinatorMock).toHaveBeenCalledTimes(
             generationCoordinatorCallsBeforeReplay,
         );
-        expect(updateSessionMetadataWithRetryMock).not.toHaveBeenCalled();
-        expect(vi.mocked(callSessionRpc).mock.calls.some(([request]) => (
-            request.method.endsWith(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION)
-        ))).toBe(false);
+        // The confirmed account is published on the Session, so every device names the one in use.
+        await vi.waitFor(() => {
+            expect(updateSessionMetadataWithRetryMock.mock.calls).toEqual([[expect.objectContaining({ sessionId: 'sess-quota-switch' })]]);
+        });
+        // Input is only released, never held: this daemon can't know of a hold an earlier one left behind.
+        expect(vi.mocked(callSessionRpc).mock.calls
+            .filter(([request]) => request.method.endsWith(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION))
+            .map(([request]) => request.request)).toEqual([expect.objectContaining({ action: 'clear', applicationSettled: true })]);
         expect(connectedServiceRuntimeRegistry.getBySessionId('sess-quota-switch')?.activeBindings).toEqual([
             expect.objectContaining({
                 profileId: 'backup',
@@ -18842,9 +18839,9 @@ describe('startDaemonSessionControlRuntime', () => {
     });
 
     it('reconciles a daemon-replacement runtime from layout-v1 provider adoption without admission or restart', async () => {
+        answerPlainAccountCurrentness();
         const sessionId = 'sess-late-current-truth';
         const pid = 7799;
-        const secret = new Uint8Array(32).fill(1);
         const connectedServiceRuntimeRegistry = new ConnectedServiceRuntimeRegistry();
         const tracked: TrackedSession = {
             trackingKey: legacyPidSessionTrackingKey(pid), startedBy: 'daemon',
@@ -18903,7 +18900,7 @@ describe('startDaemonSessionControlRuntime', () => {
             machineId: 'machine-late-current-truth',
             credentials: {
                 token: 'token-daemon',
-                encryption: { type: 'legacy', secret },
+                encryption: null,
             },
             api: {
                 listConnectedServiceProfiles: vi.fn(async () => ({ serviceId: 'openai-codex', profiles: [] })),
@@ -18982,7 +18979,9 @@ describe('startDaemonSessionControlRuntime', () => {
             }]),
         });
         registerLateRuntime();
-        await new Promise((resolve) => setImmediate(resolve));
+        await vi.waitFor(() => {
+            expect(connectedServiceRuntimeRegistry.getBySessionId(sessionId)?.activeBindings[0]?.credentialRevision).toBe('csr_bbbbbbbbbbbbbbbbbbbbbb');
+        });
 
         expect(applyCommittedGeneration).not.toHaveBeenCalled();
         expect(connectedServiceRuntimeRegistry.getBySessionId(sessionId)?.activeBindings).toEqual([
@@ -18997,12 +18996,13 @@ describe('startDaemonSessionControlRuntime', () => {
         await new Promise((resolve) => setImmediate(resolve));
         expect(applyCommittedGeneration).not.toHaveBeenCalled();
 
-        expect(vi.mocked(callSessionRpc).mock.calls.some(([request]) => (
-            request.method.endsWith(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION)
-        ))).toBe(false);
+        // Input is only released, never held: this daemon can't know of a hold an earlier one left behind.
+        expect(vi.mocked(callSessionRpc).mock.calls
+            .filter(([request]) => request.method.endsWith(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION))
+            .every(([request]) => (request.request as { action?: unknown }).action === 'clear')).toBe(true);
 
         applyCommittedGeneration.mockClear();
-        const parentSessionMetadataRead = vi.spyOn(axios, 'get').mockResolvedValueOnce({ data: null });
+        const parentSessionMetadataRead = vi.spyOn(axios, 'get').mockClear();
         connectedServiceRuntimeRegistry.registerRunTarget({
             runKey: 'run-late-current-truth',
             pid,
