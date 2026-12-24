@@ -5,7 +5,6 @@ import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 
 import { parseSavedSecretCatalogReferenceV1, SavedSecretResourceOwedEnvelopeCensusResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { CLAUDE_SESSION_RETENTION_SETTING_ID } from '@happier-dev/protocol/agents/claude/session-retention';
-import { completeArtifactAccessMutationPreparationV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import { parseRecoveryKey, formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { sealProviderAccountUsageSnapshot } from '@happier-dev/protocol/connect/accountUsage';
 import { sealConnectedServiceCredentialCiphertext } from '@happier-dev/protocol/connect/connectedServiceCipher';
@@ -15,7 +14,7 @@ import { QualifiedConnectedAccountCredentialMutationSuccessV4Schema } from '@hap
 import { AccountPqEnrollmentMutationResponseV1Schema, enrollAccountFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ACCOUNT_SCOPED_BLOB_V2_PREFIX, readAccountScopedCiphertextKindByte } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
-import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { deriveHomeQrRendezvousVerifierV2, verifyHomeQrRequesterProofV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 import { normalizePluginAccountCollectionContractsV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import {
@@ -47,7 +46,6 @@ import { parseTokenPayload } from '@/utils/auth/parseToken';
 import { withProfileAccount } from '@/sync/api/account/apiProfileCatalog';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { readSavedSecretCatalogInContext, readSavedSecretReferenceInContext } from '@/sync/api/account/apiSavedSecretCatalog';
-import { createArtifactAccessApi } from '@/sync/api/artifacts/apiArtifacts';
 import { createDiscussionActionAdapter, executeDiscussionActionInAccountContext } from '@/sync/api/discussions/discussionActions';
 import { createAccountPet, listAccountPets, readAccountPetSpritesheet } from '@/sync/api/pets/apiAccountPets';
 import { createActivePluginCollectionClient } from '@/sync/api/plugins/data/activePluginCollectionClient';
@@ -60,6 +58,7 @@ import { isTodoStoredContentUnavailableError } from '@/sync/domains/todos/todoSt
 import { decodeBase64StoredJsonContentEnvelope } from '@/sync/encryption/base64StoredJsonContent';
 import { resolveAccountStorageContext } from '@/sync/encryption/accountStorageContext';
 import { createArtifactWithHeaderResultViaApi, fetchArtifactWithBodyFromApi, updateArtifactWithHeaderViaApi } from '@/sync/engine/artifacts/syncArtifacts';
+import { PromptDocArtifactHeaderV1Schema, PromptDocBodyV1Schema } from '@happier-dev/protocol/prompts/library/promptDocV2';
 import { refreshSavedSecretCatalog } from '@/sync/engine/settings/savedSecretCatalogEngine';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -76,7 +75,7 @@ import { AES256Encryption } from '@/sync/encryption/encryptor';
 import { registerSessionAccessGrantRoutes } from '../../../../../server/sources/app/api/routes/session/registerSessionAccessGrantRoutes';
 import { registerSessionPatchRoute } from '../../../../../server/sources/app/api/routes/session/registerSessionPatchRoute';
 import { registerSessionDataKeyEnvelopeRoutes } from '../../../../../server/sources/app/api/routes/session/registerSessionDataKeyEnvelopeRoutes';
-import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { openEncryptedDataKeyEnvelopeV1, sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { markSessionSurfaceHidden, markSessionSurfaceVisible } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { resolveSavedSecretReference } from '@/sync/store/settings/savedSecretCatalogSnapshot';
@@ -346,6 +345,19 @@ async function seedUsageObservation(credentials: AuthCredentials) {
     return { source, snapshot, projection: { range: { startAtMs: now - 25, endAtMs: now }, resolution: 'accepted_observations' as const } };
 }
 
+/** Header and body of a Document as the Library stores one. */
+const documentHeader = (title: string) => PromptDocArtifactHeaderV1Schema.parse({ v: 1, kind: 'prompt_doc.v2', title, origin: 'user', locked: false });
+const documentBody = (markdown: string) => JSON.stringify(PromptDocBodyV1Schema.parse({ v: 1, markdown, createdAtMs: 1, updatedAtMs: 1 }));
+
+/** Share as the person does in the App. Their own record of whom they chose is written with the grant and decides who gets the key. */
+async function shareAsPerson(accountId: string, actionId: 'artifact.access.grants.set' | 'discussion.access.grants.set' | 'tasks.internal.share',
+    input: Readonly<Record<string, unknown>>): Promise<unknown> {
+    const shared = await createFrontDoorActionExecute().confirmed(actionId, input,
+        { surface: 'ui', serverId: homeId, expectedAccountId: accountId });
+    if (!shared.ok) throw new Error(`${actionId}: ${shared.errorCode}`);
+    return shared.result;
+}
+
 async function exerciseWriters(accountId: string, credentials: AuthCredentials,
     viewer: SignedInAccount, beforeRotation?: BeforeRotation) {
     const request = requestFor(credentials);
@@ -398,28 +410,26 @@ async function exerciseWriters(accountId: string, credentials: AuthCredentials,
         expect(lifetime.scope.accountId).toBe(accountId);
         expect(lifetime.isCurrent()).toBe(true);
         const { artifact } = await createArtifactWithHeaderResultViaApi({ ...artifactOwner,
-            header: { kind: 'bot_template.v1', title: 'After enrollment' }, body: 'Artifact content',
+            header: documentHeader('After enrollment'), body: documentBody('Artifact content'),
             artifactDataKeys: new Map(), addArtifact: () => {},
         });
         artifactId = artifact.id;
         const reopened = await fetchArtifactWithBodyFromApi({ ...artifactOwner, artifactId,
             artifactDataKeys: new Map(), fresh: true, prepareRecipientKeys: false });
-        expect(reopened).toMatchObject({ title: 'After enrollment', body: 'Artifact content' });
+        expect(reopened).toMatchObject({ title: 'After enrollment', body: documentBody('Artifact content') });
     });
     await check('Artifact Account grant and recipient open', async () => {
         const id = artifactId;
         if (!id) throw new Error('Blocked by Artifact create');
-        const result = await createArtifactAccessApi(credentials, { request, serverId: homeId }).set({
+        const granted = await shareAsPerson(accountId, 'artifact.access.grants.set', {
             artifactId: id, principal: { kind: 'account', accountId: viewer.accountId }, accessLevel: 'view',
         });
-        expect(await completeArtifactAccessMutationPreparationV1({ result, onKeyRefusal: 'fail', prepare: async () => {
-            const opened = await fetchArtifactWithBodyFromApi({ ...artifactOwner, artifactId: id, artifactDataKeys: new Map(), fresh: true });
-            expect(opened?.isDecrypted).toBe(true);
-        } })).toMatchObject({ changed: true });
+        expect(granted).toMatchObject({ changed: true });
+        expect(granted, 'the key reached the person').not.toHaveProperty('preparation');
         const reopened = await fetchArtifactWithBodyFromApi({ credentials: viewer.credentials, request: viewerRequest,
             serverId: homeId, encryption: viewerEncryption, artifactId: id,
             artifactDataKeys: new Map(), fresh: true, prepareRecipientKeys: false });
-        expect(reopened?.body).toBe('Artifact content');
+        expect(reopened?.body).toBe(documentBody('Artifact content'));
     });
     if (beforeRotation) {
         await check('Pre-rotation Artifact grant reopens for rotated recipient after owner reconciliation', async () => {
@@ -428,11 +438,11 @@ async function exerciseWriters(accountId: string, credentials: AuthCredentials,
             // Opening as owner prepares owed recipient keys using the current grant census.
             const owner = await fetchArtifactWithBodyFromApi({ ...artifactOwner, artifactId: priorArtifactId,
                 artifactDataKeys: new Map(), fresh: true });
-            expect(owner?.body, 'owner opens retained Artifact').toBe('Artifact content');
+            expect(owner?.body, 'owner opens retained Artifact').toBe(documentBody('Artifact content'));
             const reopened = await fetchArtifactWithBodyFromApi({ credentials: viewer.credentials, request: viewerRequest,
                 serverId: homeId, encryption: viewerEncryption, artifactId: priorArtifactId,
                 artifactDataKeys: new Map(), fresh: true, prepareRecipientKeys: false });
-            expect(reopened?.body, 'rotated recipient opens reconciled Artifact grant').toBe('Artifact content');
+            expect(reopened?.body, 'rotated recipient opens reconciled Artifact grant').toBe(documentBody('Artifact content'));
         });
     }
 
@@ -460,10 +470,9 @@ async function exerciseWriters(accountId: string, credentials: AuthCredentials,
     });
     await check('Discussion Account grant and recipient open', async () => {
         if (!discussionId) throw new Error('Blocked by Discussion create');
-        const granted = await adapter({ actionId: 'discussion.access.grants.set', context, input: {
+        const granted = await shareAsPerson(accountId, 'discussion.access.grants.set', {
             discussionId, principal: { kind: 'account', accountId: viewer.accountId }, accessLevel: 'view',
-        } });
-        if (typeof granted === 'object' && granted && 'errorCode' in granted) throw new Error(String(granted.errorCode));
+        });
         expect(granted).toMatchObject({ changed: true });
         const viewerAdapter = createDiscussionActionAdapter({ scope: { accountId: viewer.accountId, serverId: homeId },
             serverIdentityId: homeId, request: viewerRequest, accountMode: 'e2ee', encryption: viewerEncryption, availability: 'available' });
@@ -488,7 +497,8 @@ async function exerciseWriters(accountId: string, credentials: AuthCredentials,
     await check('Task Account grant and recipient open', async () => {
         if (!taskId) throw new Error('Blocked by Task private write');
         const address = { ownerAccountId: accountId, taskId };
-        await createTaskClient(accountId, credentials).share(address, { kind: 'account', accountId: viewer.accountId }, 'view');
+        expect(await shareAsPerson(accountId, 'tasks.internal.share', { scope, ...address,
+            principal: { kind: 'account', accountId: viewer.accountId }, accessLevel: 'view' })).toMatchObject({ status: 'applied' });
         const reopened = await createTaskClient(viewer.accountId, viewer.credentials).read(address);
         expect(reopened.todo).toMatchObject({ id: taskId, title: taskTitle });
     });
@@ -897,7 +907,7 @@ it('edits an older Artifact and Discussion after the owner replaced their recove
     await withMountedAccount(owner.credentials, async () => {
         await resolveScope();
         const { artifact } = await createArtifactWithHeaderResultViaApi({ credentials: owner.credentials, request: requestFor(owner.credentials),
-            serverId: homeId, encryption: getSyncSingleton().encryption, header: { kind: 'bot_template.v1', title: 'Older' }, body: 'Older content',
+            serverId: homeId, encryption: getSyncSingleton().encryption, header: documentHeader('Older'), body: documentBody('Older content'),
             artifactDataKeys: new Map(), addArtifact: () => {} });
         artifactId = artifact.id;
         const created = await discuss({ actionId: 'discussion.create', input: { creationLocalId: randomUUID(), title: 'Older',
@@ -911,20 +921,18 @@ it('edits an older Artifact and Discussion after the owner replaced their recove
         const artifactDataKeys = new Map();
         const opened = await fetchArtifactWithBodyFromApi({ ...actor, artifactId, artifactDataKeys, fresh: true });
         if (!opened?.rawHeader || opened.bodyVersion === undefined) throw new Error('The owner could not open the older Artifact');
-        expect(opened.body).toBe('Older content');
-        await updateArtifactWithHeaderViaApi({ ...actor, artifactId, artifactDataKeys, header: opened.rawHeader, body: 'Edited content',
+        expect(opened.body).toBe(documentBody('Older content'));
+        await updateArtifactWithHeaderViaApi({ ...actor, artifactId, artifactDataKeys, header: opened.rawHeader, body: documentBody('Edited content'),
             expectedRevision: { headerVersion: opened.headerVersion, bodyVersion: opened.bodyVersion }, getArtifact: () => opened, updateArtifact: () => {} });
-        const captured = await captureLazyActionAccountContext(homeId, undefined, undefined, { accountId: owner.accountId, serverId: homeId });
-        try { expect(await captured.artifactAccessGrants.set({ artifactId, ...grant })).not.toHaveProperty('preparation'); }
-        finally { captured.dispose(); }
+        expect(await shareAsPerson(owner.accountId, 'artifact.access.grants.set', { artifactId, ...grant })).not.toHaveProperty('preparation');
         expect(await discuss({ actionId: 'discussion.post', input: { discussionId, localId: randomUUID(), content: text('Later message') } }))
             .toMatchObject({ message: { content: text('Later message') } });
-        expect(await discuss({ actionId: 'discussion.access.grants.set', input: { discussionId, ...grant } })).toMatchObject({ changed: true });
+        expect(await shareAsPerson(owner.accountId, 'discussion.access.grants.set', { discussionId, ...grant })).toMatchObject({ changed: true });
     });
     const request = requestFor(newcomer.credentials);
     const encryption = await createEncryptionFromAuthCredentials(newcomer.credentials);
     expect((await fetchArtifactWithBodyFromApi({ credentials: newcomer.credentials, request, serverId: homeId, encryption, artifactId,
-        artifactDataKeys: new Map(), fresh: true, prepareRecipientKeys: false }))?.body).toBe('Edited content');
+        artifactDataKeys: new Map(), fresh: true, prepareRecipientKeys: false }))?.body).toBe(documentBody('Edited content'));
     const read = await createDiscussionActionAdapter({ scope: { accountId: newcomer.accountId, serverId: homeId }, serverIdentityId: homeId, request,
         accountMode: 'e2ee', encryption, availability: 'available' })({ actionId: 'discussion.read', context, input: { discussionId } });
     expect((read as { messages: { content: unknown }[] }).messages.map(message => message.content)).toEqual(
@@ -1194,8 +1202,10 @@ it.each(['App repair', 'next edit'] as const)('keeps an owner\'s shared Task wri
     const [viewer, later] = [await newAccount(), await newAccount()];
     await makeShareEligibleForTest(owner.accountId, viewer.accountId);
     await makeShareEligibleForTest(owner.accountId, later.accountId);
-    const person = (accountId: string) => ({ kind: 'account', accountId }) as const;
     const scope = { accountId: owner.accountId, serverId: homeId };
+    const shareTask = async (task: Readonly<{ ownerAccountId: string; taskId: string }>, accountId: string) =>
+        expect(await shareAsPerson(owner.accountId, 'tasks.internal.share', { scope, ...task, principal: { kind: 'account', accountId }, accessLevel: 'view' }))
+            .toMatchObject({ status: 'applied' });
     const taskClient = async (accountId: string, credentials: AuthCredentials) => {
         const encryption = accountId === owner.accountId ? undefined : await createEncryptionFromAuthCredentials(credentials);
         return createUiTaskResourceClient({ credentials, accountId, serverId: homeId, request: requestFor(credentials),
@@ -1205,7 +1215,7 @@ it.each(['App repair', 'next edit'] as const)('keeps an owner\'s shared Task wri
         const created = await executeInternalTaskHostAction({ actionId: 'tasks.internal.create', input: { fields: { title: 'Shared before' } } });
         if (created.status !== 'applied' || !('todo' in created) || !created.todo) throw new Error('Task creation did not apply');
         const task = { ownerAccountId: owner.accountId, taskId: created.todo.id };
-        await (await taskClient(owner.accountId, owner.credentials)).share(task, person(viewer.accountId), 'view');
+        await shareTask(task, viewer.accountId);
         return task;
     });
     const readEnvelope = async (credentials: AuthCredentials) => {
@@ -1227,7 +1237,7 @@ it.each(['App repair', 'next edit'] as const)('keeps an owner\'s shared Task wri
         const current = await client.read(address);
         await client.save(current, { ...current.todo, title: 'Edited after' });
         expect(await readEnvelope(credentials) === retained).toBe(false);
-        await client.share(address, person(later.accountId), 'view');
+        await shareTask(address, later.accountId);
     });
     for (const recipient of [viewer, later]) {
         expect((await (await taskClient(recipient.accountId, recipient.credentials)).read(address)).todo, 'recipient opens the edit')
@@ -1365,6 +1375,8 @@ it('refreshes an older Session owner copy on opening after two recovery-key repl
     await db.sessionDataKeyEnvelope.create({ data: { sessionId: id, recipientAccountId: owner.accountId, encryptedDataKey: envelope } });
     const first = await rotate(owner);
     const credentials = await rotate({ accountId: owner.accountId, credentials: first });
+    if (!('secret' in credentials)) throw new Error('Expected the replaced recovery key');
+    const currentRoot = deriveAccountContentRootV2(decodeBase64(credentials.secret, 'base64url'));
     await withMountedAccount(credentials, async () => {
         const { storage } = await import('@/sync/domains/state/storage');
         const sync = getSyncSingleton();
@@ -1386,7 +1398,10 @@ it('refreshes an older Session owner copy on opening after two recovery-key repl
                 const refreshed = await db.sessionDataKeyEnvelope.findUniqueOrThrow({
                     where: { sessionId_recipientAccountId: { sessionId: id, recipientAccountId: owner.accountId } },
                 });
-                expect(readEncryptedDataKeyEnvelopeV1Base64Tag(encodeBase64(refreshed.encryptedDataKey, 'base64'))).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+                const opened = openEncryptedDataKeyEnvelopeV1({ envelope: refreshed.encryptedDataKey, contentRoot: currentRoot, purpose: 'session' });
+                expect(opened !== null && Buffer.from(opened).equals(key), 'the current recovery key opens the owner copy').toBe(true);
+                // The owner wrote this Session, and their refreshed copy still shows it.
+                expect(readEncryptedDataKeyEnvelopeV1Base64Tag(encodeBase64(refreshed.encryptedDataKey, 'base64'))).toBe(ENCRYPTED_DATA_KEY_SELF_TAG);
             });
             const { executeSessionAccessHttpAction } = await import('@/sync/api/session/sessionAccessApi');
             await expect(executeSessionAccessHttpAction({

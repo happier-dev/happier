@@ -439,7 +439,8 @@ describe('Account recovery key rotation', () => {
                     return { status: response.statusCode, body: response.json() };
                 },
                 crypto: { randomBytes, seal, open, sealAccount: value => seal(value, legacySecret),
-                    openAccount: async ciphertext => ({ value: await open(ciphertext, legacySecret) }), openKey: async () => null },
+                    openAccount: async ciphertext => ({ value: await open(ciphertext, legacySecret) }), openKey: async () => null,
+                    readOwnXWingPublicKey: async () => await deriveAccountXWingDraft11PublicKey(contentRoot) },
             };
             const todo = (title: string) => ({ id: randomUUID(), title, done: false, createdAt: 1, updatedAt: 1 });
             const prePromotion = Array.from({ length: 20 }, (_, index) => todo(`Reopened Task ${index + 1}`));
