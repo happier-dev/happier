@@ -62,6 +62,18 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
       return confirmed;
     }
     const { Modal } = await import('@/modal');
+    // A Board item is named by its title and deleted with the words of its menu, never by its id.
+    const boardItem = actionId === 'session.board.item.remove' ? getActionSpec(actionId).inputSchema.safeParse(input) : null;
+    if (boardItem?.success) {
+      const { readSessionBoardItemTabPresentation } = await import('@/components/sessions/board/useSessionBoardItemTitles');
+      const name = readSessionBoardItemTabPresentation({ serverId: accountContext.serverId, sessionId: boardItem.data.sessionId ?? '',
+        itemId: boardItem.data.itemId })?.title ?? t('sessionBoard.item.untitled');
+      const confirmed = await Modal.confirm(t('artifacts.deleteConfirm', { name }), t('approvals.irreversibleNote'),
+        { confirmText: t('sessionBoard.item.actions.remove'), destructive: true, signal: context.signal });
+      if (context.signal?.aborted) return false;
+      accountContext.assertCurrent();
+      return confirmed;
+    }
     if (actionId === ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1) {
       const review = readAccountCertificateIdentityReview(preview);
       if (!review) return false;

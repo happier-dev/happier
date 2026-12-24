@@ -149,6 +149,30 @@ describe('addressed Session surface item observation', () => {
         expect(readRetained()).toEqual({ status: 'unavailable', reason: 'forbidden' });
     });
 
+    it('reads an item the open Board already holds, without a request of its own', async () => {
+        const paths: string[] = [];
+        const repository = createSessionSystemRecordRepository({ scope, request: async (path) => {
+            paths.push(path);
+            return Response.json(path.includes('cursor=next')
+                ? { records: [record('second')], nextCursor: null, hasNext: false }
+                : { records: [record('first')], nextCursor: 'next', hasNext: true });
+        } });
+        const context = { mode: 'plain' } as const;
+        for (const cursor of [undefined, 'next']) {
+            const page = { type: 'list', namespace: 'surface', ...(cursor ? { cursor } : {}) } as const;
+            await repository.refresh(session, page);
+            for (const held of repository.getSnapshot(session, page).data?.records ?? []) await repository.openSurfaceItem(held, context);
+        }
+        const requested = paths.length;
+        const readRetained = (itemId: string) => readRetainedSessionSurfaceItem({ session, repository, itemId,
+            readCapabilities: () => capabilities, readContentContext: () => context, isCurrent: () => true });
+        expect(readRetained('first')).toMatchObject({ status: 'ready', item: { state: { kind: 'ready', item: { title: 'Note' } } } });
+        expect(readRetained('second')).toMatchObject({ status: 'ready', item: { itemId: 'second', state: { kind: 'ready' } } });
+        expect(readRetained('elsewhere')).toBeNull();
+        expect(paths).toHaveLength(requested);
+        repository.retire();
+    });
+
     it('retains content through a failed record read, then recovers and reports removal', async () => {
         let removed = false;
         let reachable = true;
