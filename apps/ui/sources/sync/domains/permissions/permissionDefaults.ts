@@ -41,8 +41,8 @@ type NewSessionPermissionModeInput = Readonly<{
     /** The Agent already chosen by the Session authoring owner. */
     agentTarget?: AgentExecutionTargetV1;
     accountDefaults: AccountPermissionDefaults;
-    profileDefaultsByTargetKey?: Record<string, PermissionMode | undefined> | null;
-    legacyProfileDefaultPermissionMode?: PermissionMode | null | undefined;
+    /** What the chosen Preset or Crew lead starts with, from the Session start owner. */
+    inheritedPermissionMode?: PermissionMode;
     explicitPermissionMode?: PermissionMode;
     managedDefaults?: ManagedSessionDefaultsContext;
 }> & NewSessionNativeSandboxInput;
@@ -53,13 +53,13 @@ export function resolveNewSessionDefaultPermissionModeDecision(params: NewSessio
     source: import('@happier-dev/protocol/teams/managedDefaults').ResolvedManagedSessionDefaults['permissionMode']['source'];
     nativeSandbox: import('@happier-dev/protocol/teams/managedDefaults').ResolvedManagedSessionDefaults['agentSandbox'];
 }> {
-    const { agentType, backendTarget, accountDefaults, profileDefaultsByTargetKey, legacyProfileDefaultPermissionMode } = params;
+    const { agentType, backendTarget, accountDefaults } = params;
     const effectiveTarget = params.agentTarget ?? backendTarget ?? { kind: 'backend', backendId: agentType };
     const targetKey = resolveBackendTargetKeyV2(effectiveTarget);
 
     const permission = readSessionStartPermissionChoiceV1({
         composer: params.explicitPermissionMode,
-        preset: profileDefaultsByTargetKey?.[targetKey],
+        preset: params.inheritedPermissionMode,
     });
     const decision = resolveManagedSessionDefaults({
         ...params.managedDefaults,
@@ -75,16 +75,11 @@ export function resolveNewSessionDefaultPermissionModeDecision(params: NewSessio
             ...(permission ? { permissionModeByAgentTargetKey: { [targetKey]: permission.value } } : {}),
         },
     });
-    const mode = decision.permissionMode.value ?? accountDefaults.byTargetKey[targetKey]
-        ?? legacyProfileDefaultPermissionMode ?? 'default';
+    const mode = decision.permissionMode.value ?? accountDefaults.byTargetKey[targetKey] ?? 'default';
     return {
         permissionMode: normalizePermissionModeForAgentType(mode, agentType, params.sessionModeDescriptor),
         lock: decision.permissionMode.lock,
         source: decision.permissionMode.source,
         nativeSandbox: decision.agentSandbox,
     };
-}
-
-export function resolveNewSessionDefaultPermissionMode(params: NewSessionPermissionModeInput): PermissionMode {
-    return resolveNewSessionDefaultPermissionModeDecision(params).permissionMode;
 }

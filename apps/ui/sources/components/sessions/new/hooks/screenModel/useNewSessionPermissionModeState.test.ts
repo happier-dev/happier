@@ -30,7 +30,7 @@ describe('useNewSessionPermissionModeState authored draft intent', () => {
     const input = {
         agentType: 'claude', backendTarget: { kind: 'backend' as const, backendId: 'claude' },
         hydratedTempAuthoringDraft: null, hydratedPersistedAuthoringDraft: null,
-        selectedProfileId: null, profileMap: new Map(), enabledAgentIds: ['claude'],
+        enabledAgentIds: ['claude'],
         sessionDefaultPermissionModeByTargetKey: { 'agent:happier.agent.claude/claude': 'yolo' as const },
     };
     it('narrows options for the Machine ceiling without rewriting the draft when the Machine changes', async () => {

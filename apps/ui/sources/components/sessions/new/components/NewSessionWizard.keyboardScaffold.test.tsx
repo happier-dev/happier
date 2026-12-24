@@ -30,7 +30,7 @@ describe('NewSessionWizard real keyboard scaffold', () => {
             const permission = useNewSessionPermissionModeState({
                 agentType: 'claude', backendTarget: { kind: 'backend', backendId: 'claude' },
                 hydratedTempAuthoringDraft: null, hydratedPersistedAuthoringDraft: null,
-                selectedProfileId: null, profileMap: new Map(), enabledAgentIds: ['claude'],
+                enabledAgentIds: ['claude'],
                 sessionDefaultPermissionModeByTargetKey: {},
                 managedDefaults: { teamDefaults: ManagedDefaultsV1Schema.parse({
                     team: values, groups: source === 'group' ? { engineering: values } : {},

@@ -60,7 +60,6 @@ describe("W84-P3 UI New Session & First-Prompt Send cost contracts", () => {
     it("U1: useNewSessionPermissionModeState memoizes permission decision across 10 unchanged re-renders (was 11 evaluations)", async () => {
         uiMocks.permissionDecisionCalls = 0;
         const backendTarget = { kind: "builtInAgent" as const, agentId: "claude" as const };
-        const profileMap = new Map();
         const enabledAgentIds = ["claude" as const];
         const sessionDefaultPermissionModeByTargetKey = {};
         const hook = await renderHook(
@@ -71,8 +70,6 @@ describe("W84-P3 UI New Session & First-Prompt Send cost contracts", () => {
                     backendTarget,
                     hydratedTempAuthoringDraft: null,
                     hydratedPersistedAuthoringDraft: null,
-                    selectedProfileId: null,
-                    profileMap,
                     enabledAgentIds,
                     sessionDefaultPermissionModeByTargetKey,
                 } as any);

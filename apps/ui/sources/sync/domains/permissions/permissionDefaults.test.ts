@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import type { PermissionMode } from './permissionTypes';
-import { readAccountPermissionDefaults, resolveNewSessionDefaultPermissionMode, resolveNewSessionDefaultPermissionModeDecision } from './permissionDefaults';
+import { readAccountPermissionDefaults, resolveNewSessionDefaultPermissionModeDecision } from './permissionDefaults';
+
+const resolveNewSessionDefaultPermissionMode = (params: Parameters<typeof resolveNewSessionDefaultPermissionModeDecision>[0]) =>
+    resolveNewSessionDefaultPermissionModeDecision(params).permissionMode;
 
 describe('resolveNewSessionDefaultPermissionMode', () => {
     it('previews policy-enabled sandbox availability without changing approval intent', () => {
@@ -94,20 +97,11 @@ describe('resolveNewSessionDefaultPermissionMode', () => {
         expect(resolveNewSessionDefaultPermissionMode({ agentType: 'gemini', accountDefaults })).toBe('read-only');
     });
 
-    it('uses canonical target-keyed profile overrides when present', () => {
-        const profileDefaultsByTargetKey = {
-            [resolveBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' })]: 'yolo' as PermissionMode,
-        };
-        expect(resolveNewSessionDefaultPermissionMode({ agentType: 'codex', accountDefaults, profileDefaultsByTargetKey })).toBe('yolo');
-        // Other providers fall back to account defaults when no override exists.
-        expect(resolveNewSessionDefaultPermissionMode({ agentType: 'claude', accountDefaults, profileDefaultsByTargetKey })).toBe('plan');
-    });
-
     it('shows Preset permission before the Project default while preserving policy locks and explicit choice', () => {
         const targetKey = resolveBackendTargetKeyV2({ kind: 'backend', backendId: 'claude' });
         const input = {
             agentType: 'claude', accountDefaults,
-            profileDefaultsByTargetKey: { [targetKey]: 'read-only' as const },
+            inheritedPermissionMode: 'read-only' as const,
             managedDefaults: { projectDefaults: { permissionModeByAgentTargetKey: { [targetKey]: 'safe-yolo' as const } } },
         };
         expect(resolveNewSessionDefaultPermissionMode(input)).toBe('read-only');
@@ -134,14 +128,6 @@ describe('resolveNewSessionDefaultPermissionMode', () => {
             backendTarget: configuredTarget,
             accountDefaults: configuredDefaults,
         })).toBe('safe-yolo');
-    });
-
-    it('falls back to legacy profile override mapping when provider-specific override is missing', () => {
-        const emptyAccountDefaults = readAccountPermissionDefaults({}, ['claude', 'codex', 'gemini']);
-        expect(resolveNewSessionDefaultPermissionMode({ agentType: 'claude', accountDefaults: emptyAccountDefaults, legacyProfileDefaultPermissionMode: 'plan' })).toBe('plan');
-        // Legacy "plan" is mapped to read-only.
-        expect(resolveNewSessionDefaultPermissionMode({ agentType: 'codex', accountDefaults: emptyAccountDefaults, legacyProfileDefaultPermissionMode: 'plan' })).toBe('read-only');
-        expect(resolveNewSessionDefaultPermissionMode({ agentType: 'gemini', accountDefaults: emptyAccountDefaults, legacyProfileDefaultPermissionMode: 'bypassPermissions' })).toBe('yolo');
     });
 
     it('requires an external Agent descriptor before preserving planning behavior', () => {

@@ -171,7 +171,8 @@ describe('shared Team defaults through New Session', () => {
         const leadModel = { v: 2, updatedAt: 1, ref: { source: 'account_provider_connection', agentTargetKey,
             providerConnectionId: 'connection-zai', modelId: 'glm-4.7' } };
         const crew = CrewArtifactV1Schema.parse({ name: header.title, members: [], lead: { rowId: 'lead', as: 'session', label: 'Lead', job: 'Lead the work',
-            setup: { kind: 'custom', setup: { preferredAgentTargetKey: agentTargetKey, preferredModelSelection: leadModel } } } });
+            setup: { kind: 'custom', setup: { preferredAgentTargetKey: agentTargetKey, preferredModelSelection: leadModel,
+                approvalProfileId: 'approval-lead', defaultPermissionModeByTargetKey: { [agentTargetKey]: 'read-only' } } } } });
         artifacts.replaceStoredRow(createPlainArtifactHttpFixture({ id: 'crew-web', isDecrypted: true, title: header.title,
             header, rawHeader: header, body: JSON.stringify(crew), headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, scope.accountId));
         const accountSettings = createAccountSettingsHttpBoundary({ serverUrl: home.serverUrl,
@@ -279,6 +280,14 @@ describe('shared Team defaults through New Session', () => {
             // The composer checks sign-in for the model the lead starts on, not for the Agent's own.
             await act(async () => { await vi.waitFor(() => expect({ startAs: simple().startAsLabel, model: simple().modelMode }).toEqual({ startAs: 'Web crew', model: 'glm-4.7' }), { timeout: 10_000 }); });
             expect(readNewSessionDraftFromRepository({ scope, draftId: opened.draftId })).not.toHaveProperty('modelSelection');
+            // So do its permissions and approval profile: what the lead starts with, without authoring them.
+            expect({ permission: simple().permissionMode, approval: model.getCurrent().managedDefaults?.approvalProfileId?.value })
+                .toEqual({ permission: 'read-only', approval: 'approval-lead' });
+            expect(readNewSessionDraftFromRepository({ scope, draftId: opened.draftId })).not.toHaveProperty('approvalProfileId');
+            await act(async () => simple().handlePermissionModeChange('default'));
+            expect(simple().permissionMode).toBe('default');
+            await act(async () => { await vi.waitFor(() => expect(readNewSessionDraftFromRepository({ scope, draftId: opened.draftId }))
+                .toMatchObject({ permissionMode: 'default', permissionModeExplicit: true })); });
             // The chips say it as the picker does: the Crew's own mark, and that the Agent is its lead's.
             const crewChoice = simple().profilePopover;
             expect(crewChoice?.selectionAgentRole).toBe('crews.lead');

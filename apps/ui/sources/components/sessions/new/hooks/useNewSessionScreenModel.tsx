@@ -1689,8 +1689,14 @@ export function useNewSessionScreenModel(input?: Readonly<{
             inventoryDemanded: agentInventoryDemanded },
     });
     const selectedBackendTargetKey = React.useMemo(() => resolveBackendTargetKeyV2(backendTarget), [backendTarget]);
-    const approvalProfiles = useApprovalProfiles(managedSessionDefaults.read.status === 'ready'
-        ? managedSessionDefaults.read.defaults.approvalProfileId.value : approvalProfileId,
+    // What the chosen Preset, or the lead of the chosen Crew (`row`), starts with.
+    const startsWithSetup = (source: string | undefined) => source === 'preset' || source === 'row';
+    const inheritedPermissionMode = previewStart?.ok && startsWithSetup(previewStart.provenance.permission)
+        ? previewStart.fields.permissionMode : undefined;
+    const inheritedApprovalProfileId = approvalProfileId === undefined && previewStart?.ok && startsWithSetup(previewStart.provenance.approval)
+        ? previewStart.fields.approvalProfileId : undefined;
+    const approvalProfiles = useApprovalProfiles(inheritedApprovalProfileId !== undefined ? inheritedApprovalProfileId
+        : managedSessionDefaults.read.status === 'ready' ? managedSessionDefaults.read.defaults.approvalProfileId.value : approvalProfileId,
     targetServerId, { demand: false, machineId: selectedMachineId });
     const approvalProfileMachineDefault = React.useMemo(() => resolveApprovalProfileMachineDefault(approvalProfiles, selectedMachineId),
         [approvalProfiles.displayProfiles, approvalProfiles.machineApprovalProfiles, selectedMachineId]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1701,8 +1707,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const approvalProfileDecision = React.useMemo(() => resolveManagedSessionDefaults({
         ...creationDefaultsContext,
         agentTargetKey: selectedBackendTargetKey,
-        explicitChoices: explicitApprovalProfileChoice,
-    }).approvalProfileId, [creationDefaultsContext, selectedBackendTargetKey, explicitApprovalProfileChoice]);
+        explicitChoices: inheritedApprovalProfileId !== undefined ? { approvalProfileId: inheritedApprovalProfileId } : explicitApprovalProfileChoice,
+    }).approvalProfileId, [creationDefaultsContext, selectedBackendTargetKey, explicitApprovalProfileChoice, inheritedApprovalProfileId]);
     const teamCredentialCatalog = useHomeTeamCredentialModelCatalog({
         serverId: targetServerId,
         machineId: selectedMachineId,
@@ -3268,8 +3274,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         backendTarget,
         hydratedTempAuthoringDraft,
         hydratedPersistedAuthoringDraft,
-        selectedProfileId,
-        profileMap,
+        inheritedPermissionMode,
         enabledAgentIds,
         sessionDefaultPermissionModeByTargetKey,
         managedDefaults: managedSessionDefaults.read.context,
@@ -5411,12 +5416,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
         const followsMachine = approvalProfileDecision.source === 'machine';
         return createApprovalProfileComposerChip({
             value: followsMachine ? undefined : approvalProfileDecision.value,
-            explicitlySelected: approvalProfileDecision.source === 'explicit', profiles: approvalProfiles.displayProfiles,
+            explicitlySelected: approvalProfileId !== undefined && approvalProfileDecision.source === 'explicit', profiles: approvalProfiles.displayProfiles,
             machineDefault: approvalProfileMachineDefault,
             ready: approvalProfiles.ready, displayReady: approvalProfiles.ready || approvalProfiles.selectedDescriptor !== undefined,
             requestCatalog: approvalProfiles.requestCatalog, onChange: changeApprovalProfile,
         });
-    }, [approvalProfileDecision, approvalProfiles.displayProfiles, approvalProfileMachineDefault, approvalProfiles.ready,
+    }, [approvalProfileDecision, approvalProfileId, approvalProfiles.displayProfiles, approvalProfileMachineDefault, approvalProfiles.ready,
         approvalProfiles.selectedDescriptor, approvalProfiles.requestCatalog, changeApprovalProfile]);
     const composerExtraActionChips = React.useMemo(
         () => [...agentInputExtraActionChips, ...(instructionsChip ? [instructionsChip] : []), approvalProfileChip],
