@@ -17,6 +17,8 @@ import { reviewRequesterPrincipal } from '@/components/reviews/reviewRequesterPr
 import { useSharePrincipalNames } from '@/components/sharing/sharePrincipalNames';
 import { formatAutomationRunCauseLabel } from '@/components/automations/list/automationListFormatting';
 import { useWorkflowReferenceTitles } from '@/components/workflows/presentation/workflowReferenceOptions';
+import { useWorkflowInlineLabelsById } from '@/components/workflows/triggers/useWorkflowTriggerSetsById';
+import { WORKFLOW_TRIGGER_SET_STORAGE_NAME } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import type { DaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import {
@@ -396,6 +398,10 @@ function useCreateInboxModel(
         }))]
         : [], [automationRuns, automations, automationDefinitionsAreCurrent]);
     const workflowTitle = useWorkflowReferenceTitles(workflowRefs, workflowRefs.length > 0);
+    // A trigger set holds a storage label; the Runs page's own read names it by what it runs.
+    const unnamedIds = React.useMemo(() => automationIds.filter(id => automations[id]?.workflowDefinitionId == null
+        && automations[id]?.name === WORKFLOW_TRIGGER_SET_STORAGE_NAME), [automationIds, automations]);
+    const inlineTitles = useWorkflowInlineLabelsById(unnamedIds, { demanded: unnamedIds.length > 0 });
     const automationAttentionItems = React.useMemo(() => automationRuns.flatMap((row): AutomationInboxItem[] => {
         const run = row.automation;
         if (!run) return [];
@@ -404,7 +410,8 @@ function useCreateInboxModel(
         const eventProjection = run.claimedByMachineId ? eventProjections.get(run.claimedByMachineId) : undefined;
         return [{
             key: `automation-run:${row.id}`,
-            title: ref ? workflowTitle(ref) ?? t('workflows.triggers.row.workflowUnavailable') : definition?.name,
+            title: ref ? workflowTitle(ref) ?? t('workflows.triggers.row.workflowUnavailable')
+                : definition?.name === WORKFLOW_TRIGGER_SET_STORAGE_NAME ? inlineTitles.get(run.automationId) ?? undefined : definition?.name,
             causeLabel: formatAutomationRunCauseLabel(run.cause, {
                 machineId: run.claimedByMachineId, serverId: automationAttention.serverId,
                 projection: automationDefinitionsAreCurrent && eventProjection?.lifetime.isCurrent()
@@ -413,7 +420,7 @@ function useCreateInboxModel(
             run,
             route: createWorkflowRunRoute({ kind: 'occurrence', automationId: run.automationId, runId: row.id }, automationAttention.serverId),
         }];
-    }), [automationRuns, automations, automationAttention.serverId, automationDefinitionsAreCurrent, eventProjections, workflowTitle]);
+    }), [automationRuns, automations, automationAttention.serverId, automationDefinitionsAreCurrent, eventProjections, workflowTitle, inlineTitles]);
     const automationPresentation = React.useMemo(() => new Map(automationAttentionItems.map(item => [item.key, item])),
         [automationAttentionItems]);
     const previousItems = React.useRef<readonly InboxItem[]>([]);

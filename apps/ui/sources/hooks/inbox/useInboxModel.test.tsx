@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPlainSessionByIdResponseFixture, createPlainSessionCurrentProjectionRecordFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -115,7 +115,8 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
  */
 const listRuns = vi.hoisted(() => vi.fn<(params: { filter?: Record<string, unknown> }) => Promise<WorkflowRunListPage>>());
 const executed = vi.hoisted(() => [] as Array<{ actionId: string; input: unknown }>);
-const automationBoundary = vi.hoisted(() => ({ request: vi.fn() }));
+const automationBoundary = vi.hoisted((): { request: ReturnType<typeof vi.fn>;
+    definition?: (path: string, init?: RequestInit) => Response } => ({ request: vi.fn() }));
 const resourceBoundary = vi.hoisted(() => ({ request: vi.fn() }));
 // The daemon network is the boundary; Resource admission, shared stores and Inbox remain real.
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({
@@ -1362,6 +1363,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                 experiments: true, featureToggles: { automations: true },
             } }, version: 1 });
             if (path === '/v3/automations/runs') return automationBoundary.request(url, init);
+            if (automationBoundary.definition && (path === '/v3/automations/query' || path === '/v3/automations/automation-1')) return automationBoundary.definition(path, init);
             if (path === '/v3/automations/runs/workflow-storage') {
                 const body = JSON.parse(String(init?.body)) as { request: Record<string, unknown> };
                 const result = await listRuns({ filter: body.request });
@@ -2967,6 +2969,37 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         expect(model?.automationAttentionItems).toEqual([]);
         expect(screen.findAllByType(Item)).toEqual([]);
         expect(model?.showCaughtUp).toBe(true);
+    });
+
+    it('names a failed trigger-set Run by what its Workflow runs, never by the storage label', async () => {
+        listRuns.mockResolvedValue(page([]));
+        const { AutomationDefinitionDetailSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+        const { AutomationStoredWorkflowDefinitionRecipeV2Schema } = await import('@happier-dev/protocol/automations/automationWorkflowRecipeV2');
+        const { WORKFLOW_TRIGGER_SET_STORAGE_NAME } = await import('@happier-dev/protocol/workflows/workflowStepLabel');
+        const { createWorkflowDefinitionFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+        const inlineDefinition = createWorkflowDefinitionFixture({ blocks: [{ kind: 'action', id: 'notify', actionId: 'notifications.notify_me',
+            input: { message: { kind: 'literal', value: 'The nightly build finished' } } }] });
+        const detail = AutomationDefinitionDetailSchema.parse({ id: 'automation-1', name: WORKFLOW_TRIGGER_SET_STORAGE_NAME,
+            description: null, enabled: true, workflowDefinitionId: null, scopeSessionId: null, targetType: null, existingSessionId: null,
+            templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1,
+            assignments: [{ machineId: 'm1', enabled: true, priority: 0, updatedAt: 1 }],
+            executionRecipe: AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({ v: 2, templateVersion: 1,
+                workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' }, inlineDefinition } },
+                triggerEvidence: null }),
+            triggers: [{ id: 't1', revision: 1, enabled: true, createdAt: 1, updatedAt: 1, kind: 'schedule',
+                triggerDefinitionEnvelope: null, nextRunAt: null,
+                schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: null } }] });
+        const { executionRecipe: _privateRecipe, triggers, ...listItem } = detail;
+        const listRow = { ...listItem, triggers: triggers.map(({ triggerDefinitionEnvelope: _privateEnvelope, ...trigger }) => trigger) };
+        const run = createAutomationRunFixture({ id: 'digest', state: 'failed', errorCode: 'target_unavailable' });
+        automationBoundary.request.mockImplementation(async () => Response.json({ runs: [run], nextCursor: null }));
+        automationBoundary.definition = (path, init) => path.endsWith('/query')
+            ? Response.json({ automations: [JSON.parse(String(init?.body))?.details === true ? detail : listRow], nextCursor: null })
+            : Response.json(detail);
+        onTestFinished(() => { automationBoundary.definition = undefined; });
+        storage.setState({ automations: { 'automation-1': createAutomationDefinitionSummary(AutomationDefinitionListItemSchema.parse(listRow)) } });
+        await renderModel(null);
+        await vi.waitFor(() => expect(model?.automationAttentionItems[0]?.title).toBe('Notify me'));
     });
 
     it('lists a followed Run once from its owner and clears it on settlement despite a retained notice copy', async () => {
