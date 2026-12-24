@@ -189,13 +189,11 @@ proxy, so Happier can't verify the server's identity. Workbench tells you this
 when you review a read-only login or review staged changes before applying them.
 If Workbench creates the login but can't finish setting it up, choose
 **Use existing read-only login** to finish with a connection URL from Saved Secrets.
-Before you confirm **Delete** for a linked database, the review shows whether
-Railway will remove the volume and its data. If other environments use it, the
-review shows how many and links to it in Railway. If Happier cannot check the
-volume during review, Railway will remove it only if no other environment uses
-it. The receipt says whether the volume was removed or kept, and links to it
-when other environments still use it. If Happier could not confirm volume
-removal, the receipt directs you to check the volume in Railway.
+Removing a linked database in Happier only unlinks it. The database service, its
+volume and its data stay in Railway, and Railway keeps charging for them. The
+same is true when you delete the Environment: Happier names the databases it
+leaves behind. The Railway project also stays, even when it is empty. Delete
+what you no longer need in Railway.
 
 Live validation of the Railway deployment and database journeys remains pending.
 

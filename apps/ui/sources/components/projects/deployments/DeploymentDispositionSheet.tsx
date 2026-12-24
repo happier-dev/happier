@@ -79,6 +79,8 @@ export type DeploymentDispositionSheetInput = Readonly<{
    * Whether the target declares teardown. Unavailable removal is omitted; Detach keeps its workload running.
    */
   canRemove: boolean;
+  /** Where this Environment's linked databases live; removing the Environment leaves them there. */
+  linkedData?: string | null;
   /** The existing Domain read owner names retirement consequences in this confirmation. */
   domains?: Readonly<{ controller: DeploymentReadControllerV1; environmentId: string }>;
   /** Nothing was ever deployed: deleting stops nothing and keeps no history, so there is nothing to choose (R14-D9). */
@@ -274,6 +276,13 @@ function DeploymentDispositionSheet(
         value: t('projects.deployments.factTelemetryValue', { machine: props.telemetryCollector }),
       }]
     : [];
+  const linkedDataFacts = !target && props.linkedData ? [
+    { key: 'linked-data', label: t('projects.deployments.factKeepsRunning'),
+      value: t('projects.deployments.factKeepsRunningValue', { machine: props.linkedData }) },
+    // Keeping the app already says its place's costs go on.
+    ...(choice === 'remove' ? [{ key: 'linked-data-costs', label: t('projects.deployments.factCosts'),
+      value: t('projects.deployments.factCostsValue', { machine: props.linkedData }) }] : []),
+  ] : [];
   const facts: Array<Readonly<{ key: string; label: string; value: string }>> = [
     ...(resource
       // A provider resource's tile already says where it keeps running or what the provider deletes.
@@ -346,6 +355,7 @@ function DeploymentDispositionSheet(
             value: t('projects.deployments.factKeepsValue'),
           }]),
         ]),
+    ...linkedDataFacts,
     ...telemetryFact,
   ];
   // A lone "Keeps" is one sentence of the lead, not a bordered box without a control (R14-D9).

@@ -51,7 +51,7 @@ export async function answerDeploymentTargetInspectForHome(params: Readonly<{
 
 /** A third-party plugin declaring two runtime platforms, Alpha and Beta, through the public deployment target contract. */
 export function createDeploymentTargetsTestPlugin(pluginId: string, runInspect: (name: string, input: JsonValue) => Promise<void> = async () => {},
-  options: Readonly<{ emptyChoices?: boolean; upload?: boolean; create?: boolean; teardown?: boolean; plans?: boolean; reviewNotice?: string; createProductionBranch?: boolean;
+  options: Readonly<{ emptyChoices?: boolean; upload?: boolean; create?: boolean; teardown?: boolean; database?: boolean; plans?: boolean; reviewNotice?: string; createProductionBranch?: boolean;
     createSourceMethod?: 'gitIntegration' | 'upload';
     /** Beta declares its existing-resource field and Create's name field as one resource (Setup's card). */
     createResourceField?: boolean;
@@ -172,6 +172,8 @@ export function createDeploymentTargetsTestPlugin(pluginId: string, runInspect: 
           ...(options.create ? { create: 'create-beta' } : {}),
           ...(options.upload ? { uploadDeploy: 'upload' } : {}),
           ...(options.teardown ? { teardown: 'teardown-beta' } : {}) } },
+      ...(options.database ? { database: { role: 'data', title: 'Managed Postgres', targetKind: 'database', icon: 'server-outline',
+        targetSchema: closed, linkSchema: closed, nativeSelectorSchema } } as const : {}),
     },
   });
 }

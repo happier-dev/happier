@@ -9,7 +9,7 @@ import {
   type DeploymentEnvironmentTabV1,
   type DeploymentReadTransportV1,
 } from '@happier-dev/deployments';
-import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1, type MachineBackedDeploymentEnvironmentHeaderFixtureV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { createDeploymentSecretVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 
@@ -2264,7 +2264,7 @@ describe('Project deployments page', () => {
     const { createDeploymentReadTransport } = await import('./deploymentReadTransport');
     const { createDeploymentActions } = await import('./deploymentActions');
     const { ModalProvider } = await import('@/modal');
-    const authored = createDeploymentTargetsTestPlugin('com.example.provider-delete', undefined, { teardown: true });
+    const authored = createDeploymentTargetsTestPlugin('com.example.provider-delete', undefined, { teardown: true, database: true });
     const serverUrl = `https://provider-delete-${origin ?? 'linked'}.test`;
     const serverIdentityId = `srv_provider_delete_${origin ?? 'linked'}`;
     await homes.addHome({ name: 'Provider delete', serverUrl, serverIdentityId, accountId: scope.accountId, currentAccount: true });
@@ -2274,7 +2274,11 @@ describe('Project deployments page', () => {
       activate: api => authored.activateAccount(api, DEPLOYMENT_TARGETS_TEST_EXECUTION.account),
       accountLifetime: context.accountLifetime, publishProjection: true });
     const base = environmentDetailForHome();
-    const detail = { ...base, targetLinks: base.targetLinks.map(row => ({ ...row,
+    const database = createDeploymentTargetLinkHeaderV1({ id: 'linked-database', role: 'data', targetKind: 'database',
+      contentArtifactId: 'artifact-linked-database', machines: [], members: [],
+      source: { kind: 'plugin', contribution: { pluginId: authored.manifest.id, localId: 'database' } } });
+    const linkedDatabase = { targetLink: database, content: { data: { engine: 'postgres' as const }, preparedNative: { projectName: 'shop-orders' } } };
+    const detail = { ...base, targetLinks: [...base.targetLinks.map(row => ({ ...row,
       targetLink: { ...row.targetLink, activeDeploymentId: undefined,
         source: { kind: 'plugin' as const, contribution: { pluginId: authored.manifest.id, localId: 'beta' } },
         targetKind: 'beta', machines: [], members: [] },
@@ -2284,7 +2288,7 @@ describe('Project deployments page', () => {
           target: { kind: 'account' as const, account: { service: { pluginId: 'com.example.cloud', localId: 'cloud-account' }, accountId: 'selected' } } },
         providerIdentity: { providerAccountId: 'cloud', providerResourceId: 'prj_7Hq2', providerEnvironment: 'production' },
         providerEnvironment: { kind: 'native' as const, selection: { kind: 'production' } }, preparedNative: { projectName: 'acme-web' } },
-    })) };
+    })), linkedDatabase] };
     await context.createArtifactDocument({ artifactId: detail.environment.contentArtifactId,
       header: { kind: 'deployment-environment.v1', title: detail.content.name }, body: JSON.stringify(detail.content) });
     for (const row of detail.targetLinks) await context.createArtifactDocument({ artifactId: row.targetLink.contentArtifactId,
@@ -2338,6 +2342,9 @@ describe('Project deployments page', () => {
       await vi.waitFor(() => expect(screen.findByTestId(`project-deployments.disposition.choice:${starts}`)
         ?.props.accessibilityState).toMatchObject({ selected: true }));
       expect(screen.getTextContent()).not.toMatch(/a machine/i);
+      // Neither choice touches the linked database: it stays at its provider, with its data and costs.
+      const { t } = await import('@/text');
+      expect(screen.getTextContent()).toContain(t('projects.deployments.factKeepsRunningValue', { machine: 'Managed Postgres' }));
       if (starts === 'detach') {
         // A linked provider resource can outlive removal of the Happier Environment.
         expect(screen.findByTestId('project-deployments.disposition.confirm')?.props.disabled).toBe(false);

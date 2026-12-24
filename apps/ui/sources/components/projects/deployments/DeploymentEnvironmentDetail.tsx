@@ -3,7 +3,7 @@ import * as React from 'react';
 import { ROLLBACK_RESPONSE_UNAVAILABLE } from '@/sync/ops/actions/actionResult';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isDeploymentRollbackSourceEligibleV1, resolveDeploymentSourceMethodV1 } from '@happier-dev/deployments/contracts/v1';
-import { deploymentTargetLinkRequiresTeardownV1, isDeploymentReadDemandActiveV1, readOpenedDeploymentHistoryReceiptFactsV1, selectDeploymentTargetRemovalChoicesV1 } from '@happier-dev/deployments';
+import { deploymentTargetLinkRequiresTeardownV1, isCurrentManagedDataLinkV1, isDeploymentReadDemandActiveV1, readOpenedDeploymentHistoryReceiptFactsV1, selectDeploymentTargetRemovalChoicesV1 } from '@happier-dev/deployments';
 import { useDeploymentReferenceFacts } from './useDeploymentReferenceFacts';
 import { SubjectTriggersSection } from '@/components/workflows/triggers/SubjectTriggersSection';
 import { useResourceAutomationsSectionDeferred } from '@/components/workflows/triggers/useResourceAutomationsSection';
@@ -163,6 +163,7 @@ import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/
 import { showDeploymentPlatformTargetSheet, useDeploymentPlatformTargets, type DeploymentPlatformLinkActions } from './DeploymentPlatformTargetSheet';
 import { DeploymentPlatformInspectState } from './DeploymentPlatformInspectState';
 import type { PlatformInspectOutcome } from './platformTargetLink';
+import { managedDataTargets } from './managedData';
 import { DeploymentSourceMethodChoice } from './DeploymentSourceMethodChoice';
 import type { DeploymentRestoreChoice, DeploymentRestoreSheetInput } from './DeploymentRestoreSheet';
 import { deploymentDataTargetOperands, isDeploymentEnvironmentSettingsSectionV1 } from '@happier-dev/deployments';
@@ -456,8 +457,8 @@ export const DeploymentEnvironmentDetail = React.memo(
       [buildMachineId, controllerMachineId, machineIds],
     );
     const machineNames = useMachineDisplayNamesById(namedMachineIds, { serverId: props.serverId });
-    // A platform Environment's header names its platform (lab d4), as the rail row does.
-    const platforms = useDeploymentPlatformTargets(runtime?.source.kind === 'plugin' && props.demand.mounted && props.demand.visible
+    // A platform Environment's header names its platform (lab d4), as the rail row does; Delete also names its databases' providers.
+    const platforms = useDeploymentPlatformTargets((runtime?.source.kind === 'plugin' || targetPluginIdsKey !== '') && props.demand.mounted && props.demand.visible
       ? props.lifetime ?? null : null);
     const platformRef = runtime?.source.kind === 'plugin' ? runtime.source.contribution : null;
     const platform = platforms.state.status === 'ready' && platformRef
@@ -981,6 +982,8 @@ export const DeploymentEnvironmentDetail = React.memo(
         ? platforms.state.targets.find(target => target.pluginId === dispositionPlatformRef.pluginId
           && target.targetId === dispositionPlatformRef.localId) : null;
       const provider = dispositionPlatformRef ? dispositionPlatform?.title ?? dispositionLink?.targetKind ?? null : null;
+      const linkedDatabases = detail.targetLinks.filter(row => isCurrentManagedDataLinkV1(row.targetLink));
+      const dataTargets = platforms.state.status === 'ready' ? managedDataTargets(platforms.state.declarations) : [];
       // The removal owner decides which choices exist and where the review starts (created: Delete; linked: Unlink).
       const removal = selectDeploymentTargetRemovalChoicesV1(dispositionLink?.source,
         platforms.state.status === 'ready' ? platforms.state.targets : [], dispositionRow?.content?.providerResourceOrigin);
@@ -994,6 +997,9 @@ export const DeploymentEnvironmentDetail = React.memo(
           machine: machines.length > 0 ? machines.map(machineName).join(', ') : null,
           telemetryCollector: !targetLinkId && detail.environment.telemetryMachineId
             ? machineName(detail.environment.telemetryMachineId) : null,
+          linkedData: [...new Set(linkedDatabases.map(({ targetLink }) => dataTargets.find(target => targetLink.source.kind === 'plugin'
+            && target.pluginId === targetLink.source.contribution.pluginId && target.targetId === targetLink.source.contribution.localId)?.title
+            ?? targetLink.targetKind))].join(', ') || null,
           provider,
           running,
           teardownRequired: requiresTeardown,
