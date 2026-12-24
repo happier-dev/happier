@@ -7,6 +7,8 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 export const LOCAL_LAB_PASSES = 3;
 export type LabStrategy = 'desktop' | 'mobile';
 
+export type LocalLabMissing = 'lighthouse_missing' | 'chrome_missing';
+
 async function runPass(url: URL, strategy: LabStrategy, directory: string, pass: number, signal: AbortSignal) {
     const report = join(directory, `report-${pass}.json`);
     const binary = process.env.HAPPIER_SEO_LIGHTHOUSE_BINARY?.trim() || (process.platform === 'win32' ? 'lighthouse.exe' : 'lighthouse');
@@ -31,27 +33,29 @@ async function runPass(url: URL, strategy: LabStrategy, directory: string, pass:
         child.once('close', resolve);
     });
     signal.throwIfAborted();
-    if (missingChrome || launchError?.code === 'ENOENT' || launchError?.code === 'EACCES') return null;
+    if (missingChrome) return { missing: 'chrome_missing' } as const;
+    if (launchError?.code === 'ENOENT' || launchError?.code === 'EACCES') return { missing: 'lighthouse_missing' } as const;
     if (exitCode !== 0 || launchError) throw new PluginError({ code: 'seo_local_lab_failed' });
     try {
-        return JSON.parse(await readFile(report, { encoding: 'utf8', signal })) as unknown;
+        return { report: JSON.parse(await readFile(report, { encoding: 'utf8', signal })) as unknown };
     } catch {
         signal.throwIfAborted();
         throw new PluginError({ code: 'invalid_provider_response' });
     }
 }
 
-export async function collectLocalLighthouse(url: URL, strategy: LabStrategy, signal: AbortSignal) {
+export async function collectLocalLighthouse(url: URL, strategy: LabStrategy, signal: AbortSignal):
+    Promise<{ reports: unknown[] } | { missing: LocalLabMissing }> {
     const directory = await createHappierTempDir({ purpose: 'happier-seo-lighthouse' });
     try {
         const reports: unknown[] = [];
         for (let pass = 0; pass < LOCAL_LAB_PASSES; pass++) {
             signal.throwIfAborted();
             const result = await runPass(url, strategy, directory, pass, signal);
-            if (result === null) return null;
-            reports.push(result);
+            if ('missing' in result) return result;
+            reports.push(result.report);
         }
-        return reports;
+        return { reports };
     } finally {
         // A temporary-file cleanup failure must not replace the measurement or its typed error.
         await removeHappierTempDirAsync(directory).catch(() => undefined);

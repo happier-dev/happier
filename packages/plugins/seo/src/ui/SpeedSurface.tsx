@@ -195,10 +195,11 @@ export function SeoSiteSpeed(
       retryCwv();
     } else if (result.status === 'rate_limited') {
       setLabNote({ line: 'PageSpeed Insights is busy right now. Try again in a minute.' });
-    } else if (result.cause === 'managed_lab_runner_unavailable') {
-      // The Machine could not start Chrome: the same page and device can still run on PageSpeed Insights.
+    } else if (result.cause === 'lighthouse_missing' || result.cause === 'chrome_missing') {
+      // The same page and device can still run on PageSpeed Insights.
       setLabNote({
-        line: SOURCE_SETUP.lab.line,
+        line: result.cause === 'chrome_missing' ? SOURCE_SETUP.lab.line
+          : 'Install Lighthouse on this Machine to measure with Local Chrome.',
         action: {
           title: SOURCE_SETUP.lab.action,
           onPress: () => {

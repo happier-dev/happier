@@ -56,7 +56,7 @@ export const SOURCE_SETUP: Readonly<
     action: 'Refresh Chrome data',
   },
   lab: {
-    line: "Local Chrome couldn't start on this Machine.",
+    line: 'Install Chrome or Chromium on this Machine to measure with Local Chrome.',
     action: 'Run with PageSpeed Insights',
   },
   psi: {

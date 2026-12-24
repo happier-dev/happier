@@ -6,7 +6,7 @@ import https from 'node:https';
 import { Socket } from 'node:net';
 import childProcess from 'node:child_process';
 import { writeFileSync } from 'node:fs';
-import { Writable } from 'node:stream';
+import { PassThrough, Writable } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import { createPluginTestkit, createTestResourceInvocationContext, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
@@ -694,9 +694,23 @@ it('stores weekly field periods and lab runs, comparing only with the immediatel
         await expect(action('cwv/crux-sync', { ...input, scope: 'url' })).resolves.toEqual({ status: 'no_field_data' });
         cruxStatus = 429;
         await expect(action('cwv/crux-sync', input)).resolves.toEqual({ status: 'rate_limited' });
+        // Neither program is on this host: the answer names the one to install first.
+        vi.stubEnv('HAPPIER_SEO_LIGHTHOUSE_BINARY', '/absent/lighthouse');
         await expect(action('cwv/lab-run', { ...input, runner: 'local' })).resolves.toEqual({
-            status: 'unavailable', cause: 'managed_lab_runner_unavailable',
+            status: 'unavailable', cause: 'lighthouse_missing',
         });
+        const run = vi.spyOn(childProcess, 'spawn').mockImplementation(() => {
+            const child = Object.assign(new Writable(), { stderr: new PassThrough() }) as unknown as ReturnType<typeof childProcess.spawn>;
+            queueMicrotask(() => {
+                child.stderr!.emit('data', 'Unable to connect: ERR_LAUNCHER_NOT_INSTALLED');
+                child.emit('close', 1, null);
+            });
+            return child;
+        });
+        await expect(action('cwv/lab-run', { ...input, runner: 'local' })).resolves.toEqual({
+            status: 'unavailable', cause: 'chrome_missing',
+        });
+        run.mockRestore();
         expect(vendorRequest).toHaveBeenCalledTimes(7);
     } finally { vi.unstubAllEnvs(); }
 });

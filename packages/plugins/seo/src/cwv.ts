@@ -6,7 +6,7 @@ import { cwvInput, cwvTarget, labInput, type CwvPeriod, type LabDiff, type LabHi
 import { collectPages, insertSeoRows, openSeoDatabase, readJsonPage } from './database.js';
 import { evidence } from './pageEvidence.js';
 import { readLabDeploy } from './history.js';
-import { collectLocalLighthouse, type LabStrategy } from './localLighthouse.js';
+import { collectLocalLighthouse, type LabStrategy, type LocalLabMissing } from './localLighthouse.js';
 import { readSite, writeSiteHistory } from './sites.js';
 
 export const CRUX_ORIGIN = 'https://chromeuxreport.googleapis.com';
@@ -184,7 +184,7 @@ export async function fetchPsiReport(input: Readonly<{
     return { status: 'measured', report: labReport(object(JSON.parse(CWV_UTF8_DECODER.decode(response.body))).lighthouseResult) } as const;
 }
 
-type LabResult = { status: 'unavailable'; cause: 'managed_lab_runner_unavailable' | 'unsupported_lab_form_factor' }
+type LabResult = { status: 'unavailable'; cause: LocalLabMissing | 'unsupported_lab_form_factor' }
     | { status: 'rate_limited' }
     | { status: 'measured'; run: LabRun; diff: LabDiff | null };
 
@@ -198,9 +198,9 @@ export async function runLab(input: ReturnType<typeof labInput.parse>, context: 
     const source = input.runner ?? 'psi';
     let report: ReturnType<typeof labReport>;
     if (source === 'local') {
-        const reports = await collectLocalLighthouse(url, strategy, signal);
-        if (!reports) return { status: 'unavailable', cause: 'managed_lab_runner_unavailable' };
-        report = medianLabReport(reports);
+        const local = await collectLocalLighthouse(url, strategy, signal);
+        if ('missing' in local) return { status: 'unavailable', cause: local.missing };
+        report = medianLabReport(local.reports);
     } else {
         const result = await fetchPsiReport({ url, strategy, key: process.env.HAPPIER_SEO_PSI_API_KEY?.trim(),
             request: services.http.request.bind(services.http), signal });

@@ -2305,7 +2305,10 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     expect(mounted.text()).toContain('1 PageSpeed run');
   });
 
-  it('runs Local Chrome and falls back to PageSpeed Insights when the Machine cannot start Chrome', async () => {
+  it.each([
+    ['lighthouse_missing', 'Install Lighthouse on this Machine to measure with Local Chrome.'],
+    ['chrome_missing', 'Install Chrome or Chromium on this Machine to measure with Local Chrome.'],
+  ])('says what Local Chrome needs (%s) and falls back to PageSpeed Insights', async (cause, line) => {
     const boundary = handlers(false, []);
     const labCalls: unknown[] = [];
     const executeAction = async (call: { action: unknown; input?: unknown }) => {
@@ -2316,7 +2319,7 @@ describe('the Growth v2 tabs on the mounted site page', () => {
       if (localId === SEO_ACTION_IDS.cwvLabRun) {
         labCalls.push(call.input);
         return (call.input as { runner?: string }).runner === 'local'
-          ? json({ status: 'unavailable', cause: 'managed_lab_runner_unavailable' })
+          ? json({ status: 'unavailable', cause })
           : json({ status: 'measured', run: { ...LAB_RUN, id: 'psi-run' }, diff: null });
       }
       return boundary.executeAction(call);
@@ -2330,7 +2333,7 @@ describe('the Growth v2 tabs on the mounted site page', () => {
       await mounted!.kit.press(local!);
     });
     await act(async () => mounted!.byTestId('seo-lab-run')!.click());
-    await settle(mounted, "Local Chrome couldn't start");
+    await settle(mounted, line);
     expect(labCalls[0]).toMatchObject({ siteId: SITES[0]!.id, runner: 'local' });
     await mounted.pressByName('Run with PageSpeed Insights');
     await vi.waitFor(() => expect(labCalls).toHaveLength(2));
