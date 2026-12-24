@@ -172,9 +172,11 @@ it.skipIf(process.platform !== 'linux')('gives a separated guest nothing from th
         const listed = await guest.list();
         expect(listed, text(listed)).toMatchObject({ status: 'executed', value: { targets: [] } });
         const answers = [listed];
-        for (const read of [guest.describe, guest.dotenvRows, guest.describeFile, guest.fileRows]) {
+        const refusedFile = { status: 'failed', code: 'database_shared_computer_refused' };
+        for (const [read, refusal] of [[guest.describe, { status: 'failed' }], [guest.dotenvRows, { status: 'failed' }],
+            [guest.describeFile, refusedFile], [guest.fileRows, refusedFile]] as const) {
             const answer = await read();
-            expect(answer, text(answer)).toMatchObject({ status: 'failed' });
+            expect(answer, text(answer)).toMatchObject(refusal);
             answers.push(answer);
         }
         expect(text(answers)).not.toMatch(/owner_shop|\.env|DATABASE_URL/u);

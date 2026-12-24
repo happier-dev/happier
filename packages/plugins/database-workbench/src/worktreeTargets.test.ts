@@ -359,6 +359,10 @@ it('opens only the addressed SQLite file and labels it by its filename', async (
             .resolves.toMatchObject({ access: { canWrite: true } });
         await expect(targets.resolve({ ...request, input: { ...operation, target: { ...selectedScope,
             source: { kind: 'sqlite_file', path: 'absent.sqlite' } } } })).rejects.toMatchObject({ code: 'database_target_unavailable' });
+        // Someone who can't use this computer's files hears that, not advice about the path.
+        await expect(targets.resolve({ ...request, databaseEngines: { ...computerOwnerEngines, mayUseComputerFiles: async () => false },
+            input: { ...operation, target: { ...selectedScope, source: { kind: 'sqlite_file', path: 'absent.sqlite' } } } }))
+            .rejects.toMatchObject({ code: 'database_shared_computer_refused' });
         await expect(targets.resolve({ ...request, requester: 'agent', input: operation,
             identity: { ...identity, requesterAccount: { accountId: 'visitor' } } }))
             .rejects.toMatchObject({ code: 'database_target_unavailable' });

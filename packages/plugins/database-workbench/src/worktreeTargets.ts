@@ -15,7 +15,7 @@ import type {
     DatabaseTargetsListResultV1,
     DatabaseWorktreeTargetV1,
 } from '@happier-dev/plugin-sdk/database';
-import { findDatabaseConnectionDescriptor, openDatabaseConnection, type DatabaseWorkbenchConnection } from './connection.js';
+import { admitDatabaseFile, findDatabaseConnectionDescriptor, openDatabaseConnection, type DatabaseWorkbenchConnection } from './connection.js';
 
 type WorktreeListScope = Extract<DatabaseTargetsListInputV1['scope'], { kind: 'worktree' | 'project' }>;
 type WorktreeScope = Extract<WorktreeListScope, { kind: 'worktree' }>;
@@ -141,8 +141,12 @@ export function createWorktreeDatabaseTargets(): Readonly<{
                 const file = await request.worktreeEnvironment?.resolveExistingFile?.({
                     workspace: target.workspace, projectKey: target.projectKey, path: source.path,
                 });
-                if (file === undefined) throw new PluginError({ code: 'database_target_unavailable',
-                    message: 'Happier couldn’t find or open that SQLite file in this checkout. Check the path or choose an existing file.' });
+                if (file === undefined) {
+                    // A guest's lookup finds nothing in a folder they can't open; another path wouldn't help them.
+                    await admitDatabaseFile('SQLite', request.databaseEngines);
+                    throw new PluginError({ code: 'database_target_unavailable',
+                        message: 'Happier couldn’t find or open that SQLite file in this checkout. Check the path or choose an existing file.' });
+                }
                 return pathToFileURL(file).href;
             } };
         }

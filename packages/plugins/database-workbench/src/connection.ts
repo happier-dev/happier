@@ -82,15 +82,23 @@ export function describeDatabaseConnection(connectionString: string, databaseEng
     return descriptor;
 }
 
-/** The host says whether this requester may use the computer's own files; every open passes here once. */
+/** The host says whether this requester may use the computer's own files. */
+export async function admitDatabaseFile(name: 'SQLite' | 'DuckDB', databaseEngines: DatabaseEnginesServiceV1 | undefined) {
+    if (await databaseEngines?.mayUseComputerFiles?.()) return;
+    throw new PluginError({ code: 'database_shared_computer_refused',
+        message: `${name} files can’t be opened on a shared computer with separate users. Ask the computer’s owner, or open the file on your own computer.` });
+}
+
+/** Every open passes here once. */
 async function admitComputerUse(selected: NonNullable<ReturnType<typeof selectDatabaseConnection>>, connectionString: string,
     databaseEngines: DatabaseEnginesServiceV1 | undefined) {
     // DuckDB is the contributed engine whose address names a file; the others carry their own network login.
     const use = selected.contributed ? selected.engine === 'duckdb' ? 'file' : undefined : databaseConnectionComputerUse(connectionString);
-    if (!use || await databaseEngines?.mayUseComputerFiles?.()) return;
-    throw new PluginError({ code: 'database_shared_computer_refused', message: use === 'file'
-        ? `${selected.engine === 'duckdb' ? 'DuckDB' : 'SQLite'} files can’t be opened on a shared computer with separate users. Ask the computer’s owner, or open the file on your own computer.`
-        : 'This address uses the shared computer’s own database socket, certificate files or saved password. Use a network address with its own user name and password.' });
+    if (!use) return;
+    if (use === 'file') return admitDatabaseFile(selected.engine === 'duckdb' ? 'DuckDB' : 'SQLite', databaseEngines);
+    if (await databaseEngines?.mayUseComputerFiles?.()) return;
+    throw new PluginError({ code: 'database_shared_computer_refused',
+        message: 'This address uses the shared computer’s own database socket, certificate files or saved password. Use a network address with its own user name and password.' });
 }
 
 /** Credential acquisition and access admission remain with the invoking target owner. */
