@@ -340,7 +340,9 @@ describe('ResizableDockedPane (web pointer drag)', () => {
         }
         expect(webHandle.findAllByType('View')).toHaveLength(0);
         expect(flattenStyle(webHandle.props.style)).toEqual(expect.objectContaining({
-            width: 10,
+            // The whole target sits outside the pane, clear of its content and scrollbar.
+            width: 8,
+            marginRight: -8,
             cursor: 'col-resize',
         }));
     });

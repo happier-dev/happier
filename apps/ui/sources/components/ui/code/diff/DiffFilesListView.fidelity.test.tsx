@@ -1,6 +1,7 @@
 import * as React from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { renderScreen, flushHookEffects } from '@/dev/testkit';
+import { installSignedOutAuthForTest } from '@/dev/testkit/fixtures/signedOutAuth';
 import { OverlayPortalHost, OverlayPortalProvider } from '@/components/ui/popover/OverlayPortal';
 
 vi.mock('react-native', async () => {
@@ -20,11 +21,12 @@ vi.mock('@expo/vector-icons', async () => {
     return createExpoVectorIconsMock();
 });
 // The platform clipboard is the only action boundary; the file menu and list stay real.
-const clipboard = vi.hoisted(() => ({ setStringAsync: vi.fn(async () => {}) }));
+const clipboard = vi.hoisted(() => ({ setStringAsync: vi.fn(async () => true) }));
 vi.mock('expo-clipboard', () => clipboard);
 
 describe('diff stream file actions', () => {
     it('offers Copy path even when a read-only stash has no open or write callback', async () => {
+        onTestFinished(installSignedOutAuthForTest());
         const { DiffFilesListView } = await import('./DiffFilesListView');
         const screen = await renderScreen(<OverlayPortalProvider>
             <DiffFilesListView files={[{
@@ -40,7 +42,6 @@ describe('diff stream file actions', () => {
         await screen.pressByTestIdAsync('diff-file-menu:src/settings.ts');
         await flushHookEffects({ cycles: 3, turns: 4 });
         await screen.pressByTestIdAsync('diff-file-copy-path');
-        await flushHookEffects({ cycles: 2, turns: 4 });
-        expect(clipboard.setStringAsync).toHaveBeenCalledWith('src/settings.ts');
+        await vi.waitFor(() => expect(clipboard.setStringAsync).toHaveBeenCalledWith('src/settings.ts'), { timeout: 5_000 });
     });
 });

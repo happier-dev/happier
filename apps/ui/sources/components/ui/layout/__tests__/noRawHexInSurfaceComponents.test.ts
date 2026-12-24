@@ -26,6 +26,9 @@ const SURFACE_TREES = [
     'components/ui/layout',
 ] as const;
 
+/** Colours another program owns, which a theme must not change (the browser's own tab group swatches). */
+const FOREIGN_COLOR_OWNERS: ReadonlySet<string> = new Set(['components/browser/tabGroups/chromeTabGroupColor.ts']);
+
 const HEX_COLOR = /#[0-9a-fA-F]{3,8}\b/;
 
 function collectSourceFiles(root: string): string[] {
@@ -48,6 +51,7 @@ describe('no hardcoded hex colors in capstone surface components (L0-4 closure)'
         const violations: string[] = [];
         for (const tree of SURFACE_TREES) {
             for (const file of collectSourceFiles(resolve(SOURCES_ROOT, tree))) {
+                if (FOREIGN_COLOR_OWNERS.has(file.slice(SOURCES_ROOT.length + 1).replaceAll('\\', '/'))) continue;
                 const source = readFileSync(file, 'utf8');
                 // Inspect authored values, not explanatory comments containing color examples.
                 const syntax = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true,

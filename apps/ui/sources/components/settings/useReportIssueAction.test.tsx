@@ -58,7 +58,7 @@ describe('Report issue action', () => {
         await vi.waitFor(() => expect(alertSpy).toHaveBeenCalledWith(
             t('common.error'),
             t('connectedServices.oauthPaste.alerts.failedToOpenUrl'),
-            [{ text: t('common.ok'), style: 'cancel' }],
+            [expect.objectContaining({ text: t('approvals.technicalDetails') }), { text: t('common.ok'), style: 'cancel' }],
         ));
 
         alertSpy.mockClear();

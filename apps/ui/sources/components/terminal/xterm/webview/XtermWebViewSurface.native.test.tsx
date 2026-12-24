@@ -140,6 +140,9 @@ describe('XtermWebViewSurface (native)', () => {
                 parsed.push(new Promise<void>((resolve) => super.write(data, () => { callback?.(); resolve(); })));
             }
         }
+        // A program's own cursor overrides the host's option without replacing it, so xterm keeps it as a terminal mode.
+        const programCursor = (value: Terminal) => (value as unknown as { _core: { coreService: {
+            decPrivateModes: { cursorStyle: string | undefined; cursorBlink: boolean | undefined } } } })._core.coreService.decPrivateModes;
         const send = (raw: string) => {
             const listener = listeners.get('message');
             if (!listener) throw new Error('WebView host message listener missing');
@@ -165,6 +168,7 @@ describe('XtermWebViewSurface (native)', () => {
             requireWebViewSurfaceHandle(ref).write('\u001b[2 q\u001b]12;red\u0007\u001b]112;\u0007retained output', { intent: 'replay' });
             await Promise.all(parsed);
             expect(active.options.cursorStyle).toBe('bar');
+            expect(programCursor(active).cursorStyle).toBeUndefined();
             expect(cursorColorChanges).toEqual([]);
             send(JSON.stringify({ v: 1, type: 'setTheme', payload: {
                 backgroundColor: '#fff', textColor: '#000', cursorColor: '#000', selectionBackgroundColor: '#ddd',
@@ -177,16 +181,16 @@ describe('XtermWebViewSurface (native)', () => {
                 disableStdin: false, theme: { cursor: '#000' } });
             requireWebViewSurfaceHandle(ref).write('\u001b[4 q\u001b]12;green\u0007\u001b]112;\u0007');
             await Promise.all(parsed);
-            expect(active.options.cursorStyle).toBe('underline');
+            expect(programCursor(active).cursorStyle).toBe('underline');
             expect(cursorColorChanges).toEqual([{ kind: 'set', color: 'green' }, { kind: 'reset' }]);
             send(JSON.stringify({ v: 1, type: 'setTheme', payload: {
                 backgroundColor: '#000', textColor: '#fff', cursorColor: '#fff', selectionBackgroundColor: '#333',
             } }));
-            expect(active.options).toMatchObject({ cursorStyle: 'underline', cursorBlink: false });
+            expect(programCursor(active)).toMatchObject({ cursorStyle: 'underline', cursorBlink: false });
             send(JSON.stringify({ v: 1, type: 'setFontSize', payload: { fontSizePx: 16, lineHeight: 1.35 } }));
-            expect(active.options.cursorStyle).toBe('underline');
+            expect(programCursor(active).cursorStyle).toBe('underline');
             send(JSON.stringify({ v: 1, type: 'setReadOnly', payload: { readOnly: false } }));
-            expect(active.options.cursorStyle).toBe('underline');
+            expect(programCursor(active).cursorStyle).toBe('underline');
             await screen.update(render(true));
             expect(active.options).toMatchObject({ cursorBlink: false, cursorInactiveStyle: 'none', disableStdin: true,
                 theme: { cursor: '#00000000' } });

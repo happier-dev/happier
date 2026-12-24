@@ -59,6 +59,8 @@ describe('annotation subscription cost', () => {
     }
     const toolTitles = (['select', 'arrow', 'rectangle', 'ellipse', 'freehand', 'highlighter', 'text', 'step', 'blur'] as const)
       .map(tool => t(`files.annotate.tools.${tool}`));
+    // The document opens with marks, so the palette offers to take them off again throughout.
+    toolTitles.push(t('files.annotate.revert'));
     const styleTitles = [
       ...(['red', 'orange', 'yellow', 'green', 'blue', 'purple', 'ink'] as const).map(color => t(`files.annotate.colours.${color}`)),
       ...(['s', 'm', 'l'] as const).map(size => t(`files.annotate.stroke.${size}`)),

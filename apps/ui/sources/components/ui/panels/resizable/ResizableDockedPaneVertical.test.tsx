@@ -224,7 +224,9 @@ describe('ResizableDockedPaneVertical (web pointer drag)', () => {
         // The row handle shows the shared grip indicator; the docked column handle does not.
         expect(webHandle.findAllByType('View').length).toBeGreaterThan(0);
         expect(flattenStyle(webHandle.props.style)).toEqual(expect.objectContaining({
-            height: 18,
+            // The whole target sits outside the pane, clear of its content and scrollbar.
+            height: 8,
+            marginBottom: -8,
             cursor: 'row-resize',
         }));
     });

@@ -185,7 +185,7 @@ describe('shared layout DnD admission', () => {
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({ homeHubArtifacts: owner, widgetAccountScope: () => scope }));
         expect(admission.effect.actionId).toBe('widgets.item.move');
         expect(await executor.execute('widgets.item.move', admission.effect.input, moveContext)).toMatchObject({ ok: true });
-        expect((await owner.read()).order).toEqual([...preceding, ...unresolved, '53ab', 'c1ea', '0389']);
+        expect((await owner.read()).order).toEqual([...preceding, ...unresolved, '53ab', 'c1ea', '0389', 'reviews']);
     });
     it.each(['home', 'project'] as const)('keeps the %s below-anchor line when extracting the last child removes a preceding group', ownerKind => {
         const targetSurface: WidgetSurfaceRefV1 = { ...scope, owner: ownerKind === 'home' ? { kind: 'home' } : { kind: 'project', projectId: 'project' } };
