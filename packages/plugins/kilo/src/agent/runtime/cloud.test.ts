@@ -85,6 +85,23 @@ describe('Kilo hosted Session through the registered runtime factory', () => {
     }
   });
 
+  it.each([
+    ['Sign in to Kilo to use hosted sessions', 'credentials_missing', 'Sign in to Kilo to use hosted sessions'],
+    ['Cloud Agent denied the request (HTTP 403): vendor detail', 'agent_forbidden', 'Cloud Agent denied the request (HTTP 403)'],
+  ])('refuses the message with the reason Kilo 7.11 prints: %s', async (printed, code, message) => {
+    const { activation, sessions, context, run } = await fixture();
+    const runtimeDescriptorV1 = sessions.resolveCloudSourceDescriptor?.({ kind: 'resume', providerSessionId: taskId });
+    assert.ok(runtimeDescriptorV1);
+    run.mockResolvedValueOnce({ ...cliOutput({}, 1), stderr: new TextEncoder().encode(`Error: ${printed}\n`) });
+    const session = await sessions.open({ ...request, kind: 'resume', providerSessionId: taskId, runtimeDescriptorV1 }, context);
+    try {
+      await expect(session.send(input)).resolves.toMatchObject({ status: 'rejected', diagnostic: { code, message } });
+    } finally {
+      await session.dispose();
+      await activation.dispose();
+    }
+  });
+
   it('uses the admitted Kilo Cloud key for a retained task instead of the native profile', async () => {
     const { activation, sessions, context, run, materialize, selectCloudKey } = await fixture();
     selectCloudKey();

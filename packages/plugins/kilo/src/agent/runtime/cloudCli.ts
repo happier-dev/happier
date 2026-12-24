@@ -7,15 +7,20 @@ export type KiloCloudReceipt = Readonly<{ cloudAgentSessionId: string; messageId
 export type KiloCloudFrame = Readonly<{ streamEventType: string; data?: unknown }>;
 type KiloCloudStatus = 'queued' | 'running' | 'completed' | 'failed' | 'interrupted';
 
-// Kilo 7.8.40 renders these vendor-authored diagnostics to stderr. Keep the
+// Kilo 7.8.40 and 7.11.2 render these vendor-authored diagnostics to stderr. Keep the
 // fixed messages and numeric HTTP statuses without exposing arbitrary stderr.
 const diagnosticCodes = {
     'Kilo credentials are required; run `kilo auth login`': 'credentials_missing',
     'Kilo credentials could not be read': 'credentials_unavailable',
+    'Sign in to Kilo to use hosted sessions': 'credentials_missing',
+    'Kilo hosted session authentication is temporarily unavailable; try again': 'credentials_unavailable',
+    'Kilo refused hosted session access; check your account and organization permissions': 'agent_forbidden',
+    'Authorize the selected organization to use hosted sessions': 'invalid_organization',
     'Kilo organization ID must be a valid UUID': 'invalid_organization',
     'Kilo credentials or organization were rejected by the model catalog': 'catalog_unauthorized',
     'Unable to reach the Kilo model catalog': 'catalog_unavailable',
     'The Kilo model catalog is unavailable': 'catalog_unavailable',
+    'The Kilo model catalog is unavailable; try again': 'catalog_unavailable',
     'The Kilo model catalog returned an invalid response': 'catalog_invalid_response',
     'The Kilo model catalog has no available default model': 'model_unavailable',
     'Kilo Cloud denied the control token request': 'control_token_unauthorized',
@@ -33,9 +38,11 @@ const diagnosticCodes = {
 } as const;
 
 export function readKiloCloudCliDiagnostic(line: string) {
-    const message = stripVTControlCharacters(line).trim().replace(/^Error: /, '');
-    if (Object.hasOwn(diagnosticCodes, message)) {
-        const code = diagnosticCodes[message as keyof typeof diagnosticCodes];
+    // Kilo 7.11 adds the HTTP status and the response text; only the status is kept.
+    const message = stripVTControlCharacters(line).trim().replace(/^Error: /, '').replace(/( \(HTTP [45]\d{2}\)): .*$/, '$1');
+    const sentence = message.replace(/ \(HTTP [45]\d{2}\)$/, '');
+    if (Object.hasOwn(diagnosticCodes, sentence)) {
+        const code = diagnosticCodes[sentence as keyof typeof diagnosticCodes];
         return {
             code, message,
             ...(code === 'insufficient_balance' ? {
@@ -43,7 +50,7 @@ export function readKiloCloudCliDiagnostic(line: string) {
             } : {}),
         };
     }
-    if (/^Cloud Agent rejected the request with status [45]\d{2}$/.test(message)) {
+    if (/^Cloud Agent rejected the request (?:with status [45]\d{2}|\(HTTP [45]\d{2}\))$/.test(message)) {
         return { code: 'agent_request_rejected' as const, message };
     }
     if (/^Kilo control token issuer returned an unexpected HTTP status: [1-5]\d{2}$/.test(message)) {

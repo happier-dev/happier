@@ -56,6 +56,11 @@ and select it for Kilo Cloud. The key must have access to Cloud Agents. The
 Cloud model picker reads the models available to that key. The selection applies
 to Cloud Sessions.
 
+Kilo 7.11 starts a cloud task only with Kilo's own account sign-in on the
+controller; an API key alone isn't enough. Without it, the first message is
+refused with "Sign in to Kilo to use hosted sessions". Run `kilo account login`
+on the controller, then send the message again.
+
 With no Kilo Cloud key selected, the controller's eligible native Kilo profile
 supplies the billing scope. Check **Where** for personal or organization billing.
 To change that scope, use `/teams` in Kilo on the controller and check again in
