@@ -190,11 +190,9 @@ export async function inspectComposerContent(
         handle.data.executionTarget.machineId,
         handle.data.executionTarget.serverId,
     );
-    if (machineRoute.kind !== 'iroh_peer') {
+    if (machineRoute.kind === 'unavailable') {
         buffered.reset();
-        return machineRoute.kind === 'unavailable'
-            ? transferFailure(machineRoute.error, machineRoute.errorCode)
-            : transferFailure('This transfer requires a newer machine runtime');
+        return transferFailure(machineRoute.error, machineRoute.errorCode);
     }
 
     const direct = await downloadBulkPayloadViaDirectExportToDestination({

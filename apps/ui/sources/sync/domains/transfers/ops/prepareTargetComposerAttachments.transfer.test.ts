@@ -8,9 +8,9 @@ import { ComposerAttachmentDraftV1Schema } from '@happier-dev/protocol/runtime/i
 import { ComposerContentHandleV1Schema, MAX_COMPOSER_CONTENT_INSPECT_BYTES_V1 } from '@happier-dev/protocol/runtime/input/composerContentV1';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
-import { createTransferRecipientKeyPair, createEncryptedTransferChunkEnvelope, decryptEncryptedTransferChunkEnvelope } from '../runtime/transferRuntime/plumbing/transferChunkEncryption';
+import { createFiniteTransferRecipient, openFiniteTransfer, startFiniteTransfer } from '../runtime/transferRuntime/plumbing/transferChunkEncryption';
 
 const rpc = vi.hoisted(() => vi.fn());
 // Only physical network and native tunnel adapters are replaced. Routing,
@@ -20,7 +20,7 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/guardedMachineRpc', () => 
 }));
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
-vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeNativeMock({ platformOS: 'ios' }));
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeNativeMock({ platformOS: 'macos' }));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 vi.mock('@/sync/runtime/nativeIrohTunnels/machineTransferLifecycle', () => ({
@@ -34,10 +34,13 @@ installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
 const { prepareTargetComposerAttachments } = await import('./prepareTargetComposerAttachments');
 const { storage } = await import('@/sync/domains/state/storage');
+const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
 const modalShow = vi.mocked((await import('@/modal')).Modal.show);
 
 let serverId: string;
+/** What the verified Machine carrier binds every transfer to. */
+const admission = { homeId: 'srv_media_transfer', accountId: 'account-a', grantId: 'grant-a' };
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const endpoint = (id: string) => `http://127.0.0.1:46001/machine-transfers/direct/${Buffer.from(id).toString('base64url')}`;
@@ -51,7 +54,8 @@ beforeEach(async () => {
         return 'recovery-modal';
     });
     installHomeGovernanceBoundaries(homes);
-    serverId = await homes.addHome({ name: 'Media transfer', serverUrl: 'https://media-transfer.test', accountId: 'account-a' });
+    serverId = await homes.addHome({ name: 'Media transfer', serverUrl: 'https://media-transfer.test',
+        serverIdentityId: admission.homeId, accountId: admission.accountId });
     // This fixture owns an empty Session census; let real Sync finish its
     // bootstrap instead of leaving an unrelated legacy-list retry behind.
     for (const path of ['/v2/sessions', '/v2/sessions/active', '/v2/session-organization', '/v2/sessions/query']) {
@@ -61,9 +65,11 @@ beforeEach(async () => {
             return { body: await response.json() };
         } });
     }
-    homes.answer(serverId, '/v1/features', { body: FeaturesResponseSchema.parse({ features: { machines: {
+    const features = FeaturesResponseSchema.parse({ features: { machines: {
         enabled: true, transfer: { enabled: true, directPeer: { enabled: true } }, peerMediation: { enabled: true },
-    } }, capabilities: {} }) });
+    } }, capabilities: {} });
+    for (const path of ['/v1/features', '/v1/features/authenticated']) homes.answer(serverId, path, { body: features });
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
     homes.answer(serverId, 'POST /v1/machines/peer/mediation/route-grants', { select: input => {
         const request = input as { machineId: string; scope: unknown; ephemeralPublicKeyBase64Url: string; iroh: unknown; endpointFingerprint: string };
         return { body: { ok: true, grant: { payload: { v: 2, grantId: 'grant-a', accountId: 'account-a',
@@ -73,7 +79,7 @@ beforeEach(async () => {
             signature: { keyId: 'key-a', alg: 'Ed25519', valueBase64Url: Buffer.alloc(64, 4).toString('base64url') } } } };
     } });
     connection = await restoreServerAccountForTest({ serverUrl: 'https://media-transfer.test', accountId: 'account-a', request: homes.request });
-    storage.getState().applyMachines(['source-machine', 'target-machine'].map(id => createMachineFixture({ id,
+    storage.getState().applyMachines(['source-machine', 'target-machine'].map(id => createAnsweredMachineFixture({ id,
         daemonState: { status: 'running', transfer: { supported: { import: true, export: true },
             listenerClasses: { loopback_http: { enabled: true, configured: true, active: false },
                 tailscale_serve_https: { enabled: false, configured: false, active: false } }, lifecycle: { mode: 'lazy_idle_shutdown', version: 1 } } },
@@ -90,7 +96,8 @@ describe('target Composer media byte transfer', () => {
             ? Uint8Array.from({ length: MAX_COMPOSER_CONTENT_INSPECT_BYTES_V1 + 7 }, (_, index) => index % 251)
             : new Uint8Array([0, 255, 128, 42, 13, 10, 99]);
         const cancellation = new AbortController();
-        const recipient = createTransferRecipientKeyPair();
+        const recipient = await createFiniteTransferRecipient();
+        let upload: Awaited<ReturnType<typeof openFiniteTransfer>> | undefined;
         const executionTarget = { serverId, machineId: 'target-machine' };
         const sourceComposerRef = { kind: 'session', sessionId: 'source-session' } as const;
         const targetComposerRef = { kind: 'session', sessionId: 'target-session' } as const;
@@ -108,7 +115,7 @@ describe('target Composer media byte transfer', () => {
         const { content: _content, ...contentlessAttachment } = { ...attachment, instanceId: 'context-only', key: 'context' };
         const inspections: Array<{ offset: number; maxBytes: number }> = [];
         const ranges = new Map<string, Uint8Array>();
-        const encrypted = new Map<string, Awaited<ReturnType<typeof createEncryptedTransferChunkEnvelope>>>();
+        const senders = new Map<string, Awaited<ReturnType<typeof startFiniteTransfer>>>();
         const received: number[] = [];
         let current = true;
         let finalizeCalls = 0;
@@ -155,8 +162,11 @@ describe('target Composer media byte transfer', () => {
             if (url.pathname.includes('/imports/')) {
                 if (url.pathname.includes('/chunks/')) {
                     const body = JSON.parse(String(init?.body));
-                    const chunk = await decryptEncryptedTransferChunkEnvelope({ ...body, transferId: 'target-upload',
-                        sequence: Number(url.pathname.split('/').at(-1)), recipientSecretKeySeed: recipient.recipientSecretKeySeed });
+                    const chunkSizeBytes = outcome === 'large_chunk' ? bytes.length : 3;
+                    upload ??= await openFiniteTransfer({ context: { ...admission, transferId: 'target-upload', direction: 'upload' },
+                        manifest: { transferId: 'target-upload', sizeBytes: bytes.length, totalChunks: Math.ceil(bytes.length / chunkSizeBytes),
+                            encryptedDataKeyEnvelopeBase64: body.encryptedDataKeyEnvelopeBase64 }, recipient });
+                    const chunk = await upload.openChunk(Number(url.pathname.split('/').at(-1)), body.payloadBase64);
                     for (const byte of chunk) received.push(byte);
                     if (outcome === 'cancel_during_upload') cancellation.abort();
                     return Response.json({ success: true });
@@ -177,11 +187,14 @@ describe('target Composer media byte transfer', () => {
             const id = Buffer.from(url.pathname.split('/')[3]!, 'base64url').toString();
             const range = ranges.get(id)!;
             if (url.pathname.endsWith('/open')) {
-                encrypted.set(id, await createEncryptedTransferChunkEnvelope({ transferId: id, sequence: 0, payload: range,
-                    recipientPublicKeyBase64: new Headers(init?.headers).get('x-happier-transfer-recipient-public-key')! }));
-                return Response.json({ transferId: id, manifestHash: `sha256:${sha256(range)}`, totalChunks: 1, sizeBytes: range.length });
+                const sender = await startFiniteTransfer({ context: { ...admission, transferId: id, direction: 'download' },
+                    manifest: { transferId: id, manifestHash: `sha256:${sha256(range)}`, totalChunks: 1, sizeBytes: range.length },
+                    recipientPublicKeyBase64: new Headers(init?.headers).get('x-happier-transfer-recipient-public-key')! });
+                senders.set(id, sender);
+                return Response.json(sender.manifest);
             }
-            if (url.pathname.endsWith('/chunks/0')) return Response.json({ transferId: id, kind: 'chunk', sequence: 0, ...encrypted.get(id) });
+            if (url.pathname.endsWith('/chunks/0')) return Response.json({ transferId: id, kind: 'chunk', sequence: 0,
+                payloadBase64: await senders.get(id)!.sealChunk(0, range) });
             if (url.pathname.endsWith('/complete')) return Response.json({ success: true });
             throw new Error(`Unexpected transfer ${url.pathname}`);
         });
@@ -194,7 +207,8 @@ describe('target Composer media byte transfer', () => {
         expect(new Uint8Array(received)).toEqual(outcome === 'cancel_during_upload' ? bytes.slice(0, 3) : bytes);
         expect(inspections).toEqual(outcome === 'large_chunk'
             ? [{ offset: 0, maxBytes: MAX_COMPOSER_CONTENT_INSPECT_BYTES_V1 }, { offset: MAX_COMPOSER_CONTENT_INSPECT_BYTES_V1, maxBytes: 7 }]
-            : outcome === 'cancel_during_upload' ? [{ offset: 0, maxBytes: 3 }]
+            // The next range is read ahead while the first is being sent.
+            : outcome === 'cancel_during_upload' ? [{ offset: 0, maxBytes: 3 }, { offset: 3, maxBytes: 3 }]
                 : [{ offset: 0, maxBytes: 3 }, { offset: 3, maxBytes: 3 }, { offset: 6, maxBytes: 1 }]);
         if (outcome === 'accepted' || outcome === 'mixed' || outcome === 'large_chunk' || outcome === 'reused_target_snapshot' || outcome === 'recover_finalize') {
             expect(result?.attachments).toEqual([

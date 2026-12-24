@@ -107,7 +107,11 @@ describe('uploadComposerMediaStageFromReader', () => {
         expect(machineRpcMock).not.toHaveBeenCalled();
     });
 
-    it('inspects a bounded opaque stage range and releases it through the same target-scoped transfer caller', async () => {
+    // A phone has no direct Machine connection: its reads are carried by the Home.
+    it.each([
+        ['iroh_peer', { kind: 'native_http', localOrigin: 'http://127.0.0.1:48124' }],
+        ['server_rpc', { kind: 'server_rpc', request: vi.fn() }],
+    ] as const)('inspects a bounded opaque stage range over %s and releases it through the same target-scoped transfer caller', async (routeKind, carrier) => {
         const executionTarget = { serverId: 'server-current', machineId: 'machine-current' };
         const owner = { pluginId: 'com.example.media', localId: 'composer' };
         const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d]);
@@ -124,12 +128,8 @@ describe('uploadComposerMediaStageFromReader', () => {
             sha256,
         };
         const calls: Array<Readonly<{ method: string; payload: unknown }>> = [];
-        const acquire = vi.fn(async () => ({
-            kind: 'native_http' as const,
-            localOrigin: 'http://127.0.0.1:48124',
-            release: vi.fn(),
-        }));
-        resolveMachineCarrierRouteMock.mockResolvedValue({ kind: 'iroh_peer', acquire });
+        const acquire = vi.fn(async () => ({ ...carrier, release: vi.fn() }));
+        resolveMachineCarrierRouteMock.mockResolvedValue({ kind: routeKind, acquire });
         directExportDownloadMock.mockImplementation(async (input: Readonly<{
             request: unknown;
             destination: { writeBytes: (bytes: Uint8Array) => Promise<void> };
