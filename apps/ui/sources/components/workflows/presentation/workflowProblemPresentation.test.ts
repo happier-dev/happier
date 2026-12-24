@@ -113,6 +113,8 @@ describe('workflowProblemPresentation', () => {
 
     it.each([
         ['workspace_unavailable', 'workflows.problem.workspaceUnavailable'],
+        ['committed_revision_unavailable', 'workflows.problem.committedRevisionUnavailable'],
+        ['workspace_conflict', 'workflows.problem.workspaceConflict'],
         ['ACP_CATALOG_UNAVAILABLE', 'settings.acpCatalogUnavailable'],
         ['agent_isolation_unavailable', 'errors.agentIsolationUnavailable'],
         ['ssh_host_key_changed', 'settings.accessEndpoints.limitation.host-key-mismatch'],

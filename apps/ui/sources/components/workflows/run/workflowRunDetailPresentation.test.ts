@@ -565,6 +565,8 @@ describe('managed workflow Run presentation', () => {
     });
     it.each([
         ['session_input_target_update_required', 'session.pendingMessages.admissionRejected.targetUpdateRequired'],
+        ['committed_revision_unavailable', 'workflows.problem.committedRevisionUnavailable'],
+        ['workspace_conflict', 'workflows.problem.workspaceConflict'],
         ['unmapped_recorded_failure', null],
     ] as const)('retains the recorded %s cause without leaking an unmapped code', (code, key) => {
         const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });

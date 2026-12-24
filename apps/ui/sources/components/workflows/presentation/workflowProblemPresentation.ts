@@ -406,20 +406,10 @@ function resolveWorkflowProblemCopy(
     if (failure?.errorCode === 'target_unavailable' && failure.details && 'reason' in failure.details
         && failure.details.reason !== undefined) {
         if (failure.details.reason === 'workspace_unavailable') {
-            if (failure.details.errorCode === 'workspace_unavailable') return present(code, {
-                ...workflowProblemShape('target_unavailable'),
-                messageKey: 'workflows.problem.workspaceUnavailable', repair: 'none',
-            });
-            if (failure.details.errorCode === 'workspace_conflict') return present(code, {
-                ...workflowProblemShape('target_unavailable'),
-                messageKey: 'workflows.problem.workspaceConflict', repair: 'none',
-            });
+            const workspaceProblem = describeWorkflowWorkspaceProblem(failure.details.errorCode, code);
+            if (workspaceProblem) return workspaceProblem;
             if (failure.details.errorCode === 'agent_isolation_unavailable') return present(code, {
                 ...workflowProblemShape('target_unavailable'), messageKey: 'errors.agentIsolationUnavailable', repair: 'none',
-            });
-            if (failure.details.errorCode === 'committed_revision_unavailable') return present(code, {
-                ...workflowProblemShape('target_unavailable'),
-                messageKey: 'workflows.problem.committedRevisionUnavailable', repair: 'none',
             });
         }
         return describeWorkflowTargetUnavailableProblem(failure.details);
@@ -491,6 +481,21 @@ export function nameMissingAgentProblem<T extends WorkflowProblemPresentation | 
             : `${agent} · ${t('machineAgents.notInstalled')}` };
 }
 
+const WORKFLOW_WORKSPACE_PROBLEM_KEYS = {
+    workspace_unavailable: 'workflows.problem.workspaceUnavailable',
+    workspace_conflict: 'workflows.problem.workspaceConflict',
+    committed_revision_unavailable: 'workflows.problem.committedRevisionUnavailable',
+} as const;
+
+/** Why a folder or commit can't be used, for a refused Start, a failed Run and its failed step. */
+export function describeWorkflowWorkspaceProblem(
+    reason: string | undefined, code: WorkflowOperationErrorCodeV1 | null = 'target_unavailable',
+): WorkflowProblemPresentation | null {
+    if (reason === undefined || !Object.hasOwn(WORKFLOW_WORKSPACE_PROBLEM_KEYS, reason)) return null;
+    return present(code, { ...workflowProblemShape('target_unavailable'), repair: 'none',
+        messageKey: WORKFLOW_WORKSPACE_PROBLEM_KEYS[reason as keyof typeof WORKFLOW_WORKSPACE_PROBLEM_KEYS] });
+}
+
 const GENERIC_RUN_FAILURE: WorkflowProblemShape = {
     messageKey: 'errors.operationFailed', repair: 'none', accessibilitySemantics: 'alert',
 };
@@ -512,7 +517,8 @@ export function resolveWorkflowRunProblemPresentation(
 
 /** Worker replies can carry either a known Run cause or ordinary result text. */
 export function describeKnownWorkflowRunFailure(code: string): WorkflowProblemPresentation | null {
-    if (code === 'workspace_unavailable') return describeWorkflowTargetUnavailableProblem({ reason: code });
+    const workspaceProblem = describeWorkflowWorkspaceProblem(code);
+    if (workspaceProblem) return workspaceProblem;
     if (code === 'plugin_action_execution_placement_unavailable') {
         return describeWorkflowTargetUnavailableProblem({ reason: 'action_unavailable' });
     }

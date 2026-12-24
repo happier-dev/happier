@@ -15,7 +15,7 @@ import type { TranslationKeyNoParams } from '@/text/i18n';
 import { t } from '@/text';
 import { isWorkflowSandboxSessionPlacement } from '@/sync/domains/workflows/workflowProjectTarget';
 import { formatAutomationRunCauseLabel, type AutomationRunCauseLabelContext } from '@/components/automations/list/automationListFormatting';
-import { describeWorkflowOperationProblem, describeWorkflowTargetUnavailableProblem, formatWorkflowConversationProblem, type WorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { describeWorkflowOperationProblem, describeWorkflowTargetUnavailableProblem, describeWorkflowWorkspaceProblem, formatWorkflowConversationProblem, type WorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { readWorkflowInvocationActionApprovalV1, WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_MACHINE_ENDED_V1, WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1, WORKFLOW_STEP_PREPARATION_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import type { WorkflowInvocationStructureEntry } from './workflowInvocationStructure';
@@ -368,6 +368,7 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
             // The recorded code says the Machine didn't answer; its known name says which one, offline or back since.
             ?? (params.machine !== undefined && isMachineUnreachableFailureCode(params.progress.reason.code)
                 ? t('workflows.recovery.machineUnreachable', { machine: params.machine.name }) : null)
+            ?? describeWorkflowWorkspaceProblem(params.progress.reason.code)?.message
             ?? (resolveActionExecutionErrorMessage({ code: params.progress.reason.code }, '')
                 || presentActionFailureOutcome({
                     error: reportedMessage ?? undefined,
