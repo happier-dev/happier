@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1 } from '@happier-dev/protocol';
+import { SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 
 import { configuration } from '@/configuration';
 
@@ -93,24 +94,29 @@ describe('ACP replay sidechain durable outbox integration', () => {
     await disconnectedOutbox.close();
 
     const deliveredLocalIds: string[] = [];
+    const observe = (observation: unknown) => {
+      const localId = String((observation as { localId?: unknown }).localId ?? '');
+      deliveredLocalIds.push(localId);
+      return {
+        ok: true,
+        status: 'observed',
+        id: `message-${deliveredLocalIds.length}`,
+        seq: deliveredLocalIds.length,
+        localId,
+        didWrite: true,
+        ingestedAt: 1_000 + deliveredLocalIds.length,
+      };
+    };
     const socket = {
       connected: true,
       emit: () => undefined,
       emitWithAck: async (event: string, payload: unknown) => {
-        if (event !== SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1) {
-          throw new Error(`Unexpected socket event: ${event}`);
+        if (event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1) return observe(payload);
+        // Home answers each row of a batch in order.
+        if (event === SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1) {
+          return { ok: true, acks: (payload as { observations: unknown[] }).observations.map(observe) };
         }
-        const localId = String((payload as { localId?: unknown }).localId ?? '');
-        deliveredLocalIds.push(localId);
-        return {
-          ok: true,
-          status: 'observed',
-          id: `message-${deliveredLocalIds.length}`,
-          seq: deliveredLocalIds.length,
-          localId,
-          didWrite: true,
-          ingestedAt: 1_000 + deliveredLocalIds.length,
-        };
+        throw new Error(`Unexpected socket event: ${event}`);
       },
     };
     const restartedOutbox = createRuntimeSessionClientDurableMutationOutbox({
