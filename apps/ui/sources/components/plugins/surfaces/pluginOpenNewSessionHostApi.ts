@@ -306,6 +306,12 @@ export function createPluginOpenSideChatHostApiHandler(input: Pick<PluginOpenNew
                 if (recordRef && pluginSource && params.isCurrent() && !params.signal?.aborted) {
                     const resumed = input.sideChat.resumePluginDraft?.(scope, recordRef, pluginSource);
                     if (resumed) return { kind: 'opened', ...resumed };
+                    const { findUnsentSeededDraft } = await import('../../sessions/new/findUnsentSeededDraft');
+                    const unsent = params.isCurrent() ? findUnsentSeededDraft({ scope, pluginId: input.pluginId, seed: params.seed }) : null;
+                    if (unsent && typeof unsent.draftId === 'string'
+                        && input.sideChat.openDraft(scope, { params: unsent, recordRef, pluginSource })) {
+                        return { kind: 'opened', draftId: unsent.draftId, dataId: null };
+                    }
                 }
                 let accepted = false;
                 const result = await openOrdinaryNewSessionSeed({ ...params, presentation: {

@@ -398,10 +398,14 @@ it('reuses the mounted draft when the same plugin asks to edit the same Work aga
       sideChat: context!, accountLifetime: captureActiveServerAccountScopeLifetime()!,
       pluginId, contributionLocalId, isCurrent: () => true, readRecordRef: () => recordRef,
     });
-    const open = async (prompt: string, requestId: string) => {
+    const open = async (prompt: string, requestId: string, revision?: number) => {
+      const seed = { prompt, ...(revision === undefined ? {} : { currentUiContext: {
+        navigation: { area: 'design', screen: 'work', presentation: 'screen' as const, title: `Release · revision ${revision}` },
+        entity: { kind: 'design-work', label: 'Release', reference: 'release-design' }, detail: { revision }, commands: [],
+      } }) };
       await act(async () => {
         expect(await handler({
-          version: 1, method: 'openSideChat', payload: { kind: 'seed', seed: { prompt } }, requestId,
+          version: 1, method: 'openSideChat', payload: { kind: 'seed', seed }, requestId,
           surface: { pluginId, contributionId: contributionLocalId, surfaceId: 'design-studio',
             placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [] },
         })).toBeNull();
@@ -426,6 +430,21 @@ it('reuses the mounted draft when the same plugin asks to edit the same Work aga
     expect(composer.read().document.text).toBe('My unsent Design change.');
     await open('Review these selected layers.', 'different-seed');
     expect(draftId()).not.toBe(firstId);
+    // Another press after the window moved on finds the unsent draft of the same design, with what was added to it.
+    await open('Help me edit this Design work.', 'with-page', 14);
+    const pageId = draftId();
+    expect(pageId).not.toBe(firstId);
+    const pageComposer = createNewSessionComposerDocumentOwner({ scope, ref: { kind: 'newSession', instanceId: pageId } });
+    await act(async () => {
+      pageComposer.replaceDocument({ ...pageComposer.read().document, text: 'Help me edit this Design work. Make it blue.' });
+    });
+    await open('Review these selected layers.', 'elsewhere');
+    expect(draftId()).not.toBe(pageId);
+    await open('Help me edit this Design work.', 'again', 14);
+    expect(draftId()).toBe(pageId);
+    // The design has changed since: that draft still describes the old one.
+    await open('Help me edit this Design work.', 'newer', 15);
+    expect(draftId()).not.toBe(pageId);
   } finally {
     try {
       await act(async () => root.unmount());
