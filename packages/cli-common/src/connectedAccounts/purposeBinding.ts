@@ -40,7 +40,7 @@ export type ConnectedAccountPurposeResolvedTarget = Readonly<{
 export class ConnectedAccountSourceReconnectRequiredError extends Error {
   readonly code = CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired;
   readonly retryable = false;
-  constructor(readonly account?: QualifiedConnectedAccountRef, readonly credentialRevision?: ConnectedServiceCredentialRevisionV1) {
+  constructor(readonly account?: QualifiedConnectedAccountRef, readonly credentialRevision?: ConnectedServiceCredentialRevisionV1 | null) {
     super(CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired);
     this.name = 'ConnectedAccountSourceReconnectRequiredError';
   }
