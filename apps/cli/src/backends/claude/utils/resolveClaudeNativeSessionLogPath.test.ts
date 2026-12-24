@@ -72,7 +72,14 @@ it.each(['directSessionV1', 'externalHistoryImportV1'] as const)('finds a moved 
       sessionId, metadata: { ...metadata, claudeTranscriptPath: transcriptPath }, configDir,
     })).resolves.toBe(nativePath);
 
-    await rm(join(configDir, 'projects'), { force: true, recursive: true });
+    // A newer file that is not this conversation must not hide the valid transcript, nor may a reported path that is gone.
+    await writeFile(join(copyDir, `${sessionId}.jsonl`), JSON.stringify({ type: 'user', uuid: 'other', sessionId: 'other-session' }) + '\n');
+    await expect(resolveRecordedClaudeResumeTranscript({ sessionId, metadata, configDir })).resolves.toBe(nativePath);
+    await expect(resolveRecordedClaudeResumeTranscript({
+      sessionId, metadata: { ...metadata, claudeTranscriptPath: join(configDir, 'projects', 'gone', `${sessionId}.jsonl`) }, configDir,
+    })).resolves.toBe(nativePath);
+
+    await rm(transcriptPath);
     await expect(resolveRecordedClaudeResumeTranscript({ sessionId, metadata, configDir })).resolves.toBeNull();
   } finally {
     await rm(root, { force: true, recursive: true });
