@@ -279,6 +279,23 @@ describe('subscribeSessionRuntimePublicationToMetadata', () => {
     } finally { stop(); }
   });
 
+  it('publishes the other capabilities of an Agent that can continue background work by itself', () => {
+    const harness = createHarness();
+    let metadata = createRuntimePublicationMetadata();
+    harness.session.updateMetadata.mockImplementation(async updater => { metadata = updater(metadata); });
+    const stop = subscribeSessionRuntimePublicationToMetadata({
+      session: harness.session, sessionState: harness.sessionState, runtime: harness.runtime,
+    });
+    try {
+      // The Agent tells its host this; it is no fact of the Session.
+      harness.publish({ fact: 'runtimeCapabilities', value: {
+        localControl: { supported: false }, providerContinuations: { supported: true },
+      } });
+      expect(metadata).toMatchObject({ agentRuntimeCapabilitiesV1: { localControl: { supported: false } } });
+      expect(metadata).not.toHaveProperty('agentRuntimeCapabilitiesV1.providerContinuations');
+    } finally { stop(); }
+  });
+
   it('publishes the protected startup capability and facet snapshots through daemon custody', async () => {
     const harness = createHarness({ providerSessionId: 'native-open' });
     const nativeCapabilities = { localControl: { supported: false } };

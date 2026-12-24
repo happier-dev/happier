@@ -239,7 +239,12 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
 
       if (publication.fact === 'runtimeCapabilities') {
         if (!canPublishRuntimeFacts) return;
-        const nativeCapabilities = publication.value;
+        let nativeCapabilities = publication.value;
+        if (nativeCapabilities !== null && typeof nativeCapabilities === 'object' && 'providerContinuations' in nativeCapabilities) {
+          // Only the host uses this one. The strict Session facts would refuse the whole snapshot for it.
+          const { providerContinuations: _hostOnly, ...sessionCapabilities } = nativeCapabilities;
+          nativeCapabilities = sessionCapabilities;
+        }
         const nextCapabilities = capabilitySelection ? {
           ...(nativeCapabilities !== null && typeof nativeCapabilities === 'object' && !Array.isArray(nativeCapabilities) ? nativeCapabilities : {}),
           capabilitySelection,
