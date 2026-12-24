@@ -4561,8 +4561,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     }
     const composedReview = actionId === 'review.start' && requiresReviewWorkflowCompositionV1(admittedInput as ReviewStartInput);
     const agentStartAction = !composedReview && isAgentStartActionInvocationV1(actionId, readRecord(admittedInput));
-    // Each goal change of an Agent, not only one that starts work, needs a Session it leads. Its own needs no check.
-    const goalMutation = selectorGoalMutation || ((actionId === 'session.goal.set' || actionId === 'session.goal.clear')
+    // A Session's agent changes the goal of a Session it leads only, also when that starts no work. Its own needs no check.
+    const goalMutation = selectorGoalMutation || (ctx.actionCaller?.kind === 'session'
+      && (actionId === 'session.goal.set' || actionId === 'session.goal.clear')
       && !isActionCallerOwnSessionV1(ctx, readRecord(admittedInput).sessionId));
     const managedAgentStart = actionId === 'machines.managed.acquire' && readRecord(admittedInput).agentStart !== undefined;
     const nestedStartField = actionId === BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 ? 'creation'
@@ -4659,7 +4660,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         { ...ctx, callerPermissionMode: caller.effectiveCallerMode }, typeof targetSessionId === 'string' ? targetSessionId : undefined,
         {
           // A goal change that starts no work needs the caller's Session scope only, not its applied model.
-          ...(goalMutation && !agentStartAction ? { purpose: 'session_scope' } : explicitRunDefault ? { executionRunChildSelection: 'agentDefault' } : attachedRoleFreeRun
+          ...(ctx.actionCaller?.kind === 'session' && goalMutation && !agentStartAction ? { purpose: 'session_scope' } : explicitRunDefault ? { executionRunChildSelection: 'agentDefault' } : attachedRoleFreeRun
             ? { purpose: 'attached_execution_run' } : {}),
           ...(!roleSelected ? freshSessionSelection : undefined),
           ...(attachedReviewRoleId ? { attachedReviewRoleId } : {}),

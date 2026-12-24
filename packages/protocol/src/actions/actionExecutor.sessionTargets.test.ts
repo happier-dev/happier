@@ -468,6 +468,30 @@ describe('SessionTarget at the Actions front door', () => {
     expect(changed).toBe(admitted ? 1 : 0);
   });
 
+  it.each([
+    ['a Workflow step', { kind: 'workflowRun', runId: 'run', authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } }],
+    ['a plugin', { kind: 'plugin', pluginId: 'com.acme.goals' }],
+    ['the host', { kind: 'host' }],
+  ] as const satisfies readonly (readonly [string, NonNullable<ActionExecutorContext['actionCaller']>])[],
+  )('lets %s change a goal without starting work where the host has no Agent start context', async (_label, actionCaller) => {
+    const h = harness();
+    const changed: string[] = [];
+    const sessionGoalSet: NonNullable<ActionExecutorDeps['sessionGoalSet']> = async ({ sessionId }) => {
+      changed.push(sessionId);
+      return { workState: null, metadata: {} };
+    };
+    const executor = createActionExecutor({ ...h.deps, sessionGoalSet, resolveAgentStartContext: async () => null });
+    for (const mutation of [{ status: 'paused' }, { tokenBudget: 100 },
+      { objective: 'Finish the task', resumeInactiveWithInitialGoal: false }] as const) {
+      changed.length = 0;
+      const result = await executor.execute('session.goal.set', { sessionId: 'unrelated', ...mutation }, { ...context, surface: 'agent',
+        authority: 'account_automation', callerPermissionMode: 'default', actionCaller, runtimeAccountId: 'goal-requester',
+        bypassApprovals: true });
+      expect(result, JSON.stringify([mutation, result])).toMatchObject({ ok: true });
+      expect(changed).toEqual(['unrelated']);
+    }
+  });
+
   it.each(['agent', 'mcp', 'plugin'] as const)('admits a %s selector Goal write to one proved led child and preserves the caller\'s scope', async surface => {
     const h = harness();
     h.setWorkers(['a']);
