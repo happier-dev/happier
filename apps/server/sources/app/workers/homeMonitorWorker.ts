@@ -30,7 +30,6 @@ function homeMonitorWaveObservations(claims: readonly Readonly<{
     const heartbeatTargets: { id: string; accountId: string }[] = [];
     const machineTargets: ReturnType<typeof homeMonitorPresenceMachineWhere>[] = [];
     for (const { trigger: { automation: { accountId } }, state } of claims) {
-        if (state.pending) continue;
         const { definition } = state;
         if (definition.kind === 'heartbeat') {
             heartbeatTargets.push({ id: definition.target.webhookEndpointId, accountId });
@@ -187,9 +186,7 @@ export function startHomeMonitorWorker(options: Readonly<{
                     }
                     return;
                 }
-                await tx.automationTrigger.updateMany({ where: claimed, data: {
-                    definitionEnvelope: JSON.stringify({ ...retained, previousStatus: pending.status, pending: undefined }),
-                } });
+                await saveChanged(tx, { ...retained, previousStatus: pending.status, pending: undefined });
             });
         };
         const { definition } = state;

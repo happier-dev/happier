@@ -329,8 +329,13 @@ it.each(['plain', 'e2ee'] as const)('parks quietly and starts one durable Run pe
         expect(await readStoredState()).toMatchObject({ previousStatus: 'up', consecutiveFailures: 2,
             pending: { dueMs: expect.any(Number), status: 'down', reason: 'noEnabledAssignment' } });
         const failedAt = (await readStoredState()).pending.dueMs;
+        const change = () => db.accountChange.findFirstOrThrow({ where: { accountId: account.id, kind: 'automation', entityId: automation.id },
+            select: { cursor: true } });
         await db.automationAssignment.updateMany({ where: { automationId: automation.id, machineId }, data: { enabled: true } });
+        const beforeStart = (await change()).cursor;
         await advance();
+        // An open page says "could not start" until it hears that the alert did start.
+        expect((await change()).cursor).toBeGreaterThan(beforeStart);
         const alerted = await readStoredState();
         expect(alerted).toMatchObject({ previousStatus: 'down', consecutiveFailures: 2 });
         expect(alerted.pending).toBeUndefined();
@@ -358,8 +363,6 @@ it.each(['plain', 'e2ee'] as const)('parks quietly and starts one durable Run pe
         })).toMatchObject({ kind: 'available', target: { kind: 'contributedAction', input: {
             transition: 'failed', monitorKind: 'http',
         } } });
-        const change = () => db.accountChange.findFirstOrThrow({ where: { accountId: account.id, kind: 'automation', entityId: automation.id },
-            select: { cursor: true } });
         const beforeRecovery = (await change()).cursor;
         responseStatus = 200;
         await advance();
@@ -566,6 +569,16 @@ it('admits a durable failure on heartbeat expiry and recovers after a new accept
         expect(await readEvents()).toEqual([HOME_MONITOR_EVENT_REFS_V1.failed.localId]);
         expect(JSON.parse((await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } })).definitionEnvelope!))
             .toMatchObject({ previousStatus: 'up' });
+        // A ping also ends a failure whose Run could not start yet.
+        const stored = async () => JSON.parse((await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } })).definitionEnvelope!);
+        await db.automationAssignment.updateMany({ where: { automationId: automation.id, machineId }, data: { enabled: false } });
+        await advance();
+        await advance();
+        expect(await stored()).toMatchObject({ previousStatus: 'up', pending: { status: 'down' } });
+        await inTx(tx => persistPluginWebhookHeartbeatReceiptV1(tx, { endpointId: endpoint.id, receivedAt: new Date(now) }));
+        await advance();
+        expect(await stored()).toMatchObject({ previousStatus: 'up', consecutiveFailures: 0 });
+        expect((await stored()).pending).toBeUndefined();
     } finally {
         await worker.stop();
         await db.automationTrigger.updateMany({ where: { id: triggerId }, data: { enabled: false, scheduledAt: null } });
