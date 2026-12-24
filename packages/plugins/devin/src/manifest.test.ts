@@ -17,6 +17,10 @@ describe('Devin plugin manifest', () => {
           capability: 'network',
           scope: { targets: [{ kind: 'fixedOrigin', origin: 'https://api.devin.ai' }], methods: ['GET', 'POST'] },
         }, {
+          id: 'devin-usage',
+          capability: 'network',
+          scope: { targets: [{ kind: 'fixedOrigin', origin: 'https://server.codeium.com' }], methods: ['POST'] },
+        }, {
           id: 'devin-process',
           capability: 'process',
           scope: {
@@ -35,7 +39,10 @@ describe('Devin plugin manifest', () => {
           id: 'devin',
           primary: 'sessions',
           surfaces: {
-            externalSession: { sources: [expect.objectContaining({ sourceKind: 'devinHome', contentSearch: true })] },
+            externalSession: { sources: [
+              expect.objectContaining({ sourceKind: 'devinHome', contentSearch: true }),
+              expect.objectContaining({ sourceKind: 'devinCloud' }),
+            ] },
           },
           runtime: {
             kind: 'acp',
