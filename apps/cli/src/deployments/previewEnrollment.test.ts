@@ -19,6 +19,7 @@ import fastify from 'fastify';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { DeploymentActionOutputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { WorkflowTriggerAddRequestV1Schema, WorkflowTriggerUpdateRequestV1Schema,
     WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -460,6 +461,7 @@ async function savedPreviewClaim(mode: 'plain' | 'e2ee') {
     store(template);
     /** What the Home lists as this pull request's previews. */
     const children: Detail[] = [];
+    const serving: unknown[] = [];
     const addChild = (id: string, previewProvenance?: Detail['content']['previewProvenance']) => {
         const child = structuredClone(template);
         Object.assign(child.environment, { id, contentArtifactId: `${id}-content`, runtimeTargetLinkId: `${id}-runtime` });
@@ -478,7 +480,8 @@ async function savedPreviewClaim(mode: 'plain' | 'e2ee') {
         const { pathname, searchParams } = new URL(request.url!);
         if (request.method === 'POST') return { status: 200, data: { ok: true, revision: 1, ...created } };
         if (pathname.endsWith('/environments')) return { status: 200, data: { ok: true, nextCursor: null, coverage: 'complete',
-            items: searchParams.has('previewCompanionOfEnvironmentId') ? [] : children.map(child => child.environment) } };
+            items: searchParams.has('previewCompanionOfEnvironmentId') ? [] : children.map(child => child.environment),
+            ...(serving.length ? { servingDeployments: serving } : {}) } };
         const { projectSourceId } = template.environment;
         if (pathname.endsWith(`/sources/${projectSourceId}`)) return { status: 200, data: { ok: true, canManage: true,
             source: { id: projectSourceId, revision: 1, name: 'Project', owner: { kind: 'account', accountId: 'owner' }, audience: [],
@@ -560,7 +563,7 @@ async function savedPreviewClaim(mode: 'plain' | 'e2ee') {
                 installationId: 'installation', role: 'manage', encryptionMode: mode }, verifyMachineAdmissionCurrent: async () => true };
         return { input, deps, context, result: await deps.prepareDeploymentEnvironmentCreate({ input, context }) };
     };
-    return { created, rows: artifacts.rows, children, storeLink, claim, template, environmentReads, contentReads, authored, seal, savedEnvelope, store, addChild, provenance, prepareCreate, writes: artifacts.writes };
+    return { created, rows: artifacts.rows, children, serving, storeLink, claim, template, environmentReads, contentReads, authored, seal, savedEnvelope, store, addChild, provenance, prepareCreate, writes: artifacts.writes };
 }
 
 it.each(['plain', 'e2ee'] as const)('starts the preview an enrollment was saved for (%s)', async mode => {
@@ -655,6 +658,45 @@ it.each(['plain', 'e2ee'] as const)('updates only the preview whose content name
     const { outcome, programs } = await f.claim();
     expect(programs, JSON.stringify(outcome)).toEqual([expect.objectContaining({ actionId: 'deployments.deploy',
         input: expect.objectContaining({ environmentId: { kind: 'literal', value: 'genuine' } }) })]);
+});
+
+it('makes a new preview once previews run on another server, and closes both', async () => {
+    const f = await savedPreviewClaim('plain');
+    f.addChild('on-the-earlier-server', { ...f.provenance, runtimeTargetLinkId: 'earlier-server' });
+    expect((await f.claim()).programs).toEqual([expect.objectContaining({ actionId: 'deployments.environments.create' })]);
+    f.addChild('on-the-new-server', f.provenance);
+    expect((await f.claim()).accepted).toEqual([expect.objectContaining({ actionId: 'deployments.deploy',
+        input: expect.objectContaining({ environmentId: { kind: 'literal', value: 'on-the-new-server' } }) })]);
+    const { accepted } = await f.claim(f.savedEnvelope, 'closed');
+    expect(accepted.flatMap(block => block.kind === 'action' && block.actionId === 'deployments.teardown' ? [block.input.environmentId] : []))
+        .toEqual(['on-the-earlier-server', 'on-the-new-server'].map(value => ({ kind: 'literal', value })));
+});
+
+it('gives an open preview the plain variables its template has now', async () => {
+    const f = await savedPreviewClaim('plain');
+    const plain = (name: string, value: string) => ({ purpose: 'variable' as const, name, phase: 'runtime' as const, source: { kind: 'value' as const, value } });
+    f.template.content.previewTemplate!.bindingBlueprints = [plain('LOG_LEVEL', 'debug'), plain('SAME', 'same'), plain('ADDED', 'new'),
+        plain('DB_HOST', 'template.example'), plain('DB_USER', 'template-user')];
+    f.store(f.template);
+    f.addChild('genuine', f.provenance);
+    const child = f.children[0]!;
+    child.content.bindings = [plain('LOG_LEVEL', 'info'), plain('SAME', 'same'), plain('ONLY_HERE', 'kept'), plain('DB_USER', 'made-for-this-database'),
+        { ...plain('DB_HOST', ''), source: { kind: 'reference', environmentId: 'genuine-data', export: 'database', via: 'auto', component: 'host' } }];
+    child.content.template = { templateRef: { sourceId: 'data', itemId: 'postgres', version: '1', ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } }, definition: { kind: 'repository', ref: 'main' },
+        services: ['database'], data: [{ engine: 'postgres', service: 'database', variables: { username: 'DB_USER', host: 'DB_HOST' } }] };
+    f.store(child);
+    f.serving.push(createDeploymentReceiptHeaderV1({ id: 'serving', environmentId: 'genuine',
+        targetLinkId: child.environment.runtimeTargetLinkId!, requestKey: 'preview-earlier-deploy' }));
+    const { accepted, outcome } = await f.claim();
+    expect(accepted, JSON.stringify(outcome)).toEqual([
+        expect.objectContaining({ actionId: 'deployments.bindings.set', input: expect.objectContaining({
+            environmentId: { kind: 'literal', value: 'genuine' }, expectedRevision: { kind: 'literal', value: child.environment.revision },
+            set: { kind: 'literal', value: [plain('LOG_LEVEL', 'debug'), plain('ADDED', 'new')] }, remove: { kind: 'literal', value: [] } }) }),
+        expect.objectContaining({ actionId: 'deployments.deploy' }),
+    ]);
+    child.content.bindings = [...child.content.bindings.slice(1), plain('LOG_LEVEL', 'debug'), plain('ADDED', 'new')];
+    f.store(child);
+    expect((await f.claim()).accepted).toEqual([expect.objectContaining({ actionId: 'deployments.deploy' })]);
 });
 
 it.each(['plain', 'e2ee'] as const)('removes only the preview whose content names the closed pull request (%s)', async mode => {

@@ -10,15 +10,44 @@ import { DeploymentEnvironmentCreateActionInputV1Schema, DeploymentEnvironmentCr
     DeploymentBindingsSetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentDeployActionInputV1Schema } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { DeploymentBindingsPatchInputV1Schema } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
-import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
+import { isRecord } from '@happier-dev/protocol/common/records';
 import type { EnvironmentVariableBindingInputV1 } from '@happier-dev/protocol';
 import { readPreviewTemplateNativeDataForHost } from './templates/previewCreate';
+
+type ReadInvocations = (input: Readonly<{ runId: string; cursor?: string }>) => Promise<z.infer<typeof WorkflowInvocationListResultV1Schema>>;
+
+/** The Environments a finished first Run made, by block. Nothing else will complete their data; an interrupted Run keeps its own Retry. */
+export async function readPreviewUnfinishedCreationForHost(
+    child: Pick<Awaited<ReturnType<typeof readDeploymentEnvironmentForHost>>, 'content'>,
+    { readInvocations, readCreationState }: Readonly<{ readInvocations: ReadInvocations; readCreationState: (runId: string) => Promise<string> }>,
+): Promise<Readonly<Record<string, JsonValue>> | undefined> {
+    const runId = child.content.previewCreationRunId;
+    if (!runId || !isTerminalAutomationRunStateV3(await readCreationState(runId))) return undefined;
+    const created: Record<string, JsonValue> = {};
+    const startedDatabases = new Set<string>();
+    let cursor: string | undefined;
+    do {
+        const page = await readInvocations({ runId, ...(cursor ? { cursor } : {}) });
+        for (const { index, progress: { execution, invocationPath } } of page.invocationDetails ?? []) {
+            if (index.lifecycle !== 'completed' || execution?.kind !== 'action' || !isRecord(execution.output)) continue;
+            if (execution.actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1) created[invocationPath.blockId] = execution.output;
+            if (execution.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 && execution.output.previewCleanup
+                && typeof execution.output.environmentId === 'string') startedDatabases.add(execution.output.environmentId);
+        }
+        cursor = page.nextCursor;
+    } while (cursor);
+    // Closing the pull request removes the database volumes this Run recorded; without that record a copy would stay behind.
+    return Object.values(created).every(output => !isRecord(output) || !Array.isArray(output.previewNativeData) || !output.previewNativeData.length
+        || typeof output.environmentId === 'string' && startedDatabases.has(output.environmentId)) ? created : undefined;
+}
 
 /** A later PR event reuses data only after the original preview has satisfied its prerequisites. */
 export async function readPreviewCopyReadinessForHost(
     child: Pick<Awaited<ReturnType<typeof readDeploymentEnvironmentForHost>>, 'environment' | 'content'>,
     { readInvocations, readCreationDefinition }: Readonly<{
-        readInvocations: (input: Readonly<{ runId: string; cursor?: string }>) => Promise<z.infer<typeof WorkflowInvocationListResultV1Schema>>;
+        readInvocations: ReadInvocations;
         readCreationDefinition: (runId: string) => Promise<Pick<WorkflowDefinitionV1, 'blocks'>>;
     }>,
     companionChild?: Pick<Awaited<ReturnType<typeof readDeploymentEnvironmentForHost>>, 'environment' | 'content'> | null,

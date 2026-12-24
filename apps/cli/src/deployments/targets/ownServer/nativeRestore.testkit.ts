@@ -443,6 +443,9 @@ if (['start','stop'].includes(args[0]) && !args.includes('--attach')) {
             if (argv.includes('--username=restore-stage')) throw new Error('restricted_stage_installation');
         } else if (sql.startsWith('SELECT COALESCE(pg_catalog.json_agg(')) {
             process.stdout.write('[]\n');
+        } else if (sql.startsWith('SELECT pg_catalog.json_build_object(')) {
+            // No other login has access to this database.
+            process.stdout.write('{"version":170000,"rights":[],"roles":[],"settings":[]}\n');
         } else if (/^COMMENT ON DATABASE "((?:[^"]|"")*)" IS '/.test(sql)) {
             const marked = /^COMMENT ON DATABASE "((?:[^"]|"")*)"/.exec(sql)[1].replaceAll('""','"');
             if (!state.names.includes(marked)) process.exitCode = 1;

@@ -288,6 +288,46 @@ describe('saved deployment preview Workflow composition', () => {
             expect(await bindings(action('preview-deploy').input, results)).not.toHaveProperty('services');
         } finally { await catalog.home.close(); }
     });
+    it.each(['repository', 'companion'] as const)('copies the data again into the first %s database when the first copy never finished', async placement => {
+        const catalog = await nativeCatalogFixture();
+        try {
+            const current = fixture(neon);
+            current.detail.targetLinks.push(createDeploymentTargetLinkHeaderV1({ id: current.detail.environment.runtimeTargetLinkId,
+                environmentId: current.detail.environment.id, role: 'runtime', targetKind: 'ownServer',
+                source: { kind: 'host', id: 'own-server' }, machines: ['machine-a'],
+                members: [{ machineId: 'machine-a', installationId: 'installation-a', state: 'active' }] }));
+            current.detail.content = DeploymentEnvironmentContentV1Schema.parse({ ...current.detail.content,
+                previewTemplate: { ...current.detail.content.previewTemplate!, data: [{ kind: 'template',
+                    templateRef: catalog.templateRef, dataExportNames: ['DATABASE_URL'], connectTo: { service: 'app' },
+                    destinationBackup: catalog.destinationBackup, copyFrom: { environmentId: 'source', targetLinkId: 'source-runtime',
+                        snapshotId: 'c'.repeat(64) } }] } });
+            const database = { service: 'database', database: 'app' };
+            const main = { environmentId: 'existing-child', runtimeTargetLinkId: 'existing-runtime', revision: 2,
+                ...(placement === 'repository' ? { previewNativeData: [database] } : { previewCompanionRequired: true }) };
+            const companion = { environmentId: 'existing-data', runtimeTargetLinkId: 'data-runtime', revision: 2,
+                previewNativeData: [database], previewNativeBindings: [] };
+            const resolve = (unfinished?: Readonly<Record<string, typeof main>>) => resolvePreviewWorkflowForHost({ ...current.input,
+                event: { ...event, action: 'synchronize' },
+                readNativeDataPlacements: async () => [{ selectionIndex: 0, placement, ...database }],
+                readExistingPreview: async () => ({ environment: createDeploymentEnvironmentHeaderV1({ id: 'existing-child',
+                    runtimeTargetLinkId: 'existing-runtime' }), nativeData: 'incomplete' as const,
+                    ...(unfinished ? { unfinished } : {}) }) });
+            // While the first Run can still finish or be retried, the data is its own.
+            expect(await resolve()).toEqual({ kind: 'refused', reason: 'restore_prepare_required' });
+            const workflow = await resolve({ 'preview-create': main, ...(placement === 'companion' ? { 'preview-data-create': companion } : {}) });
+            expect(workflow, JSON.stringify(workflow)).toMatchObject({ kind: 'available' });
+            if (workflow.kind !== 'available') throw new Error(workflow.reason);
+            const actions = workflow.definition.blocks.filter((block): block is WorkflowActionLeafV1 => block.kind === 'action');
+            expect(actions.some(block => block.actionId === 'deployments.environments.create')).toBe(false);
+            const results = { 'preview-data-current': { environment: { revision: 6 } }, 'preview-copy-0-prepare': { operationId: 'prepared-copy' },
+                'preview-data-connect-current': { environment: { revision: 7 } } };
+            const owner = placement === 'repository' ? main : companion;
+            expect(await bindings(actions.find(block => block.id === 'preview-copy-0-confirm')!.input, results)).toMatchObject({
+                environmentId: owner.environmentId, targetLinkId: owner.runtimeTargetLinkId, destination: { kind: 'database', ...database } });
+            expect(await bindings(actions.at(-1)!.input, results)).toMatchObject({ environmentId: 'existing-child',
+                targetLinkId: 'existing-runtime', sha: event.headSha });
+        } finally { await catalog.home.close(); }
+    });
     it.each(['opened', 'synchronize'] as const)('deploys the current child on %s without re-creating its data', async action => {
         const current = fixture(neon);
         const child = createDeploymentEnvironmentHeaderV1({ id: 'existing-child', runtimeTargetLinkId: 'existing-runtime', purpose: 'preview',

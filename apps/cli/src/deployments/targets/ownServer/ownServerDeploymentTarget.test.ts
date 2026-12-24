@@ -147,7 +147,7 @@ import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonV
 import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { OwnServerRestorePreparationForHostSchema } from './restorePreparation';
 import type { WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows';
-import { WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { prepareWorkflowDeploymentResultCapture } from '@/deployments/targets/workflowDeploymentResult';
 import { resolveDeploymentPreviewWorkflowSourceForHost } from '../../previewWorkflowSourceForHost';
 import { AutomationEventAdmitDefinitionSelectorV1Schema } from '@happier-dev/protocol/automations/automationEventV1';
@@ -2463,7 +2463,7 @@ describe('own-server target at the Action host boundary', () => {
                     const custody = createVaultRepositoryPasswordCustody({ homeDir: root,
                         keyFile: join(root, 'device-local-secret-key.json') });
                     await custody.readOrCreate(accountId);
-                    await custody.confirmRecovery(accountId, await custody.exportRecovery(accountId));
+                    await custody.confirmRecovery(accountId);
                     const previousKeyFile = configuration.deviceLocalSecretKeyFile;
                     Reflect.set(configuration, 'deviceLocalSecretKeyFile', join(root, 'device-local-secret-key.json'));
                     onTestFinished(() => { Reflect.set(configuration, 'deviceLocalSecretKeyFile', previousKeyFile); });
@@ -2653,9 +2653,10 @@ describe('own-server target at the Action host boundary', () => {
                                         resourceId, mode: 'plain', content: { v: 1, name: role, kind: 'token', value: `private-destination-${role}` } }) });
                             }
                             const { origin: _origin, removable: _removable, ...sourceRow } = registrySource;
-                            const previousGet = axios.get.bind(axios);
-                            const previousPost = axios.post.bind(axios);
-                            const previousRequest = axios.request.bind(axios);
+                            // Spying again returns the same mock, so keep the answers underneath, not the mock itself.
+                            const previousGet = vi.mocked(axios.get).getMockImplementation()!;
+                            const previousPost = vi.mocked(axios.post).getMockImplementation()!;
+                            const previousRequest = vi.mocked(axios.request).getMockImplementation()!;
                             vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(catalog));
                             vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
                                 const path = new URL(url).pathname;
@@ -2826,6 +2827,9 @@ describe('own-server target at the Action host boundary', () => {
                                         { machines: machines.map(member => member.machineId),
                                             members: machines.map(member => ({ ...member, state: 'active' })) });
                                     environment.targetLinks[0]!.content = DeploymentTargetLinkContentV1Schema.parse(readContent(linkReference.contentArtifactId));
+                                    // This Home names the Environment itself, so the link names that one too.
+                                    Object.assign(stored.get(linkReference.contentArtifactId)!, { header: encodePlainArtifactStoredContent({
+                                        kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Preview', environmentId: environment.environment.id }) });
                                     delete environment.targetLinks[0]!.targetLink.activeDeploymentId;
                                     previewEnvironments.set(environment.environment.id, environment);
                                     previewNativeStates.set(environment.environment.id, { receipt, serving, grants: runtimeGrants });
@@ -2955,6 +2959,7 @@ describe('own-server target at the Action host boundary', () => {
                             });
                             expect(composed, JSON.stringify(composed)).toMatchObject({ kind: 'available' });
                             if (composed.kind !== 'available') throw new Error(composed.reason);
+                            const previewDefinition = composed.definition;
                             expect(composed.definition.blocks.filter(block => block.kind === 'action'
                                 && block.actionId === 'deployments.backups.restore')).toHaveLength(2);
                             const outputs = new Map<string, ReturnType<typeof normalizeStrictJsonValue>>();
@@ -2972,7 +2977,7 @@ describe('own-server target at the Action host boundary', () => {
                                 Object.entries(action.input).map(async ([key, value]) => [key, await resolveWorkflowActionFieldBinding(value, values)])));
                             async function readPreviewSource(action: 'synchronize' | 'closed',
                                 page: ReturnType<typeof WorkflowInvocationListResultV1Schema.parse>) {
-                                const previousSourcePost = axios.post.bind(axios);
+                                const previousSourcePost = vi.mocked(axios.post).getMockImplementation()!;
                                 // Home stores opaque, sealed Run progress. The public reader opens
                                 // the exact native outputs captured above through its ordinary codec.
                                 vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
@@ -2992,12 +2997,22 @@ describe('own-server target at the Action host boundary', () => {
                                     definitions: { get: async () => { throw new Error('Preview readiness reads immutable Run captures only'); } },
                                     resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
                                 });
-                                const sourceExecutor = createCliActionExecutorFromCredentials({ ...previewExecutorHost,
+                                const invocationReads = createCliActionExecutorFromCredentials({ ...previewExecutorHost,
                                     workflowAction: async request => {
                                         if (request.actionId !== 'workflow.run.invocations.list') throw new Error('Unexpected preview Run write');
                                         return workflowReads.execute({ actionId: request.actionId,
                                             input: WorkflowActionInputSchemasV1[request.actionId].parse(request.input), context: request.context });
                                     } });
+                                const sourceExecutor: typeof invocationReads = { ...invocationReads, execute: async (actionId, input, context) =>
+                                    // A copy that was put back ends the Run; a refused step keeps it open for its own Retry.
+                                    actionId === 'workflow.run.get' ? { ok: true, result: WorkflowRunGetResultV1Schema.parse({
+                                        run: { ...createWorkflowRunStorageTestkit({ runId: 'preview-copy-run', machineId: 'machine-a', origin: { kind: 'direct' } }).run(),
+                                            state: scenario === 'public_preview_copy_failure' ? 'succeeded' : 'interrupted' },
+                                        callerAccess: { canEdit: true }, definition: previewDefinition, authoredDefinition: previewDefinition, checkpoint: null,
+                                        acceptedContext: { startedBy: 'user', source: { kind: 'inline' }, inputs: {}, machineId: 'machine-a',
+                                            executionTarget: { kind: 'session' }, materializedLeaves: [], frozenChildren: {},
+                                            workspaceTarget: { project: { machineId: 'machine-a', directory: '/project', checkoutRootPath: '/project' } },
+                                            origin: { kind: 'direct' } } }) } : invocationReads.execute(actionId, input, context) };
                                 return resolveDeploymentPreviewWorkflowSourceForHost({
                                     templateRef: { serverId: 'home', environmentId: template.environment.id },
                                     occurrenceKey: `preview-copy-source-${action}`, executor: sourceExecutor, credentials, serverHttpBaseUrl,
@@ -3017,6 +3032,8 @@ describe('own-server target at the Action host boundary', () => {
                                 const close = closing.definition;
                                 const closedIds: string[] = [];
                                 for (const closeAction of close?.blocks ?? []) {
+                                    // The Home's own tests cover removing the emptied Environment.
+                                    if (closeAction.kind === 'action' && closeAction.actionId === 'deployments.environments.delete') continue;
                                     if (closeAction.kind !== 'action' || closeAction.actionId !== 'deployments.teardown')
                                         throw new Error('Expected ordinary native close Actions');
                                     const closeInput = DeploymentTeardownRequestInputV1Schema.parse(await operands(closeAction));
@@ -3096,7 +3113,7 @@ describe('own-server target at the Action host boundary', () => {
                             const createContext = { ...actionContext, actionRequestId: 'native-preview-create' };
                             const created = await (async () => {
                                 if (!previewCopyReview) return executor.execute(createActionId, createInput, createContext);
-                                const previousFetch = globalThis.fetch;
+                                const previousFetch = vi.mocked(globalThis.fetch).getMockImplementation()!;
                                 vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) =>
                                     String(input) === `${serverHttpBaseUrl}/v1/features`
                                         ? Response.json({ features: { workflows: { enabled: true } }, capabilities: {} })
@@ -3144,7 +3161,7 @@ describe('own-server target at the Action host boundary', () => {
                                     invocations: [{ id: invocationId, parentRecordId: 'root', sequence: '1', memberOrdinal: '0', contentEnvelope }] });
                                 await workflowStorage.execute({ operation: 'invocations.fact', runId, invocationId, invocationAttempt: '0',
                                     expectedContentRevision: '0', expectedLifecycle: 'pending', lifecycle: 'admitting', contentEnvelope });
-                                const otherPost = axios.post.bind(axios);
+                                const otherPost = vi.mocked(axios.post).getMockImplementation()!;
                                 vi.spyOn(axios, 'post').mockImplementation(async (url, data, config) => {
                                     if (new URL(url).pathname !== WORKFLOW_RUN_STORAGE_HTTP_PATH) return otherPost(url, data, config);
                                     const operation = data as WorkflowRunStorageOperation;
@@ -3317,9 +3334,8 @@ describe('own-server target at the Action host boundary', () => {
                             if (!created.ok) throw new Error('Expected real preview child creation');
                             phase('preview-main-created');
                             outputs.set(create.id, normalizeStrictJsonValue(created.result));
-                            const creationInvocations: ReturnType<typeof makeInvocation>[] = [];
+                            const creationInvocations = [makeInvocation(create, await operands(create), created.result, 0)];
                             if (previewCompanion) {
-                                creationInvocations.push(makeInvocation(create, await operands(create), created.result, 0));
                                 const companion = block('preview-data-create');
                                 phase('preview-companion-create');
                                 const companionInput = await operands(companion);
@@ -3521,7 +3537,7 @@ describe('own-server target at the Action host boundary', () => {
                             const full = block('preview-deploy');
                             if (!full.onlyWhen) throw new Error('Factory must guard the app behind verified copy');
                             let mayDeployApp = await evaluateWorkflowCondition(full.onlyWhen, values);
-                            expect(mayDeployApp).toBe(scenario !== 'public_preview_copy_failure');
+                            expect(mayDeployApp, JSON.stringify(restored.result)).toBe(scenario !== 'public_preview_copy_failure');
                             let connectionInvocation: ReturnType<typeof makeInvocation> | undefined;
                             if (previewCompanion) {
                                 const connectCurrent = block('preview-data-connect-current');
@@ -3607,7 +3623,13 @@ describe('own-server target at the Action host boundary', () => {
                             const synchronized = await readPreviewSource('synchronize', page);
                             phase('preview-synchronized');
                             expect(synchronized, JSON.stringify(synchronized)).toMatchObject(mayDeployApp
-                                ? { kind: 'available' } : { kind: 'refused', reason: 'restore_prepare_required' });
+                                || scenario === 'public_preview_copy_failure' ? { kind: 'available' } : { kind: 'refused', reason: 'restore_prepare_required' });
+                            if (scenario === 'public_preview_copy_failure' && synchronized.kind === 'available') {
+                                const again = synchronized.definition.blocks.flatMap(action => action.kind === 'action' ? [action] : []);
+                                expect(again.map(action => action.id)).toEqual(['preview-data-provision', 'preview-data-current',
+                                    'preview-copy-0-prepare', 'preview-copy-0-confirm', 'preview-deploy']);
+                                expect(again.map(action => action.input.environmentId)).toEqual(again.map(() => ({ kind: 'literal', value: mainEnvironmentId })));
+                            }
                             const cleanup = provisioned.result.previewCleanup;
                             if (!cleanup || cleanup.volumes.length !== 1) throw new Error('Expected exact provisioned PostgreSQL volume');
                             const pgVolume = cleanup.volumes[0]!.name;

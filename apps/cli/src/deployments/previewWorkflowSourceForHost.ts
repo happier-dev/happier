@@ -16,9 +16,9 @@ import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOw
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import { readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { readDeploymentTargetV1 } from './targets/deploymentTargetCatalog';
-import { resolvePreviewWorkflowForHost, type PreviewTemplateRefForHost, type PreviewWorkflowForHostInput } from './previewWorkflowForHost';
+import { PREVIEW_DATA_PROVISION_REQUEST, resolvePreviewWorkflowForHost, type PreviewTemplateRefForHost, type PreviewWorkflowForHostInput } from './previewWorkflowForHost';
 import { readPreviewCloseWorkflowForHost } from './previewCloseWorkflowForHost';
-import { readPreviewCopyReadinessForHost } from './previewCopyReadinessForHost';
+import { readPreviewCopyReadinessForHost, readPreviewUnfinishedCreationForHost } from './previewCopyReadinessForHost';
 import { preparePreviewNativeDataPlacementsForHost } from './templates/previewCreate';
 import { readPreviewDomainForHost } from './previewDomainForHost';
 import { readDeploymentDomainInventoryForHost } from './targets/ownServer/domainRouteSelection';
@@ -55,7 +55,8 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<
     const readFirstPreviewChild = async (candidates: readonly Readonly<{ id: string }>[]) => {
         for (const candidate of candidates) {
             const child = await readPreviewChild(candidate.id);
-            if (child) return child;
+            // Once previews run elsewhere, the earlier one takes no more commits; it goes when the pull request closes.
+            if (child && child.content.previewProvenance?.runtimeTargetLinkId === selectedTemplate?.content.previewTemplate?.runtimeTargetLinkId) return child;
         }
         return null;
     };
@@ -82,6 +83,10 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<
     const readActiveChildren = () => activeChildPage ??= readEnvironments({ ...childSelection, projection: 'previewHead' });
     const readChildren = async (includeDeleted = false) => (await (includeDeleted
         ? readEnvironments({ ...childSelection, includeDeleted: true }) : readActiveChildren())).environments;
+    /** The app itself, not only its database: it deploys onto finished data, so a preview that serves it has nothing left to copy. */
+    const servesApp = (receipt: Awaited<ReturnType<typeof readEnvironments>>['serving'][number], environment: Readonly<{ id: string; runtimeTargetLinkId?: string | null }>) =>
+        receipt.environmentId === environment.id && receipt.targetLinkId === environment.runtimeTargetLinkId
+        && !receipt.requestKey.includes(PREVIEW_DATA_PROVISION_REQUEST);
     const readCompanions = async (environmentId: string) =>
         (await readEnvironments({ previewCompanionOfEnvironmentId: environmentId })).environments;
     let selectedTemplate: Awaited<ReturnType<typeof readEnvironment>> | undefined;
@@ -90,10 +95,10 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<
         if (!result.ok) throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: result.errorCode, error: result.errorCode }), { cause: result });
         return WorkflowInvocationListResultV1Schema.parse(result.result);
     };
-    const readCreationDefinition = async (runId: string) => {
+    const readCreationRun = async (runId: string) => {
         const result = await input.executor.execute(WORKFLOW_RUN_GET_ACTION_ID_V1, { runId, includeUsage: false }, context);
         if (!result.ok) throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: result.errorCode, error: result.errorCode }), { cause: result });
-        return WorkflowRunGetResultV1Schema.parse(result.result).definition;
+        return WorkflowRunGetResultV1Schema.parse(result.result);
     };
     return resolvePreviewWorkflowForHost({ templateRef: input.templateRef, event: input.event, occurrenceKey: input.occurrenceKey,
         ...(input.expectedHeadSha === undefined ? {} : { expectedHeadSha: input.expectedHeadSha }),
@@ -121,9 +126,9 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<
         }),
         readServingHead: async () => {
             const { environments, serving } = await readActiveChildren();
-            const child = environments[0];
-            const deployment = child && serving.find(receipt => receipt.environmentId === child.id
-                && receipt.targetLinkId === child.runtimeTargetLinkId);
+            const runtimeTargetLinkId = selectedTemplate?.content.previewTemplate?.runtimeTargetLinkId;
+            const child = environments.find(environment => environment.previewTargetLinkId === runtimeTargetLinkId);
+            const deployment = child && serving.find(receipt => servesApp(receipt, child));
             return deployment?.previewHead?.deployedSha ?? null;
         },
         readExistingPreview: async () => {
@@ -142,9 +147,14 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<
             ]);
             if (domains && domains.kind !== 'ready') throw createActionExecuteFailureError({ ok: false, errorCode: domains.reason, error: domains.reason });
             const domain = domains?.kind === 'ready' ? domains.domains.find(domain => domain.id === existing.id) : undefined;
-            return { environment: existing,
+            const ready = (await readActiveChildren()).serving.some(receipt => servesApp(receipt, existing)) || await readPreviewCopyReadinessForHost(child, { readInvocations,
+                readCreationDefinition: async runId => (await readCreationRun(runId)).definition }, companion);
+            const unfinished = ready ? undefined : await readPreviewUnfinishedCreationForHost(child, { readInvocations,
+                readCreationState: async runId => (await readCreationRun(runId)).run.state });
+            return { environment: existing, bindings: child.content.bindings,
+                dataVariables: [child, companion].flatMap(row => row?.content.template?.data ?? []).flatMap(data => Object.values(data.variables ?? {})),
                 ...(domain ? { domainRevision: domain.revision } : {}),
-                nativeData: await readPreviewCopyReadinessForHost(child, { readInvocations, readCreationDefinition }, companion) ? 'ready' : 'incomplete' };
+                nativeData: ready ? 'ready' : 'incomplete', ...(unfinished ? { unfinished } : {}) };
         },
         readCloseDefinition: async () => readPreviewCloseWorkflowForHost({
             readEnvironments: () => readChildren(true), readCompanions,

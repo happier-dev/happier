@@ -7,12 +7,15 @@ import type { AutomationEventAdmitDefinitionSelectorV1 } from '@happier-dev/prot
 import { sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { WorkflowDefinitionV1Schema, type WorkflowActionFieldBindingV1, type WorkflowBlock, type WorkflowCondition, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import { DeploymentPreviewProvenanceV1Schema, deploymentPreviewHeadNeedsRedeployV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
+import { environmentSecretBindingIdentityV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
+import type { DeploymentEnvironmentContentV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentContentV1';
+import { isRecord } from '@happier-dev/protocol/common/records';
 import type { DeploymentPreviewDataSelectionV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
 import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1,
     DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
     DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1,
     DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { projectNativeJsonValueForTransport, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import type { WorkflowActionTextBindingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
@@ -43,12 +46,18 @@ export type PreviewWorkflowForHostInput = Readonly<{
     }>): Promise<readonly PreviewNativeDataPlacementForHost[]>;
     readExistingPreview?(input: Readonly<{ templateRef: PreviewTemplateRefForHost; event: PreviewLifecycleEventForHost }>): Promise<Readonly<{
         environment: DeploymentEnvironmentHeaderV1; nativeData?: 'ready' | 'incomplete'; domainRevision?: number;
+        /** What the preview has now, and which names belong to its own databases. */
+        bindings?: DeploymentEnvironmentContentV1['bindings']; dataVariables?: readonly string[];
+        /** The Environments a finished first Run made before its data stopped, by block. */
+        unfinished?: Readonly<Record<string, JsonValue>>;
     }> | null>;
     readServingHead?(): Promise<string | null>;
     readCurrentPullRequest(input: Readonly<{ templateRef: PreviewTemplateRefForHost; event: PreviewLifecycleEventForHost;
         sourceEnrollment: AutomationEventAdmitDefinitionSelectorV1 }>): Promise<PreviewLifecycleEventForHost | null>;
     readCloseDefinition?(input: Readonly<{ templateRef: PreviewTemplateRefForHost; event: PreviewLifecycleEventForHost }>): Promise<WorkflowDefinitionV1 | null>;
 }>;
+/** Marks the Deploy that starts only a preview's database, before its data is in. */
+export const PREVIEW_DATA_PROVISION_REQUEST = '-provision-';
 export type PreviewWorkflowForHostResult = Readonly<{ kind: 'available'; definition: WorkflowDefinitionV1 }>
     | Readonly<{ kind: 'skipped' | 'refused'; reason: string }>;
 
@@ -90,6 +99,23 @@ function previewConnectionBindings(saveId: string, path: readonly string[]): Wor
 const samePreviewPullRequest = (current: PreviewLifecycleEventForHost, event: PreviewLifecycleEventForHost): boolean =>
     current.id === event.id && current.number === event.number
     && sameScmHostingRepositoryIdentity(current.baseRepository, event.baseRepository);
+
+/** The same steps, on the Environments an earlier Run already made; null when they no longer fit the template. */
+function continueCreatedPreview(blocks: readonly WorkflowBlock[], created: Readonly<Record<string, JsonValue>>): WorkflowBlock[] | null {
+    let fits = true;
+    const resolve = (value: unknown): unknown => {
+        if (Array.isArray(value)) return value.map(resolve);
+        if (!isRecord(value)) return value;
+        const producer = value.kind === 'result' && isRecord(value.producer) ? value.producer.blockId : undefined;
+        if (typeof producer !== 'string' || !Object.hasOwn(created, producer) || !Array.isArray(value.path))
+            return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, resolve(entry)]));
+        const found = value.path.reduce<unknown>((from, key) => Array.isArray(from) || isRecord(from) ? Reflect.get(from, key) : undefined, created[producer]);
+        fits &&= found !== undefined;
+        return { kind: 'literal', value: found ?? null };
+    };
+    const rest = blocks.filter(block => !Object.hasOwn(created, block.id)).map(block => resolve(block) as WorkflowBlock);
+    return fits ? rest : null;
+}
 
 /** Template intent and declared plugin policy compose ordinary Actions. Effect admission stays with each Action owner. */
 export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHostInput): Promise<PreviewWorkflowForHostResult> {
@@ -147,6 +173,8 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
     const requestKey = `preview-${createHash('sha256').update(JSON.stringify([
         input.templateRef.serverId, template.environment.id, effectiveEvent.id, headSha, input.occurrenceKey,
     ])).digest('hex')}`;
+    const existing = fork ? null : await input.readExistingPreview?.({ templateRef: input.templateRef, event: effectiveEvent });
+    const unfinished = existing?.nativeData === 'incomplete' ? existing.unfinished : undefined;
     const finish = async (blocks: WorkflowBlock[], environmentId: WorkflowActionFieldBindingV1,
         domainRevision?: number, prerequisites: readonly WorkflowCondition[] = []): Promise<PreviewWorkflowForHostResult> => {
         if (policy.domain) {
@@ -156,7 +184,9 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
             blocks.push(...previewDomainBlocks({ serverId: input.templateRef.serverId, requestKey, environmentId,
                 content: domain.content, prerequisites, ...(domainRevision === undefined ? {} : { domainRevision }) }));
         }
-        return { kind: 'available', definition: WorkflowDefinitionV1Schema.parse({ version: 1, blocks }) };
+        const continued = unfinished ? continueCreatedPreview(blocks, unfinished) : blocks;
+        return continued ? { kind: 'available', definition: WorkflowDefinitionV1Schema.parse({ version: 1, blocks: continued }) }
+            : { kind: 'refused', reason: 'restore_prepare_required' };
     };
     const deployInput = fields({
         serverId: input.templateRef.serverId,
@@ -164,11 +194,21 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
         sha: headSha,
         whenBusy: 'supersede',
     });
-    const existing = fork ? null : await input.readExistingPreview?.({ templateRef: input.templateRef, event: effectiveEvent });
-    if (existing) {
-        if (existing.nativeData === 'incomplete') return { kind: 'refused', reason: 'restore_prepare_required' };
+    if (existing?.nativeData === 'incomplete') {
+        // A managed branch is made once; only a copy into the preview's own database can simply run again.
+        if (!unfinished?.['preview-create'] || policy.data.some(selection => selection.kind !== 'template'))
+            return { kind: 'refused', reason: 'restore_prepare_required' };
+    } else if (existing) {
         if (!existing.environment.runtimeTargetLinkId) return { kind: 'refused', reason: 'target_mismatch' };
-        return finish([{
+        // The template's plain variables as they are now; what only the preview has, its databases and its secrets stay.
+        const changed = policy.bindingBlueprints.filter(next => next.source.kind === 'value' && !existing.dataVariables?.includes(next.name)
+            && existing.bindings?.every(now => environmentSecretBindingIdentityV1(now) !== environmentSecretBindingIdentityV1(next)
+                || now.purpose === 'variable' && now.source.kind === 'value' && !sameStrictJsonValue(now.source, next.source)));
+        return finish([...changed.length ? [{
+            id: 'preview-variables', kind: 'action' as const, actionId: DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1,
+            input: fields({ serverId: input.templateRef.serverId, environmentId: existing.environment.id,
+                expectedRevision: existing.environment.revision, set: changed, remove: [] }),
+        }] : [], {
             id: 'preview-deploy', kind: 'action', actionId: DEPLOYMENT_DEPLOY_ACTION_ID_V1,
             input: { ...deployInput, ...fields({ environmentId: existing.environment.id, targetLinkId: existing.environment.runtimeTargetLinkId }) },
         }], literal(existing.environment.id), existing.domainRevision);
@@ -310,7 +350,7 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
                 kind: 'action', actionId: DEPLOYMENT_DEPLOY_ACTION_ID_V1, ...whenReady(managedReady), input: {
                     ...fields({ serverId: input.templateRef.serverId,
                         ...(placement === 'repository' ? { sha: headSha } : {}) }),
-                    requestKey: literal(`${requestKey}-provision-${placement}`),
+                    requestKey: literal(`${requestKey}${PREVIEW_DATA_PROVISION_REQUEST}${placement}`),
                     environmentId: result(destinationCreateId, 'environmentId'), targetLinkId: result(destinationCreateId, 'runtimeTargetLinkId'),
                     services: { kind: 'list', items: selected.map((_, index) => result(destinationCreateId, 'previewNativeData', index, 'service')) },
                 } });
@@ -380,7 +420,7 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
         ...deployInput,
         environmentId: result(createId, 'environmentId'), targetLinkId: result(createId, 'runtimeTargetLinkId'),
     }, ...dataReady });
-    return finish(blocks, result(createId, 'environmentId'), undefined, readiness);
+    return finish(blocks, result(createId, 'environmentId'), existing?.domainRevision, readiness);
 }
 
 function deploymentSettledCondition(blockId: string) {

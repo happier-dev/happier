@@ -4,7 +4,7 @@ import { WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/work
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1,
     DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows';
-import { readPreviewCopyReadinessForHost } from './previewCopyReadinessForHost';
+import { readPreviewCopyReadinessForHost, readPreviewUnfinishedCreationForHost } from './previewCopyReadinessForHost';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 const unexpectedDefinition = async () => { throw new Error('The original graph should only be needed for unresolved managed data'); };
@@ -187,4 +187,26 @@ it('keeps a retained preview incomplete when its managed connection Save only pa
     expect(await readPreviewCopyReadinessForHost(child, read([create, partial]))).toBe(false);
     expect(await readPreviewCopyReadinessForHost(child, read([create]))).toBe(false);
     expect(await readPreviewCopyReadinessForHost(child, read([create], plannerBlocks))).toBe(true);
+});
+
+it.each([
+    ['the copy was put back', 'succeeded', true, true], ['the first Run can still be retried', 'interrupted', true, false],
+    ['the database never started, so nothing recorded what closing must remove', 'succeeded', false, false],
+] as const)('continues a first preview Run only when nothing else will: %s', async (_name, state, started, continues) => {
+    const child = createDeploymentEnvironmentDetailV1();
+    child.content.previewCreationRunId = 'creation-run';
+    const created = { environmentId: child.environment.id, runtimeTargetLinkId: child.environment.runtimeTargetLinkId, revision: 1,
+        previewNativeData: [{ service: 'database', database: 'app' }] };
+    const step = (id: string, actionId: string, output: object) => {
+        const index = { id, runId: 'creation-run', sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0', contentRevision: '0',
+            lifecycle: 'completed', createdAt: '2026-11-10T00:00:00.000Z', updatedAt: '2026-11-10T00:00:01.000Z' };
+        return { index, parentRevision: 1, progress: { kind: 'happier.workflow-progress.v1', blockKind: 'action', invocationPath: { blockId: id, scope: [] },
+            logicalInvocationRecordId: id, attempt: '0', execution: { kind: 'action', actionId, actionRequestId: id, localInputId: id, input: {}, output } } };
+    };
+    const details = [step('preview-create', 'deployments.environments.create', created),
+        step('preview-data-provision', 'deployments.deploy', { ok: true, environmentId: child.environment.id, state: started ? 'succeeded' : 'failed',
+            ...(started ? { previewCleanup: { machines: ['machine'], volumes: [] } } : {}) })];
+    const page = WorkflowInvocationListResultV1Schema.parse({ parentRevision: 1, invocations: details.map(row => row.index), invocationDetails: details });
+    expect(await readPreviewUnfinishedCreationForHost(child, { readInvocations: async () => page, readCreationState: async () => state }))
+        .toEqual(continues ? { 'preview-create': created } : undefined);
 });
