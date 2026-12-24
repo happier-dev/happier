@@ -473,6 +473,8 @@ export function useCreateNewSession(params: Readonly<{
     inheritsPresetDirectory?: boolean;
     permissionModeExplicit?: boolean;
     modelSelectionForPersistence?: SessionAuthoringDraft['modelSelection'];
+    /** The mode and options on screen came with the Preset or Crew row; the start owner supplies them. */
+    engineOptionsInherited?: boolean;
     /** What the start profile, Role or Crew doesn't choose: the last used one on screen starts instead. */
     startDefaultsLeaveOpen?: Readonly<{ agent: boolean; model: boolean }>;
     transcriptStorageExplicit?: boolean;
@@ -2371,6 +2373,7 @@ export function useCreateNewSession(params: Readonly<{
                             directory: current.inheritsPresetDirectory !== true,
                             permission: current.permissionModeExplicit === true,
                             transcriptStorage: current.transcriptStorageExplicit === true,
+                            engineOptions: current.engineOptionsInherited !== true,
                             modelSelection: current.modelSelectionForPersistence === undefined
                                 && current.startDefaultsLeaveOpen?.model && !poolSuppliesLaunchRoute
                                 ? spawnModelSelection ?? undefined : current.modelSelectionForPersistence,

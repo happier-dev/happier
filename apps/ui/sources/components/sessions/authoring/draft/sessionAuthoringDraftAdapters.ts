@@ -1483,6 +1483,8 @@ type SessionStartAuthoredFields = Readonly<{
     permission: boolean;
     transcriptStorage: boolean;
     modelSelection: SessionAuthoringDraft['modelSelection'];
+    /** `false`: mode and options on screen are the Preset's own, which the start owner reads with the rest of its configuration. */
+    engineOptions: boolean;
 }>;
 
 /** The start owner settles every account the person didn't pick. */
@@ -1515,7 +1517,8 @@ export function buildSessionSpawnNewInputV2FromAuthoringDraft(
             ? { kind: 'path' as const, path: params.selectedDirectoryPath }
             : spawnFields.directory;
     const configuration = spawnFields.configuration;
-    const hasConfiguration = configuration.mode.value != null || Object.keys(configuration.options).length > 0
+    const hasConfiguration = authoredFields?.engineOptions !== false
+            && (configuration.mode.value != null || Object.keys(configuration.options).length > 0)
         || configuration.providerEnvironment !== undefined || configuration.providerSessionResume !== undefined;
     const model = authoredFields?.modelSelection;
     const authored = {

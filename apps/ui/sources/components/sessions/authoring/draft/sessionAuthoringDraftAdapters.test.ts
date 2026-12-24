@@ -667,16 +667,18 @@ describe('sessionAuthoringDraftAdapters', () => {
             connectedServices: null,
         });
         const params = { draft, permissionMode: 'default', configurationUpdatedAtMs: 23, creationKey: 'preset-model', initialMessage: 'Start here' };
-        const start = (picked: SessionModelSelection | null | undefined) => buildSessionSpawnNewInputV2FromAuthoringDraft({
+        const start = (picked: SessionModelSelection | null | undefined, engineOptions = true) => buildSessionSpawnNewInputV2FromAuthoringDraft({
             ...params,
             draft: { ...draft, executionTarget: { kind: 'machine', target: { serverId: 'home', machineId: 'enrolled' } } },
-            authoredFields: { directory: true, permission: false, transcriptStorage: false, modelSelection: picked },
+            authoredFields: { directory: true, permission: false, transcriptStorage: false, modelSelection: picked, engineOptions },
         });
         const chosen = (input: Parameters<typeof readSessionSpawnModelChoice>[0]) => readSessionSpawnModelChoice(input, agentTarget);
 
         const inherited = start(undefined);
         expect(inherited.configuration?.options).toEqual({ backendMode: { value: 'server', updatedAtMs: 23 } });
         expect(chosen(inherited)).toBeUndefined();
+        // Options that came with the Preset stay with it, together with the rest of its configuration.
+        expect(start(undefined, false).configuration).toBeUndefined();
         expect(chosen(start(null))).toBeNull();
         expect(chosen(start(presetModel))).toEqual(presetModel);
         // A start on a new computer sends the settled selection itself, so its connection stays.

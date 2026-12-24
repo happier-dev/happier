@@ -1980,6 +1980,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         correctSessionConfigOptionOverrides,
         setEngineSelectionForBackendTarget,
         authoredEngineOptions,
+        engineOptionsInherited,
         setAcpConfigOptionOverride,
         capabilitySelection,
         setCapabilitySelection,
@@ -1999,6 +2000,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         inheritedStartModel: previewStart?.ok && (previewStart.provenance.model === 'preset' || previewStart.provenance.model === 'row'
             || previewStart.provenance.model === 'role')
             ? previewStart.fields.modelSelection : undefined,
+        inheritedStartConfiguration: previewStart?.ok ? previewStart.fields.configuration : undefined,
     });
     // The authoring owner composes the selected Agent's qualified Team catalog
     // with creator eligibility; picker and launch consume the same source rows.
@@ -3623,6 +3625,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         permissionMode,
         modelSelection: modelSelectionForAuthoring,
         modelSelectionForPersistence: { value: modelSelectionForPersistence },
+        engineOptionsInherited,
         permissionModeForPersistence,
         permissionModeExplicit,
         capabilitySelection,
@@ -4917,6 +4920,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         inheritsPresetDirectory,
         permissionModeExplicit,
         modelSelectionForPersistence,
+        engineOptionsInherited,
         startDefaultsLeaveOpen: previewStart?.ok ? { agent: previewStart.provenance.target === 'account',
             model: previewStart.provenance.model === 'none' } : undefined,
         transcriptStorageExplicit: hasUserSelectedTranscriptStorageRef.current,

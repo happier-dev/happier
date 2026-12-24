@@ -10,6 +10,8 @@ import { projectSessionModelRefToExecutionModelSelection, SessionModelSelectionS
 import { type SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
 import { resolveManagedSessionDefaults, type ManagedSessionDefaultsContext, type TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import type { AgentSessionConfigurationSnapshotV1 } from '@happier-dev/protocol/runtime/agentSessionConfigurationV1';
+import { buildSessionConfigOptionOverridesFromServerStart } from '@happier-dev/protocol/sessions/metadata/metadataOverridesV1';
 import type { RuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import type { RememberedEngineSelectionV1 } from '@/sync/domains/session/authoring/rememberedEngineSelections';
 import { backendTargetKeysMatch, resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
@@ -196,18 +198,21 @@ function resolveAuthoringAcpSessionModeId(params: Readonly<{
     hydratedTempAuthoringDraft: TempAuthoringDraftLike;
     hydratedPersistedAuthoringDraft: PersistedAuthoringDraftLike;
     rememberedEngineSelection?: RememberedEngineSelectionV1 | null;
+    inheritedStartConfiguration?: AgentSessionConfigurationSnapshotV1 | null;
 }>): string | null {
     if (typeof params.hydratedTempAuthoringDraft?.acpSessionModeId === 'string') {
         const trimmed = params.hydratedTempAuthoringDraft.acpSessionModeId.trim();
         return trimmed.length > 0 ? trimmed : null;
     }
     const raw = params.hydratedPersistedAuthoringDraft?.acpSessionModeId;
-    if (raw === null) return null;
+    // A draft that names no mode follows its Preset or Crew row.
+    if (raw === null && !params.inheritedStartConfiguration) return null;
     if (typeof raw === 'string') {
         const trimmed = raw.trim();
         return trimmed.length > 0 ? trimmed : null;
     }
-    const rememberedRaw = params.rememberedEngineSelection?.acpSessionModeId;
+    const rememberedRaw = params.inheritedStartConfiguration ? params.inheritedStartConfiguration.mode.value
+        : params.rememberedEngineSelection?.acpSessionModeId;
     if (typeof rememberedRaw === 'string') {
         const trimmed = rememberedRaw.trim();
         return trimmed.length > 0 ? trimmed : null;
@@ -224,6 +229,8 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
     hydratedPersistedAuthoringDraft: PersistedAuthoringDraftLike;
     rememberedEngineSelection?: RememberedEngineSelectionV1 | null;
     inheritedStartModel?: SessionModelSelection | null;
+    /** The mode and options of the start's Preset or Crew row, for the Agent on screen. */
+    inheritedStartConfiguration?: AgentSessionConfigurationSnapshotV1 | null;
     managedDefaults?: ManagedSessionDefaultsContext;
     explicitTeamCredentialModel?: TeamCredentialProviderModelSelectionV1 | null;
     teamCredentialCatalog?: NewSessionTeamModelCatalog;
@@ -254,6 +261,8 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
     setEngineSelectionForBackendTarget: (backendTargetKey: string, selection: TargetScopedEngineSelection) => void;
     /** The mode and effort chosen in this composer; an inherited or remembered value is absent. */
     authoredEngineOptions: Readonly<{ acpSessionModeId?: string | null; sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1 | null }>;
+    /** Mode and options are the ones the Preset or Crew row brings: nothing chosen here or in the draft. */
+    engineOptionsInherited: boolean;
     setAcpConfigOptionOverride: (configId: string, value: string) => void;
     capabilitySelection: SessionCapabilitySelectionV1;
     setCapabilitySelection: React.Dispatch<React.SetStateAction<SessionCapabilitySelectionV1>>;
@@ -426,6 +435,7 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
         hydratedTempAuthoringDraft: targetScopedTempAuthoringDraft,
         hydratedPersistedAuthoringDraft: targetScopedPersistedAuthoringDraft,
     }), [
+        params.inheritedStartConfiguration,
         params.rememberedEngineSelection?.acpSessionModeId,
         targetScopedPersistedAuthoringDraft?.acpSessionModeId,
         targetScopedTempAuthoringDraft?.acpSessionModeId,
@@ -451,11 +461,14 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
         if (targetScopedTempAuthoringDraft && 'sessionConfigOptionOverrides' in targetScopedTempAuthoringDraft) {
             return targetScopedTempAuthoringDraft.sessionConfigOptionOverrides ?? null;
         }
-        if (targetScopedPersistedAuthoringDraft && 'sessionConfigOptionOverrides' in targetScopedPersistedAuthoringDraft) {
+        if (targetScopedPersistedAuthoringDraft && 'sessionConfigOptionOverrides' in targetScopedPersistedAuthoringDraft
+            && (targetScopedPersistedAuthoringDraft.sessionConfigOptionOverrides || !params.inheritedStartConfiguration)) {
             return targetScopedPersistedAuthoringDraft.sessionConfigOptionOverrides ?? null;
         }
+        if (params.inheritedStartConfiguration) return buildSessionConfigOptionOverridesFromServerStart(params.inheritedStartConfiguration);
         return params.rememberedEngineSelection?.sessionConfigOptionOverrides ?? null;
     }, [
+        params.inheritedStartConfiguration,
         params.rememberedEngineSelection?.sessionConfigOptionOverrides,
         targetScopedPersistedAuthoringDraft?.sessionConfigOptionOverrides,
         targetScopedTempAuthoringDraft?.sessionConfigOptionOverrides,
@@ -572,6 +585,9 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
         ...(acpSessionModeAuthored ? { acpSessionModeId } : {}),
         ...(sessionConfigOptionsAuthored ? { sessionConfigOptionOverrides } : {}),
     }), [acpSessionModeAuthored, acpSessionModeId, sessionConfigOptionOverrides, sessionConfigOptionsAuthored]);
+    const engineOptionsInherited = Boolean(params.inheritedStartConfiguration) && !acpSessionModeAuthored && !sessionConfigOptionsAuthored
+        && ![targetScopedTempAuthoringDraft, targetScopedPersistedAuthoringDraft].some(draft => draft
+            && (draft.acpSessionModeId != null || draft.sessionConfigOptionOverrides != null));
 
     return {
         modelMode: teamCredentialModelRequirement.ready ? modelMode : 'default',
@@ -595,6 +611,7 @@ export function useNewSessionAgentAuthoringOptionsState(params: Readonly<{
         correctSessionConfigOptionOverrides,
         setEngineSelectionForBackendTarget,
         authoredEngineOptions,
+        engineOptionsInherited,
         setAcpConfigOptionOverride,
         capabilitySelection,
         setCapabilitySelection,

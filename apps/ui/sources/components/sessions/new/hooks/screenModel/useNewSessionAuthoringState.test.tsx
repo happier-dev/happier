@@ -91,6 +91,16 @@ describe('useNewSessionAuthoringState', () => {
             params = { ...params, modelSelectionForPersistence: { value: null } };
             await hook.rerender();
             expect(hook.getCurrent().buildCurrentPersistedDraft()).toMatchObject({ modelSelection: null, teamCredentialBindings: [serviceBinding] });
+            // What the Preset brings isn't kept as the person's choice, so another Preset can bring its own.
+            const options = { v: 1 as const, updatedAt: 1, overrides: { reasoning_effort: { value: 'low', updatedAt: 1 } } };
+            for (const engineOptionsInherited of [false, true]) {
+                params = { ...params, acpSessionModeId: 'plan', sessionConfigOptionOverrides: options, engineOptionsInherited };
+                await hook.rerender();
+                const kept = hook.getCurrent().buildCurrentPersistedDraft();
+                expect([kept.acpSessionModeId ?? null, kept.sessionConfigOptionOverrides ?? null])
+                    .toEqual(engineOptionsInherited ? [null, null] : ['plan', options]);
+                expect(hook.getCurrent().currentAuthoringDraft).toMatchObject({ acpSessionModeId: 'plan', sessionConfigOptionOverrides: options });
+            }
             params = { ...params, selectedMachineId: 'machine-a', placementForPersistence: {
                 executionTarget: undefined, selectedMachineId: null, managedMachineSelection: null, selectedPath: '',
             } };

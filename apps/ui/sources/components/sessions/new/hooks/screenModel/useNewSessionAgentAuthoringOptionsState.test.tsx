@@ -693,6 +693,37 @@ describe('useNewSessionAgentAuthoringOptionsState', () => {
         expect(explicitHook.getCurrent().modelSelection).toEqual(explicitSelection);
     });
 
+    it('opens with the mode and thinking level of the Preset, not of the last Session', async () => {
+        const agentTarget = AgentExecutionTargetV1Schema.parse({ kind: 'agent',
+            identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } });
+        const effort = (value: string, updatedAt: number) => ({ v: 1 as const, updatedAt, overrides: { reasoning_effort: { value, updatedAt } } });
+        const props = {
+            agentType: 'opencode', agentTarget, backendTargetKey: resolveBackendTargetKeyV2(agentTarget),
+            hydratedTempAuthoringDraft: null, hydratedPersistedAuthoringDraft: null,
+            inheritedStartConfiguration: { mode: { value: 'plan', updatedAtMs: 200 }, model: { value: null, updatedAtMs: 200 },
+                permissionIntent: { value: null, updatedAtMs: 200 }, options: { reasoning_effort: { value: 'low', updatedAtMs: 200 } } },
+            rememberedEngineSelection: { v: 1 as const, updatedAt: 100, modelSelection: null, acpSessionModeId: 'build',
+                sessionConfigOptionOverrides: effort('high', 100) },
+        };
+        const hook = await renderHook(() => useNewSessionAgentAuthoringOptionsState(props));
+        expect(hook.getCurrent()).toMatchObject({ acpSessionModeId: 'plan', sessionConfigOptionOverrides: effort('low', 200),
+            engineOptionsInherited: true, authoredEngineOptions: {} });
+        await act(async () => { hook.getCurrent().setAcpConfigOptionOverride('reasoning_effort', 'high'); });
+        expect(hook.getCurrent()).toMatchObject({ sessionConfigOptionOverrides: { overrides: { reasoning_effort: { value: 'high' } } },
+            engineOptionsInherited: false });
+
+        // A reopened draft keeps what was chosen in it, and follows the Preset when nothing was.
+        for (const [chosen, shown, inherited] of [[effort('high', 300), effort('high', 300), false], [null, effort('low', 200), true]] as const) {
+            const reopened = await renderHook(() => useNewSessionAgentAuthoringOptionsState({ ...props,
+                hydratedPersistedAuthoringDraft: { agentTarget, acpSessionModeId: null, sessionConfigOptionOverrides: chosen } }));
+            expect(reopened.getCurrent()).toMatchObject({ acpSessionModeId: 'plan', sessionConfigOptionOverrides: shown, engineOptionsInherited: inherited });
+        }
+        // A Preset that says nothing about them leaves the last used ones.
+        const silent = await renderHook(() => useNewSessionAgentAuthoringOptionsState({ ...props, inheritedStartConfiguration: undefined }));
+        expect(silent.getCurrent()).toMatchObject({ acpSessionModeId: 'build', sessionConfigOptionOverrides: effort('high', 100),
+            engineOptionsInherited: false });
+    });
+
     it('applies implicit profile model intent only to the target it names when the person picks another Agent', async () => {
         type Props = Parameters<typeof useNewSessionAgentAuthoringOptionsState>[0];
         const codexTargetKey = 'agent:happier.agent.codex/codex';

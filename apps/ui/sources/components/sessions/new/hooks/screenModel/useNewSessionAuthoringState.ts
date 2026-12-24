@@ -97,6 +97,8 @@ export function useNewSessionAuthoringState(params: Readonly<{
     permissionModeExplicit?: boolean;
     modelSelection: SessionModelSelection | null;
     modelSelectionForPersistence?: Readonly<{ value: SessionModelSelection | null | undefined }>;
+    /** Mode and options come from the Preset or Crew row; the draft keeps following it. */
+    engineOptionsInherited?: boolean;
     placementForPersistence?: NewSessionPlacementForPersistence;
     capabilitySelection: BuildResolvedInputs['capabilitySelection'];
     agentNewSessionOptions: Record<string, unknown> | null;
@@ -320,6 +322,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
                 initialTriggers: params.initialTriggers,
             };
         }
+        if (params.engineOptionsInherited) draft = { ...draft, acpSessionModeId: null, sessionConfigOptionOverrides: null };
         if (params.modelSelectionForPersistence) {
             const selection = params.modelSelectionForPersistence.value;
             const otherBindings = draft.teamCredentialBindings?.filter((binding) => binding.slot.kind !== 'provider_model');
@@ -397,6 +400,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         params.managedMachineSelection,
         params.managedMachineAcquisition,
         params.modelSelectionForPersistence,
+        params.engineOptionsInherited,
         params.permissionModeForPersistence,
         params.permissionModeExplicit,
         params.placementForPersistence,

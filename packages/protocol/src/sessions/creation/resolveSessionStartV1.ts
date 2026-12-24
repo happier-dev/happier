@@ -213,8 +213,9 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
     }
     const key = target.key;
     const sameParentTarget = parent?.target?.key === key;
+    const namesTarget = (setup: Setup) => setup.preferredAgentTargetKey === undefined || routingFor(setup.preferredAgentTargetKey)?.key === key;
     const eligibleSetupModel = (setup: Setup | undefined) => setup?.preferredModelSelection === null
-      ? setup.preferredAgentTargetKey === undefined || routingFor(setup.preferredAgentTargetKey)?.key === key ? null : undefined
+      ? namesTarget(setup) ? null : undefined
       : setup?.preferredModelSelection && routingFor(setup.preferredModelSelection.ref.agentTargetKey)?.key === key
         ? setup.preferredModelSelection : undefined;
     const roleModel = role?.engine && routingFor(role.engine.agentTargetKey)?.key === key
@@ -263,7 +264,8 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
     const transcriptStorage = composer.transcriptStorage ?? preset?.defaultPersistenceModeByTargetKey?.[target.key]
       ?? row?.defaultPersistenceModeByTargetKey?.[target.key] ?? (sameParentTarget ? parent?.transcriptStorage : undefined)
       ?? account.transcriptStorage;
-    const configuration = choice(['composer', composer.configuration], ['preset', preset?.configuration], ['row', row?.configuration],
+    const configuration = choice(['composer', composer.configuration], ['preset', preset && namesTarget(preset) ? preset.configuration : undefined],
+      ['row', row && namesTarget(row) ? row.configuration : undefined],
       ['parent', sameParentTarget ? parent?.configuration : undefined], ['account', account.configuration]);
     return { ok: true as const, role, provenance, managed: active, connected, fields: {
       agentTarget: target.target, modelSelection: active.model.value === undefined ? account.modelSelection : active.model.value,
