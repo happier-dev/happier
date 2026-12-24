@@ -1,3 +1,4 @@
+import '@/testkit/http/vendorNetworkGuard';
 import { mutateQualifiedConnectedAccountCredentialHealthV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import axios from 'axios';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -51,12 +52,6 @@ import {
 import { ConnectedServiceQuotasCoordinator } from '../quotas/ConnectedServiceQuotasCoordinator';
 import { createBuiltInQualifiedRefreshHarness } from './ConnectedServiceRefreshCoordinator.qualifiedRefresh.testkit';
 import { persistConnectedServiceCredentialHealthForMaterializationFailure } from './failureHealth';
-
-// Genuine HTTP boundary: Node's runtime uses the package's Undici fetch.
-vi.mock('undici', async importOriginal => {
-  const runtime = await importOriginal<typeof import('undici')>();
-  return { ...runtime, fetch: (...args: Parameters<typeof globalThis.fetch>) => globalThis.fetch(...args) };
-});
 
 const service = Object.freeze({
   pluginId: 'happier.agent.codex',
@@ -145,12 +140,16 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
     const harness = await createBuiltInQualifiedRefreshHarness();
     createdRegistries.push(harness);
     const warn = vi.spyOn(logger, 'warn');
+    const stored = await harness.readCredential();
+    harness.readCredential.mockImplementation(async () => ({ ...stored,
+      health: { v: 1, status: 'refresh_failed_retryable', reconnectRequired: false } }));
     // This is the authoritative status-health settlement, distinct from the derived export projection.
     harness.mutateCredentialHealth.mockImplementationOnce(async input => {
       await mutateQualifiedConnectedAccountCredentialHealthV4(input);
       return { success: true, credentialRevision: harness.firstRevision, configurationRevision: null };
     });
-    vi.spyOn(axios, 'patch').mockResolvedValueOnce({ status: 409, data: {
+    // Home refuses the export declaration of the same superseded revision too.
+    vi.spyOn(axios, 'patch').mockResolvedValue({ status: 409, data: {
       error: 'connect_credential_mutation_superseded', reason: 'credential_revision_mismatch',
       credentialRevision: null, configurationRevision: null,
     } });

@@ -2837,6 +2837,34 @@ export class ConnectedServiceRefreshCoordinator {
           }),
         };
       }
+      const adoptSupersedingCredential = async (): Promise<ConnectedServiceCredentialRefreshResult | null> => {
+        if (options.expectedCredentialRevision || source.record.kind !== 'oauth') return null;
+        const current = await this.readCredentialForRefresh({
+          api: this.params.api, credentials: this.params.credentials, binding,
+        }, signal);
+        if (current?.revisionSemantics !== 'revisioned'
+          || current.credentialRevision === source.credentialRevision
+          || current.record.kind !== 'oauth'
+          || resolveForcedRefreshFreshnessDecision({
+            force: true,
+            currentTokenAdoptable: this.isOauthRecordAdoptableForForcedBridgeRefresh(current.record),
+            currentDiffersFromFailingToken: current.record.oauth.accessToken !== source.record.oauth.accessToken,
+          }).kind !== 'adopt_current') return null;
+        settleDeferredHealth = undefined;
+        this.resetCredentialHealthReprobe(binding);
+        return {
+          status: 'refreshed', credential: current.record, credentialRevision: current.credentialRevision,
+          diagnostic: buildRefreshDiagnostic({
+            binding, reason: options.reason, status: 'refreshed', expiresAt: current.expiresAt,
+            now, refreshWindowMs: this.params.refreshWindowMs,
+          }),
+        };
+      };
+      // Another refresh settled while this one checked status: its token is the renewal this caller asked for.
+      if (expectedCredential.credentialRevision !== source.credentialRevision) {
+        const adopted = await adoptSupersedingCredential();
+        if (adopted) return adopted;
+      }
       let settlement: QualifiedConnectedAccountRefreshSettlement | undefined;
       try {
         settlement = await this.refreshQualifiedAccount({ ...(signal ? { signal } : {}),
@@ -2950,30 +2978,10 @@ export class ConnectedServiceRefreshCoordinator {
         // fence and the actual usable access token changed; never replay the
         // predecessor or treat revision-only ABA after our own committed
         // rotation as a successful refresh.
-        if (settlement?.status !== 'refreshed'
-          && !options.expectedCredentialRevision && source.record.kind === 'oauth') {
+        if (settlement?.status !== 'refreshed') {
           try {
-            const current = await this.readCredentialForRefresh({
-              api: this.params.api, credentials: this.params.credentials, binding,
-            }, signal);
-            if (current?.revisionSemantics === 'revisioned'
-              && current.credentialRevision !== source.credentialRevision
-              && current.record.kind === 'oauth'
-              && resolveForcedRefreshFreshnessDecision({
-                force: true,
-                currentTokenAdoptable: this.isOauthRecordAdoptableForForcedBridgeRefresh(current.record),
-                currentDiffersFromFailingToken: current.record.oauth.accessToken !== source.record.oauth.accessToken,
-              }).kind === 'adopt_current') {
-              settleDeferredHealth = undefined;
-              this.resetCredentialHealthReprobe(binding);
-              return {
-                status: 'refreshed', credential: current.record, credentialRevision: current.credentialRevision,
-                diagnostic: buildRefreshDiagnostic({
-                  binding, reason: options.reason, status: 'refreshed', expiresAt: current.expiresAt,
-                  now, refreshWindowMs: this.params.refreshWindowMs,
-                }),
-              };
-            }
+            const adopted = await adoptSupersedingCredential();
+            if (adopted) return adopted;
           } catch {
             signal?.throwIfAborted();
             // Secondary adoption is best-effort; original settlement stays failed.
