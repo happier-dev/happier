@@ -55,6 +55,8 @@ export const TeamSeatsV1Schema = lazyZodSchema(() => z.strictObject({
     cancellationAvailable: z.boolean(),
     cancellationPending: z.boolean(),
     cancellationScheduled: z.boolean(),
+    /** When the period already paid for ends; an ended plan stays on until then. Absent when unknown. */
+    periodEndsAt: z.optional(z.string().check(z.iso.datetime({ offset: true }))),
     /** The last bill was not paid; the plan ends unless the card is fixed. */
     paymentOverdue: z.optional(z.literal(true)),
   })),

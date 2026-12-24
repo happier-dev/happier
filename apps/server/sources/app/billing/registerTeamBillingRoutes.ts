@@ -275,6 +275,9 @@ export function registerTeamBillingRoutes(
         const nextSeatDueNowMinor = subscription && monthlyPrice ? readNextTeamSeatDueNow(subscription, {
             seated: activeMemberCount - activeGuestCount, seatAmountMinor: monthlyPrice.amountMinor, now: new Date(),
         }) : undefined;
+        // Every paid period runs out before the Team loses its plan.
+        const periodEnds = (subscriptions ?? []).map(item => Date.parse(item.current_period_end ?? ""));
+        const periodEndsAt = periodEnds.length > 0 ? Math.max(...periodEnds) : Number.NaN;
         return reply.send({
             ...result.seats,
             ...(nextSeatDueNowMinor !== undefined && { nextSeatDueNowMinor }),
@@ -285,6 +288,7 @@ export function registerTeamBillingRoutes(
                 cancellationAvailable: result.cancellationPending || (hasObligation && !scheduled),
                 cancellationPending: result.cancellationPending,
                 cancellationScheduled: scheduled,
+                ...(Number.isNaN(periodEndsAt) ? {} : { periodEndsAt: new Date(periodEndsAt).toISOString() }),
                 ...(subscriptions?.some(isPolarSubscriptionPastDue) ? { paymentOverdue: true as const } : {}),
             },
         });

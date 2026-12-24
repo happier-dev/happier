@@ -2119,7 +2119,8 @@ describe('PlanSupporterScreen', () => {
             modal.confirm!.mockResolvedValueOnce(false);
             await screen.pressByTestIdAsync('plan-manage');
             await vi.waitFor(() => expect(modal.confirm).toHaveBeenCalledTimes(1));
-            expect(modal.confirm).toHaveBeenCalledWith(t('planSurface.cancelPlanTitle', { plan: 'Plus' }), t('planSurface.cancelPlanBody'),
+            expect(modal.confirm).toHaveBeenCalledWith(t('planSurface.cancelPlanTitle', { plan: 'Plus' }),
+                `${t('planSurface.cancelPlanBody')}\n\n${t('planSurface.planEndsLine', { date: formatPlanDate(Date.UTC(2027, 0, 12)) })}`,
                 expect.objectContaining({ confirmText: t('planSurface.cancelPlan'), destructive: true }));
             await flush();
             expect(cancels()).toHaveLength(0);

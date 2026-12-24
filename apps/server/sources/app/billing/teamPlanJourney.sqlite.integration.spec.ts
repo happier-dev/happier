@@ -323,7 +323,8 @@ describe("A Team's plan from purchase to repurchase (SQLite integration)", () =>
 
         const ending = await post("/v1/teams/billing/cancel", owner, { v: 1, teamId });
         expect(ending.json(), ending.body).toEqual({ status: "scheduled" });
-        expect(await readSeats(teamId, owner)).toMatchObject({ billingActions: { cancellationScheduled: true } });
+        expect(await readSeats(teamId, owner)).toMatchObject({ billingActions: { cancellationScheduled: true,
+            periodEndsAt: new Date(polar.live(teamId).end).toISOString() } });
         expect(await readPlan(first)).toMatchObject({ id: "pro", via: "team" });
         const chargesBeforeEnd = polar.charges(teamId).length;
         polar.reachPeriodEnd(teamId);

@@ -15,6 +15,7 @@ import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { Modal } from '@/modal';
 import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
+import { formatPlanDate } from '@/components/plans/planSurfaceCopy';
 import { supportsHostedCheckout } from '@/sync/domains/purchases/purchaseFlow';
 import { isTeamActionApprovalPendingError, runTeamAction } from '@/sync/ops/teams/teamActionClient';
 import { t } from '@/text';
@@ -70,11 +71,12 @@ export function TeamBillingControls({ context, actions, disabled, reload }: Read
   const [failure, setFailure] = React.useState<string | null>(null);
   const [cancelled, setCancelled] = React.useState(false);
   const mounted = useMountedRef();
-  const { portalAvailable, cancellationAvailable, cancellationPending, cancellationScheduled, paymentOverdue } = actions;
+  const { portalAvailable, cancellationAvailable, cancellationPending, cancellationScheduled, paymentOverdue, periodEndsAt } = actions;
+  const endsOn = periodEndsAt ? t('planSurface.planEndsLine', { date: formatPlanDate(Date.parse(periodEndsAt)) }) : null;
   const status = paymentOverdue
     ? t('teams.billing.paymentOverdueBody')
     : cancellationScheduled
-      ? t('teams.billing.cancellationScheduled')
+      ? [t('teams.billing.cancellationScheduled'), endsOn].filter(Boolean).join(' ')
       : cancellationPending
         ? t('teams.billing.cancellationPending')
         : cancelled && !cancellationAvailable ? t('teams.billing.subscriptionCancelled') : null;
@@ -88,7 +90,7 @@ export function TeamBillingControls({ context, actions, disabled, reload }: Read
   const cancel = async () => {
     const confirmed = await Modal.confirm(
       t('teams.billing.cancelSubscriptionTitle', { team: context.team.name }),
-      t('teams.billing.cancelSubscriptionBody'),
+      [t('teams.billing.cancelSubscriptionBody'), endsOn].filter(Boolean).join('\n\n'),
       {
         confirmText: t('teams.billing.cancelSubscription'),
         cancelText: t('teams.billing.keepSubscription'),

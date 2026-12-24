@@ -43,6 +43,7 @@ const { TeamSeatsScreen } = await import('./TeamSeatsScreen');
 const { TeamUsageScreen } = await import('./TeamUsageScreen');
 const { TeamSeatReviewSheet } = await import('./TeamSeatReviewSheet');
 const { Modal } = await import('@/modal');
+const { formatPlanDate } = await import('@/components/plans/planSurfaceCopy');
 // The Home front door loads the Action executor on its first read; resolve that graph before any case's deadline starts.
 await import('@/sync/ops/actions/defaultActionExecutor');
 
@@ -319,11 +320,14 @@ describe('Team › Seats', () => {
 
   it('confirms cancellation before dispatch and keeps paid benefits when renewal is turned off', async () => {
     const serverId = await home({ viewRoster: true, manageOwners: true });
-    harness.answer(serverId, SEATS_PATH, { body: seats({ billingActions }) });
+    const periodEndsAt = '2027-01-24T12:00:00.000Z';
+    const endsOn = `planSurface.planEndsLine(date=${formatPlanDate(Date.parse(periodEndsAt))})`;
+    harness.answer(serverId, SEATS_PATH, { body: seats({ billingActions: { ...billingActions, periodEndsAt } }) });
     const screen = await renderScreen(<TeamSeatsScreen serverId={serverId} teamId="team-1" />);
     await vi.waitFor(() => expect(ids(screen)).toContain('team-billing-cancel'));
     await screen.pressByTestIdAsync('team-billing-cancel');
     expect(Modal.confirm).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(Modal.confirm).mock.calls[0]?.[1]).toContain(endsOn);
     expect(harness.requestsFor(CANCEL_PATH)).toHaveLength(0);
 
     vi.mocked(Modal.confirm).mockResolvedValue(true);
@@ -338,13 +342,14 @@ describe('Team › Seats', () => {
 
     harness.answer(serverId, CANCEL_PATH, { select: () => {
       harness.answer(serverId, SEATS_PATH, {
-        body: seats({ billingActions: { ...billingActions, cancellationAvailable: false, cancellationScheduled: true } }),
+        body: seats({ billingActions: { ...billingActions, cancellationAvailable: false, cancellationScheduled: true, periodEndsAt } }),
       });
       return { body: { status: 'scheduled' } };
     } });
     await screen.pressByTestIdAsync('team-billing-cancel');
     await vi.waitFor(() => expect(ids(screen)).not.toContain('team-billing-cancel'));
     expect(JSON.stringify(screen.tree.toJSON())).toContain('teams.billing.cancellationScheduled');
+    expect(JSON.stringify(screen.tree.toJSON())).toContain(endsOn);
     expect(ids(screen)).toContain('team-seats-guests');
     expect(screen.findByTestId('team-seats-sub')?.props.children).not.toContain('$144');
     expect(ids(screen)).toContain('team-billing-portal');

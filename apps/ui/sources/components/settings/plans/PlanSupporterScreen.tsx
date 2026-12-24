@@ -325,7 +325,10 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             setInlineError(t(noCustomer ? 'planSurface.manageNoBillingPage' : 'planSurface.manageOpenFailed'));
             return;
         }
-        const confirmed = await Modal.confirm(t('planSurface.cancelPlanTitle', { plan: cancellablePlan.name }), t('planSurface.cancelPlanBody'), {
+        const confirmed = await Modal.confirm(t('planSurface.cancelPlanTitle', { plan: cancellablePlan.name }), [
+            t('planSurface.cancelPlanBody'),
+            cancellablePlan.endsAt === null ? null : t('planSurface.planEndsLine', { date: formatPlanDate(cancellablePlan.endsAt) }),
+        ].filter(Boolean).join('\n\n'), {
             confirmText: t('planSurface.cancelPlan'), cancelText: t('planSurface.keepPlan'), destructive: true,
         });
         if (!confirmed || !scope.isCurrent()) return;
