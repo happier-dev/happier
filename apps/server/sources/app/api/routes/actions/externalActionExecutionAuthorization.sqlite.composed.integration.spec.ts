@@ -127,6 +127,7 @@ import { sealConnectedServiceCredentialCiphertext } from '@happier-dev/protocol/
 import { deriveBoxPublicKeyFromEd25519PublicKey, deriveBoxPublicKeyFromSeed, deriveBoxSecretKeyFromSeed,
     openBoxBundleWithSecretKey, sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 
+import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { enableErrorHandlers } from "@/app/api/utils/enableErrorHandlers";
 import { requirePresentUser } from "@/app/api/utils/requirePresentUser";
@@ -20846,7 +20847,11 @@ describe("external Action execution authorization", () => {
             }
             return { kind: 'response', prepared: prepareExternalActionResponseEnvelopeV1({ v: 1, actionId,
                 requestId: request.envelope.requestId, execution }) };
-        }, false, registerManagedMachineRoutes);
+        }, false, managedApp => {
+            // The answer carries a one-way transform; Homes answer through this serializer, not the library's own.
+            enableSchemaValidation(managedApp);
+            registerManagedMachineRoutes(managedApp);
+        });
         const origin = await app.listen({ host: '127.0.0.1', port: 0 });
         try {
             const issue = (root: typeof envelope) => app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
