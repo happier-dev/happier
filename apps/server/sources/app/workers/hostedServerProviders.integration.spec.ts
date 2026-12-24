@@ -14,6 +14,7 @@ import { readManagedAdmissionState } from '@/app/machines/managed/managedRows';
 import { admitManagedControl, reportManagedAcquire, submitHomeManagedStopInTx, submitManagedAcquire } from '@/app/machines/managed/managedMutations';
 import { db } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
+import { createDeferred } from '@/testkit/createDeferred';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -370,7 +371,7 @@ it.each(['before', 'after', 'after, with no limit'] as const)('gives a Run a ser
         if (moment === 'before') {
             // The Stop is decided from what was read; another worker gives the server to a Run before it is asked for.
             const findLeases = db.hostedSandboxLease.findMany.bind(db.hostedSandboxLease);
-            const claimed = Promise.withResolvers<string>();
+            const claimed = createDeferred<string>();
             const between = vi.spyOn(db.hostedSandboxLease, 'findMany').mockImplementationOnce((async (query: Parameters<typeof findLeases>[0]) => {
                 const run = await preset.admitRun();
                 await inTx(tx => findAndClaimStoppedHostedPresetMachineInTx(tx, { homeId,
