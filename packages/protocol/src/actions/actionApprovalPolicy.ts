@@ -1,11 +1,12 @@
 import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_IDS, REVIEW_COMMENT_SET_DISPOSITION_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
+import { isSharedRequesterActionV1 } from './actionRequestAttributionV1.js';
 import { matchesAdmittedReviewVerificationSuggestion } from '../reviews/reviewRoundBindingV1.js';
 import { SessionInputCausalPermissionAuthorityV1Schema } from '../sessions/messages/sessionInputCausalPermissionAuthorityV1.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
 import { WORKFLOW_TRIGGER_REMOVE_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from './workflowTriggerActionIds.js';
 import { choosesApprovalProfileV1, evaluateApprovalProfileSessionAttentionAutoDecisionV1, isExternalRestrictedApprovalProfileIdV1, resolveProfiledActionsSettingsV1, type ApprovalProfileResolutionV1, type ApprovalProfileSessionAttentionActionIdV1, type ActionTargetApprovalV1 } from './approvalProfiles.js';
 import { isAutomationApprovalRequestSurface, canRequestPresentUserApprovalForActionInputV1 } from './decisionAuthority.js';
-import { isCurrentUiContextActionId, type ActionId } from './actionIds.js';
+import { isBrowserStepActionIdV1, isCurrentUiContextActionId, type ActionId } from './actionIds.js';
 
 const ACTION_ID_SET: ReadonlySet<string> = new Set(ACTION_IDS);
 
@@ -152,7 +153,7 @@ export type ResolveActionApprovalRoutingArgs = Readonly<{
   approvalScope?: ActionApprovalPolicyScopeV1;
   /** Already admitted by the target owner; identity and scope come from this invocation. */
   targetApproval?: Pick<ActionTargetApprovalV1, 'databaseAgentLevel'>;
-  context?: ApprovalInvocationContext & Pick<ActionExecutorContext, 'bypassApprovals' | 'defaultSessionId' | 'isPluginSettingsIntentCurrent' | 'machineServiceLogsResource' | 'approvalProfileId' | 'approvalProfile' | 'workflowApprovalProfileSource' | 'newSessionApprovalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'approvalProfileChange' | 'workflowTriggerMutationAdmission' | 'workflowAutomationCause' | 'actionsSettings' | 'sessionApprovalConsents' | 'sessionAttentionProjectId' | 'reviewVerification' | 'causalPermissionAuthority' | 'requesterReviewRequired'> | null;
+  context?: ApprovalInvocationContext & Pick<ActionExecutorContext, 'actionRequestAttributionV1' | 'runtimeAccountId' | 'bypassApprovals' | 'defaultSessionId' | 'isPluginSettingsIntentCurrent' | 'machineServiceLogsResource' | 'approvalProfileId' | 'approvalProfile' | 'workflowApprovalProfileSource' | 'newSessionApprovalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'approvalProfileChange' | 'workflowTriggerMutationAdmission' | 'workflowAutomationCause' | 'actionsSettings' | 'sessionApprovalConsents' | 'sessionAttentionProjectId' | 'reviewVerification' | 'causalPermissionAuthority' | 'requesterReviewRequired'> | null;
   /** Availability and Account policy were already resolved by the authenticated requester. */
   externalRequesterPolicy?: Pick<NonNullable<ActionExecutorContext['externalRequesterPolicy']>, 'approvalRequired'>;
   requiredByPolicy?: boolean;
@@ -566,6 +567,22 @@ const PROFILE_DECIDED_ELSEWHERE: ReadonlySet<ActionSettingsActionId> = new Set<A
  * for the changing Action's MCP row relaxes it; approval profiles and Agent waivers do not (owner
  * 2026-10-12 and 2026-10-29). Other recognized surfaces keep their ordinary approval policy.
  */
+/**
+ * The person allowed one Browser step in the caller's Session; that covers the other steps in this Session's own
+ * Browser, for the person's own work. A saved profile and the person's own browser hold sign-ins, so they ask.
+ * A saved answer on this Action still wins.
+ */
+function hasSessionYesToBrowserStepsV1(actionId: ActionSettingsActionId, input: unknown,
+  ctx: ResolveActionApprovalRoutingArgs['context']): boolean {
+  const consents = ctx?.sessionApprovalConsents;
+  if (!consents || !isBrowserStepActionIdV1(actionId) || isSharedRequesterActionV1(ctx)) return false;
+  const target = readRecord(input);
+  const browser = target.browserSessionId ?? target.scopeId;
+  return (browser === undefined || browser === consents.sessionId) && target.profileId === undefined && target.engineOverride !== 'userBrowser'
+    && consents.rows.some(row =>
+    row.mode === 'allowed' && !row.scope && row.audience === ctx.surface && isBrowserStepActionIdV1(row.actionId));
+}
+
 function requiresPermissionChangePersonDecision(args: ResolveActionApprovalRoutingArgs, credentialRequiresApproval: boolean): boolean {
   const surface = resolveApprovalSurface(args.context);
   if (!sharesAgentApprovalDefault(surface) || inheritsPersonDecisionV1(args.approvedOperation, args.actionId, args.input)) return false;
@@ -689,7 +706,9 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
         ?? (policy?.uiConfirmation === 'policy'
           || policy?.uiConfirmation !== 'direct' && args.spec.irreversible === true
           || args.defaultSafety === 'danger' || args.defaultConfirmation === true))));
-  const shareConsent = policy?.shareConsent === true && args.shareConsentGranted === true
+  const shareConsent = (policy?.shareConsent === true && args.shareConsentGranted === true
+      || args.externalRequesterPolicy?.approvalRequired !== true && args.defaultConfirmation !== true
+        && hasSessionYesToBrowserStepsV1(policyActionId, args.input, args.context))
     && args.context?.authority !== 'present_user' && args.context?.bypassApprovals !== true;
   const readSettingsApproval = (currentSettings: ActionsSettingsV1 | null | undefined) => {
     if (args.tokenCreateMachineAccess === 'full') {

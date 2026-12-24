@@ -18629,6 +18629,8 @@ const sessionRemotePermissionGrantTranslations = { it: {
             always: 'Sempre',
             askAgainDescription: ({ agent }) => `${agent} chiederà di nuovo la prossima volta.`,
             alwaysDescription: ({ agent, action }) => `${agent} può eseguire ${action} in questa sessione senza chiedere. Modificalo in Sessione › Consentito.`,
+            browserSteps: 'Usare il browser',
+            browserStepsDescription: ({ agent }) => `${agent} può aprire pagine, fare clic e scrivere nel browser di questa sessione senza chiedere. Modificalo in Sessione › Consentito.`,
             onTargetDescription: ({ agent, action, target }) => `${agent} può eseguire ${action} su ${target} in questa sessione senza chiedere. Modificalo in Sessione › Consentito.`,
             approvedOnce: 'Approvato una volta. Impossibile salvarlo per questa sessione; ti verrà chiesto di nuovo.',
             agentFallback: 'L’agente',

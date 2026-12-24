@@ -16,6 +16,7 @@ import { WorkspaceSyncConflictResolutionResultV1Schema, WorkspaceSyncConflictRes
 import { ApprovalDecisionBar } from './ApprovalDecisionBar';
 import { useApprovalResultResend } from './useApprovalResultResend';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { readApprovalAutomaticChecksDecision } from './approvalAutomaticChecksDecision';
 import { ApprovalAutomaticChecks, readApprovalAutomaticChecksCarryRefusal, readApprovalAutomaticChecksForRequest, readApprovalAutomaticChecksShown, useApprovalAutomaticChecksControls } from './ApprovalAutomaticChecks';
 import { readApprovalQuestionKey } from './approvalAutomaticChecksDecision';
 import { Modal } from '@/modal';
@@ -418,13 +419,6 @@ export function useApprovalReview(props: ApprovalReviewInput) {
     ? readSessionApprovalConsentActionIdV1(parsed.request) : null, [parsed]);
   const consentAddress = React.useMemo(() => approvalServerId && askingSessionId && session?.access?.role === 'owner'
     ? { serverId: approvalServerId, sessionId: askingSessionId } : null, [approvalServerId, session?.access?.role, askingSessionId]);
-  const sessionConsentChoice = useApprovalSessionConsentChoice({
-    requestKey: props.artifactId,
-    actionId: consentActionId,
-    address: consentAddress,
-    // The Machine or Environment admission scoped this request to: the "On {Machine}" rung.
-    scope: parsed?.kind === 'built_in' && parsed.request.v === 2 ? parsed.request.approvalScope ?? null : null,
-  });
   const machineId = readDisplayMachineIdForSession({
     sessionId: null,
     metadata: ownerMetadata,
@@ -501,6 +495,14 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   const automaticChecks = readApprovalAutomaticChecksForRequest(
     parsed?.kind === 'target' || parsed?.kind === 'built_in' && parsed.request.v === 2 ? parsed.request : null,
   );
+  const sessionConsentChoice = useApprovalSessionConsentChoice({
+    requestKey: props.artifactId,
+    actionId: consentActionId,
+    // Automatic checks put their own question here; an answer to it says nothing about the next time.
+    address: readApprovalAutomaticChecksDecision(automaticChecks) ? null : consentAddress,
+    // The Machine or Environment admission scoped this request to: the "On {Machine}" rung.
+    scope: parsed?.kind === 'built_in' && parsed.request.v === 2 ? parsed.request.approvalScope ?? null : null,
+  });
   const question = readApprovalQuestionKey(props.artifactId, automaticChecks);
   const decide = React.useCallback(
     async (decision: 'approve' | 'reject' | 'cancel', choice?: Readonly<{ keepUndo?: boolean;

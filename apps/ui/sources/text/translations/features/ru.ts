@@ -18662,6 +18662,8 @@ const sessionRemotePermissionGrantTranslations = { ru: {
             always: 'Всегда',
             askAgainDescription: ({ agent }) => `${agent} спросит снова в следующий раз.`,
             alwaysDescription: ({ agent, action }) => `${agent} может выполнять ${action} в этой сессии без вопроса. Изменить: Сессия › Разрешено.`,
+            browserSteps: 'Пользоваться браузером',
+            browserStepsDescription: ({ agent }) => `${agent} может открывать страницы, нажимать и вводить текст в браузере этой сессии без вопроса. Изменить: Сессия › Разрешено.`,
             onTargetDescription: ({ agent, action, target }) => `${agent} может выполнять ${action} на ${target} в этой сессии без вопроса. Изменить: Сессия › Разрешено.`,
             approvedOnce: 'Одобрено один раз. Не удалось сохранить для этой сессии; вас спросят снова.',
             agentFallback: 'Агент',

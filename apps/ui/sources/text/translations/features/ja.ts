@@ -18566,6 +18566,8 @@ const sessionRemotePermissionGrantTranslations = { ja: {
             always: '常に',
             askAgainDescription: ({ agent }) => `${agent} は次回も確認します。`,
             alwaysDescription: ({ agent, action }) => `${agent} はこのセッションで確認なしに ${action} を実行できます。セッション › 許可済み で変更できます。`,
+            browserSteps: 'ブラウザを使う',
+            browserStepsDescription: ({ agent }) => `${agent} はこのセッションのブラウザで、確認なしにページを開き、クリックし、入力できます。セッション › 許可済み で変更できます。`,
             onTargetDescription: ({ agent, action, target }) => `${agent} はこのセッションで確認なしに ${target} で ${action} を実行できます。セッション › 許可済み で変更できます。`,
             approvedOnce: '今回のみ承認しました。このセッション用に保存できなかったため、次回も確認されます。',
             agentFallback: 'エージェント',

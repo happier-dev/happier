@@ -7,7 +7,7 @@ import {
   setScopedActionApprovalPreference,
 } from './actionSettings.js';
 import { getActionSpec } from './actionSpecs.js';
-import { ACTION_INVOKE_ACTION_ID_V1 } from './actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, type ActionId } from './actionIds.js';
 import { getArtifactKindPolicyV1 } from '../artifacts/artifactSharingV1.js';
 import type { BoundApprovalProfileV1 } from './approvalProfiles.js';
 import { ApprovalRequestV2Schema } from '../approvals/approvalRequestV1.js';
@@ -536,5 +536,51 @@ describe('the approval request carries the admitted scope for the "On {Machine}"
     expect(created, JSON.stringify(result)).toHaveLength(1);
     expect(created[0]).toMatchObject({ actionId: 'machines.reboot', approvalScope: { kind: 'machine', machineId: 'machine-1' } });
     expect(ApprovalRequestV2Schema.safeParse(created[0]).success).toBe(true);
+  });
+});
+
+describe('one yes to the Browser in a Session', () => {
+  const asks = (id: ActionId, rows: readonly SessionApprovalConsentRowV1[], extra: Partial<Parameters<typeof resolveActionApprovalRouting>[0]> = {}) =>
+    resolveActionApprovalRouting({ actionId: id, spec: getActionSpec(id), settings: empty,
+      context: { ...agent, sessionApprovalConsents: consents(...rows) }, ...extra }).required;
+  const opened: SessionApprovalConsentRowV1 = { actionId: 'browser.navigate', audience: 'agent', mode: 'allowed' };
+
+  it.each(['browser.workspace.open', 'browser.automation.click', 'browser.automation.type', 'browser.automation.press',
+    'browser.automation.setValue', 'browser.context.captureScreenshot'] as const)('covers %s after one allowed page', id => {
+    expect(asks(id, [])).toBe(true);
+    expect(asks(id, [opened])).toBe(false);
+    expect(asks('browser.navigate', [{ ...opened, actionId: id }])).toBe(false);
+  });
+
+  it.each(['browser.automation.upload', 'browser.automation.secret.fill', 'browser.automation.clipboardRead',
+    'browser.control.takeControl', 'browser.control.handBack', 'browser.profile.select', 'browser.extensions.install'] as const)('leaves the question of %s', id => {
+    expect(asks(id, [opened])).toBe(true);
+  });
+
+  it('stays in the Browser of this Session', () => {
+    expect(asks('browser.automation.click', [opened], { input: { browserSessionId: 's1' } })).toBe(false);
+    expect(asks('browser.automation.click', [opened], { input: { browserSessionId: 'somebody-elses' } })).toBe(true);
+    expect(asks('browser.workspace.open', [opened], { input: { scopeId: 'project-1' } })).toBe(true);
+  });
+
+  it('asks for a page with saved sign-ins', () => {
+    expect(asks('browser.view.open', [opened], { input: { browserSessionId: 's1' } })).toBe(false);
+    expect(asks('browser.view.open', [opened], { input: { browserSessionId: 's1', profileId: 'work' } })).toBe(true);
+    expect(asks('browser.view.open', [opened], { input: { browserSessionId: 's1', engineOverride: 'userBrowser' } })).toBe(true);
+  });
+
+  it('covers only the work of the person who said yes', () => {
+    const from = (accountId: string) => ({ context: { ...agent, sessionApprovalConsents: consents(opened), runtimeAccountId: 'owner',
+      actionRequestAttributionV1: { requester: { accountId } } } }) as Partial<Parameters<typeof resolveActionApprovalRouting>[0]>;
+    expect(asks('browser.automation.click', [], from('owner'))).toBe(false);
+    expect(asks('browser.automation.click', [], from('guest'))).toBe(true);
+  });
+
+  it('gives way to an Ask the person saved, and to the rule of another person\'s Machine', () => {
+    const click = 'browser.automation.click';
+    expect(asks(click, [opened, { ...opened, actionId: click, mode: 'ask_first' }])).toBe(true);
+    expect(asks(click, [opened], { settings: normalizeActionsSettingsV1({ v: 1, actions: { [click]: { approvalRequiredSurfaces: ['agent'] } } }) })).toBe(true);
+    expect(asks(click, [opened], { externalRequesterPolicy: { approvalRequired: true } })).toBe(true);
+    expect(asks(click, [{ ...opened, audience: 'mcp' }])).toBe(true);
   });
 });

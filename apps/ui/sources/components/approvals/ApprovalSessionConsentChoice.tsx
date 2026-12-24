@@ -1,5 +1,6 @@
 import * as React from 'react';
 
+import { isBrowserStepActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionApprovalScopeV1 } from '@happier-dev/protocol/actions/actionSettings';
 import type { SessionApprovalConsentModeChangeV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
 
@@ -33,6 +34,8 @@ export type ApprovalSessionConsentChoice = Readonly<{
   offered: boolean;
   value: ApprovalSessionConsentChoiceValue;
   choose: (value: ApprovalSessionConsentChoiceValue) => void;
+  /** One yes covers the Browser's other steps in this Session, so "Always" is the answer unless the person changes it. */
+  browserSteps: boolean;
   /** Saves the chosen rung before Approve, or null when nothing is chosen. Never rejects: a failed save still lets the call be approved once. */
   saveAfterApproved: () => Promise<void> | null;
   saveFailed: boolean;
@@ -71,11 +74,12 @@ export function useApprovalSessionConsentChoiceState(
     key: string;
     value: ApprovalSessionConsentChoiceValue;
   }> | null>(null);
+  const browserSteps = actionId !== null && isBrowserStepActionIdV1(actionId);
   const [failedKey, setFailedKey] = React.useState<string | null>(null);
   const value =
     chosen?.key === requestKey && (chosen.value !== 'scoped' || scope)
       ? chosen.value
-      : 'ask';
+      : browserSteps ? 'always' : 'ask';
   const choose = React.useCallback(
     (next: ApprovalSessionConsentChoiceValue) => {
       setChosen({ key: requestKey, value: next });
@@ -100,8 +104,8 @@ export function useApprovalSessionConsentChoiceState(
   const serverId = input.address?.serverId ?? null;
   // One stable controller per change, so the review's decide callback is not rebuilt on every render.
   return React.useMemo(
-    () => ({ offered: input.offered, value, choose, saveAfterApproved, saveFailed, ready: input.ready, scope, serverId }),
-    [choose, input.offered, input.ready, saveAfterApproved, saveFailed, scope, serverId, value],
+    () => ({ offered: input.offered, browserSteps, value, choose, saveAfterApproved, saveFailed, ready: input.ready, scope, serverId }),
+    [browserSteps, choose, input.offered, input.ready, saveAfterApproved, saveFailed, scope, serverId, value],
   );
 }
 
@@ -151,13 +155,15 @@ export function ApprovalSessionConsentRow(
       {
         id: 'always' as const,
         label: t('sessionRemotePermissionGrants.consent.always'),
-        description: t(
-          'sessionRemotePermissionGrants.consent.alwaysDescription',
-          { agent, action: props.actionTitle },
-        ),
+        description: choice.browserSteps
+          ? t('sessionRemotePermissionGrants.consent.browserStepsDescription', { agent })
+          : t(
+            'sessionRemotePermissionGrants.consent.alwaysDescription',
+            { agent, action: props.actionTitle },
+          ),
       },
     ],
-    [agent, props.actionTitle, targetName],
+    [agent, choice.browserSteps, props.actionTitle, targetName],
   );
   if (!choice.offered || (!props.open && !choice.saveFailed)) return null;
   return (

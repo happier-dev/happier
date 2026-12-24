@@ -18620,6 +18620,8 @@ const sessionRemotePermissionGrantTranslations = { ca: {
             always: 'Sempre',
             askAgainDescription: ({ agent }) => `${agent} tornarà a preguntar la propera vegada.`,
             alwaysDescription: ({ agent, action }) => `${agent} pot executar ${action} en aquesta sessió sense preguntar. Canvia-ho a Sessió › Permès.`,
+            browserSteps: 'Fer servir el navegador',
+            browserStepsDescription: ({ agent }) => `${agent} pot obrir pàgines, fer clic i escriure al navegador d’aquesta sessió sense preguntar. Canvia-ho a Sessió › Permès.`,
             onTargetDescription: ({ agent, action, target }) => `${agent} pot executar ${action} a ${target} en aquesta sessió sense preguntar. Canvia-ho a Sessió › Permès.`,
             approvedOnce: 'Aprovat un cop. No s’ha pogut desar per a aquesta sessió; se’t tornarà a preguntar.',
             agentFallback: 'L’agent',

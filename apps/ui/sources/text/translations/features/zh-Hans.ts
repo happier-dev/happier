@@ -18505,6 +18505,8 @@ const sessionRemotePermissionGrantTranslations = { 'zh-Hans': {
             always: '始终',
             askAgainDescription: ({ agent }) => `${agent} 下次会再次询问。`,
             alwaysDescription: ({ agent, action }) => `${agent} 可以在此会话中无需询问运行 ${action}。可在 会话 › 已允许 中更改。`,
+            browserSteps: '使用浏览器',
+            browserStepsDescription: ({ agent }) => `${agent} 可以在此会话的浏览器中打开网页、点击和输入，无需询问。可在 会话 › 已允许 中更改。`,
             onTargetDescription: ({ agent, action, target }) => `${agent} 可以在此会话中无需询问在 ${target} 上运行 ${action}。可在 会话 › 已允许 中更改。`,
             approvedOnce: '已批准一次。无法为此会话保存；你下次仍会被询问。',
             agentFallback: '智能体',

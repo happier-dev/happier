@@ -104,3 +104,24 @@ export function readBrowserVoiceActionBindingV1(actionId: string):
   (Readonly<{ id: BrowserVoiceActionIdV1 }> & (typeof BROWSER_VOICE_ACTION_BINDINGS)[BrowserVoiceActionIdV1]) | null {
   return isBrowserVoiceActionIdV1(actionId) ? { id: actionId, ...BROWSER_VOICE_ACTION_BINDINGS[actionId] } : null;
 }
+
+/**
+ * Looking at, moving through and working in the pages of the Session's own Browser. The person says yes to these once
+ * per Session. Files, the clipboard, secrets, sign-ins, extensions and taking control back from the person ask for themselves.
+ */
+const BROWSER_STEP_ACTION_IDS: ReadonlySet<string> = new Set([
+  'browser.workspace.open', 'browser.view.open', 'browser.view.close', 'browser.view.focus', 'browser.view.setViewport',
+  'browser.target.set', 'browser.navigate', 'browser.reload', 'browser.goBack', 'browser.goForward', 'browser.stop',
+  'browser.context.capturePage', 'browser.context.captureScreenshot', 'browser.context.captureSelectedElement',
+  'browser.context.captureNetworkSummary', 'browser.context.captureConsoleSummary',
+  'browser.automation.snapshot', 'browser.automation.semanticSnapshot', 'browser.automation.queryElements',
+  'browser.automation.waitFor', 'browser.automation.getInteractionState', 'browser.automation.cancelActive',
+  'browser.automation.navigate', 'browser.automation.reload', 'browser.automation.goBack', 'browser.automation.goForward',
+  'browser.automation.click', 'browser.automation.tap', 'browser.automation.type', 'browser.automation.press',
+  'browser.automation.scroll', 'browser.automation.hover', 'browser.automation.focus', 'browser.automation.select',
+  'browser.automation.setValue', 'browser.automation.drag', 'browser.automation.answerDialog',
+]);
+
+export function isBrowserStepActionIdV1(actionId: string): boolean {
+  return BROWSER_STEP_ACTION_IDS.has(actionId);
+}

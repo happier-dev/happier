@@ -75,6 +75,16 @@ describe('Next time in this Session', () => {
     await standardCleanup();
   });
 
+  it('takes one yes to a Browser step for the whole Session, unless the person wants to be asked again', async () => {
+    const { writes, write } = recordingWriter();
+    await renderScreen(<Sheet write={write} actionId="browser.navigate" />);
+    await approve();
+    expect(writes).toEqual([{ actionId: 'browser.navigate', audience: 'agent', mode: 'allowed' }]);
+    await act(async () => latest?.choose('ask'));
+    await approve();
+    expect(writes).toHaveLength(1);
+  });
+
   it('saves nothing when the person keeps Ask again', async () => {
     const { writes, write } = recordingWriter();
     const screen = await renderScreen(<Sheet write={write} />);

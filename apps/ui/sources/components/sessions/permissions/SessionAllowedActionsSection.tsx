@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, isBrowserStepActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import {
   normalizeActionsSettingsV1,
@@ -172,7 +172,10 @@ export function SessionAllowedActionsGroup(
       .map(([key, row]) => ({
         key,
         ...row,
-        title: sessionConsentActionTitle(row.target.actionId, catalog),
+        // An allowed Browser step answers for all of them, so the row names what it allows.
+        title: row.mode === 'allowed' && !row.target.scope && isBrowserStepActionIdV1(row.target.actionId)
+          ? t('sessionRemotePermissionGrants.consent.browserSteps')
+          : sessionConsentActionTitle(row.target.actionId, catalog),
       }))
       .sort(
         (left, right) =>

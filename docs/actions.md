@@ -11924,6 +11924,13 @@ executor with the signed origin's caller. A Session caller's rows apply there
 only under the same Account equality; a receiver-owned Ask is only used for the
 original CLI finite path, which has no Session caller.
 
+**One yes for the Browser.** An `allowed` Session row on any ordinary Browser step (opening and moving between pages,
+looking, clicking, typing; `isBrowserStepActionIdV1`) answers the default Ask of all of them for that audience, in this Session's own Browser only and for the Account's
+own work; another person's message asks for each Action. The
+approval sheet therefore offers "Always" as the chosen answer for these steps. A saved Ask on a step, an Ask-first
+row and the rule of another person's Machine still ask. Files, the clipboard, secrets, sign-ins, a page in a saved
+profile or the person's own browser, extensions and taking control back from the person keep their own question.
+
 **Eligibility (Q6).** Some Actions are decided elsewhere and are never eligible:
 approval controls and decisions, the per-plugin capture waiver, and approval-rule
 changes (`actions.policy.set`, `actions.policy.reset`,
