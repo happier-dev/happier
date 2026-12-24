@@ -31,6 +31,30 @@ it('carries distinct starter sources when opening the same item from Store', asy
     } finally { await hook.unmount(); standardCleanup(); }
 });
 
+it('keeps the Store\'s Machine and Home when a starter opens from its row or its listing', async () => {
+    const React = await import('react');
+    const { StoreMachineScopeContext } = await import('@/components/settings/plugins/model/useStoreMachineScope');
+    const { StoreStarterListing } = await import('../StoreStarterListing');
+    const machine = { serverId: 'home-two', machineId: 'machine-two' };
+    const reference = { type: 'registryItem', kind: 'starter', sourceId: 'source:one', itemId: 'starter' } as const;
+    const item = { summary: { kind: 'starter', sourceId: reference.sourceId, itemId: reference.itemId, title: 'Starter' } } as never;
+    const wrapper = ({ children }: React.PropsWithChildren) =>
+        <StoreMachineScopeContext.Provider value={machine}>{children}</StoreMachineScopeContext.Provider>;
+    const row = await renderHook(useStoreOpenReference, { wrapper });
+    // The listing hands its footer to the page that shows it; that page's button is what the person presses.
+    const footer = await renderHook(() => StoreStarterListing({ reference, children: state => state.config.detailFooter as never }), { wrapper });
+    try {
+        vi.mocked(Modal.show).mockClear();
+        await act(async () => { row.getCurrent()(reference); });
+        const detailFooter = footer.getCurrent() as unknown as (item: never) => { primary: { onPress: () => Promise<unknown> } };
+        await act(async () => { await detailFooter(item).primary.onPress(); });
+        expect(vi.mocked(Modal.show).mock.calls.map(([modal]) => modal.props)).toEqual([
+            expect.objectContaining({ machine, starter: { sourceId: 'source:one', itemId: 'starter' } }),
+            expect.objectContaining({ machine, starter: { sourceId: 'source:one', itemId: 'starter' } }),
+        ]);
+    } finally { await row.unmount(); await footer.unmount(); standardCleanup(); }
+});
+
 it('opens a curated Software choice through the native listing without a fabricated Machine or package', async () => {
     const { useStoreListingSelection } = await import('../StoreListing');
     const { usePluginsOpenItem } = await import('@/components/settings/plugins/model/usePluginsOpenItem');

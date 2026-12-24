@@ -50,6 +50,8 @@ type StorePrimaryActionContext = Readonly<{
   openSkill: ReturnType<typeof useOpenSkillAddModal>;
   openAgent: ReturnType<typeof useOpenAgentBrowse>;
   openNewApp: ReturnType<typeof useOpenNewApp>;
+  /** The Machine this Store was opened for, if any. */
+  machine: ReturnType<typeof useStoreMachineScope>;
   navigate: (href: string) => void;
 }>;
 
@@ -84,7 +86,7 @@ export function openStoreAgentPrimaryAction(reference: MarketplaceCatalogReferen
 }
 
 export function openStoreStarterPrimaryAction(reference: MarketplaceCatalogReferenceV1, context: StorePrimaryActionContext): void {
-  if (reference.type === 'registryItem') context.openNewApp(selectedRegistryPointer(reference));
+  if (reference.type === 'registryItem') context.openNewApp(selectedRegistryPointer(reference), context.machine);
 }
 
 export function openStoreContributionPrimaryAction(reference: MarketplaceCatalogReferenceV1, context: StorePrimaryActionContext): void {
@@ -102,12 +104,13 @@ export function useStoreOpenReference(): (reference: MarketplaceCatalogReference
   const openAgent = useOpenAgentBrowse();
   const openStore = useOpenStoreListing();
   const openNewApp = useOpenNewApp();
+  const machine = useStoreMachineScope(false);
   const navigate = React.useCallback((href: string) => {
     const result = runGuardedNavigation(() => router.push(href as never));
     if (result !== true) fireAndForget(result, { tag: 'useStoreOpenReference.contribution' });
   }, [router]);
   return React.useCallback(reference => {
     const primaryAction = getStoreKindBinding(reference)?.primaryAction ?? openStoreListingPrimaryAction;
-    primaryAction(reference, { openMcp, openSkill, openAgent, openStore, openNewApp, navigate });
-  }, [openAgent, openMcp, openSkill, openStore, openNewApp, navigate]);
+    primaryAction(reference, { openMcp, openSkill, openAgent, openStore, openNewApp, machine, navigate });
+  }, [openAgent, openMcp, openSkill, openStore, openNewApp, machine, navigate]);
 }

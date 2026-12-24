@@ -5,6 +5,7 @@ import { useRegistryItem } from '@/registries/useRegistryItem';
 import { CapabilityAddDetailAction, type CapabilityListingConfig } from '@/components/capabilities/add/CapabilityAddModal';
 import { CapabilityDetailHeader } from '@/components/capabilities/detail/CapabilityDetailHeader';
 import { useOpenNewApp } from '@/components/projects/starters/newAppPresentation';
+import { useStoreMachineScope } from '@/components/settings/plugins/model/useStoreMachineScope';
 import { StoreItemMark } from './catalog/StoreItemMark';
 import { storeKindWord } from './catalog/storeKindCopy';
 import { t } from '@/text';
@@ -26,6 +27,8 @@ export function StoreStarterListing({ reference, children }: Readonly<{
     const read = useRegistryItem({ kind: 'starter', sourceId: reference.sourceId, itemId: reference.itemId,
         ...(reference.version ? { version: reference.version } : {}) });
     const openNewApp = useOpenNewApp();
+    // The Machine this Store was opened for stays chosen in Deploy an app.
+    const machine = useStoreMachineScope(false);
     const config = React.useMemo<CapabilityListingConfig<RegistryItemV1>>(() => ({
         catalog: { itemKey: item => item.summary.itemId },
         renderDetail: item => <><CapabilityDetailHeader title={item.summary.title} purpose={item.summary.description}
@@ -33,10 +36,10 @@ export function StoreStarterListing({ reference, children }: Readonly<{
             facts={{ extra: [storeKindWord('starter')] }} testID="store.starter.header" /><CapabilityAddDetailAction /></>,
         detailFooter: item => ({ primary: { label: t('capabilities.store.add'), onPress: async () => {
             const { sourceId, itemId, version } = item.summary;
-            openNewApp({ sourceId, itemId, ...(version ? { version } : {}) });
+            openNewApp({ sourceId, itemId, ...(version ? { version } : {}) }, machine);
             return null;
         } } }),
         testID: 'store.starter',
-    }), [openNewApp]);
+    }), [openNewApp, machine]);
     return children({ config, item: read.item, resolving: read.loading, error: read.error, status: read.status, refresh: read.refresh });
 }
