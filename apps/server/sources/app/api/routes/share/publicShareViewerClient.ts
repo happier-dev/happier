@@ -553,6 +553,16 @@ function mountReviewPanel(
     });
 }
 
+function appendOpenApp(slot: HTMLElement, appUrl: string | undefined): void {
+    if (!appUrl) return;
+    const open = slot.ownerDocument.createElement('a');
+    open.href = appUrl;
+    open.target = '_blank';
+    open.rel = 'noopener noreferrer';
+    open.textContent = 'Open Happier';
+    slot.append(open);
+}
+
 export function renderPublicShareViewer(root: HTMLElement, result: PublicShareViewerResult, action?: () => void, options: PublicShareViewerRenderOptions = {}): void {
     if (result.status !== 'ready' || !result.messages) disposePublicShareViewerContent(root);
     const document = root.ownerDocument;
@@ -562,14 +572,7 @@ export function renderPublicShareViewer(root: HTMLElement, result: PublicShareVi
         title.textContent = result.title;
         if (result.messages) {
             const { head, slot } = renderPublicShareHeader(document, title, result);
-            if (options.appUrl) {
-                const open = document.createElement('a');
-                open.href = options.appUrl;
-                open.target = '_blank';
-                open.rel = 'noopener noreferrer';
-                open.textContent = 'Open Happier';
-                slot.append(open);
-            }
+            appendOpenApp(slot, options.appUrl);
             renderSessionMessages(root, result.messages, head, action, options.renderText);
             return;
         }
@@ -721,7 +724,7 @@ export function renderPublicShareViewer(root: HTMLElement, result: PublicShareVi
         title.textContent = "Shared content";
         const copy = {
             invalid_link: "This link is incomplete or its key is incorrect. Ask the owner for the full link.",
-            unavailable: PUBLIC_SHARE_UNAVAILABLE_COPY,
+            unavailable: `${PUBLIC_SHARE_UNAVAILABLE_COPY} Ask the owner for a new one.`,
             invalid_content: "This content could not be opened. Ask the owner for a new link.",
             consent_required: "Opening this link records a visit with the owner. Continue to view the shared content.",
             network_error: "The shared content could not be reached. Try again.",
@@ -738,5 +741,10 @@ export function renderPublicShareViewer(root: HTMLElement, result: PublicShareVi
         button.textContent = result.status === "consent_required" ? "Continue" : result.status === "ready" ? "Load earlier messages" : "Try again";
         button.addEventListener("click", action, { once: true });
         root.append(button);
+    } else if (result.status !== 'ready') {
+        const slot = document.createElement('div');
+        slot.setAttribute('data-public-share-slot', '');
+        appendOpenApp(slot, options.appUrl);
+        root.append(slot);
     }
 }

@@ -651,6 +651,18 @@ describe("isolated public viewer browser boundary", () => {
             nextBeforeSeq: null, messagesAccessToken: 'grant' });
         expect(elements.some(element => element.attributes['data-message-id'] === 'message')).toBe(true);
     });
+    it('gives a visitor of a stopped link a way on, and keeps Try again alone where that is the way on', () => {
+        const render = (status: 'unavailable' | 'network_error', retry?: () => void) => {
+            const { root, elements } = createBrowserBoundary();
+            renderPublicShareViewer(root as unknown as HTMLElement, { status }, retry, { appUrl: 'https://app.example.test/' });
+            return attachedElements(elements);
+        };
+        const stopped = render('unavailable');
+        expect(stopped.find(element => element.tag === 'p')?.textContent).toContain('Ask the owner for a new one');
+        expect(stopped.filter(element => element.tag === 'a').map(element => element.href)).toEqual(['https://app.example.test/']);
+        expect(render('network_error', () => {}).some(element => element.tag === 'a')).toBe(false);
+    });
+
     it('shows a reader no row for an Agent event it has no words for', () => {
         const { root, elements } = createBrowserBoundary();
         const message = (id: string, seq: number, content: unknown) => ({ id, publishedSessionId: 'session', seq, localId: null, createdAt: seq,
@@ -923,7 +935,7 @@ describe("isolated public viewer browser boundary", () => {
         const fetch = vi.fn<BrowserFetchBoundary>().mockResolvedValue(new Response('{"error":"public_share_unavailable"}', { status: 404 }));
         runInNewContext(viewerBrowserScript, { document, location, fetch, TextEncoder, TextDecoder, URL, URLSearchParams, crypto: globalThis.crypto, Uint8Array,
             addEventListener() {} });
-        await vi.waitFor(() => expect(elements.find(element => element.tag === 'p')?.textContent).toBe('This link is no longer available.'));
+        await vi.waitFor(() => expect(elements.find(element => element.tag === 'p')?.textContent).toContain('This link is no longer available.'));
         expect(elements.find(element => element.tag === 'h1')?.textContent).toBe('Shared content');
         expect(openedTexts(elements)).toEqual([]);
         expect(fetch.mock.calls[0]?.[1]).toMatchObject({ credentials: 'omit', redirect: 'error' });
