@@ -402,8 +402,10 @@ describe('BundledConversationSettingsSection', () => {
 
       await split.pressByTestIdAsync('computer-voice-share');
       await vi.waitFor(() => expect(split.findHostByTestId(confirmId)).toBeTruthy());
+      // The person lets Voice click and type for this share; the setting stays See only.
+      await split.pressByTestIdAsync('web-modal-confirm-toggle');
       await split.pressByTestIdAsync(confirmId);
-      await vi.waitFor(() => expect(feature.readComputerShare()).not.toBeNull());
+      await vi.waitFor(() => expect(feature.readComputerShare()).toMatchObject({ access: 'use', sourceId: 'machine-source' }));
       await act(async () => lifetime.abort());
       expect(feature.readComputerShare()).toBeNull();
       expect(split.findByTestId('computer-voice-stop')).toBeNull();

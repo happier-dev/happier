@@ -7,6 +7,8 @@ import type {
   VoiceRealtimeJsonValue,
   VoiceRuntimePlatform,
 } from '@happier-dev/plugin-sdk/voice/client';
+import type { VoiceMediaImagePart } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
+import { COMPUTER_NORMALIZED_COORDINATE_SPACE_V1 } from '@happier-dev/protocol/computer/v1';
 import { HAPPIER_HOSTED_VOICE_IDENTITY, OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1 } from '@happier-dev/plugin-sdk/voice';
 
 import { OpenAiRealtimeSettingsV1Schema } from '../../protocol/voice/settings.js';
@@ -421,7 +423,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
         if (!picture) return [];
         content.push(picture);
         if (image.captureId) content.push({ type: 'input_text', text: `[captureId of preceding image] ${image.captureId}` });
-        if (image.marks) content.push({ type: 'input_text', text: `[Marks on preceding image]\n${JSON.stringify(image.marks)}` });
+        if (image.marks) content.push({ type: 'input_text', text: `[Marks on preceding image]\n${JSON.stringify(encodeHostedImageMarks(image.marks))}` });
       }
       answeringTypedTurn = typedTurnsAnswerInText && turn?.typedByPerson === true;
       return Object.freeze([encodeOpenAiRealtimeClientEvent({
@@ -434,6 +436,27 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
       }), createReply()]);
     },
   });
+}
+
+/** Hosted Voice addresses pictures in 0..1000 per side, for what it reads and for what it clicks. */
+function encodeHostedImageMarks({ image, marks }: NonNullable<VoiceMediaImagePart['marks']>) {
+  const scale = (value: number, size: number) => Math.min(1000, Math.max(0, Math.round(value * 1000 / Math.max(1, size - 1))));
+  const at = <T extends { x: number; y: number }>(point: T) => ({ ...point, x: scale(point.x, image.width), y: scale(point.y, image.height) });
+  return {
+    coordinateSpace: COMPUTER_NORMALIZED_COORDINATE_SPACE_V1,
+    marks: marks.map((mark) => {
+      switch (mark.kind) {
+        case 'arrow': return { ...mark, from: at(mark.from), to: at(mark.to) };
+        case 'freehand':
+        case 'highlighter': return { ...mark, points: mark.points.map(at) };
+        case 'text':
+        case 'step': return { ...mark, at: at(mark.at) };
+        default: return { ...mark, rect: {
+          ...at(mark.rect), width: scale(mark.rect.width, image.width), height: scale(mark.rect.height, image.height),
+        } };
+      }
+    }),
+  };
 }
 
 type CompletedTurn = Readonly<{ role: 'user' | 'assistant'; text: string }>;

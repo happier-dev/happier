@@ -190,18 +190,33 @@ describe('Voice Action reference catalog', () => {
       }, { serverId, callId, personTurnSeq, turnOrigin: 'person', attachImage }));
 
       const sent = await call('first', 'original');
-      expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true, result: { status: 'dispatched', observation: { captureId: 'fresh', geometry } } });
+      expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true, result: { status: 'dispatched',
+        check: expect.stringMatching(/only in the attached picture/i), observation: { captureId: 'fresh', geometry } } });
       expect(capture).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(identity), expect.anything());
       expect(attachImage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ bytes: Uint8Array.of(10) }),
         expect.any(AbortSignal), expect.any(Function));
       pictureDenied = true;
-      expect(await call('second', 'fresh')).toMatchObject({ ok: true, result: { status: 'dispatched', imageStatus: 'unavailable' } });
+      expect(await call('second', 'fresh')).toMatchObject({ ok: true, result: { status: 'dispatched', imageStatus: 'unavailable',
+        check: expect.stringMatching(/could not see/i) } });
       expect(input.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({ ...identity, captureId: 'fresh' }));
       inputDenied = true;
       expect(await call('third', 'fresh')).toMatchObject({ ok: false, errorCode: 'stale_capture' });
       expect(feature.readComputerControlResult(share)).toMatchObject({ ok: true, value: { status: 'failed', code: 'stale_capture' } });
       expect(capture).toHaveBeenCalledTimes(2);
       expect(attachImage).toHaveBeenCalledTimes(1);
+      // Shared to look at only: Voice gets the way out, because there is no request to tap.
+      const inputs = input.mock.calls.length;
+      const seen = await feature.reviewComputerShare({ source: { machineId: machine.machineId, target, provider: 'cua' },
+        processingDestination: 'Voice', access: 'see',
+      }, { sourceId: identity.sourceId, signal, accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) } }).share();
+      if (!('marks' in seen)) throw new Error('Expected Computer share');
+      const lookTurn = ledger.beginPersonTurn();
+      await admitVoiceVisualTurn(ledger, lookTurn, scope);
+      expect(JSON.parse(await execute!({ actionId: 'computer.input', input: { captureId: 'fresh', operation: { kind: 'click', x: 0, y: 0 } } },
+        { serverId, callId: 'fourth', personTurnSeq: lookTurn, turnOrigin: 'person', attachImage }))).toMatchObject({
+        ok: false, errorCode: 'access_denied', details: { explanation: expect.stringMatching(/no request to tap.*share it with Voice again/i) },
+      });
+      expect(input).toHaveBeenCalledTimes(inputs);
     } finally {
       preparation.dispose();
       resetVoiceSessionStoreForTests();

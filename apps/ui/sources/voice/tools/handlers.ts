@@ -518,6 +518,11 @@ export function createVoiceToolHandlers(
         if (settlement?.success) feature.publishComputerControlResult(held.computer, { ok: true, value: settlement.data });
         else if (!result.ok) feature.publishComputerControlResult(held.computer, { ok: false, code: result.errorCode, actionFailure: result });
       }
+      if (!result.ok && result.errorCode === 'access_denied' && actionId === COMPUTER_INPUT_ACTION_ID && share?.access === 'see') {
+        return format({ ...result, details: {
+          explanation: 'Nothing was pressed or typed. This is shared with Voice to look at only, and there is no request to tap. Say that the person can stop sharing and share it with Voice again with "See and use it" on.',
+        } });
+      }
       if (!result.ok || !held.computer) return format(result);
       const capture = actionId === COMPUTER_CAPTURE_ACTION_ID;
       const sentInput = settlement?.success && (settlement.data.status === 'dispatched' || settlement.data.status === 'verified');
@@ -534,12 +539,15 @@ export function createVoiceToolHandlers(
         const image = source && await source.readImage(ctx.signal ?? source.signal);
         if (image && source && !ctx.signal?.aborted && source.isCurrent?.() !== false) {
           ctx.attachImage(image, source.signal, source.isCurrent);
-          return format(sentInput ? { ...result, result: { ...value, observation: receipt } } : result);
+          return format(sentInput ? { ...result, result: { ...value, observation: receipt,
+            check: 'The input was sent; what it did is only in the attached picture. Look there before you answer, and say what the picture shows now. If it does not show the expected change, say so.',
+          } } : result);
         }
       } catch (error) {
         fireAndForget(Promise.reject(error), { tag: 'VoiceConversation.computerObservation', logError: false });
       }
-      return format({ ...result, result: { ...value, imageStatus: ctx?.attachImage ? 'unavailable' : 'unsupported' } });
+      return format({ ...result, result: { ...value, imageStatus: ctx?.attachImage ? 'unavailable' : 'unsupported',
+        ...(sentInput ? { check: 'The input was sent, but no picture shows what it did. Say that you could not see the result.' } : {}) } });
     }
     const currentAddress = deps.resolveCurrentSessionAddress ? await deps.resolveCurrentSessionAddress()
       : deps.currentSessionAddress ?? null;

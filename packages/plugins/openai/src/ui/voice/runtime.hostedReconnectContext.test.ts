@@ -148,10 +148,13 @@ it('carries completed Hosted turns, not earlier Actions, across a same-lease rec
     image: { type: 'image', mimeType: 'image/png', data: 'AwIB' },
   }));
   expect(modelRequests[1]?.find(message => message.role === 'tool')?.content).not.toContain('AwIB');
-  const picture = { width: 1440, height: 900, scale: 1 };
+  const picture = { width: 860, height: 640, scale: 1 };
   const [typedItem] = leaf.encodeTextTurn('Use the staging branch', [{
     kind: 'image', mimeType: 'image/png', bytes: new Uint8Array([1, 2, 3]),
-    marks: { v: 1, image: picture, marks: [] },
+    marks: { v: 1, image: picture, marks: [
+      { id: 'circle', kind: 'ellipse', color: 'red', size: 'm', rect: { x: 485.9, y: 576, width: 129, height: 54.4 } },
+      { id: 'arrow', kind: 'arrow', color: 'red', size: 'm', from: { x: 0, y: 0 }, to: { x: 550, y: 603 } },
+    ] },
   }]);
   await first.driver.sendControl(typedItem!);
   await first.driver.sendControl({ type: 'response.create', response: { output_modalities: ['text'] } });
@@ -159,6 +162,11 @@ it('carries completed Hosted turns, not earlier Actions, across a same-lease rec
     role: 'user',
     parts: expect.arrayContaining([expect.objectContaining({ type: 'image' }), expect.objectContaining({ type: 'text', text: expect.stringContaining('[Marks on preceding image]') })]),
   })));
+  // Clicks on this route are 0..1000 per side, so the marks must point there in the same numbers.
+  const marksText = JSON.stringify(modelRequests[2]).match(/\[Marks on preceding image\](.*?)\}\]\}/)?.[0].replaceAll('\\', '') ?? '';
+  expect(marksText).toContain('"rect":{"x":566,"y":901,"width":150,"height":85}');
+  expect(marksText).toContain('"from":{"x":0,"y":0},"to":{"x":640,"y":944}');
+  expect(marksText).not.toContain('860');
   await vi.waitFor(() => expect(first.controls).toContainEqual(expect.objectContaining({
     type: 'response.output_text.done', text: 'Noted.',
   })));

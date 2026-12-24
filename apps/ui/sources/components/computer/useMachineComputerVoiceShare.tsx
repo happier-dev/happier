@@ -198,28 +198,33 @@ export function useMachineComputerVoiceShare(input: Readonly<{
         try {
             const availableAccess = resolveComputerAccess(selection?.access ?? selection?.approvalDisplay.access);
             const defaultAccess = readVoiceVisualPreferences(accountLifetime.scope).defaultAccess;
-            const review = registered.reviewComputerShare({
-                source: { machineId: scope.machineId, target, provider },
-                access: availableAccess === 'use' ? defaultAccess : availableAccess,
-                processingDestination,
+            const reviewShare = (access: typeof availableAccess) => registered.reviewComputerShare({
+                source: { machineId: scope.machineId, target, provider }, access, processingDestination,
             }, { sourceId, accountLifetime: readServerAccountScopeOwnerLifetime(accountLifetime), signal: lifetime.signal });
+            const review = reviewShare(availableAccess === 'use' ? defaultAccess : availableAccess);
             const disclosure = review.disclosure;
-            const title = targetTitle || t('computerUse.presentation.tabFallback');
+            const sourceTitle = targetTitle || t('computerUse.presentation.tabFallback');
             const see = t('computerUse.picker.accessSeeHint', { agent: disclosure.processingDestination });
             const use = t('computerUse.picker.accessUseHint', { agent: disclosure.processingDestination });
-            const display = t('computerUse.picker.wholeDisplayBody', { display: title });
-            const confirmed = await Modal.confirm(t('voicePresence.title'),
-                [disclosure.access === 'see' ? see : use, ...(disclosure.mayIncludeNotifications ? [display] : [])].join('\n\n'), {
-                    signal: lifetime.signal, confirmText: t('computerUse.picker.share'),
-                    facts: [{ label: t('computerUse.presentation.sourceA11y'), value: title }],
-                });
+            const display = t('computerUse.picker.wholeDisplayBody', { display: sourceTitle });
+            // "See only" is where sharing starts; the person can also let Voice click and type here.
+            const offersUse = availableAccess === 'use' && disclosure.access === 'see';
+            const title = t('voicePresence.title');
+            const body = [disclosure.access === 'see' ? see : use, ...(disclosure.mayIncludeNotifications ? [display] : [])].join('\n\n');
+            const dialog = {
+                signal: lifetime.signal, confirmText: t('computerUse.picker.share'),
+                facts: [{ label: t('computerUse.presentation.sourceA11y'), value: sourceTitle }],
+            };
+            const { confirmed, checked } = offersUse
+                ? await Modal.confirm(title, body, { ...dialog, toggle: { label: t('computerUse.picker.accessValue'), description: use } })
+                : { confirmed: await Modal.confirm(title, body, dialog), checked: false };
             if (!confirmed) return;
             // Without this answer the share still works; the Machine then asks at Voice's first use.
             if (selection && !selection.consentGranted) {
                 const consent = await createComputerControlClient(scope, execute, accountLifetime).consentToTarget(target, availableAccess);
                 if (lifetime.signal.aborted || (consent.ok && consent.value.sourceId !== sourceId)) return;
             }
-            const next = await review.share();
+            const next = await (checked ? reviewShare('use') : review).share();
             if (!('marks' in next) || next.signal.aborted) return;
             subscribeToComputerSourceRetirement({ ...scope, serverId: accountLifetime.scope.serverId }, next.sourceId, next.signal, next.release);
         } finally {
