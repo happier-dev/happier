@@ -31,6 +31,7 @@ import { createArtifactStoreBoundary, projectArtifactBoundaryReadRow, type Artif
 import { DeploymentEnvironmentListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createPlainAccountEncryptionCurrentnessFixture } from '../fixtures/accountEncryptionCurrentness';
 import { createAccountTokenForTests } from '../fixtures/accountToken';
+import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 import { answerOtherComputerSignInForTests } from '../fixtures/otherComputerSignIn';
 import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -73,8 +74,7 @@ export function answerTeamCredentialDiscoveryForTests(homes: HomeGovernanceHarne
 export function answerDiscussionThreadForTests(homes: HomeGovernanceHarness, serverId: string,
     options: Readonly<{ discussionId?: string; accountId?: string; mode?: 'plain' | 'e2ee'; loseCreate?: boolean; loseFirstRejoin?: boolean; losePost?: boolean }> = {}) {
     const accountId = options.accountId ?? 'alice';
-    // A sealing creator accepts only the id its own request names, so an encrypted create passes that one.
-    const discussionId = options.discussionId ?? 'committed-thread';
+    const threadId = options.discussionId ?? (options.mode === 'e2ee' ? null : 'committed-thread');
     let stored: DiscussionCreateResponseV1 | null = null;
     let loseResponse = options.loseCreate ?? true;
     let loseFirstRejoin = options.loseFirstRejoin ?? true;
@@ -95,6 +95,7 @@ export function answerDiscussionThreadForTests(homes: HomeGovernanceHarness, ser
     homes.answer(serverId, 'POST /v1/discussions', { select: input => {
         const request = DiscussionCreateRequestV1Schema.parse(input);
         if (!stored) {
+            const discussionId = threadId ?? deriveDiscussionIdV1({ createdByAccountId: accountId, creationLocalId: request.creationLocalId, anchor: request.anchor })!;
             const firstMessage = { id: 'committed-root', discussionId, localId: request.firstMessage.localId,
                 seq: 1, authorAccountId: accountId, accountActor: { v: 1, accountId, profile: null }, producerV1: null,
                 content: request.firstMessage.content, replyTarget: request.firstMessage.replyTarget,
@@ -116,34 +117,44 @@ export function answerDiscussionThreadForTests(homes: HomeGovernanceHarness, ser
                     restore: false, askAgent: true, sendToSession: true, manageAccess: true, leave: false },
             }, firstMessage });
             messages.push(stored.firstMessage);
+            if (!threadId) serveThread(discussionId);
         }
         if (loseResponse) { loseResponse = false; return { dispatchThenFail: true }; }
         return { body: stored };
     } });
-    homes.answer(serverId, `/v1/discussions/${discussionId}`, { select: () => readDenied
-        ? { status: 409, body: { error: 'discussion_content_unavailable' } } : { body: { discussion: stored?.discussion } } });
-    homes.answer(serverId, `GET /v1/discussions/${discussionId}/messages`, { select: () => readDenied
-        ? { status: 409, body: { error: 'discussion_content_unavailable' } }
-        : { body: { messages, hasMoreOlder: false, messageSeq: messages.length } } });
-    homes.answer(serverId, `POST /v1/discussions/${discussionId}/messages`, { select: input => {
-        const request = DiscussionPostRequestV1Schema.parse(input);
-        if (!stored) throw new Error('No committed root');
-        let message = messages.find(row => row.localId === request.localId);
-        if (!message) {
-            const { docEditProposalDispositionV1: _disposition, ...prototype } = stored.firstMessage;
-            message = { ...prototype, id: `committed-${messages.length + 1}`, seq: messages.length + 1,
-                localId: request.localId, content: request.content, replyTarget: request.replyTarget,
-                mentionedAccountIds: request.mentionedAccountIds,
-                ...(request.docEditProposal ? { docEditProposalDispositionV1: { state: 'open' as const } } : {}) };
-            messages.push(message);
-            if (stored.discussion.anchor?.kind === 'doc' && request.replyTarget?.kind === 'doc_passage'
-                && request.replyTarget.doc.ref.artifactId === stored.discussion.anchor.doc.ref.artifactId) {
-                stored.discussion.openCommentCount = (stored.discussion.openCommentCount ?? 0) + 1;
+    // The Home derives the id of an encrypted thread from its creation, so those routes exist from then on.
+    const serveThread = (discussionId: string) => {
+        homes.answer(serverId, `/v1/discussions/${discussionId}`, { select: () => readDenied
+            ? { status: 409, body: { error: 'discussion_content_unavailable' } } : { body: { discussion: stored?.discussion } } });
+        homes.answer(serverId, `GET /v1/discussions/${discussionId}/messages`, { select: () => readDenied
+            ? { status: 409, body: { error: 'discussion_content_unavailable' } }
+            : { body: { messages, hasMoreOlder: false, messageSeq: messages.length } } });
+        homes.answer(serverId, `POST /v1/discussions/${discussionId}/messages`, { select: input => {
+            const request = DiscussionPostRequestV1Schema.parse(input);
+            if (!stored) throw new Error('No committed root');
+            let message = messages.find(row => row.localId === request.localId);
+            if (!message) {
+                const { docEditProposalDispositionV1: _disposition, ...prototype } = stored.firstMessage;
+                message = { ...prototype, id: `committed-${messages.length + 1}`, seq: messages.length + 1,
+                    localId: request.localId, content: request.content, replyTarget: request.replyTarget,
+                    mentionedAccountIds: request.mentionedAccountIds,
+                    ...(request.docEditProposal ? { docEditProposalDispositionV1: { state: 'open' as const } } : {}) };
+                messages.push(message);
+                if (stored.discussion.anchor?.kind === 'doc' && request.replyTarget?.kind === 'doc_passage'
+                    && request.replyTarget.doc.ref.artifactId === stored.discussion.anchor.doc.ref.artifactId) {
+                    stored.discussion.openCommentCount = (stored.discussion.openCommentCount ?? 0) + 1;
+                }
             }
-        }
-        if (losePost) { losePost = false; return { dispatchThenFail: true }; }
-        return { body: { message, messageSeq: messages.length } };
-    } });
+            if (losePost) { losePost = false; return { dispatchThenFail: true }; }
+            return { body: { message, messageSeq: messages.length } };
+        } });
+        if (options.mode !== 'e2ee') return;
+        homes.answer(serverId, `GET /v1/discussions/${discussionId}/data-key/recipients`, { select: () => stored
+            ? { body: { discussionId, ownerAccountId: accountId, access: 'owner', encryptionMode: 'e2ee',
+                dataEncryptionKey: stored.discussion.dataEncryptionKey, callerDataEncryptionKey: stored.discussion.dataEncryptionKey, recipients: [] } }
+            : { status: 404, body: { error: 'not_found' } } });
+    };
+    if (threadId) serveThread(threadId);
     return { messages, deny: () => { readDenied = true; }, stored: () => stored };
 }
 

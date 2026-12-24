@@ -10,6 +10,7 @@ import { renderHook, renderScreen } from '@/dev/testkit';
 import type { AppShellPluginUiProjectionValue, AppShellClientExecutableActivationState,
 } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
+import { serveItemShareRecord } from '@/dev/testkit/harness/itemShareRecordHome';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
@@ -15756,14 +15757,9 @@ describe('external author Doc collaboration through physical SDK carriers', () =
         // A current Home signs the Account's X-Wing recipient; own-Account Artifact keys seal to it.
         if (mode === 'e2ee') homes.answer(serverId, 'GET /v1/account/encryption/currentness', {
             body: await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret: new Uint8Array(32).fill(24), homeId: homeIdentity, accountId: 'alice' }) });
+        // Whom the owner chose to share this Doc with decides who receives its comment key.
+        if (mode === 'e2ee') serveItemShareRecord(homes, serverId, 'artifact');
         const network = answerDiscussionThreadForTests(homes, serverId, { mode, loseCreate: false, loseFirstRejoin: false });
-        homes.answer(serverId, 'GET /v1/discussions/committed-thread/data-key/recipients', { select: () => {
-            const discussion = network.stored()?.discussion;
-            if (!discussion) return { status: 404, body: { error: 'not_found' } };
-            return { body: { discussionId: discussion.id, ownerAccountId: discussion.ownerAccountId, access: 'owner',
-                encryptionMode: discussion.encryptionMode, dataEncryptionKey: discussion.dataEncryptionKey,
-                callerDataEncryptionKey: discussion.dataEncryptionKey, recipients: [] } };
-        } });
         // Only the Home HTTP decision boundary is substituted. Proposal lookup,
         // acceptance preparation, encryption and Action policy remain real.
         for (const decision of ['accept', 'decline'] as const) {
