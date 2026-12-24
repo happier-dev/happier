@@ -2189,8 +2189,8 @@ describe('createDaemonMachineBootstrapRuntime', () => {
     }
   });
 
-  it.each([false, true])('holds the admitted requester transport until coordination and optional summary finish (%s)', async (postsSummary) => {
-    const home = await mkdtemp(join(tmpdir(), 'workflow-summary-requester-'));
+  it('holds the admitted requester transport until coordination finishes', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'workflow-requester-'));
     const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
     envScope.patch({ HAPPIER_HOME_DIR: home });
     reloadConfiguration();
@@ -2202,9 +2202,8 @@ describe('createDaemonMachineBootstrapRuntime', () => {
     const { installationId } = await readOrCreateInstallationIdentity();
     const enqueueSessionPendingByMachine = vi.fn();
     const apiMachine = { enqueueSessionPendingByMachine, dispatchSessionServerStart: vi.fn() } as never;
-    const summary = createDeferred();
-    const coordinateWorkflowRun = vi.fn(async (claim: { onSummaryDelivery?: (delivery: Promise<void>) => void }) => {
-      if (postsSummary) claim.onSummaryDelivery?.(summary.promise);
+    const coordinateWorkflowRun = vi.fn(async () => {
+      expect(homeAdmission.cleanupOnFailure).not.toHaveBeenCalled();
       return { state: 'succeeded' as const };
     });
     const createWorkflowRunCoordinatorForMachine = vi.fn(() => coordinateWorkflowRun);
@@ -2231,10 +2230,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
     try {
       await expect(workerParams.coordinateWorkflowRun?.({ runId: 'run_1' } as never, { kind: 'requester', ...requester }))
         .resolves.toEqual({ state: 'succeeded' });
-      expect(homeAdmission.cleanupOnFailure).toHaveBeenCalledTimes(postsSummary ? 0 : 1);
     } finally {
-      summary.resolve();
-      await new Promise<void>(resolve => setImmediate(resolve));
       homeAdmission.admitted = null;
     }
     expect(createWorkflowRunCoordinatorForMachine).toHaveBeenCalledWith({
@@ -2252,7 +2248,6 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       resolveActionRequesterContext: expect.any(Function),
     });
     expect(coordinateWorkflowRun).toHaveBeenCalledOnce();
-    // Summary delivery releases the same admitted requester transport.
     expect(homeAdmission.cleanupOnFailure).toHaveBeenCalledOnce();
   });
 

@@ -3251,7 +3251,6 @@
     "src/daemon/workflows/invocationRecoveryObserver.test.ts",
     "src/daemon/workflows/lostOperationRecovery.test.ts",
     "src/daemon/workflows/metricAnomaly.condition.test.ts",
-    "src/daemon/workflows/postSummaryToSource.test.ts",
     "src/daemon/workflows/production.alertCooldown.test.ts",
     "src/daemon/workflows/production.discussionRound.test.ts",
     "src/daemon/workflows/production.executorDefectSettlement.test.ts",

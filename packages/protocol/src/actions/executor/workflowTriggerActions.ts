@@ -58,7 +58,6 @@ import {
   WorkflowDeploymentBackupTargetV1Schema,
   summarizeWorkflowTriggerRowsV1,
   isWorkflowTriggerSourceGoneV1, readWorkflowTriggerSubjectProjectV1,
-  supportsWorkflowTriggerPostSummaryV1,
   SessionInitialTriggerV1Schema, type SessionInitialTriggerV1, type SessionInitialTriggerDefinitionV1,
 } from '../../workflows/triggers/workflowTriggerActionsV1.js';
 import { SessionInitialTriggerAdmissionV1Schema, type SessionInitialTriggerAdmissionV1 } from '../../sessions/creation/sessionInitialTriggerAdmissionV1.js';
@@ -979,7 +978,6 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       ...(approvalProfileId === undefined ? {} : { approvalProfileId }),
       ...(input.approvalProfileId === undefined ? {} : { approvalProfileChosen: true }),
       ...(input.visibleTeamId === undefined ? {} : { visibleTeamId: input.visibleTeamId }),
-      ...(input.postSummaryToSource === undefined ? {} : { postSummaryToSource: input.postSummaryToSource }),
       ...(input.onComplete === undefined ? {} : { onComplete: input.onComplete }),
       ...(input.deploymentPreview === undefined ? {} : { deploymentPreview: input.deploymentPreview }),
       ...(target.kind === 'inline' ? { inlineDefinition: target.definition } : {}) });
@@ -1980,11 +1978,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           ...(input.inputs === undefined ? {} : { inputs: input.inputs }),
           ...(input.visibleTeamId === undefined ? {} : { visibleTeamId: input.visibleTeamId }),
           ...(input.approvalProfileId === undefined ? {} : { approvalProfileId: input.approvalProfileId, approvalProfileChosen: true }),
-          ...(input.postSummaryToSource === undefined ? {} : { postSummaryToSource: input.postSummaryToSource }),
           ...(input.roleOverrides === undefined ? {} : { roleOverrides: input.roleOverrides }) });
-        if (mergedContext.postSummaryToSource === true && !supportsWorkflowTriggerPostSummaryV1([...row.triggers, input.trigger])) {
-          refuseInput('post_summary_source_unsupported');
-        }
         const { deploymentTriggers: _oldRows, ...oldOperands } = current.context;
         const { deploymentTriggers: _nextRows, ...nextOperands } = mergedContext;
         if (!sameStrictJsonValue(oldOperands, nextOperands)) withoutTriggerApprovals(mergedContext);
@@ -2018,9 +2012,6 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       if (scheduleConsent) refuse('approval_required');
       if (incompatibleScheduleSet) {
         refuse('invalid_input', { code: 'workflow_schedule_sharing_conflict', scheduleSharing: 'incompatible_placement' });
-      }
-      if (context.postSummaryToSource === true && !supportsWorkflowTriggerPostSummaryV1([input.trigger])) {
-        refuseInput('post_summary_source_unsupported');
       }
       if (input.deployment !== undefined) context.deploymentTriggers = [{ triggerId, ...input.deployment }];
       const triggerEvents = await readInlineTriggerEvents(target, [input.trigger]);
@@ -2257,10 +2248,6 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         ...(approvalProfileChoice === undefined ? {} : { approvalProfileId: approvalProfileChoice, approvalProfileChosen: true }),
         ...(scope?.onComplete === undefined ? {} : { onComplete: scope.onComplete }),
         ...(target.kind === 'inline' ? { inlineDefinition: target.definition } : {}) });
-      const resultingTriggers = row.triggers.map(item => item.id === input.triggerId && trigger !== undefined ? trigger : item);
-      if (context.postSummaryToSource === true && !supportsWorkflowTriggerPostSummaryV1(resultingTriggers)) {
-        refuseInput('post_summary_source_unsupported');
-      }
       const projectChanged = nextProject !== undefined && (reviewedProject === undefined
         || createCanonicalJsonSigningInput(reviewedProject) !== createCanonicalJsonSigningInput(targetProject));
       if (Object.keys(contextPatch).length || approvalProfileChoice !== undefined || nextTarget || projectChanged || deployment !== undefined) withoutTriggerApprovals(context);

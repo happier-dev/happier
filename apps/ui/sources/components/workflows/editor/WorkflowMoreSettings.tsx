@@ -27,7 +27,6 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
-import { Switch } from '@/components/ui/forms/Switch';
 import { Popover } from '@/components/ui/popover';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -113,12 +112,7 @@ export type WorkflowTriggerDispatchControl = Readonly<{
   priority: AutomationV3RulePriority;
   /** `null`: no cap of its own. */
   maxActiveRuns: number | null;
-  /**
-   * Q11: present ONLY when the workflow has an authorized connected source trigger
-   * (GitHub issue/PR). Omitted on pure internal Task / schedule / session triggers.
-   */
-  postSummaryToSource?: boolean;
-  onChange?: (next: Readonly<{ priority?: AutomationV3RulePriority; maxActiveRuns?: number | null; postSummaryToSource?: boolean }>) => void;
+  onChange?: (next: Readonly<{ priority?: AutomationV3RulePriority; maxActiveRuns?: number | null }>) => void;
 }>;
 
 function formatDispatchSummary(dispatch: WorkflowTriggerDispatchControl): readonly string[] {
@@ -129,7 +123,6 @@ function formatDispatchSummary(dispatch: WorkflowTriggerDispatchControl): readon
     dispatch.maxActiveRuns === null
       ? t('workflows.page.sections.concurrencySummaryNone')
       : t('workflows.page.sections.concurrencySummary', { count: dispatch.maxActiveRuns }),
-    ...(dispatch.postSummaryToSource === true ? [t('workflows.page.sections.postSummarySummaryOn')] : []),
   ];
 }
 
@@ -363,24 +356,6 @@ function WorkflowTriggerDispatchRows(
             testID={`${id}-concurrency`}
           />
           <Text style={styles.note}>{t('workflows.page.sections.concurrencyNote')}</Text>
-        </View>
-      ))}
-      {dispatch.postSummaryToSource === undefined ? null : renderWorkflowCardFieldRow('post-summary', t('workflows.page.sections.postSummaryRow'), dispatch.onChange === undefined ? (
-        <Text testID={`${id}-post-summary-readonly`} style={styles.readOnlyValue}>
-          {dispatch.postSummaryToSource ? t('workflows.page.sections.postSummaryOn') : t('workflows.page.sections.postSummaryOff')}
-        </Text>
-      ) : (
-        <View style={styles.dispatchField}>
-          {/* One yes-or-no choice is one switch (lab rule:v:finish). */}
-          <Switch
-            testID={`${id}-post-summary`}
-            accessibilityLabel={t('workflows.page.sections.postSummaryRow')}
-            value={dispatch.postSummaryToSource}
-            onValueChange={(enabled) => {
-              if (enabled !== dispatch.postSummaryToSource) dispatch.onChange?.({ postSummaryToSource: enabled });
-            }}
-          />
-          <Text style={styles.note}>{t('workflows.page.sections.postSummaryNote')}</Text>
         </View>
       ))}
     </>

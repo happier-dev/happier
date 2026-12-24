@@ -49,7 +49,6 @@ export const WorkflowDraftTriggerSnapshotV1Schema: z.ZodMiniObject<{
   visibleTeamId: z.ZodMiniOptional<z.ZodMiniNullable<typeof WorkflowVisibleTeamIdV1Schema>>;
   priority: z.ZodMiniOptional<typeof AutomationV3RulePrioritySchema>;
   maxActiveRuns: z.ZodMiniOptional<z.ZodMiniNullable<typeof AutomationV3RuleMaxConcurrentRunsSchema>>;
-  postSummaryToSource: z.ZodMiniOptional<z.ZodMiniBoolean<boolean>>;
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   rows: z.array(z.strictObject({
     identity: z.strictObject({ clientId: z.string().check(z.minLength(1)), triggerId: zMini.optional(AutomationTriggerIdSchema) }),
@@ -68,8 +67,6 @@ export const WorkflowDraftTriggerSnapshotV1Schema: z.ZodMiniObject<{
   /** How the set's Runs queue for an automation slot; absent reads as Normal and uncapped. */
   priority: z.optional(AutomationV3RulePrioritySchema),
   maxActiveRuns: z.optional(z.nullable(AutomationV3RuleMaxConcurrentRunsSchema)),
-  /** Q11: opt-in summary posting to an authorized connected source (default off). */
-  postSummaryToSource: z.optional(z.boolean()),
 }));
 export const WorkflowDraftSettingsV1Schema: z.ZodMiniObject<{
   description: z.ZodMiniString<string>;

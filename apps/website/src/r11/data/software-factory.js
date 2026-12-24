@@ -562,7 +562,7 @@ export default {
           label: 'Task & Internal comments',
           icon: 'chat',
           title: 'Task & Internal comments',
-          text: 'Every Task has an end-to-end encrypted comment thread scoped to its exact grants. On public GitHub and Linear issues, flip the Internal switch so @agent replies stay in Happier, and add a Post a summary step when you want one summary published back to the GitHub issue.',
+          text: 'Every Task has an end-to-end encrypted comment thread scoped to its exact grants. On public GitHub and Linear issues, flip the Internal switch so @agent replies stay in Happier, and add a step that comments on the GitHub issue when you want one summary published back to it.',
           pic: {
             r11: 'software-factory/task-internal',
             size: [2880, 1840],

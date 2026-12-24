@@ -27,6 +27,7 @@ import {
   parseAutomationStoredWorkflowDefinitionRecipeV2,
   serializeAutomationStoredWorkflowDefinitionRecipeV2,
 } from './automationWorkflowRecipeV2.js';
+import { AutomationStoredWorkflowDefinitionV2ReadSchema } from './automationWorkflowRecipeSchemaV2.js';
 import {
   AutomationDefinitionCreateRequestSchema,
   AutomationV3WorkerClaimedRunSchema,
@@ -318,6 +319,11 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
     expect(opened.recipe).toEqual(recipe);
     expect(AutomationStoredWorkflowDefinitionRecipeV2Schema.safeParse(stored).success).toBe(false);
     expect(serializeAutomationStoredWorkflowDefinitionRecipeV2(stored).kind).toBe('contentInvalid');
+  });
+
+  it('opens a saved Workflow that still names the removed summary setting', () => {
+    const parsed = AutomationStoredWorkflowDefinitionV2ReadSchema.parse({ ...recipe.workflow.v, postSummaryToSource: true });
+    expect(parsed).toEqual(AutomationStoredWorkflowDefinitionV2ReadSchema.parse(recipe.workflow.v));
   });
 
   it('rejects legacy prompt content, occurrence evidence, and authored authority', () => {

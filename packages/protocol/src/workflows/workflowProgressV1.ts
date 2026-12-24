@@ -1415,7 +1415,7 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
       code: z.optional(z.union([WorkflowDocumentParseFailureV1Schema.shape.code, z.enum(['invalid_input', 'invalid_trigger_target',
         'session_trigger_scope_required', 'session_trigger_kind_unsupported', 'session_trigger_source_mismatch', 'session_trigger_project_mismatch', 'session_trigger_current_turn_requires_session',
         'trigger_definition_envelope_not_allowed', 'legacy_conversion_review_invalid',
-        'workflow_trigger_target_mismatch', 'workflow_trigger_placement_mismatch', 'inline_trigger_team_not_allowed', 'post_summary_source_unsupported',
+        'workflow_trigger_target_mismatch', 'workflow_trigger_placement_mismatch', 'inline_trigger_team_not_allowed',
         'workflow_schedule_sharing_conflict', 'trigger_approval_profile_choice_required'])])), blockId: zMini.optional(WorkflowBlockIdSchema),
       scheduleSharing: z.optional(z.enum(['personal', 'already_shared', 'another_environment', 'incompatible_placement'])),
       issues: z.optional(z.array(z.union([WorkflowValidationIssueV1Schema, z.strictObject({

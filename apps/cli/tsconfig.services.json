@@ -451,7 +451,6 @@
     "src/daemon/voiceInference/voiceInferenceWorkerConfig.ts",
     "src/daemon/workflows/actionReadRecovery.ts",
     "src/daemon/workflows/deploymentPushFilter.ts",
-    "src/daemon/workflows/postSummaryToSource.ts",
     "src/daemon/workflows/reportBoardDigest.ts",
     "src/deployments/backups/vaultAccess.ts",
     "src/deployments/backups/vaultRepositoryPassword.ts",

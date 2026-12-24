@@ -60,7 +60,6 @@ import type { ArtifactCallerAccessV1 } from '@happier-dev/protocol/artifacts/art
 import { projectNativeJsonValueForTransport, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowProjectTargetV1, WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
 import { WorkflowDefinitionV1Schema, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
-import { supportsWorkflowTriggerPostSummaryV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerPostSummaryV1';
 import { endsWorkflowWithoutFolder, isWorkflowProjectTarget, readWorkflowAuthoringTarget, startsWorkflowWithoutFolder, toWorkflowTriggerProject, withWorkflowRunDirectory, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { resolveWorkspaceTargetForSession } from '@/sync/domains/session/resolveWorkspaceTargetForSession';
 
@@ -2909,7 +2908,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         editMountedDraft({ expectedDraftRevision: history.getRevision(), settings: { triggers: triggers.captureSnapshot(next) } }, t('workflows.editor.history.triggers'));
     });
     // More settings' Priority, Concurrency limit, and Q11 Post a summary are the trigger set's context: one trigger-draft edit, one Undo step.
-    const onChangeTriggerDispatch = useEventCallback((patch: Pick<WorkflowTriggerSetContextDraft, 'priority' | 'maxActiveRuns' | 'postSummaryToSource'>) => {
+    const onChangeTriggerDispatch = useEventCallback((patch: Pick<WorkflowTriggerSetContextDraft, 'priority' | 'maxActiveRuns'>) => {
         onChangeTriggerDraft(editWorkflowTriggerDraft(triggers.readDraft(), { kind: 'setContext', context: patch }));
     });
     const offerRemovalUndo = useEventCallback((title: string, restore: (current: WorkflowEditorSnapshot) => void) => {
@@ -3058,7 +3057,6 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         } satisfies React.ComponentProps<typeof WorkflowTriggerSection>;
         const triggerRows = projectWorkflowTriggerRows(triggers.set, triggers.draft);
         const dispatch = readWorkflowTriggerDispatch(triggers.set, triggers.draft);
-        const supportsPostSummary = supportsWorkflowTriggerPostSummaryV1(triggerRows.map((row) => row.trigger));
         return {
             onSave: saveFromUi,
             triggersSummary: triggers.summary,
@@ -3066,7 +3064,6 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 triggerDispatch: {
                     priority: dispatch.priority,
                     maxActiveRuns: dispatch.maxActiveRuns,
-                    ...(supportsPostSummary ? { postSummaryToSource: dispatch.postSummaryToSource } : {}),
                     onChange: onChangeTriggerDispatch,
                 },
             }),

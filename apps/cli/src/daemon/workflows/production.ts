@@ -23,7 +23,6 @@ import {
 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import { WorkflowStepProgress, type WorkflowStepProgressPreview } from './stepProgress';
-import { postWorkflowRunSummaryToAuthorizedSource, type WorkflowPostSummaryEventOccurrence } from './postSummaryToSource';
 
 import { WorkflowTargetUnavailableDiagnosticV1Schema, type WorkflowTargetUnavailableDiagnosticV1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
 import type { WorkflowValidationIssueCode } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
@@ -33,7 +32,7 @@ import { sameStrictJsonValue, StrictJsonValueSchema, type JsonObject } from '@ha
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { getWorkflowActionOutputKindV1, WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/workflows/stepActionsV1';
-import { parseActionExecuteFailure, readActionErrorCodeV1, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
   ApprovalProfileIdV1Schema,
   resolveWorkflowApprovalProfileSelectionV1,
@@ -2315,7 +2314,6 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     let resolvedSnapshot: RunStorageSnapshot | undefined;
     let createdAcceptedSnapshot: WorkflowAcceptedSnapshotV1 | undefined;
     let workspaceSource: import('@/workspaces/source/workspaceSource').WorkspaceSource | undefined;
-    let postSummaryRequest: Readonly<{ enabled: boolean; occurrence: WorkflowPostSummaryEventOccurrence }> | undefined;
     // Admission happens once. A reclaim/Continue uses the same immutable
     // snapshot and recipient key custody as a direct Run, not the live source.
     if (claim.definitionEnvelope !== undefined && resolvedAcceptedEnvelope === undefined) {
@@ -2569,16 +2567,6 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         payload: matchedOccurrence.payload,
         subjects: pluginEvent?.success ? pluginEvent.data.subjectContexts ?? [] : [],
       });
-      if (storedDefinition.data.postSummaryToSource === true && pluginEvent?.success && matchedOccurrence) {
-        postSummaryRequest = {
-          enabled: true,
-          occurrence: {
-            eventRef: pluginEvent.data.eventRef,
-            sourceInstanceId: pluginEvent.data.sourceInstanceId,
-            payload: pluginEvent.data.payload,
-          },
-        };
-      }
       // Enrollments saved while only the Home kept the Environment still name it in their stored source.
       const savedPreview: typeof storedDefinition.data.deploymentPreview = storedDefinition.data.deploymentPreview
         ?? (target.target.kind === 'inline' ? readPreviewEnrollmentSourceV1(target.target.definition) : undefined);
@@ -4164,32 +4152,6 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       }
       durableStore.applyParentTransition(committed, rootTerminal);
       await params.onCommittedTransition?.({ run: committed, result });
-      if (committed.state === 'succeeded' && postSummaryRequest?.enabled) {
-        const { occurrence } = postSummaryRequest;
-        const signal = claim.signal && claim.storageSignal
-          ? AbortSignal.any([claim.signal, claim.storageSignal])
-          : claim.signal ?? claim.storageSignal;
-        const delivery = (async () => {
-          const context = buildWorkflowActionContext({ ...accepted, runId: claim.runId }, params.requesterWorkAttributionV1);
-          const outcome = await postWorkflowRunSummaryToAuthorizedSource({
-            enabled: true,
-            occurrence,
-            finalResult: result.finalResult,
-            actionExecutor: params.execution.detachedRun.actionExecutor,
-            context: { ...context, ...(signal ? { signal } : {}) },
-          });
-          if (outcome.kind === 'failed') {
-            logger.warnLocalFile('[WORKFLOW] Post summary to source failed', {
-              runId: claim.runId, code: outcome.code,
-            });
-          }
-        })().catch((error: unknown) => {
-          logger.warnLocalFile('[WORKFLOW] Post summary to source threw', {
-            runId: claim.runId, code: readActionErrorCodeV1(error) ?? (signal?.aborted ? 'aborted' : 'action_failed'),
-          });
-        });
-        claim.onSummaryDelivery?.(delivery);
-      }
       return result;
     }
   };

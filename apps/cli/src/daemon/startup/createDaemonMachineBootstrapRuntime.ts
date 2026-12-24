@@ -965,7 +965,6 @@ export function createDaemonMachineBootstrapRuntime(
               invoke: (method, request, options) => automationApiMachine.invokeLocalMachineAction(method, request, options) },
             runActionOperation: request => automationApiMachine.runActionOperation(request),
           });
-          let summaryDelivery: Promise<void> | undefined;
           const releaseRequester = async () => {
             try {
               await requesterTransport.dispose();
@@ -1006,16 +1005,9 @@ export function createDaemonMachineBootstrapRuntime(
               runActionOperation: requesterTransport.runActionOperation,
               resolveActionRequesterContext: requesterTransport.resolveActionRequesterContext,
             });
-            return await coordinate({ ...claim, onSummaryDelivery: delivery => { summaryDelivery = delivery; } });
+            return await coordinate(claim);
           } finally {
-            if (summaryDelivery) {
-              // The summary uses the admitted requester's transport after the worker releases this claim.
-              void summaryDelivery.finally(releaseRequester).catch(() => {
-                logger.warnLocalFile('[Workflow] Summary delivery cleanup failed', { runId: claim.runId });
-              });
-            } else {
-              await releaseRequester();
-            }
+            await releaseRequester();
           }
         }
         : null;

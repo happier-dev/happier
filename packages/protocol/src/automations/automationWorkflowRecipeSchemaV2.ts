@@ -137,8 +137,6 @@ export const AutomationWorkflowTriggerContextV1Schema = lazyZodSchema(() => z.st
   roleOverrides: zMini.optional(WorkflowRoleOverridesV1Schema),
   /** Preview lifecycle source; the claimant reads current saved template intent. */
   deploymentPreview: z.optional(DeploymentPreviewTemplateRefV1Schema),
-  /** Q11: opt-in summary posting to an authorized connected source (default off). */
-  postSummaryToSource: z.optional(z.boolean()),
   onComplete: z.optional(z.strictObject({ kind: z.literal('originating_session') })),
 }));
 

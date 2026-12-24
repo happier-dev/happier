@@ -35,19 +35,16 @@ export type WorkflowTriggerSetContextDraft = Readonly<{
     visibleTeamId?: string | null;
     priority?: AutomationV3RulePriority;
     maxActiveRuns?: number | null;
-    postSummaryToSource?: boolean;
 }>;
 
 /** How the set's Runs queue, as saved or as edited: Normal and uncapped when the set never chose. */
 export function readWorkflowTriggerDispatch(set: WorkflowTriggerSetV1 | null, draft: WorkflowTriggerDraft): Readonly<{
     priority: AutomationV3RulePriority;
     maxActiveRuns: number | null;
-    postSummaryToSource: boolean;
 }> {
     return {
         priority: draft.context?.priority ?? set?.priority ?? 'normal',
         maxActiveRuns: draft.context?.maxActiveRuns === undefined ? set?.maxActiveRuns ?? null : draft.context.maxActiveRuns,
-        postSummaryToSource: draft.context?.postSummaryToSource ?? set?.context?.postSummaryToSource ?? false,
     };
 }
 
@@ -133,13 +130,11 @@ export function captureWorkflowTriggerSnapshot(
     const visibleTeamId = draft.context?.visibleTeamId === undefined ? set?.context?.visibleTeamId : draft.context.visibleTeamId;
     const priority = draft.context?.priority ?? set?.priority;
     const maxActiveRuns = draft.context?.maxActiveRuns === undefined ? set?.maxActiveRuns : draft.context.maxActiveRuns;
-    const postSummaryToSource = draft.context?.postSummaryToSource ?? set?.context?.postSummaryToSource;
     return { rows, project: draft.context?.project ?? set?.project ?? null, inputs: draft.context?.inputs ?? set?.context?.inputs ?? {},
         ...(roleOverrides === undefined ? {} : { roleOverrides: [...roleOverrides] }),
         ...(visibleTeamId === undefined ? {} : { visibleTeamId }),
         ...(priority === undefined ? {} : { priority }),
-        ...(maxActiveRuns === undefined ? {} : { maxActiveRuns }),
-        ...(postSummaryToSource === undefined ? {} : { postSummaryToSource }) };
+        ...(maxActiveRuns === undefined ? {} : { maxActiveRuns }) };
 }
 
 function readTriggerPlace(project: WorkflowTriggerProjectV1) {
@@ -201,7 +196,6 @@ export function restoreWorkflowTriggerSnapshot(set: WorkflowTriggerSetV1 | null,
     if ((snapshot.visibleTeamId ?? null) !== (set?.context?.visibleTeamId ?? null)) context.visibleTeamId = snapshot.visibleTeamId ?? null;
     if ((snapshot.priority ?? 'normal') !== (set?.priority ?? 'normal')) context.priority = snapshot.priority ?? 'normal';
     if ((snapshot.maxActiveRuns ?? null) !== (set?.maxActiveRuns ?? null)) context.maxActiveRuns = snapshot.maxActiveRuns ?? null;
-    if ((snapshot.postSummaryToSource ?? false) !== (set?.context?.postSummaryToSource ?? false)) context.postSummaryToSource = snapshot.postSummaryToSource ?? false;
     return { adds, updates, removes: (set?.triggers ?? []).filter((saved) => !retained.has(saved.id)).map((saved) => saved.id),
         ...(Object.keys(context).length ? { context } : {}) };
 }
@@ -372,7 +366,6 @@ function triggerSetContextPatch(context: WorkflowTriggerSetContextDraft) {
         ...(context.visibleTeamId === undefined ? {} : { visibleTeamId: context.visibleTeamId }),
         ...(context.priority === undefined ? {} : { priority: context.priority }),
         ...(context.maxActiveRuns === undefined ? {} : { maxActiveRuns: context.maxActiveRuns }),
-        ...(context.postSummaryToSource === undefined ? {} : { postSummaryToSource: context.postSummaryToSource }),
     };
 }
 
@@ -471,7 +464,6 @@ export async function saveWorkflowTriggerDraft(params: Readonly<{
                 ...(set === null && context?.visibleTeamId !== undefined ? { visibleTeamId: context.visibleTeamId } : {}),
                 ...(set === null && context?.priority !== undefined ? { priority: context.priority } : {}),
                 ...(set === null && context?.maxActiveRuns !== undefined ? { maxActiveRuns: context.maxActiveRuns } : {}),
-                ...(set === null && context?.postSummaryToSource !== undefined ? { postSummaryToSource: context.postSummaryToSource } : {}),
             });
             set = result.set;
             const refusal = readWorkflowTriggerWebhookRefusal(result);

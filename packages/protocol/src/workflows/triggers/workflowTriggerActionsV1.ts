@@ -50,17 +50,6 @@ import { AutomationEventSourceInstanceIdV1Schema } from '../../automations/autom
 import { AutomationActionTriggerSchema } from '../../automations/automationActionTriggerV1.js';
 import { AutomationTriggerActionIdV1Schema, AutomationActionPhaseV1Schema } from '../../automations/automationActionIdentityV1.js';
 
-export {
-  GITHUB_POST_SUMMARY_COMMENT_ACTION_LOCAL_ID_V1,
-  GITHUB_POST_SUMMARY_EVENT_LOCAL_IDS_V1,
-  GITHUB_POST_SUMMARY_PLUGIN_ID_V1,
-  isAuthorizedPostSummaryTriggerV1,
-  resolveGithubPostSummaryTargetV1,
-  supportsWorkflowTriggerPostSummaryV1,
-  type GithubPostSummaryTargetV1,
-  type WorkflowTriggerPostSummaryCandidateV1,
-} from './workflowTriggerPostSummaryV1.js';
-
 const Revision = z.number().check(z.int(), z.nonnegative(), z.int());
 /** Safe author identity shared by attached and Workflow-level trigger summaries. */
 export const WorkflowTriggerSetUpByV1Schema = lazyZodSchema(() => z.strictObject({
