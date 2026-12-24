@@ -388,7 +388,7 @@ function isPlainRecord(value: unknown): value is object {
 }
 
 /** Keep the previous entry object for every key whose content is unchanged; keep the whole map when none changed. */
-function reuseEqualEntries<K, V extends object | null>(previous: ReadonlyMap<K, V>, next: Map<K, V>): Map<K, V> {
+export function reuseEqualEntries<K, V extends object | null>(previous: ReadonlyMap<K, V>, next: Map<K, V>): Map<K, V> {
     let allSame = previous.size === next.size;
     for (const [key, value] of next) {
         const old = previous.get(key);

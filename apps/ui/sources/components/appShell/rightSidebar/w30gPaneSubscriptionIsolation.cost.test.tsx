@@ -74,6 +74,9 @@ function installMinimalDomGlobals() {
         (globalThis as Record<string, unknown>).document = {
             ...fakeTarget,
             activeElement: null,
+            getElementById: () => null,
+            createElement: () => ({}),
+            head: { appendChild: () => {} },
         };
     }
     return () => {

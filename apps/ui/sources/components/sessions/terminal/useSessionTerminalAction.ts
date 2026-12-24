@@ -10,8 +10,13 @@ import { useSessionTerminalAvailability } from './useSessionTerminalAvailability
 import { setSessionTerminalMode } from './sessionTerminalMode';
 import { readSessionTerminalWorkspace } from './sessionTerminalWorkspace';
 
+/** Only what the button shows and does: another tab, or text arriving in the terminal's own state, redraws nobody. */
 function selectTerminalPaneState(scope: PaneScopeState | null) {
-    return scope ? { right: scope.right, bottom: scope.bottom } : null;
+    return {
+        rightTerminalActive: scope?.right.isOpen === true && scope.right.activeTabId === 'terminal',
+        bottomTerminalActive: scope?.bottom.isOpen === true && scope.bottom.activeTabId === 'terminal',
+        hasTerminals: readSessionTerminalWorkspace(scope?.bottom.tabState.terminal).tabs.length > 0,
+    };
 }
 
 /** Shared workspace-shell action using the session's server-qualified terminal owners. */
@@ -25,13 +30,11 @@ export function useSessionTerminalAction(params: Readonly<{
     const serverId = parseSessionPaneScopeId(params.scopeId)?.address?.serverId ?? params.serverId ?? null;
     const { dockLocation, terminalEnabled } = useSessionTerminalAvailability(serverId);
 
-    const scopeState = pane.scopeState;
-    const rightTerminalActive = Boolean(scopeState?.right?.isOpen) && scopeState?.right?.activeTabId === 'terminal';
-    const bottomTerminalActive = Boolean(scopeState?.bottom?.isOpen) && scopeState?.bottom?.activeTabId === 'terminal';
+    const { rightTerminalActive, bottomTerminalActive, hasTerminals } = pane.scopeState;
 
     const onPress = React.useCallback(() => {
         if (!terminalEnabled) return;
-        if (readSessionTerminalWorkspace(scopeState?.bottom.tabState.terminal).tabs.length === 0) {
+        if (!hasTerminals) {
             setSessionTerminalMode(params.sessionId, 'workspace_shell', serverId, pane.scopeId);
         }
 
@@ -46,7 +49,7 @@ export function useSessionTerminalAction(params: Readonly<{
         terminalEnabled,
         params.sessionId,
         serverId,
-        scopeState,
+        hasTerminals,
     ]);
 
     const active = dockLocation === 'bottom'

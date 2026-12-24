@@ -72,6 +72,7 @@ import {
     type SessionListRowViewportOwner,
 } from './sessionListRowViewport';
 import { resolveSessionListUnscopedSelectionIsUnique } from './sessionListRowViewModels';
+import { reuseEqualEntries } from './sessionListProjectHeaderViewModels';
 import { useSessionListRenderModels } from './useSessionListRenderModels';
 import { useSessionListSearchTextByKey } from './useSessionListSearchTextByKey';
 import { useSessionListNavigationActions } from './useSessionListNavigationActions';
@@ -1967,7 +1968,7 @@ export function useSessionListViewStateFromPaneState(
         }
         return [[...sessionGroups].sort().join('\n'), [...runGroups].sort().join('\n')] as const;
     }, [renderModels.selectionScopeListItems]);
-    const sectionFactsByGroupKey = React.useMemo(() => {
+    const nextSectionFactsByGroupKey = React.useMemo(() => {
         const sections = organizationListViewState.sections;
         const completeQueryHomeIds = new Set<string>();
         if (sections.length > 0 && renderPaneState.query?.active) {
@@ -2006,6 +2007,10 @@ export function useSessionListViewStateFromPaneState(
         organizationListViewState.sectionMembershipCompleteByServerId, organizationListViewState.sections,
         filterController.pagingHomes, renderPaneState.query?.active, renderPaneState.query?.statesByServerId,
         searchCorpus.sessionKeys, sectionGroupsWithSessions, sectionGroupsWithRuns]);
+    // Mounted cells redraw when this map changes: a Session that joins outside every Section leaves it as it was.
+    const sectionFactsRef = React.useRef(nextSectionFactsByGroupKey);
+    const sectionFactsByGroupKey = reuseEqualEntries(sectionFactsRef.current, nextSectionFactsByGroupKey);
+    sectionFactsRef.current = sectionFactsByGroupKey;
     const writeSectionDefinition = React.useCallback((
         serverId: string | null | undefined,
         actionId: Parameters<typeof writeSessionSectionDefinition>[0]['actionId'],

@@ -2704,8 +2704,8 @@ describe('SessionsList (native virtualization)', () => {
         ];
 
         const screen = await renderSessionsList();
-        expect(findSessionItem(screen, 'sess_a')?.props.secondaryLineMode).toBe('path');
-        expect(findSessionItem(screen, 'sess_b')?.props.secondaryLineMode).toBe('path');
+        expect(findSessionItem(screen, 'sess_a')?.props.rowViewModel.secondaryLineMode).toBe('path');
+        expect(findSessionItem(screen, 'sess_b')?.props.rowViewModel.secondaryLineMode).toBe('path');
     });
 
     it('passes status secondary-line mode for project-grouped rows', async () => {
@@ -2739,7 +2739,7 @@ describe('SessionsList (native virtualization)', () => {
 
         const screen = await renderSessionsList();
         expect(screen.findAllByType(SessionItem).filter(item => item.props.session?.id === 'sess_a')).toHaveLength(1);
-        expect(findSessionItem(screen, 'sess_a')?.props.secondaryLineMode).toBe('status');
+        expect(findSessionItem(screen, 'sess_a')?.props.rowViewModel.secondaryLineMode).toBe('status');
     });
 
     it('shows an Open project action for project headers with a resolvable WorkspaceRef', async () => {
@@ -3306,7 +3306,7 @@ describe('SessionsList (native virtualization)', () => {
             );
             // The context owner presents the workspace separately from Machine identity.
             // Both facts must still come from the handoff target, never stale Session metadata.
-            expect(item.props.subtitleOverride).toBe('repo');
+            expect(item.props.rowViewModel.subtitleOverride).toBe('repo');
             const row = screen.root.findAll(node => node.props.item?.sessionId === 'sess_a' && node.props.rowViewport
                 && 'reachableSessionDisplay' in node.props)[0];
             expect(row?.props.reachableSessionDisplay).toMatchObject({ machineId: 'machine-target', machineLabel: 'Rebound workstation' });
