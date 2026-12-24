@@ -4,7 +4,7 @@ import {
     createAccountServiceReturn,
     parseAccountServiceRouteInput,
 } from '@/auth/accountDirectory/accountDirectoryNavigation';
-import { normalizeInternalReturnPath } from '@/utils/path/routeUtils';
+import { admitOpaqueInternalReturnPath } from '@/utils/path/routeUtils';
 
 /** Sign in with an account service (find your Homes, link this Home, refresh the account). */
 export const AUTHENTICATED_ACCOUNT_ENTRY_ROUTE = '/homes/sign-in' as const;
@@ -53,7 +53,7 @@ export function parseAuthenticatedAccountEntryRoute(
     const returnMarker = readSingle(params.accountServiceReturn);
     if (returnMarker !== null && returnMarker !== '1') return null;
     const parsed = parseAccountServiceRouteInput(params);
-    const returnTo = normalizeInternalReturnPath(readSingle(params.accountEntryReturnTo));
+    const returnTo = admitOpaqueInternalReturnPath(readSingle(params.accountEntryReturnTo));
     if (!parsed || !returnTo || !readServerIdentity(parsed.serverIdentityId)) return null;
     return {
         service: { endpointUrl: parsed.endpoint, serverIdentityId: parsed.serverIdentityId },

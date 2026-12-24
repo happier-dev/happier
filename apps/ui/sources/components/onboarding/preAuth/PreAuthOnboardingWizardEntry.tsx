@@ -49,10 +49,6 @@ export type PreAuthOnboardingWizardEntryProps = Readonly<{
     initialStepId?: WizardStepId;
 }>;
 
-function resolveAuthReturnToRoute(): string {
-    return resolveWizardAuthReturnToRoute();
-}
-
 function resolveUnauthShellRouteTestId(stepId: WizardStepId): string {
     if (stepId === 'auth_restore') return 'unauth-shell-route-restore';
     if (stepId === 'relay_select') return 'unauth-shell-route-setup-pre-auth';
@@ -113,6 +109,7 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
         clearPendingSetupIntent();
     }, [props.clearPendingSetupIntentOnMount]);
 
+    const signInEntryReturn = React.useContext(WizardAuthReturnRouteContext);
     /**
      * Unauthenticated Welcome sign-in against the selected sign-in service (A7 / G02-2).
      *
@@ -133,7 +130,7 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
             presentation: request.method.presentation,
             intent: accountContinuationIntent,
             returnTo: AUTHENTICATED_ACCOUNT_ENTRY_ROUTE,
-            accountEntryReturnTo: resolveAuthReturnToRoute(),
+            accountEntryReturnTo: resolveWizardAuthReturnToRoute(signInEntryReturn?.returnTo),
             transport: accountServiceEntry.transport,
             signal: context.signal,
             onBrowserHandoff: (handoff) => context.presentOAuthBrowserWait?.({
@@ -142,9 +139,8 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
             }),
         });
         if (outcome.kind === 'failed') context.presentAuthenticationProblem?.({ kind: 'sign_in_failed', ...outcome.presentation });
-    }, [accountContinuationIntent, accountServiceEntry]);
+    }, [accountContinuationIntent, accountServiceEntry, signInEntryReturn]);
 
-    const signInEntryReturn = React.useContext(WizardAuthReturnRouteContext);
     const continueWithHomeAuthentication = React.useCallback(async function continueWithHomeAuthentication(request: WelcomeAuthenticationMethod, context: WelcomeAuthenticationActionContext) {
         // Creating an account with a new key waits on its own button, then Home takes Welcome's place.
         const onButton = request.execution.kind === 'generated_key';
@@ -288,7 +284,7 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
         isHomeAuthenticated: auth.isAuthenticated,
         accountServiceEntry,
         accountContinuationIntent,
-        accountEntryReturnTo: resolveAuthReturnToRoute(),
+        accountEntryReturnTo: resolveWizardAuthReturnToRoute(signInEntryReturn?.returnTo),
         initialStepId: resolvedInitialStepId,
         initialServerUrl: suppliedHomeAddress && !suppliedHomeAddress.isAdmitted ? suppliedHomeAddress.serverUrl : undefined,
         onInitialServerUrlConnected: suppliedHomeAddress ? clearSuppliedHomeAddress : undefined,

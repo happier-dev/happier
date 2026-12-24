@@ -26,7 +26,7 @@ import { finalizeKeyedExternalOAuth } from '@/auth/flows/finalizeKeyedExternalOA
 import { canonicalizeKeyChallengeV2AudienceOrigin } from '@happier-dev/protocol/auth/keyChallenge';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { createAccountServiceReturn } from './accountDirectoryNavigation';
-import { normalizeInternalReturnPath } from '@/utils/path/routeUtils';
+import { admitOpaqueInternalReturnPath, normalizeInternalReturnPath } from '@/utils/path/routeUtils';
 import { HappyError } from '@/utils/errors/errors';
 import { isExplicitlyRetryableError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { AccountDirectoryRequestError, isAccountDirectoryRelinkConflict, readDirectoryAccountForSignIn } from '@/sync/api/accountDirectory/accountDirectoryClient';
@@ -922,7 +922,7 @@ export const accountDirectoryAuthClient = {
         input.signal?.throwIfAborted();
         const intent = parseAccountContinuationIntent(input.entryIntent);
         const returnTo = normalizeInternalReturnPath(input.returnTo);
-        const accountEntryReturnTo = normalizeInternalReturnPath(input.accountEntryReturnTo);
+        const accountEntryReturnTo = admitOpaqueInternalReturnPath(input.accountEntryReturnTo);
         if (input.accountEntryReturnTo !== undefined && !accountEntryReturnTo) throw new Error('Invalid Account entry return destination');
         if (!intent || !returnTo) throw new Error('Account Service OAuth requires a recorded intent and invoking surface');
         const endpointUrl = await resolveAccountServiceContactEndpoint(input.endpointUrl);

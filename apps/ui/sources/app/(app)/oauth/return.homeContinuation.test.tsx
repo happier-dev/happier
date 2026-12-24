@@ -122,6 +122,28 @@ it('waits for the OS browser again when an Account Service return requires keyed
     expect(router.replace).toHaveBeenCalledWith(returnTo);
 });
 
+const linkedWelcome = `/?${new URLSearchParams({
+    server: 'https://home.example.test:3005',
+    onboardingDestination: JSON.stringify(['/session/shared-1', 'home-b', true, null]),
+})}`;
+
+it('goes back to Welcome with the opened link after canceling at the sign-in service', async () => {
+    const { service } = createDirectoryHttpFixture();
+    const target = { endpoint: service.endpointUrl, serverIdentityId: service.serverIdentityId };
+    onTestFinished(installWebLockManagerMock().restore);
+    Object.assign(boundary.params, {
+        mode: 'keyless', purpose: 'account_directory', credentialTarget: 'account_directory', error: 'access_denied',
+        endpointUrl: service.endpointUrl, endpointServerIdentityId: service.serverIdentityId, canonicalServerUrl: service.canonicalServerUrl,
+    });
+    expect(await TokenStorage.setPendingAccountDirectoryAuth({
+        ...target, canonicalServerUrl: service.canonicalServerUrl, provider: 'github', mode: 'keyless', proof: 'test-proof',
+        credentialTarget: 'account_directory', purpose: 'account_directory', entryIntent: { kind: 'enter', target: { kind: 'automatic' } },
+        returnTo: '/homes/sign-in', accountEntryReturnTo: linkedWelcome, createdAt: Date.now(), expiresAt: Date.now() + 60_000,
+    })).toBe(true);
+    screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(linkedWelcome));
+});
+
 async function mountTeamEntry() {
     const fixture = createDirectoryHttpFixture();
     const home = await adoptHomeProfile({ descriptor: fixture.home.connectionDescriptor,
@@ -277,6 +299,7 @@ it('says that the Team does not admit a person the company sign-in did recognise
 it.each([
     ['a new person', undefined, '/'],
     ['a person who opened a link first', '/session/shared-1', expect.objectContaining({ pathname: '/server' })],
+    ['a person who opened a link and signed in on Welcome', linkedWelcome, linkedWelcome],
 ])('returns %s to where sign-in started after a cancel', async (_label, returnTo, destination) => {
     const fixture = createDirectoryHttpFixture();
     const home = await adoptHomeProfile({ descriptor: fixture.home.connectionDescriptor,

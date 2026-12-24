@@ -1,6 +1,6 @@
 import type { AccountContinuationIntent } from '@happier-dev/cli-common/accountService';
 import { normalizeAccountDirectoryEndpoint, parseAccountContinuationIntent } from '@/auth/storage/tokenStorage';
-import { normalizeInternalReturnPath } from '@/utils/path/routeUtils';
+import { admitOpaqueInternalReturnPath, normalizeInternalReturnPath } from '@/utils/path/routeUtils';
 
 export type AccountServiceRouteInput = Readonly<{
     endpoint: string;
@@ -28,7 +28,7 @@ export function createAccountServiceReturn(pending: Readonly<{
     accountEntryReturnTo?: string;
 }>): Readonly<{ pathname: string; params: Readonly<Record<string, string>> }> | null {
     const pathname = normalizeInternalReturnPath(pending.returnTo);
-    const accountEntryReturnTo = normalizeInternalReturnPath(pending.accountEntryReturnTo);
+    const accountEntryReturnTo = admitOpaqueInternalReturnPath(pending.accountEntryReturnTo);
     if (pending.accountEntryReturnTo !== undefined && !accountEntryReturnTo) return null;
     const endpoint = normalizeAccountDirectoryEndpoint(pending.endpoint);
     const intent = parseAccountContinuationIntent(pending.entryIntent);

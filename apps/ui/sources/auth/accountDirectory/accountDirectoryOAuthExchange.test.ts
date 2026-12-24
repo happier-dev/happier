@@ -27,6 +27,7 @@ vi.mock('@/utils/system/runtimeFetch', () => {
     };
     return mocked;
 });
+import { AUTHENTICATED_ACCOUNT_ENTRY_ROUTE, parseAuthenticatedAccountEntryRoute } from '@/components/navigation/accountEntry/authenticatedAccountEntryRoute';
 import { accountDirectoryAuthClient, acquireAccountServiceAuthTransport } from './accountDirectoryAuthClient';
 
 describe('Account Directory OAuth exchange custody', () => {
@@ -74,6 +75,40 @@ describe('Account Directory OAuth exchange custody', () => {
         });
         expect(stored).toEqual(started.pending);
         expect(JSON.stringify(stored)).not.toContain('127.0.0.1');
+    });
+    it('returns from the browser to the exact link opened signed out, with the Home address it names', async () => {
+        const entry = `/?${new URLSearchParams({
+            server: 'https://home.example.test:3005/base',
+            onboardingDestination: JSON.stringify(['/session/shared%2F1', 'https://home.example.test:3005', true, null]),
+        })}`;
+        const providerStart = Response.json({
+            url: 'https://github.com/login/oauth/authorize', purpose: 'account_directory', credentialTarget: 'account_directory',
+            endpointUrl: fixture.service.endpointUrl, endpointServerIdentityId: fixture.service.serverIdentityId,
+            canonicalServerUrl: fixture.service.canonicalServerUrl, expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        });
+        boundary.request.mockImplementation(async (endpoint, path, init) => path.includes('/params?')
+            ? providerStart.clone() : await fixture.request(endpoint, path, init));
+        const start = {
+            endpointUrl: fixture.service.endpointUrl, endpointServerIdentityId: fixture.service.serverIdentityId,
+            canonicalServerUrl: fixture.service.canonicalServerUrl, providerId: 'github', mode: 'keyless' as const,
+            entryIntent: { kind: 'enter' as const, target: { kind: 'automatic' as const } }, returnTo: AUTHENTICATED_ACCOUNT_ENTRY_ROUTE,
+        };
+        const target = { endpoint: start.endpointUrl, serverIdentityId: start.endpointServerIdentityId };
+        await accountDirectoryAuthClient.startOAuth({ ...start, accountEntryReturnTo: entry });
+        const first = await TokenStorage.getPendingAccountDirectoryAuth(target);
+        expect(first?.accountEntryReturnTo).toBe(entry);
+        // Trying again starts from what the first attempt stored.
+        await accountDirectoryAuthClient.startOAuth({ ...start, accountEntryReturnTo: first!.accountEntryReturnTo });
+
+        const result = await accountDirectoryAuthClient.exchangeOAuth({
+            providerId: 'github', purpose: 'account_directory', credentialTarget: 'account_directory',
+            endpointUrl: start.endpointUrl, serverIdentityId: start.endpointServerIdentityId, canonicalServerUrl: start.canonicalServerUrl,
+            pendingKey: 'server-pending', mode: 'keyless', pending: await TokenStorage.getPendingAccountDirectoryAuth(target),
+        });
+        if (result.kind !== 'authenticated') throw new Error(JSON.stringify(result));
+        // The address the browser holds, read back the way the route reads it.
+        const address = new URL(`${result.destination.pathname}?${new URLSearchParams(result.destination.params)}`, 'https://app.example.test');
+        expect(parseAuthenticatedAccountEntryRoute(Object.fromEntries(address.searchParams))?.returnTo).toBe(entry);
     });
     async function storedInput() {
         const record = {

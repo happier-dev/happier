@@ -428,6 +428,34 @@ describe('PreAuthOnboardingWizardEntry — Account Service welcome sign-in', () 
         expect(getAccountServiceEndpointSnapshot()).not.toHaveProperty('serverIdentityId');
     });
 
+    it('carries the link a person opened signed out into the sign-in service, in the browser and by key', async () => {
+        const { WizardAuthReturnRouteContext } = await import('@/components/onboarding/state/wizardResume');
+        const { PreAuthOnboardingWizardEntry } = await import('./PreAuthOnboardingWizardEntry');
+        const returnTo = `/?${new URLSearchParams({ onboardingDestination: JSON.stringify(['/session/shared-1', 'home-a', true, null]) })}`;
+        await renderScreen(
+            <WizardAuthReturnRouteContext.Provider value={{ returnTo, abandon: () => {} }}>
+                <PreAuthOnboardingWizardEntry />
+            </WizardAuthReturnRouteContext.Provider>,
+        );
+        const start = wizardControllerMock.lastProps?.onContinueWithAccountServiceProvider as (
+            request: Record<string, unknown>,
+            context: { signal: AbortSignal },
+        ) => Promise<void>;
+        const { endpointUrl, serverIdentityId, canonicalServerUrl, capability, snapshot, authenticationActions } = supportedDiscovery();
+        await act(async () => {
+            await start({
+                method: authenticationActions[0]!.method,
+                action: authenticationActions[0]!.action,
+                execution: authenticationActions[0]!.execution,
+                authority: { purpose: 'account_service', service: { endpointUrl, serverIdentityId, canonicalServerUrl, capability, snapshot } },
+                intendedHome: null,
+            }, { signal: new AbortController().signal });
+        });
+
+        expect(startOAuthMock.mock.calls[0]?.[0]).toMatchObject({ accountEntryReturnTo: returnTo });
+        expect(wizardControllerMock.lastProps?.accountEntryReturnTo).toBe(returnTo);
+    });
+
     it('hands a sign-in that could not start to the wizard with its cause instead of a pop-up', async () => {
         startOAuthMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
         await renderEntry();

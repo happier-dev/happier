@@ -387,6 +387,8 @@ const ContinuationReturnPathSchema = z.pipe(z.string(), z.transform((value, cont
     context.issues.push({ code: 'custom', message: 'Invalid internal return path', input: context.value });
     return z.NEVER;
 }));
+// Where the person started: its query can name a Home address and the link they opened, so it stays as written.
+const ContinuationEntryReturnSchema = z.string().check(z.refine((value) => admitOpaqueInternalReturnPath(value) === value));
 const AccountHomeAuthenticationContinuationSchema = z.strictObject({
     endpoint: ContinuationEndpointSchema,
     canonicalServerUrl: ContinuationEndpointSchema,
@@ -394,7 +396,7 @@ const AccountHomeAuthenticationContinuationSchema = z.strictObject({
     homeServerIdentityId: ContinuationIdentitySchema,
     entryIntent: AccountContinuationIntentSchema,
     returnTo: ContinuationReturnPathSchema,
-    accountEntryReturnTo: z.optional(ContinuationReturnPathSchema),
+    accountEntryReturnTo: z.optional(ContinuationEntryReturnSchema),
     credentialTokenDigest: z.string().apply((base) => base.check(z.refine<z.output<typeof base>>(isAccountDirectoryCredentialTokenDigest)) as typeof base & z.ZodMiniType<string, z.input<typeof base>>),
 }).check(z.superRefine((row, context) => {
     const intentTarget = row.entryIntent.kind === 'enter'
@@ -1551,7 +1553,7 @@ function isPendingAccountDirectoryAuthFieldsValid(
         || (row.secret !== undefined && !isNonEmptyString(row.secret))
         || (row.mode === 'keyless' && row.secret !== undefined)
         || (row.returnTo !== undefined && !isInternalReturnTo(row.returnTo))
-        || (row.accountEntryReturnTo !== undefined && !isInternalReturnTo(row.accountEntryReturnTo))
+        || (row.accountEntryReturnTo !== undefined && admitOpaqueInternalReturnPath(row.accountEntryReturnTo) === null)
         || (row.linkHomeServerIdentityId !== undefined && (intent?.kind !== 'link' || row.linkHomeServerIdentityId !== intent.homeServerIdentityId))
         || (row.explicitHomeServerIdentityId !== undefined && (intent?.kind !== 'enter' || intent.target.kind !== 'explicit'
             || row.explicitHomeServerIdentityId !== intent.target.homeServerIdentityId))
@@ -1631,7 +1633,7 @@ function normalizePendingAccountDirectoryAuth(
         ...(value.proof ? { proof: value.proof.trim() } : {}),
         ...(value.secret ? { secret: value.secret.trim() } : {}),
         ...(value.returnTo ? { returnTo: normalizeInternalReturnPath(value.returnTo)! } : {}),
-        ...(value.accountEntryReturnTo ? { accountEntryReturnTo: normalizeInternalReturnPath(value.accountEntryReturnTo)! } : {}),
+        ...(value.accountEntryReturnTo ? { accountEntryReturnTo: admitOpaqueInternalReturnPath(value.accountEntryReturnTo)! } : {}),
         ...(value.linkHomeServerIdentityId ? { linkHomeServerIdentityId: value.linkHomeServerIdentityId.trim() } : {}),
         ...(value.explicitHomeServerIdentityId ? { explicitHomeServerIdentityId: value.explicitHomeServerIdentityId.trim() } : {}),
         ...(value.state ? { state: value.state.trim() } : {}),
