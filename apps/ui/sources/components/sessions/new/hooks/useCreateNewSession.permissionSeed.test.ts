@@ -1544,7 +1544,7 @@ describe('useCreateNewSession permission seeding', () => {
     it.each([
         ['the default object target', undefined],
         ['a string backend target key', 'backend:claude'],
-    ] as const)('passes transcriptStorage through the strict Action request, asking no install consent before the Agent inventory is known (%s)', async (_label, spawnBackendTarget) => {
+    ] as const)('starts a new Session that asks for Direct with its messages on the Home, asking no install consent before the Agent inventory is known (%s)', async (_label, spawnBackendTarget) => {
         const { useCreateNewSession, captured, modalConfirmSpy } = await setupUseCreateNewSessionHarness();
 
         let handleCreateSession: null | (() => Promise<void>) = null;
@@ -1597,7 +1597,7 @@ describe('useCreateNewSession permission seeding', () => {
             await handleCreateSession?.();
         });
 
-        expect(captured.value?.transcriptStorage).toBe('direct');
+        expect(captured.value?.transcriptStorage).toBe('persisted');
         expect(captured.value).not.toHaveProperty('agentInstallConsent');
         expect(modalConfirmSpy).not.toHaveBeenCalled();
     });
