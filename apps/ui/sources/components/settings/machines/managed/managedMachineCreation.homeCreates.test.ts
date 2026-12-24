@@ -87,11 +87,14 @@ describe('a computer the person\'s Home makes', () => {
         // The start is kept with the press, never sent beside it by this device.
         expect(home.presses[0]?.originalActionEnvelope?.input).toMatchObject({ agentStart });
         const settled = home.reads;
+        // It joined and now prepares itself: its setup and the Agent.
+        await home.change({ allocation: 'bound', enrolledMachineId: 'guest' });
+        await vi.waitFor(() => expect(progress.at(-1)).toEqual({ kind: 'enrollment_pending', managedId: row.id, joined: true }));
         home.session = 'started';
-        await home.change({ allocation: 'bound', enrolledMachineId: 'guest', homeCreation: {} });
+        await home.change({ homeCreation: {} });
         await expect(result).resolves.toMatchObject({ kind: 'enrolled', childSessionId: 'started', machine: { enrolledMachineId: 'guest' } });
         // One read per change: nothing polls while the Home works.
-        expect(home.reads).toBe(settled + 1);
+        expect(home.reads).toBe(settled + 2);
     });
 
     it('keeps waiting when one provider made nothing and the Home goes on with the next', async () => {

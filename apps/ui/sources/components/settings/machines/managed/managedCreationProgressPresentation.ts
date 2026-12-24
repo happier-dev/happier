@@ -175,7 +175,7 @@ function draftCreationSteps(
       : setup.state === 'succeeded' || setup.state === 'skipped' ? 'done'
         : setup.state === 'running' ? 'running' : 'upcoming';
   const current: ManagedCreationProgressStep['id'] = setup ? 'setup'
-    : progress.kind === 'enrollment_pending' ? 'install'
+    : progress.kind === 'enrollment_pending' ? progress.joined ? 'setup' : 'install'
       : phaseStage === 'install' || phaseStage === 'setup' || phaseStage === 'ready' ? phaseStage
         // A phase no stage names, on a computer that exists, is its installation.
         : progress.kind === 'failed' && progress.retryInstallationAvailable

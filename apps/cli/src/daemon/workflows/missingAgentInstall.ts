@@ -1,4 +1,5 @@
 import { DaemonAgentInstallStartResponseSchema } from '@happier-dev/protocol/daemon/agent-install-jobs';
+import { isHomeMadeMachineOfAccount } from '@happier-dev/protocol/machines/managed/homeCreationV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { WorkflowMissingAgentsV1 } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import type { WorkflowTargetUnavailableDetailsV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -8,18 +9,13 @@ import type { createCredentialedWorkflowMaterializationHostV1 } from '@/session/
 
 type Materialization = Omit<Awaited<ReturnType<ReturnType<typeof createCredentialedWorkflowMaterializationHostV1>>>, 'agentStartPolicySnapshot'>;
 
-/**
- * Whether the Home made this computer for this Account. Such a record names no computer that controls it.
- * A person's own computer has no record, and an unreadable record is not consent.
- */
+/** A person's own computer has no record, and an unreadable record is not consent. */
 export async function isHomeMadeOwnComputer(input: ReadManagedMachinesInput & Readonly<{
   enrolledMachineId: string; accountId: string;
 }>): Promise<boolean> {
   const { accountId, ...read } = input;
   try {
-    return (await readManagedMachines(read)).some(machine => machine.homeId === input.homeId
-      && machine.enrolledMachineId === input.enrolledMachineId && !machine.controller
-      && machine.custodianAccountId === accountId && (machine.enrollmentAccountId ?? accountId) === accountId);
+    return (await readManagedMachines(read)).some(machine => isHomeMadeMachineOfAccount(machine, input));
   } catch {
     input.signal?.throwIfAborted();
     return false;

@@ -2,7 +2,9 @@ import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import type { SessionAgentUpdateNoticeV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import { REQUESTER_AGENT_CREDENTIAL_REQUIRED } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { AgentInstallJobFailureCodeSchema } from '@happier-dev/protocol/daemon/agent-install-jobs';
 
+import { presentAgentInstallJobFailure } from '@/agents/machineAgents/installJobs/presentAgentInstallJobFailure';
 import { formatRequesterMachineName, type RequesterDisclosureModel } from '@/components/machines/managed/requesterDisclosureNotice';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
@@ -42,10 +44,19 @@ function machineAgentCredentialRecovery(
     : null;
 }
 
+/** The start installs a missing Agent; when that failed, the installer's own reason. */
+function machineAgentInstallFailure(errorCode: string | undefined): string | null {
+  const code = AgentInstallJobFailureCodeSchema.safeParse(errorCode);
+  if (!code.success) return null;
+  const { title, body } = presentAgentInstallJobFailure({ kind: 'failed', code: code.data, stepId: '', message: '' });
+  return `${title}. ${body}`;
+}
+
 export function describeInlineMachineAgentStartRefusal(
   refusal: Readonly<{
     code: MachineAgentStartRefusalCode;
     failureCause?: SessionSpawnLaunchErrorV1['failureCause'];
+    installFailureCode?: string;
     agentTitle: string;
     machineName: string;
     requesterMachine?: Pick<RequesterDisclosureModel, 'owner' | 'machine'>;
@@ -65,6 +76,8 @@ export function describeInlineMachineAgentStartRefusal(
       : t('machineAgents.signInOrSwitchMachine', { agent });
     return `${title} ${recovery}`;
   }
+  const installFailure = machineAgentInstallFailure(refusal.installFailureCode);
+  if (installFailure) return `${title} ${installFailure}`;
   return requesterMachine ? `${title} ${machineAgentSetupOwnerCopy(requesterMachine.owner)}` : title;
 }
 
@@ -97,6 +110,7 @@ export function presentMachineAgentStartRefusal(
   refusal: Readonly<{
     code: unknown;
     failureCause?: SessionSpawnLaunchErrorV1['failureCause'];
+    installFailureCode?: string;
     /** Opens this Agent on the page it leads to. */
     agentId?: string | null;
     agentTitle: string;
@@ -111,10 +125,11 @@ export function presentMachineAgentStartRefusal(
   const needsSetup = refusal.code !== SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT;
   const names = { agent: refusal.agentTitle, machine: refusal.machineName };
   const requesterRecovery = machineAgentCredentialRecovery(refusal.code, refusal.failureCause, names);
+  const installFailure = machineAgentInstallFailure(refusal.installFailureCode);
   const { setupTarget } = refusal;
   Modal.alert(
     requesterRecovery ?? machineAgentStartRefusalTitle(refusal.code, names),
-    [t('machineAgents.draftKept'), ...(needsSetup && refusal.setupOwnerName !== undefined
+    [...(installFailure ? [installFailure] : []), t('machineAgents.draftKept'), ...(needsSetup && refusal.setupOwnerName !== undefined
       ? [machineAgentSetupOwnerCopy(refusal.setupOwnerName)]
       : [])].join('\n\n'),
     [

@@ -297,7 +297,9 @@ it.each([
     expect(acquisitionRequests).toHaveLength(actionFailure === 'status' ? 2 : 1);
   } else if (refusal) {
     expect(result).toMatchObject({ ok: false, errorCode: refusal,
-      details: { type: 'error', code: refusal, agentId: 'codex', retryable: false } });
+      details: { type: 'error', code: refusal, agentId: 'codex', retryable: false,
+        // The installer's own reason reaches whoever started this.
+        ...(terminalFailed ? { failureCause: { errorCode: 'install_failed' } } : {}) } });
     expect(events).toEqual(terminalFailed ? ['inventory', outdated ? 'update' : 'install', 'terminal'] : ['inventory']);
   } else {
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success', sessionId } });

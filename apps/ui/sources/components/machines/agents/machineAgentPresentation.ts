@@ -368,14 +368,16 @@ export function splitMachineAgents(
  * Why the composer can't start a session with the chosen agent on the chosen machine, and the fix
  * (lab `agent-setup` ST "session start"): not on the machine yet → Set up; signed out → Sign in. Null
  * when the agent can start (or nothing is known yet: the spawn's typed failure still speaks then).
+ * With `startInstallsAgent` the start puts a missing agent on the machine itself.
  */
-export function resolveAgentSessionStartBlock(agent: MachineAgent | null): 'notInstalled' | 'signedOut' | null {
+export function resolveAgentSessionStartBlock(agent: MachineAgent | null, startInstallsAgent = false): 'notInstalled' | 'signedOut' | null {
     if (!agent || agent.stale || isMachineAgentReady(agent)) return null;
     switch (resolveAgentSetupPhase(agent)) {
         case 'install':
-        case 'manualInstall':
         case 'installing':
         case 'installFailed':
+            return startInstallsAgent && !agent.installed && agent.install.available ? null : 'notInstalled';
+        case 'manualInstall':
         case 'unsupported':
             return 'notInstalled';
         case 'signIn':

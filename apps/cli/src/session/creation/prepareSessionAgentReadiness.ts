@@ -23,7 +23,7 @@ export async function prepareSessionAgentReadiness(input: Readonly<{
   invoke: SpawnArgs['invokeAgentReadinessAction'];
   signal?: AbortSignal;
 }>): Promise<Readonly<{ result: ReadinessResult }> | Readonly<{ agentUpdate: SessionAgentUpdateNoticeV1 }> | null> {
-  const refusal = (errorCode?: 'agent_cli_update_required'): Readonly<{ result: ReadinessResult }> => ({ result: { type: 'error',
+  const refusal = (errorCode?: string): Readonly<{ result: ReadinessResult }> => ({ result: { type: 'error',
     code: 'agent_cli_not_ready', agentId: input.agentId, retryable: false,
     ...(errorCode ? { failureCause: readActionFailureCauseV1({ phase: 'session.creation.agent_readiness',
       errorClass: 'Error', errorCode, httpStatus: null }) } : {}),
@@ -84,14 +84,17 @@ export async function prepareSessionAgentReadiness(input: Readonly<{
   const deferred = ActionApprovalRequestCreatedResultSchema.safeParse(acquired.result);
   if (deferred.success) return { result: deferred.data };
   const started = DaemonAgentInstallStartResponseSchema.safeParse(acquired.result);
-  if (!started.success || !started.data.ok) return refusal();
+  if (!started.success) return refusal();
+  if (!started.data.ok) return refusal(started.data.errorCode);
   const observed = await invoke(children.status.action, {
     machineId: input.machineId, jobId: started.data.jobId, waitForTerminal: true,
   });
   if (input.signal?.aborted) return cancelled();
   if (!observed.ok) return { result: observed };
   const terminal = DaemonAgentInstallReadResponseSchema.safeParse(observed.result);
-  if (!terminal.success || !terminal.data.ok || !terminal.data.done || terminal.data.outcome?.kind !== 'succeeded') return refusal();
+  if (!terminal.success || !terminal.data.ok || !terminal.data.done) return refusal();
+  const { outcome } = terminal.data;
+  if (outcome?.kind !== 'succeeded') return refusal(outcome?.code);
   if (!cloud) return null;
 
   // The acquired executable is new. Qualify it through the same inventory owner before launch.

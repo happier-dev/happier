@@ -1402,11 +1402,14 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         mutableSettings?: boolean;
         providersEnabled?: boolean;
         externalActionRequest?: (request: URL, init?: RequestInit) => Promise<Response | null>;
+        /** The chosen computer is a cloud computer without the bundled Agent. */
+        cloudComputerWithoutAgent?: Machine['managedMachineRef'];
     }>) {
         await prepareSessionDraftPersistenceStorage();
         mountedBridge = await loadSyncSingletonForTests();
         const accountId = `catalog-authoring-${input.name}`;
-        const baseMachine = createMachineFixture({ id: 'credential-devbox', activeAt: Date.now() });
+        const baseMachine = createMachineFixture({ id: 'credential-devbox', activeAt: Date.now(),
+            ...(input.cloudComputerWithoutAgent ? { managedMachineRef: input.cloudComputerWithoutAgent } : {}) });
         const machine: Machine = input.isolated ? { ...baseMachine, isShared: false, metadata: { ...baseMachine.metadata!,
             platform: 'linux', agentIsolation: { enabled: true, memberProvisioning: 'linuxUsersV1' } } } : baseMachine;
         const http = createHomeHubArtifactHttpBoundary(accountId, undefined, {
@@ -1519,7 +1522,9 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         rpc.mockImplementation(async ({ method }: { method: string }) => {
             if (method.includes('contributionRegistryProjection.describe')) return { protocolVersion: 1, projection };
             if (method === 'capabilities.detect') return { protocolVersion: 1, results: Object.fromEntries(
-                [...Object.keys(projection.agentsById).map(agentId => [`cli.${agentId}`, { ok: true, checkedAt: Date.now(), data: nativeFacts('signedIn') }]),
+                [...Object.keys(projection.agentsById).map(agentId => [`cli.${agentId}`, { ok: true, checkedAt: Date.now(),
+                    data: input.cloudComputerWithoutAgent && agentId === 'claude' ? { ...nativeFacts('signedOut'), installed: false, version: null,
+                        install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null } } : nativeFacts('signedIn') }]),
                     ...(input.definitionInventory ? [['tool.acpAgentInventory', { ok: true, checkedAt: Date.now(), data: { items: definitionFacts } }]] : [])],
             ) };
             return { jobs: [] };
@@ -2467,6 +2472,37 @@ describe('New Session ACP catalog authority and retained authoring', () => {
                 expect(resumed.simpleProps.modelMode).toBe(model.simpleProps.modelMode);
             }
         } finally { vi.useRealTimers(); await hook.unmount(); pickerBuilds.mockRestore(); }
+    });
+
+    it.each([
+        { made: 'by the Home for this person', by: {}, blocks: false },
+        { made: "through a person's own computer", by: { controller: { machineId: 'host', installationId: 'host-installation' } }, blocks: true },
+        { made: 'for somebody else', by: { custodianAccountId: 'somebody-else' }, blocks: true },
+    ])('lets the start install a missing Agent on a computer made $made: $blocks', async ({ by, blocks }) => {
+        const { managedMachineActionEndpointPathV1 } = await import('@happier-dev/protocol/machines/managed/actionsV1');
+        const { ManagedMachineV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
+        const homeId = 'srv_missing_agent';
+        const managed = ManagedMachineV1Schema.parse({ id: 'cloud-computer', homeId, custodianAccountId: 'catalog-authoring-missing-agent',
+            launch: { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1, name: 'Cloud', choices: {} },
+            enrolledMachineId: 'credential-devbox', allocation: 'bound', bootstrapInstalled: true,
+            resource: { contributionRef: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1, value: {} },
+            creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
+            observation: { availability: 'present', power: 'running', storage: 'retained', observedAt: 1 },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false, ...by });
+        const fixture = await restoreCatalogAuthoringFixture({ name: 'missing-agent', target: bundledTarget, serverIdentityId: homeId,
+            cloudComputerWithoutAgent: { homeId, managedId: managed.id },
+            externalActionRequest: async request => request.pathname === managedMachineActionEndpointPathV1('machines.managed.list')
+                ? Response.json({ machines: [managed] }) : null });
+        const hook = await renderHook(() => useNewSessionScreenModel({ draftId: fixture.draftId }));
+        try {
+            await vi.waitFor(() => {
+                const model = hook.getCurrent();
+                if (model.variant !== 'simple') throw new Error('Expected the compact launcher');
+                expect(model.simpleProps.canCreate).toBe(!blocks);
+                if (blocks) expect(model.simpleProps.connectionStatus?.action?.label).toBe(t('machineAgents.setUp'));
+                else expect(model.simpleProps.connectionStatus?.text).toBeFalsy();
+            });
+        } finally { await hook.unmount(); }
     });
 
     it('keeps configured definition status and recovery attached to selection across inventory refresh and reorder', async () => {

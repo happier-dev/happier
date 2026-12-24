@@ -3,6 +3,7 @@ import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/sessions/c
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { Modal } from '@/modal';
+import { t } from '@/text';
 import { describeInlineMachineAgentStartRefusal, presentMachineAgentStartRefusal } from './presentMachineAgentStartRefusal';
 
 vi.mock('@/modal', async () => {
@@ -22,6 +23,17 @@ describe('presentMachineAgentStartRefusal', () => {
         expect(buttons.some(button => typeof button.onPress === 'function')).toBe(false);
         expect(presentMachineAgentStartRefusal({ code: 'not_authenticated', ...names, setupTarget: null, openSetup })).toBe(false);
         expect(Modal.alert).toHaveBeenCalledTimes(1);
+    });
+
+    it("says why the installer failed and keeps the message", () => {
+        const refusal = { code: 'agent_cli_not_ready', installFailureCode: 'download_failed', ...names } as const;
+        presentMachineAgentStartRefusal({ ...refusal, setupTarget: null, openSetup: vi.fn() });
+        const body = vi.mocked(Modal.alert).mock.calls[0]?.[1];
+        expect(body).toContain(t('agentInstallJob.downloadBody'));
+        expect(body).toContain(t('machineAgents.draftKept'));
+        expect(describeInlineMachineAgentStartRefusal(refusal)).toContain(t('agentInstallJob.downloadBody'));
+        expect(describeInlineMachineAgentStartRefusal({ ...refusal, installFailureCode: 'agent_cli_update_required' }))
+            .toBe(t('machineAgents.spawnCliNotReady', { agent: 'Claude', machine: 'Guest' }));
     });
 
     it("opens the Machine's Agents, where the Agent can sign in", () => {

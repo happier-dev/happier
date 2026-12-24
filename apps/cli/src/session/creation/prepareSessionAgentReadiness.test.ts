@@ -31,7 +31,8 @@ it.each([true, false])('requires the contributed Agent executable before Session
     },
   });
   if (installed) expect(result).toBeNull();
-  else expect(result).toEqual({ result: { type: 'error', code: 'agent_cli_not_ready', agentId, retryable: false } });
+  else expect(result).toMatchObject({ result: { type: 'error', code: 'agent_cli_not_ready', agentId, retryable: false,
+    failureCause: { errorCode: 'install_unavailable' } } });
 });
 
 it.each(['inventory', 'acquire', 'status'] as const)(

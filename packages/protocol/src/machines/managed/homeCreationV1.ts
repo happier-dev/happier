@@ -20,6 +20,18 @@ export function isHomeManagedPreset(preset: Pick<ManagedMachinePresetV1, 'owner'
 }
 
 /**
+ * Whether the Home made this computer for this Account. Such a record names no computer that controls it. The person's
+ * choice of Agent and cloud computer is the consent to install the Agent there; every other computer keeps asking.
+ */
+export function isHomeMadeMachineOfAccount(machine: Pick<ManagedMachineReadSnapshotV1,
+  'homeId' | 'enrolledMachineId' | 'controller' | 'custodianAccountId' | 'enrollmentAccountId'>, input: Readonly<{
+    homeId: string; enrolledMachineId: string; accountId: string;
+  }>): boolean {
+  return machine.homeId === input.homeId && machine.enrolledMachineId === input.enrolledMachineId && !machine.controller
+    && machine.custodianAccountId === input.accountId && (machine.enrollmentAccountId ?? input.accountId) === input.accountId;
+}
+
+/**
  * Its creation was cancelled or its Delete accepted: nothing continues it, and Home spends its request with it.
  * While the Home still works on it, a provider that made nothing hands over to the next one, so that isn't the end.
  */

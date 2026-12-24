@@ -20,12 +20,14 @@ export type AgentSessionStartBlockLine = Readonly<{
  */
 export function resolveAgentSessionStartBlockLine(params: Readonly<{
     agent: MachineAgent | null;
+    /** The start installs a missing agent itself (see `useStartInstallsAgent`). */
+    startInstallsAgent?: boolean;
     machineName: string;
     /** Omitted while the consumer's setup destination is unresolved; the action stays visible but disabled. */
     onSetUp?: (agent: MachineAgent) => void;
     connectedServicesRecoveryAction?: SessionInstrumentStripLineAction | null;
 }>): AgentSessionStartBlockLine | null {
-    const block = resolveAgentSessionStartBlock(params.agent);
+    const block = resolveAgentSessionStartBlock(params.agent, params.startInstallsAgent);
     const agent = params.agent;
     if (!block || !agent) return null;
     const setUp: SessionInstrumentStripLineAction = {

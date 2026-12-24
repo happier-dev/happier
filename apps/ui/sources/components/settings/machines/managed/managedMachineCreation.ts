@@ -54,7 +54,8 @@ export type ManagedMachineCreationProgress =
         operationAddress: NonNullable<Extract<SessionSpawnNewResultV1, { type: 'pending' }>['operation']>;
         operation?: ActionOperationSnapshotV1; operationObservation?: ActionOperationObservation }>
     | KeepsEdits & Readonly<{ kind: 'acquiring'; /** The person cancelled; the work is being stopped where it runs. */ stopping?: true; managedId?: string; operation?: ActionOperationSnapshotV1; operationObservation?: ActionOperationObservation }>
-    | Readonly<{ kind: 'enrollment_pending'; managedId: string }>
+    | Readonly<{ kind: 'enrollment_pending'; managedId: string;
+        /** The computer signed in; it now sets itself up and installs the Agent. */ joined?: true }>
     | Readonly<{ kind: 'setup_pending'; managedId: string; machineId: string; state: 'pending' | 'running';
         machineSetup: NonNullable<ManagedMachineReadSnapshotV1['machineSetup']>; operation?: ActionOperationSnapshotV1 }>
     | Readonly<{ kind: 'ready'; managedId: string; machineId: string }>
@@ -550,6 +551,8 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
     // The Home makes this one itself and the computer starts the Session, so this app only follows the row.
     if (machine.homeCreation?.pending && !deletes) {
         const { id } = machine;
+        const following = (row: ManagedMachineReadSnapshotV1): ManagedMachineCreationProgress =>
+            ({ kind: 'enrollment_pending', managedId: id, ...(row.enrolledMachineId ? { joined: true } : {}) });
         let changed = () => {};
         const unsubscribe = subscribeHomeAccountChange(event => {
             if (event.managedMachineChangedIds ? event.managedMachineChangedIds.includes(id) : event.managedMachineInventoryAffect !== false) changed();
@@ -560,11 +563,14 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
             while (machine.homeCreation?.pending && !isManagedMachineCreationEnded(machine)) {
                 // Listening starts before the read, so a change between the two is not missed.
                 const next = new Promise<void>(resolve => { changed = resolve; });
-                input.onProgress({ kind: 'enrollment_pending', managedId: id });
+                input.onProgress(following(machine));
                 machine = await read();
                 if (!current()) return fail('continuation_retired');
                 if (!machine) return unread(readFailureCode, readFailure);
-                if (machine.homeCreation?.pending && !isManagedMachineCreationEnded(machine)) await next;
+                if (machine.homeCreation?.pending && !isManagedMachineCreationEnded(machine)) {
+                    input.onProgress(following(machine));
+                    await next;
+                }
                 if (!current()) return fail('continuation_retired');
             }
         } finally {

@@ -349,6 +349,7 @@ type AgentLaunchRefusal = Readonly<{
     code: MachineAgentStartRefusalCode;
     agentId: string;
     failureCause?: SessionSpawnLaunchErrorV1['failureCause'];
+    installFailureCode?: string;
 }>;
 
 type NewSessionLaunchFailure = Readonly<{ scopeKey: string }> & (
@@ -2940,13 +2941,14 @@ export function useCreateNewSession(params: Readonly<{
                     }
                     const refusedAgentId = 'agentId' in spawnFailure ? spawnFailure.agentId : null;
                     const agentFailureCause = 'launchError' in spawnFailure ? spawnFailure.launchError?.failureCause : undefined;
+                    const installFailureCode = 'failureCause' in spawnFailure ? spawnFailure.failureCause?.errorCode : undefined;
                     if (embeddedHost?.kind === 'sideChat' && refusedAgentId && selectedMachineId
                         && isMachineAgentStartRefusalCode(spawnFailure.code)) {
                         const scopeKey = buildLaunchErrorScopeKey(current, resolvedTargetServerId, 'agent');
                         if (isLaunchScopeStillActive()
                             && scopeKey === buildLaunchErrorScopeKey(latestParamsRef.current, undefined, 'agent')) {
                             setLaunchFailure({ kind: 'agent', refusal: {
-                                code: spawnFailure.code, agentId: refusedAgentId, failureCause: agentFailureCause,
+                                code: spawnFailure.code, agentId: refusedAgentId, failureCause: agentFailureCause, installFailureCode,
                             }, scopeKey });
                         }
                         current.setIsCreating(false);
@@ -2958,6 +2960,7 @@ export function useCreateNewSession(params: Readonly<{
                         && presentMachineAgentStartRefusal({
                             code: spawnFailure.code,
                             failureCause: agentFailureCause,
+                            installFailureCode,
                             agentId: refusedAgentId,
                             agentTitle: resolveAgentCatalogProjection(refusedAgentId, { enabledAgentIds: [] }).title,
                             machineName: current.selectedMachine ? getMachineSentenceName(current.selectedMachine) : selectedMachineId,

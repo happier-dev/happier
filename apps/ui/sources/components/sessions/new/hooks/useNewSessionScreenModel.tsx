@@ -402,6 +402,7 @@ import {
     settlePersistedMaterializedTemporaryComputerSession,
 } from '@/components/sessions/new/navigation/settleMaterializedTemporaryComputerSession';
 import { resolveAgentSessionStartBlockLine } from '@/components/machines/agents/agentSessionStartBlockLine';
+import { useStartInstallsAgent } from '@/components/machines/agents/useStartInstallsAgent';
 import { describeInlineMachineAgentStartRefusal } from '@/components/machines/agents/presentMachineAgentStartRefusal';
 import { getMachineSentenceName, readMachineNameBesideOwner } from '@/utils/sessions/machineDisplayNames';
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
@@ -5082,16 +5083,18 @@ export function useNewSessionScreenModel(input?: Readonly<{
     // canonical state. Picker eligibility deliberately permits signed-out executables.
     const requiresLocalAgent = !cloudSelected || cloudUi?.readiness.kind === 'native';
     const composerMachineName = selectedMachineSentenceName ?? getMachineSentenceName(selectedMachine);
+    const startInstallsAgent = useStartInstallsAgent({ agent: requiresLocalAgent ? selectedCredentialMachineAgent ?? null : null,
+        machine: selectedMachine ?? null, serverId: targetServerId, accountId: temporaryComputerTargetScope?.accountId ?? null });
     const agentStartBlock = React.useMemo(() => requiresLocalAgent && selectedMachineId ? resolveAgentSessionStartBlockLine({
-        agent: selectedCredentialMachineAgent ?? null,
+        agent: selectedCredentialMachineAgent ?? null, startInstallsAgent,
         machineName: composerMachineName,
         onSetUp: targetServerId === null ? undefined : (agent) => showAgentSetupSheet({ agent, serverId: targetServerId, machineId: selectedMachineId, machineName: composerMachineName }),
         connectedServicesRecoveryAction,
-    }) : null, [requiresLocalAgent, selectedMachineId, selectedCredentialMachineAgent, composerMachineName, targetServerId, connectedServicesRecoveryAction]);
+    }) : null, [requiresLocalAgent, selectedMachineId, selectedCredentialMachineAgent, startInstallsAgent, composerMachineName, targetServerId, connectedServicesRecoveryAction]);
     const agentLaunchBlockedReason = resolveAgentLaunchBlockedReasonForNewSession({
         backendTarget, selectedBackendEntry, projectionPhase: daemonMergedProjection.phase,
         acpCatalog: acpCatalog?.catalog ?? null, agentLabel, selectedCredentialMachineAgent,
-        machineAgentsStatus: machineAgents.status, machineAgentsFailure: machineAgents.failure, agentStartBlock,
+        machineAgentsStatus: machineAgents.status, machineAgentsFailure: machineAgents.failure, agentStartBlock, startInstallsAgent,
         requiresLocalAgent,
         resolvedHostAgentTargetKey: creationProfile?.modelCatalog ? creationProfile.agentTargetKey : null,
     });
@@ -5347,6 +5350,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 ? { text: describeInlineMachineAgentStartRefusal({
                     code: agentLaunchRefusal.code,
                     failureCause: agentLaunchRefusal.failureCause,
+                    installFailureCode: agentLaunchRefusal.installFailureCode,
                     agentTitle: resolveAgentCatalogProjection(agentLaunchRefusal.agentId, { enabledAgentIds: [] }).title,
                     machineName: composerMachineName,
                     requesterMachine: requesterDisclosure,

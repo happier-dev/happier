@@ -164,6 +164,12 @@ describe('a one-off creation above the composer (owner ruling 2026-12-05)', () =
       ['create', 'succeeded'],
       ['install', 'running'],
     ]);
+    // Once it joined, the computer sets itself up and installs the Agent.
+    expect(stepStates(presentNewSessionManagedRun(draft({ selection: selectionFor(),
+      progress: { kind: 'enrollment_pending', managedId: row.id, joined: true } })))?.slice(1, 3)).toEqual([
+      ['install', 'succeeded'],
+      ['setup', 'running'],
+    ]);
   });
 
   it('says that the original is sent and the edits stay a draft, while it runs and beside its Retry', () => {
