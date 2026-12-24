@@ -50,12 +50,12 @@ export function decodePostgresqlSetupV1(native: PostgresqlNativeResult): Postgre
 
 /** The same native facts bind a statistics interval on direct and provider transports. */
 export function postgresqlStatsExecutionOptions(setup: PostgresqlSetupFactsV1, input: DatabaseStatsOperationInputV1,
-    nativeBackendPid?: number): PostgresqlExecutionOptions {
+    transport: Readonly<{ holdsSession?: true }> = {}): PostgresqlExecutionOptions {
     const databaseIdentity = JSON.stringify({ database: setup.database, databaseOid: setup.databaseOid,
         serverAddress: setup.serverAddress, serverPort: setup.serverPort, engineStartedAt: setup.engineStartedAt });
     return { stats: {
         database: setup.database, pgStatStatements: setup.pgStatStatements, serverVersion: setup.serverVersion,
-        ...(nativeBackendPid == null ? {} : { nativeBackendPid }),
+        ...transport,
         intervalBasis: { databaseIdentity, engineStartedAt: setup.engineStartedAt,
             bindingKey: JSON.stringify({ target: input.target, databaseIdentity, currentUser: setup.currentUser }),
             selectionKey: JSON.stringify(input.request) },

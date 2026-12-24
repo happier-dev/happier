@@ -67,16 +67,13 @@ export async function readPostgresqlIndexAdvice(
     const unavailable = (reason: DatabaseStatsReasonV1) =>
         statsOperationResultV1('postgresql', request, { status: 'unavailable', reason }, [], stats);
 
-    if (stats.nativeBackendPid === undefined) return unavailable('unsupported_transport');
+    if (!stats.holdsSession) return unavailable('unsupported_transport');
     if (stats.serverVersion !== undefined && Number(stats.serverVersion) < 160000) return unavailable('unsupported_engine');
     const run = (text: string, values: string[] = []) => query({ text: postgresqlWorkbenchReadSql(text), values });
-    const [[backendPid, extensionSchema] = []] = (await run(`SELECT pg_catalog.pg_backend_pid()::text,
+    const [[extensionSchema] = []] = (await run(`SELECT
         (SELECT n.nspname FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) e.extnamespace
             WHERE e.extname OPERATOR(pg_catalog.=) 'hypopg'),
         pg_catalog.set_config('search_path','pg_catalog, pg_temp',true)`)).rows;
-    // Compare BackendKeyData with the server executing this transaction. A pooler
-    // that substitutes its own cancellation key does not give us a disposable backend.
-    if (backendPid !== String(stats.nativeBackendPid)) return unavailable('unsupported_transport');
     if (!extensionSchema) {
         const result = unavailable('hypopg_missing');
         if (result.ok && result.operation === 'stats.read' && result.observation.status === 'unavailable') {

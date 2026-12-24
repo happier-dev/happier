@@ -46,7 +46,8 @@ export interface PostgresqlCompiledStatement {
 export type PostgresqlQuery = (statement: PostgresqlCompiledStatement) => Promise<PostgresqlNativeResult>;
 export type PostgresqlExecutionOptions = Readonly<{
     stats?: DatabaseStatsExecutionContextV1 & PostgresqlStatsCompilationV1 & Readonly<{
-        nativeBackendPid?: number;
+        /** One session runs the whole operation. A transport that sends each statement on its own leaves this out. */
+        holdsSession?: true;
         serverVersion?: string;
     }>;
 }>;

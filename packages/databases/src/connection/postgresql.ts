@@ -96,9 +96,6 @@ export async function openPostgresqlConnection(connectionString: string, signal?
         standardStrings = false;
         return connectClient(uri);
     });
-    // pg stores the PID supplied in PostgreSQL's BackendKeyData startup message.
-    // The driver does not expose it in @types/pg.
-    const backendKey = client as Client & { readonly processID?: number };
     let closed = false;
     let closing: Promise<void> | undefined;
     let activeQuery: Query<Array<string | null>, PostgresqlCompiledStatement['values']> | undefined;
@@ -227,7 +224,7 @@ export async function openPostgresqlConnection(connectionString: string, signal?
                 return query(statement, statement.resultFields ? undefined : maxRows);
             };
             if (input.operation === 'stats.read') {
-                executionOptions = postgresqlStatsExecutionOptions(await loadSetup(queryOperation), input, backendKey.processID ?? undefined);
+                executionOptions = postgresqlStatsExecutionOptions(await loadSetup(queryOperation), input, { holdsSession: true });
             }
             const result = await executePostgresqlOperation(input, queryOperation, executionOptions);
             operationSignal?.throwIfAborted();
@@ -270,7 +267,8 @@ export async function openPostgresqlConnection(connectionString: string, signal?
             return { ok: false, status: 'failed', code: failureCause.source === 'engine' ? 'database_engine_error' : 'database_transport_error', cause: failureCause };
         } finally {
             operationSignal?.removeEventListener('abort', onAbort);
-            // HypoPG state is backend-local and can survive transaction rollback.
+            // HypoPG state is backend-local and can survive transaction rollback. Closing inside the transaction also
+            // makes a pooler discard that backend.
             if (indexAdvice && (transaction || operationSignal?.aborted)) {
                 await close().catch(() => {});
             } else {
