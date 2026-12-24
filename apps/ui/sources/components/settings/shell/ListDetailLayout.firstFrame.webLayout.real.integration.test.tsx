@@ -55,3 +55,36 @@ it.each([
         host.remove();
     }
 });
+
+it('keeps the detail at its readable width when the host narrows before the panes are measured again', async () => {
+    installWebLayoutBridge();
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const viewport = { width: 1104, height: 720 };
+    try {
+        await act(async () => root.render(
+            <div data-testid="host" style={{ display: 'flex', width: 1104, height: 600 }}>
+                <HappierListDetailLayout
+                    testID="layout"
+                    list={<span>Tables</span>}
+                    detail={<h1>Rows</h1>}
+                    detailTestID="detail"
+                    minListWidth={232}
+                    minDetailWidth={360}
+                    preferredListRatio={0.24}
+                />
+            </div>,
+        ));
+        await measureWebLayout(host, { viewport, settle: (replay) => act(replay) });
+        // Another pane takes the room: the browser lays this frame out before the observer has answered.
+        host.querySelector<HTMLElement>('[data-testid=host]')!.style.width = '420px';
+        const narrowed = await measureWebLayout(host, { viewport });
+        expect(narrowed.rect('detail').width).toBe(360);
+        const settled = await measureWebLayout(host, { viewport, settle: (replay) => act(replay) });
+        expect(settled.rect('detail').width).toBe(420);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});

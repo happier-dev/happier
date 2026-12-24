@@ -179,7 +179,9 @@ export function HappierListDetailLayout({
           aria-hidden={!detailVisible || undefined}
           accessibilityElementsHidden={!detailVisible}
           importantForAccessibility={detailVisible ? 'auto' : 'no-hide-descendants'}
-          style={[fillStyle, detailStyle, { flex: split ? 1 - split.listRatio : 1 }, !detailVisible && hiddenStyle]}
+          // The browser lays out a narrower host before the panes are measured again. The list gives way then: a detail
+          // squeezed below its minimum would wrap and move its rows under the pointer.
+          style={[fillStyle, detailStyle, split ? { flex: 1 - split.listRatio, minWidth: minDetailWidth } : { flex: 1 }, !detailVisible && hiddenStyle]}
         >
           <HappierCollectionDetailWidthContext.Provider value={layout?.mode === 'split' ? layout.detailWidthPx : null}><HappierPageBarFrameProvider>
             {idle ? idleDetail : detail}
