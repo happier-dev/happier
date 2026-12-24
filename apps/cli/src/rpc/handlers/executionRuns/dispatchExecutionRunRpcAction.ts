@@ -341,7 +341,7 @@ function readRunRequestAttribution(
 /** The owner's own request, unless something limits it, may do in the Session whatever the Session's mode allows once the Run reports back. */
 function readRunRequestAuthority(
   requestedBy: ExecutionRunRequestedBy,
-  caller: ExecutionRunCallerLimits | undefined,
+  caller: RpcActionExecutorContext | undefined,
   admitted: SessionInputCausalPermissionAuthorityV1 | undefined,
 ): Readonly<{ causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1 }> {
   if (admitted) return { causalPermissionAuthority: admitted };

@@ -45,7 +45,7 @@ export function createAutomationStoredContentReader(encryption: AvailableAutomat
     open: async (serialized: string, kind: AutomationStoredContentKind) => {
       const envelope = parseAutomationStoredEnvelope(serialized);
       // What a check on the Home found is the Home's own public status, on an encrypted Account too.
-      return (kind === 'automation_trigger_evidence' ? readPublicHomeMonitorOccurrenceEvidenceV1(envelope) : null)
+      return (envelope && kind === 'automation_trigger_evidence' ? readPublicHomeMonitorOccurrenceEvidenceV1(envelope) : null)
         ?? await openEnvelope(envelope, kind);
     },
     async openLegacyTemplate(serialized: string) {

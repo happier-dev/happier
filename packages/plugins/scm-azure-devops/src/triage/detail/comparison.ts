@@ -12,7 +12,6 @@ import { AZURE_CHANGES_PAGE_SIZE_V1, readAzureIterationChangesPage, type AzureDe
 
 const FULL_COMMIT = /^[a-f0-9]{40}$/;
 
-type ComparisonPage = Extract<AzureIterationChangesResultV1, { kind: 'changedFiles' }>;
 type Revision = Readonly<{ baseOid: string; headOid: string }>;
 
 /** The comparison a Review of this pull request captures, or null while Azure DevOps names no exact commits. */
@@ -87,10 +86,10 @@ export async function readAzureComparison(input: Readonly<{
     position = page.value.next;
   }
 
-  const rows = files.map((file): ComparisonPage['rows'][number] => ({
+  const rows = files.map((file) => ({
     path: file.path, status: comparisonStatus(file.changeType), diffAvailable: false,
-    evidence: { state: 'unavailable', reason: 'provider_patch_missing' },
-    ...(file.truncated ? { truncated: true } : {}),
+    evidence: { state: 'unavailable' as const, reason: 'provider_patch_missing' },
+    ...(file.truncated ? { truncated: true as const } : {}),
   }));
   return fitActionResultSequenceV1(rows, (included, omittedByEnvelope) => {
     const missing = omitted + omittedByEnvelope;

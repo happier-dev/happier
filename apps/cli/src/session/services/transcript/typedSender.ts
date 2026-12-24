@@ -34,7 +34,7 @@ export function isSentByAnotherPerson(inputAdmissionReceipt: unknown, ownAccount
 type StoredInput = Readonly<{
   localId?: string | null;
   meta?: unknown;
-  inputAdmissionReceipt: unknown;
+  inputAdmissionReceipt?: unknown;
   actionRequestAttributionV1?: ActionRequestAttributionV1;
 }>;
 

@@ -24,7 +24,7 @@ export async function withdrawFirewallPermitForHost(input: Readonly<{
     try {
         const setup = input.captureNativeSetup?.();
         const settle = setup?.settleCaddyFirewall;
-        if (!settle || await setup.isFirewallOn?.() === false || await input.isNeeded?.() === false) return;
+        if (!settle || await setup.isFirewallOn?.() === false || await input.isNeeded?.() === false) return undefined;
         const desired = await setup.readDesired();
         if (desired.status !== 'ready') return unavailable('required_fact_unavailable');
         const { machineId, installationId, operationId, signal, privateWorkloadBindings, runNative } = input;
@@ -34,6 +34,7 @@ export async function withdrawFirewallPermitForHost(input: Readonly<{
                 caddyObservation: { privateNetworks: [...setup.readPrivateNetworks?.() ?? []] },
                 ...(privateWorkloadBindings ? { privateWorkloadBindings } : {}),
                 elevation: { ...setup.elevation, installationId, ...resolveMachineEffectCli() } }));
+        return undefined;
     } catch (error) {
         logger.warnLocalFile('[Deployment] Firewall still lets a removed address through',
             projectActionFailureCauseV1(error, 'deployment.firewall.withdraw', { allowUnknownErrorCode: false }));
