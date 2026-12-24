@@ -174,7 +174,7 @@ it('keeps the files of a computer that went quiet by itself, with no wake but it
         expect(await lease(id), said()).toMatchObject({ status: 'hibernated' });
         const held = await lease(id);
         const charged = await db.sandboxCreditEntry.count();
-        const { deleteAt } = readManagedAdmissionState((await row(id)).admittedInput).hostedLifecycle!;
+        const deleteAt = readManagedAdmissionState((await row(id)).admittedInput).hostedLifecycle!.deleteAt!;
         expect(Math.round((deleteAt - Date.now()) / day)).toBe(30);
 
         const resumes = () => web.calls.filter(call => call.endsWith('/resume')).length;
@@ -242,7 +242,7 @@ it.each(['answers 503', 'says it is still there'])('goes on deleting a computer 
         await power(id, 'stop');
         await vi.waitFor(async () => { expect(await lease(id)).toMatchObject({ status: 'hibernated' }); }, { timeout: 20_000 });
         await worker.settled();
-        const { deleteAt } = readManagedAdmissionState((await row(id)).admittedInput).hostedLifecycle!;
+        const deleteAt = readManagedAdmissionState((await row(id)).admittedInput).hostedLifecycle!.deleteAt!;
         const [kept] = [...web.sandboxes];
         const asked: number[] = [];
         net.answer = (_path, init) => {
