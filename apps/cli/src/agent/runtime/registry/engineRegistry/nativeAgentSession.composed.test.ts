@@ -7192,6 +7192,9 @@ describe('native Agent session host adapter', () => {
         expect(runtime.canSteerPrompt?.({ localId: 'person-input', actionRequestAttributionV1: { requestRef: 'person-input',
             requester: { serverId: 'home', accountId: 'person' }, persona: { serverId: 'home', sessionId: 'session-start-input' }, origin: null },
         })).toBe(false);
+        expect(runtime.canSteerPrompt?.({ localId: 'visitor-input', actionRequestAttributionV1: { requestRef: 'visitor-input', requester: null,
+            fromAnotherPerson: true, persona: { serverId: 'home', sessionId: 'session-start-input' }, origin: null },
+        })).toBe(false);
         subscription.dispose();
         await runtime.resetOrDisposeRuntime('runtime_recovery');
     });

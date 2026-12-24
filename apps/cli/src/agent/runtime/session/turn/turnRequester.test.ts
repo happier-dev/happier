@@ -30,6 +30,8 @@ function openSession(readLastTypedSender: () => Promise<StoredSender | null> = a
       return this.turnOf(batch!.message);
     },
     goesOnFor: state.turnRequester.limit,
+    resolve: state.turnRequester.resolve,
+    batch: () => state.messageQueue.waitForMessagesAndGetAsString(),
     async turnOf(prompt: PermissionModeQueuedPrompt): Promise<string> {
       return (await state.turnRequester.resolve(prompt))?.requester?.accountId ?? 'the Session\u2019s own Account';
     } };
@@ -148,4 +150,26 @@ it('leaves the continuation of a stopped turn with the person it goes on for', a
   expect(await session.next()).toBe('the Session\u2019s own Account');
   // The owner typed nothing: what comes after still has the guest's limits.
   expect(await session.next()).toBe('guest');
+});
+
+it('gives another person without an Account a guest\u2019s place, whatever their message says about itself', async () => {
+  const session = openSession();
+  // Home's receipt names the Account an Embed's visitor sends through, so only its own fact tells them apart.
+  const visitor = (localId: string): ActionRequestAttributionV1 => ({ ...askedBy('owner', localId), requester: null, fromAnotherPerson: true });
+  const visits = (localId: string, message: Partial<UserMessage> = {}) => session.send(localId, { actionRequestAttributionV1: visitor(localId), meta: {},
+    inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'owner', sessionRelationship: 'owner', sentByAnotherPerson: true }, ...message });
+  const turn = async (prompt: PermissionModeQueuedPrompt) => (await session.resolve(prompt))?.fromAnotherPerson === true;
+  const ownerRun: PermissionModeQueuedPrompt = { text: '', localId: 'owner-run', hostContextOnly: {} as never, actionRequestAttributionV1: askedBy('owner', 'owner-run') };
+  session.typed('owner', 'owner-message');
+  await session.next();
+  visits('visitor-message', { meta: { happierProvenanceV1: fromHost } as never });
+  expect(await turn((await session.batch())!.message)).toBe(true);
+  expect(await turn(ownerRun)).toBe(true);
+  session.typed('owner', 'owner-again');
+  expect(await session.next()).toBe('owner');
+  expect(await turn(ownerRun)).toBe(false);
+  // Their Agent's own message, such as the first of a Session it started, names them the same way.
+  session.send('visitor-agent', { actionRequestAttributionV1: visitor('visitor-agent'), meta: { happierProvenanceV1: fromHost } as never });
+  expect(await turn((await session.batch())!.message)).toBe(true);
+  expect(await turn({ text: '', localId: 'follow-wake', hostContextOnly: {} as never })).toBe(true);
 });

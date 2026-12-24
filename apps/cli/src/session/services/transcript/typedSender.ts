@@ -1,6 +1,7 @@
-import { deriveSessionInputActionRequestAttributionV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { deriveSessionInputActionRequestAttributionV1, isFromAnotherPersonV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { FILE_REVIEW_NOTE_KIND } from '@happier-dev/protocol/messages/structured/fileReviewNoteV1';
-import { readSessionInputAuthority, readSessionMessageProvenance, SESSION_MESSAGE_PROVENANCE_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { readSessionInputAuthority, readSessionMessageProvenance, SESSION_MESSAGE_PROVENANCE_META_KEY,
+  SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { deriveSessionMessageAuthorAccountIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 
@@ -23,6 +24,13 @@ function readRecordProperty(value: unknown, key: string): unknown {
   return value && typeof value === 'object' && Object.hasOwn(value, key) ? (value as Readonly<Record<string, unknown>>)[key] : undefined;
 }
 
+/** Whether Home's receipt proves another person's own message: a collaborator's, or an Embed visitor's who has no Account. */
+export function isSentByAnotherPerson(inputAdmissionReceipt: unknown, ownAccountId: string | null): boolean {
+  if (SessionInputAdmissionReceiptV1Schema.safeParse(inputAdmissionReceipt).data?.sentByAnotherPerson) return true;
+  const author = deriveSessionMessageAuthorAccountIdV1({ messageRole: 'user', inputAdmissionReceipt });
+  return author !== null && author !== ownAccountId;
+}
+
 type StoredInput = Readonly<{
   localId?: string | null;
   meta?: unknown;
@@ -36,10 +44,9 @@ type StoredInput = Readonly<{
  */
 export function readTypedSender(input: StoredInput, ownAccountId: string | null): TypedSender | null {
   const attribution = input.actionRequestAttributionV1;
-  const other = attribution?.requester && attribution.requester.accountId !== ownAccountId ? attribution : null;
+  const other = attribution && isFromAnotherPersonV1(attribution, ownAccountId) ? attribution : null;
   // Home's receipt proves another person's own message; what that message says about itself can't undo it.
-  const author = deriveSessionMessageAuthorAccountIdV1({ messageRole: 'user', inputAdmissionReceipt: input.inputAdmissionReceipt });
-  if (other && author && author !== ownAccountId) return { person: other };
+  if (other && isSentByAnotherPerson(input.inputAdmissionReceipt, ownAccountId)) return { person: other };
   if (isContinuationLocalId(input.localId)) return null;
   const participant = readRecordProperty(readRecordProperty(input.meta, 'happier'), 'kind');
   if (participant === 'participant_message.v1' || participant === FILE_REVIEW_NOTE_KIND) return null;
@@ -54,7 +61,7 @@ export function readTypedSender(input: StoredInput, ownAccountId: string | null)
 
 /** Another person for whom an Agent sent a message nobody typed. The owner's Agents don't take a guest's work over; only typing does. */
 export function readRelayedSender({ actionRequestAttributionV1: attribution }: StoredInput, ownAccountId: string | null): ActionRequestAttributionV1 | undefined {
-  return attribution?.requester && attribution.requester.accountId !== ownAccountId ? attribution : undefined;
+  return isFromAnotherPersonV1(attribution, ownAccountId) ? attribution : undefined;
 }
 
 /** A typed message, or the continuation of a stopped turn: whose turn it starts is already settled. */
@@ -80,8 +87,7 @@ export async function readLastStoredTypedSender(params: SessionStoredContentCryp
       let meta: unknown;
       try { meta = readRecordProperty(openSessionMessageContent({ ...params, content: row.content }), 'meta'); }
       catch { meta = undefined; }
-      const author = deriveSessionMessageAuthorAccountIdV1({ messageRole: row.messageRole, inputAdmissionReceipt: row.inputAdmissionReceipt });
-      const serverId = author && author !== ownAccountId ? await params.readServerIdentityId() : null;
+      const serverId = isSentByAnotherPerson(row.inputAdmissionReceipt, ownAccountId) ? await params.readServerIdentityId() : null;
       const persona = serverId ? { serverId, sessionId } : null;
       const input = { localId: row.localId, meta, inputAdmissionReceipt: row.inputAdmissionReceipt,
         actionRequestAttributionV1: deriveSessionInputActionRequestAttributionV1({ requestRef: row.localId ?? null, persona,

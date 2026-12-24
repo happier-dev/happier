@@ -33,6 +33,19 @@ Send includes answering Agent questions. The grant owner also admits the exact
 `session.user_action.answer` id independently; that id never grants
 `session.message.send`, and a child cannot widen its parent's Actions.
 
+A visitor sends with a child of the owner's token, but is another person. When Home admits a message
+that arrives with such a child, its receipt says so (`sentByAnotherPerson`), whatever the message says
+about itself. The turn then names nobody and has at most a collaborator's rights: it doesn't change or
+read what belongs to the owner's Account outside this Session, use the owner's hosting account or commit
+in the owner's name. The same holds for turns the Agent starts afterwards by itself, until the owner
+types. The first message of a new chat counts too, when the visitor's Machine passes it on. An Embed
+that names its permission modes gives its visitors those; with Any mode a visitor may choose every mode,
+full access included. The limits above hold in each. Removing the Embed from a key ends its visitors'
+credentials; remove it when no new chat is just starting. A turn that stopped at a usage limit isn't
+continued for a visitor; they send again. The message still shows the owner's Account as its author. The
+owner's other API tokens, also the Embed's own key in the host's backend, speak for the owner. The turn
+rule is in [Session collaboration](session-collaboration.md).
+
 The parent grant controls which Sessions the key holder prepares for Embed. An
 unset target covers all Sessions the Account can access. When it names
 Sessions or Machines, child credentials stay within those targets. For a scoped

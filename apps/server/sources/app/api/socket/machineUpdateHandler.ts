@@ -43,7 +43,7 @@ import { enqueuePendingMessageByAuthenticatedMachine, updatePendingRequestedActi
 import { accessPendingRequesterBootstrap } from '@/app/session/pending/pendingRequesterBootstrap';
 import { listWaitingGuestStarts, refuseGuestStart } from '@/app/session/pending/guestStartRefusal';
 import { SESSION_PENDING_RESET_START_RELEASE_EVENT_V1, PendingResetStartReleaseRequestV1Schema, type PendingResetStartReleaseResponseV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
-import { readSessionAccessAuthenticationFromSocket } from '@/app/session/access/sessionAccessAuthentication';
+import { isEmbedVisitorToken, readSessionAccessAuthenticationFromSocket } from '@/app/session/access/sessionAccessAuthentication';
 import { emitPendingChanged } from '@/app/session/pending/publishPendingMutation';
 import { executeExternalSessionHistoricalImportCommand } from "@/app/session/externalSessionHistoricalImportCommand";
 import type { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
@@ -483,6 +483,8 @@ export function machineUpdateHandler(
                         && (verifiedInvocation.verifiedPresentSessionSpawnFirstInput === true
                             || verifiedInvocation.binding.verifiedPresentSessionInput === true)
                         ? { verifiedSignedSenderAccountId: verifiedInvocation.principal.accountId } : {}),
+                    ...(verifiedInvocation && 'embedConfig' in verifiedInvocation.principal
+                        && isEmbedVisitorToken(verifiedInvocation.principal) ? { sentByAnotherPerson: true } : {}),
                     followSourceApp: { forwardRpcForUser: createServerRpcForwarder({ io: socket.nsp.server }) },
                     sourceAuthentication: readSessionAccessAuthenticationFromSocket(socket),
                     driveReach,

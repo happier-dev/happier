@@ -1039,6 +1039,16 @@ Match unpublished 0.3 Protocol, SDK and requester/receiver sources; no shim,
 feature gate, credential field or wire epoch is introduced.
 
 
+## Messages from an Embed's visitor (unreleased 0.3)
+
+Home adds the optional `sentByAnotherPerson` to the receipt of a message that arrives with an Embed's
+child credential ([Embedded sessions](embed.md#credential-and-authority-ownership)). The receipt is
+closed, as with `followSetByAnotherPerson`: an unpublished 0.3 App or Session process without the field
+can't read such a message, so the process doesn't answer it until it is updated. No other message changes.
+An older Home omits the field. Its visitors' messages, and those it stored earlier, count as the Session
+owner's, as they did before; update the Home for the visitor's limits to apply. 0.2 has no Embeds. No
+client may supply the field: Home builds every receipt itself.
+
 ## Session accepted-workspace failure cause (unreleased 0.3)
 
 An unavailable `projectContextSource` can carry the existing optional

@@ -377,7 +377,7 @@ export class SessionInputPermissionModesDisjointError extends Error {
 export function buildSessionInputAdmissionReceipt(input: (
     | Readonly<{ issuer: "authenticatedAccount"; access: EffectiveSessionAccess; verifiedPresentUser?: true; callerInputConstraints?: CallerInputConstraintsV1; admittedTarget?: SessionInputMachineTargetV1 }>
     | Readonly<{ issuer: "authenticatedMachine"; callerInputConstraints?: CallerInputConstraintsV1; admittedTarget?: SessionInputMachineTargetV1 }>
-    ) & Readonly<{ nextTurnNote?: SessionInputAdmissionReceiptV1['nextTurnNote'] }>,
+    ) & Readonly<{ nextTurnNote?: SessionInputAdmissionReceiptV1['nextTurnNote']; sentByAnotherPerson?: true }>,
 ): SessionInputAdmissionReceiptV1 {
     const models = input.callerInputConstraints?.models ?? null;
     let permissionModes = input.callerInputConstraints?.permissionModes ?? null;
@@ -390,8 +390,9 @@ export function buildSessionInputAdmissionReceipt(input: (
     }
     const constraints = models !== null || permissionModes !== null
         ? { callerInputConstraints: { models, permissionModes } } : {};
+    const sender = input.sentByAnotherPerson ? { sentByAnotherPerson: true } : {};
     if (input.issuer === "authenticatedMachine") {
-        return getReceiptSchema().parse({ v: 1, issuer: input.issuer, ...constraints,
+        return getReceiptSchema().parse({ v: 1, issuer: input.issuer, ...constraints, ...sender,
             ...(input.nextTurnNote ? { nextTurnNote: input.nextTurnNote } : {}),
             ...(input.admittedTarget ? { admittedTarget: input.admittedTarget } : {}) });
     }
@@ -406,6 +407,7 @@ export function buildSessionInputAdmissionReceipt(input: (
             : input.access.level === "admin" ? "sharedAdmin" : "sharedEditor",
         ...(input.verifiedPresentUser ? { verifiedPresentUser: true } : {}),
         ...constraints,
+        ...sender,
         ...(input.nextTurnNote ? { nextTurnNote: input.nextTurnNote } : {}),
         ...(input.admittedTarget ? { admittedTarget: input.admittedTarget } : {}),
     });
@@ -448,7 +450,8 @@ export function isSameSessionInputAdmissionIssuer(
     return existing.issuer === current.issuer
         && existing.nextTurnNote === current.nextTurnNote
         && (existing.issuer === "authenticatedMachine"
-            || current.issuer === "authenticatedAccount" && existing.actorAccountId === current.actorAccountId)
+            || current.issuer === "authenticatedAccount" && existing.actorAccountId === current.actorAccountId
+                && existing.sentByAnotherPerson === current.sentByAnotherPerson)
         && (existing.admittedTarget === undefined ? current.admittedTarget === undefined
             : current.admittedTarget !== undefined
                 && existing.admittedTarget.homeId === current.admittedTarget.homeId

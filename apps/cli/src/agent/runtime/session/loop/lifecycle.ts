@@ -1,4 +1,4 @@
-import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { isFromAnotherPersonV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { applySessionLifecycleExit, writeSessionOwnerRuntimeFacts, type PublishSessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
@@ -413,8 +413,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       },
       sendTurnPrompt: (prompt, meta) => {
         if (meta?.localId && meta.actionRequestAttributionV1) {
-          const { requester } = meta.actionRequestAttributionV1;
-          if (requester && requester.accountId !== ownAccountId) latestOtherPerson = meta.actionRequestAttributionV1;
+          if (isFromAnotherPersonV1(meta.actionRequestAttributionV1, ownAccountId)) latestOtherPerson = meta.actionRequestAttributionV1;
           requestAttributionByInputLocalId.set(meta.localId, meta.actionRequestAttributionV1);
         }
         const starterDepth = params.session.getWorkDepth?.();
@@ -987,8 +986,10 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         const previous = state.actionRequestAttributionV1;
         const either = requester ?? previous;
         // A turn several people worked on has no single requester.
-        state.actionRequestAttributionV1 = state.hasAcceptedInput && either && requester?.requester?.accountId !== previous?.requester?.accountId
-          ? withoutKnownPerson(either, event.delivery.turnId) : requester;
+        const fromAnotherPerson = requester?.fromAnotherPerson ?? previous?.fromAnotherPerson;
+        state.actionRequestAttributionV1 = state.hasAcceptedInput && either && (requester?.requester?.accountId !== previous?.requester?.accountId
+          || requester?.fromAnotherPerson !== previous?.fromAnotherPerson)
+          ? withoutKnownPerson({ ...either, ...(fromAnotherPerson ? { fromAnotherPerson } : {}) }, event.delivery.turnId) : requester;
         state.hasAcceptedInput = true;
       }
     }

@@ -286,8 +286,9 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       return true;
     }
     opts.setCurrentPermissionMode(resolvedMode.currentPermissionMode);
-    // They stay with the Session, so a collaborator, a limited credential or another Session can't set them.
-    if (receipt.success && receipt.data.sessionRelationship === 'owner' && !message.callerInputConstraints
+    // They stay with the Session, so another person, a limited credential or another Session can't set them.
+    if (receipt.success && receipt.data.sessionRelationship === 'owner' && !receipt.data.sentByAnotherPerson
+      && !message.callerInputConstraints
       && !readSessionInputAuthority(message.meta, 'stored')?.sourceSession) {
       opts.onSessionChoices?.(readSessionMessageChoices(message.meta));
     }

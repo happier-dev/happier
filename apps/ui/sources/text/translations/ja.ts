@@ -11132,7 +11132,7 @@ localTailscale: {
           unauthorized: 'このセッションに送信する権限がありません。',
           steerAccessRequired: 'メッセージを送信できません。セッションの所有者に「指示可」の権限をリクエストしてください。',
           modelNotGranted: '選択したモデルは許可されていません。',
-          permissionModeNotGranted: '選択した権限モードは許可されていません。',
+          permissionModeNotGranted: 'メッセージは送信されませんでした。このセッションは、ここでは使用できない権限モードで動作しています。別のモードを選べる場合は選択するか、セッションの所有者に連絡してください。',
           targetUnavailable: '選択したエージェント会話は利用できなくなりました。何も送信されていません。',
           targetUpdateRequired: 'エージェント会話への送信には、更新された Home とマシンが必要です。何も送信されていません。',
           cancelled: '送信は受け付けられる前にキャンセルされました。',

@@ -9169,7 +9169,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                     unauthorized: '你沒有向此工作階段傳送訊息的權限。',
                     steerAccessRequired: '你無法傳送訊息。請向工作階段擁有者申請「可指揮」權限。',
                     modelNotGranted: '不允許使用所選模型。',
-                    permissionModeNotGranted: '不允許使用所選權限模式。',
+                    permissionModeNotGranted: '訊息未傳送。此工作階段正以您在此處無法使用的權限模式執行。如果有其他模式可選，請選擇其他模式，或聯絡工作階段擁有者。',
                     targetUnavailable: '所選代理對話已無法使用。未傳送任何內容。',
                     targetUpdateRequired: '向代理對話傳送訊息需要更新 Home 與機器。未傳送任何內容。',
                     cancelled: '傳送在被接受前已取消。',

@@ -73,6 +73,11 @@ export function deriveActionRequestActorV1(context: ActionExecutorContext, actio
   }, actionId);
 }
 
+/** Whether a cause is another person's than this Account's, by name or because Home says so without one. */
+export function isFromAnotherPersonV1(cause: ActionRequestAttributionV1 | undefined, accountId: string | null | undefined): boolean {
+  return Boolean(cause?.fromAnotherPerson || cause?.requester && cause.requester.accountId !== accountId);
+}
+
 /** Host attribution identifies the cause, not authority. Unknown people never become the Bot owner. */
 export function isSharedRequesterActionV1(context: Readonly<{
   actionRequestAttributionV1?: ActionRequestAttributionV1; runtimeAccountId?: string;
@@ -97,9 +102,8 @@ export function readActionPrincipalAccountIdV1(context: Pick<ActionExecutorConte
  */
 export function isUnapprovedWorkForAnotherPersonV1(context: RequesterContext | undefined): boolean {
   const cause = context?.actionCaller?.kind === 'host' ? undefined : context?.actionRequestAttributionV1;
-  const requesterAccountId = cause?.requester?.accountId;
   const principalAccountId = readActionPrincipalAccountIdV1(context);
-  if (!cause?.fromAnotherPerson && (!requesterAccountId || requesterAccountId === principalAccountId)) return false;
+  if (!isFromAnotherPersonV1(cause, principalAccountId)) return false;
   return !principalAccountId || context?.presentUserApproval?.decidingAccountId !== principalAccountId;
 }
 
@@ -159,7 +163,9 @@ export function deriveSessionInputActionRequestAttributionV1(params: Readonly<{
 }>): ActionRequestAttributionV1 | undefined {
   const receipt = SessionInputAdmissionReceiptV1Schema.safeParse(params.inputAdmissionReceipt);
   if (!params.requestRef || !receipt.success) return undefined;
-  if (receipt.data.issuer === 'authenticatedMachine' && params.messageRole === 'user') {
+  // The Account an Embed's visitor sends through, or the computer that passes it on, is not who asked.
+  const visitor = receipt.data.sentByAnotherPerson;
+  if (!visitor && receipt.data.issuer === 'authenticatedMachine' && params.messageRole === 'user') {
     const authority = SessionInputAuthoritySchema.safeParse(params.inputAuthority);
     if (authority.success && authority.data.actionRequestAttributionV1) {
       return materializeActionRequestAttributionV1(authority.data.actionRequestAttributionV1);
@@ -167,11 +173,12 @@ export function deriveSessionInputActionRequestAttributionV1(params: Readonly<{
   }
   if (!params.persona) return undefined;
   // The owner's computer delivers a followed update, but a follow someone else set is not the owner's request.
-  const accountId = receipt.data.followSetByAnotherPerson ? null : deriveSessionMessageAuthorAccountIdV1(params);
+  const fromAnotherPerson = visitor || receipt.data.followSetByAnotherPerson;
+  const accountId = fromAnotherPerson ? null : deriveSessionMessageAuthorAccountIdV1(params);
   return materializeActionRequestAttributionV1({
     requestRef: params.requestRef,
     requester: accountId ? { serverId: params.persona.serverId, accountId } : null,
-    ...(receipt.data.followSetByAnotherPerson ? { fromAnotherPerson: true } : {}),
+    ...(fromAnotherPerson ? { fromAnotherPerson: true } : {}),
     persona: params.persona,
     origin: params.origin,
   });

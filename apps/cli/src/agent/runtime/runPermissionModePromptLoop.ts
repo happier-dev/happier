@@ -398,6 +398,12 @@ function readPreTurnFailure(error: unknown): PreTurnFailure {
  * may park or terminally reject the exact pending input. No native turn began, so a durable
  * block can release local custody and let an explicit Pending action materialize it again.
  */
+/** What the sender reads in the Session, whether they are a guest, an Embed's visitor or a limited token. */
+const CALLER_INPUT_REFUSALS = {
+  model_not_granted: 'Message not sent. This Session uses a model you can’t use here. Choose another model if one is offered, or ask the Session’s owner.',
+  permission_mode_not_granted: 'Message not sent. This Session runs in a permission mode you can’t use here. Choose another mode if one is offered, or ask the Session’s owner.',
+} as const;
+
 async function observePreTurnFailureSettlement(params: Readonly<{
   session: ApiSessionClient;
   message: PermissionModeQueuedPrompt;
@@ -1182,7 +1188,7 @@ export async function runPermissionModePromptLoop(opts: {
         ? 'model_not_granted'
         : !isPermissionModeGrantedV1(constraints, message.mode.permissionMode)
           ? 'permission_mode_not_granted' : null;
-      return code ? { code, message: code, retryable: false, reason: code } : null;
+      return code ? { code, message: CALLER_INPUT_REFUSALS[code], retryable: false, reason: code } : null;
     };
     // Reject before permission mutation/reset, then recheck under provider dispatch custody.
     const callerInputFailure = readCallerInputFailure();

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 
+import { buildSessionSpawnInitialInputLocalIdV1 } from "@happier-dev/protocol/sessions/messages/spawnedFirstTurn";
 import { APPROVAL_RESULT_LOCAL_ID_PREFIX } from "@happier-dev/protocol/approvals/approvalRequestV1";
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { readOwnSessionContentRootTargetInTx } from '@/app/session/create/readOwnSessionContentRootTargetInTx';
@@ -45,10 +46,10 @@ import {
     type SessionAccessProjectionRow,
     type EffectiveSessionAccess,
 } from "@/app/session/access/sessionAccess";
-import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
+import { isEmbedVisitorToken, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { buildSessionAccessWhere } from '@/app/session/access/sessionAccessWhere';
 import type { PendingResetStartsReadInputV1, PendingResetStartsReadResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
-import type { CallerInputConstraintsV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { ApiTokenGrantV1Schema, type CallerInputConstraintsV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import type { PendingMessageWithdrawOutcomeV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import type { PendingMessageRow, PendingMessageRowRaw } from "@/app/session/pending/mapPendingMessageRow";
 import { projectSessionMessageAccountActors, resolveSessionMessageAccountActor, SESSION_MESSAGE_ACTOR_PROFILE_BATCH_SIZE } from "@/app/session/messages/projectSessionMessageAccountActors";
@@ -879,6 +880,21 @@ type PendingMessageAdmissionContext =
         inputAdmissionReceipt: Extract<SessionInputAdmissionReceiptV1, { issuer: "authenticatedMachine" }>;
       }>;
 
+/** The computer that starts an Embed visitor's chat also sends the first message they gave with it. That message is theirs. */
+async function withEmbedVisitorSenderInTx(tx: Tx, input: Readonly<{
+    sessionTag: string; localId: string; createdByApiTokenId: string; receipt: SessionInputAdmissionReceiptV1;
+}>): Promise<SessionInputAdmissionReceiptV1> {
+    const { receipt } = input;
+    // Only a start with a creation tag records the token it came with.
+    if (input.localId !== buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: input.sessionTag })) return receipt;
+    const token = await tx.accountApiToken.findUnique({ where: { id: input.createdByApiTokenId },
+        select: { parentTokenId: true, accessGrant: true, parent: { select: { embedConfig: true } } } });
+    if (!token || !isEmbedVisitorToken({ parentTokenId: token.parentTokenId, embedConfig: token.parent?.embedConfig })) return receipt;
+    const grant = createStoredReadSchema(ApiTokenGrantV1Schema).safeParse(token.accessGrant).data;
+    return { ...receipt, ...buildSessionInputAdmissionReceipt({ issuer: "authenticatedMachine", sentByAnotherPerson: true,
+        callerInputConstraints: receipt.callerInputConstraints ?? grant }) };
+}
+
 function isAuthenticatedAccountRetryOfHostVerifiedEncryptedBytes(params: Readonly<{
     admission: PendingMessageAdmissionContext;
     actorUserId: string;
@@ -1174,6 +1190,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     pendingVersion: true,
                     runtimeMachineTarget: true,
                     pendingActivationStatus: true,
+                    createdByApiTokenId: true,
                     ...PENDING_ACTIVATION_ARMING_SESSION_SELECT,
                 },
             });
@@ -1262,13 +1279,16 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                             automatedInput: params.automatedInput,
                         })?.verifiedPresentUser,
                         callerInputConstraints: admission.authentication.callerInputConstraints ?? admission.authentication.apiTokenGrant,
+                        sentByAnotherPerson: admission.authentication.sentByAnotherPerson,
                         ...(params.nextTurnNote ? { nextTurnNote: params.nextTurnNote } : {}) }),
                     ...(eventKind ? { eventKind } : {}),
                     ...(params.followSources ? { followSources: params.followSources } : {}),
                     ...(params.followRelations ? { followRelations: params.followRelations } : {}),
                     ...(params.followDeliveryV1 ? { followDeliveryV1: params.followDeliveryV1 } : {}),
                 })
-                : admission.inputAdmissionReceipt;
+                : session.createdByApiTokenId === null ? admission.inputAdmissionReceipt
+                    : await withEmbedVisitorSenderInTx(tx, { sessionTag: session.tag, localId, createdByApiTokenId: session.createdByApiTokenId,
+                        receipt: admission.inputAdmissionReceipt });
             if (session.archivedAt !== null) {
                 return {
                     ok: false,
@@ -2163,6 +2183,8 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
 export async function enqueuePendingMessageByAuthenticatedMachine(params: Readonly<{
     /** Requester from the original Action's verified signed person proof. */
     verifiedSignedSenderAccountId?: string;
+    /** An Embed's visitor signed the Action that sends this. */
+    sentByAnotherPerson?: true;
     usageTimingV1?: UsageTimingBoundsV1 | null;
     nextTurnNote?: SessionInputAdmissionReceiptV1['nextTurnNote'];
     followSourceApp?: Pick<Fastify, 'forwardRpcForUser'>;
@@ -2198,6 +2220,7 @@ export async function enqueuePendingMessageByAuthenticatedMachine(params: Readon
     }
     const inputAdmissionReceipt = SessionInputAdmissionReceiptV1Schema.parse({
         ...buildSessionInputAdmissionReceipt({ issuer: "authenticatedMachine", callerInputConstraints: params.callerInputConstraints,
+            sentByAnotherPerson: params.sentByAnotherPerson,
             ...(params.nextTurnNote ? { nextTurnNote: params.nextTurnNote } : {}) }),
         ...(params.followSources ? { followSources: params.followSources } : {}),
         ...(params.followRelations ? { followRelations: params.followRelations } : {}),
@@ -3886,7 +3909,8 @@ export async function updatePendingMessage(params: {
                             followDeliveryV1: retainedReceipt?.followDeliveryV1,
                         })?.verifiedPresentUser,
                         admittedTarget: retainedReceipt?.admittedTarget,
-                        callerInputConstraints: params.authentication.callerInputConstraints ?? params.authentication.apiTokenGrant }),
+                        callerInputConstraints: params.authentication.callerInputConstraints ?? params.authentication.apiTokenGrant,
+                        sentByAnotherPerson: params.authentication.sentByAnotherPerson }),
                     ...(replacementLocalId
                         ? {
                             localId: replacementLocalId,

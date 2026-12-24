@@ -1,6 +1,6 @@
 import { buildRuntimeTurnFailureMarkerLocalId } from '@happier-dev/agent-session-host/projectRuntimeTranscriptEvent';
 import { ActionRequestAttributionV1Schema, deriveSessionInputActionRequestAttributionV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
-import { buildTrustedHostSessionInputAdmissionV1, readSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { buildTrustedHostSessionInputAdmissionV1, readSessionInputAuthority, SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { deriveSessionMessageAuthorAccountIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { SessionMessageV1Schema, type SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import type { SessionTurnsProjectionV1, SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
@@ -115,6 +115,8 @@ async function readContinuedTurnRequester(params: SendParams): Promise<Continued
   const readRequester = async (input: SessionMessageV1): Promise<ContinuedTurnRequester> => {
     const { messageRole, inputAdmissionReceipt } = input;
     if (messageRole !== 'user') return { kind: 'unknown' };
+    // An Embed's visitor has no Account to go on for, and their turn never goes on as the owner's.
+    if (SessionInputAdmissionReceiptV1Schema.safeParse(inputAdmissionReceipt).data?.sentByAnotherPerson) return { kind: 'unknown' };
     const authorAccountId = deriveSessionMessageAuthorAccountIdV1({ messageRole, inputAdmissionReceipt });
     if (!inputAdmissionReceipt || (authorAccountId && authorAccountId === ownAccountId)) return { kind: 'owner' };
     const session = await openContinuedSession(params);

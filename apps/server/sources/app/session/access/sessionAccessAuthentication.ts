@@ -1,4 +1,5 @@
 import type { AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
+import type { EmbedConfigV1 } from '@happier-dev/protocol/embed';
 import type { ApiTokenGrantV1, CallerInputConstraintsV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import type { ExternalActionExecutionAuthorizationBindingV1, ExternalActionServerPrincipalV1 } from '@happier-dev/protocol/actions/externalActionApi';
 
@@ -10,6 +11,14 @@ import type { Tx } from "@/storage/inTx";
 import { isVerifiedPresentPersonRequest } from "@/app/api/utils/requirePresentUser";
 import type { Socket } from "socket.io";
 import type { VerifiedEphemeralSessionRunnerPrincipal } from "@happier-dev/protocol/ephemeralRunner/principal";
+
+/** The standing of an API token that decides whose request its message is. */
+type ApiTokenSender = Readonly<{ grant: ApiTokenGrantV1; parentTokenId: string | null; embedConfig: EmbedConfigV1 | null }>;
+
+/** An Embed's page gives each visitor a child of its token. Every other token is its Account's own. */
+export function isEmbedVisitorToken(token: Readonly<{ parentTokenId: string | null; embedConfig: unknown }> | undefined): boolean {
+    return Boolean(token?.parentTokenId && token.embedConfig);
+}
 
 export type SessionAccessAuthentication = Readonly<{
     env: NodeJS.ProcessEnv;
@@ -23,6 +32,8 @@ export type SessionAccessAuthentication = Readonly<{
     contentDisclosureSessionId?: string;
     /** PAT ceiling retained until signed admission proves every Session operand's captured resource scope. */
     apiTokenGrant?: ApiTokenGrantV1;
+    /** An Embed's visitor uses this Account's token: another person, without an Account of their own. */
+    sentByAnotherPerson?: true;
     /** Verified caller constraints also survive signed Action-effect admission. */
     callerInputConstraints?: CallerInputConstraintsV1;
     /** Home-signed scope of the installed decision's non-publishing reply settlement. */
@@ -39,7 +50,7 @@ export function readSessionAccessAuthenticationFromRequest(request: Readonly<{
     authTokenLegacy?: boolean;
     authTokenEpoch?: number;
     sessionRuntimePrincipal?: VerifiedEphemeralSessionRunnerPrincipal;
-    apiTokenPrincipal?: Readonly<{ grant: ApiTokenGrantV1 }>;
+    apiTokenPrincipal?: ApiTokenSender;
     externalActionExecutionAuthorized?: boolean;
     externalActionSessionAccessAdmitted?: boolean;
     externalActionInputConstraints?: CallerInputConstraintsV1;
@@ -85,6 +96,7 @@ export function readSessionAccessAuthenticationFromRequest(request: Readonly<{
         ...(request.apiTokenPrincipal
             && !(request.externalActionExecutionAuthorized === true && request.externalActionSessionAccessAdmitted === true)
             ? { apiTokenGrant: request.apiTokenPrincipal.grant } : {}),
+        ...(isEmbedVisitorToken(request.apiTokenPrincipal) ? { sentByAnotherPerson: true } : {}),
         ...(tokenEpoch !== undefined ? { tokenEpoch } : {}),
         ...(request.sessionRuntimePrincipal
             ? { sessionRuntimePrincipal: request.sessionRuntimePrincipal }
@@ -99,11 +111,11 @@ export function readSessionAccessAuthenticationFromSocket(socket: Pick<Socket, "
     }
     const admission = (socket.data as Readonly<{
         ephemeralRunnerAdmission?: Readonly<{ kind?: string; principal?: VerifiedEphemeralSessionRunnerPrincipal }>;
-        apiTokenPrincipal?: Readonly<{ grant: ApiTokenGrantV1 }>;
+        apiTokenPrincipal?: ApiTokenSender;
     }>).ephemeralRunnerAdmission;
     const runtimePrincipal = admission?.kind === "session-runtime" || admission?.kind === "machine-runtime"
         ? admission.principal : undefined;
-    const apiTokenPrincipal = socket.data.apiTokenPrincipal as Readonly<{ grant: ApiTokenGrantV1 }> | undefined;
+    const apiTokenPrincipal = socket.data.apiTokenPrincipal as ApiTokenSender | undefined;
     return {
         env: process.env,
         authority: runtimePrincipal ? "account_automation" : socket.data.authAuthority,
@@ -112,6 +124,7 @@ export function readSessionAccessAuthenticationFromSocket(socket: Pick<Socket, "
         ...(apiTokenPrincipal ? { apiTokenGrant: apiTokenPrincipal.grant,
             callerInputConstraints: { models: apiTokenPrincipal.grant.models, permissionModes: apiTokenPrincipal.grant.permissionModes },
         } : {}),
+        ...(isEmbedVisitorToken(apiTokenPrincipal) ? { sentByAnotherPerson: true } : {}),
     };
 }
 

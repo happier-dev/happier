@@ -2470,8 +2470,10 @@ class AuthModule {
             // Changes to the parent consent or label leave child authority intact.
             const childGrantChanged = grant !== undefined
                 && !isDeepStrictEqual(projectChildApiTokenAuthority(grant), projectChildApiTokenAuthority(storedGrant));
-            const children = childGrantChanged ? await tx.accountApiToken.findMany({ where: { parentTokenId: params.tokenId }, select: { id: true } }) : [];
-            if (childGrantChanged) await tx.accountApiToken.deleteMany({ where: { parentTokenId: params.tokenId } });
+            // The children of an Embed's token are its visitors. Without the Embed they would count as the owner.
+            const endsChildren = childGrantChanged || (embedConfig === null && row.embedConfig !== null);
+            const children = endsChildren ? await tx.accountApiToken.findMany({ where: { parentTokenId: params.tokenId }, select: { id: true } }) : [];
+            if (endsChildren) await tx.accountApiToken.deleteMany({ where: { parentTokenId: params.tokenId } });
             const updated = await tx.accountApiToken.update({ where: { id: params.tokenId }, data: {
                 ...(authenticationEvidenceSnapshot === undefined ? {} : {
                     authenticationEvidence: authenticationEvidenceSnapshot,

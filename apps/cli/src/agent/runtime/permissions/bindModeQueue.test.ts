@@ -47,6 +47,23 @@ describe('registerPermissionModeMessageQueueBinding', () => {
     expect((await queue.waitForMessagesAndGetAsString())?.message).not.toHaveProperty('sealedGitIdentityV1');
   });
 
+  it("keeps the choices of the Session's own person, not those of an Embed's visitor", async () => {
+    const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(() => 'mode', {
+      batcher: combinePermissionModeQueuedPrompts,
+    });
+    const harness = createSessionHarness();
+    let kept = 0;
+    registerPermissionModeMessageQueueBinding({ session: harness.session, queue,
+      getCurrentPermissionMode: () => 'default', setCurrentPermissionMode() {}, onSessionChoices: () => { kept += 1; } });
+    const receipt = { v: 1 as const, issuer: 'authenticatedAccount' as const, actorAccountId: 'owner-account', sessionRelationship: 'owner' as const };
+    const send = (localId: string, inputAdmissionReceipt: object) => harness.emit({ role: 'user', localId, content: { type: 'text', text: localId },
+      meta: { permissionMode: 'default' }, inputAdmissionReceipt });
+    send('visitor', { ...receipt, sentByAnotherPerson: true });
+    expect(kept).toBe(0);
+    send('owner', receipt);
+    expect(kept).toBe(1);
+  });
+
   it('does not attribute ordinary input with reaction-shaped metadata and a caller-chosen id', async () => {
     const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(() => 'mode', {
       batcher: combinePermissionModeQueuedPrompts,

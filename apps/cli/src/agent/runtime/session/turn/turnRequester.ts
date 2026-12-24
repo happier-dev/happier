@@ -1,4 +1,4 @@
-import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { isFromAnotherPersonV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { UserMessage } from '@/api/types';
@@ -51,8 +51,8 @@ export function createTurnRequester(openedSession: RequesterSession): TurnReques
       if (sender) [lastTyped, relayed] = [sender, null];
       else if (lastTyped === undefined && isContinuationLocalId(message.localId)) {
         // The person a stopped turn goes on for already had these limits applied.
-        const requester = message.actionRequestAttributionV1?.requester;
-        lastTyped = { person: requester && requester.accountId !== session.ownAccountId ? message.actionRequestAttributionV1! : null };
+        const goesOnFor = message.actionRequestAttributionV1;
+        lastTyped = { person: goesOnFor && isFromAnotherPersonV1(goesOnFor, session.ownAccountId) ? goesOnFor : null };
       } else {
         const sentFor = readRelayedSender(message, session.ownAccountId);
         if (sentFor) relayed = sentFor;

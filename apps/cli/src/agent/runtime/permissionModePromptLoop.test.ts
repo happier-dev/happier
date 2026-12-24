@@ -116,6 +116,7 @@ describe('runPermissionModePromptLoop', () => {
     });
     queue.pushIsolate({ text: 'unrestricted', localId: 'unrestricted' }, { permissionMode: 'default' });
     let ready = 0;
+    const published = vi.spyOn(session, 'enqueueAgentMessageCommitted');
     const observed = vi.spyOn(session, 'observeProviderInputSettlement');
     const providerAcceptance = createProviderAcceptanceHarness();
     await runPermissionModePromptLoop({
@@ -142,6 +143,10 @@ describe('runPermissionModePromptLoop', () => {
       reason: scenario === 'permission bypass' ? 'permission_mode_not_granted' : 'model_not_granted',
       diagnostic: expect.objectContaining({ code: scenario === 'permission bypass' ? 'permission_mode_not_granted' : 'model_not_granted' }),
     }));
+    // The sender reads a sentence, not the code.
+    const refusals = published.mock.calls.map(call => JSON.stringify(call));
+    expect(refusals.some(text => text.includes('Message not sent.'))).toBe(true);
+    expect(refusals.join()).not.toMatch(/(model|permission_mode)_not_granted/u);
     expect(runtime.updateSessionRuntimeConfig).not.toHaveBeenCalledWith(expect.objectContaining({ permissionMode: 'bypassPermissions' }));
   });
 

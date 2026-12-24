@@ -313,7 +313,7 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
                 ...(authorizeUnattendedTeamAccess === true && request.authTokenAuthenticationEvidence
                     ? { authenticationEvidence: request.authTokenAuthenticationEvidence } : {}),
             });
-            if (result.grantChanged || result.authenticationEvidenceChanged) app.disconnectApiTokenSockets?.([request.body.tokenId, ...result.revokedTokenIds]);
+            if (result.grantChanged || result.authenticationEvidenceChanged || result.revokedTokenIds.length > 0) app.disconnectApiTokenSockets?.([request.body.tokenId, ...result.revokedTokenIds]);
             if (result.embedConfigChanged && !result.grantChanged) eventRouter.emitApiTokenEmbedConfigChanged({ accountId: request.userId, tokenId: request.body.tokenId });
             return reply.send({ apiToken: serializeApiTokenSummary(result.apiToken) });
         } catch (error) {

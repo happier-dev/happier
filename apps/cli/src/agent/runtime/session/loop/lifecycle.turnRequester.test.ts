@@ -73,6 +73,13 @@ it.each([true, false])('records whom a failed turn worked for (closing row owned
   expect(await readFailedTurnRequester([guestRun, { turnId: 'agent-started' }], durable)).toEqual(nobodyKnownIn('agent-started'));
   // Two people in one turn have no single requester.
   expect(await readFailedTurnRequester([{ turnId: 'joined', inputs: [guest, null] }], durable)).toEqual(nobodyKnownIn('joined'));
+  // Another person without an Account stays one, also beside the owner and in what the Agent goes on with.
+  const visitor: ActionRequestAttributionV1 = { ...guest, requester: null, fromAnotherPerson: true };
+  const somebodyElseIn = (turnId: string) => ({ ...nobodyKnownIn(turnId), fromAnotherPerson: true });
+  for (const inputs of [[owner, visitor], [visitor, owner]]) {
+    expect(await readFailedTurnRequester([{ turnId: 'joined', inputs }], durable)).toEqual(somebodyElseIn('joined'));
+  }
+  expect(await readFailedTurnRequester([{ turnId: 'visit', inputs: [visitor] }, { turnId: 'agent-started' }], durable)).toEqual(somebodyElseIn('agent-started'));
 });
 
 it.each(['throughout', 'only when the row is written', 'only before the turn fails'] as const)('does not claim a turn taken over from a crashed process for the Session\u2019s own Account (Home known %s)', async homeKnown => {

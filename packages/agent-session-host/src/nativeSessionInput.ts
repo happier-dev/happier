@@ -44,7 +44,8 @@ export function resolveNativeSteerAuthority(
     if (steer.actionRequestAttributionV1) {
         const previous = admitted?.actionRequestAttributionV1?.requester;
         const requested = steer.actionRequestAttributionV1.requester;
-        if (previous?.serverId !== requested?.serverId || previous?.accountId !== requested?.accountId) return null;
+        if (previous?.serverId !== requested?.serverId || previous?.accountId !== requested?.accountId
+            || admitted?.actionRequestAttributionV1?.fromAnotherPerson !== steer.actionRequestAttributionV1.fromAnotherPerson) return null;
         if (!admitted) return null;
     }
     const turnAuthority = admitted?.causalPermissionAuthority;

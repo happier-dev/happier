@@ -45,6 +45,12 @@ Sessions and Machines. For a scoped parent, new chat requires the bound computer
 in the same grant. Configured folder and tags set listing defaults. Your backend
 authorizes the signed-in user before requesting a child for a conversation.
 
+Your visitors are not you. A message sent through an embed gets at most the rights of a
+person you shared the Session with: its Agent can work in this Session, but can't change or
+read your settings, documents and other Sessions, use your hosting account, or commit in your
+name. This also applies to work the Agent starts by itself afterwards, until you write in the
+Session yourself. If you remove the embed settings from a key, its visitors' credentials end.
+
 The host package's `mountHappierSession` and React `HappierSession` surface accept
 the Happier UI URL, a Session id and a `getCredential` callback. That callback
 calls your backend, which uses the SDK's `embed.createCredential`. Supply a useful
@@ -152,12 +158,14 @@ falls back to Happier's family.
 Raw CSS, selector injection and generated class names are not a styling contract.
 Presentation options can hide attachment or model controls but cannot widen the
 grant. Send also authorizes stop and attachments; Approve is a separate opt-in.
-Model and permission-mode restrictions are enforced, not just hidden. Attachment
+Model and permission-mode restrictions are enforced, not just hidden. With
+**Any mode** on, that includes modes in which the Agent never asks. Attachment
 upload, preview and retry use the Session-bound transfer path; arbitrary workspace
 and generated-file downloads are outside v1.
 
 On an account with end-to-end encryption, the frame offers no model or permission-mode
-control: the Session keeps what you chose in Happier. Otherwise, the
+control: the Session keeps what you chose in Happier. If that is a mode the embed doesn't
+allow, visitors' messages are refused and they read why. Otherwise, the
 frame can show the current permission mode only when its child grant allows
 `session.permission_mode.set`, and the current model only when it allows
 `session.model.set`. It shows its own acknowledged changes. Changes made in

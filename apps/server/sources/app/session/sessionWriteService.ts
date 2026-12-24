@@ -2194,7 +2194,8 @@ async function createSessionMessageAttempt(
                 ...(params.inputAdmission === "authenticatedAccount" && !hasTrustedProvenance
                     && (resolvedRole === "user" || access.access.level !== "owner")
                     ? { inputAdmissionReceipt: buildSessionInputAdmissionReceipt({ issuer: "authenticatedAccount", access: access.access,
-                        callerInputConstraints: params.authentication.callerInputConstraints ?? params.authentication.apiTokenGrant }) }
+                        sentByAnotherPerson: params.authentication.sentByAnotherPerson,
+                            callerInputConstraints: params.authentication.callerInputConstraints ?? params.authentication.apiTokenGrant }) }
                     : {}),
                 knownAuthorAccountProfile: access.sessionOwnerAccountProfile,
                 ...(sourceCreatedAt ? { sourceCreatedAt } : {}),
@@ -2467,6 +2468,7 @@ async function createSessionMessageAttempt(
                     const admittedReceipt = params.inputAdmission === "authenticatedAccount"
                         && (resolvedRole === "user" || access.access.level !== "owner")
                         ? buildSessionInputAdmissionReceipt({ issuer: "authenticatedAccount", access: access.access,
+                            sentByAnotherPerson: params.authentication.sentByAnotherPerson,
                             callerInputConstraints: params.authentication.callerInputConstraints ?? params.authentication.apiTokenGrant })
                         : null;
                     if (storedReceipt !== null && (!storedReceipt.success

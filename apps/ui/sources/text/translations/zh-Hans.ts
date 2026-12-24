@@ -10508,7 +10508,7 @@ export const zhHans: TranslationStructure = {
           unauthorized: '你没有向此会话发送消息的权限。',
           steerAccessRequired: '你无法发送消息。请向会话所有者申请「可指挥」权限。',
           modelNotGranted: '不允许使用所选模型。',
-          permissionModeNotGranted: '不允许使用所选权限模式。',
+          permissionModeNotGranted: '消息未发送。此会话正以您在此处无法使用的权限模式运行。如果有其他模式可选，请选择其他模式，或联系会话所有者。',
           targetUnavailable: '所选代理对话已不可用。未发送任何内容。',
           targetUpdateRequired: '向代理对话发送消息需要更新 Home 和机器。未发送任何内容。',
           cancelled: '发送在被接受前已取消。',
