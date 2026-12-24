@@ -72,6 +72,19 @@ it('offers a connection test on the linked secret detail without issuing a probe
     expect(screen.findByTestId(id)?.props.accessibilityState?.busy).not.toBe(true);
 });
 
+it('shows Delete secret working until its question and the deletion are settled', async () => {
+    let settle: () => void = () => {};
+    const entry = ownedEntry();
+    const { screen } = await renderPage({ personalSecrets: [], sharedEntries: [entry], selectedRef: entry.ref,
+        scope: { serverId: 's', accountId: 'owner-a' } as never,
+        onDeleteShared: () => new Promise<void>(resolve => { settle = resolve; }) }, 'owner-a');
+    const busy = () => screen.findByTestId(`saved-secret:${entry.ref}:delete`)?.props.accessibilityState?.busy;
+    await act(async () => { screen.findByTestId(`saved-secret:${entry.ref}:delete`)?.props.onPress?.(); });
+    expect(busy()).toBe(true);
+    await act(async () => { settle(); });
+    expect(busy()).toBe(false);
+});
+
 function basePageProps(overrides: Partial<SecretsSettingsPageProps> = {}): SecretsSettingsPageProps {
     return {
         personalSecrets: [PERSONAL],

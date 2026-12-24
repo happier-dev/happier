@@ -423,6 +423,19 @@ export const RoundButton = React.memo((props: {
     // `undefined` is React Native's "as many lines as it takes"; `0` is not portable
     // across the platforms this primitive renders on.
     const titleNumberOfLines = titleLines === 'complete' ? undefined : titleLines;
+    // The pressable keeps the caller's layout and the hit area; the visible
+    // pill is the animated frame inside it, so the tactile press moves the
+    // whole fill rather than only its label.
+    // Declared-disabled dims; merely pending does not. A button that fades
+    // the moment it is pressed reads as unavailable rather than working.
+    const boxStyle = (opacity: number) => [
+        { opacity },
+        props.capsuleHeight !== undefined ? styles.capsuleBox : null,
+        props.style,
+        TRANSPARENT_LAYOUT_BOX,
+        // The ring belongs to the pill inside the hit area.
+        HAPPIER_FOCUS_RING_DELEGATED_STYLE,
+    ];
     return (
         <HappierPressable
             testID={props.testID}
@@ -449,19 +462,7 @@ export const RoundButton = React.memo((props: {
             disabled={props.disabled}
             busy={props.loading}
             hitReach={props.hitReach ?? scopedSizing.hitReach}
-            // The pressable keeps the caller's layout and the hit area; the visible
-            // pill is the animated frame inside it, so the tactile press moves the
-            // whole fill rather than only its label.
-            // Declared-disabled dims; merely pending does not. A button that fades
-            // the moment it is pressed reads as unavailable rather than working.
-            style={[
-                { opacity: props.disabled && !declaredDisabledPrimary ? 0.35 : 1 },
-                props.capsuleHeight !== undefined ? styles.capsuleBox : null,
-                props.style,
-                TRANSPARENT_LAYOUT_BOX,
-                // The ring belongs to the pill inside the hit area.
-                HAPPIER_FOCUS_RING_DELEGATED_STYLE,
-            ]}
+            style={props.disabled && !declaredDisabledPrimary ? ({ busy }) => boxStyle(busy ? 1 : 0.35) : boxStyle(1)}
             onPressIn={pressFeedback.onPressIn}
             onPressOut={pressFeedback.onPressOut}
             preserveFocusOnPress={props.preserveFocusOnPress}

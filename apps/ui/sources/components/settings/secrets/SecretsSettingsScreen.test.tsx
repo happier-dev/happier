@@ -867,9 +867,15 @@ describe('Saved Secrets editor continuity through the settings screen', () => {
             }],
         })));
         const path = '/v1/account/saved-secrets/resources/delete';
-        harness.answer(scope.serverId, path, { status: 400, body: { error: 'resource_in_use' } });
+        const response = createDeferred<void>();
+        harness.answer(scope.serverId, path, { status: 400, body: { error: 'resource_in_use' }, respondAfter: response.promise });
         await openSecretPage(entries[0]!.ref);
+        const deleteBusy = () => screen.findByTestId(`saved-secret:${entries[0]!.ref}:delete`)?.props.accessibilityState?.busy;
         await screen.pressByTestIdAsync(`saved-secret:${entries[0]!.ref}:delete`);
+        await vi.waitFor(() => expect(harness.requestsFor(path)).toHaveLength(1));
+        expect(deleteBusy()).toBe(true);
+        await act(async () => { response.resolve(); });
+        await vi.waitFor(() => expect(deleteBusy()).toBe(false));
         await vi.waitFor(() => expect(alert).toHaveBeenCalledWith('common.error', 'secrets.catalog.inUseTitle', expect.any(Array)));
         expect(harness.requestsFor(path)).toHaveLength(1);
         expect(screen.findByTestId(`saved-secret:${entries[0]!.ref}:delete`)).not.toBeNull();

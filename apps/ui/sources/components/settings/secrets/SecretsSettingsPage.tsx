@@ -113,8 +113,9 @@ export type SecretsSettingsPageProps = Readonly<{
     /** Converts an owned Home-managed resource to end-to-end encrypted storage; absent where not allowed. */
     onEncryptShared?: (entry: SavedSecretCatalogEntryV1) => void;
     onManageAccessShared?: (entry: SavedSecretCatalogEntryV1) => void;
-    onDeleteShared?: (entry: SavedSecretCatalogEntryV1) => void;
-    onDeleteCorruptShared?: (entry: CorruptOwnerEntry) => void;
+    /** Settles once the deletion is over: what still uses the secret is read before the question can be asked. */
+    onDeleteShared?: (entry: SavedSecretCatalogEntryV1) => void | Promise<void>;
+    onDeleteCorruptShared?: (entry: CorruptOwnerEntry) => void | Promise<void>;
     /** Moves a private value into a vault source ("Move to 1Password"); absent where no source can store. */
     moveToVault?: Readonly<{ label: string; onMove: (entry: SavedSecretCatalogEntryV1) => void }>;
     vaultSources?: readonly SavedSecretSourceOption[];
@@ -583,7 +584,7 @@ function SecretActionsRow(props: Readonly<{ children: React.ReactNode; destructi
     );
 }
 
-function DeleteButton(props: Readonly<{ testID: string; onPress: () => void; disabled?: boolean }>) {
+function DeleteButton(props: Readonly<{ testID: string; onDelete: () => void | Promise<unknown>; disabled?: boolean }>) {
     return (
         <RoundButton
             testID={props.testID}
@@ -591,7 +592,7 @@ function DeleteButton(props: Readonly<{ testID: string; onPress: () => void; dis
             display="destructive"
             title={t('common.delete')}
             disabled={props.disabled}
-            onPress={props.onPress}
+            action={async () => props.onDelete()}
         />
     );
 }
@@ -658,7 +659,7 @@ const PersonalSecretRow = React.memo(function PersonalSecretRow(props: Readonly<
                 />
             ) : null}
             <SecretActionsRow
-                destructive={<DeleteButton testID={`saved-secret:${secret.id}:delete`} onPress={() => { void props.onDelete(secret); }} />}
+                destructive={<DeleteButton testID={`saved-secret:${secret.id}:delete`} onDelete={() => props.onDelete(secret)} />}
             >
                 <RenameButton testID={`saved-secret:${secret.id}:rename`} onPress={() => beginEdit('rename')} />
             </SecretActionsRow>
@@ -804,7 +805,7 @@ const SharedSecretPage = React.memo(function SharedSecretPage(props: Readonly<{
     onMakeHomeManaged?: (entry: SavedSecretCatalogEntryV1) => void;
     onEncrypt?: (entry: SavedSecretCatalogEntryV1) => void;
     onManageAccess?: (entry: SavedSecretCatalogEntryV1) => void;
-    onDelete?: (entry: SavedSecretCatalogEntryV1) => void;
+    onDelete?: (entry: SavedSecretCatalogEntryV1) => void | Promise<void>;
     onOpenUsedBy?: (route: string) => void;
     moveToVault?: Readonly<{ label: string; onMove: (entry: SavedSecretCatalogEntryV1) => void }>;
     vaultSources?: readonly SavedSecretSourceOption[];
@@ -992,7 +993,7 @@ const SharedSecretPage = React.memo(function SharedSecretPage(props: Readonly<{
                             display="destructive"
                             title={t('secretsSettings.deleteSecret')}
                             disabled={props.disabled || inUse}
-                            onPress={() => props.onDelete?.(entry)}
+                            action={async () => props.onDelete?.(entry)}
                         />
                         {inUse ? <Text style={stylesheet.exitNote}>{t('secretsSettings.deleteInUseNote')}</Text> : null}
                     </View>
@@ -1041,7 +1042,7 @@ function CorruptSecretRow(props: Readonly<{
     relationship: 'owner' | 'recipient';
     /** Known only for a secret whose name is stored readable beside its value. */
     name?: string;
-    onDelete?: () => void;
+    onDelete?: () => void | Promise<void>;
     deleteTestID?: string;
     disabled?: boolean;
 }>) {
@@ -1065,7 +1066,7 @@ function CorruptSecretRow(props: Readonly<{
             rightElement={props.onDelete ? (
                 <View style={stylesheet.endSlot}>
                     <CollectionStatusGlyph status="failed" label={status} />
-                    <DeleteButton testID={props.deleteTestID ?? `${props.testID}:delete`} disabled={props.disabled} onPress={props.onDelete} />
+                    <DeleteButton testID={props.deleteTestID ?? `${props.testID}:delete`} disabled={props.disabled} onDelete={props.onDelete} />
                 </View>
             ) : <CollectionStatusGlyph status="failed" label={status} />}
         />

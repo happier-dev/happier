@@ -510,8 +510,8 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
                 : undefined}
             onManageAccessShared={catalog.sharedEnabled && scopeKey
                 ? (entry) => selectEditor(() => setAccessSelection({ scopeKey, ref: entry.ref })) : undefined}
-            onDeleteShared={catalog.sharedEnabled ? (entry) => { void removeShared(entry); } : undefined}
-            onDeleteCorruptShared={catalog.sharedEnabled ? (entry) => { void removeCorruptShared(entry); } : undefined}
+            onDeleteShared={catalog.sharedEnabled ? removeShared : undefined}
+            onDeleteCorruptShared={catalog.sharedEnabled ? removeCorruptShared : undefined}
             moveToVault={moveToVault}
             onAdd={() => selectEditor(() => setCreating(true))}
             onCancelAdd={() => { void runGuardedNavigation(clearEditors); }}

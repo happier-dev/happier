@@ -246,6 +246,28 @@ describe('RoundButton', () => {
         expect(screen.findByTestId('action-round-button')?.props.accessibilityState?.busy).toBe(false);
     });
 
+    it('looks like it is working, not unavailable, when its caller disables it for the time of its own action', async () => {
+        let finish: () => void = () => {};
+        function Remove() {
+            const [pending, setPending] = React.useState(false);
+            return <RoundButton title="Delete" display="destructive" testID="self-disabled" disabled={pending} action={async () => {
+                setPending(true);
+                await new Promise<void>(resolve => { finish = resolve; });
+                setPending(false);
+            }} />;
+        }
+        const screen = await renderScreen(<Remove />);
+        const opacity = () => {
+            const style = screen.findByTestId('self-disabled')?.props.style;
+            return flattenTestStyle(typeof style === 'function' ? style({ pressed: false }) : style).opacity;
+        };
+        await act(async () => { screen.findByTestId('self-disabled')?.props.onPress?.(); });
+        expect(screen.findByTestId('self-disabled')?.props.accessibilityState).toMatchObject({ busy: true, disabled: true });
+        expect(opacity()).toBe(1);
+        await act(async () => { finish(); });
+        expect(screen.findByTestId('self-disabled')?.props.accessibilityState).toMatchObject({ busy: false, disabled: false });
+    });
+
     it('exposes its accessible name, hint and disclosure state', async () => {
         const screen = await renderScreen(
             <RoundButton title="Details" accessibilityLabel="Show details" accessibilityHint="Reveals the diagnostic detail" expanded={false} testID="disclosure-round-button" />,
