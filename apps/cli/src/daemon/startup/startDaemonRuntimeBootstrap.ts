@@ -658,15 +658,6 @@ export async function startDaemonConnectedServiceRuntime(
       onAuthUpdated,
       onCredentialHealthNotification: async ({ diagnostic, healthStatus, affectedTargets, signal }) => {
         const settingsSnapshot = readAccountSettingsSnapshot();
-        const notificationTargets = affectedTargets.length > 0
-          ? affectedTargets.map((target) => ({
-            sessionId: target.sessionId,
-            tracked: trackedSessionOnProcess(params.trackedSessionsByKey, target.pid, target.sessionId) ?? null,
-          }))
-          : [{
-            sessionId: `connected-service:${diagnostic.serviceId}:${diagnostic.profileId}`,
-            tracked: null,
-          }];
         await dispatchConnectedServiceCredentialHealthNotificationForTargetsAsync({
             signal,
             settings: settingsSnapshot?.settings ?? null,
@@ -675,9 +666,10 @@ export async function startDaemonConnectedServiceRuntime(
             settingsSecretsReadKeys: settingsSnapshot?.settingsSecretsReadKeys ?? [],
             expoPushSender: params.api.push(),
             listQualifiedConnectedAccounts: (selection) => listQualifiedConnectedAccountsV4({ token: params.credentials.token, ...selection }),
-            targets: notificationTargets.map((target) => ({
+            targets: affectedTargets.map((target) => ({
               sessionId: target.sessionId,
-              sessionTitle: resolveTrackedSessionNotificationTitle(target.tracked),
+              sessionTitle: resolveTrackedSessionNotificationTitle(
+                trackedSessionOnProcess(params.trackedSessionsByKey, target.pid, target.sessionId) ?? null),
             })),
             source: {
               serviceId: diagnostic.serviceId,

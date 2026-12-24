@@ -21,6 +21,11 @@ export function isNewCredentialHealthFailure(input: Readonly<{
             || (input.previousHealth?.lastRefreshFailureKind ?? input.previousReason ?? null) !== (input.health.lastRefreshFailureKind ?? null));
 }
 
+/** The person hears of a failure once. An Account that already needs a sign-in has been told, whatever the next reason is. */
+export function shouldTellCredentialHealthFailure(input: Parameters<typeof isNewCredentialHealthFailure>[0]): boolean {
+    return (input.previousHealth?.status ?? input.previousStatus) !== 'needs_reauth' && isNewCredentialHealthFailure(input);
+}
+
 export function notifyQualifiedHealthSettled(input: Readonly<{
     account: QualifiedConnectedAccountRef;
     credentialRevision: ConnectedServiceCredentialRevisionV1;

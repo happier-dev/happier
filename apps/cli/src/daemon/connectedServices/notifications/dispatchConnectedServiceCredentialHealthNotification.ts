@@ -13,7 +13,7 @@ import {
 } from './connectedServiceNotificationLabels';
 
 export type ConnectedServiceCredentialHealthNotificationSource = Readonly<{
-  sessionId: string;
+  sessionId?: string;
   sessionTitle?: string | null;
   serviceId: string;
   profileId: string;
@@ -37,7 +37,7 @@ export async function dispatchConnectedServiceCredentialHealthNotificationAsync(
   const serviceDisplayName = resolveConnectedServiceNotificationDisplayName(params.source.serviceId);
   const event: Extract<ActivityNotificationEvent, { topic: 'connected_service_credential_health' }> = {
     topic: 'connected_service_credential_health',
-    sessionId: params.source.sessionId,
+    ...(params.source.sessionId ? { sessionId: params.source.sessionId } : {}),
     sessionTitle: params.source.sessionTitle ?? null,
     serviceId: params.source.serviceId,
     serviceDisplayName,
@@ -74,7 +74,7 @@ export async function dispatchConnectedServiceCredentialHealthNotificationAsync(
 
 /**
  * One notification for the account, however many Sessions use it. It names the Session only when that is the
- * only one; otherwise the account leads and the tap opens the first of them.
+ * only one; otherwise the account leads and the tap opens the first of them, if there is one.
  */
 export async function dispatchConnectedServiceCredentialHealthNotificationForTargetsAsync(params: Readonly<
   Omit<Parameters<typeof dispatchConnectedServiceCredentialHealthNotificationAsync>[0], 'source'> & {
@@ -83,9 +83,8 @@ export async function dispatchConnectedServiceCredentialHealthNotificationForTar
   }
 >): Promise<void> {
   const target = params.targets[0];
-  if (!target) return;
   await dispatchConnectedServiceCredentialHealthNotificationAsync({
     ...params,
-    source: { ...params.source, sessionId: target.sessionId, sessionTitle: params.targets.length === 1 ? target.sessionTitle : null },
+    source: { ...params.source, sessionId: target?.sessionId, sessionTitle: params.targets.length === 1 ? target?.sessionTitle : null },
   });
 }

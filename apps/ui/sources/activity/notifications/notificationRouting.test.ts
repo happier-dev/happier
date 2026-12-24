@@ -270,6 +270,32 @@ describe('a failing check of a Home', () => {
     });
 });
 
+describe('a connected account that needs a new sign-in', () => {
+    const data = { topic: 'connected_service_credential_health', serviceId: 'happier.scm.forge.github/github-account', profileId: 'work',
+        status: 'reconnect_required', serverUrl: 'https://shop.example.test', accountId: 'account-1' };
+    const tap = (payload: object) => parseNotificationTap({ response: tapResponse(payload), defaultActionIdentifier: DEFAULT_ACTION_IDENTIFIER })?.command;
+
+    it('opens that account on its own Home when no Session uses it, also from encrypted content', async () => {
+        const shop = await serverProfiles.upsertServerProfile({ serverUrl: data.serverUrl, name: 'Shop' });
+        const other = await serverProfiles.upsertServerProfile({ serverUrl: 'https://other-home.example.test', name: 'Other' });
+        await serverProfiles.setActiveServerId(other.id, { scope: 'device' });
+        const page = { kind: 'openNotice', serverId: shop.id, serverUrl: shop.serverUrl, accountId: 'account-1',
+            route: '/(app)/settings/connected-services/account?pluginId=happier.scm.forge.github&localId=github-account&accountId=work' };
+        expect(tap(data)).toEqual(page);
+        const { clear, sealed } = splitPushDataForEncryptionV1({ ...data, profileLabel: 'Work', providerErrorCode: 'invalid_grant' });
+        expect(tap(clear)).toEqual(page);
+        expect(Object.keys(sealed)).toEqual(expect.arrayContaining(['profileLabel', 'providerErrorCode']));
+        expect(tap({ ...data, serverUrl: 'https://unknown.example.test' })).toEqual({ kind: 'ignore', reason: 'unknown_server' });
+    });
+
+    it('opens the Session that uses it, also from an older sender that encrypted the account', async () => {
+        await serverProfiles.upsertServerProfile({ serverUrl: data.serverUrl, name: 'Shop' });
+        expect(tap({ ...data, sessionId: 'session-1' })).toMatchObject({ kind: 'openSession', sessionId: 'session-1' });
+        expect(tap({ topic: data.topic, sessionId: 'session-1', serverUrl: data.serverUrl, accountId: 'account-1' }))
+            .toMatchObject({ kind: 'openSession', sessionId: 'session-1' });
+    });
+});
+
 describe('notification server URL safety', () => {
     it('rejects every loopback form that another device cannot reach', () => {
         expect(isUnsafeNotificationServerUrl('http://127.0.0.2:3005')).toBe(true);

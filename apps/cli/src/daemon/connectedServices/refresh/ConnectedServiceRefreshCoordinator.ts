@@ -103,7 +103,7 @@ import {
 } from '../diagnostics/buildConnectedServiceDiagnosticSpawnErrorResult';
 
 import { bindingKey, qualifiedAccountKey, runConnectedServiceRefreshTick, type BoundProfile } from './tick';
-import { isNewCredentialHealthFailure, notifyQualifiedHealthSettled, recordCredentialHealthWrite, settleQualifiedHealth, type QualifiedHealthSettlementInput } from './qualifiedHealthSettlement';
+import { notifyQualifiedHealthSettled, recordCredentialHealthWrite, settleQualifiedHealth, shouldTellCredentialHealthFailure, type QualifiedHealthSettlementInput } from './qualifiedHealthSettlement';
 import type { ConnectedAccountReauthEvent } from '../accountGroups/switching/reauthPools';
 import { classifyConnectedServiceMaterializationDiagnosticForCredentialRefresh, isReauthRequiredFailure,
   persistConnectedServiceCredentialHealthForMaterializationFailure } from './failureHealth';
@@ -2743,7 +2743,9 @@ export class ConnectedServiceRefreshCoordinator {
         this.scheduledHealthProbeAtByKey.set(key, { ...scheduled, credentialRevision });
       }
     }
-    if (input.healthWritePath !== 'status' && isNewCredentialHealthFailure({ previousHealth, health: input.health })) {
+    // A check speaks up only for a sign-in the person has to repair.
+    if (shouldTellCredentialHealthFailure({ previousHealth, health: input.health })
+      && (input.healthWritePath !== 'status' || input.health.status === 'needs_reauth')) {
       await this.notifyCredentialHealth({
         serviceId: buildQualifiedPluginContributionKey(input.account.service),
         profileId: input.account.accountId,
@@ -3324,7 +3326,7 @@ export class ConnectedServiceRefreshCoordinator {
       }
       notifyQualifiedHealthSettled({ account: basis.ref, credentialRevision: basis.expectedCredentialRevision,
         previousHealth, health }, runtime);
-      return isNewCredentialHealthFailure({ previousHealth, health });
+      return shouldTellCredentialHealthFailure({ previousHealth, health });
     } catch (error) {
       signal?.throwIfAborted();
       logger.warn('[DAEMON RUN] Failed to update connected-service credential health after refresh', {

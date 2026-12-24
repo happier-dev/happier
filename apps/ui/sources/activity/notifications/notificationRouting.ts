@@ -1,3 +1,5 @@
+import { resolveHref } from 'expo-router/build/link/href';
+
 import {
     resolveActivityInteractionCommand,
     type ActivityInteractionCommand,
@@ -14,6 +16,8 @@ import type { PluginNotificationPushContextV1 } from '@happier-dev/protocol/acti
 import { readPushTapRouteV1 } from '@happier-dev/protocol/push/pushTapRouteDataV1';
 import { parsePluginNotificationButtonId, PUSH_NOTIFICATION_ACTION_IDS } from '@happier-dev/protocol/push/pushNotificationActions';
 import { resolveServerProfileForPortableIdentity } from '@/sync/domains/server/serverProfiles';
+import { getConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
+import { resolveConnectedServiceProfileActionRoute } from '@/sync/domains/connectedServices/resolveConnectedServiceProfileActionRoute';
 import { buildServiceCheckHref } from '@/components/projects/deployments/deploymentNavigation';
 import { resolveInboxNoticePageRoute } from '@/components/inbox/inboxItemFocus';
 import { createActivitySurfaceSessionRoute } from '@/activity/actions/activitySurfaceTargets';
@@ -135,6 +139,15 @@ export function parseNotificationTap(params: Readonly<{
         if (actionIdentifier !== params.defaultActionIdentifier) return { command: { kind: 'ignore', reason: 'unknown_action' }, dedupeKey };
         return { command: { kind: 'openNotice', serverId: home.profile.id, serverUrl: home.profile.serverUrl, accountId,
             route: buildServiceCheckHref({ automationId, triggerId }) }, dedupeKey, accountId };
+    }
+    if (route?.topic === 'connected_service_credential_health' && !route.data.sessionId) {
+        const { serverUrl, accountId, serviceId, profileId } = route.data;
+        const home = resolveNotificationSavedHome({ serverId: null, serverUrl: serverUrl ?? '' });
+        if (!home || !accountId) return { command: { kind: 'ignore', reason: 'unknown_server' }, dedupeKey };
+        if (actionIdentifier !== params.defaultActionIdentifier) return { command: { kind: 'ignore', reason: 'unknown_action' }, dedupeKey };
+        return { command: { kind: 'openNotice', serverId: home.id, serverUrl: home.serverUrl, accountId,
+            route: resolveHref(resolveConnectedServiceProfileActionRoute({ serviceId, profileId }, getConnectedServiceRegistrySnapshot().entries)) },
+            dedupeKey, accountId };
     }
 
     const machineAlert = resolveIncomingMachineRemoteAlert(data);

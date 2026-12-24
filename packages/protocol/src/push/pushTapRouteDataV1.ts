@@ -13,6 +13,16 @@ export const HomeCheckPushDataV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 
 /**
+ * A connected account that needs its person. Without a Session the tap opens the account itself. Every other
+ * field is content, and an older sender encrypted the account's ids too, so none of them is required.
+ */
+const ConnectedAccountHealthPushRouteDataV1Schema = lazyZodSchema(() => z.object({
+  topic: z.literal('connected_service_credential_health'),
+  serverUrl: z.optional(id), accountId: z.optional(id), sessionId: z.optional(id),
+  serviceId: z.optional(id), profileId: z.optional(id),
+}));
+
+/**
  * The push topics a tap routes from their exact data, and that data's schema.
  *
  * This is the one route table: the tap router parses with it, and the push
@@ -26,6 +36,7 @@ const PUSH_TAP_ROUTE_SCHEMAS_V1 = {
   plugin_session: PluginSessionPushDataV1Schema,
   guard_stop_warning: GuardStopWarningPushDataV1Schema,
   home_check: HomeCheckPushDataV1Schema,
+  connected_service_credential_health: ConnectedAccountHealthPushRouteDataV1Schema,
 } as const;
 type PushTapRouteTopicV1 = keyof typeof PUSH_TAP_ROUTE_SCHEMAS_V1;
 

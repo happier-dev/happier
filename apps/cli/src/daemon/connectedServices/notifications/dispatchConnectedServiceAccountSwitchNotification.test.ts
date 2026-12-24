@@ -276,13 +276,19 @@ describe('dispatchConnectedServiceAccountSwitchNotificationAsync', () => {
         expect(listQualifiedConnectedAccounts).toHaveBeenCalledTimes(1);
     });
 
-    it('does not read account summaries for health delivery without recipients', async () => {
+    it('names no Session when none uses the account right now', async () => {
         const listQualifiedConnectedAccounts = createAccountReader([{ profileId: 'affected', displayName: 'Research' }]);
+        const sendToAllDevicesAsync = vi.fn(async (_title: string, _body: string, _data: unknown) => true);
         await dispatchConnectedServiceCredentialHealthNotificationForTargetsAsync({
-            settings, listQualifiedConnectedAccounts, targets: [],
+            settings, expoPushSender: { sendToAllDevicesAsync }, listQualifiedConnectedAccounts, targets: [],
             source: { serviceId: 'acme.custom/service', profileId: 'affected', status: 'reconnect_required' },
+            dedupeWindowMs: 0,
         });
-        expect(listQualifiedConnectedAccounts).not.toHaveBeenCalled();
+        expect(sendToAllDevicesAsync).toHaveBeenCalledOnce();
+        const [, body, data] = sendToAllDevicesAsync.mock.calls[0]!;
+        expect(body).toContain('Research');
+        expect(data).toMatchObject({ profileId: 'affected', status: 'reconnect_required' });
+        expect((data as { sessionId?: string }).sessionId).toBeUndefined();
     });
 
     it.each(['copied identifiers', 'lookup failure'] as const)('delivers neutral account names for %s', async (scenario) => {

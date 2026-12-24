@@ -90,7 +90,8 @@ export type ActivityNotificationEvent =
   }>
   | Readonly<{
     topic: 'connected_service_credential_health';
-    sessionId: string;
+    /** Absent when no Session uses the Account right now. */
+    sessionId?: string;
     sessionTitle?: string | null;
     serviceId: string;
     serviceDisplayName?: string | null;

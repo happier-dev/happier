@@ -2006,12 +2006,12 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
     }));
     expect(JSON.stringify(onCredentialHealthNotification.mock.calls)).not.toContain('private-provider-message');
 
-    // The same refusal again tells the person nothing new; a refusal after a reconnect does.
+    // A Session that meets the refusal a check already stored tells nothing new, whatever its reason; a refusal after a reconnect does.
     const refuse = () => coordinator.applyQualifiedConnectedAccountConfigurationConsequence({
       account: novelAccount, authenticationModeId: 'manual', configurationScope: 'service', behavior: 'refresh',
       runtimeConfigurationRevision: 'configuration-2',
     });
-    storedHealth = { v: 1, status: 'needs_reauth', reconnectRequired: true, lastRefreshFailureKind: 'unknown' };
+    storedHealth = { v: 1, status: 'needs_reauth', reconnectRequired: true, lastRefreshFailureKind: 'invalid_grant' };
     mutateCredentialHealth.mockClear();
     await refuse();
     expect(mutateCredentialHealth).toHaveBeenCalled();

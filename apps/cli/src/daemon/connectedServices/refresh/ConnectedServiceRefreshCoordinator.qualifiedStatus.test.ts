@@ -76,6 +76,7 @@ async function createHarness(input: Readonly<{
   credentialSnapshot?: () => QualifiedConnectedAccountCredentialSnapshotV4 | null;
   listedProfiles?: readonly QualifiedConnectedAccountProfileV4[];
   isAccountRuntimeCurrent?: () => Promise<boolean>;
+  onCredentialHealthNotification?: ConstructorParameters<typeof ConnectedServiceRefreshCoordinator>[0]['onCredentialHealthNotification'];
 }>) {
   const service = input.muse ? { pluginId: 'happier.agent.muse', localId: 'muse-account' }
     : input.github ? { pluginId: 'happier.scm.forge.github', localId: 'github-account' } : openAiService;
@@ -208,6 +209,7 @@ async function createHarness(input: Readonly<{
     healthProbeIntervalMs: input.healthProbeIntervalMs,
     now: input.clock ?? (() => now),
     isAccountRuntimeCurrent: input.isAccountRuntimeCurrent,
+    ...(input.onCredentialHealthNotification ? { onCredentialHealthNotification: input.onCredentialHealthNotification } : {}),
     ...(input.omitQualifiedRuntime
       ? {}
       : {
@@ -335,6 +337,32 @@ describe('ConnectedServiceRefreshCoordinator qualified status integration', () =
     expect(health.status).toBe('needs_reauth');
     expect(health.lastRefreshFailureKind).toBe('unknown');
     expect(health.providerHttpStatus).toBeUndefined();
+  });
+
+  it.each([
+    { name: 'a Session uses the account', session: true, told: 1 },
+    { name: 'no Session uses the account', told: 1 },
+    { name: 'the check meets a limit', session: true, httpStatus: 403, told: 0 },
+  ])('tells the person once when the scheduled check is the first to see a refused sign-in: $name', async scenario => {
+    let clock = now;
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: scenario.httpStatus ?? 401,
+      headers: scenario.httpStatus ? { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String((now + 3_600_000) / 1000) } : {} })));
+    const onCredentialHealthNotification = vi.fn(async () => {});
+    const harness = await createHarness({ github: true, clock: () => clock, onCredentialHealthNotification });
+    if (scenario.session) harness.coordinator.registerSpawnTarget({
+      pid: 77, agentId: null, sessionId: 'session-1', materializationKey: 'materialization-1',
+      connectedServicesBindingsRaw: { v: 2, bindingsByServiceId: { 'happier.scm.forge.github/github-account': { source: 'connected', profileId: 'work' } } },
+    });
+    await harness.coordinator.tickOnce();
+    expect(harness.persistedHealth()?.status).toBe(scenario.httpStatus ? 'refresh_failed_retryable' : 'needs_reauth');
+    clock += 3_600_000;
+    await harness.createCoordinator().tickOnce();
+
+    expect(onCredentialHealthNotification).toHaveBeenCalledTimes(scenario.told);
+    if (scenario.told) expect(onCredentialHealthNotification).toHaveBeenCalledWith(expect.objectContaining({
+      healthStatus: 'reconnect_required', diagnostic: expect.objectContaining({ profileId: 'work' }),
+      affectedTargets: scenario.session ? [expect.objectContaining({ sessionId: 'session-1' })] : [],
+    }));
   });
 
   it.each([200, 403])('checks a changed GitHub credential once and makes zero idle /user requests after %s', async status => {
