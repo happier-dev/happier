@@ -1203,6 +1203,14 @@ describe('Machine → Setup tab (P-M1)', () => {
     }
     if (outcome === 'failed') {
       await waitForHomeGovernance(() => expect(screen.findByTestId('machine-setup-stopped.action')).not.toBeNull());
+      // The Machine refuses the next review: the page says so instead of only showing the run that ended.
+      refusePlans = true;
+      await screen.pressByTestIdAsync('machine-setup-stopped.action');
+      await waitForHomeGovernance(() => expect(screen.findByTestId('machine-setup-error')).not.toBeNull());
+      refusePlans = false;
+      await act(async () => { screen.tree.findAll(node => node.props?.testID === 'machine-setup-error'
+        && node.props.action)[0]!.props.action.onPress(); });
+      await waitForHomeGovernance(() => expect(screen.findByTestId('machine-setup-stopped.action')).not.toBeNull());
       await screen.pressByTestIdAsync('machine-setup-stopped.action');
       await waitForHomeGovernance(() => expect(screen.findAllByTestId('machine-setup-plan-review.target.devbox')
         .some(node => node.props.detail === t('approvals.status.failed'))).toBe(true));
@@ -1373,8 +1381,8 @@ describe('Machine → Setup tab (P-M1)', () => {
       expect(screen.findByTestId('machine-setup-recipe-remove:0.0')).toBeNull();
       expect(screen.findByTestId('machine-setup-recipe-more:0.0')).toBeNull();
     } else {
-      expect(screen.findByTestId('machine-setup-recipe-remove:0.0')).toBeNull();
-      expect(screen.findByTestId('machine-setup-recipe-more:0.0')).toBeNull();
+      // Nobody has to get the check working first to take the recipe off again.
+      expect(screen.findByTestId('machine-setup-recipe-more:0.0')).not.toBeNull();
       expect(screen.findByTestId('machine-setup-recipe-retry:0.0')).not.toBeNull();
       current = MachineSetupPlanResultV1Schema.parse({ ...current,
         support: [{ sourceIndex: 0, itemIndex: 0, status: 'satisfied' }] });

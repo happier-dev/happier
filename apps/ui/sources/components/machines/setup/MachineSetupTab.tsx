@@ -585,7 +585,8 @@ function MachineSetupAttention(
     return <MachineSetupRunProgress serverId={props.serverId} machineId={props.machineId} setup={setup}
       machineName={props.machineName} localize={localize} onRetry={null} />;
   }
-  if (setup.operationId) {
+  // A refused new review or start says so in place of the finished run before it.
+  if (setup.operationId && (!setup.failure || setup.failure.during === 'check')) {
     // A stopped run offers its own proposal again (the native child carries it for a combined Apply).
     const snapshot = setup.progressOperation?.snapshot ?? setup.operation?.snapshot;
     const recovery = readMachineSetupRunRecovery(snapshot, setup.plan);
@@ -642,6 +643,8 @@ function MachineSetupAttention(
           } : {
             label: t('common.retry'),
             onPress: () => {
+              // A check leaves a refused review standing; trying again starts without it.
+              setup.cancelReview();
               void setup.check();
             },
           }}
@@ -738,6 +741,35 @@ function RecipeRow(
   const blocked = recipe.status === 'unsupported' || unchecked;
   const reason = blocked ? describeMachineSetupReason(recipe.reason) : null;
   const why = reason && recipe.requiredFact ? `${reason} (${recipe.requiredFact})` : reason;
+  const more = props.onRemove ? (
+    <DropdownMenu
+      open={menuOpen}
+      onOpenChange={setMenuOpen}
+      matchTriggerWidth={false}
+      items={[
+        {
+          id: 'remove',
+          title: t('machinePresets.setup.tab.removeRecipe'),
+          destructive: true,
+        },
+      ]}
+      onSelect={() => {
+        setMenuOpen(false);
+        props.onRemove?.();
+      }}
+      trigger={({ toggle }) => (
+        <RoundButton
+          testID={`machine-setup-recipe-more:${recipe.key}`}
+          size="small"
+          display="secondary"
+          title="…"
+          accessibilityLabel={t('common.more')}
+          disabled={props.busy}
+          onPress={toggle}
+        />
+      )}
+    />
+  ) : undefined;
   return (
     <Item
       testID={`machine-setup-recipe:${recipe.key}`}
@@ -748,14 +780,17 @@ function RecipeRow(
       accessoryLayout="adaptive"
       rightElement={
         !props.editable ? undefined : unchecked ? (
-          <RoundButton
-            testID={`machine-setup-recipe-retry:${recipe.key}`}
-            size="small"
-            display="secondary"
-            title={t('common.retry')}
-            disabled={props.busy}
-            onPress={props.onRetry}
-          />
+          <View style={styles.rowActions}>
+            <RoundButton
+              testID={`machine-setup-recipe-retry:${recipe.key}`}
+              size="small"
+              display="secondary"
+              title={t('common.retry')}
+              disabled={props.busy}
+              onPress={props.onRetry}
+            />
+            {more}
+          </View>
         ) : recipe.status === 'unsupported' && props.onRemove ? (
           <RoundButton
             testID={`machine-setup-recipe-remove:${recipe.key}`}
@@ -774,35 +809,7 @@ function RecipeRow(
             disabled={props.busy}
             onPress={props.onReapply}
           />
-        ) : props.onRemove ? (
-          <DropdownMenu
-            open={menuOpen}
-            onOpenChange={setMenuOpen}
-            matchTriggerWidth={false}
-            items={[
-              {
-                id: 'remove',
-                title: t('machinePresets.setup.tab.removeRecipe'),
-                destructive: true,
-              },
-            ]}
-            onSelect={() => {
-              setMenuOpen(false);
-              props.onRemove?.();
-            }}
-            trigger={({ toggle }) => (
-              <RoundButton
-                testID={`machine-setup-recipe-more:${recipe.key}`}
-                size="small"
-                display="secondary"
-                title="…"
-                accessibilityLabel={t('common.more')}
-                disabled={props.busy}
-                onPress={toggle}
-              />
-            )}
-          />
-        ) : undefined
+        ) : more
       }
     />
   );
