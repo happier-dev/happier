@@ -15,6 +15,7 @@ import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER,
     encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
+import { createDeploymentDumpBackupSourceV1 } from '@happier-dev/deployments';
 import { readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol';
 import { encodeEnvironmentMachineSecretGrantEnvelope, type MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
@@ -697,6 +698,52 @@ describe('deployment storage real SQLite boundary', () => {
             expect((await db.account.findUniqueOrThrow({ where: { id: owner.id } })).seq).toBe(seq);
             expect(linkRepeatRequests).toEqual([]);
         });
+    });
+
+    it('takes an added database into the saved backups with its template, and accepts no other backup change there', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+            serverId, requestKey: crypto.randomUUID(), name: 'Added database', audience: [],
+        }));
+        if (!source.ok) throw new Error(source.error);
+        const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
+            ...plainMachineContent, installationId: crypto.randomUUID() } });
+        const document = '{"services":{"app":{"image":"app:1"}}}';
+        const composeDigest = `sha256:${createHash('sha256').update(document).digest('hex')}`;
+        const initial = DeploymentEnvironmentContentV1Schema.parse({ name: 'App', retainPreviousDeployments: 1, bindings: [],
+            definition: { kind: 'stored', contentRevision: 1, composeDigest, document, profiles: [], services: ['app'] } });
+        const artifactFor = async (body: unknown) => {
+            const artifact = await createArtifact({ actorUserId: owner.id, artifactId: crypto.randomUUID(),
+                header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'deployment-environment.v1', title: 'App' })),
+                body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(body) })),
+                dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+            if (!artifact.ok) throw new Error(artifact.error);
+            return { contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+        };
+        const original = await artifactFor(initial);
+        const created = await inTx(tx => createDeploymentEnvironmentInTx(tx, owner.id, { ...original, serverId,
+            projectSourceId: source.source.id, requestKey: crypto.randomUUID(), protection: 'nonProduction', purpose: 'standard',
+            deployerMode: 'managers', controllerMachineId: machine.id }));
+        if (!created.ok) throw new Error(created.error);
+        const { environmentId } = created;
+        const files = { kind: 'volume' as const, sourceId: 'files', service: 'web', volume: 'files', consistency: 'stopDuringCopy' as const };
+        const saved = { configRevision: 1, destinationRef: { pluginId: 'happier.backups-s3', localId: 's3' }, occurrenceId: 's3', config: {},
+            credentialBindings: [], ownership: { environmentId, prefix: '' }, sources: [files], retention: { kind: 'keepEverything' as const } };
+        const backedUp = await artifactFor({ ...initial, backup: saved });
+        expect(await inTx(tx => environmentService.setDeploymentEnvironmentBackupInTx(tx, owner.id,
+            { ...backedUp, serverId, environmentId, expectedRevision: 1 }))).toEqual({ ok: true, environmentId, revision: 2 });
+        const template = { templateRef: { sourceId: 'data', itemId: 'postgres', version: '1', ref: { kind: 'content', digest: `sha256:${'c'.repeat(64)}` } },
+            definition: { kind: 'stored', contentRevision: 1, composeDigest }, services: ['app'],
+            data: [{ service: 'app', engine: 'postgres', logicalBackup: { adapter: 'postgres-v1' } }] };
+        const joined = { ...saved, configRevision: 2, sources: [files, createDeploymentDumpBackupSourceV1('app')] };
+        const write = async (backup: unknown) => {
+            const reference = await artifactFor({ ...initial, template, backup });
+            return inTx(tx => environmentService.setDeploymentEnvironmentTemplateInTx(tx, owner.id,
+                { ...reference, serverId, environmentId, expectedRevision: 2 }));
+        };
+        for (const other of [{ ...joined, sources: joined.sources.slice(1) }, { ...joined, retention: { kind: 'keep', last: 1 } }, undefined])
+            expect(await write(other)).toEqual({ ok: false, error: 'deployment_conflict' });
+        expect(await write(joined)).toEqual({ ok: true, environmentId, revision: 3 });
     });
 
     it('keeps template metadata behind its owning CAS without changing Compose or bindings', async () => {

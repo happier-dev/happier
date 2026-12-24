@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createDeploymentSecretVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import * as owners from '../index.js';
+import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 
 const descriptor = {
     id: 'storage', title: 'External storage',
@@ -49,6 +50,50 @@ describe('backup configuration preparation', () => {
         expect(prepare({ ...input, data: postgres })).toMatchObject({ ok: true });
         expect(prepare({ ...input, data, configuration: { ...configuration, sources: [{ kind: 'volume',
             sourceId: 'data', service: 'db', volume: 'data', consistency: 'stopDuringCopy' }] } })).toMatchObject({ ok: true });
+    });
+
+    it('takes a database added later into the saved backups, and nothing it can\u2019t dump or was told to leave out', () => {
+        const template = (data: readonly unknown[]) => ({ templateRef: { sourceId: 'apps', itemId: 'postgresql', version: '1',
+            ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } },
+            definition: { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'b'.repeat(64)}` }, services: ['db'], data });
+        const content = (patch: object) => DeploymentEnvironmentContentV1Schema.parse({ name: 'Bakery', retainPreviousDeployments: 1, bindings: [],
+            definition: { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'b'.repeat(64)}`, document: 'services: {}', profiles: [], services: [] },
+            backup: configuration, ...patch });
+        const added = (before: ReturnType<typeof content>, data: readonly unknown[]) =>
+            owners.reconcileDeploymentAddedDataServicesV1(before, content({ template: template(data) }).template!).backup;
+        const postgres = { engine: 'postgres', service: 'database', logicalBackup: { adapter: 'postgres-v1' } };
+        expect(added(content({}), [postgres])).toEqual({ ...configuration, configRevision: 2,
+            sources: [...configuration.sources, owners.createDeploymentDumpBackupSourceV1('database')] });
+        // A database that was already there and isn't copied was left out by someone; a cache has nothing to dump.
+        expect(added(content({ template: template([postgres]) }), [postgres])).toEqual(configuration);
+        expect(added(content({}), [{ engine: 'redis', service: 'cache' }])).toEqual(configuration);
+        expect(added(content({ backup: { notNeeded: true } }), [postgres])).toEqual({ notNeeded: true });
+        expect(added(content({ backup: undefined }), [postgres])).toBeUndefined();
+        const managed = { ...configuration, sources: [owners.createDeploymentManagedPostgresqlBackupSourceV1('link-a')] };
+        expect(added(content({ backup: managed }), [postgres])).toEqual(managed);
+    });
+
+    it('names the databases and volumes the saved backups do not copy', async () => {
+        const volume = (service: string, name: string) => ({ kind: 'volume' as const, sourceId: name, service, volume: name, consistency: 'stopDuringCopy' as const });
+        const document = `services:
+  web: { image: web, volumes: ['uploads:/uploads', './site:/site', { type: volume, source: cache-files, target: /cache }] }
+  worker: { image: web, volumes: ['uploads:/uploads:ro'] }
+  database: { image: postgres, volumes: ['postgres-data:/var/lib/postgresql/data'] }
+  idle: { image: idle, volumes: ['idle-data:/idle'] }
+volumes: { uploads: {}, cache-files: {}, postgres-data: {}, idle-data: {} }
+`;
+        const content = DeploymentEnvironmentContentV1Schema.parse({ name: 'Bakery', retainPreviousDeployments: 1, bindings: [],
+            definition: { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'b'.repeat(64)}`, document, profiles: [], services: ['web', 'worker', 'database'] },
+            template: { templateRef: { sourceId: 'apps', itemId: 'postgresql', version: '1', ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } },
+                definition: { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'b'.repeat(64)}` }, services: ['database'],
+                data: [{ engine: 'postgres', service: 'database', logicalBackup: { adapter: 'postgres-v1' } }] } });
+        expect(await owners.readDeploymentDataOutsideBackupV1(content, [volume('worker', 'uploads')]))
+            .toEqual({ databases: ['database'], volumes: [{ service: 'web', volume: 'cache-files' }] });
+        expect(await owners.readDeploymentDataOutsideBackupV1(content, [volume('web', 'uploads'), volume('web', 'cache-files'),
+            owners.createDeploymentDumpBackupSourceV1('database')])).toEqual({ databases: [], volumes: [] });
+        // The file itself can't be read: the databases are still known, and nothing is made up about volumes.
+        expect(await owners.readDeploymentDataOutsideBackupV1({ ...content, definition: { ...content.definition, document: 'services: [' } as typeof content.definition }, []))
+            .toEqual({ databases: ['database'], volumes: [] });
     });
 
     it('changes only person-selected retention counts while retaining capture identity and rejects a stale choice', () => {

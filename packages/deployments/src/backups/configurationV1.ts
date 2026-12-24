@@ -1,4 +1,7 @@
 import { DeploymentBackupConfigurationV1Schema, validateDeploymentBackupDestinationConfigurationV1, isSettledEnvironmentSecretBindingV1, type DeploymentBackupConfigurationV1, type DeploymentBackupRetentionV1, type DeploymentEnvironmentBackupV1, type EnvironmentSecretBindingInputV1 } from '@happier-dev/deployments/contracts/v1';
+import { isRecord } from '@happier-dev/protocol/common/records';
+import { readDeploymentBackupManagedTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import { parseDeploymentComposeSourceV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { readSQLiteRuntimeAvailabilityV1, type SQLiteRuntimeUnavailableV1 } from './sqliteRuntime.js';
@@ -35,6 +38,59 @@ export function createDeploymentLogicalBackupSourceChoicesV1(data: NonNullable<D
             || row.engine === 'sqlite' && row.logicalBackup?.adapter === 'sqlite-v1' && row.logicalBackup.path
                 && readSQLiteRuntimeAvailabilityV1().ok)) return [];
         return [createDeploymentDumpBackupSourceV1(row.service)];
+    });
+}
+
+/**
+ * A database added to an Environment whose own services are backed up joins those backups: its page promises copies.
+ * One that was already there and isn't copied was left out by someone, and a managed database's backup holds only itself.
+ */
+export function reconcileDeploymentAddedDataServicesV1(content: DeploymentEnvironmentContentV1,
+    template: NonNullable<DeploymentEnvironmentContentV1['template']>): DeploymentEnvironmentContentV1 {
+    const updated = { ...content, template };
+    const { backup } = content;
+    if (!backup || 'notNeeded' in backup || readDeploymentBackupManagedTargetLinkIdV1(backup.sources)) return updated;
+    const known = new Set([...(content.template?.data ?? []), ...backup.sources].map(row => row.service));
+    const added = (template.data ?? []).filter(row => !known.has(row.service));
+    const sources = createDeploymentLogicalBackupSourceChoicesV1(added, added.map(row => row.service));
+    return sources.length ? { ...updated, backup: { ...backup, sources: [...backup.sources, ...sources],
+        configRevision: backup.configRevision + 1 } } : updated;
+}
+
+export type DeploymentDataOutsideBackupV1 = Readonly<{ databases: readonly string[];
+    volumes: readonly Readonly<{ service: string; volume: string }>[] }>;
+
+/** What this Environment keeps that the saved sources do not copy. A Compose file that can't be read names no volumes. */
+export async function readDeploymentDataOutsideBackupV1(content: Pick<DeploymentEnvironmentContentV1, 'definition' | 'template'>,
+    sources: DeploymentBackupConfigurationV1['sources']): Promise<DeploymentDataOutsideBackupV1> {
+    const data = content.template?.data ?? [];
+    const copied = new Set(sources.map(source => source.service));
+    const databases = data.map(row => row.service).filter(service => !copied.has(service));
+    // A database is named once, by its service, and its dump stands for the volume beneath it.
+    const named = new Set([...databases, ...sources.flatMap(source => source.kind === 'dump' ? [source.service] : [])]);
+    const seen = new Set(sources.flatMap(source => source.kind === 'volume' ? [source.volume] : []));
+    const volumes = (await readDefinitionVolumes(content)).filter(({ service, volume }) => {
+        if (named.has(service) || seen.has(volume)) return false;
+        seen.add(volume);
+        return true;
+    });
+    return { databases, volumes };
+}
+
+async function readDefinitionVolumes({ definition, template }: Pick<DeploymentEnvironmentContentV1, 'definition' | 'template'>) {
+    if (definition.kind !== 'stored') return (template?.volumes ?? []).map(({ id, service }) => ({ service, volume: id }));
+    let source: Record<string, unknown>;
+    try { source = await parseDeploymentComposeSourceV1(definition.document); }
+    catch { return []; }
+    const services = isRecord(source.services) ? source.services : {};
+    const declared = isRecord(source.volumes) ? source.volumes : {};
+    return (definition.services.length ? definition.services : Object.keys(services)).flatMap(service => {
+        const row = services[service];
+        return (isRecord(row) && Array.isArray(row.volumes) ? row.volumes : []).flatMap((mount: unknown) => {
+            const volume = typeof mount === 'string' ? mount.split(':')[0]
+                : isRecord(mount) && mount.type === 'volume' ? mount.source : undefined;
+            return typeof volume === 'string' && Object.hasOwn(declared, volume) ? [{ service, volume }] : [];
+        });
     });
 }
 

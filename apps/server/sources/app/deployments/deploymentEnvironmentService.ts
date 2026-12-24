@@ -25,7 +25,7 @@ import { machineSecretGrantSubjectKey, type MachineSecretGrantV1 } from '@happie
 import { type DeploymentBindingsSetStorageInputV1, type DeploymentEnvironmentUpdateStorageInputV1 } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
 import { environmentSecretBindingInstallationsV1, projectEnvironmentSecretBindingRequiredUsesV1,
     readDeploymentEnvironmentArtifactV1,
-    selectEnvironmentSecretCapturePurposesV1, type EnvironmentSecretRequiredUsesProjectionV1 } from '@happier-dev/deployments';
+    reconcileDeploymentAddedDataServicesV1, selectEnvironmentSecretCapturePurposesV1, type EnvironmentSecretRequiredUsesProjectionV1 } from '@happier-dev/deployments';
 import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { readSavedSecretResourcesForAccountInTx, validateSavedSecretResourceReferenceCapturesV1,
     readSavedSecretResourcesForPrincipalInTx, publishSavedSecretUsageChangesInTx,
@@ -884,12 +884,16 @@ export async function updateDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
             }
         } else {
             // This writer owns only provenance. Definition and credential custody stay with their existing owners.
-            if (!isDeepStrictEqual({ ...previous.content, template: undefined }, { ...content.content, template: undefined })) {
-                return deploymentFailure('deployment_conflict');
-            }
             const provenance = content.content.template;
             const definition = content.content.definition;
-            if (!provenance || definition.kind !== 'stored' || provenance.definition.kind !== 'stored'
+            if (!provenance || !isDeepStrictEqual({ ...previous.content, template: undefined, backup: undefined },
+                { ...content.content, template: undefined, backup: undefined })) return deploymentFailure('deployment_conflict');
+            // The saved backups stay, or take in the databases this template adds; a daemon before that rule leaves them as they are.
+            if (!isDeepStrictEqual(previous.content.backup, content.content.backup) && !isDeepStrictEqual(
+                reconcileDeploymentAddedDataServicesV1(previous.content, provenance).backup, content.content.backup)) {
+                return deploymentFailure('deployment_conflict');
+            }
+            if ( definition.kind !== 'stored' || provenance.definition.kind !== 'stored'
                 || provenance.definition.contentRevision !== definition.contentRevision
                 || provenance.definition.composeDigest !== definition.composeDigest) return deploymentFailure('deployment_conflict');
         }

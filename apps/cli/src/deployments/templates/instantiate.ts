@@ -32,7 +32,7 @@ import {
     DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { prepareDeploymentEnvironmentId } from '../createArtifactForHost';
 import { type DeploymentDomainContentV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
-import { DeploymentTemplatePreparationErrorV1, prepareDeploymentTemplateInstantiationV1, resolveDeploymentCreationDefaultsV1, resolveDeploymentTemplateInstantiationBaselineRefV1 } from '@happier-dev/deployments';
+import { DeploymentTemplatePreparationErrorV1, prepareDeploymentTemplateInstantiationV1, reconcileDeploymentAddedDataServicesV1, resolveDeploymentCreationDefaultsV1, resolveDeploymentTemplateInstantiationBaselineRefV1 } from '@happier-dev/deployments';
 import type { StoredCredentials } from '@/persistence';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -602,8 +602,9 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
             await commitBindings(content.bindings);
             if (input.environment.kind === 'existing') {
                 phase = 'metadata';
-                const finalContent = DeploymentEnvironmentContentV1Schema.parse({ ...content, bindings: await readCommittedBindings(),
-                    template: { ...finalPrepared.template, definition: appliedDefinition } });
+                const finalContent = DeploymentEnvironmentContentV1Schema.parse({
+                    ...reconcileDeploymentAddedDataServicesV1(content, { ...finalPrepared.template, definition: appliedDefinition }),
+                    bindings: await readCommittedBindings() });
                 const result = await commitTemplateMetadata(finalContent, environmentId!, revision!, input, context, plan.contentAuthority);
                 environmentId = result.environmentId; revision = result.revision;
             }

@@ -10,7 +10,7 @@ import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/te
 import { createDeploymentSecretVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
-import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
+import { createDeploymentDumpBackupSourceV1, readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { listActionSpecsForSurface } from '@happier-dev/protocol/actions/actionSpecs';
@@ -99,7 +99,11 @@ it.each([false, true, 'metadata-unavailable', 'metadata-transaction-rolled-back'
         const current = createDeploymentEnvironmentDetailV1();
         current.environment.projectSourceId = 'project';
         current.environment.controllerMachineId = 'target';
-        current.content = DeploymentEnvironmentContentV1Schema.parse({ ...current.content, bindings: [],
+        const backup = { configRevision: 1, destinationRef: { pluginId: 'happier.backups-s3', localId: 's3' }, occurrenceId: 's3',
+            config: {}, credentialBindings: [], ownership: { environmentId: current.environment.id, prefix: '' },
+            sources: [{ kind: 'volume', sourceId: 'data', service: 'app', volume: 'data', consistency: 'stopDuringCopy' }],
+            retention: { kind: 'keep', last: 7 } };
+        current.content = DeploymentEnvironmentContentV1Schema.parse({ ...current.content, bindings: [], backup,
             definition: await normalizeStoredComposeDefinitionInput({ from: 'compose', document: 'services:\n  app:\n    image: nginx:1\n',
                 profiles: [], services: ['app'] }) });
         const link = current.targetLinks[0]!.targetLink;
@@ -125,7 +129,7 @@ it.each([false, true, 'metadata-unavailable', 'metadata-transaction-rolled-back'
         vi.spyOn(axios, 'request').mockImplementation(async request => {
             const path = request.url ? new URL(request.url).pathname : '';
             if (request.method === 'GET' && path === '/v1/projects/sources/project') return { status: 200, data: { ok: true, canManage: true,
-                source: { id: 'project', revision: 1, name: 'Project', createdByAccountId: 'account-cli-fixture', audience: [] } } };
+                source: { id: 'project', revision: 1, name: 'Project', owner: { kind: 'account', accountId: 'account-cli-fixture' }, createdByAccountId: 'account-cli-fixture', audience: [] } } };
             if (request.method === 'POST' && path.endsWith('/template')) {
                 if (metadataUnavailable) throw new TypeError('PRIVATE-TEMPLATE-METADATA');
                 if (metadataStorageRefused) return { status: 503,
@@ -246,6 +250,9 @@ it.each([false, true, 'metadata-unavailable', 'metadata-transaction-rolled-back'
                     database: ordinal === 1 ? 'DB_NAME' : 'DB_NAME_2', host: ordinal === 1 ? 'DB_HOST' : 'DB_HOST_2',
                     port: ordinal === 1 ? 'DB_PORT' : 'DB_PORT_2' },
                 backup: { adapter: 'postgres-v1', database: ordinal === 1 ? 'DB_NAME' : 'DB_NAME_2', username: ordinal === 1 ? 'DB_USER' : 'DB_USER_2' } })));
+        // Each added database joins the backups the person set up, instead of standing beside them uncopied.
+        expect(stored.backup).toEqual({ ...backup, configRevision: 3,
+            sources: [...backup.sources, createDeploymentDumpBackupSourceV1('database'), createDeploymentDumpBackupSourceV1('database-2')] });
         expect(stored.bindings.filter(binding => binding.purpose === 'variable').map(binding => binding.name)).toEqual(['DB_USER', 'DB_NAME', 'DB_PASSWORD', 'DB_HOST', 'DB_PORT',
             'DB_USER_2', 'DB_NAME_2', 'DB_PASSWORD_2', 'DB_HOST_2', 'DB_PORT_2']);
         if (stored.definition.kind !== 'stored') throw new Error('Expected stored output');
@@ -306,7 +313,7 @@ it.each(['template', 'environment', 'admittedTemplate'] as const)('retains gener
         });
         vi.spyOn(axios, 'request').mockImplementation(async request => request.method === 'GET'
             && request.url && new URL(request.url).pathname === '/v1/projects/sources/project' ? { status: 200, data: { ok: true, canManage: true,
-                source: { id: 'project', revision: 1, name: 'Project', createdByAccountId: 'account-cli-fixture', audience: [] } } }
+                source: { id: 'project', revision: 1, name: 'Project', owner: { kind: 'account', accountId: 'account-cli-fixture' }, createdByAccountId: 'account-cli-fixture', audience: [] } } }
             : originalRequest(request));
         const scopeKey = fixture.inHome(() => resolveAccountSettingsScopeKey(credentials));
         const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: fixture.origin,
@@ -426,7 +433,7 @@ it('keeps reloaded template pins usable and retains a refused first content writ
     vi.spyOn(axios, 'request').mockImplementation(async request => {
         if (request.method === 'GET' && request.url && new URL(request.url).pathname === '/v1/projects/sources/project') return { status: 200,
             data: { ok: true, canManage: true, source: { id: 'project', revision: 1, name: 'Project',
-                createdByAccountId: 'owner', audience: [] } } };
+                owner: { kind: 'account', accountId: 'owner' }, createdByAccountId: 'owner', audience: [] } } };
         throw new Error('Preview cannot mutate storage');
     });
     const plugin = { manifest: authored.manifest, files: { 'resources/apps.json': JSON.stringify(catalog) } };
@@ -556,7 +563,7 @@ it.each([false, true])('prepares a catalog upgrade and keeps local edits and bou
     });
     vi.spyOn(axios, 'request').mockImplementation(async request => {
         if (request.method === 'GET' && request.url?.includes('/v1/projects/sources/project')) return { status: 200, data: { ok: true,
-            canManage: true, source: { id: 'project', revision: 1, name: 'Project', createdByAccountId: 'owner', audience: [] } } };
+            canManage: true, source: { id: 'project', revision: 1, name: 'Project', owner: { kind: 'account', accountId: 'owner' }, createdByAccountId: 'owner', audience: [] } } };
         throw new Error('Unexpected Project boundary request');
     });
     const current = createDeploymentEnvironmentDetailV1();
@@ -1300,7 +1307,7 @@ it('returns runtimeTargetLinkId from instantiateCreate and preserves source_mach
     vi.spyOn(axios, 'request').mockImplementation(async request => {
         const path = request.url ? new URL(request.url).pathname : '';
         if (request.method === 'GET' && path === '/v1/projects/sources/project') return { status: 200, data: { ok: true, canManage: true,
-            source: { id: 'project', revision: 1, name: 'Project', createdByAccountId: 'owner', audience: [] } } };
+            source: { id: 'project', revision: 1, name: 'Project', owner: { kind: 'account', accountId: 'owner' }, createdByAccountId: 'owner', audience: [] } } };
         throw new Error(`Unexpected request ${request.method} ${path}`);
     });
     const scopeKey = runWithServerHttpBaseUrl('https://home.test', () => resolveAccountSettingsScopeKey(credentials));
