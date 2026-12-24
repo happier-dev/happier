@@ -24,6 +24,7 @@ import { HappyError } from '@/utils/errors/errors';
 import { StaleServerGenerationError } from '@/sync/http/client';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
+import { isUserFacingSession } from '@/sync/domains/session/listing/isUserFacingSession';
 import { readAwarenessPresence } from '@/sync/domains/session/attention/runtimePresentation';
 
 import {
@@ -203,10 +204,11 @@ export async function listSessionsForVoiceTool(params: Readonly<{
           }
           const match = matchSessionBotFilterV1(row.metadata, params.query?.bot);
           if (match === 'unavailable') botFilterUnavailableCount += 1;
-          return match === 'match' ? [row] : [];
+          // Voice's own conversation and other hidden Sessions are not the person's work.
+          return match === 'match' && isUserFacingSession(row) ? [row] : [];
         });
         metadataUpgradeRequiredCount += page.metadataUpgradeRequiredCount ?? 0;
-        if (params.project && sessions.length === 0) {
+        if ((params.project || rows.some(row => row && !isUserFacingSession(row))) && sessions.length === 0) {
           const nextCursor = page.hasNext ? page.nextCursor : null;
           const nextAttentionCursor = !nextCursor && params.query && page.attentionHasNext
             ? page.attentionNextCursor : null;

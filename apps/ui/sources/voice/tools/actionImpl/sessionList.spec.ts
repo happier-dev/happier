@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SessionAwarenessListResultV1Schema} from '@happier-dev/protocol/sessions/awareness/action';
 import { projectLegacySessionAccessCapabilitiesV1} from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { V2SessionRecordSchema, type V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
+import { buildSystemSessionMetadataV1, V2SessionRecordSchema, type V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
 import { SessionListActionResultV1Schema } from '@happier-dev/protocol/sessions/awareness/action';
 import { PluginUiJsonValueV1Schema } from '@happier-dev/protocol/plugins/ui';
@@ -421,6 +421,20 @@ describe('listSessionsForVoiceTool privacy', () => {
     expect(previews.worked).toMatchObject({ role: 'tool', text: expect.stringContaining('Tool: read') });
     expect(previews.talked).toBeUndefined();
     for (const withheld of ['README.md', 'Args:', '4000']) expect(JSON.stringify(result)).not.toContain(withheld);
+  });
+
+  it('leaves the conversation with Voice itself out of the list of Sessions', async () => {
+    seedSession({ shareSessionSummary: true });
+    const conversation = row('talk', { metadata: JSON.stringify({ path: '/repo', host: 'test', summary: { text: 'What are my sessions doing?', updatedAt: 0 },
+      ...buildSystemSessionMetadataV1({ key: 'voice_conversation', hidden: true }) }) });
+    home.answer(serverId, '/v2/sessions', { body: ordinaryPage([conversation, row()]) });
+    for (const view of ['awareness', undefined] as const) {
+      const result = await listSessionsForVoiceTool({ serverId, view });
+      if (!('sessions' in result)) throw new Error('Expected the Session list');
+      expect(result.sessions).toHaveLength(1);
+    }
+    home.answer(serverId, '/v2/sessions', { body: ordinaryPage([conversation]) });
+    expect(await listSessionsForVoiceTool({ serverId, view: 'awareness' })).toMatchObject({ sessions: [], hasNext: false });
   });
 
   it('uses row-only ingestion for ad-hoc awareness reads so membership owners stay untouched', async () => {
