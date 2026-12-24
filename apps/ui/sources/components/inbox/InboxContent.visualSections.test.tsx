@@ -1169,7 +1169,7 @@ it('marks every unread update read, notices too, and keeps no room for recovery 
     const { InboxContent } = await import('./InboxContent');
     const artifact = createAccountNoticeArtifactFixture();
     const entry = { artifact, header: AccountNoticeArtifactHeaderV1Schema.parse(artifact.header) };
-    const row = (key: string, read: boolean): InboxItem => ({ key, producer: 'notice', type: 'updated', view: 'updates',
+    const row = (key: string, read: boolean): InboxItem => ({ key, producer: 'notice', type: 'update', view: 'updates',
         title: 'New sign-in', context: null, createdAt: NOW, read,
         focus: { kind: 'notice', id: artifact.id, serverId: 'server-a' }, pageRoute: '/inbox',
         source: { kind: 'account_notice', id: artifact.id, serverId: 'server-a' } });
