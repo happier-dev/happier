@@ -20,6 +20,7 @@ import {
 import { DesignIcon } from './designIcons.js';
 import { DesignMenu } from './DesignMenu.js';
 import { Segmented } from './designEffectControls.js';
+import { refusalText } from '../designMessages.js';
 import { say, sayCount } from '../designText.js';
 
 /** The Work menu's Viewports page: the sizes every frame of this Work comes in (`viewports/update`). */
@@ -378,10 +379,11 @@ export function useDesignPanelEngines(
         setEngines(rows);
         read(rows);
       },
-      (error: unknown) => {
+      async (error: unknown) => {
+        const message = await refusalText(error, say('plugins.design.ui.theModelsForThisPlacement', 'The models for this placement could not be listed.'));
         if (request.signal.aborted) return;
         setEngines([]);
-        setFailed(error instanceof Error && error.message ? error.message : say('plugins.design.ui.theModelsForThisPlacement', 'The models for this placement could not be listed.'));
+        setFailed(message);
       },
     );
     return () => request.abort();
@@ -432,9 +434,8 @@ export function DesignPanelStartSheet({
       setJudge(NO_JUDGE);
       setProject(choice);
     } catch (error) {
-      if (!request.signal.aborted) {
-        setFailed(error instanceof Error ? error.message : say('plugins.design.ui.theRunPlacementCouldNot', 'The Run placement could not be selected.'));
-      }
+      const message = await refusalText(error, say('plugins.design.ui.theRunPlacementCouldNot', 'The Run placement could not be selected.'));
+      if (!request.signal.aborted) setFailed(message);
     } finally {
       placementRequest.current = null;
     }
@@ -450,13 +451,10 @@ export function DesignPanelStartSheet({
     panel
       .start({ brief, mode, frameId, engines: chosen.map((value) => designPanelEngineInput(engines ?? [], value)),
         ...(judge ? { judge: designPanelEngineInput(engines ?? [], judge) } : {}), ...(project ? { project } : {}) })
-      .then(onClose, (error: unknown) => {
+      .then(onClose, async (error: unknown) => {
+        const message = await refusalText(error, say('plugins.design.ui.theDesignPanelCouldNot', 'The Design panel could not be started.'));
         setStarting(false);
-        setFailed(
-          error instanceof Error && error.message
-            ? error.message
-            : say('plugins.design.ui.theDesignPanelCouldNot', 'The Design panel could not be started.'),
-        );
+        setFailed(message);
       });
   };
   const where = panel.choosePlacement
@@ -771,9 +769,10 @@ export function DesignImproveSheet({ setup, models, onClose }: Readonly<{
     const improveLabel = usable.find(row => row.value === engine)?.label;
     const judgeLabel = usable.find(row => row.value === judge)?.label;
     const engineLabels = improveLabel && judgeLabel ? { improve: improveLabel, judge: judgeLabel } : undefined;
-    setup.start({ engine: designPanelEngineInput(usable, engine), judge: designPanelEngineInput(usable, judge), rounds, engineLabels }).then(onClose, (error: unknown) => {
+    setup.start({ engine: designPanelEngineInput(usable, engine), judge: designPanelEngineInput(usable, judge), rounds, engineLabels }).then(onClose, async (error: unknown) => {
+      const message = await refusalText(error, say('plugins.design.ui.keepImprovingCouldNotBe', 'Keep improving could not be started.'));
       setStarting(false);
-      setStartFailed(error instanceof Error && error.message ? error.message : say('plugins.design.ui.keepImprovingCouldNotBe', 'Keep improving could not be started.'));
+      setStartFailed(message);
     });
   };
   const start = sayCount(rounds, ['plugins.design.ui.start1Round', 'Start 1 round'], ['plugins.design.ui.startRounds', 'Start {count} rounds']);

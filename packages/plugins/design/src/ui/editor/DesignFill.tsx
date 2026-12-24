@@ -17,7 +17,7 @@ import { designCaptureAltText, designFormatRows, designPresetName } from '../des
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type { DesignBulkRowOutcome } from '../../actions/designBulkApplyResult.js';
-import { readableDesignMessage } from '../designMessages.js';
+import { errorMessage, refusalText, readableDesignMessage } from '../designMessages.js';
 
 import {
   applyDesignParameters,
@@ -129,7 +129,7 @@ function applyRow(
       ok: false,
       key: '',
       reason:
-        error instanceof Error ? error.message : say('plugins.design.ui.thisRowCannotBeApplied', 'This row cannot be applied.'),
+        errorMessage(error, say('plugins.design.ui.thisRowCannotBeApplied', 'This row cannot be applied.')),
     };
   }
 }
@@ -664,9 +664,7 @@ function BulkSourceCard(props: {
       setDraft('');
     } catch (error) {
       setProblem(
-        error instanceof Error
-          ? error.message
-          : say('plugins.design.ui.theseRowsCouldNotBe', 'These rows could not be read.'),
+        errorMessage(error, say('plugins.design.ui.theseRowsCouldNotBe', 'These rows could not be read.')),
       );
     }
   };
@@ -1330,8 +1328,8 @@ export function DesignFill(props: {
       return { frameId: sourceFrameId, frameRevision: work.frames[sourceFrameId]!.frameRevision,
         viewportId: viewportOf(work, sourceFrameId).id, ...(modeId ? { modeId } : {}), altText: designCaptureAltText(frame) };
     });
-    void controls.onSendToSocial!(formats, { ...values }).catch(error => {
-      setSocialError(error instanceof Error ? error.message : say('plugins.design.ui.theFormatsCouldNotBe', 'The formats could not be sent to Social.'));
+    void controls.onSendToSocial!(formats, { ...values }).catch(async error => {
+      setSocialError(await refusalText(error, say('plugins.design.ui.theFormatsCouldNotBe', 'The formats could not be sent to Social.')));
     }).finally(() => setSendingSocial(false));
   };
   const createBulk = () => {
@@ -1395,7 +1393,7 @@ export function DesignFill(props: {
       }
     }
     void designPngArchive(images()).then(archive => saveDesignFile('slides.zip', archive)).catch(error => {
-      setDownloadError(error instanceof Error ? error.message : say('plugins.design.ui.thePngsCouldNotBe', 'The PNGs could not be downloaded.'));
+      setDownloadError(errorMessage(error, say('plugins.design.ui.thePngsCouldNotBe', 'The PNGs could not be downloaded.')));
     }).finally(() => setDownloading(false));
   };
   const replaceImage = (key: string, file: File) => {

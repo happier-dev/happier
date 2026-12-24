@@ -326,7 +326,7 @@ export function PluginEventAutomationComposerContent(props: Props) {
             title={t('workflows.run.technicalDetails')}
             lines={[
                 { key: 'code', label: t('workflows.run.technical.failureCode'), value: props.model.sourceFailure.code },
-                { key: 'reason', label: t('workflows.run.technical.failureCause'), value: props.model.sourceFailure.reason },
+                { key: 'reason', label: t('workflows.run.technical.failureCause'), value: props.model.sourceFailure.message ?? props.model.sourceFailure.reason },
             ]} />
     ) : null;
     const sourceSettingsPath = props.model.sourceFailure?.remediation?.kind === 'openSettings'

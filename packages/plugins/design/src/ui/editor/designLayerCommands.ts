@@ -253,23 +253,23 @@ export type DesignVectorKind = 'line' | 'arrow' | 'star' | 'badge';
 export type DesignShapeKind = 'rectangle' | 'ellipse' | 'button' | 'stack' | DesignVectorKind;
 /** SVG primitives: one `<svg>` sized 1:1 with its viewBox around one path, so Stroke and Fill edit plain CSS on it. */
 const VECTORS: Readonly<Record<DesignVectorKind, Readonly<{ name: string; width: number; height: number; d: string; closed: boolean }>>> = {
-  line: { name: 'Line', width: 200, height: 120, d: 'M8 112L192 8', closed: false },
-  arrow: { name: 'Arrow', width: 200, height: 120, d: 'M8 112L192 8M156 8L192 8L174 39', closed: false },
+  line: { name: say('plugins.design.ui.line', 'Line'), width: 200, height: 120, d: 'M8 112L192 8', closed: false },
+  arrow: { name: say('plugins.design.ui.arrow', 'Arrow'), width: 200, height: 120, d: 'M8 112L192 8M156 8L192 8L174 39', closed: false },
   star: {
-    name: 'Star', width: 120, height: 120, closed: true,
+    name: say('plugins.design.ui.star', 'Star'), width: 120, height: 120, closed: true,
     d: 'M60 4L74.1 40.6L113.3 42.7L82.8 67.4L92.9 105.3L60 84L27.1 105.3L37.2 67.4L6.7 42.7L45.9 40.6Z',
   },
   badge: {
-    name: 'Badge', width: 160, height: 156, closed: true,
+    name: say('plugins.design.ui.badge', 'Badge'), width: 160, height: 156, closed: true,
     d: 'M80 3L100 19L126 15L134 40L157 53L148 78L157 103L134 116L126 141L100 137L80 153L60 137L34 141L26 116L3 103L12 78L3 53L26 40L34 15L60 19Z',
   },
 };
 const isVector = (kind: DesignShapeKind): kind is DesignVectorKind => Object.hasOwn(VECTORS, kind);
 const SHAPES: Readonly<Record<Exclude<DesignShapeKind, DesignVectorKind>, Readonly<{ name: string; tag: string; label?: string; styles: Readonly<Record<string, string>> }>>> = {
-  rectangle: { name: 'Rectangle', tag: 'div', styles: { width: '160px', height: '100px', 'border-radius': '12px', background: '#D9D9DE' } },
-  ellipse: { name: 'Ellipse', tag: 'div', styles: { width: '96px', height: '96px', 'border-radius': '9999px', background: '#D9D9DE' } },
+  rectangle: { name: say('plugins.design.ui.rectangle', 'Rectangle'), tag: 'div', styles: { width: '160px', height: '100px', 'border-radius': '12px', background: '#D9D9DE' } },
+  ellipse: { name: say('plugins.design.ui.ellipse', 'Ellipse'), tag: 'div', styles: { width: '96px', height: '96px', 'border-radius': '9999px', background: '#D9D9DE' } },
   button: {
-    name: 'Button', tag: 'button', label: say('plugins.design.ui.button', 'Button'),
+    name: say('plugins.design.ui.button', 'Button'), tag: 'button', label: say('plugins.design.ui.button', 'Button'),
     styles: {
       display: 'inline-flex', 'align-items': 'center', 'justify-content': 'center', gap: '8px', height: '40px', padding: '0 16px',
       border: '0', 'border-radius': '10px', background: '#1C1C1E', color: '#FFFFFF', 'font-size': '15px', 'line-height': '20px',
@@ -277,7 +277,7 @@ const SHAPES: Readonly<Record<Exclude<DesignShapeKind, DesignVectorKind>, Readon
     },
   },
   stack: {
-    name: 'Stack', tag: 'div',
+    name: say('plugins.design.ui.stackLayer', 'Stack'), tag: 'div',
     styles: { display: 'flex', 'flex-direction': 'column', gap: '12px', padding: '16px', width: '240px', 'min-height': '96px',
       'border-radius': '12px', background: 'rgba(120, 120, 128, 0.12)' },
   },

@@ -19,6 +19,7 @@ import type { DesignParameterValue } from './designBulkRows.js';
 import { DesignIcon, type DesignIconName } from './designIcons.js';
 import { DesignMenu } from './DesignMenu.js';
 import type { DesignLibraryPlacement } from './designLibraryPlacements.js';
+import { refusalText } from '../designMessages.js';
 import { say, sayCount } from '../designText.js';
 
 export type DesignLibraryDestination = Readonly<{
@@ -264,13 +265,9 @@ export function DesignSaveToLibrary({
         setCatalog(result);
         setDestination((current) => current ?? result.destinations.find(row => row.artifactId && row.artifactId === placedFrom?.systemId) ?? result.destinations[0]);
       },
-      (error: unknown) => {
-        if (!request.signal.aborted)
-          setFailed(
-            error instanceof Error
-              ? error.message
-              : say('plugins.design.ui.yourDesignSystemsCouldNot', 'Your design systems could not be listed.'),
-          );
+      async (error: unknown) => {
+        const message = await refusalText(error, say('plugins.design.ui.yourDesignSystemsCouldNot', 'Your design systems could not be listed.'));
+        if (!request.signal.aborted) setFailed(message);
       },
     );
     return () => request.abort();
@@ -326,13 +323,10 @@ export function DesignSaveToLibrary({
       .then((result) => {
         if (result === false) setSaving(false);
         else onClose();
-      }, (error: unknown) => {
+      }, async (error: unknown) => {
+        const message = await refusalText(error, say('plugins.design.ui.theBlockCouldNotBe', 'The block could not be saved.'));
         setSaving(false);
-        setFailed(
-          error instanceof Error
-            ? error.message
-            : say('plugins.design.ui.theBlockCouldNotBe', 'The block could not be saved.'),
-        );
+        setFailed(message);
       });
   };
   const reach = target && updating
@@ -538,8 +532,8 @@ export function DesignLibraryBlockSection({
       () => {
         setFeedback(doneMessage ?? null);
       },
-      (error: unknown) => {
-        setFeedback(error instanceof Error ? error.message : say('plugins.design.ui.theLibraryBlockCouldNot', 'The library block could not be updated.'));
+      async (error: unknown) => {
+        setFeedback(await refusalText(error, say('plugins.design.ui.theLibraryBlockCouldNot', 'The library block could not be updated.')));
       },
     ).finally(() => setBusy(null));
   };
@@ -662,8 +656,8 @@ export function DesignLibraryBlockParameters({ work, placement, focus, onFocused
   const edited = fields.filter(field => field.edited).length;
   const commit = (key: string, value: DesignParameterValue | File | undefined) => {
     setFailure(undefined);
-    void onParameter(key, value).catch((error: unknown) => setFailure({ key,
-      message: error instanceof Error ? error.message : say('plugins.design.ui.theParameterCouldNotBe', 'The parameter could not be saved.'),
+    void onParameter(key, value).catch(async (error: unknown) => setFailure({ key,
+      message: await refusalText(error, say('plugins.design.ui.theParameterCouldNotBe', 'The parameter could not be saved.')),
     }));
   };
   return (

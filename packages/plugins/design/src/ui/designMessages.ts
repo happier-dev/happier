@@ -13,6 +13,9 @@ export function readableDesignMessage(message: string | undefined) {
     return message && !BROWSER_NETWORK_FAILURE.test(message) && !/\binternal_error\b|^[a-z][a-z0-9_]*(?:[_.-][a-z0-9_]+)+$/u.test(message) ? message : undefined;
 }
 
+/** How to ask the host for its words for a refused Action, for the screens that get its error without a host. */
+const askHost = new WeakMap<Error, () => Promise<string | undefined>>();
+
 /** Design's own sentences are plain Errors; a runtime or schema error (TypeError, ZodError) has no words for a person. */
 export function errorMessage(error: unknown, fallback: string) {
     return (error instanceof Error && (error.name === 'Error' || isPluginError(error)) ? readableDesignMessage(error.message) : undefined) ?? fallback;
@@ -57,6 +60,23 @@ export async function designActionFailureWords(hostApi: FailureHost, error: Desi
     if (!result) return undefined;
     const messages = new Set([readableDesignMessage(result.reason), readableDesignMessage(result.nextStep ?? undefined)].filter(Boolean));
     return messages.size > 0 ? [...messages].join(' ') : undefined;
+}
+
+/** Lets `refusalText` ask the host about a refused Action; the error is thrown at once and as it is. */
+export function sayRefusedDesignActions<Args extends readonly unknown[], Result>(executeAction: (...args: Args) => Promise<Result>,
+    presentFailure: PresentDesignFailure, signal: AbortSignal): (...args: Args) => Promise<Result> {
+    return async (...args) => {
+        try { return await executeAction(...args); } catch (error) {
+            if (isPluginError(error)) askHost.set(error, () => presentFailure(error, signal));
+            throw error;
+        }
+    };
+}
+
+/** Why a step failed, where no host is at hand: the host's words for a refused Action, else its own or the step's sentence. */
+export async function refusalText(error: unknown, fallback: string) {
+    const words = error instanceof Error ? await askHost.get(error)?.().catch(() => undefined) : undefined;
+    return words ?? errorMessage(error, fallback);
 }
 
 /** Why a step failed: the host's words for a refused Action, else the step's own sentence. */

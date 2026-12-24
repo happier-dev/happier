@@ -28,7 +28,7 @@ import type { DesignPanelMix } from './designPanelCard.js';
 import type { DesignPanelCandidateSelection } from './mountDesignPanelWidget.js';
 import { designPanelMixDraft } from './designPanelMixDraft.js';
 import { createDesignExploreComposer } from './designExploreComposer.js';
-import { designActionFailureWords, presentDesignActionFailure, readDesignHandoff, readableDesignMessage } from './designMessages.js';
+import { designActionFailureWords, presentDesignActionFailure, readDesignHandoff, readableDesignMessage, refusalText, sayRefusedDesignActions } from './designMessages.js';
 import { mountDesignStudioView, type DesignStudioView } from './systems/mountDesignStudioViews.js';
 import { say } from './designText.js';
 
@@ -166,8 +166,8 @@ export async function mountDesignPage(context: RenderContext) {
         importDiagnostics?.remove();
         clearRepoRecovery();
     }, { once: true });
-    const executeAction: DesignEditorMountInput['executeAction'] = (actionId, input, actionOptions) =>
-        hostApi.executeAction(actionId, input, actionOptions);
+    const executeAction: DesignEditorMountInput['executeAction'] = sayRefusedDesignActions(
+        (actionId, input, actionOptions) => hostApi.executeAction(actionId, input, actionOptions), failureWords, signal);
     const sessionId = target.kind === 'session' ? target.sessionId : null;
     const editorChrome = designEditorChrome(target.kind === 'session' ? 'session' : studioProject ? 'project' : 'app');
     const watchDiscussion: DesignEditorMountInput['watchDiscussion'] = (discussionId, onInvalidated, watchOptions) =>
@@ -955,9 +955,9 @@ export async function mountDesignPage(context: RenderContext) {
                     if (busy) return;
                     busy = true;
                     publishPreview();
-                    void operation().catch(error => {
+                    void operation().catch(async error => {
                         controls.notice({ tone: 'failed', text: isPluginError(error) && error.code === 'design_mix_apply_first'
-                            ? say('plugins.design.ui.applyThisMixBeforeSending', 'Apply this Mix before sending it to the agent.') : error instanceof Error ? error.message : say('plugins.design.ui.theMixCouldNotBe', 'The Mix could not be completed.') });
+                            ? say('plugins.design.ui.applyThisMixBeforeSending', 'Apply this Mix before sending it to the agent.') : await refusalText(error, say('plugins.design.ui.theMixCouldNotBe', 'The Mix could not be completed.')) });
                     }).finally(() => {
                         busy = false;
                         if (!signal.aborted) publishPreview();
