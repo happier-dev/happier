@@ -1347,6 +1347,7 @@ describe('provider spawn authorization resolver', () => {
     });
     const currentAuthorization =
       createProviderObservationAuthorizationFingerprintV1({
+        accountSettingsScopeKey: 'account-a',
         selectedSecretBindingId: null,
         selectedSecretRecordFingerprint: null,
         credential: null,
@@ -1992,7 +1993,7 @@ describe('provider spawn authorization resolver', () => {
     });
   });
 
-  it('keeps a same-id manual descriptor authoritative over a runtime probe descriptor', () => {
+  it('keeps the name of a same-id manual model and launches it with its observed tool support', () => {
     const settings = ProviderSettingsV1Schema.parse({
       ...grantedSettings(),
       manualModelsByConnectionId: {
@@ -2031,9 +2032,12 @@ describe('provider spawn authorization resolver', () => {
       lease: lease(),
     }));
 
+    // The person's entry names the model; it states no tool support, so the observed fact decides.
     expect(result).toMatchObject({
-      ok: false,
-      error: { code: 'provider_compatibility_unverified' },
+      ok: true,
+      authorization: { binding: { selection: { model: {
+        id: 'manual-model', name: 'Manual model', capabilities: { toolRoundTrips: 'supported' },
+      } } } },
     });
   });
 
@@ -2134,6 +2138,7 @@ describe('provider spawn authorization resolver', () => {
       });
       const observationAuthorizationFingerprint =
         createProviderObservationAuthorizationFingerprintV1({
+          accountSettingsScopeKey: 'account-a',
           selectedSecretBindingId: null,
           selectedSecretRecordFingerprint: null,
           credential: null,
