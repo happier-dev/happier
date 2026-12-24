@@ -143,6 +143,45 @@ it.each([
     expect(navigation.spies.push).not.toHaveBeenCalled();
 });
 
+it.each(['dialog', 'inline'] as const)('reaches a source the list leaves out, and picks its model, in the %s picker', async surface => {
+    rpc.state.machines.push(createMachineFixture({ id: machineId, activeAt: Date.now() }));
+    installBundledProviderDeclarationsRpcBoundary(rpc);
+    const { serverId } = await account.restore({ catalog, waivedActions: ['providers.models.refresh'] });
+    const gatewayModel = { ...ref, modelId: 'gateway-flash' };
+    rpc.intercept(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, ({ payload }) => {
+        const scoped = (payload as { sourceConnectionId?: string }).sourceConnectionId === ref.providerConnectionId;
+        return { ...createProviderModelProjectionFixture({ agentTargetKey, groups: scoped ? [createProviderModelProjectionGroupFixture({
+            connectionId: ref.providerConnectionId, connectionRevision: 3, providerName: 'DeepSeek', connectionName: 'DeepSeek', rows: [{
+                ref: gatewayModel, descriptor: { id: gatewayModel.modelId, name: 'Gateway Flash' }, confidence: 'verified_static',
+                loadState: 'unknown', visibility: 'visible', sources: { manual: false, static: true, probe: false },
+                endpointHealth: 'available', catalog: { stale: false }, compatibility: { compatibilityFingerprint: 'compatibility:v1:g',
+                    confirmed: true, result: { status: 'verified', selectedProtocol: 'openai-responses',
+                        evidence: { sourceUrls: ['https://example.test'], verifiedAt: '2026-10-09' } } } }] })] : [] }),
+        ...(scoped ? {} : { combinedProjection: { savedConnections: { status: 'success' as const, groupCount: 0, catalogRevision: 1 },
+            managedSources: { status: 'success' as const } }, hiddenSources: [{ connectionId: ref.providerConnectionId, providerName: 'DeepSeek', connectionName: 'DeepSeek',
+            connectionRole: 'named' as const, connectionDisplayNameMode: 'custom' as const, modelCount: 300 }] }) };
+    });
+    const onSelect = vi.fn();
+    let open!: () => void;
+    const params = { agentTargetKey, agentId: null, machineId, serverId, selected: null, title: 'Model', fallbackLabel: 'Choose',
+        includeProviderConnectedAccounts: true as const };
+    function Host() {
+        const choice = useExactModelChoice(params);
+        open = () => choice.open(onSelect);
+        return surface === 'inline' ? <ExactModelChoicePicker {...params} onSelect={onSelect} /> : null;
+    }
+    const screen = await renderScreen(<ModalProvider><Host /></ModalProvider>);
+    if (surface === 'dialog') await act(async () => { open(); });
+    const source = `model-picker-hidden-source:${ref.providerConnectionId}`;
+    await waitForHomeGovernance(() => expect(screen.findByTestId(source)).not.toBeNull());
+    await screen.pressByTestIdAsync(source);
+    const option = `model-picker-overlay-option:${sessionModelSelectionKey(gatewayModel)}`;
+    await waitForHomeGovernance(() => expect(screen.findByTestId(option)).not.toBeNull());
+    expect(onSelect).not.toHaveBeenCalled();
+    await screen.pressByTestIdAsync(option);
+    await waitForHomeGovernance(() => expect(onSelect.mock.calls[0]?.[0]).toMatchObject(gatewayModel));
+});
+
 it('updates the open exact-model dialog from a delayed projection and confirms its experimental selection', async () => {
     rpc.state.machines.push(createMachineFixture({ id: machineId, activeAt: Date.now() }));
     installBundledProviderDeclarationsRpcBoundary(rpc);

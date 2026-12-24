@@ -48,6 +48,7 @@ function ExactModelChoiceModal(
     clearOption?: SessionModelPickerProps['clearOption'];
     declarationContext: NonNullable<SessionModelPickerProps['declarationContext']>;
     sourceBrowse?: SessionModelPickerProps['sourceBrowse'];
+    hiddenSources?: SessionModelPickerProps['hiddenSources'];
     connectedServices?: SessionModelPickerProps['connectedServices'];
     includeProviderConnectedAccounts?: boolean;
     providerProtocols?: SessionModelPickerProps['providerProtocols'];
@@ -86,6 +87,7 @@ function ExactModelChoiceModal(
       clearOption={props.clearOption}
       declarationContext={props.declarationContext}
       sourceBrowse={props.sourceBrowse}
+      hiddenSources={props.hiddenSources}
       connectedServices={props.connectedServices}
       includeProviderConnectedAccounts={props.includeProviderConnectedAccounts}
       providerProtocols={props.providerProtocols}
@@ -296,6 +298,7 @@ function useExactModelChoiceOwner(params: ExactModelChoiceParams, demanded: bool
       clearOption,
       declarationContext,
       sourceBrowse: { machineId: params.machineId, serverId: params.serverId },
+      hiddenSources: providersEnabled ? projection.data?.hiddenSources : undefined,
       connectedServices: params.connectedServices,
       includeProviderConnectedAccounts: params.includeProviderConnectedAccounts,
       providerProtocols: params.providerProtocols,
