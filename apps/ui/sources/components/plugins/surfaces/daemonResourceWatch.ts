@@ -67,7 +67,7 @@ type ActiveWatch = {
 type WatchOpenResult =
     | Readonly<{ ok: true; digest?: PluginSurfaceResourceDigest; initialContent?: PluginUiResourceContentV1;
         initialActionResult?: PluginUiJsonValueV1 }>
-    | Readonly<{ ok: false; terminal: boolean; reason: string;
+    | Readonly<{ ok: false; terminal: boolean; reason: string; staleOccurrence?: true;
         metadata?: Pick<PluginUiHostApiErrorPayloadV1, 'layer' | 'phase' | 'details'> }>;
 
 /**
@@ -206,6 +206,7 @@ export function createContextualResourceWatchOwner(input: Readonly<{
                 terminal: outcome.result.reason !== 'unavailable'
                     || classifyMachinePluginUiResourceRefusal(outcome.result.code) === 'denied',
                 reason: outcome.result.code,
+                ...(outcome.result.reason === 'stale_occurrence' ? { staleOccurrence: true as const } : {}),
                 ...(outcome.recovery ? { metadata: { details: outcome.recovery } } : {}),
             };
         }
@@ -243,6 +244,8 @@ export function createContextualResourceWatchOwner(input: Readonly<{
         if (!reopened.ok) {
             if (settleRefusal(watch, reopened.reason, reopened.metadata?.details)) return 'stop';
             if (!reopened.terminal) return 'retry';
+            // The plugin behind this binding was replaced. The watch waits, and opens again on the next binding.
+            if (reopened.staleOccurrence) return 'stop';
             watch.closed = true;
             watches.delete(watch.subscriptionId);
             watch.deliver(terminalEvent(watch.subscriptionId, 'unavailable', reopened.reason));
@@ -316,7 +319,12 @@ export function createContextualResourceWatchOwner(input: Readonly<{
                 if (poll.signal.aborted) { pausedByInactivity = true; continue; }
                 if (input.resource.store && watch.input === undefined && !watch.readAuthority && !watch.actionRead) { retireOrdinaryWatches(); return; }
 
-                if (outcome.supported && outcome.result.ok) {
+                // A daemon that stops or reloads the plugin ends its watches first. Plain content outlives that:
+                // it opens again like after any lost connection, and the page keeps what it shows.
+                const producerRetired = outcome.supported && outcome.result.ok && outcome.result.status === 'event'
+                    && outcome.result.event.kind === 'error' && outcome.result.event.code === 'stale_surface'
+                    && !watch.readAuthority && !watch.actionRead;
+                if (outcome.supported && outcome.result.ok && !producerRetired) {
                     consecutiveFailures = 0;
                     if (outcome.result.status === 'idle') continue;
                     const event = outcome.result.event;

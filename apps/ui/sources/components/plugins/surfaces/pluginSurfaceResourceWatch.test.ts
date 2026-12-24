@@ -504,6 +504,48 @@ describe('mounted plugin surface live resource invalidation (EU-4b)', () => {
             expect(events).toEqual([expect.objectContaining({ subscriptionId: 'kept', kind: 'error', code: 'expired_resource' })]);
         } finally { handlers.dispose(); }
     });
+    it.each(['same', 'new'] as const)('keeps what an open page shows while its Machine restarts and reads it again afterwards (%s occurrence)', async occurrence => {
+        const daemon = createFakeDaemon();
+        const events: PluginUiResourceSubscriptionEventV1[] = [];
+        const resource = { machineId: 'machine-1', serverId: 'server-1', expectedCallerOccurrenceId: 'before-restart', context: TARGETED_RESOURCE_CONTEXT };
+        const handlers = createPluginSurfaceResourceWatchHandlers({ pluginId: 'acme.preview', resource,
+            transport: daemon.transport, deliver: event => { events.push(event); } });
+        try {
+            await handlers.watchResource({ requestId: 'kept', method: 'watchResource',
+                payload: { subscriptionId: 'kept', resource: 'status', input: { connection: 'shop' } } });
+            // A daemon that stops in good order retires its plugins and says so before its connection ends.
+            await daemon.answerNext({ supported: true, result: { ok: true, status: 'event', event: {
+                version: 1, subscriptionId: 'kept', kind: 'error', code: 'stale_surface', diagnostics: ['plugin_generation_stale'] } } });
+            await new Promise(resolve => setTimeout(resolve, 0));
+            expect(events).toEqual([]);
+            handlers.updateResource(undefined);
+            handlers.updateResource({ ...resource, expectedCallerOccurrenceId: occurrence === 'same' ? 'before-restart' : 'after-restart' });
+            expect(events).toEqual([expect.objectContaining({ subscriptionId: 'kept', kind: 'error', code: 'expired_resource' })]);
+        } finally { handlers.dispose(); }
+    });
+    it('follows a Machine that restarted before the page noticed, and waits for the next binding when its plugin is a new one', async () => {
+        const daemon = createFakeDaemon();
+        const events: PluginUiResourceSubscriptionEventV1[] = [];
+        const resource = { machineId: 'machine-1', serverId: 'server-1', expectedCallerOccurrenceId: 'before-restart', context: TARGETED_RESOURCE_CONTEXT };
+        const handlers = createPluginSurfaceResourceWatchHandlers({ pluginId: 'acme.preview', resource,
+            transport: daemon.transport, deliver: event => { events.push(event); }, delayMs: async () => {} });
+        const retired: MachinePluginUiResourceWatchNextResult = { supported: true, result: { ok: true, status: 'event', event: {
+            version: 1, subscriptionId: 'kept', kind: 'error', code: 'stale_surface', diagnostics: ['plugin_generation_stale'] } } };
+        try {
+            await handlers.watchResource({ requestId: 'kept', method: 'watchResource',
+                payload: { subscriptionId: 'kept', resource: 'status', input: { connection: 'shop' } } });
+            daemon.setOpenResult({ supported: true, result: { ok: true, subscriptionId: 'kept', digest: DIGEST_B } });
+            await daemon.answerNext(retired);
+            await vi.waitFor(() => { expect(events).toEqual([expect.objectContaining({ kind: 'invalidated', digest: DIGEST_B })]); });
+            daemon.setOpenResult({ supported: true, result: { ok: false, code: 'plugin_occurrence_stale', reason: 'stale_occurrence' } });
+            await daemon.answerNext(retired);
+            await vi.waitFor(() => { expect(daemon.opens).toHaveLength(3); });
+            await new Promise(resolve => setTimeout(resolve, 0));
+            expect(events).toHaveLength(1);
+            handlers.updateResource({ ...resource, expectedCallerOccurrenceId: 'after-restart' });
+            expect(events.slice(1)).toEqual([expect.objectContaining({ subscriptionId: 'kept', kind: 'error', code: 'expired_resource' })]);
+        } finally { handlers.dispose(); }
+    });
     it('withdraws an exact-purpose authority watch through the mounted host without declaring a Resource', async () => {
         const daemon = createFakeDaemon();
         daemon.setOpenResult({ supported: true, result: { ok: true, subscriptionId: 'authority' } });
