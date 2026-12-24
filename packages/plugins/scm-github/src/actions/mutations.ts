@@ -1,7 +1,7 @@
 import type { ForgeCiActionInputByOperationV1, ForgeCiMutationResultV1 } from '@happier-dev/triage-protocol/ci/v1';
 import { sameScmHostingRepositoryIdentity } from '@happier-dev/plugin-sdk/scm';
 import type { GithubApiClientV1 } from '../observations/githubApiClient.js';
-import { classifyGithubResponseFailure, classifyGithubTransportFailure } from '../observations/githubResponseFailure.js';
+import { classifyGithubRefusedWrite, classifyGithubTransportFailure } from '../observations/githubResponseFailure.js';
 import { githubRunSelection, mapGithubCiState, mapGithubRun, mapGithubWorkflow } from './mapping.js';
 import { GithubCiReadError, githubCiRepositoryUrl, readExactGithubRun, readSelectedGithubJob, requestGithubCiJson } from './reads.js';
 
@@ -14,7 +14,6 @@ export async function mutateGithubCi<K extends GithubCiControlOperation>(operati
   try {
     let url: string;
     let method: 'PUT' | 'POST' = 'POST';
-    let expectedStatus: number;
     let body: Uint8Array | undefined;
     if (operation === 'enableWorkflow' || operation === 'disableWorkflow') {
       const operands = input as ForgeCiActionInputByOperationV1['enableWorkflow'];
@@ -22,7 +21,7 @@ export async function mutateGithubCi<K extends GithubCiControlOperation>(operati
       if (response.kind !== 'value' || mapGithubWorkflow(response.value).id !== operands.workflowId) throw new RangeError('Workflow identity mismatch');
       affected = { repository: input.repository, workflowId: operands.workflowId };
       url = githubCiRepositoryUrl(input.repository, 'actions', 'workflows', operands.workflowId, operation === 'enableWorkflow' ? 'enable' : 'disable');
-      method = 'PUT'; expectedStatus = 204;
+      method = 'PUT';
     } else {
       const operands = input as ForgeCiActionInputByOperationV1['rerunJob'];
       const raw = await readExactGithubRun(client, input.repository, operands.runId);
@@ -52,19 +51,17 @@ export async function mutateGithubCi<K extends GithubCiControlOperation>(operati
         if (job.state.phase !== 'completed') throw new RangeError('The job has not completed');
         affected = { ...affected, jobId: operands.jobId };
         url = githubCiRepositoryUrl(input.repository, 'actions', 'jobs', operands.jobId, 'rerun');
-        expectedStatus = 201;
       } else {
         const suffix = { rerunAll: 'rerun', rerunFailed: 'rerun-failed-jobs', cancelRun: 'cancel', forceCancelRun: 'force-cancel', approveForkRun: 'approve' } as const;
         url = githubCiRepositoryUrl(input.repository, 'actions', 'runs', operands.runId, suffix[operation as keyof typeof suffix]);
-        expectedStatus = operation === 'cancelRun' || operation === 'forceCancelRun' ? 202 : 201;
       }
       if (rerun && operands.enableDebugLogging !== undefined) body = new TextEncoder().encode(JSON.stringify({ enable_debug_logging: operands.enableDebugLogging }));
     }
     dispatched = true;
     const response = await client.request({ url, method, ...(body === undefined ? {} : { body, headers: { 'Content-Type': 'application/json' } }) });
-    if (response.status === expectedStatus) return { kind: 'accepted', affected };
-    if (response.status >= 500 || (response.status >= 200 && response.status < 300)) return { kind: 'outcome_unknown', affected };
-    return { kind: 'rejected', failure: classifyGithubResponseFailure(response, Date.now()) };
+    if (response.status >= 200 && response.status < 300) return { kind: 'accepted', affected };
+    if (response.status >= 500) return { kind: 'outcome_unknown', affected };
+    return { kind: 'rejected', failure: classifyGithubRefusedWrite(response, Date.now()) };
   } catch (error) {
     if (dispatched) return { kind: 'outcome_unknown', affected, failure: classifyGithubTransportFailure(error) };
     return { kind: 'rejected', failure: error instanceof GithubCiReadError ? error.failure : error instanceof RangeError

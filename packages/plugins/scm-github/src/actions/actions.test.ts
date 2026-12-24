@@ -68,6 +68,27 @@ it('names the Machine’s own login when GitHub refuses it on the Actions page',
 });
 
 it.each([
+  ['dispatchWorkflow', { repository, workflowId: '12', ref: 'main', inputs: {} }],
+  ['rerunAll', { repository, runId: '81' }],
+  ['disableWorkflow', { repository, workflowId: '12' }],
+] as const)('names the login that can read the repository but may not %s', async (operation, input) => {
+  const yaml = 'on:\n  workflow_dispatch:\njobs:\n  build:\n    runs-on: ubuntu-latest\n';
+  const { context } = createStubGithubTransport({ binding: null, nativeMaterialization: { kind: 'httpHeaders', headers: { Authorization: 'Bearer synthetic' } },
+    respond: ({ url, method }) => {
+      // GitHub hides a missing write permission behind 404.
+      if (method !== 'GET') return { status: 404 };
+      const { pathname } = new URL(url);
+      if (pathname === '/user') return { status: 200, body: { login: 'octo' } };
+      if (pathname.endsWith('/actions/workflows/12')) return { status: 200, body: { id: 12, name: 'CI', path: '.github/workflows/ci.yml', state: 'active' } };
+      if (pathname.includes('/commits/')) return { status: 200, body: { sha } };
+      if (pathname.includes('/contents/')) return { status: 200, body: { encoding: 'base64', content: Buffer.from(yaml).toString('base64'), type: 'file', path: '.github/workflows/ci.yml' } };
+      return { status: 200, body: nativeRun };
+    } });
+  expect(ForgeCiActionResultSchemasV1[operation].parse(await executeGithubCiAction(operation, input, context)))
+    .toMatchObject({ kind: 'rejected', failure: { class: 'permission', signIn: { kind: 'machine', login: 'octo' } } });
+});
+
+it.each([
   ['the chosen account', 'work', { kind: 'account', login: 'work' }],
   ['the Machine’s own login', null, { kind: 'machine' }],
 ] as const)('names %s when GitHub no longer accepts it', async (_name, chosen, signIn) => {
@@ -563,8 +584,8 @@ describe('GitHub Actions through generated activation', () => {
 
   it.each([
     { name: 'exact receipt', response: { status: 200, body: { workflow_run_id: 1234, run_url: 'https://api.github.com/repos/octo-org/example-app/actions/runs/1234', html_url: 'https://github.com/octo-org/example-app/actions/runs/1234' } }, kind: 'confirmed' },
-    { name: 'legacy empty response', response: { status: 204 }, kind: 'outcome_unknown' },
-    { name: 'missing identity', response: { status: 200, body: {} }, kind: 'outcome_unknown' },
+    { name: 'empty success response', response: { status: 204 }, kind: 'accepted' },
+    { name: 'missing run identity', response: { status: 200, body: {} }, kind: 'accepted' },
     { name: 'lost response', response: new Error('lost receipt'), kind: 'outcome_unknown' },
     { name: 'provider validation refusal', response: { status: 422, body: { message: 'Validation failed' } }, kind: 'rejected' },
   ])('validates selected-ref inputs and never guesses or replays after $name', async ({ response, kind }) => {

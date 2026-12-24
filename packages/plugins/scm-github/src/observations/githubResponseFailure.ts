@@ -186,6 +186,16 @@ export function classifyGithubResponseFailure(
 }
 
 /**
+ * A refused write to a target the same sign-in has just read. GitHub answers 404
+ * there when that sign-in may not write, so the sign-in is the reason.
+ */
+export function classifyGithubRefusedWrite(response: GithubApiResponseV1, nowMs: number): GithubResponseFailureV1 {
+  const failure = classifyGithubResponseFailure(response, nowMs);
+  return response.status === 404
+    ? Object.freeze({ ...failure, class: 'permission', code: GITHUB_RESPONSE_FAILURE_CODE.forbidden }) : failure;
+}
+
+/**
  * One wording for "GitHub throttled this request", so each consumer vocabulary
  * names the same answer the same way. `retryNotBeforeMs` is the classifier's
  * absolute instant.

@@ -1,6 +1,6 @@
 import type { ForgeCiActionInputByOperationV1, ForgeCiMutationResultV1, ForgeCiTriggerValuesV1 } from '@happier-dev/triage-protocol/ci/v1';
 import { decodeGithubJsonResponse, type GithubApiClientV1 } from '../observations/githubApiClient.js';
-import { classifyGithubResponseFailure, classifyGithubTransportFailure } from '../observations/githubResponseFailure.js';
+import { classifyGithubRefusedWrite, classifyGithubTransportFailure } from '../observations/githubResponseFailure.js';
 import { readGithubPositiveDecimal } from '../observations/githubProviderContracts.js';
 import { githubRecord, mapGithubWorkflow } from './mapping.js';
 import { GithubCiReadError, githubCiRepositoryUrl, requestGithubCiJson } from './reads.js';
@@ -32,6 +32,7 @@ export async function readGithubTrigger(client: GithubApiClientV1, input: ForgeC
 }
 export async function dispatchGithubWorkflow(client: GithubApiClientV1, input: ForgeCiActionInputByOperationV1['dispatchWorkflow']): Promise<ForgeCiMutationResultV1> {
   let dispatched = false;
+  let accepted = false;
   const affected = { repository: input.repository, workflowId: input.workflowId, ref: input.ref };
   try {
     const metadata = await requestGithubCiJson(client, githubCiRepositoryUrl(input.repository, 'actions', 'workflows', readGithubPositiveDecimal(input.workflowId, 'workflow ID')));
@@ -46,10 +47,9 @@ export async function dispatchGithubWorkflow(client: GithubApiClientV1, input: F
     const inputs = Object.fromEntries(Object.entries(input.inputs).map(([name, value]) => [name, String(value)]));
     dispatched = true;
     const response = await client.request({ url, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: new TextEncoder().encode(JSON.stringify({ ref: input.ref, inputs })) });
-    if (response.status !== 200) {
-      if (response.status >= 500 || (response.status >= 200 && response.status < 300)) return { kind: 'outcome_unknown', affected };
-      return { kind: 'rejected', failure: classifyGithubResponseFailure(response, Date.now()) };
-    }
+    if (response.status >= 500) return { kind: 'outcome_unknown', affected };
+    if (response.status < 200 || response.status >= 300) return { kind: 'rejected', failure: classifyGithubRefusedWrite(response, Date.now()) };
+    accepted = true;
     const receipt = githubRecord(decodeGithubJsonResponse(response));
     const runId = readGithubPositiveDecimal(receipt.workflow_run_id, 'dispatched run ID');
     const runUrl = githubCiRepositoryUrl(input.repository, 'actions', 'runs', runId);
@@ -63,9 +63,11 @@ export async function dispatchGithubWorkflow(client: GithubApiClientV1, input: F
           && actual.pathname.toLowerCase() === target.pathname.toLowerCase();
       } catch { return false; }
     };
-    if (!matches(receipt.run_url, runUrl) || !matches(receipt.html_url, htmlUrl)) return { kind: 'outcome_unknown', affected };
+    if (!matches(receipt.run_url, runUrl) || !matches(receipt.html_url, htmlUrl)) return { kind: 'accepted', affected };
     return { kind: 'confirmed', affected: { ...affected, run: { v: 1, repository: input.repository, runId } }, receipt: { id: runId, webUrl: String(receipt.html_url) } };
   } catch (error) {
+    // GitHub started it; only the run it names could not be read.
+    if (accepted) return { kind: 'accepted', affected };
     if (dispatched) return { kind: 'outcome_unknown', affected, failure: { class: 'unknown', code: 'github_dispatch_receipt_unknown' } };
     return { kind: 'rejected', failure: error instanceof GithubCiReadError ? error.failure : error instanceof GithubWorkflowDefinitionError || error instanceof RangeError
       ? { class: 'unsupportedContract', code: error instanceof GithubWorkflowDefinitionError ? error.code : 'github_ci_target_invalid' } : classifyGithubTransportFailure(error) };
