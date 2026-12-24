@@ -114,7 +114,9 @@ export async function completeSavedProviderConnectionV1(request: ProviderActionR
   }
   const { credential } = output.connection;
   // Without a key, an enabled address is still checked: its name may lead where only this Machine's own consent reaches.
-  if (!credential?.accountBound && (credential || !request.input.enable || !output.created)) return saved;
+  // A managed service has no address yet, and saving never starts it.
+  if (!credential?.accountBound && (credential || !request.input.enable || !output.created
+    || output.connection.deployment.kind !== 'external')) return saved;
   try {
     const probe = PROVIDER_ACTION_OUTPUT_SCHEMAS_V1['providers.probe'].parse(await host.probe({ machineId, connectionId }));
     if (probe.status === 'not_supported') return saved;

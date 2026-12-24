@@ -943,8 +943,9 @@ connection settings. These statuses alone cannot identify a rejected key.
 
 In 0.3 development, a contributed connection’s **Manage plugin** menu action opens the contributing plugin’s existing Store detail page. Its Update/review owns the current-to-proposed version and access changes; opening the link never starts an update. Providers remain plugin contributions, not a separate registry kind or revision-comparison surface. Custom connections and opaque contribution identities have no plugin destination.
 
-In 0.3 development, saving an API-key connection, or a new keyless connection
-with enablement, with a selected Machine runs the existing Provider probe once.
+In 0.3 development, saving an API-key connection, or a new keyless external
+connection with enablement, with a selected Machine runs the existing Provider
+probe once. Saving a keyless managed service never starts it.
 The save remains committed when verification
 fails, and the Action returns the probe's typed refusal on the connection.
 An answered probe supplies the Machine's published health summary. Without a
@@ -2402,7 +2403,11 @@ account-scoped `usage_limit`: the managed runtime reports the code from a 402 bo
 (or a 403 naming the key limit), `classifyProviderLimitEvidence` decides its meaning,
 and a pool moves to its next member. A request larger than the remaining credit can
 move the pool too, because the service may send the same code for it. A 402 for requests
-still in flight or a free-model daily 429 stays on the account.
+still in flight stays on the account.
+OpenRouter's daily free-model limit is a used-up allowance of that account until 00:00 UTC, so a pool
+moves on and the person sees the reset time. It is recorded for the free models only
+(`openrouter_free_tier_daily`): the account's paid models stay usable. The free limit per minute
+stays a throttle.
 Some services answer a used-up allowance and a throttle both with 429. The classifier tells them apart
 only by what the service names: Z.ai's plan codes (1308, 1310, 1316 to 1321) and 1113 for an empty
 balance, Google's `quotaId` for a day or its `QUOTA_EXHAUSTED` reason, and `rejected` in Anthropic's

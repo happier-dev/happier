@@ -204,6 +204,28 @@ describe('shared Provider Account Action producer', () => {
         : scenario === 'hosted' ? (['providers.probe', 'providers.connections.describe'] as const).map(actionId =>
           ({ actionId, input: { connectionId: 'pc_local', machineId: 'machine-a' } })) : []);
     });
+  it('saves an enabled managed service without starting it', async () => {
+    const row = accountRow();
+    row.setDefinitions([{ contributionKey: 'happier.provider.ollama/ollama', provenance: 'first_party',
+      definition: ProviderContributionV1Schema.parse(OLLAMA_PROVIDER_CONTRIBUTION) }]);
+    const requests: unknown[] = [];
+    const execute = createProviderActionExecuteV1({ assertCurrent() {}, account: row.execute,
+      rpc: async ({ request }) => {
+        requests.push(request);
+        return { status: 'error', error: createProviderErrorV1('provider_endpoint_unreachable', { connectionId: 'pc_managed', machineId: 'machine-a' }) };
+      },
+      setDefault: async () => ({ status: 'unchanged' }),
+    });
+    const outcome = await execute(parseProviderActionRequestV1('providers.connections.create_contribution', {
+      action: 'createContribution', connectionId: 'pc_managed', contributionKey: 'happier.provider.ollama/ollama',
+      displayName: null, savedSecretId: null, enable: true, machineId: 'machine-a',
+      deployment: { kind: 'managedLocal', purposeBindingDefaults: {} },
+    }), {});
+    expect(outcome).toMatchObject({ ok: true, result: { status: 'success', created: true, connection: {
+      connectionId: 'pc_managed', deployment: { kind: 'managedLocal' }, credential: null, authorizationError: null } } });
+    // A probe would have to start the service first; saving never does that.
+    expect(requests).toEqual([]);
+  });
   it('distinguishes pending declarations from a settled empty or failed declaration read', () => {
     const catalog = { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [ProviderConnectionV1Schema.parse({
       v: 1, id: 'pc_pending', source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },
