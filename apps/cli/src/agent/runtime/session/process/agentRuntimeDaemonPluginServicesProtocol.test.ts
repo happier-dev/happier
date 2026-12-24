@@ -118,6 +118,10 @@ const retainedRunnerOperationClassification = [
             'plugin_exec.launch.release_v1',
             'host_scm.run_v1',
             'host_scm.checkpoint_v1',
+            'host_member_transcript.describe_v1',
+            'host_member_transcript.open_v1',
+            'host_member_transcript.request_v1',
+            'host_member_transcript.close_v1',
         ],
     },
     {
@@ -654,7 +658,6 @@ describe('runner daemon PluginServices v1 protocol', () => {
         for (const actionId of [
             'sessions.subagents.list',
             'sessions.subagents.get',
-            'sessions.subagents.watch',
         ]) {
             expect(RunnerDaemonPluginServiceOperationV1Schema.safeParse({
                 kind: 'plugin_actions.execute_v1',
@@ -665,6 +668,7 @@ describe('runner daemon PluginServices v1 protocol', () => {
             }).success, actionId).toBe(true);
         }
         for (const actionId of [
+            'sessions.subagents.watch',
             'sessions.subagents.upsert',
             'sessions.subagents.updateStatus',
             'sessions.subagents.complete',

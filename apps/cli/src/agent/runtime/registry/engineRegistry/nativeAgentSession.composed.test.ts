@@ -8978,7 +8978,8 @@ describe('native Agent session host adapter', () => {
                 expect(redactTranscriptSecrets({ text: `key=${credential}` })).toEqual({ text: 'key=[redacted]' });
                 expect(request.launchEnvironment?.values).toMatchObject({
                     CODEBUDDY_API_KEY: '',
-                    CODEBUDDY_AUTH_TOKEN: placeholder,
+                    // The key stands on the chosen model; this only lets CodeBuddy start.
+                    CODEBUDDY_AUTH_TOKEN: 'happier',
                     CODEBUDDY_CUSTOM_HEADERS: '',
                 });
                 expect(redactBugReportSensitiveText(`value=${placeholder}`)).toBe(`value=${placeholder}`);

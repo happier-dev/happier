@@ -474,7 +474,7 @@ describe('runner daemon PluginServices proxy', () => {
             await writeFile(script, `
                 const fs = require('node:fs');
                 const path = require('node:path');
-                if (process.argv[2] === 'features') process.exit(0);
+                if (['features', '--version'].includes(process.argv[2])) process.exit(0);
                 const file = path.join(process.env.CODEX_HOME || ${JSON.stringify(defaultHome)}, 'goal.json');
                 require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
                     const message = JSON.parse(line);
