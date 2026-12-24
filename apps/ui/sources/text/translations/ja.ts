@@ -1545,7 +1545,6 @@ export const ja: TranslationStructure = {
             loadFailed: "セッションを読み込めませんでした。",
             deleteAll: ({ count }: { count: number }) => (count === 1 ? "コピーを削除" : `${count} 件のコピーを削除`),
             keep: "コピーを残す",
-            confirm: ({ count, title }: { count: number; title: string }) => (count === 1 ? `「${title}」のコピーを削除しますか？` : `${count} 件のコピーを削除しますか？`),
             cannotUndo: "この操作は取り消せません。",
         },
     },

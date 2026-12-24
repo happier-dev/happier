@@ -1561,7 +1561,6 @@ export const zhHans: TranslationStructure = {
             loadFailed: "无法加载你的会话。",
             deleteAll: ({ count }: { count: number }) => (count === 1 ? "删除副本" : `删除 ${count} 份副本`),
             keep: "保留副本",
-            confirm: ({ count, title }: { count: number; title: string }) => (count === 1 ? `删除“${title}”的副本？` : `删除 ${count} 份副本？`),
             cannotUndo: "此操作无法撤销。",
         },
     },

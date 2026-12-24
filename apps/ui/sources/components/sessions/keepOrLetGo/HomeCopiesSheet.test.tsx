@@ -147,7 +147,8 @@ async function renderFoot() {
 }
 
 it('tells once about the copies from 0.2, and deletes only one whose conversation is on its computer', async () => {
-    const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+    // The sheet is the question; a press on Delete is the answer.
+    const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
     const screen = await renderFoot();
     await vi.waitFor(() => expect(screen.findByTestId('home-copies-foot')).not.toBeNull());
 
@@ -161,11 +162,14 @@ it('tells once about the copies from 0.2, and deletes only one whose conversatio
     expect(screen.findByTestId('home-copies-row-stays-on-computer')).toBeNull();
     expect(screen.findByTestId('home-copies-row-only-opened')).toBeNull();
     expect(deleted).toEqual([]);
+    expect(screen.getTextContent()).toContain('You can’t undo this.');
 
+    await screen.pressByTestIdAsync('home-copies-delete-there');
+    await vi.waitFor(() => expect(deleted).toEqual(['there']));
+    await vi.waitFor(() => expect(screen.findByTestId('home-copies-delete-all')?.props.disabled).toBe(false));
     await screen.pressByTestIdAsync('home-copies-delete-all');
-    await vi.waitFor(() => expect([...deleted].sort()).toEqual(['archived', 'there']));
-    expect(confirm).toHaveBeenCalledTimes(1);
-    expect(confirm.mock.calls[0]?.[0]).toBe('Delete 2 copies?');
+    await vi.waitFor(() => expect(deleted).toEqual(['there', 'archived']));
+    expect(confirm).not.toHaveBeenCalled();
     // Only the copy that has to stay is left, so there is nothing more to ask.
     await vi.waitFor(() => expect(screen.findByTestId('home-copies-done')).not.toBeNull());
     await screen.pressByTestIdAsync('home-copies-done');
@@ -250,8 +254,7 @@ it('offers a copy only where everything the person wrote is in the conversation 
     expect(offered).toEqual(Object.keys(cases).filter(id => cases[id]!.deletable));
 });
 
-it('names the Session it deletes, and asks its computer once more before it does', async () => {
-    const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+it('asks the computer once more right before it deletes', async () => {
     const screen = await renderFoot();
     await act(async () => { showHomeCopiesSheet(); });
     await vi.waitFor(() => expect(screen.findByTestId('home-copies-delete-there')).not.toBeNull());
@@ -260,6 +263,5 @@ it('names the Session it deletes, and asks its computer once more before it does
     onComputer = () => ({ ok: false, errorCode: 'invalid_request', error: 'candidate_not_found' });
     await screen.pressByTestIdAsync('home-copies-delete-there');
     await vi.waitFor(() => expect(screen.findByTestId('home-copies-delete-there')).toBeNull());
-    expect(confirm.mock.calls[0]?.[0]).toContain('Title of there');
     expect(deleted).toEqual([]);
 });

@@ -1575,7 +1575,6 @@ export const ru: TranslationStructure = {
             loadFailed: "Не удалось загрузить сессии.",
             deleteAll: ({ count }: { count: number }) => (count === 1 ? "Удалить копию" : `Удалить копии (${count})`),
             keep: "Оставить копии",
-            confirm: ({ count, title }: { count: number; title: string }) => (count === 1 ? `Удалить копию «${title}»?` : `Удалить копии (${count})?`),
             cannotUndo: "Это действие нельзя отменить.",
         },
     },

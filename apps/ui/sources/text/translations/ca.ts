@@ -1528,7 +1528,6 @@ export const ca: TranslationStructure = {
             loadFailed: "No s’han pogut carregar les teves sessions.",
             deleteAll: ({ count }: { count: number }) => (count === 1 ? "Suprimeix la còpia" : `Suprimeix ${count} còpies`),
             keep: "Conserva les còpies",
-            confirm: ({ count, title }: { count: number; title: string }) => (count === 1 ? `Vols suprimir la còpia de «${title}»?` : `Vols suprimir ${count} còpies?`),
             cannotUndo: "No es pot desfer.",
         },
     },

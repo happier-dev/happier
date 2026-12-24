@@ -1574,7 +1574,6 @@ export const pl: TranslationStructure = {
             loadFailed: "Nie udało się wczytać sesji.",
             deleteAll: ({ count }: { count: number }) => (count === 1 ? "Usuń kopię" : `Usuń kopie (${count})`),
             keep: "Zachowaj kopie",
-            confirm: ({ count, title }: { count: number; title: string }) => (count === 1 ? `Usunąć kopię „${title}”?` : `Usunąć kopie (${count})?`),
             cannotUndo: "Tego nie można cofnąć.",
         },
     },

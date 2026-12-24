@@ -1338,7 +1338,6 @@ export const de: TranslationStructure = {
             loadFailed: "Deine Sessions konnten nicht geladen werden.",
             deleteAll: ({ count }: { count: number }) => (count === 1 ? "Kopie löschen" : `${count} Kopien löschen`),
             keep: "Kopien behalten",
-            confirm: ({ count, title }: { count: number; title: string }) => (count === 1 ? `Kopie von „${title}“ löschen?` : `${count} Kopien löschen?`),
             cannotUndo: "Das lässt sich nicht rückgängig machen.",
         },
     },

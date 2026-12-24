@@ -1543,7 +1543,6 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             loadFailed: "無法載入你的工作階段。",
             deleteAll: ({ count }: { count: number }) => (count === 1 ? "刪除副本" : `刪除 ${count} 份副本`),
             keep: "保留副本",
-            confirm: ({ count, title }: { count: number; title: string }) => (count === 1 ? `刪除「${title}」的副本？` : `刪除 ${count} 份副本？`),
             cannotUndo: "此操作無法復原。",
         },
     },

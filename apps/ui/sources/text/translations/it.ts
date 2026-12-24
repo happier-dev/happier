@@ -1560,7 +1560,6 @@ export const it: TranslationStructure = {
             loadFailed: "Impossibile caricare le tue sessioni.",
             deleteAll: ({ count }: { count: number }) => (count === 1 ? "Elimina la copia" : `Elimina ${count} copie`),
             keep: "Conserva le copie",
-            confirm: ({ count, title }: { count: number; title: string }) => (count === 1 ? `Eliminare la copia di “${title}”?` : `Eliminare ${count} copie?`),
             cannotUndo: "L’operazione non si può annullare.",
         },
     },

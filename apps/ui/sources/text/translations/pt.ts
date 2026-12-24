@@ -1596,7 +1596,6 @@ export const pt: TranslationStructure = {
             loadFailed: "Não foi possível carregar as tuas sessões.",
             deleteAll: ({ count }: { count: number }) => (count === 1 ? "Eliminar a cópia" : `Eliminar ${count} cópias`),
             keep: "Manter as cópias",
-            confirm: ({ count, title }: { count: number; title: string }) => (count === 1 ? `Eliminar a cópia de “${title}”?` : `Eliminar ${count} cópias?`),
             cannotUndo: "Não é possível anular.",
         },
     },

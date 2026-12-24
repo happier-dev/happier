@@ -26555,7 +26555,6 @@ const enKeepOrLetGo = {
             loadFailed: "Couldn’t load your sessions.",
             deleteAll: ({ count }: { count: number }) => (count === 1 ? "Delete the copy" : `Delete ${count} copies`),
             keep: "Keep the copies",
-            confirm: ({ count, title }: { count: number; title: string }) => (count === 1 ? `Delete the copy of “${title}”?` : `Delete ${count} copies?`),
             cannotUndo: "You can’t undo this.",
         },
     };

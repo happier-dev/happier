@@ -88,7 +88,7 @@ export function HomeCopiesReview(props: HomeCopiesReviewProps) {
 
     return <ListPresentationProvider value="page" pageInsets="contained" sectionRhythm="column">
         <View testID="home-copies-sheet" style={[styles.body, { paddingHorizontal: gutter }]}>
-            <Text variant="body" style={styles.effects}>{t('keepOrLetGo.homeCopies.effects')}</Text>
+            <Text variant="body" style={styles.effects}>{t('keepOrLetGo.homeCopies.effects')} {t('keepOrLetGo.homeCopies.cannotUndo')}</Text>
             {phase === 'loading' ? <SurfaceStateCard kind="loading" size="line" title={t('keepOrLetGo.homeCopies.loading')} />
                 : phase === 'error' ? <SurfaceStateCard kind="error" size="line" title={t('keepOrLetGo.homeCopies.loadFailed')}
                     action={{ label: t('common.retry'), onPress: onRetry }} />
@@ -147,12 +147,9 @@ function HomeCopiesSheet(props: CustomModalInjectedProps & Readonly<{ account: S
     }, [load]);
 
     const remove = React.useCallback((sessionIds: readonly string[]) => fireAndForget((async () => {
-        const title = sessionIds.length === 1 ? copies.find(copy => copy.id === sessionIds[0])?.title ?? '' : '';
-        const accepted = await Modal.confirm(t('keepOrLetGo.homeCopies.confirm', { count: sessionIds.length, title }),
-            t('keepOrLetGo.homeCopies.cannotUndo'), { confirmText: t('common.delete'), destructive: true });
-        if (!accepted || !account.isCurrent()) return;
+        if (!account.isCurrent()) return;
         for (const id of sessionIds) mark(id, 'deleting');
-        // Confirmed work finishes even if the sheet is closed.
+        // What the person asked for finishes even if the sheet is closed.
         const asking = new AbortController();
         for (const sessionId of sessionIds) {
             try {
@@ -170,7 +167,7 @@ function HomeCopiesSheet(props: CustomModalInjectedProps & Readonly<{ account: S
                 mark(sessionId, 'failed');
             }
         }
-    })(), { tag: 'HomeCopiesSheet.delete' }), [account, accountId, copies, mark, serverId]);
+    })(), { tag: 'HomeCopiesSheet.delete' }), [account, accountId, mark, serverId]);
     const keep = React.useCallback(() => {
         writeLeavingFootDismissal(serverId, { homeCopies: true });
         onClose();

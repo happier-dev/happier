@@ -1510,7 +1510,6 @@ export const fr: TranslationStructure = {
             loadFailed: "Impossible de charger tes sessions.",
             deleteAll: ({ count }: { count: number }) => (count === 1 ? "Supprimer la copie" : `Supprimer ${count} copies`),
             keep: "Garder les copies",
-            confirm: ({ count, title }: { count: number; title: string }) => (count === 1 ? `Supprimer la copie de « ${title} » ?` : `Supprimer ${count} copies ?`),
             cannotUndo: "Cette action est définitive.",
         },
     },
