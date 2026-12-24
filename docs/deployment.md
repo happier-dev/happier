@@ -6465,7 +6465,9 @@ and restart the Home.
   Public Home HTTP and Iroh do not register `/internal/voice/leases/*`.
   Configure both services before enabling hosted Voice. The Home API requires
   the private listener to bind before minting new leases. A bind failure logs a
-  warning and leaves ordinary Home HTTP available. The Home API recovers expired
+  warning with its error code and leaves ordinary Home HTTP available. When another
+  process still has the port, such as the previous Home during a restart, Home
+  tries again every second until the port is free. The Home API recovers expired
   leases from saved usage attestations regardless of private listener availability.
   Home holds the reservation while a recent bridge heartbeat leaves a final close
   report pending. The recovery worker settles the last saved attestation if the

@@ -8,6 +8,7 @@ import type { startHostedVoiceLeaseSweeper } from '@/app/voice/hostedVoiceLeaseS
 import type { HostedWorkerRole, ServerRole } from '@/config/backends';
 import { log } from '@/utils/logging/log';
 import { shutdownSignal } from '@/utils/process/shutdown';
+import { delay } from '@/utils/runtime/delay';
 
 type Stop = () => Promise<void>;
 type ApiRuntime = Pick<Fastify, 'machineDaemonPresence' | 'forwardAutomationReplyHandoffToMachine'>;
@@ -19,6 +20,12 @@ async function listenPrivately(start: () => Promise<Stop>, module: string): Prom
         log({ module, level: 'warn' }, 'Private Unix listener unavailable');
         return undefined;
     }
+}
+
+const VOICE_PORT_RETRY_MS = 1_000;
+
+function readErrorCode(error: unknown): string | undefined {
+    return error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : undefined;
 }
 
 export type ServerRoleVoiceMint = Readonly<{
@@ -90,12 +97,34 @@ export function prepareServerRoleWork({ env, role, roles, redisChannelPrefix }: 
                 const { startHostedVoiceLeaseSweeper } = await import('@/app/voice/hostedVoiceLeaseSweeper');
                 const voice = startHostedVoiceLeaseSweeper();
                 sweeper = voice;
+                const listening = new AbortController();
+                let waitingForPort: Promise<void> | undefined;
                 if (env.VOICE_BRIDGE_INTERNAL_PORT?.trim()) {
                     const { startVoiceBridgeInternalApi } = await import('@/app/api/voiceBridgeInternalApi');
-                    callbacks = await startVoiceBridgeInternalApi(env, voice.wake).catch(() => {
-                        log({ module: 'voice', level: 'warn' }, 'Voice bridge internal listener unavailable');
-                        return null;
-                    });
+                    let warned = false;
+                    /** True when another process has the port, which the Home before this one gives up as it ends. */
+                    const listen = async (): Promise<boolean> => {
+                        try {
+                            callbacks = await startVoiceBridgeInternalApi(env, voice.wake);
+                            if (warned) log({ module: 'voice' }, 'Voice bridge internal listener available');
+                            return false;
+                        } catch (error) {
+                            const errorCode = readErrorCode(error);
+                            const portTaken = errorCode === 'EADDRINUSE';
+                            if (!warned || !portTaken) log({ module: 'voice', level: 'warn', errorCode }, portTaken
+                                ? 'Voice bridge internal listener waits for its port'
+                                : 'Voice bridge internal listener unavailable');
+                            warned = true;
+                            return portTaken;
+                        }
+                    };
+                    if (await listen()) {
+                        const signal = AbortSignal.any([listening.signal, shutdownSignal]);
+                        waitingForPort = (async () => {
+                            do await delay(VOICE_PORT_RETRY_MS, signal).catch(() => {});
+                            while (!signal.aborted && await listen());
+                        })();
+                    }
                 }
                 if (role === 'worker' && validVoicePath) {
                     const { startWorkerSocket } = await import('@/app/api/socket/workerSocket');
@@ -103,6 +132,8 @@ export function prepareServerRoleWork({ env, role, roles, redisChannelPrefix }: 
                     if (stop) stops.push(stop);
                 }
                 stops.push(async () => {
+                    listening.abort();
+                    await waitingForPort;
                     const listener = callbacks;
                     callbacks = null;
                     sweeper = undefined;

@@ -324,3 +324,45 @@ it.skipIf(process.platform === "win32")("keeps both API replicas free of worker 
         await rm(directory, { recursive: true, force: true });
     }
 });
+
+async function holdPort(port = 0) {
+    const holder = createServer();
+    holder.listen(port, "127.0.0.1");
+    await once(holder, "listening");
+    const address = holder.address();
+    if (!address || typeof address === "string") throw new Error("The port holder has no TCP address");
+    return { port: address.port, release: async () => { holder.close(); await once(holder, "close"); } };
+}
+
+it("takes the bridge callback port once the previous Home lets go of it, and leaves it alone after it stopped", async () => {
+    const previous = await holdPort();
+    const start = () => prepareServerRoleWork({
+        env: { ...process.env, VOICE_BRIDGE_INTERNAL_PORT: String(previous.port) },
+        role: "worker", roles: new Set(["runtime_worker"]),
+    }).start();
+    const claim = () => fetch(`http://127.0.0.1:${previous.port}/internal/voice/leases/test-lease/claim`, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ sessionId: "test-session", durationSeconds: 1 }),
+    }).then(response => response.status);
+
+    let stop: (() => Promise<void>) | undefined = await start();
+    let held: Awaited<ReturnType<typeof holdPort>> | undefined = previous;
+    try {
+        await held.release();
+        held = undefined;
+        await vi.waitFor(async () => expect(await claim()).toBe(401), { timeout: 5_000 });
+        await stop();
+        stop = undefined;
+
+        held = await holdPort(previous.port);
+        stop = await start();
+        await stop();
+        stop = undefined;
+        await held.release();
+        held = undefined;
+        await new Promise(resolve => setTimeout(resolve, 1_500));
+        await expect(claim()).rejects.toThrow();
+    } finally {
+        await stop?.();
+        await held?.release();
+    }
+});
