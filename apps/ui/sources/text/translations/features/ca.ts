@@ -24454,6 +24454,7 @@ const ca: WorkflowTriggersCopy = {
         viewOnlyReach: ({ subject }: { subject: string }) => `Només s’executa amb les teves accions. Pots veure ${subject}, però no gestionar-lo. Per això, l’activador no s’executa amb les accions d’altres persones.`,
         viewOnlyReachUnnamed: "Només s’executa amb les teves accions. Pots veure aquest element, però no gestionar-lo. Per això, l’activador no s’executa amb les accions d’altres persones.",
         decides: ({ action }: { action: string }) => `Decideix «${action}»: si l’execució passa, continua; si falla, es rebutja i aquesta resposta n’és el motiu.`,
+        decidesAsk: ({ action }: { action: string }) => `Decideix «${action}»: si l’execució passa, continua; si falla, es demana a una persona, que veu aquesta resposta com a motiu.`,
         actionSentence: {
             beforeWait: ({ action }: { action: string }) => `Abans de «${action}», espera aquest flux`,
             beforeNotify: ({ action }: { action: string }) => `Abans de «${action}», inicia aquest flux`,

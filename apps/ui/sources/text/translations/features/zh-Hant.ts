@@ -24333,6 +24333,7 @@ const zhHant: WorkflowTriggersCopy = {
         viewOnlyReach: ({ subject }: { subject: string }) => `只會在你自己的動作中執行。 你可以查看${subject}，但無法管理，因此這個觸發條件不會在他人的動作中執行。`,
         viewOnlyReachUnnamed: "只會在你自己的動作中執行。 你可以查看這個項目，但無法管理，因此這個觸發條件不會在他人的動作中執行。",
         decides: ({ action }: { action: string }) => `決定「${action}」：執行通過則繼續；執行失敗則拒絕，並以此回覆作為原因。`,
+        decidesAsk: ({ action }: { action: string }) => `決定「${action}」：執行通過則繼續；執行失敗則詢問真人，並以此回覆作為顯示的原因。`,
         actionSentence: {
             beforeWait: ({ action }: { action: string }) => `在「${action}」之前，等待此工作流程`,
             beforeNotify: ({ action }: { action: string }) => `在「${action}」之前，啟動此工作流程`,

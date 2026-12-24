@@ -24422,6 +24422,7 @@ const pt: WorkflowTriggersCopy = {
         viewOnlyReach: ({ subject }: { subject: string }) => `Executa apenas em suas próprias ações. Você pode ver ${subject}, mas não gerenciá-lo, por isso o gatilho não executa em ações de outras pessoas.`,
         viewOnlyReachUnnamed: "Executa apenas em suas próprias ações. Você pode ver este item, mas não gerenciá-lo, por isso o gatilho não executa em ações de outras pessoas.",
         decides: ({ action }: { action: string }) => `Decide “${action}”: se a execução passar, segue em frente; se falhar, é recusada e esta resposta é o motivo.`,
+        decidesAsk: ({ action }: { action: string }) => `Decide “${action}”: se a execução passar, segue em frente; se falhar, uma pessoa é consultada e vê esta resposta como motivo.`,
         actionSentence: {
             beforeWait: ({ action }: { action: string }) => `Antes de “${action}”, espera este fluxo`,
             beforeNotify: ({ action }: { action: string }) => `Antes de “${action}”, inicia este fluxo`,

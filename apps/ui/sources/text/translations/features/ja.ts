@@ -24373,6 +24373,7 @@ const ja: WorkflowTriggersCopy = {
         viewOnlyReach: ({ subject }: { subject: string }) => `自分のアクションでのみ実行されます。 ${subject}の表示はできますが管理はできないため、他の人のアクションではこのトリガーは実行されません。`,
         viewOnlyReachUnnamed: "自分のアクションでのみ実行されます。 この項目の表示はできますが管理はできないため、他の人のアクションではこのトリガーは実行されません。",
         decides: ({ action }: { action: string }) => `「${action}」を判断します: 実行が成功すれば続行し、失敗すれば拒否され、この返答が理由になります。`,
+        decidesAsk: ({ action }: { action: string }) => `「${action}」を判断します: 実行が成功すれば続行し、失敗すれば人に確認し、この返答が理由として表示されます。`,
         actionSentence: {
             beforeWait: ({ action }: { action: string }) => `「${action}」の前に、このワークフローを待つ`,
             beforeNotify: ({ action }: { action: string }) => `「${action}」の前に、このワークフローを開始`,

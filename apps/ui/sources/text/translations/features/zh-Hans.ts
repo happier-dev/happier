@@ -24313,6 +24313,7 @@ const zhHans: WorkflowTriggersCopy = {
         viewOnlyReach: ({ subject }: { subject: string }) => `仅在你自己的操作中运行。 你可以查看${subject}，但无法管理它，因此此触发器不会在他人的操作中运行。`,
         viewOnlyReachUnnamed: "仅在你自己的操作中运行。 你可以查看此项，但无法管理它，因此此触发器不会在他人的操作中运行。",
         decides: ({ action }: { action: string }) => `决定“${action}”：运行通过则继续；运行失败则拒绝，并以此回复作为原因。`,
+        decidesAsk: ({ action }: { action: string }) => `决定“${action}”：运行通过则继续；运行失败则询问真人，并以此回复作为显示的原因。`,
         actionSentence: {
             beforeWait: ({ action }: { action: string }) => `在“${action}”之前，等待此工作流`,
             beforeNotify: ({ action }: { action: string }) => `在“${action}”之前，启动此工作流`,

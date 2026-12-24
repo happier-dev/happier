@@ -24514,6 +24514,7 @@ const fr: WorkflowTriggersCopy = {
         viewOnlyReach: ({ subject }: { subject: string }) => `S’exécute uniquement pour vos propres actions. Vous pouvez consulter ${subject} sans pouvoir le gérer. Ce déclencheur ne s’exécute donc pas pour les actions d’autres personnes.`,
         viewOnlyReachUnnamed: "S’exécute uniquement pour vos propres actions. Vous pouvez consulter cet élément sans pouvoir le gérer. Ce déclencheur ne s’exécute donc pas pour les actions d’autres personnes.",
         decides: ({ action }: { action: string }) => `Décide de « ${action} » : si l’exécution réussit, elle a lieu ; si elle échoue, elle est refusée et cette réponse en donne la raison.`,
+        decidesAsk: ({ action }: { action: string }) => `Décide de « ${action} » : si l’exécution réussit, elle a lieu ; si elle échoue, une personne est consultée et voit cette réponse comme raison.`,
         actionSentence: {
             beforeWait: ({ action }: { action: string }) => `Avant « ${action} », attendre ce workflow`,
             beforeNotify: ({ action }: { action: string }) => `Avant « ${action} », lancer ce workflow`,

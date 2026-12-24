@@ -283,15 +283,21 @@ export function readActionTriggerSummaryFacts(
 
 /**
  * What a wait-mode "before an Action" trigger makes this workflow's Result decide (05 S4 Result line), or `null`
- * when no such trigger is set: its run passing lets the Action go ahead, its failing refuses it with the reply.
+ * when no such trigger is set: its run passing lets the Action go ahead, its failing refuses it with the reply, or
+ * asks a person where the trigger lets one approve.
  */
 export function formatTriggerResultDecides(triggers: readonly TriggerSummarySource[], context?: TriggerSummaryContext): string | null {
-    const titles = new Set<string>();
+    const refused = new Set<string>();
+    const asked = new Set<string>();
     for (const trigger of triggers) {
         if (trigger.kind !== 'action' || !('phase' in trigger) || trigger.phase !== 'before' || trigger.mode === 'notify') continue;
+        const titles = trigger.onFailure === 'ask' ? asked : refused;
         for (const fact of readActionTriggerSummaryFacts(trigger, context).actions) titles.add(fact.title);
     }
-    return titles.size === 0 ? null : t('workflows.triggers.card.decides', { action: joinList([...titles]) });
+    return [
+        ...(refused.size === 0 ? [] : [t('workflows.triggers.card.decides', { action: joinList([...refused]) })]),
+        ...(asked.size === 0 ? [] : [t('workflows.triggers.card.decidesAsk', { action: joinList([...asked]) })]),
+    ].join(' ') || null;
 }
 
 /**

@@ -24376,6 +24376,7 @@ const es: WorkflowTriggersCopy = {
         viewOnlyReach: ({ subject }: { subject: string }) => `Solo se ejecuta con tus propias acciones. Puedes ver ${subject}, pero no gestionarlo, así que este disparador no se ejecuta con acciones de otras personas.`,
         viewOnlyReachUnnamed: "Solo se ejecuta con tus propias acciones. Puedes ver este elemento, pero no gestionarlo, así que este disparador no se ejecuta con acciones de otras personas.",
         decides: ({ action }: { action: string }) => `Decide «${action}»: si la ejecución pasa, sigue adelante; si falla, se rechaza y esta respuesta es el motivo.`,
+        decidesAsk: ({ action }: { action: string }) => `Decide «${action}»: si la ejecución pasa, sigue adelante; si falla, se pregunta a una persona, que ve esta respuesta como motivo.`,
         actionSentence: {
             beforeWait: ({ action }: { action: string }) => `Antes de «${action}», espera este flujo`,
             beforeNotify: ({ action }: { action: string }) => `Antes de «${action}», inicia este flujo`,

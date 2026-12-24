@@ -746,6 +746,7 @@ export const en = {
         viewOnlyReach: ({ subject }: { subject: string }) => `Runs only on your own Actions. You can view ${subject} but not manage it, so it doesn’t run on other people’s Actions.`,
         viewOnlyReachUnnamed: "Runs only on your own Actions. You can view it but not manage it, so it doesn’t run on other people’s Actions.",
         decides: ({ action }: { action: string }) => `Decides “${action}”: when the run passes, it goes ahead; when it fails, it is refused and this reply is the reason.`,
+        decidesAsk: ({ action }: { action: string }) => `Decides “${action}”: when the run passes, it goes ahead; when it fails, a person is asked and this reply is the reason they see.`,
         actionSentence: {
             beforeWait: ({ action }: { action: string }) => `Before “${action}”, wait for this workflow`,
             beforeNotify: ({ action }: { action: string }) => `Before “${action}”, start this workflow`,

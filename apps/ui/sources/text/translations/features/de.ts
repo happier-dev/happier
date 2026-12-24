@@ -23934,6 +23934,7 @@ const de: WorkflowTriggersCopy = {
         viewOnlyReach: ({ subject }: { subject: string }) => `Wird nur für deine eigenen Aktionen ausgeführt. Du kannst ${subject} ansehen, aber nicht verwalten. Deshalb wird dieser Auslöser bei Aktionen anderer Personen nicht ausgeführt.`,
         viewOnlyReachUnnamed: "Wird nur für deine eigenen Aktionen ausgeführt. Du kannst das Element ansehen, aber nicht verwalten. Deshalb wird dieser Auslöser bei Aktionen anderer Personen nicht ausgeführt.",
         decides: ({ action }: { action: string }) => `Entscheidet über „${action}“: Besteht der Lauf, geht es weiter; scheitert er, wird es abgelehnt und diese Antwort ist der Grund.`,
+        decidesAsk: ({ action }: { action: string }) => `Entscheidet über „${action}“: Besteht der Lauf, geht es weiter; scheitert er, wird eine Person gefragt und sieht diese Antwort als Grund.`,
         actionSentence: {
             beforeWait: ({ action }: { action: string }) => `Vor „${action}“ auf diesen Workflow warten`,
             beforeNotify: ({ action }: { action: string }) => `Vor „${action}“ diesen Workflow starten`,

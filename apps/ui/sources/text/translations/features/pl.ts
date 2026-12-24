@@ -24465,6 +24465,7 @@ const pl: WorkflowTriggersCopy = {
         viewOnlyReach: ({ subject }: { subject: string }) => `Uruchamia się tylko dla twoich akcji. Możesz wyświetlić ${subject}, lecz nie możesz tym zarządzać, więc ten wyzwalacz nie działa dla akcji innych osób.`,
         viewOnlyReachUnnamed: "Uruchamia się tylko dla twoich akcji. Możesz wyświetlić ten element, lecz nie możesz tym zarządzać, więc ten wyzwalacz nie działa dla akcji innych osób.",
         decides: ({ action }: { action: string }) => `Decyduje o „${action}”: gdy przebieg się powiedzie, akcja rusza; gdy się nie powiedzie, zostaje odrzucona, a ta odpowiedź jest powodem.`,
+        decidesAsk: ({ action }: { action: string }) => `Decyduje o „${action}”: gdy przebieg się powiedzie, akcja rusza; gdy się nie powiedzie, pytana jest osoba, która widzi tę odpowiedź jako powód.`,
         actionSentence: {
             beforeWait: ({ action }: { action: string }) => `Przed „${action}” poczekaj na ten workflow`,
             beforeNotify: ({ action }: { action: string }) => `Przed „${action}” uruchom ten workflow`,

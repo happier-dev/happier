@@ -291,6 +291,12 @@ describe('formatTriggerResultDecides', () => {
         expect(line).toContain('Merge a pull request');
         expect(line?.split('Deploy an app')).toHaveLength(2);
     });
+    it('says a person is asked where the trigger lets a person approve a failed run', () => {
+        const ask = { ...before(['github.pr.merge'], 'wait'), onFailure: 'ask' as const };
+        expect(formatTriggerResultDecides([ask], titles)).toBe('workflows.triggers.card.decidesAsk(action=Merge a pull request)');
+        expect(formatTriggerResultDecides([ask, before(['deployments.deploy'], 'wait')], titles))
+            .toBe('workflows.triggers.card.decides(action=Deploy an app) workflows.triggers.card.decidesAsk(action=Merge a pull request)');
+    });
     it('says nothing when no trigger waits on an Action', () => {
         expect(formatTriggerResultDecides([before(['deployments.deploy'], 'notify'),
             { kind: 'action', phase: 'after', actionIds: ['deployments.deploy'] }, cron('0 9 * * *')], titles)).toBeNull();
