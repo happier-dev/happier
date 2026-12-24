@@ -213,7 +213,7 @@ import {
     sessionOrganizationEntryOutcomes,
 } from '@/sync/ops/sessionOrganization/sessionOrganizationBatch';
 import { readFolderIdFromTreeRowId, resolveWorkspaceRootTreeRowId, treeRowId } from './drop-resolution/treeRowId';
-import { readSessionListItemProjectKey } from './drop-resolution/sessionListDestinationScope';
+import { readSessionListItemProjectKey, readSharedProjectSessionItem } from './drop-resolution/sessionListDestinationScope';
 import { hasActiveSessionListHeaderFilters } from './sessionListFilters';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { HappyError } from '@/utils/errors/errors';
@@ -2173,17 +2173,16 @@ export function useSessionListViewStateFromPaneState(
             return [item.folderId ?? null];
         });
         // Bulk move offers the row menu's own choices (lab `clsections:menu`: sections, New section…, Back to project).
-        const projectTitles = new Set(targets.flatMap((target) => {
-            const item = sessionListItemBySelectionKey.get(target.key);
-            return item?.type === 'session'
-                ? [readSessionListProjectDisplay(item, projectDisplayByKey)?.title ?? null] : [null];
-        }));
+        const shared = readSharedProjectSessionItem(targets.map((target) => sessionListItemBySelectionKey.get(target.key)));
         const selected = await openSessionFolderSelection({
             sourceLabel: t('sessionsList.selectionMoveSheetSourceLabel', { count: targets.length }),
             sourceLabelKind: 'selection',
             serverId: destinationServerId, sections: organizationListViewState.sections,
             value: null, currentSectionIds: currentFolderIds,
-            projectTitle: projectTitles.size === 1 ? [...projectTitles][0] ?? null : null,
+            ...(shared ? {
+                projectTitle: readSessionListProjectDisplay(shared, projectDisplayByKey)?.title ?? null,
+                project: { projectKey: readSessionListItemProjectKey(shared), workspace: shared.workspace },
+            } : {}),
             onCreate: async () => {
                 let createdSectionId: string | null = null;
                 const created = await requestNewSection(destinationServerId, async (name) => {

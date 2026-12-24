@@ -1,4 +1,6 @@
 import { sessionFolderProjectAcceptsSessionV1 } from '@happier-dev/protocol/sessions/organization/folders';
+import { compareSessionFolderWorkspaceRefs } from '@/sync/domains/session/folders/workspaceRefs';
+import { projectGroupIdentityKey } from '@/sync/domains/workspaces/projectGroupDisplay';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { isSessionListSessionSiblingReorder } from '@/sync/domains/session/listing/sessionListLayout';
@@ -9,6 +11,22 @@ export function readSessionListItemProjectKey(item: SessionListIndexItem): Quali
     if (!('projectKey' in item) || !item.projectKey || typeof item.projectKey !== 'object') return null;
     return 'projectKey' in item.projectKey && typeof item.projectKey.projectKey === 'string'
         ? item.projectKey : null;
+}
+
+type SessionListSessionItem = Extract<SessionListIndexItem, { type: 'session' }>;
+
+/** One Session standing for the Project a whole selection shares, or null: a Project is never told by its title. */
+export function readSharedProjectSessionItem(items: readonly (SessionListIndexItem | null | undefined)[]): SessionListSessionItem | null {
+    const first = items[0];
+    if (first?.type !== 'session') return null;
+    const project = readSessionListItemProjectKey(first);
+    return items.every(item => {
+        if (item?.type !== 'session') return false;
+        const other = readSessionListItemProjectKey(item);
+        if (project || other) return project !== null && other !== null
+            && projectGroupIdentityKey(project) === projectGroupIdentityKey(other);
+        return Boolean(first.workspace && item.workspace && compareSessionFolderWorkspaceRefs(first.workspace, item.workspace));
+    }) ? first : null;
 }
 
 /** Pin presentation does not take ownership of a Session's Section assignment. */
