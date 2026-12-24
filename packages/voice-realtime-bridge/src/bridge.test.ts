@@ -49,7 +49,7 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
   }; interruptCartesia?: boolean; deadlineCause?: HostedVoiceDeadlineCause;
     textTail?: string; textFinishReason?: 'length'; partialTool?: boolean; holdToolSpeech?: boolean;
     partialUsageEnd?: 'provider error' | 'provider EOF' | 'client disconnect';
-    streamTurns?: boolean; stallSttUpgrade?: boolean } = {}) {
+    streamTurns?: boolean; stallSttUpgrade?: boolean; emptyReplies?: number } = {}) {
   const requests: Array<{ messages: unknown[]; tools?: unknown[]; max_tokens?: number }> = [];
   const synthesis: string[] = [];
   const closed = { llm: false, tts: false };
@@ -84,7 +84,9 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
         prompt_tokens_details: { cached_tokens: 2 } }, choices: [] }) + '\n\n');
       res.end('data: [DONE]\n\n');
     };
-    if (options.partialUsageEnd) {
+    if (requests.length <= (options.emptyReplies ?? 0)) {
+      end();
+    } else if (options.partialUsageEnd) {
       res.write('data: ' + JSON.stringify({ usage: {
         prompt_tokens: 10, completion_tokens: 2, prompt_tokens_details: { cached_tokens: 1 },
       }, choices: [] }) + '\n\n');
@@ -1029,6 +1031,32 @@ it('serves the 121st model request inside the signed lease and provider output b
   }
   expect(f.requests).toHaveLength(121);
   expect(f.requests.every(request => request.max_tokens === 7)).toBe(true);
+});
+
+it('asks the model once more when a reply has neither words nor a tool call', async () => {
+  const f = await fixture(10_000, false, {}, false, undefined, undefined, false, { emptyReplies: 1 });
+  const client = f.connect();
+  await client.event('session.created');
+  client.send(user);
+  client.send(create);
+  await client.event('response.output_audio.delta');
+  f.release();
+  expect((await client.event('response.done')).response).toMatchObject({ status: 'completed', output: [{ type: 'message' }] });
+  expect(client.events.filter(event => event.type === 'response.created')).toHaveLength(1);
+  expect(f.requests).toHaveLength(2);
+  expect(f.requests[1]?.messages).toEqual(f.requests[0]?.messages);
+  client.ws.close();
+  await vi.waitFor(() => expect(f.closedLeases[0]?.providerUsage).toMatchObject({ inputTokens: 20, outputTokens: 10 }));
+});
+
+it('ends a reply that stays empty after the second try', async () => {
+  const f = await fixture(10_000, false, {}, false, undefined, undefined, false, { emptyReplies: 2 });
+  const client = f.connect();
+  await client.event('session.created');
+  client.send(user);
+  client.send(create);
+  expect((await client.event('response.done')).response).toMatchObject({ status: 'completed', output: [] });
+  expect(f.requests).toHaveLength(2);
 });
 
 it('creates exactly one response for each user turn and complete tool-result batch', async () => {

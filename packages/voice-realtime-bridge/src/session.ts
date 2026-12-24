@@ -362,38 +362,46 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     send('response.created', { response: { id, status: 'in_progress' } });
     send('response.output_item.added', { response_id: id, output_index: 0, item: output });
     try {
-      for await (const event of providers.llm(messages, session.tools, signal, outputTokens)) {
-        if (signal.aborted) break;
-        if ('usage' in event) {
-          const value = accumulateLlmUsage(usage, turnUsage, event.usage);
-          if (!value) {
-            usage.llmUsageIncomplete = true;
-            if (requireUsage) {
-              streaming = false;
-              return stop('voice_provider_usage_unavailable');
+      // The model sometimes ends a reply without a word or a tool call. The person would wait in silence, so ask it once more.
+      for (let answered = false, attempt = 1; ; attempt += 1) {
+        for await (const event of providers.llm(messages, session.tools, signal, outputTokens)) {
+          if (signal.aborted) break;
+          if ('text' in event && event.text.trim() || 'calls' in event && event.calls.length) answered = true;
+          if ('usage' in event) {
+            const value = accumulateLlmUsage(usage, turnUsage, event.usage);
+            if (!value) {
+              usage.llmUsageIncomplete = true;
+              if (requireUsage) {
+                streaming = false;
+                return stop('voice_provider_usage_unavailable');
+              }
+              continue;
             }
-            continue;
+            turnUsage = value;
+            turn.awaitingUsage = (imageTokens > 0 && !value.imageInputTokens) || (audioTokens > 0 && !value.audioInputTokens);
+            const refusal = providerBudgetRefusal(usage, budget);
+            if (refusal) return stop(refusal);
           }
-          turnUsage = value;
-          turn.awaitingUsage = (imageTokens > 0 && !value.imageInputTokens) || (audioTokens > 0 && !value.audioInputTokens);
-          const refusal = providerBudgetRefusal(usage, budget);
-          if (refusal) return stop(refusal);
+          if ('text' in event && textOnly) {
+            message.content += event.text;
+            send('response.output_text.delta', { ...fields, delta: event.text });
+          } else if ('text' in event) {
+            const text = event.text.slice(0, ttsCharsRemaining);
+            const truncated = text.length < event.text.length;
+            if (truncated) incomplete = 'max_speech_characters';
+            ttsCharsRemaining -= text.length;
+            chunker.push(truncated ? text.replace(/[\uD800-\uDBFF]$/, '') : text).forEach(queueSpeech);
+          }
+          if ('calls' in event) {
+            calls = event.calls;
+            providerParts = event.providerParts;
+          }
+          if ('incomplete' in event) incomplete = event.incomplete;
         }
-        if ('text' in event && textOnly) {
-          message.content += event.text;
-          send('response.output_text.delta', { ...fields, delta: event.text });
-        } else if ('text' in event) {
-          const text = event.text.slice(0, ttsCharsRemaining);
-          const truncated = text.length < event.text.length;
-          if (truncated) incomplete = 'max_speech_characters';
-          ttsCharsRemaining -= text.length;
-          chunker.push(truncated ? text.replace(/[\uD800-\uDBFF]$/, '') : text).forEach(queueSpeech);
-        }
-        if ('calls' in event) {
-          calls = event.calls;
-          providerParts = event.providerParts;
-        }
-        if ('incomplete' in event) incomplete = event.incomplete;
+        if (answered || attempt === 2 || incomplete || signal.aborted || turn.awaitingUsage || providerBudgetRefusal(usage, budget)
+          || (budget.maxTokens !== undefined && usedProviderTokens(usage) + inputTokens + outputTokens > budget.maxTokens)) break;
+        turnUsage = { input: 0, output: 0, cached: 0 };
+        turn.awaitingUsage = true;
       }
       streaming = false;
       if (turn.awaitingUsage && !signal.aborted) {
