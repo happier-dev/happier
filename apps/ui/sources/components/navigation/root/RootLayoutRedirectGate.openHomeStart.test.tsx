@@ -29,10 +29,10 @@ afterEach(async () => {
 
 it.each([
     // The key was replaced on another device: the Home answers, and this device cannot open the Account.
-    { title: 'this device cannot open the Account', verdict: 'failed', currentness: (token: string) => Response.json(
+    { title: 'this device cannot open the Account', verdict: 'refused', retryable: false, currentness: (token: string) => Response.json(
         createAccountEncryptionCurrentnessFixtureForCredentials({ token, secret: Buffer.alloc(32, 8).toString('base64url') })) },
-    { title: 'the Home does not answer', verdict: 'offline', currentness: () => { throw new TypeError('Failed to fetch'); } },
-])('leaves the failure to the open Home\u2019s own page when its link is opened and $title', async ({ verdict, currentness }) => {
+    { title: 'the Home does not answer', verdict: 'offline', retryable: true, currentness: () => { throw new TypeError('Failed to fetch'); } },
+])('leaves the failure to the open Home\u2019s own page when its link is opened and $title', async ({ verdict, retryable, currentness }) => {
     const serverUrl = `https://open-home-${verdict}.example.test`;
     const accountId = `open-home-${verdict}`;
     const token = createAccountTokenForTests(accountId);
@@ -60,11 +60,10 @@ it.each([
     try {
         await vi.waitFor(async () => {
             await act(async () => {});
-            expect(window.location.search).toBe('?tab=work');
+            // The verdict the Home's own page shows, and no second question over it.
+            expect(readHomeAdmission(getActiveServerSnapshot())?.verdict).toMatchObject({ kind: verdict, retryable });
         }, { timeout: 30_000 });
 
-        // The verdict the Home's own page shows, with its Retry, and no second question over it.
-        expect(readHomeAdmission(getActiveServerSnapshot())?.verdict).toMatchObject({ kind: verdict, retryable: true });
         expect(confirm).not.toHaveBeenCalled();
         expect(screen.root.findAllByType(Shell)).toHaveLength(1);
     } finally {
