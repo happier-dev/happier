@@ -11,9 +11,11 @@ import { useInstalledPluginBrandPresentation } from '@/components/plugins/shared
 import { getPluginExecutionOriginCandidateOrigin, getPluginExecutionOriginCandidateVersion } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 import { PluginPresentedExecutionOriginProjectionDemand, readPluginPresentedExecutionOriginProjectionTargets } from '@/sync/domains/machines/administration/usePluginExecutionOriginProjectionDemand';
 import { EventSourceApprovalProfile } from './EventSourceApprovalProfile';
+import type { GithubHomeAppApproval } from './githubHomeAppDelivery';
 import type { PluginEventAutomationWatcherFailure } from './pluginEventAutomationObservationBinding';
 import { resolvePluginExecutionOriginReasonDetail as originReasonDetail } from '@/sync/domains/surfaces/copy';
 import { resolvePluginEventSourceFailureCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { resolveGithubHomeAppFailureCopy } from '@/components/plugins/homeChannelApps/githubHomeAppFailureCopy';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { flattenSettingsPageCatalog, SETTINGS_PAGE_CATALOG } from '@/components/settings/catalog/pageCatalog';
@@ -99,6 +101,38 @@ function EventPluginBrand(props: Readonly<{
             testID={props.testID}
         />
     ) : null;
+}
+
+type DeliveryTabId = PluginEventAutomationComposerModel['observationTransport'] | 'homeApp';
+
+/** The approval this Home's GitHub app waits for: GitHub opens on the person's press, and a refusal stays beside it. */
+function GithubHomeAppApprovalCard({ approval }: Readonly<{ approval: GithubHomeAppApproval }>) {
+    return (
+        <View testID="automation-event-home-app-approval" style={styles.webhookEndpoint}>
+            <Text style={styles.webhookEndpointTitle}>
+                {t('settingsPlugins.eventAutomationComposer.githubHomeApp.title')}
+            </Text>
+            {approval.failure ? (
+                <Text testID="automation-event-home-app-failure" accessibilityRole="alert" accessibilityLiveRegion="polite"
+                    style={styles.unavailableText}>
+                    {resolveGithubHomeAppFailureCopy(approval.failure)}
+                </Text>
+            ) : (
+                <Text style={styles.webhookEndpointInstructions}>
+                    {t('settingsPlugins.eventAutomationComposer.githubHomeApp.body')}
+                </Text>
+            )}
+            <View style={styles.watcherRemedyActions}>
+                {approval.open ? (
+                    <RoundButton testID="automation-event-home-app-open" size="small"
+                        title={t('settingsPlugins.eventAutomationComposer.githubHomeApp.open')} onPress={approval.open} />
+                ) : null}
+                <RoundButton testID="automation-event-home-app-check" size="small" display="secondary"
+                    title={t('settingsPlugins.eventAutomationComposer.githubHomeApp.checkAgain')}
+                    loading={approval.checking} disabled={approval.checking} onPress={approval.checkAgain} />
+            </View>
+        </View>
+    );
 }
 
 function formatPayloadSample(value: unknown): string {
@@ -282,7 +316,7 @@ export function PluginEventAutomationComposerContent(props: Props) {
     const sourceDisplayText = props.model.sourceStatus === 'configured' && !sourceCurrentnessUnavailable
         ? props.model.sourceDisplayLabel ?? t('automations.form.trigger.sourceConfigured')
         : props.model.sourceStatus === 'settingUp'
-            ? t('common.loading')
+            ? t(props.model.homeApp?.approval ? 'connect.waitingForApproval' : 'common.loading')
             : props.folderSetup ? t('session.composerBanners.promptLink.chooseFolder') : t('automations.form.trigger.configureSource');
     const sourceUnavailable = props.model.eventCatalogStatus !== 'loading'
         && (props.model.sourceStatus === 'unavailable' || sourceCurrentnessUnavailable);
@@ -323,6 +357,19 @@ export function PluginEventAutomationComposerContent(props: Props) {
         ? props.model.webhookEndpoint
         : null;
 
+
+    const { homeApp } = props.model;
+    const deliveryTabs: { id: DeliveryTabId; testID: string; label: string }[] = props.model.availableObservationTransports.map((kind) => ({
+        id: kind,
+        testID: `automation-event-observation-${kind}`,
+        label: kind === 'durablePush'
+            ? t('automations.form.trigger.observationDurablePush')
+            : kind === 'socket'
+                ? t('automations.form.trigger.observationSocket')
+                : t('automations.form.trigger.observationCheckpointedPull'),
+    }));
+    if (homeApp) deliveryTabs.push({ id: 'homeApp', testID: 'automation-event-observation-homeApp',
+        label: t('settingsPlugins.eventAutomationComposer.githubHomeApp.tab') });
 
     const watcherPicker = props.watcherOnly || (props.model.eventCatalogStatus === 'ready' && selectedEvent)
         || watcherPickerOpen
@@ -503,24 +550,16 @@ export function PluginEventAutomationComposerContent(props: Props) {
                             {watcherPicker}
                             {props.model.eventCatalogStatus === 'ready' && selectedEvent ? (
                                 <>
-                                    {props.model.availableObservationTransports.length > 1 ? (
+                                    {deliveryTabs.length > 1 ? (
                                         <>
                                             <Text style={styles.fieldLabel}>
                                                 {t('automations.form.trigger.observationTransport')}
                                             </Text>
                                             <View testID="automation-event-observation-transport">
-                                                <SegmentedTabBar
-                                                    tabs={props.model.availableObservationTransports.map((kind) => ({
-                                                        id: kind,
-                                                        testID: `automation-event-observation-${kind}`,
-                                                        label: kind === 'durablePush'
-                                                            ? t('automations.form.trigger.observationDurablePush')
-                                                            : kind === 'socket'
-                                                                ? t('automations.form.trigger.observationSocket')
-                                                                : t('automations.form.trigger.observationCheckpointedPull'),
-                                                    }))}
-                                                    activeTabId={props.model.observationTransport}
-                                                    onSelectTab={(kind) => props.model.setObservationTransport(kind)}
+                                                <SegmentedTabBar<DeliveryTabId>
+                                                    tabs={deliveryTabs}
+                                                    activeTabId={homeApp?.selected ? 'homeApp' : props.model.observationTransport}
+                                                    onSelectTab={(id) => id === 'homeApp' ? homeApp?.select() : props.model.setObservationTransport(id)}
                                                     segmentSizing="content"
                                                     role="radiogroup"
                                                     accessibilityLabel={t('automations.form.trigger.observationTransport')}
@@ -578,7 +617,12 @@ export function PluginEventAutomationComposerContent(props: Props) {
                                             </Text>
                                         </HappierPressable>
                                     ) : null}
-                                    {webhookEndpoint ? (
+                                    {homeApp?.approval ? <GithubHomeAppApprovalCard approval={homeApp.approval} /> : null}
+                                    {webhookEndpoint?.viaHomeApp ? (
+                                        <Text testID="automation-event-home-app-connected" style={styles.webhookEndpointInstructions}>
+                                            {t('settingsPlugins.eventAutomationComposer.githubHomeApp.connected')}
+                                        </Text>
+                                    ) : webhookEndpoint ? (
                                         <View testID="automation-event-webhook-endpoint" style={styles.webhookEndpoint}>
                                             <Text style={styles.webhookEndpointTitle}>
                                                 {t('automations.form.trigger.webhookEndpointTitle')}

@@ -1,8 +1,10 @@
 import * as React from 'react';
 
-import { EventWatchersSpecimen } from '@/components/dev/automations/EventWatchersSpecimen';
+import { useLocalSearchParams } from 'expo-router';
 
-/** Dev-only: the Event Automation editor with unavailable watchers. */
+import { EventHomeAppSpecimen, EventWatchersSpecimen } from '@/components/dev/automations/EventWatchersSpecimen';
+
+/** Dev-only: the Event Automation editor with unavailable watchers, or (`?homeApp=1`) delivery through this Home's GitHub app. */
 export default function EventWatchersDevScreen() {
-    return <EventWatchersSpecimen />;
+    return useLocalSearchParams<{ homeApp?: string }>().homeApp ? <EventHomeAppSpecimen /> : <EventWatchersSpecimen />;
 }

@@ -87,6 +87,19 @@ describe("plugins server feature resolver", () => {
         expect(read(incomplete)).toBeUndefined();
     });
 
+    it("offers this Home's own GitHub App once one of its registrations is chosen for events", () => {
+        const configured = {
+            HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1",
+            HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test",
+            HAPPIER_ALWAYS_ON_GITHUB_APP_REGISTRATION_ID: "registration", HAPPIER_ALWAYS_ON_GITHUB_WEBHOOK_ROUTE_ID: "route",
+        };
+        const read = (env: Record<string, string>) =>
+            resolveServerFeaturePayload(env as NodeJS.ProcessEnv, serverFeatureRegistry).capabilities.plugins?.homeChannelApps;
+        expect(read(configured)).toEqual(["happier.scm.forge.github"]);
+        const { HAPPIER_ALWAYS_ON_GITHUB_WEBHOOK_ROUTE_ID: _missing, ...incomplete } = configured;
+        expect(read(incomplete)).toBeUndefined();
+    });
+
     it("says that providers can reach this Home only with webhooks on and a public address", () => {
         const configured = { HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1", HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test" };
         const read = (env: Record<string, string>) =>

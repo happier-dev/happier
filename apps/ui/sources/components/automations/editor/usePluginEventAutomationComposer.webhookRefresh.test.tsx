@@ -404,6 +404,30 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         expect(unconstrainedHook.getCurrent().availableObservationTransports).toEqual(['checkpointedPull', 'durablePush']);
     });
 
+    it('delivers through this Home’s GitHub app only while it is the chosen delivery', async () => {
+        const { GITHUB_EVENT_SETUP_ACTIONS_V1 } = await import('@happier-dev/protocol/automations/event-setup-result');
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { pluginId, repository } = GITHUB_EVENT_SETUP_ACTIONS_V1;
+        const event = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse(JSON.parse(JSON.stringify(eligibleEvent())
+            .replaceAll(PLUGIN_ID, pluginId).replaceAll(SETUP_ACTION_LOCAL_ID, repository)));
+        const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: SERVER_IDENTITY_ID } } });
+        features.capabilities.plugins = { uiArtifactHosting: { enabled: false }, homeChannelApps: [pluginId] };
+        harness.answer(serverId, '/v1/features', { body: features });
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        const initialSetupSeed = { eventRef: event.event.identity, setupInput: {} };
+        const inputs = projectionInputs(event);
+        const hook = await renderHook(() => usePluginEventAutomationComposer({
+            machineId: WATCHER_MACHINE_ID, serverId, projectionPhase: 'ready', projectionInputs: inputs, initialSetupSeed,
+        }));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().homeApp).toMatchObject({ selected: false, approval: null }));
+
+        await act(async () => hook.getCurrent().homeApp?.select());
+        expect(hook.getCurrent()).toMatchObject({ observationTransport: 'durablePush', homeApp: { selected: true } });
+        await act(async () => hook.getCurrent().setObservationTransport('durablePush'));
+        expect(hook.getCurrent()).toMatchObject({ observationTransport: 'durablePush', homeApp: { selected: false } });
+    });
+
     it('keeps the completed source and disclosed webhook when reconfiguration is cancelled', async () => {
         const fixture = eligibleEvent();
         const event = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({

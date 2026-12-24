@@ -69,6 +69,7 @@ import {
     type PluginEventAutomationWebhookEndpointBinding,
     type PluginEventAutomationWebhookEndpoint,
 } from './pluginEventAutomationWebhookEndpoint';
+import { useGithubHomeAppDelivery, type GithubHomeAppApproval } from './githubHomeAppDelivery';
 import { useAutomationEventFilterDraft } from './useAutomationEventFilterDraft';
 import type { PluginEventAutomationEditSeed } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
 import {
@@ -168,6 +169,8 @@ export type PluginEventAutomationComposerModel = Readonly<{
     availableObservationTransports: readonly PluginEventAutomationObservationDraft['kind'][];
     observationTransport: PluginEventAutomationObservationDraft['kind'];
     setObservationTransport: (kind: PluginEventAutomationObservationDraft['kind']) => void;
+    /** Webhook delivery through this Home's own GitHub App; absent where the Home or the Event has none. */
+    homeApp?: Readonly<{ selected: boolean; select: () => void; approval: GithubHomeAppApproval | null }> | null;
     /**
      * Disclosed once, by the ensure that configured the durable-push source.
      * The user must carry the URL and secret to the provider by hand, so the
@@ -366,6 +369,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     const [observationTransport, setObservationTransportState] = React.useState<
         PluginEventAutomationObservationDraft['kind']
     >('checkpointedPull');
+    const [homeAppChosen, setHomeAppChosen] = React.useState<boolean | null>(null);
     const [webhookEndpoint, setWebhookEndpoint] = React.useState<PluginEventAutomationWebhookEndpoint | null>(null);
     const [webhookEndpointRefreshing, setWebhookEndpointRefreshing] = React.useState(false);
     const nextWebhookEndpointRefreshGenerationRef = React.useRef(0);
@@ -662,16 +666,22 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     const effectiveObservationTransport = availableObservationTransports.includes(observationTransport)
         ? observationTransport
         : availableObservationTransports[0] ?? 'checkpointedPull';
-    const setObservationTransport = React.useCallback((
-        kind: PluginEventAutomationObservationDraft['kind'],
-    ) => {
+    const githubHomeApp = useGithubHomeAppDelivery(availableObservationTransports.includes('durablePush') ? selectedEvent : null, accountLifetime);
+    const usesHomeApp = githubHomeApp.offered && effectiveObservationTransport === 'durablePush'
+        && (homeAppChosen ?? webhookEndpoint?.viaHomeApp === true);
+    const chooseDelivery = React.useCallback((kind: PluginEventAutomationObservationDraft['kind'], viaHomeApp: boolean) => {
         setObservationTransportState(kind);
+        setHomeAppChosen(viaHomeApp);
         setConfiguredSetup(null);
         setSourceStatus('idle');
         setSourceFailure(null);
         setWebhookEndpoint(null);
         advanceRevision();
     }, []);
+    const setObservationTransport = React.useCallback((kind: PluginEventAutomationObservationDraft['kind']) => {
+        chooseDelivery(kind, false);
+    }, [chooseDelivery]);
+    const chooseHomeApp = React.useCallback(() => chooseDelivery('durablePush', true), [chooseDelivery]);
 
     const chooseEvent = React.useCallback((event: DaemonContributionRegistryProjectionAutomationEligibleEventV1, preserveWatcher = false,
         filterClauses: ReturnType<typeof readPluginEventAutomationFilterClauses> = []) => {
@@ -687,6 +697,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         if (!preserveWatcher) setSelectedWatcherOrigin(null);
         setFilterClauses(filterClauses);
         setObservationTransportState('checkpointedPull');
+        setHomeAppChosen(null);
         setWebhookEndpoint(null);
         advanceRevision();
     }, [eligibleEvents]);
@@ -1011,6 +1022,8 @@ export function usePluginEventAutomationComposer(params: Readonly<{
             params.serverId,
             selectedEventPresentationKey,
             selectedWatcherOrigin,
+            // A setup can wait for an approval in GitHub; choosing another delivery ends that wait.
+            homeAppChosen,
         ],
     );
     React.useEffect(() => () => setupScope.abort(), [setupScope]);
@@ -1102,7 +1115,8 @@ export function usePluginEventAutomationComposer(params: Readonly<{
                     maximumObservationAgeMs: maximumObservationAgeMs.value,
                     defaultApprovalProfileId: initialEditSeed?.defaultApprovalProfileId,
                     accountLifetime,
-                    ensureWebhookEndpoint: input => ensurePluginEventAutomationWebhookEndpoint({ ...input, executeAction: executeWebhookAction }),
+                    ensureWebhookEndpoint: input => (usesHomeApp ? githubHomeApp.ensure : ensurePluginEventAutomationWebhookEndpoint)({
+                        ...input, executeAction: executeWebhookAction }),
                     signal: setupScope.signal,
                     resolveExecutionOrigin,
                     loadCurrentProjection: async (target) => await loadDaemonMergedProjectionInputs({
@@ -1180,10 +1194,12 @@ export function usePluginEventAutomationComposer(params: Readonly<{
 
     const webhookEndpointId = webhookEndpoint?.webhookEndpointId ?? null;
     const webhookEndpointPluginId = configuredSetup?.draft.eventRef.pluginId ?? null;
-    // The endpoint was ensured against the setup result's source instance, and
-    // the writer persists that same value as the routing source instance, so
-    // one reread key covers both create and edit.
-    const webhookEndpointSourceInstanceId = configuredSetup?.draft.source.sourceInstanceId ?? null;
+    // The endpoint was ensured against the setup result's source instance, or
+    // the source names the endpoint it reuses. The writer persists that same
+    // value as the routing source instance, so one reread key covers both
+    // create and edit.
+    const configuredSource = configuredSetup?.draft.source;
+    const webhookEndpointSourceInstanceId = configuredSource?.webhookEndpoint?.sourceInstanceId ?? configuredSource?.sourceInstanceId ?? null;
     const refreshWebhookEndpoint = React.useCallback(() => {
         if (
             !webhookEndpointId
@@ -1319,6 +1335,8 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         availableObservationTransports,
         observationTransport: effectiveObservationTransport,
         setObservationTransport,
+        homeApp: githubHomeApp.offered
+            ? { selected: usesHomeApp, select: chooseHomeApp, approval: githubHomeApp.approval } : null,
         webhookEndpoint,
         seededObservationMachineId: seededWebhookBinding?.targetMaterialization.machineId ?? null,
         refreshWebhookEndpoint: webhookEndpointId === null ? null : refreshWebhookEndpoint,
@@ -1362,6 +1380,10 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         currentSetupEvent,
         defaultApprovalProfileId,
         effectiveObservationTransport,
+        chooseHomeApp,
+        githubHomeApp.approval,
+        githubHomeApp.offered,
+        usesHomeApp,
         eraseConfiguredSource,
         getEventPresentation,
         setObservationTransport,

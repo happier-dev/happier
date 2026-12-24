@@ -16,7 +16,7 @@ import {
     readCurrentAutomationEventDurablePushEndpointTargetTxV1,
     readCurrentAutomationEventDurablePushWebhookContributionV1,
     resolveCurrentAutomationEventContributionFromManifest,
-    sameAutomationEventDurablePushWebhookContributionV1,
+    acceptsAutomationEventDurablePushWebhookContributionV1,
     AutomationEventCurrentnessError,
     type AutomationEventCallerV1,
 } from "./automationEventCurrentness";
@@ -111,7 +111,7 @@ function assertCurrentEventContribution(params: Readonly<{
 }>): Readonly<{
     supportsCheckpointedPull: boolean;
     supportsSocket: boolean;
-    durablePushWebhookContribution: Readonly<{ pluginId: string; localId: string }> | null;
+    event: CurrentAutomationEventContributionV1;
 }> {
     const { eventLocalId, sourceContractVersion } = params;
     const manifest = params.declaration.manifest;
@@ -127,8 +127,7 @@ function assertCurrentEventContribution(params: Readonly<{
             .includes("checkpointedPull"),
         supportsSocket: event.automation.source.supportedObservationTransports
             .includes("socket"),
-        durablePushWebhookContribution:
-            readCurrentAutomationEventDurablePushWebhookContributionV1(event),
+        event,
     };
 }
 
@@ -167,12 +166,10 @@ async function assertCurrentDurablePushCatalogScope(params: Readonly<{
         if (event.kind !== "event") return false;
         const { automation } = event;
         if (automation?.eligible !== true) return false;
-        const contribution = readCurrentAutomationEventDurablePushWebhookContributionV1({ ...event, automation });
-        return contribution !== null
-            && sameAutomationEventDurablePushWebhookContributionV1(
-                contribution,
-                endpoint.webhookContribution,
-            );
+        return acceptsAutomationEventDurablePushWebhookContributionV1(
+            { ...event, automation, webhooks: manifest.contributes.webhooks },
+            endpoint.webhookContribution,
+        );
     });
     if (!supported) fail("event_contribution_not_current");
 }
@@ -268,7 +265,7 @@ async function assertCurrentSourceStatusTarget(params: SourceStatusParams) {
 
     if (trigger.observationTransport === "durablePush") {
         if (trigger.webhookEndpointId === null) fail("definition_not_current");
-        if (!eventContribution.durablePushWebhookContribution) {
+        if (!readCurrentAutomationEventDurablePushWebhookContributionV1(eventContribution.event)) {
             fail("event_contribution_not_current");
         }
         const endpoint = await readCurrentAutomationEventDurablePushEndpointTargetTxV1({
@@ -281,9 +278,9 @@ async function assertCurrentSourceStatusTarget(params: SourceStatusParams) {
         });
         if (
             endpoint === null
-            || !sameAutomationEventDurablePushWebhookContributionV1(
+            || !acceptsAutomationEventDurablePushWebhookContributionV1(
+                eventContribution.event,
                 endpoint.webhookContribution,
-                eventContribution.durablePushWebhookContribution,
             )
         ) fail("observation_target_changed");
     } else {

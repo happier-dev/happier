@@ -19,9 +19,8 @@ import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import {
     assertCurrentAutomationEventCallerMaterializationTx,
     readCurrentAutomationEventDurablePushEndpointTargetTxV1,
-    readCurrentAutomationEventDurablePushWebhookContributionV1,
     resolveCurrentAutomationEventContributionsTx,
-    sameAutomationEventDurablePushWebhookContributionV1,
+    acceptsAutomationEventDurablePushWebhookContributionV1,
     AutomationEventCurrentnessError,
     type AutomationEventCallerV1,
 } from "./automationEventCurrentness";
@@ -695,16 +694,10 @@ export async function readAutomationEventStoredDefinitionsV1(params: Readonly<{
                     const endpoint = row.webhookEndpointId === null
                         ? null
                         : durablePushEndpointsById.get(row.webhookEndpointId) ?? null;
-                    const webhookContribution =
-                        readCurrentAutomationEventDurablePushWebhookContributionV1(contribution);
                     if (
                         row.observationTransport !== "durablePush"
                         || endpoint === null
-                        || webhookContribution === null
-                        || !sameAutomationEventDurablePushWebhookContributionV1(
-                            endpoint.webhookContribution,
-                            webhookContribution,
-                        )
+                        || !acceptsAutomationEventDurablePushWebhookContributionV1(contribution, endpoint.webhookContribution)
                         || row.observationStartsAt === null
                         || row.watcherMachineId !== null
                         || row.watcherMachineInstallationId !== null

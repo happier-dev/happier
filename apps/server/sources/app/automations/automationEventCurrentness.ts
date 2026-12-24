@@ -1,3 +1,4 @@
+import type { PluginWebhookContributionV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 import type { PluginSubjectKindContributionV1 } from '@happier-dev/protocol/plugins/contributions/subjectKinds';
 import { type PluginSourceCustodyV1 } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { type AutomationEventDeclarationReleaseV1 } from '@happier-dev/protocol/automations/event';
@@ -37,6 +38,7 @@ function fail(code: AutomationEventCurrentnessError["code"]): never {
 
 export type CurrentAutomationEventContributionV1 = AutomationEligibleEventContributionV1 & Readonly<{
     subjectKinds?: readonly PluginSubjectKindContributionV1[];
+    webhooks?: readonly PluginWebhookContributionV1[];
 }>;
 
 /**
@@ -55,15 +57,44 @@ export function readCurrentAutomationEventDurablePushWebhookContributionV1(
 }
 
 /**
- * Durable-push endpoint routing and Event declarations use the same qualified
- * webhook contribution identity. Keep that equality at the currentness owner
- * so admission, status, and stored-definition reads cannot drift apart.
+ * Whether an endpoint's webhook delivers this Event: the declared one, or the same plugin's installation webhook with the
+ * same handler Action, which is how an app this Home runs itself delivers. Every durable-push reader asks here.
  */
-export function sameAutomationEventDurablePushWebhookContributionV1(
-    left: Readonly<{ pluginId: string; localId: string }>,
-    right: Readonly<{ pluginId: string; localId: string }>,
+export function acceptsAutomationEventDurablePushWebhookContributionV1(
+    event: CurrentAutomationEventContributionV1,
+    webhook: Readonly<{ pluginId: string; localId: string }>,
 ): boolean {
-    return left.pluginId === right.pluginId && left.localId === right.localId;
+    const declared = readCurrentAutomationEventDurablePushWebhookContributionV1(event);
+    if (!declared || webhook.pluginId !== declared.pluginId) return false;
+    return webhook.localId === declared.localId
+        || event.webhooks?.some(candidate => candidate.id === webhook.localId && isHomeAppWebhookOf(event, declared, candidate)) === true;
+}
+
+/** The webhook a trigger's own endpoint uses when it delivers this Event, else the declared one, which then doesn't correspond. */
+export async function resolveAutomationEventDurablePushWebhookContributionTx(params: Readonly<{
+    tx: Tx;
+    accountId: string;
+    event: CurrentAutomationEventContributionV1;
+    webhookEndpointId: string;
+}>): Promise<Readonly<{ pluginId: string; localId: string }> | null> {
+    const declared = readCurrentAutomationEventDurablePushWebhookContributionV1(params.event);
+    if (!declared || !params.event.webhooks?.some(webhook => isHomeAppWebhookOf(params.event, declared, webhook))) return declared;
+    const endpoint = await params.tx.pluginWebhookEndpoint.findFirst({
+        where: { id: params.webhookEndpointId, accountId: params.accountId },
+        select: { pluginId: true, webhookContributionId: true },
+    });
+    const used = endpoint?.pluginId && endpoint.webhookContributionId
+        ? { pluginId: endpoint.pluginId, localId: endpoint.webhookContributionId }
+        : null;
+    return used && acceptsAutomationEventDurablePushWebhookContributionV1(params.event, used) ? used : declared;
+}
+
+function isHomeAppWebhookOf(
+    event: CurrentAutomationEventContributionV1, declared: Readonly<{ localId: string }>, webhook: PluginWebhookContributionV1,
+): boolean {
+    const own = event.webhooks?.find(candidate => candidate.id === declared.localId);
+    return webhook.verifier.routing === 'providerInstallation' && 'handlerAction' in webhook
+        && own !== undefined && 'handlerAction' in own && own.handlerAction.localId === webhook.handlerAction.localId;
 }
 
 /**
@@ -103,7 +134,7 @@ export function resolveCurrentAutomationEventContributionFromManifest(params: Re
     const event = readAutomationEligibleEventContributionV1({ events: params.manifest.contributes.events,
         eventLocalId: params.eventLocalId, sourceContractVersion: params.sourceContractVersion });
     if (!event) fail("event_contribution_not_current");
-    return { ...event, subjectKinds: params.manifest.contributes.subjectKinds };
+    return { ...event, subjectKinds: params.manifest.contributes.subjectKinds, webhooks: params.manifest.contributes.webhooks };
 }
 
 /**

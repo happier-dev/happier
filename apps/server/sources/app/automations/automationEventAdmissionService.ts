@@ -38,7 +38,7 @@ import {
     readCurrentAutomationEventDurablePushEndpointTargetTxV1,
     readCurrentAutomationEventDurablePushWebhookContributionV1,
     resolveCurrentAutomationEventContributionTx,
-    sameAutomationEventDurablePushWebhookContributionV1,
+    acceptsAutomationEventDurablePushWebhookContributionV1,
     AutomationEventCurrentnessError,
     type AutomationEventCallerV1,
     type CurrentAutomationEventContributionV1,
@@ -904,9 +904,9 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 }
                 if (
                     validated.webhookEndpointId !== webhookEndpointId
-                    || !sameAutomationEventDurablePushWebhookContributionV1(
+                    || !acceptsAutomationEventDurablePushWebhookContributionV1(
+                        event,
                         validated.webhookContribution,
-                        webhookContribution,
                     )
                     || !validatedWebhookTargetMatchesCaller(validated.target, params.caller)
                 ) {
@@ -916,9 +916,9 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 const currentEndpoint = await durablePushCurrentness.readEndpoint(webhookEndpointId);
                 if (
                     currentEndpoint === null
-                    || !sameAutomationEventDurablePushWebhookContributionV1(
+                    || !acceptsAutomationEventDurablePushWebhookContributionV1(
+                        event,
                         currentEndpoint.webhookContribution,
-                        webhookContribution,
                     )
                 ) {
                     assignGroupResult(results, group, refresh("observationTargetChanged"));
@@ -1694,9 +1694,9 @@ export async function admitAutomationEventV1(
                 }
                 if (
                     validated.webhookEndpointId !== webhookEndpointId
-                    || !sameAutomationEventDurablePushWebhookContributionV1(
+                    || !acceptsAutomationEventDurablePushWebhookContributionV1(
+                        event,
                         validated.webhookContribution,
-                        webhookContribution,
                     )
                     || !validatedWebhookTargetMatchesCaller(validated.target, params.caller)
                 ) {
@@ -1706,9 +1706,9 @@ export async function admitAutomationEventV1(
                 const currentEndpoint = await durablePushCurrentness.readEndpoint(webhookEndpointId);
                 if (
                     currentEndpoint === null
-                    || !sameAutomationEventDurablePushWebhookContributionV1(
+                    || !acceptsAutomationEventDurablePushWebhookContributionV1(
+                        event,
                         currentEndpoint.webhookContribution,
-                        webhookContribution,
                     )
                 ) {
                     assignGroupResult(results, group, refresh("observationTargetChanged"));

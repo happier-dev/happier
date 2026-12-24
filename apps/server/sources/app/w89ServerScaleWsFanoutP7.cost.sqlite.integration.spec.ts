@@ -405,10 +405,12 @@ describe("W89-SERVER-SCALE-WS-FANOUT-P7 SQLite Cost Contracts (W4, W6, W7, W8)",
                 key: oauthStateAttemptKey(`webhook_slack_${state}`),
                 value: JSON.stringify({
                     accountId: plainAccount.id,
-                    routeId: "missing-route",
-                    appId: "A123",
-                    clientId: "C123",
-                    redirectUri: "https://home.example.test/v1/plugins/webhooks/slack/callback",
+                    app: {
+                        routeId: "missing-route",
+                        appId: "A123",
+                        clientId: "C123",
+                        redirectUri: "https://home.example.test/v1/plugins/webhooks/slack/callback",
+                    },
                 }),
                 expiresAt: new Date(Date.now() + 60_000),
             },
@@ -417,7 +419,7 @@ describe("W89-SERVER-SCALE-WS-FANOUT-P7 SQLite Cost Contracts (W4, W6, W7, W8)",
             method: "GET",
             url: `/v1/plugins/webhooks/slack/callback?state=${encodeURIComponent(state)}&code=test-code`,
         });
-        expect(slackRes.statusCode).toBe(403);
+        expect(slackRes.statusCode, slackRes.body).toBe(302);
         expect(inTxSpy).toHaveBeenCalledTimes(0);
 
         await app.close();

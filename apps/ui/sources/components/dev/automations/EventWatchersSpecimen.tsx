@@ -105,7 +105,37 @@ export function EventWatchersSpecimen() {
     );
 }
 
+function homeAppModel(homeApp: NonNullable<PluginEventAutomationComposerModel['homeApp']>, state: Partial<PluginEventAutomationComposerModel>): PluginEventAutomationComposerModel {
+    return {
+        ...EVENT_WATCHERS_SPECIMEN_MODEL, availableObservationTransports: ['checkpointedPull', 'durablePush'], observationTransport: 'durablePush',
+        watcherCandidates: CANDIDATES.slice(0, 1), watcherFailures: [], selectedWatcherOrigin: getPluginExecutionOriginCandidateOrigin(CANDIDATES[0]!),
+        homeApp, ...state,
+    };
+}
+const APPROVAL = { open: noop, checking: false, checkAgain: noop, failure: null };
+const HOME_APP_MODELS = [
+    homeAppModel({ selected: true, select: noop, approval: APPROVAL }, { sourceStatus: 'settingUp' }),
+    homeAppModel({ selected: true, select: noop, approval: { ...APPROVAL, failure: 'github_administrator_mismatch' } }, { sourceStatus: 'settingUp' }),
+    homeAppModel({ selected: true, select: noop, approval: null }, {
+        sourceStatus: 'configured', sourceDisplayLabel: 'acme/storefront',
+        webhookEndpoint: { webhookEndpointId: 'endpoint', publicUrl: 'https://home.example/v1/plugins/webhooks/endpoint', readiness: 'ready', oneTimeGeneratedSecret: null, viaHomeApp: true },
+    }),
+];
+
+/** Dev-only: delivery through this Home's GitHub app while it waits for GitHub, after a refusal, and once connected. */
+export function EventHomeAppSpecimen() {
+    return (
+        <View style={styles.page} testID="event-home-app-specimen">
+            {HOME_APP_MODELS.map((model, index) => (
+                <View key={index} style={styles.popover}>
+                    <InlinePluginEventEditor model={model} onComplete={noop} onCancel={noop} maxHeight={720} />
+                </View>
+            ))}
+        </View>
+    );
+}
+
 const styles = StyleSheet.create((theme) => ({
-    page: { flex: 1, backgroundColor: theme.colors.surface.base, alignItems: 'center', padding: theme.space.s16 },
+    page: { gap: theme.space.s16, flex: 1, backgroundColor: theme.colors.surface.base, alignItems: 'center', padding: theme.space.s16 },
     popover: { width: '100%', maxWidth: 440 },
 }));

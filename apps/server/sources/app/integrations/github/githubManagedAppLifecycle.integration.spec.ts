@@ -9,12 +9,14 @@ const githubMocks = vi.hoisted(() => ({
     installationRequest: vi.fn(),
 }));
 
-vi.mock("octokit", () => ({
-    App: githubMocks.app,
-    Octokit: Object.assign(githubMocks.installationOctokit, {
-        defaults: vi.fn(() => githubMocks.installationOctokit),
-    }),
-}));
+// A mock implemented with an arrow can't be constructed, so the constructors are plain functions around it.
+vi.mock("octokit", () => {
+    const Octokit = function (...args: unknown[]) { return githubMocks.installationOctokit(...args); };
+    return {
+        App: function (...args: unknown[]) { return githubMocks.app(...args); },
+        Octokit: Object.assign(Octokit, { defaults: () => Octokit }),
+    };
+});
 
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler } from "fastify-type-provider-zod";

@@ -123,6 +123,7 @@ import type { Tx } from '@/storage/inTx';
 import { authorizeSharedInstallationV1 } from "@/app/plugins/webhooks/sharedInstallationAuthorization";
 import { registerSlackSharedInstallationOAuthRoutes } from "./routes/plugins/webhooks/registerSlackSharedInstallationOAuthRoutes";
 import { registerDiscordSharedInstallationOAuthRoutes } from "./routes/plugins/webhooks/registerDiscordSharedInstallationOAuthRoutes";
+import { registerGithubSharedInstallationOAuthRoutes } from "./routes/plugins/webhooks/registerGithubSharedInstallationOAuthRoutes";
 import type { HomeConnectionDescriptorContinuityStore } from '@/app/features/homeConnectionDescriptorContinuity';
 import type { ResolveAuthEmailApplicationLinkTarget } from '@/app/auth/email/nativeAuthEmailOperations';
 import { readHomeConnectionDescriptor, readPreparedHomeCredentialDestination } from '@/app/features/homeConnectionDescriptorPublication';
@@ -335,6 +336,7 @@ export function registerApiRoutes(typed: Fastify, params: Readonly<{
     });
     registerSlackSharedInstallationOAuthRoutes(typed);
     registerDiscordSharedInstallationOAuthRoutes(typed);
+    registerGithubSharedInstallationOAuthRoutes(typed);
     registerPluginWebhookIngressRoute(typed, {
         onCommittedWake: emitPluginWebhookDeliveryCommittedWakeV1,
     });

@@ -629,6 +629,7 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
                 eligibleEvent: current.event,
                 origin: current.origin,
                 sourceInstanceId: source.result.sourceInstanceId,
+                sourceConfig: source.result.sourceConfig,
                 existingEndpoint: source.result.webhookEndpoint,
                 webhookRoutingPolicy: parsedRoutingPolicy?.success ? parsedRoutingPolicy.data : undefined,
                 accountLifetime: params.accountLifetime,
@@ -659,9 +660,14 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
         const sourceLabel = submitted.preboundLabel ?? checkLabel ?? homeLabel;
         const displayLabel = sourceLabel === undefined ? null
             : AutomationEventSourceDisplayLabelV1Schema.safeParse(sourceLabel.normalize('NFC'));
+        const connected = webhookEndpointResult?.kind === 'available' ? webhookEndpointResult.connected : undefined;
         const draft = createPluginEventAutomationAuthoringDraft({
             eligibleEvent: current.event,
-            setupResult: displayLabel?.success ? { ...source.result, displayLabel: displayLabel.data } : source.result,
+            setupResult: {
+                ...source.result,
+                ...(displayLabel?.success ? { displayLabel: displayLabel.data } : {}),
+                ...(connected ? { webhookEndpoint: connected } : {}),
+            },
             watcherOrigin: current.origin.origin,
             observation: selectsDurablePush && webhookEndpoint
                 ? { kind: 'durablePush', webhookEndpointId: webhookEndpoint.webhookEndpointId }

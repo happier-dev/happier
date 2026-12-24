@@ -19,9 +19,9 @@ import type { VerifiedPluginWebhookSenderV1 } from "./verifiers/catalog";
 export type PluginWebhookRoutingKindV1 = "accountEndpoint" | "providerInstallation";
 export const DISCORD_SHARED_INSTALLATION_SETUP_KIND_V1 = "discordSharedInstallationV1";
 
-/** Shared-app installs require Always-On. Git relays have separate eligibility. */
+/** Installs of an app the Home runs itself require Always-On, and so do their deliveries. */
 export function isHostedSharedAppWebhookSetupV1(setupKind: string | null): boolean {
-    return setupKind === "slackSharedInstallationV1" || setupKind === DISCORD_SHARED_INSTALLATION_SETUP_KIND_V1;
+    return setupKind === "githubSharedInstallationV1" || setupKind === "slackSharedInstallationV1" || setupKind === DISCORD_SHARED_INSTALLATION_SETUP_KIND_V1;
 }
 
 export function isPluginWebhookRoutingPolicyCompatibleV1(params: Readonly<{

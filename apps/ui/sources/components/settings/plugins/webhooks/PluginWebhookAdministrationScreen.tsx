@@ -33,11 +33,13 @@ import { prepareInstalledPrivateWebhookCredential } from '@/sync/api/plugins/web
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
+import { resolveGithubHomeAppFailureCopy } from '@/components/plugins/homeChannelApps/githubHomeAppFailureCopy';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { PluginMachineExecutionOriginSelectorView } from '@/components/settings/machines/PluginMachineExecutionOriginSelector';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { WebhookAllowedSenders } from './WebhookAllowedSenders';
+import { useGithubHomeAppReturn } from './useGithubHomeAppReturn';
 import { alertWebhookOperationFailure, useCopyWebhookUrl } from './useCopyWebhookUrl';
 import {
     useWebhookAdministrationStatus,
@@ -678,6 +680,7 @@ export const PluginWebhookAdministrationScreen = React.memo(function PluginWebho
     const classifyRelease = useActivePluginAccountAvailabilityReleaseClassifier();
     const { status, loading, loadingMore, error, refresh, loadMore, acknowledgeDelivery, acknowledgeEndpoint } =
         useWebhookAdministrationStatus(client, scope, webhooksAvailable);
+    const githubReturn = useGithubHomeAppReturn(client.executeAction, webhooksAvailable && binding !== null);
     const [retainedItemKeys, setRetainedItemKeys] = React.useState<readonly string[]>([]);
     const onRetentionChange = React.useCallback((key: string, retained: boolean) => {
         setRetainedItemKeys(current => current.includes(key) === retained ? current
@@ -738,6 +741,24 @@ export const PluginWebhookAdministrationScreen = React.memo(function PluginWebho
                             />
                         )}
                     />
+                    {githubReturn ? (
+                        <ItemGroup>
+                            <Item
+                                testID={`settings.plugins.webhooks.githubHomeApp.${githubReturn.kind}`}
+                                title={t(githubReturn.kind === 'connected' ? 'settingsPlugins.eventAutomationComposer.githubHomeApp.returned'
+                                    : githubReturn.kind === 'failed' ? 'settingsPlugins.eventAutomationComposer.githubHomeApp.notConnected'
+                                        : githubReturn.kind === 'back' ? 'settingsPlugins.eventAutomationComposer.githubHomeApp.backFromGithub'
+                                        : 'settingsPlugins.eventAutomationComposer.githubHomeApp.finishing')}
+                                subtitle={githubReturn.kind === 'connected' ? t('settingsPlugins.eventAutomationComposer.githubHomeApp.returnedBody')
+                                    : githubReturn.kind === 'failed' ? resolveGithubHomeAppFailureCopy(githubReturn.code) : undefined}
+                                titleLines={0}
+                                subtitleLines={0}
+                                loading={githubReturn.kind === 'finishing'}
+                                mode="info"
+                                showChevron={false}
+                            />
+                        </ItemGroup>
+                    ) : null}
                     {error && !loading ? (
                         <ItemGroup>
                             <Item

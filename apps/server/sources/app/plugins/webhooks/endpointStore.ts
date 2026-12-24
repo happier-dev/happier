@@ -252,6 +252,15 @@ function projectEnsureRejoin(row: Readonly<{
     if (row.ensureRequestFingerprint !== requestFingerprint) {
         throw new PluginWebhookEndpointStoreError("idempotency_conflict");
     }
+    // This request resolved the exact current target before rejoining, and the
+    // fingerprint proves the rejoined row froze that same materialization,
+    // installation, and plugin version.
+    return projectEnsuredEndpoint(row, publicBaseUrl);
+}
+
+function projectEnsuredEndpoint(
+    row: Omit<Parameters<typeof projectEnsureRejoin>[0], "ensureRequestFingerprint">, publicBaseUrl: string,
+): PluginWebhookEndpointEnsureResultV1 {
     return PluginWebhookEndpointEnsureResultV1Schema.parse({
         webhookEndpointId: row.id,
         revision: row.revision,
@@ -261,9 +270,6 @@ function projectEnsureRejoin(row: Readonly<{
             endpointRevokedAt: row.revokedAt,
             routeEnabled: row.route.enabled,
             routeRevokedAt: row.route.revokedAt,
-            // This request resolved the exact current target before rejoining,
-            // and the fingerprint proves the rejoined row froze that same
-            // materialization, installation, and plugin version.
             targetStatus: "current",
             providerConfirmedAt: row.providerConfirmedAt,
             // A rejoin never repeats the creating response's one-time secret.
@@ -285,7 +291,7 @@ export async function findBoundProviderInstallationV1(
     client: Pick<Tx, "pluginWebhookEndpoint">,
     contribution: Pick<ResolvedPluginWebhookContributionV1, "pluginId" | "localId" | "verifierKind" | "routingKind">,
     providerInstallationId: string,
-): Promise<Readonly<{ accountId: string | null }> | null> {
+) {
     return await client.pluginWebhookEndpoint.findFirst({
         where: {
             providerInstallationId,
@@ -296,8 +302,19 @@ export async function findBoundProviderInstallationV1(
                 routingKind: contribution.routingKind,
             },
         },
-        select: { accountId: true },
+        select: { ...ENSURE_REJOIN_SELECT_V1, accountId: true, sourceInstanceId: true },
     });
+}
+
+/** This Account's own working connection of an installation; a revoked one needs a new approval. */
+export async function findConnectedProviderInstallationV1(
+    client: Parameters<typeof findBoundProviderInstallationV1>[0], contribution: Parameters<typeof findBoundProviderInstallationV1>[1],
+    providerInstallationId: string, accountId: string,
+) {
+    const bound = await findBoundProviderInstallationV1(client, contribution, providerInstallationId);
+    const { sourceInstanceId } = bound ?? {};
+    return bound && sourceInstanceId && bound.accountId === accountId && bound.enabled && bound.revokedAt === null
+        ? { ...bound, sourceInstanceId } : null;
 }
 
 async function readEnsureDeterministicConflictV1(params: Readonly<{
@@ -468,6 +485,12 @@ export async function ensurePluginWebhookEndpointV1(params: Readonly<{
                 installationAuthorizationRef: shared.authorizationRef,
             }) : null;
             if (shared && !installation) throw new PluginWebhookEndpointStoreError("installation_conflict");
+            // A GitHub installation covers many repositories: another approval of
+            // it joins the connection that this Account's triggers already use.
+            if (shared && params.input.setup.kind === "githubSharedInstallationV1") {
+                const connected = await findConnectedProviderInstallationV1(tx, params.contribution, shared.installationId, params.accountId);
+                if (connected?.sourceInstanceId === params.input.sourceInstanceId) return projectEnsuredEndpoint(connected, params.publicBaseUrl);
+            }
             const effectiveRoutingPolicy = routingPolicy ?? (installation?.installerUserId
                 ? PluginWebhookRoutingPolicyV1Schema.safeParse({
                     kind: readPluginWebhookSenderPolicyKindV1(params.contribution.verifierKind),

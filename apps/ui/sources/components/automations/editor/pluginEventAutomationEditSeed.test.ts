@@ -13,6 +13,7 @@ import {
 import { HEALTH_CHECK_EVENT_REFS_V1, HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { createHealthCheckSourceInstanceIdV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
 import type { HealthCheckDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
+import { PluginWebhookEndpointIdV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createAutomationDefinitionFromDetail } from '@/sync/domains/automations/automationDefinitionProjection';
@@ -317,5 +318,26 @@ describe('pluginEventAutomationEditSeed', () => {
                 materializationId: 'github-1',
             },
         });
+    });
+
+    it.each([
+        ['github:installation:123', { webhookEndpointId: 'wh_ep_AAAAAAAAAAAAAAAAAAAAAQ', sourceInstanceId: 'github:installation:123' }],
+        ['repository:42', undefined],
+    ])('keeps the endpoint another instance routes to (%s) when a webhook trigger is reopened', (routing, webhookEndpoint) => {
+        const draft = pluginEventAutomationEditSeedFromDraftInput({
+            automationId: 'automation-draft',
+            triggerId: 'trigger-draft',
+            value: {
+                kind: 'pluginEvent', enabled: true, eventRef: { pluginId: 'acme.github', localId: 'issue-opened' },
+                sourceInstanceId: 'repository:42', sourceContractVersion: 3, sourceConfig: { repository: 'acme/widgets' },
+                displayLabel: 'acme/widgets', filter: null, maximumObservationAgeMs: null,
+                observationTransport: {
+                    kind: 'durablePush', webhookEndpointId: PluginWebhookEndpointIdV1Schema.parse('wh_ep_AAAAAAAAAAAAAAAAAAAAAQ'),
+                    webhookRoutingSourceInstanceId: routing,
+                    endpointMaterializationRef: { machineId: 'machine-1', pluginId: 'acme.github', materializationId: 'github-1' },
+                },
+            },
+        });
+        expect(draft.source.webhookEndpoint).toEqual(webhookEndpoint);
     });
 });

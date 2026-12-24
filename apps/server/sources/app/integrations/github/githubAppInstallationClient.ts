@@ -111,6 +111,53 @@ export async function readGitHubAppInstallationEvidence(params: Readonly<{
     } : null;
 }
 
+export type GitHubRepositoryInstallationResult =
+    | Readonly<{
+        status: "installed";
+        githubInstallationId: bigint;
+        account: Readonly<{ type: "Organization" | "User"; id: bigint; login: string }>;
+    }>
+    | Readonly<{ status: "not_installed" }>
+    | Readonly<{ status: "unavailable" }>;
+
+/** This App's own installation on one repository, as GitHub answers for it. */
+export async function readGitHubRepositoryInstallation(params: Readonly<{
+    githubHost: string;
+    githubAppId: bigint;
+    privateKey: string;
+    /** `owner/name`. */
+    repository: string;
+    networkPolicy: OutboundIdentityNetworkPolicy;
+}>): Promise<GitHubRepositoryInstallationResult> {
+    const [owner, repo] = params.repository.split("/");
+    if (!owner || !repo) return { status: "unavailable" };
+    const outbound = createOutboundIdentityFetch({ policy: params.networkPolicy });
+    try {
+        const { octokit } = new App({
+            appId: params.githubAppId.toString(),
+            privateKey: params.privateKey,
+            Octokit: Octokit.defaults({ baseUrl: githubApiBaseUrl(params.githubHost), request: { fetch: outbound.fetch } }),
+        });
+        const { data } = await octokit.request("GET /repos/{owner}/{repo}/installation", {
+            owner, repo, headers: GITHUB_REQUEST_HEADERS, request: { signal: AbortSignal.timeout(30_000) },
+        }) as { data: unknown };
+        const account = isRecord(data) ? data.account : null;
+        if (!isRecord(data) || !isRecord(account)) return { status: "unavailable" };
+        const githubInstallationId = readPositiveBigInt(data.id);
+        const id = readPositiveBigInt(account.id);
+        if (githubInstallationId === null || id === null || readPositiveBigInt(data.app_id) !== params.githubAppId
+            || (data.suspended_at !== null && data.suspended_at !== undefined)
+            || typeof account.login !== "string" || (account.type !== "Organization" && account.type !== "User")) {
+            return { status: "unavailable" };
+        }
+        return { status: "installed", githubInstallationId, account: { type: account.type, id, login: account.login } };
+    } catch (error) {
+        return { status: readGitHubHttpStatus(error) === 404 ? "not_installed" : "unavailable" };
+    } finally {
+        await outbound.close();
+    }
+}
+
 export type PurposeNarrowedGitHubInstallationClient = Readonly<{
     octokit: Octokit;
     close: () => Promise<void>;

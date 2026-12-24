@@ -1,4 +1,7 @@
 import { PluginWebhookEndpointEnsureInputV1Schema, PluginWebhookEndpointEnsureResultV1Schema, PluginWebhookEndpointReadInputV1Schema, PluginWebhookEndpointReadResultV1Schema, resolvePluginWebhookEndpointAuthoringSetupV1, type PluginWebhookEndpointEnsureResultV1, type PluginWebhookEndpointReadResultV1, type PluginWebhookRoutingPolicyV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import type { PluginEventAutomationSetupResultV1 } from '@happier-dev/protocol/automations/event-setup-result';
+import { arePluginContributionIdentitiesEqual } from '@/sync/domains/automations/pluginEventAutomationCurrentness';
+import { GITHUB_APP_WEBHOOK_CONTRIBUTION_V1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import type { DaemonContributionRegistryProjectionAutomationEligibleEventV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
@@ -20,6 +23,8 @@ export type PluginEventAutomationWebhookEndpoint = Readonly<{
      * screen owns re-disclosure through credential rotation.
      */
     oneTimeGeneratedSecret: string | null;
+    /** GitHub reaches it through this Home's own app, so there is no address or secret for the person to carry. */
+    viaHomeApp?: true;
 }>;
 
 /**
@@ -34,7 +39,12 @@ export type PluginEventAutomationWebhookEndpoint = Readonly<{
  * delivery path.
  */
 export type PluginEventAutomationWebhookEndpointResult =
-    | Readonly<{ kind: 'available'; endpoint: PluginEventAutomationWebhookEndpoint }>
+    | Readonly<{
+        kind: 'available';
+        endpoint: PluginEventAutomationWebhookEndpoint;
+        /** An endpoint whose deliveries are named by the installation that sends them rather than by the source. */
+        connected?: NonNullable<PluginEventAutomationSetupResultV1['webhookEndpoint']>;
+    }>
     | Readonly<{ kind: 'unavailable' }>;
 
 /**
@@ -112,6 +122,7 @@ export async function ensurePluginEventAutomationWebhookEndpoint(params: Readonl
     eligibleEvent: DaemonContributionRegistryProjectionAutomationEligibleEventV1;
     origin: FreshPluginMachineExecutionOriginV1;
     sourceInstanceId: string;
+    sourceConfig?: unknown;
     existingEndpoint?: Readonly<{ webhookEndpointId: string; sourceInstanceId: string }>;
     webhookRoutingPolicy?: PluginWebhookRoutingPolicyV1;
     accountLifetime: ActiveServerAccountScopeLifetime;
@@ -242,6 +253,8 @@ export async function readPluginEventAutomationWebhookEndpoint(params: Readonly<
                 readiness: result.readiness,
                 // A read never re-discloses the one-time secret.
                 oneTimeGeneratedSecret: null,
+                ...(arePluginContributionIdentitiesEqual(result.contribution, GITHUB_APP_WEBHOOK_CONTRIBUTION_V1)
+                    ? { viaHomeApp: true as const } : {}),
             }),
             targetMaterialization: result.targetMaterialization,
             sourceInstanceId: result.sourceInstanceId,

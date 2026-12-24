@@ -93,7 +93,7 @@ import {
     recordIdentityProviderTestReturn,
 } from '@/components/settings/home/identity/identityProviderTestReturn';
 import {
-    HOME_CHANNEL_APPS_PAGE_HREF,
+    homeChannelAppReturnHref,
     readHomeChannelAppReturnParams,
     recordHomeChannelAppReturn,
 } from '@/components/plugins/homeChannelApps/homeChannelAppReturn';
@@ -1294,7 +1294,7 @@ function OAuthProviderReturnBody() {
                 // The page that connects channels finishes it, as the Account that asked for it.
                 await TokenStorage.clearPendingExternalConnect();
                 recordHomeChannelAppReturn(channelAppReturn);
-                safeReplace(boundConnect ? connectReturnTo : HOME_CHANNEL_APPS_PAGE_HREF);
+                safeReplace(boundConnect ? connectReturnTo : homeChannelAppReturnHref(channelAppReturn.pluginId));
                 return;
             }
             const startCustody = flow === 'auth'

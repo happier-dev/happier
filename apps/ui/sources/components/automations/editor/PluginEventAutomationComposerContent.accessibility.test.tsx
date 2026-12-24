@@ -144,6 +144,30 @@ function composerModel(): PluginEventAutomationComposerModel {
 }
 
 describe('PluginEventAutomationComposerContent accessibility', () => {
+    it('offers this Home’s GitHub app beside the other deliveries and keeps its approval on the page', async () => {
+        const { PluginEventAutomationComposerContent } = await import('./PluginEventAutomationComposerContent');
+        const model = composerModel();
+        const select = vi.fn();
+        const approval = { open: vi.fn(), checking: false, checkAgain: vi.fn(), failure: null as string | null };
+        const screen = await renderScreen(<PluginEventAutomationComposerContent
+            model={{ ...model, homeApp: { selected: false, select, approval: null } }} />);
+        await screen.pressByTestIdAsync('automation-event-observation-homeApp');
+        expect(select).toHaveBeenCalledOnce();
+        expect(screen.findAllByProps({ testID: 'automation-event-home-app-approval' })).toHaveLength(0);
+
+        await screen.update(<PluginEventAutomationComposerContent model={{ ...model, homeApp: { selected: true, select, approval } }} />);
+        await screen.pressByTestIdAsync('automation-event-home-app-open');
+        await screen.pressByTestIdAsync('automation-event-home-app-check');
+        expect(approval.open).toHaveBeenCalledOnce();
+        expect(approval.checkAgain).toHaveBeenCalledOnce();
+
+        await screen.update(<PluginEventAutomationComposerContent
+            model={{ ...model, homeApp: { selected: true, select, approval: { ...approval, open: null, failure: 'always_on_required' } } }} />);
+        expect(screen.findByProps({ testID: 'automation-event-home-app-failure' }).props.children)
+            .toBe('settingsPlugins.eventAutomationComposer.githubHomeApp.failure.alwaysOn');
+        expect(screen.findAllByProps({ testID: 'automation-event-home-app-open' })).toHaveLength(0);
+    });
+
     it('gives Event composer failures usable screen-reader semantics', async () => {
         const { PluginEventAutomationComposerContent } = await import('./PluginEventAutomationComposerContent');
         const model = composerModel();

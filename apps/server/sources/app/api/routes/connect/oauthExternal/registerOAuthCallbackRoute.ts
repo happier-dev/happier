@@ -44,7 +44,6 @@ import { readDirectoryProvisionedIdentityCandidatesInTx } from "@/app/teams/dire
 import { inReadSnapshot } from "@/storage/inTx";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { completeSupporterGitHubLink } from "@/app/supporter/supporterLinks";
-import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 
 async function createConnectPending(params: Readonly<{
     providerId: string;
@@ -416,9 +415,6 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                     error: "missing_code",
                 }, selectedReturnUrl);
             }
-            if (binding.sharedWebhookRouteId && !await isServerFeatureEnabledForHome("plugins.webhooks", { env: requestHomeEnv, request })) {
-                return finishGitHubApp({ error: "github_app_forbidden" }, selectedReturnUrl);
-            }
             const resolved = await resolveGitHubAppInstallationVerificationOAuth({
                 ...binding.authentication,
                 actorAccountId: userId,
@@ -448,16 +444,6 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                 });
                 const profile = parseManagedGitHubUserProfile(exchanged.profile);
                 const administrator = { githubUserId: BigInt(profile.id), githubUserLogin: profile.login };
-                if (resolved.authorizeSharedWebhook) {
-                    const proved = await resolved.authorizeSharedWebhook(administrator, attempt.expiresAt);
-                    reply.header("Cache-Control", "no-store").header("Referrer-Policy", "no-referrer");
-                    return finishGitHubApp({
-                        ...(proved.ok ? {
-                            providerInstallationId: binding.githubInstallationId,
-                            installationAuthorizationRef: proved.authorizationRef,
-                        } : { error: proved.code }),
-                    }, selectedReturnUrl);
-                }
                 const verified = await verifyGitHubAppInstallationWithAdministratorProfile({
                     ...binding.authentication,
                     actorAccountId: userId,

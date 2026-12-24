@@ -1020,6 +1020,32 @@ When you remove the last trigger using a managed webhook, Happier tries to
 delete the GitHub hook and retires its Home route. If GitHub removal fails,
 delete the leftover hook in the repository's Webhooks settings.
 
+If your Home runs its own GitHub App, **How events arrive** also offers
+**Home app**, so there is no URL or secret to carry. Choose the repository, press
+**Open GitHub** and approve the app there; the trigger then continues by itself.
+Happier asks GitHub whether you own that account or are an owner of that
+organization, and connects nothing otherwise. One approval covers every
+repository the app is installed on, and their events reach the computer you chose
+for the first one. Uninstalling the app in GitHub ends the connection; choose
+**Home app** again to reconnect it. Ownership is checked when somebody approves; if
+that person leaves the organization, uninstall the app there or revoke the webhook. Every
+push, issue and pull request in a repository the app is installed on counts as an
+event, with or without a trigger, so choose only the repositories you need. On Happier Cloud this needs Always-On.
+
+To offer it, register a public GitHub App under the Home's **GitHub Apps** and set
+`HAPPIER_ALWAYS_ON_GITHUB_APP_REGISTRATION_ID` to that registration and
+`HAPPIER_ALWAYS_ON_GITHUB_WEBHOOK_ROUTE_ID` to a long random path of your choice,
+together with `HAPPIER_PUBLIC_SERVER_URL` and
+`HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED=1`. In the App's GitHub settings, on
+your Home's public address:
+
+- add the callback URL `/v1/plugins/webhooks/github/callback`, and use the same
+  address as the setup URL with **Redirect on update** on;
+- set the webhook URL to `/v1/plugins/webhooks/` followed by that path, with the
+  registration's webhook secret;
+- grant read access to Metadata, Contents, Issues, Pull requests and organization
+  Members, and subscribe to **Push**, **Issues** and **Pull request**.
+
 When the composer offers manual setup, Happier creates the endpoint for you
 and shows two values:
 

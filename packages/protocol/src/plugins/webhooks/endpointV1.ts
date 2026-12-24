@@ -198,6 +198,25 @@ export const DiscordHomeBotInstallationV1Schema = lazyZodSchema(() => z.strictOb
 }));
 export type PluginWebhookDiscordInstallationScopeV1 = z.infer<typeof PluginWebhookDiscordInstallationScopeV1Schema>;
 
+/** Asking for this Home's own GitHub App on one repository, whose events one computer then receives. */
+export const GithubHomeAppInstallInputV1Schema = lazyZodSchema(() => z.strictObject({
+  repository: z.string().check(z.regex(/^[^/\s]+\/[^/\s]+$/u)),
+  targetMaterialization: PluginMachineMaterializationRefV1Schema,
+}));
+/** The repository already reaches this Account through the app, or where the person approves it. */
+export const GithubHomeAppInstallResultV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ connected: z.strictObject({
+    webhookEndpointId: PluginWebhookEndpointIdV1Schema, sourceInstanceId: PluginWebhookSourceInstanceIdV1Schema,
+  }) }),
+  z.strictObject({ authorizeUrl: z.string() }),
+]));
+/** What that approval returns to the app. One GitHub installation covers all its repositories. */
+export const GithubHomeAppInstallationV1Schema = lazyZodSchema(() => z.strictObject({
+  installationId: z.string(),
+  installationAuthorizationRef: z.string(),
+  targetMaterialization: PluginMachineMaterializationRefV1Schema,
+}));
+
 /** Setup the generic Event author can complete without installation authorization. */
 export const PluginWebhookEndpointAuthoringSetupV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: asProtocolZod(capabilityUrlKindV1) }),

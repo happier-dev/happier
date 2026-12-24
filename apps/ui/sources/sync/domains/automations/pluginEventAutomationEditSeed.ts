@@ -343,7 +343,7 @@ function projectPluginEventAutomationEditSeed(
         sourceSelectorId: trigger.sourceSelectorId,
         enabled: trigger.enabled,
         eventRef: Object.freeze({ ...trigger.eventRef }),
-        source: source.data,
+        source: withRoutedEndpoint(source.data, observation),
         ...(trigger.payloadSchema === undefined ? {} : { payloadSchema: trigger.payloadSchema }),
         observation,
         filter: storedDefinition.filter,
@@ -352,6 +352,17 @@ function projectPluginEventAutomationEditSeed(
             ? {}
             : { defaultApprovalProfileId: storedDefinition.defaultApprovalProfileId }),
     });
+}
+
+/** A trigger whose deliveries another instance names (a Channels or Home app endpoint) keeps naming that endpoint. */
+function withRoutedEndpoint(
+    source: PluginEventAutomationSetupResultV1,
+    observation: PluginEventAutomationEditSeedObservation,
+): PluginEventAutomationSetupResultV1 {
+    return observation.kind === 'durablePush' && observation.webhookRoutingSourceInstanceId !== source.sourceInstanceId
+        ? { ...source, webhookEndpoint: { webhookEndpointId: observation.webhookEndpointId,
+            sourceInstanceId: observation.webhookRoutingSourceInstanceId } }
+        : source;
 }
 
 /**
@@ -364,29 +375,30 @@ export function pluginEventAutomationEditSeedFromCurrentInput(
     seed: PluginEventAutomationEditSeed,
     value: AutomationPluginEventDefinitionTrigger & Readonly<{ enabled: boolean }>,
 ): PluginEventAutomationEditSeed {
+    const observation: PluginEventAutomationEditSeedObservation = value.observationTransport.kind !== 'durablePush'
+        ? Object.freeze({
+            kind: value.observationTransport.kind,
+            watcherMaterializationRef: Object.freeze({ ...value.observationTransport.watcherMaterializationRef }),
+        })
+        : Object.freeze({
+            kind: 'durablePush' as const,
+            webhookEndpointId: value.observationTransport.webhookEndpointId,
+            webhookRoutingSourceInstanceId: value.observationTransport.webhookRoutingSourceInstanceId,
+            endpointMaterializationRef: Object.freeze({ ...value.observationTransport.endpointMaterializationRef }),
+        });
     return Object.freeze({
         ...seed,
         enabled: value.enabled,
         eventRef: Object.freeze({ ...value.eventRef }),
-        source: PluginEventAutomationSetupResultV1Schema.parse({
+        source: withRoutedEndpoint(PluginEventAutomationSetupResultV1Schema.parse({
             v: 1,
             sourceInstanceId: value.sourceInstanceId,
             sourceContractVersion: value.sourceContractVersion,
             sourceConfig: value.sourceConfig,
             displayLabel: value.displayLabel,
             ...(seed.source.observationOnly ? { observationOnly: seed.source.observationOnly } : {}),
-        }),
-        observation: value.observationTransport.kind !== 'durablePush'
-            ? Object.freeze({
-                kind: value.observationTransport.kind,
-                watcherMaterializationRef: Object.freeze({ ...value.observationTransport.watcherMaterializationRef }),
-            })
-            : Object.freeze({
-                kind: 'durablePush' as const,
-                webhookEndpointId: value.observationTransport.webhookEndpointId,
-                webhookRoutingSourceInstanceId: value.observationTransport.webhookRoutingSourceInstanceId,
-                endpointMaterializationRef: Object.freeze({ ...value.observationTransport.endpointMaterializationRef }),
-            }),
+        }), observation),
+        observation,
         filter: value.filter,
         maximumObservationAgeMs: value.maximumObservationAgeMs,
         ...(value.defaultApprovalProfileId === undefined

@@ -101,6 +101,15 @@ it('takes an approved Discord place back to the page that asked for it', async (
   });
 });
 
+it('takes an approved GitHub app to the page that finishes webhooks', async () => {
+  await renderReturn({ provider: 'github', flow: 'connect', channelAppInstallation: '{"approved":true}' });
+  await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith('/settings/plugins/webhooks'));
+  expect(readHomeChannelAppReturn()).toEqual({
+    pluginId: 'happier.scm.forge.github',
+    installation: '{"approved":true}',
+  });
+});
+
 it('leaves a sign-in identity that has the same provider name to the sign-in page', async () => {
   await renderReturn({ provider: 'slack', flow: 'connect', error: 'access_denied' });
   await vi.waitFor(() => expect(router.replace).toHaveBeenCalled());

@@ -4,6 +4,7 @@ import { PluginDataCollectionsCapabilitiesSchema, type PluginDataCollectionsCapa
 import { PluginUiArtifactHostingCapabilityV1Schema, type PluginUiArtifactHostingCapabilityV1 } from '@happier-dev/protocol/plugins/availability/v1';
 
 import { readHomeDiscordAppConfiguration } from "@/app/plugins/webhooks/homeDiscordApp";
+import { readHomeGithubAppConfiguration } from "@/app/plugins/webhooks/homeGithubApp";
 import { readHomeSlackAppConfiguration } from "@/app/plugins/webhooks/homeSlackApp";
 import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 
@@ -51,6 +52,7 @@ export function resolvePluginsFeature(env: NodeJS.ProcessEnv): FeaturesPayloadDe
     const homeChannelApps = config.webhooksEnabled ? [
         ...(readHomeSlackAppConfiguration(env) ? [HOME_CHANNEL_APP_PLUGIN_IDS_V1.slack] : []),
         ...(readHomeDiscordAppConfiguration(env) ? [HOME_CHANNEL_APP_PLUGIN_IDS_V1.discord] : []),
+        ...(readHomeGithubAppConfiguration(env) ? [HOME_CHANNEL_APP_PLUGIN_IDS_V1.github] : []),
     ] : [];
 
     // The core plugin platform + UI projection gates are server-represented + default-allow: the

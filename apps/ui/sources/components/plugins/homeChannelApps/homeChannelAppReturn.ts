@@ -22,8 +22,10 @@ export function subscribeHomeChannelAppReturn(listener: () => void): () => void 
     return () => { listeners.delete(listener); };
 }
 
-/** Where the approval is finished when this browser doesn't know which page started it. */
-export const HOME_CHANNEL_APPS_PAGE_HREF = '/settings/plugins/happier.channels/connections';
+/** The page that finishes an approval when this browser doesn't know which page started it. */
+export function homeChannelAppReturnHref(pluginId: string): string {
+    return pluginId === HOME_CHANNEL_APP_PLUGIN_IDS_V1.github ? '/settings/plugins/webhooks' : '/settings/plugins/happier.channels/connections';
+}
 
 /** Reads the return address of a Home channel app's approval; null when it is another kind of return. */
 export function readHomeChannelAppReturnParams(

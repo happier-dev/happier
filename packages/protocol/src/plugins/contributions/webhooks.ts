@@ -57,12 +57,15 @@ export const SLACK_HOME_APP_INSTALLATION_V1 = Object.freeze({
   completePath: '/v1/plugins/webhooks/slack/complete',
   account: Object.freeze({ localId: 'slack-bot', modeId: 'events-api-bot-token', tokenFieldId: 'botToken' }),
 });
-/** The channel apps a Home can run itself, by the name its approval and return page use. */
+/** The apps a Home can run itself, by the name its approval and return page use. */
 export const HOME_CHANNEL_APP_PLUGIN_IDS_V1 = Object.freeze({
   slack: SLACK_APP_WEBHOOK_CONTRIBUTION_V1.pluginId, discord: 'happier.channel.discord',
+  github: GITHUB_APP_WEBHOOK_CONTRIBUTION_V1.pluginId,
 });
 /** Asking for this Home's own Discord bot in one channel, or in direct messages with the person asking. */
 export const DISCORD_HOME_BOT_INSTALL_PATH_V1 = '/v1/plugins/webhooks/discord/install';
+/** Asking for this Home's own GitHub App on one repository. */
+export const GITHUB_HOME_APP_INSTALL_PATH_V1 = '/v1/plugins/webhooks/github/install';
 /**
  * How a provider's approval of a Home app comes back to the app: approved, or why not. The names are their own, so a
  * sign-in identity that shares the provider's name and return page is never taken for one.

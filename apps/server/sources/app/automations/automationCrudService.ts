@@ -135,6 +135,7 @@ import {
 } from "./automationPersistenceSelect";
 import {
     readCurrentAutomationEventDurablePushWebhookContributionV1,
+    resolveAutomationEventDurablePushWebhookContributionTx,
     resolveCurrentAutomationEventContributionTx,
 } from "./automationEventCurrentness";
 import { rejoinAutomationOccurrenceInsertRace } from "./automationOccurrencePersistence";
@@ -703,9 +704,9 @@ async function normalizeAutomationPluginEventWriteTx(params: Readonly<{
             watcherMaterializationId: watcher.materializationId,
         };
     }
-    const webhookContribution = readCurrentAutomationEventDurablePushWebhookContributionV1(
-        contribution,
-    );
+    const webhookContribution = await resolveAutomationEventDurablePushWebhookContributionTx({
+        tx: params.tx, accountId: params.accountId, event: contribution, webhookEndpointId: transport.webhookEndpointId,
+    });
     if (!webhookContribution || params.serverIdentityId === null) {
         throw new AutomationValidationError(
             "Automation Event declaration does not support durable push",
@@ -713,8 +714,8 @@ async function normalizeAutomationPluginEventWriteTx(params: Readonly<{
     }
     // AUTO-19: the endpoint is persisted only after the single canonical
     // webhook correspondence owner returns `ready` inside this transaction.
-    // The declared webhook contribution comes from the current Event
-    // declaration, never from authoring input.
+    // The webhook contribution comes from the current declarations, never
+    // from authoring input.
     const correspondence = await checkCurrentPluginWebhookEndpointCorrespondenceTxV1({
         tx: params.tx,
         serverIdentityId: params.serverIdentityId,
@@ -854,7 +855,9 @@ async function normalizeEncryptedAutomationPluginEventWriteTx(params: Readonly<{
             definitionEnvelope,
         };
     }
-    const webhookContribution = readCurrentAutomationEventDurablePushWebhookContributionV1(contribution);
+    const webhookContribution = await resolveAutomationEventDurablePushWebhookContributionTx({
+        tx: params.tx, accountId: params.accountId, event: contribution, webhookEndpointId: transport.webhookEndpointId,
+    });
     if (!webhookContribution || params.serverIdentityId === null) {
         throw new AutomationValidationError("Automation Event declaration does not support durable push");
     }

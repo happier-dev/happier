@@ -88,9 +88,8 @@ import { authorizeSharedInstallationV1 } from "./sharedInstallationAuthorization
 import { slackProviderInstallationIdV1 } from "./routingKind";
 import { registerSlackSharedInstallationOAuthRoutes } from "@/app/api/routes/plugins/webhooks/registerSlackSharedInstallationOAuthRoutes";
 import { readPluginWebhookAccountStatusV1 } from "./statusStore";
-import { registerManagedGitHubAppRoutes } from "@/app/integrations/github/githubManagedAppRoutes";
 import { createHomeGitHubAppRegistration } from "@/app/integrations/github/githubManagedAppLifecycle";
-import { registerOAuthCallbackRoute } from "@/app/api/routes/connect/oauthExternal/registerOAuthCallbackRoute";
+import { registerGithubSharedInstallationOAuthRoutes } from "@/app/api/routes/plugins/webhooks/registerGithubSharedInstallationOAuthRoutes";
 import { registerExternalConnectFinalizeRoute } from "@/app/api/routes/connect/oauthExternal/registerExternalConnectFinalizeRoute";
 import { encodeSensitiveContentForAtRestStorage } from "@/app/encryption/sensitiveContentAtRestStorage";
 import { SavedSecretResourceStoredContentV1Schema } from "@happier-dev/protocol/account/settings/savedSecretResourceContentV1";
@@ -384,6 +383,50 @@ async function ensureGithubEndpoint(accountId: string, idempotencyKey: string) {
             idempotencyKey,
         }),
     });
+}
+
+/** This Home's own GitHub App, its approval routes, and the GitHub that answers them. */
+async function startGithubHomeApp(
+    app: ReturnType<typeof createAuthenticatedTestApp>, env: NodeJS.ProcessEnv, opaqueRouteId: string, webhookSecret: string,
+) {
+    const home = await db.account.create({ data: { homeRole: "owner", status: "active", encryptionMode: "plain" } });
+    const { privateKey } = generateKeyPairSync("rsa", {
+        modulusLength: 2048,
+        publicKeyEncoding: { type: "spki", format: "pem" },
+        privateKeyEncoding: { type: "pkcs1", format: "pem" },
+    });
+    const registration = await createHomeGitHubAppRegistration({ actorAccountId: home.id, input: {
+        githubHost: "https://github.com", githubAppId: 456n, githubClientId: "fixture-client", githubAppSlug: "fixture-app",
+        secrets: { v: 1, privateKey, clientSecret: "fixture-client-secret", webhookSecret },
+    } });
+    if (registration.status !== "created") throw new Error(registration.status);
+    env.HAPPIER_ALWAYS_ON_GITHUB_APP_REGISTRATION_ID = registration.registration.id;
+    env.HAPPIER_ALWAYS_ON_GITHUB_WEBHOOK_ROUTE_ID = opaqueRouteId;
+    registerGithubSharedInstallationOAuthRoutes(app, { env });
+    const github = { installed: true, role: "admin", account: { type: "Organization", id: 789, login: "fixture-org" } };
+    githubRequest.fetch = async (target, init) => {
+        const url = new URL(target);
+        switch (url.pathname) {
+            case "/login/oauth/access_token":
+                expect(JSON.parse(String(init?.body)).code_verifier).toBeTruthy();
+                return Response.json({ access_token: "github-user-token" });
+            case "/user":
+                return Response.json({ id: 25, login: "fixture-admin" });
+            case "/repos/fixture-org/app/installation":
+            case "/repos/fixture-admin/app/installation":
+                return github.installed
+                    ? Response.json({ id: 123, app_id: 456, account: github.account, suspended_at: null })
+                    : Response.json({ message: "Not Found" }, { status: 404 });
+            case "/app/installations/123/access_tokens":
+                expect(init?.method).toBe("POST");
+                return Response.json({ token: "github-installation-token" });
+            case "/orgs/fixture-org/memberships/fixture-admin":
+                return Response.json({ user: { id: 25 }, state: "active", role: github.role });
+            default:
+                throw new Error(`Unexpected GitHub request path ${url.pathname}`);
+        }
+    };
+    return github;
 }
 
 function readOpaqueRouteId(publicUrl: string): string {
@@ -1781,6 +1824,117 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
         }
     });
 
+    it("connects a repository whose GitHub App isn't installed yet and starts a trigger for its events", async () => {
+        const owner = await seedAccount();
+        const app = createAuthenticatedTestApp();
+        const opaqueRouteId = "wh_route_github_home_app";
+        const secret = "github-home-app-webhook-secret";
+        const env: NodeJS.ProcessEnv = {
+            HAPPIER_FEATURE_PLUGINS__ENABLED: "1", HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1",
+            HAPPIER_PUBLIC_SERVER_URL: PUBLIC_SERVER_URL, HAPPIER_SERVER_IDENTITY_ID: SERVER_IDENTITY_ID,
+        };
+        const github = await startGithubHomeApp(app, env, opaqueRouteId, secret);
+        github.account = { type: "User", id: 25, login: "fixture-admin" };
+        github.installed = false;
+        registerAutomationV3Routes(app);
+        registerPluginWebhookEndpointRoutes(app, undefined, env, { authorizeSharedInstallation: authorizeSharedInstallationV1 });
+        registerPluginWebhookIngressRoute(app, { env });
+        const start = () => app.inject({ method: "POST", url: "/v1/plugins/webhooks/github/install",
+            headers: { "x-test-user-id": owner }, payload: { repository: "fixture-admin/app", targetMaterialization: MATERIALIZATION_REF } });
+        const visit = async (url: string) => {
+            const target = new URL(url);
+            const response = await app.inject({ method: "GET", url: target.pathname + target.search });
+            expect(response.statusCode).toBe(302);
+            return new URL(response.headers.location!);
+        };
+        const approve = async () => {
+            const authorizeUrl = new URL((await start()).json().authorizeUrl);
+            const callback = new URL(authorizeUrl.searchParams.get("redirect_uri")!);
+            callback.searchParams.set("state", authorizeUrl.searchParams.get("state")!);
+            callback.searchParams.set("code", "test-provider-code");
+            return await visit(callback.href);
+        };
+        const setupUrl = (state: string, installation: Record<string, string>) =>
+            `${PUBLIC_SERVER_URL}/v1/plugins/webhooks/github/callback?${new URLSearchParams({ state, ...installation })}`;
+        try {
+            // GitHub knows the person now, but the app isn't on the repository: they choose it on the app's own page.
+            const install = await approve();
+            expect(install.origin + install.pathname).toBe("https://github.com/apps/fixture-app/installations/new");
+            const state = install.searchParams.get("state")!;
+            // Asking an owner for it leaves nothing connected, and the state is spent.
+            const asked = await visit(setupUrl(state, { setup_action: "request" }));
+            expect(asked.searchParams.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.error)).toBe("github_app_not_installed");
+
+            const again = await approve();
+            github.installed = true;
+            // The number in the address is never believed: GitHub is asked for the repository's own installation.
+            const returned = await visit(setupUrl(again.searchParams.get("state")!, { installation_id: "999", setup_action: "install" }));
+            const installation = JSON.parse(returned.searchParams.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.installation)!);
+            expect(installation).toEqual({ installationId: "123", installationAuthorizationRef: expect.any(String),
+                targetMaterialization: MATERIALIZATION_REF });
+
+            // GitHub also sends people back who only changed the app there; nothing was refused.
+            expect.soft((await visit(`${PUBLIC_SERVER_URL}/v1/plugins/webhooks/github/callback?installation_id=123&setup_action=update`))
+                .searchParams.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.error)).toBe("approval_not_started");
+
+            // A second trigger's approval, given before the first one is connected.
+            const second = JSON.parse((await approve()).searchParams.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.installation)!);
+
+            // Another person's personal account isn't theirs to connect.
+            github.account = { type: "User", id: 26, login: "someone-else" };
+            expect((await approve()).searchParams.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.error)).toBe("github_administrator_mismatch");
+            github.account = { type: "User", id: 25, login: "fixture-admin" };
+
+            const sourceInstanceId = "github:installation:123";
+            const ensure = (installationAuthorizationRef: string) => app.inject({
+                method: "POST", url: PluginWebhookActionHttpPathsV1["plugin.webhook.endpoint.ensure"],
+                headers: { "x-test-user-id": owner }, payload: {
+                    webhookContribution: GITHUB_APP_WEBHOOK_CONTRIBUTION_V1, targetMaterialization: MATERIALIZATION_REF, sourceInstanceId,
+                    setup: { kind: "githubSharedInstallationV1", installationId: "123", installationAuthorizationRef },
+                    idempotencyKey: randomUUID(),
+                } });
+            const ensured = await ensure(installation.installationAuthorizationRef);
+            expect(ensured.statusCode, ensured.body).toBe(200);
+            const { webhookEndpointId } = ensured.json();
+            // Every repository of that installation is connected from now on, without going to GitHub again.
+            expect((await start()).json()).toEqual({ connected: { webhookEndpointId, sourceInstanceId } });
+
+            const repositoryId = ROUTING_SOURCE_INSTANCE_ID.split(":").at(-1)!;
+            const saved = await app.inject({ method: "POST", url: "/v3/automations", headers: { "x-test-user-id": owner }, payload: {
+                automationId: randomUUID(), name: "On push", enabled: true, assignments: [{ machineId: MACHINE_ID }],
+                executionRecipe: createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/workspace/app", prompt: "Deploy" }),
+                triggers: [{ triggerId: randomUUID(), trigger: {
+                    kind: "pluginEvent", enabled: true, sourceInstanceId: ROUTING_SOURCE_INSTANCE_ID, sourceContractVersion: 1,
+                    displayLabel: "fixture-admin/app", filter: null, maximumObservationAgeMs: null,
+                    eventRef: { pluginId: MANIFEST.pluginId, localId: GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 },
+                    sourceConfig: { v: 1, repository: createGithubRepositorySourceConfig({ id: Number(repositoryId), name: "app",
+                        full_name: "fixture-admin/app", owner: { login: "fixture-admin" } }),
+                        credentialRef: { service: GITHUB_CONNECTED_ACCOUNT_SERVICE, accountId: "fixture-github" } },
+                    observationTransport: { kind: "durablePush", webhookEndpointId, endpointMaterializationRef: MATERIALIZATION_REF,
+                        webhookRoutingSourceInstanceId: sourceInstanceId },
+                } }],
+            } });
+            expect(saved.statusCode, saved.body).toBe(200);
+            await expect(db.automationTrigger.findFirst({ where: { webhookEndpointId } })).resolves.toMatchObject({ enabled: true });
+
+            // The second approval joins the connection the saved trigger already uses.
+            const joined = await ensure(second.installationAuthorizationRef);
+            expect(joined.statusCode, joined.body).toBe(200);
+            expect(joined.json().webhookEndpointId).toBe(webhookEndpointId);
+
+            const payload = JSON.stringify({ ...JSON.parse(PUSH_BODY.toString("utf8")), installation: { id: 123 } });
+            const delivered = await app.inject({ method: "POST", url: `/v1/plugins/webhooks/${opaqueRouteId}`, payload, headers: {
+                ...githubHeaders(secret, "delivery-home-app"),
+                "x-hub-signature-256": `sha256=${createHmac("sha256", secret).update(payload).digest("hex")}`,
+            } });
+            expect(delivered.statusCode, delivered.body).toBe(202);
+            expect(await db.pluginWebhookDelivery.count({ where: { endpointId: webhookEndpointId } })).toBe(1);
+        } finally {
+            await app.close();
+            await db.repeatKey.deleteMany({ where: { key: { startsWith: "plugin_webhook_installation:" } } });
+        }
+    });
+
     it.each(["github", "slack"] as const)("binds a verified %s installation to its Account and frees the binding after a signed uninstall", async (provider) => {
         const contribution = provider === "github" ? GITHUB_APP_WEBHOOK_CONTRIBUTION_V1 : SLACK_APP_WEBHOOK_CONTRIBUTION_V1;
         const sharedManifest = provider === "github" ? MANIFEST.normalizedManifest : readIndexedBundledDeclarationManifest(
@@ -1813,43 +1967,7 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
             HAPPIER_ALWAYS_ON_SLACK_WEBHOOK_ROUTE_ID: opaqueRouteId,
             HAPPIER_ALWAYS_ON_SLACK_SIGNING_SECRET: secret,
         };
-        if (provider === "github") {
-            const home = await db.account.create({ data: { homeRole: "owner", status: "active", encryptionMode: "plain" } });
-            const { privateKey } = generateKeyPairSync("rsa", {
-                modulusLength: 2048,
-                publicKeyEncoding: { type: "spki", format: "pem" },
-                privateKeyEncoding: { type: "pkcs1", format: "pem" },
-            });
-            const registration = await createHomeGitHubAppRegistration({ actorAccountId: home.id, input: {
-                githubHost: "https://github.com", githubAppId: 456n, githubClientId: "fixture-client",
-                secrets: { v: 1, privateKey, clientSecret: "fixture-client-secret", webhookSecret: secret },
-            } });
-            if (registration.status !== "created") throw new Error(registration.status);
-            env.HAPPIER_ALWAYS_ON_GITHUB_APP_REGISTRATION_ID = registration.registration.id;
-            env.HAPPIER_ALWAYS_ON_GITHUB_WEBHOOK_ROUTE_ID = opaqueRouteId;
-            harness.resetEnv({ ...env, HANDY_MASTER_SECRET: "github-account-endpoint-master-secret", HAPPIER_SERVER_IDENTITY_ID: SERVER_IDENTITY_ID });
-            registerManagedGitHubAppRoutes(app);
-            registerOAuthCallbackRoute(app);
-            githubRequest.fetch = async (target, init) => {
-                const url = new URL(target);
-                switch (url.pathname) {
-                    case "/login/oauth/access_token":
-                        return Response.json({ access_token: "github-user-token" });
-                    case "/user":
-                        return Response.json({ id: 25, login: "fixture-admin" });
-                    case "/app/installations/123":
-                        return Response.json({ id: 123, app_id: 456, account: { type: "Organization", id: 789, login: "fixture-org" },
-                            permissions: { members: "read" }, events: ["push"], repository_selection: "all" });
-                    case "/app/installations/123/access_tokens":
-                        expect(init?.method).toBe("POST");
-                        return Response.json({ token: "github-installation-token" });
-                    case "/orgs/fixture-org/memberships/fixture-admin":
-                        return Response.json({ user: { id: 25 }, state: "active", role: providerAuthorizes ? "admin" : "member" });
-                    default:
-                        throw new Error(`Unexpected GitHub request path ${url.pathname}`);
-                }
-            };
-        }
+        const github = provider === "github" ? await startGithubHomeApp(app, env, opaqueRouteId, secret) : null;
         const slackApiRequest = async (input: string, init?: RequestInit): Promise<Response> => {
             expect(input).toBe("https://slack.com/api/oauth.v2.access");
             expect(init?.method).toBe("POST");
@@ -1867,7 +1985,7 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
                 method: "POST",
                 url: `/v1/plugins/webhooks/${provider}/install`,
                 headers: { "x-test-user-id": accountId },
-                ...(provider === "github" ? { payload: { installationId: "123", organizationId: "789" } } : {}),
+                ...(provider === "github" ? { payload: { repository: "fixture-org/app", targetMaterialization: githubTarget(accountId) } } : {}),
             });
             expect(start.statusCode).toBe(200);
             const authorizeUrl = new URL(start.json().authorizeUrl);
@@ -1885,17 +2003,19 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
             headers: { "x-test-user-id": accountId },
             payload: { pending },
         });
+        const githubTarget = (accountId: string) => ({ ...MATERIALIZATION_REF, pluginId: GITHUB_APP_WEBHOOK_CONTRIBUTION_V1.pluginId,
+            machineId: accountId === owner ? MACHINE_ID : "another-github-endpoint-machine" });
         let slackChannel: Awaited<ReturnType<typeof prepareRedeemedSlackChannel>> | undefined;
         const issueProof = async (accountId: string): Promise<string> => {
             const { callback, callbackPath } = await authorize(accountId);
             expect(callback.statusCode).toBe(302);
             const returned = new URL(callback.headers.location!);
             const replay = await app.inject({ method: "GET", url: callbackPath });
+            expect(replay.statusCode).toBe(302);
+            const refused = new URL(replay.headers.location!).searchParams;
+            expect(refused.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.error)).toBe("installation_conflict");
+            expect(refused.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.installation)).toBeNull();
             if (provider === "slack") {
-                expect(replay.statusCode).toBe(302);
-                const refused = new URL(replay.headers.location!).searchParams;
-                expect(refused.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.error)).toBe("installation_conflict");
-                expect(refused.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.installation)).toBeNull();
                 expect(returned.href).not.toContain(slackBotToken);
                 const pending = returned.searchParams.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.installation);
                 expect(pending).toBeTruthy();
@@ -1922,10 +2042,10 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
                 }
                 return installationAuthorizationRef;
             }
-            const ref = returned.searchParams.get("installationAuthorizationRef");
-            expect(ref).toBeTruthy();
-            expect(new URL(replay.headers.location!).searchParams.get("installationAuthorizationRef")).toBeNull();
-            return ref!;
+            const installation = JSON.parse(returned.searchParams.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.installation)!);
+            expect(installation).toEqual({ installationId: "123", installationAuthorizationRef: expect.any(String),
+                targetMaterialization: githubTarget(accountId) });
+            return installation.installationAuthorizationRef;
         };
         registerPluginWebhookEndpointRoutes(app, undefined, {
             HAPPIER_FEATURE_PLUGINS__ENABLED: "1",
@@ -1955,14 +2075,14 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
         });
         try {
             providerAuthorizes = false;
+            if (github) github.role = "member";
             const { callback: denied } = await authorize(other);
-            if (provider === "slack") {
-                const refused = new URL(denied.headers.location!).searchParams;
-                expect(refused.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.error)).toBeTruthy();
-                expect(refused.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.installation)).toBeNull();
-            } else expect(new URL(denied.headers.location!).searchParams.get("installationAuthorizationRef")).toBeNull();
+            const refused = new URL(denied.headers.location!).searchParams;
+            expect(refused.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.error)).toBe(github ? "github_administrator_mismatch" : "installation_conflict");
+            expect(refused.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.installation)).toBeNull();
             expect(await db.pluginWebhookEndpoint.count()).toBe(0);
             providerAuthorizes = true;
+            if (github) github.role = "admin";
             const ownerProof = await issueProof(owner);
             expect((await ensure(other, ownerProof)).statusCode).toBe(403);
             if (provider === "slack") expect((await ensure(owner, ownerProof, "TOTHER")).statusCode).toBe(403);
@@ -1989,7 +2109,9 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
                 expect(contested.statusCode).toBe(403);
                 expect(contested.json()).toEqual({ error: "installation_conflict" });
             } else {
-                expect((await ensure(other, await issueProof(other))).statusCode).toBe(403);
+                // Even a real administrator can't take the installation another Account holds, and isn't told whose it is.
+                const { callback } = await authorize(other);
+                expect(new URL(callback.headers.location!).searchParams.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.error)).toBe("installation_conflict");
             }
             const timestamp = Math.floor(Date.now() / 1000);
             if (provider === "slack") {
