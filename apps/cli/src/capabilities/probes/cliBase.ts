@@ -6,9 +6,10 @@ export function buildCliCapabilityData(opts: {
     request: CapabilityDetectRequest;
     entry: DetectCliEntry | undefined;
     agentInstallExecutionScope?: 'member';
+    askedByGuest?: boolean;
 }): DetectCliEntry {
     const includeLoginStatus = Boolean((opts.request.params ?? {}).includeLoginStatus);
-    const entry = opts.entry ?? { available: false };
+    const entry = opts.askedByGuest && opts.entry ? withoutOwnerSignIn(opts.entry) : opts.entry ?? { available: false };
     if (entry.detectionError) {
         throw new CapabilityError(entry.detectionError.message, entry.detectionError.code);
     }
@@ -36,4 +37,15 @@ export function buildCliCapabilityData(opts: {
     };
 
     return out;
+}
+
+/**
+ * A guest's Session never runs on the sign-in of the computer's owner (`resolveScopedSessionCredentialRefusal`), so for
+ * them it is none. An Agent that also runs without a sign-in stays unknown, which refuses nothing.
+ */
+function withoutOwnerSignIn(entry: DetectCliEntry): DetectCliEntry {
+    if (entry.signIn?.status !== 'signedIn') return entry;
+    const { accountLabel: _owner, ...signIn } = entry.signIn;
+    return { ...entry, signIn: { ...signIn, status: entry.observesLocalCredentials ? 'unknown' : 'signedOut' },
+        isLoggedIn: entry.observesLocalCredentials ? null : false, authStatus: null };
 }

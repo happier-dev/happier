@@ -44,7 +44,6 @@ const { serverAccountScopedResourceKey } =
 const { machineAgentInventoryStore } =
   await import('@/agents/machineAgents/machineAgentInventoryStore');
 const { MachineAgentsSection } = await import('./MachineAgentsSection');
-const { MachineAgentReadiness } = await import('./MachineAgentReadiness');
 const { t } = await import('@/text');
 
 const codex: MachineAgentInventoryItem = {
@@ -72,17 +71,15 @@ const codexProjection = PluginProjectionV2Schema.parse({
 
 afterEach(() => standardCleanup());
 
-/** One Machine whose daemon reports Codex as `item`. */
-async function arrangeMachine(machineId: string, item: MachineAgentInventoryItem, onAverys = false) {
+it('reads the open sign-in on the agent’s row: waiting in the terminal, with no second Sign in beside the form (QA89b F4)', async () => {
   await home.reset();
   const serverId = await home.addHome({
     name: 'Agents',
     serverUrl: 'https://agents-section.invalid',
     accountId: 'fixture-account',
   });
-  const machine = createHydratedPlainMachineFixture({ id: machineId, accountId: 'fixture-account', machine: { activeAt: Date.now(),
-    ...(onAverys ? { isShared: true, access: { custodian: { accountId: 'avery', displayName: 'Avery' }, role: 'use' as const,
-      resourceMode: 'plain' as const, accessState: 'ready' as const } } : {}) } });
+  const machineId = 'section-devbox';
+  const machine = createHydratedPlainMachineFixture({ id: machineId, accountId: 'fixture-account', machine: { activeAt: Date.now() } });
   const fixture = createPlainMachineRowFixture({
     id: machineId,
     accountId: 'fixture-account',
@@ -113,7 +110,7 @@ async function arrangeMachine(machineId: string, item: MachineAgentInventoryItem
       return { ok: true, terminalId: 'codex-login', reused: false };
     if (method === 'daemon.agents.signIn.status')
       return {
-        status: item.signIn?.status ?? 'unknown',
+        status: 'signedOut',
         checkedAt: Date.now(),
         nativeLogin: 'login_terminal',
         connectedServices: [],
@@ -123,7 +120,7 @@ async function arrangeMachine(machineId: string, item: MachineAgentInventoryItem
     if (method.includes('contributionRegistryProjection.describe'))
       return { protocolVersion: 1, projection: codexProjection };
     if (method === 'capabilities.detect')
-      return { protocolVersion: 1, results: { 'cli.codex': { ok: true, checkedAt: 12, data: item } } };
+      return { protocolVersion: 1, results: { 'cli.codex': { ok: true, checkedAt: 12, data: codex } } };
     return { jobs: [] };
   });
   const scope = { serverId, accountId: 'fixture-account' };
@@ -133,17 +130,6 @@ async function arrangeMachine(machineId: string, item: MachineAgentInventoryItem
   await vi.waitFor(() =>
     expect(binding.getCurrent().binding?.scope).toEqual(scope),
   );
-  const publish = () => act(async () => {
-    machineAgentInventoryStore.publish(serverAccountScopedResourceKey(scope, 'machine-agents', machineId), {
-      status: 'ready', items: [item], lastCheckedAt: 1, connectedServicesByAgentId: { codex: [] },
-    });
-  });
-  return { serverId, binding, publish };
-}
-
-it('reads the open sign-in on the agent’s row: waiting in the terminal, with no second Sign in beside the form (QA89b F4)', async () => {
-  const machineId = 'section-devbox';
-  const { serverId, binding, publish } = await arrangeMachine(machineId, codex);
   let screen = await renderScreen(
     <MachineAgentsSection
       serverId={serverId}
@@ -152,7 +138,17 @@ it('reads the open sign-in on the agent’s row: waiting in the terminal, with n
     />,
   );
   try {
-    await publish();
+    await act(async () => {
+      machineAgentInventoryStore.publish(
+        serverAccountScopedResourceKey(scope, 'machine-agents', machineId),
+        {
+          status: 'ready',
+          items: [codex],
+          lastCheckedAt: 1,
+          connectedServicesByAgentId: { codex: [] },
+        },
+      );
+    });
     // Signed out: the row offers Sign in, which opens the row into its form.
     await waitForHomeGovernance(() =>
       expect(
@@ -192,21 +188,6 @@ it('reads the open sign-in on the agent’s row: waiting in the terminal, with n
     await screen.unmount();
     screen = await renderScreen(<MachineAgentsSection serverId={serverId} machineId={machineId} machineName="Devbox" openAgentId="codex" />);
     await waitForHomeGovernance(() => expect(screen.findByTestId('machine-agents.form.codex.showTerminal'), screen.getTextContent()).not.toBeNull());
-  } finally {
-    await screen.unmount();
-    await binding.unmount();
-  }
-});
-
-it.each(['the Agents section', 'Settings → Agents'] as const)("doesn't call an Agent ready on another person's Machine because its owner is signed in: %s", async (surface) => {
-  const machineId = `averys-${surface === 'the Agents section' ? 'section' : 'settings'}`;
-  const { serverId, binding, publish } = await arrangeMachine(machineId, { ...codex, signIn: { status: 'signedIn', loginSupport: 'login_terminal' } }, true);
-  const screen = await renderScreen(surface === 'the Agents section'
-    ? <MachineAgentsSection serverId={serverId} machineId={machineId} machineName="Avery’s Mac" />
-    : <MachineAgentReadiness serverId={serverId} machineId={machineId} machineName="Avery’s Mac" agentId="codex" testID="readiness" />);
-  try {
-    await publish();
-    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('machineAgents.needsSignIn')));
   } finally {
     await screen.unmount();
     await binding.unmount();

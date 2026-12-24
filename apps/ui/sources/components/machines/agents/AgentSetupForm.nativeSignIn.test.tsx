@@ -87,8 +87,8 @@ async function renderAgentSetup(signInScope: 'machineOwner' | 'sharedAgent' | 'm
     ...installed, agentId, definitionId, title: 'Private ACP',
     signIn: { status: 'unknown', loginSupport: 'login_terminal' },
   } : onAverys ? {
-    // Avery is signed in there; the account belongs to Avery.
-    ...installed, signIn: { ...installed.signIn, status: 'signedIn' },
+    // The Machine answers for the person who asks: only their own user there can be signed in.
+    ...installed, signIn: { ...installed.signIn, status: onAverys.ownUser ? 'signedIn' : 'signedOut' },
     install: { ...installed.install, ...(onAverys.ownUser ? { executionScope: 'member' as const } : {}) },
   } : installed;
   await home.reset();

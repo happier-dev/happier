@@ -82,6 +82,8 @@ export interface DetectCliEntry {
     /** Admitted native runtime or own CLI execution, never inferred from an installed dependency. */
     installed?: boolean;
     signIn?: MachineAgentInventoryItem['signIn'];
+    /** The Agent's check reads local credentials only, so it can also run without any. */
+    observesLocalCredentials?: true;
     cloudSupport?: MachineAgentInventoryItem['cloudSupport'];
     cloudPayerScope?: MachineAgentInventoryItem['cloudPayerScope'];
     runsInSessionTarget?: MachineAgentInventoryItem['runsInSessionTarget'];
@@ -754,6 +756,7 @@ export async function detectCliSnapshotOnDaemonPath(data: DetectCliRequest, fact
                     loginSupport: setupFacts.signIn.loginSupport,
                     ...(typeof authStatus?.accountLabel === 'string' ? { accountLabel: authStatus.accountLabel } : {}),
                 },
+                ...(observedLocalCredentials ? { observesLocalCredentials: true as const } : {}),
                 ...(authStatus?.cloudSupport ? { cloudSupport: authStatus.cloudSupport } : {}),
                 ...(authStatus?.cloudPayerScope ? { cloudPayerScope: authStatus.cloudPayerScope } : {}),
                 update: { supported: update?.updateSupported ?? false, command: update?.updateCommand ?? null },

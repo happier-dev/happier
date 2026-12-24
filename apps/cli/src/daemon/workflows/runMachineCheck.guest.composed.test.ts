@@ -77,15 +77,19 @@ it.skipIf(process.platform !== 'linux').each(['plain', 'e2ee'] as const)(
       invoke: (method, request, options) => fixture.machine.invokeLocalMachineAction(method, request, options) },
   });
   const ask = createRunMachineCheck(claim.transport, async () => { throw new Error('This computer needs no connection'); });
-  const request = { requests: [{ id: 'cli.codex' as const }, { id: 'tool.executionRuns' as const }], bypassCache: true };
+  const withSignIn = { params: { includeLoginStatus: true } };
+  const request = { requests: [{ id: 'cli.codex' as const, ...withSignIn }, { id: 'cli.copilot' as const, ...withSignIn },
+    { id: 'tool.executionRuns' as const }], bypassCache: true };
   const content = resolveSessionRpcContent(mode === 'plain' ? { mode: 'plain' }
     : { ctx: { encryptionKey: machineKey, encryptionVariant: 'dataKey' } });
-  const both = async () => {
+  const askThroughHome = async (ingress: Parameters<typeof fixture.invoke>[2]) => {
     const method = `machine:${RPC_METHODS.CAPABILITIES_DETECT}`;
     const callId = 'c'.repeat(32);
-    const throughHome = await socketRpcCodec.decodeResult(content, { ok: true, result: await fixture.invoke(RPC_METHODS.CAPABILITIES_DETECT,
-      await socketRpcCodec.encodeParams(content, request, { method, callId }),
-      { actorAccountId: guest, role: 'use', callerAuthority: 'account_automation' }) }, callId);
+    return await socketRpcCodec.decodeResult(content, { ok: true, result: await fixture.invoke(RPC_METHODS.CAPABILITIES_DETECT,
+      await socketRpcCodec.encodeParams(content, request, { method, callId }), ingress) }, callId);
+  };
+  const both = async () => {
+    const throughHome = await askThroughHome({ actorAccountId: guest, role: 'use', callerAuthority: 'account_automation' });
     const inProcess = await ask({ machineId: 'machine', method: RPC_METHODS.CAPABILITIES_DETECT, request });
     // Only the time of each check differs.
     const facts = (answer: unknown): unknown =>
@@ -101,8 +105,22 @@ it.skipIf(process.platform !== 'linux').each(['plain', 'e2ee'] as const)(
       data: { preparation: 'member_not_prepared', installed: false } } } });
     isolationEnabled = false;
     vi.stubEnv('HAPPIER_CODEX_PATH', cli);
+    vi.stubEnv('OPENAI_API_KEY', 'owner-key');
+    const copilot = join(fixture.directory, 'shared-copilot');
+    await writeFile(copilot, '#!/bin/sh\necho 1.0.0\n', { mode: 0o755 });
+    vi.stubEnv('HAPPIER_COPILOT_PATH', copilot);
+    vi.stubEnv('COPILOT_HOME', fixture.directory);
+    await writeFile(join(fixture.directory, 'config.json'), JSON.stringify({ loggedInUsers: [{ login: 'owner' }] }));
     const shared = await both();
     expect(shared.inProcess).toEqual(shared.throughHome);
-    expect(shared.inProcess).toMatchObject({ results: { 'cli.codex': { ok: true, data: { installed: true } } } });
+    // The owner is signed in to both. A guest's Session never runs on that sign-in: Codex needs the guest's own, and
+    // Copilot's check can't rule out that it answers without one.
+    const signedIn = { data: { installed: true, signIn: { status: 'signedIn' } } };
+    expect(await askThroughHome({})).toMatchObject({ results: { 'cli.codex': signedIn, 'cli.copilot': signedIn } });
+    const asGuest = { results: {
+      'cli.codex': { ok: true, data: { installed: true, signIn: { status: 'signedOut' }, isLoggedIn: false, authStatus: null } },
+      'cli.copilot': { ok: true, data: { installed: true, signIn: { status: 'unknown' }, isLoggedIn: null, authStatus: null } } } };
+    expect(shared.inProcess).toMatchObject(asGuest);
+    expect(await askThroughHome({ actorAccountId: guest, role: 'manage' })).toMatchObject(asGuest);
   } finally { await claim.dispose(); }
 }, 60_000);

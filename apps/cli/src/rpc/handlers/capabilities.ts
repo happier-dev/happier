@@ -397,7 +397,8 @@ function createGenericCliCapability(
         },
         detect: async ({ request, context }) => {
             const entry = context.cliSnapshot?.clis?.[agentId];
-            return buildCliCapabilityData({ request, entry, agentInstallExecutionScope: context.agentInstallExecutionScope });
+            return buildCliCapabilityData({ request, entry, agentInstallExecutionScope: context.agentInstallExecutionScope,
+                askedByGuest: context.askedByGuest });
         },
         invoke: async ({ method, params, signal, machineSystemTaskResponse }) => {
             const sharedResult = await invokeCliProbeOrInstallMethod(
@@ -686,7 +687,9 @@ export function registerCapabilitiesHandlers(
     rpcHandlerManager.registerHandler<CapabilitiesDetectRequest, CapabilitiesDetectResponse>(RPC_METHODS.CAPABILITIES_DETECT, async (data, ingress) => {
         const service = await getService();
         try {
-            const response = await service.detect(data, { accountId: ingress?.machineAdmission?.actorAccountId,
+            const admission = ingress?.machineAdmission;
+            const response = await service.detect(data, { accountId: admission?.actorAccountId,
+                askedByGuest: admission !== undefined && admission.actorAccountId !== admission.custodianAccountId,
                 executeEffects: effectExecution(RPC_METHODS.CAPABILITIES_DETECT, data, ingress) });
             if (ingress?.machineAdmission?.role !== 'use') return response;
             return { ...response, results: Object.fromEntries(Object.entries(response.results).map(([id, result]) => [id,

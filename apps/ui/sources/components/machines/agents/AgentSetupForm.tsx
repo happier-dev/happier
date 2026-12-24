@@ -5,7 +5,7 @@ import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { useAgentInstallJob } from '@/agents/machineAgents/installJobs/useAgentInstallJob';
 import { useAgentSignIn } from '@/agents/machineAgents/signIn/useAgentSignIn';
 import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
-import { useRefreshMachineAgents } from '@/agents/machineAgents/useMachineAgents';
+import { useMachineAgent, useRefreshMachineAgents } from '@/agents/machineAgents/useMachineAgents';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
@@ -24,7 +24,6 @@ import { readOtherMachineOwner, reviewMachineSignInLaunch } from '@/components/m
 import { AgentSetupFormView, type AgentSetupFormHandlers } from './AgentSetupFormView';
 import { useAgentSignInTerminalHost } from './signInTerminalHost';
 import { showAgentSignInTerminalSheet } from './AgentSignInTerminalSheet';
-import { useMachineAgentForSetup } from './useMachineAgentForSetup';
 import { canPerformMachineAgentAction, resolveAgentSetupPhase } from './machineAgentPresentation';
 import { buildAgentSetupCredentialIntents } from './agentSetupCredentialIntents';
 
@@ -55,7 +54,7 @@ export type AgentSetupFormProps = Readonly<{
  */
 export const AgentSetupForm = React.memo(function AgentSetupForm(props: AgentSetupFormProps) {
     const target = { serverId: props.serverId, machineId: props.machineId, agentId: props.agentId, definitionId: props.definitionId };
-    const agent = useMachineAgentForSetup(target);
+    const agent = useMachineAgent(target);
     const canManage = useServerScopedMachine(props.serverId, props.machineId, canManageMachine);
     const installJob = useAgentInstallJob(target);
     const refreshMachine = useRefreshMachineAgents(props.serverId);

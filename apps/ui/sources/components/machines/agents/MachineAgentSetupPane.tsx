@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 import { buildMachineAgentInventoryKey } from '@happier-dev/protocol/capabilities';
 
+import { useMachineAgent } from '@/agents/machineAgents/useMachineAgents';
 import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -11,7 +12,6 @@ import { t } from '@/text';
 
 import { AgentSetupForm } from './AgentSetupForm';
 import { resolveAgentSetupPhase } from './machineAgentPresentation';
-import { useMachineAgentForSetup } from './useMachineAgentForSetup';
 
 /** The pane head: what this setup is and where (lab E2: "Set up Antigravity · Not on devbox yet"). */
 export function resolveMachineAgentSetupPaneHead(agent: MachineAgent, machineName: string): Readonly<{ title: string; subtitle: string }> {
@@ -65,7 +65,7 @@ export const MachineAgentSetupPane = React.memo(function MachineAgentSetupPane(p
     onInstallationChecked?: () => void;
 }>) {
     // A sheet opened from the composer keeps the Agent it was opened with; the head follows the live one, like the form.
-    const agent = useMachineAgentForSetup({ serverId: props.serverId, machineId: props.machineId,
+    const agent = useMachineAgent({ serverId: props.serverId, machineId: props.machineId,
         agentId: props.agent.agentId, definitionId: props.agent.definitionId }) ?? props.agent;
     return (
         <MachineAgentSetupPaneView

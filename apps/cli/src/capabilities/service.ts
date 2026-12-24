@@ -59,6 +59,8 @@ const UNCLASSIFIED_EFFECTS: CapabilityEffects = ['private_read', 'file_write', '
 export type CapabilitiesDetectContext = {
     memberNotPrepared?: true;
     accountId?: string;
+    /** Somebody other than the computer's owner asks, and is answered from the owner's own OS user. */
+    askedByGuest?: boolean;
     cliSnapshot: DetectCliSnapshot | null;
     readManagedDependencyStatus?: (dependency: PluginContributionIdentityV1) => Promise<ManagedDependencyStatus>;
     dispose?: () => Promise<void>;
@@ -92,7 +94,7 @@ export type Capability = {
 
 export type CapabilitiesService = {
     describe: (capabilityId?: CapabilityId | null) => Promise<CapabilitiesDescribeResponse>;
-    detect: (data: CapabilitiesDetectRequest, custody?: Readonly<{ accountId?: string; executeEffects?: CapabilityEffectExecution }>) => Promise<CapabilitiesDetectResponse>;
+    detect: (data: CapabilitiesDetectRequest, custody?: Readonly<{ accountId?: string; askedByGuest?: boolean; executeEffects?: CapabilityEffectExecution }>) => Promise<CapabilitiesDetectResponse>;
     invoke: (
         data: CapabilitiesInvokeRequest,
         context?: CapabilitiesInvokeContext,
@@ -189,6 +191,7 @@ export function createCapabilitiesService(opts: {
             const context = Object.freeze({
                 ...await opts.buildContext(selectedRequests.filter(request => capabilityMap.has(request.id)), source),
                 accountId: custody?.accountId,
+                askedByGuest: custody?.askedByGuest,
             });
 
             try {

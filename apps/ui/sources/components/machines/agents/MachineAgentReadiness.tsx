@@ -1,5 +1,6 @@
 import * as React from 'react';
 
+import { useMachineAgent } from '@/agents/machineAgents/useMachineAgents';
 import { useMachineAgentSignInSessions } from '@/agents/machineAgents/signIn/useAgentSignIn';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
@@ -10,7 +11,6 @@ import { AgentSetupForm } from './AgentSetupForm';
 import { resolveAgentSetupPhase, type MachineAgentRowAction } from './machineAgentPresentation';
 import { MachineAgentMark } from './MachineAgentMark';
 import { MachineAgentRow } from './MachineAgentRow';
-import { useMachineAgentForSetup } from './useMachineAgentForSetup';
 import { useMachineAgentRowActions } from './useMachineAgentRowActions';
 
 /**
@@ -27,7 +27,7 @@ export const MachineAgentReadiness = React.memo(function MachineAgentReadiness(p
     openForm?: boolean;
     testID: string;
 }>) {
-    const agent = useMachineAgentForSetup({ serverId: props.serverId, machineId: props.machineId, agentId: props.agentId });
+    const agent = useMachineAgent({ serverId: props.serverId, machineId: props.machineId, agentId: props.agentId });
     const phase = agent ? resolveAgentSetupPhase(agent) : null;
     const needsSetup = phase !== null && phase !== 'ready' && phase !== 'checking';
     const [expanded, setExpanded] = React.useState<boolean | null>(props.openForm ? true : null);

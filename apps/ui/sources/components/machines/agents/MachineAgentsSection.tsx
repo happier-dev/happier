@@ -7,12 +7,10 @@ import { useMachineAgentSignInSessions } from '@/agents/machineAgents/signIn/use
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { useServerScopedMachine } from '@/sync/store/hooks';
-import { readOtherMachineOwner } from '@/components/machines/setup/machineSignInScope';
 
 import { AgentSetupForm } from './AgentSetupForm';
 import { MachineAgentMark } from './MachineAgentMark';
 import { MachineAgentsSectionView } from './MachineAgentsSectionView';
-import { projectMachineAgentForSetup } from './machineAgentPresentation';
 import { useMachineAgentRowActions } from './useMachineAgentRowActions';
 
 /**
@@ -34,8 +32,7 @@ export const MachineAgentsSection = React.memo(function MachineAgentsSection(pro
     onStartSession?: (agent: MachineAgent) => void;
 }>) {
     const inventory = useMachineAgents({ serverId: props.serverId, machineId: props.machineId });
-    const othersMachine = useServerScopedMachine(props.serverId, props.machineId, readOtherMachineOwner) !== null;
-    const agents = React.useMemo(() => inventory.agents.map(agent => projectMachineAgentForSetup(agent, othersMachine)), [inventory.agents, othersMachine]);
+    const { agents } = inventory;
     const canManage = useServerScopedMachine(props.serverId, props.machineId, canManageMachine);
     // Each row reads the sign-in its form drives, so an open terminal reads as waiting, not as a second Sign in.
     const signIns = useMachineAgentSignInSessions({ serverId: props.serverId, machineId: props.machineId, agents });
