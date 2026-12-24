@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_1690e65f0ef31101, ActionDtoShape_65cc9df99ed60aed, ActionDtoShape_79e85118380710dd, ActionDtoShape_89ce25a6446ad007, ActionDtoShape_9789aa155c9413e9, ActionDtoShape_bb9618b7651e03c1, ActionDtoShape_d31d73bff6a0cf24, ActionDtoShape_e716c64d5aeb0482, ActionDtoShape_f256974addb39973, ActionDtoShape_f391c94e082ccd0f } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_02c22ed091a14cb2, ActionDtoShape_1690e65f0ef31101, ActionDtoShape_647163fda0e30c8c, ActionDtoShape_65cc9df99ed60aed, ActionDtoShape_79e85118380710dd, ActionDtoShape_bb9618b7651e03c1, ActionDtoShape_d31d73bff6a0cf24, ActionDtoShape_f256974addb39973, ActionDtoShape_f391c94e082ccd0f } from './pluginActionDtoShapes.generated.js';
 
 export type LocalServicesActionsActionInputById = {
     readonly "projects.service.relocate": {
@@ -30,7 +30,7 @@ export type LocalServicesActionsActionInputById = {
 export type LocalServicesActionsActionResultById = {
     readonly "projects.service.relocate": {
         status: 'accepted';
-        operation: ActionDtoShape_9789aa155c9413e9;
+        operation: ActionDtoShape_647163fda0e30c8c;
     } | {
         status: 'moved' | 'unchanged';
         currentTarget: ActionDtoShape_f391c94e082ccd0f;
@@ -43,7 +43,6 @@ export type LocalServicesActionsActionResultById = {
         requestId: string;
         action: 'copy_url' | 'forget' | 'open_preview' | 'restart_managed' | 'stop_managed' | 'terminate_detected';
         status: 'denied' | 'failed' | 'succeeded';
-        auditEvents: ActionDtoShape_89ce25a6446ad007[];
         undoKey?: string | undefined;
         reasonCode?: string | undefined;
         reviewedEffect?: JsonValue | undefined;
@@ -51,8 +50,8 @@ export type LocalServicesActionsActionResultById = {
         destinationUrl?: string | undefined;
     };
     readonly "localServices.actions.openPreview": ActionDtoShape_1690e65f0ef31101;
-    readonly "localServices.actions.forget": ActionDtoShape_e716c64d5aeb0482;
-    readonly "localServices.actions.stopManaged": ActionDtoShape_e716c64d5aeb0482;
-    readonly "localServices.actions.restartManaged": ActionDtoShape_e716c64d5aeb0482;
-    readonly "localServices.actions.terminateDetected": ActionDtoShape_e716c64d5aeb0482;
+    readonly "localServices.actions.forget": ActionDtoShape_02c22ed091a14cb2;
+    readonly "localServices.actions.stopManaged": ActionDtoShape_02c22ed091a14cb2;
+    readonly "localServices.actions.restartManaged": ActionDtoShape_02c22ed091a14cb2;
+    readonly "localServices.actions.terminateDetected": ActionDtoShape_02c22ed091a14cb2;
 };

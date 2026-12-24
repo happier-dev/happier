@@ -126,8 +126,6 @@ export type BundledPluginTranslationKey =
     | 'forgeCi.state.refusedAs.machineLogin'
     | 'forgeCi.state.retry'
     | 'forgeCi.state.tryAgain'
-    | 'github.automation.historyGapReset.confirmation.body'
-    | 'github.automation.historyGapReset.confirmation.title'
     | 'machineBoat.presentation.compute'
     | 'machineBoat.presentation.description'
     | 'machineBoat.presentation.kind'
@@ -3162,6 +3160,13 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.actions.work.refresh-block.confirm'
     | 'plugins.design.actions.work.update'
     | 'plugins.design.actions.work.update.confirm'
+    | 'plugins.design.owner.all'
+    | 'plugins.design.owner.filter'
+    | 'plugins.design.owner.fromTeam'
+    | 'plugins.design.owner.fromYourTeam'
+    | 'plugins.design.owner.label'
+    | 'plugins.design.owner.shared'
+    | 'plugins.design.owner.yours'
     | 'plugins.design.panelCard.description'
     | 'plugins.design.settings.breakpoints'
     | 'plugins.design.settings.breakpointsDescription'
@@ -3256,6 +3261,1866 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.text.useTheSelectedRevisionForNewSessions'
     | 'plugins.design.text.why'
     | 'plugins.design.text.withPartsFrom'
+    | 'plugins.design.ui.1Change'
+    | 'plugins.design.ui.1ChangeAccepted'
+    | 'plugins.design.ui.1ChangeProposed'
+    | 'plugins.design.ui.1ChangeProposedFor'
+    | 'plugins.design.ui.1Colour'
+    | 'plugins.design.ui.1Column'
+    | 'plugins.design.ui.1DesignCreated'
+    | 'plugins.design.ui.1EditableParameter'
+    | 'plugins.design.ui.1Format'
+    | 'plugins.design.ui.1Frame'
+    | 'plugins.design.ui.1Image'
+    | 'plugins.design.ui.1Item'
+    | 'plugins.design.ui.1LayerChanged'
+    | 'plugins.design.ui.1LocalChangeKept'
+    | 'plugins.design.ui.1Mark'
+    | 'plugins.design.ui.1MoreNote'
+    | 'plugins.design.ui.1MoreRowNeedsA'
+    | 'plugins.design.ui.1Note'
+    | 'plugins.design.ui.1Other'
+    | 'plugins.design.ui.1Page'
+    | 'plugins.design.ui.1ParameterEveryFormatUpdates'
+    | 'plugins.design.ui.1Person'
+    | 'plugins.design.ui.1PlacementInThisDesign'
+    | 'plugins.design.ui.1Reaction'
+    | 'plugins.design.ui.1Reference'
+    | 'plugins.design.ui.1Reply'
+    | 'plugins.design.ui.1Row'
+    | 'plugins.design.ui.1Screen'
+    | 'plugins.design.ui.1Section'
+    | 'plugins.design.ui.1Step'
+    | 'plugins.design.ui.1Token'
+    | 'plugins.design.ui.1UnsupportedFeatureWillBe'
+    | 'plugins.design.ui.1Update'
+    | 'plugins.design.ui.1UpdateFromYourLibraries'
+    | 'plugins.design.ui.1Variant'
+    | 'plugins.design.ui.aCsvOrJsonFile'
+    | 'plugins.design.ui.aDesignSystemTellsEvery'
+    | 'plugins.design.ui.aFigmaJsonExportAs'
+    | 'plugins.design.ui.aFigmaJsonExportAsEditable'
+    | 'plugins.design.ui.aFinishedDesignPanelResult'
+    | 'plugins.design.ui.aFrameIsDrawnIn'
+    | 'plugins.design.ui.aFrameIsDrawnOnly'
+    | 'plugins.design.ui.aNewSessionCouldNot'
+    | 'plugins.design.ui.aQuotedValueIsNever'
+    | 'plugins.design.ui.aReadOnlyLinkPinned'
+    | 'plugins.design.ui.aSavedRoundCouldNot'
+    | 'plugins.design.ui.aSelectedDesignIsUnavailable'
+    | 'plugins.design.ui.aStrokeAroundEachGlyph'
+    | 'plugins.design.ui.aUrlAnImageOr'
+    | 'plugins.design.ui.aUrlImageOrApp'
+    | 'plugins.design.ui.aaLarge'
+    | 'plugins.design.ui.accept'
+    | 'plugins.design.ui.acceptTheModelLicenseIn'
+    | 'plugins.design.ui.acceptingSavesRevision'
+    | 'plugins.design.ui.accountWorks'
+    | 'plugins.design.ui.actions'
+    | 'plugins.design.ui.actions2'
+    | 'plugins.design.ui.actionsFor'
+    | 'plugins.design.ui.add'
+    | 'plugins.design.ui.addAComment'
+    | 'plugins.design.ui.addAFormat'
+    | 'plugins.design.ui.addASize'
+    | 'plugins.design.ui.addAWidth'
+    | 'plugins.design.ui.addAnotherTheyStack'
+    | 'plugins.design.ui.addDarkMode'
+    | 'plugins.design.ui.addEffect'
+    | 'plugins.design.ui.addExpression'
+    | 'plugins.design.ui.addFrame'
+    | 'plugins.design.ui.addFromASource'
+    | 'plugins.design.ui.addFromRegistry'
+    | 'plugins.design.ui.addMore'
+    | 'plugins.design.ui.addProperty'
+    | 'plugins.design.ui.addReaction'
+    | 'plugins.design.ui.addReaction2'
+    | 'plugins.design.ui.addRow'
+    | 'plugins.design.ui.addScreenshotsOrALink'
+    | 'plugins.design.ui.addSource'
+    | 'plugins.design.ui.addStop'
+    | 'plugins.design.ui.addThisPrivateRegistryIn'
+    | 'plugins.design.ui.addUrl'
+    | 'plugins.design.ui.addViewport'
+    | 'plugins.design.ui.added'
+    | 'plugins.design.ui.added2'
+    | 'plugins.design.ui.added3'
+    | 'plugins.design.ui.addedToThisWork'
+    | 'plugins.design.ui.adding'
+    | 'plugins.design.ui.addsToPeopleAndAgents'
+    | 'plugins.design.ui.adjust'
+    | 'plugins.design.ui.adjustAroundIt'
+    | 'plugins.design.ui.adjustTheSurroundingLayoutAnd'
+    | 'plugins.design.ui.adjusted'
+    | 'plugins.design.ui.after'
+    | 'plugins.design.ui.agentIsEditing'
+    | 'plugins.design.ui.align'
+    | 'plugins.design.ui.alignAndDistribute'
+    | 'plugins.design.ui.alignBottom'
+    | 'plugins.design.ui.alignHorizontalCentres'
+    | 'plugins.design.ui.alignLeft'
+    | 'plugins.design.ui.alignRight'
+    | 'plugins.design.ui.alignTop'
+    | 'plugins.design.ui.alignVerticalCentres'
+    | 'plugins.design.ui.alignment'
+    | 'plugins.design.ui.alignsToTheSelectionDistribute'
+    | 'plugins.design.ui.all'
+    | 'plugins.design.ui.allDesigns'
+    | 'plugins.design.ui.allDesigns2'
+    | 'plugins.design.ui.allFrames'
+    | 'plugins.design.ui.allSizes'
+    | 'plugins.design.ui.alpha'
+    | 'plugins.design.ui.alphaMask'
+    | 'plugins.design.ui.alreadyMatchesTheRepo'
+    | 'plugins.design.ui.altText'
+    | 'plugins.design.ui.altText2'
+    | 'plugins.design.ui.altTextDraftedFromEach'
+    | 'plugins.design.ui.always'
+    | 'plugins.design.ui.alwaysIncludeMyPersonalBreakpoints'
+    | 'plugins.design.ui.amount'
+    | 'plugins.design.ui.anAlphaMask'
+    | 'plugins.design.ui.anEditToTheDesign'
+    | 'plugins.design.ui.anIndependentSceneOnThis'
+    | 'plugins.design.ui.and'
+    | 'plugins.design.ui.andMoreComeFromThe'
+    | 'plugins.design.ui.angle'
+    | 'plugins.design.ui.angleDial'
+    | 'plugins.design.ui.anotherModelThanTheOne'
+    | 'plugins.design.ui.anyOtherDesignInThis'
+    | 'plugins.design.ui.anySiteOrPage'
+    | 'plugins.design.ui.app'
+    | 'plugins.design.ui.appOnThisMachine'
+    | 'plugins.design.ui.appOneWindowSeeOnly'
+    | 'plugins.design.ui.appWindow'
+    | 'plugins.design.ui.applied'
+    | 'plugins.design.ui.apply'
+    | 'plugins.design.ui.applyAltText'
+    | 'plugins.design.ui.applyAsACopy'
+    | 'plugins.design.ui.applyThisMixBeforeSending'
+    | 'plugins.design.ui.applyTo'
+    | 'plugins.design.ui.applyUpdate'
+    | 'plugins.design.ui.approaches'
+    | 'plugins.design.ui.approvalWasDeclined'
+    | 'plugins.design.ui.approveReadingTheProjectBefore'
+    | 'plugins.design.ui.approveSavingThisRoundTo'
+    | 'plugins.design.ui.approveTheCaptureToSave'
+    | 'plugins.design.ui.approveTheDesignSystemAttachment'
+    | 'plugins.design.ui.approveTheNewDesignPanel'
+    | 'plugins.design.ui.approveTheRequestToFinish'
+    | 'plugins.design.ui.approveTheRequestToFinishAdding'
+    | 'plugins.design.ui.approveTheRequestToFinishAddingThe'
+    | 'plugins.design.ui.approveTheRequestToFinishAddingTheBackground'
+    | 'plugins.design.ui.approveTheRequestToFinishAddingTheBackgroundRemoval'
+    | 'plugins.design.ui.approveTheRequestToFinishAddingTheDesign'
+    | 'plugins.design.ui.approveTheRequestToFinishAddingTheDraft'
+    | 'plugins.design.ui.approveTheRequestToFinishAddingTheEdit'
+    | 'plugins.design.ui.approveTheRequestToFinishAddingTheFolder'
+    | 'plugins.design.ui.approveTheRequestToFinishAddingTheFont'
+    | 'plugins.design.ui.approveTheRequestToFinishAddingTheFormat'
+    | 'plugins.design.ui.approveTheRequestToFinishAddingTheFrame'
+    | 'plugins.design.ui.approveTheRequestToFinishAddingTheLayer'
+    | 'plugins.design.ui.approveTheRequestToFinishAddingTheLibrary'
+    | 'plugins.design.ui.approveTheRequestToFinishAddingTheLibraryBlock'
+    | 'plugins.design.ui.approveTheRequestToFinishAddingTheLibraryBlockThe'
+    | 'plugins.design.ui.approveTheRequestToFinishAddingTheLibraryDetach'
+    | 'plugins.design.ui.approveTheRequestToFinishAddingTheLibrarySwap'
+    | 'plugins.design.ui.approveTheRequestToFinishAddingTheLibraryUpdate'
+    | 'plugins.design.ui.approveTheRequestToFinishAddingTheMode'
+    | 'plugins.design.ui.approveTheRequestToFinishAddingTheTemplate'
+    | 'plugins.design.ui.approveTheRequestToFinishAddingTheToken'
+    | 'plugins.design.ui.approveTheRequestToFinishAddingTheViewport'
+    | 'plugins.design.ui.approveTheRequestToFinishCreating'
+    | 'plugins.design.ui.approveTheRequestToFinishCreatingThe'
+    | 'plugins.design.ui.approveTheRequestToFinishDeciding'
+    | 'plugins.design.ui.approveTheRequestToFinishDuplicating'
+    | 'plugins.design.ui.approveTheRequestToFinishImporting'
+    | 'plugins.design.ui.approveTheRequestToFinishImportingAssets'
+    | 'plugins.design.ui.approveTheRequestToFinishSaving'
+    | 'plugins.design.ui.approveTheRequestToFinishSavingThe'
+    | 'plugins.design.ui.approveTheRequestToFinishSavingTheCopy'
+    | 'plugins.design.ui.approveTheRequestToFinishSavingThis'
+    | 'plugins.design.ui.approveTheRequestToFinishThe'
+    | 'plugins.design.ui.approveTheRequestToFinishUpdating'
+    | 'plugins.design.ui.approveTheRequestToKeep'
+    | 'plugins.design.ui.approveTheRequestToPost'
+    | 'plugins.design.ui.approveTheRequestToPostThis'
+    | 'plugins.design.ui.approveTheRequestToReopen'
+    | 'plugins.design.ui.approveTheRequestToResolve'
+    | 'plugins.design.ui.approveTheRequestToRestore'
+    | 'plugins.design.ui.approveTheRequestToRestoreThis'
+    | 'plugins.design.ui.approveTheRequestToStart'
+    | 'plugins.design.ui.approveTheRequestToStop'
+    | 'plugins.design.ui.arrow'
+    | 'plugins.design.ui.arrowKeysMoveBetweenParts'
+    | 'plugins.design.ui.artifactTransferIsUnavailableOn'
+    | 'plugins.design.ui.asADetachedRun'
+    | 'plugins.design.ui.asDrawn'
+    | 'plugins.design.ui.ask'
+    | 'plugins.design.ui.askAgentToFillRows'
+    | 'plugins.design.ui.askAnAgentToAdjust'
+    | 'plugins.design.ui.askAnAgentToAdjustThe'
+    | 'plugins.design.ui.askForAnotherChange'
+    | 'plugins.design.ui.askTheAgentAboutThis'
+    | 'plugins.design.ui.askTheAgentToAdd'
+    | 'plugins.design.ui.askTheAgentToAdjust'
+    | 'plugins.design.ui.askToUpdateIt'
+    | 'plugins.design.ui.assetRoles'
+    | 'plugins.design.ui.assets'
+    | 'plugins.design.ui.attachedExpressions'
+    | 'plugins.design.ui.attributesChanged'
+    | 'plugins.design.ui.awaitingAcceptance'
+    | 'plugins.design.ui.back'
+    | 'plugins.design.ui.backCouldNotLeaveThis'
+    | 'plugins.design.ui.backTo'
+    | 'plugins.design.ui.backToCurrent'
+    | 'plugins.design.ui.backToDesign'
+    | 'plugins.design.ui.backToParts'
+    | 'plugins.design.ui.backToProject'
+    | 'plugins.design.ui.backToProjectDesign'
+    | 'plugins.design.ui.backToTemplates'
+    | 'plugins.design.ui.backgroundGlass'
+    | 'plugins.design.ui.backgroundRemoved'
+    | 'plugins.design.ui.badge'
+    | 'plugins.design.ui.basedOnRevision'
+    | 'plugins.design.ui.basedOnRevisionTheWork'
+    | 'plugins.design.ui.before'
+    | 'plugins.design.ui.bindParameter'
+    | 'plugins.design.ui.black'
+    | 'plugins.design.ui.blackPoint'
+    | 'plugins.design.ui.blank'
+    | 'plugins.design.ui.blend'
+    | 'plugins.design.ui.blendMode'
+    | 'plugins.design.ui.blendModes'
+    | 'plugins.design.ui.blendPlan'
+    | 'plugins.design.ui.blendedFrom'
+    | 'plugins.design.ui.blendedFromReferences'
+    | 'plugins.design.ui.blendingRepositoryDesignSystem'
+    | 'plugins.design.ui.block'
+    | 'plugins.design.ui.blockOrder'
+    | 'plugins.design.ui.blue'
+    | 'plugins.design.ui.blur'
+    | 'plugins.design.ui.blurFadeAngle'
+    | 'plugins.design.ui.blurType'
+    | 'plugins.design.ui.border'
+    | 'plugins.design.ui.bottom'
+    | 'plugins.design.ui.bottomCenter'
+    | 'plugins.design.ui.bottomLeft'
+    | 'plugins.design.ui.bottomRight'
+    | 'plugins.design.ui.brightness'
+    | 'plugins.design.ui.brightnessContrastHueAnd6'
+    | 'plugins.design.ui.bringAProjectsTokensType'
+    | 'plugins.design.ui.bringWhatYouLoveEach'
+    | 'plugins.design.ui.bringWhatYouLoveTry'
+    | 'plugins.design.ui.browseDesignSystems'
+    | 'plugins.design.ui.bulk'
+    | 'plugins.design.ui.bulkOutput'
+    | 'plugins.design.ui.bulkRows'
+    | 'plugins.design.ui.button'
+    | 'plugins.design.ui.cancel'
+    | 'plugins.design.ui.cancelBackgroundRemoval'
+    | 'plugins.design.ui.cancelReplace'
+    | 'plugins.design.ui.cantCheckUpdates'
+    | 'plugins.design.ui.canvas'
+    | 'plugins.design.ui.canvasTools'
+    | 'plugins.design.ui.canvasesAndScreensYouMake'
+    | 'plugins.design.ui.caps'
+    | 'plugins.design.ui.captureAppWindow'
+    | 'plugins.design.ui.cards'
+    | 'plugins.design.ui.case'
+    | 'plugins.design.ui.cases'
+    | 'plugins.design.ui.category'
+    | 'plugins.design.ui.center'
+    | 'plugins.design.ui.change'
+    | 'plugins.design.ui.changeParts'
+    | 'plugins.design.ui.changePlacement'
+    | 'plugins.design.ui.changed'
+    | 'plugins.design.ui.changes'
+    | 'plugins.design.ui.changesAccepted'
+    | 'plugins.design.ui.changesProposed'
+    | 'plugins.design.ui.changesProposedFor'
+    | 'plugins.design.ui.checkAgain'
+    | 'plugins.design.ui.checkDesignHomeToSee'
+    | 'plugins.design.ui.checkInboxForTheEarlier'
+    | 'plugins.design.ui.checkInboxForThePending'
+    | 'plugins.design.ui.checkInboxForTheRequest'
+    | 'plugins.design.ui.checkTheParameterKeyLabel'
+    | 'plugins.design.ui.checkingFrame'
+    | 'plugins.design.ui.checkout'
+    | 'plugins.design.ui.checkoutUploadsCouldNotBe'
+    | 'plugins.design.ui.checksComplete'
+    | 'plugins.design.ui.choice'
+    | 'plugins.design.ui.choices'
+    | 'plugins.design.ui.choicesOnePerLine'
+    | 'plugins.design.ui.choose'
+    | 'plugins.design.ui.chooseAConnectedMachineWith'
+    | 'plugins.design.ui.chooseACsvOrJson'
+    | 'plugins.design.ui.chooseAFolderNameThat'
+    | 'plugins.design.ui.chooseALibrary'
+    | 'plugins.design.ui.chooseAPngJpegWebp'
+    | 'plugins.design.ui.chooseAPngJpegWebpOr'
+    | 'plugins.design.ui.chooseARowsFile'
+    | 'plugins.design.ui.chooseASession'
+    | 'plugins.design.ui.chooseASessionOnThis'
+    | 'plugins.design.ui.chooseCheckout'
+    | 'plugins.design.ui.chooseDesignMd'
+    | 'plugins.design.ui.chooseFigmaFile'
+    | 'plugins.design.ui.chooseFile'
+    | 'plugins.design.ui.chooseFiles'
+    | 'plugins.design.ui.chooseHowToApplyThe'
+    | 'plugins.design.ui.chooseImage'
+    | 'plugins.design.ui.chooseMachine'
+    | 'plugins.design.ui.chooseProjectCheckout'
+    | 'plugins.design.ui.chooseSvgFolder'
+    | 'plugins.design.ui.chooseTheDesignSystemThis'
+    | 'plugins.design.ui.chooseWhereItRuns'
+    | 'plugins.design.ui.chooseWhereThisPanelRuns'
+    | 'plugins.design.ui.chooseWhereToSendIt'
+    | 'plugins.design.ui.chosen'
+    | 'plugins.design.ui.chroma'
+    | 'plugins.design.ui.circle'
+    | 'plugins.design.ui.clear'
+    | 'plugins.design.ui.clearAt'
+    | 'plugins.design.ui.clearSearch'
+    | 'plugins.design.ui.clearUntil'
+    | 'plugins.design.ui.clip'
+    | 'plugins.design.ui.clipMask'
+    | 'plugins.design.ui.close'
+    | 'plugins.design.ui.closeFeedback'
+    | 'plugins.design.ui.closeHistory'
+    | 'plugins.design.ui.closeInsert'
+    | 'plugins.design.ui.closeInspector'
+    | 'plugins.design.ui.closePreview'
+    | 'plugins.design.ui.closeRefinement'
+    | 'plugins.design.ui.closeReview'
+    | 'plugins.design.ui.closeWork'
+    | 'plugins.design.ui.code'
+    | 'plugins.design.ui.codeFacts'
+    | 'plugins.design.ui.codeScope'
+    | 'plugins.design.ui.collapse'
+    | 'plugins.design.ui.color'
+    | 'plugins.design.ui.colorBurn'
+    | 'plugins.design.ui.colorDodge'
+    | 'plugins.design.ui.colorGrading'
+    | 'plugins.design.ui.colorMode'
+    | 'plugins.design.ui.colors'
+    | 'plugins.design.ui.colour'
+    | 'plugins.design.ui.colour2'
+    | 'plugins.design.ui.colourAndContrast'
+    | 'plugins.design.ui.colourValue'
+    | 'plugins.design.ui.colours'
+    | 'plugins.design.ui.colours2'
+    | 'plugins.design.ui.columns'
+    | 'plugins.design.ui.columns2'
+    | 'plugins.design.ui.columnsParameters'
+    | 'plugins.design.ui.comeFromTheTemplateFor'
+    | 'plugins.design.ui.comesFromTheTemplateFor'
+    | 'plugins.design.ui.comment'
+    | 'plugins.design.ui.commentByOn'
+    | 'plugins.design.ui.commentOnDesign'
+    | 'plugins.design.ui.commentThread'
+    | 'plugins.design.ui.comments'
+    | 'plugins.design.ui.commentsOn'
+    | 'plugins.design.ui.commentsOnTheCloudPreview'
+    | 'plugins.design.ui.commentsOnThePreviewLink'
+    | 'plugins.design.ui.commentsOnThePreviewLinkCould'
+    | 'plugins.design.ui.commit'
+    | 'plugins.design.ui.compare'
+    | 'plugins.design.ui.compareBeforeAndAfter'
+    | 'plugins.design.ui.compareVersions'
+    | 'plugins.design.ui.component'
+    | 'plugins.design.ui.componentLibrary'
+    | 'plugins.design.ui.components'
+    | 'plugins.design.ui.condensed'
+    | 'plugins.design.ui.conic'
+    | 'plugins.design.ui.contain'
+    | 'plugins.design.ui.continueInNewSessionTo'
+    | 'plugins.design.ui.continueWithoutIt'
+    | 'plugins.design.ui.contrast'
+    | 'plugins.design.ui.contrastAa'
+    | 'plugins.design.ui.contrastUnavailable'
+    | 'plugins.design.ui.copiedIntoThisDesignAs'
+    | 'plugins.design.ui.copiedIntoThisDesignWhen'
+    | 'plugins.design.ui.copiesTheseExactPartsUses'
+    | 'plugins.design.ui.copy'
+    | 'plugins.design.ui.copy2'
+    | 'plugins.design.ui.copySavedToHappierHome'
+    | 'plugins.design.ui.copyTo'
+    | 'plugins.design.ui.copyToHappierHome'
+    | 'plugins.design.ui.copyWasBlockedSelectThe'
+    | 'plugins.design.ui.cornerRadius'
+    | 'plugins.design.ui.corners'
+    | 'plugins.design.ui.cornersAndBorders'
+    | 'plugins.design.ui.couldNotBeAdded'
+    | 'plugins.design.ui.couldNotBeImported'
+    | 'plugins.design.ui.couldNotBeRead'
+    | 'plugins.design.ui.couldNotBeRead2'
+    | 'plugins.design.ui.couldNotBeRead3'
+    | 'plugins.design.ui.couldNotBeReadAs'
+    | 'plugins.design.ui.couldNotBeReadAsAn'
+    | 'plugins.design.ui.couldNotListSessions'
+    | 'plugins.design.ui.couldNotLoadADesign'
+    | 'plugins.design.ui.couldNotLoadDesignBreakpoint'
+    | 'plugins.design.ui.couldNotOpenSideChat'
+    | 'plugins.design.ui.couldNotOpenSourceControl'
+    | 'plugins.design.ui.couldNotOpenThisCheckout'
+    | 'plugins.design.ui.couldNotReadToAttach'
+    | 'plugins.design.ui.couldNotRefreshTheCheckout'
+    | 'plugins.design.ui.couldNotRemoveTheImage'
+    | 'plugins.design.ui.couldNotSaveThisDrawing'
+    | 'plugins.design.ui.couldNotUndoThisDraft'
+    | 'plugins.design.ui.couldntBeDrawn'
+    | 'plugins.design.ui.couldntBeDrawn2'
+    | 'plugins.design.ui.couldntBeOpened'
+    | 'plugins.design.ui.couldntBeReviewed'
+    | 'plugins.design.ui.couldntBeReviewed2'
+    | 'plugins.design.ui.couldntRead'
+    | 'plugins.design.ui.couldntReadFor'
+    | 'plugins.design.ui.couldntSendIt'
+    | 'plugins.design.ui.cover'
+    | 'plugins.design.ui.coversTheWholeFrameChange'
+    | 'plugins.design.ui.create1Design'
+    | 'plugins.design.ui.create1Slide'
+    | 'plugins.design.ui.createADesign'
+    | 'plugins.design.ui.createAFrameToPlace'
+    | 'plugins.design.ui.createASeparateWorkIn'
+    | 'plugins.design.ui.createDesign'
+    | 'plugins.design.ui.createDesigns'
+    | 'plugins.design.ui.createFolder'
+    | 'plugins.design.ui.createSlides'
+    | 'plugins.design.ui.createSlides2'
+    | 'plugins.design.ui.created'
+    | 'plugins.design.ui.created2'
+    | 'plugins.design.ui.creating'
+    | 'plugins.design.ui.crisp'
+    | 'plugins.design.ui.crosshatch'
+    | 'plugins.design.ui.cssCustomProperties'
+    | 'plugins.design.ui.curatedSystems'
+    | 'plugins.design.ui.curatedSystemsToPreviewAnd'
+    | 'plugins.design.ui.currentImage'
+    | 'plugins.design.ui.currentRevision'
+    | 'plugins.design.ui.custom'
+    | 'plugins.design.ui.customSizes'
+    | 'plugins.design.ui.dark'
+    | 'plugins.design.ui.darken'
+    | 'plugins.design.ui.dash'
+    | 'plugins.design.ui.dashed'
+    | 'plugins.design.ui.declareParameter'
+    | 'plugins.design.ui.decline'
+    | 'plugins.design.ui.defaultBreakpoints'
+    | 'plugins.design.ui.defaultImage'
+    | 'plugins.design.ui.defaultMode'
+    | 'plugins.design.ui.defaultValue'
+    | 'plugins.design.ui.delete'
+    | 'plugins.design.ui.delete2'
+    | 'plugins.design.ui.deleteComment'
+    | 'plugins.design.ui.deliveredToThisSession'
+    | 'plugins.design.ui.deliveryCouldNotBeConfirmed'
+    | 'plugins.design.ui.density'
+    | 'plugins.design.ui.description'
+    | 'plugins.design.ui.designCanvas'
+    | 'plugins.design.ui.designChecks'
+    | 'plugins.design.ui.designCopy'
+    | 'plugins.design.ui.designCouldNotBeOpened'
+    | 'plugins.design.ui.designDiscussionsCouldNotBe'
+    | 'plugins.design.ui.designIsUnavailable'
+    | 'plugins.design.ui.designNotesAndTokens'
+    | 'plugins.design.ui.designPanelStarted'
+    | 'plugins.design.ui.designReview'
+    | 'plugins.design.ui.designRightNextToYour'
+    | 'plugins.design.ui.designSystem'
+    | 'plugins.design.ui.designSystem2'
+    | 'plugins.design.ui.designSystems'
+    | 'plugins.design.ui.designSystemsCouldNotBe'
+    | 'plugins.design.ui.designVersionHistoryIsUnavailable'
+    | 'plugins.design.ui.designWork'
+    | 'plugins.design.ui.designWorkCouldNotBe'
+    | 'plugins.design.ui.designWorkCouldNotBeCreated'
+    | 'plugins.design.ui.designWorkCouldNotBeListed'
+    | 'plugins.design.ui.designWorksAndSystems'
+    | 'plugins.design.ui.designWorksCouldNotBe'
+    | 'plugins.design.ui.designWorksCouldNotBeListed'
+    | 'plugins.design.ui.designs'
+    | 'plugins.design.ui.designsCreated'
+    | 'plugins.design.ui.desktop'
+    | 'plugins.design.ui.detach'
+    | 'plugins.design.ui.detachedFromLibrary'
+    | 'plugins.design.ui.diagonal'
+    | 'plugins.design.ui.didNotAnswer'
+    | 'plugins.design.ui.didNotAnswer2'
+    | 'plugins.design.ui.difference'
+    | 'plugins.design.ui.differentAnswersToTheSame'
+    | 'plugins.design.ui.directEditsAndAgentProposals'
+    | 'plugins.design.ui.direction'
+    | 'plugins.design.ui.discussionResolved'
+    | 'plugins.design.ui.discussionState'
+    | 'plugins.design.ui.display'
+    | 'plugins.design.ui.distributeHorizontally'
+    | 'plugins.design.ui.distributeVertically'
+    | 'plugins.design.ui.done'
+    | 'plugins.design.ui.doneEsc'
+    | 'plugins.design.ui.dots'
+    | 'plugins.design.ui.download'
+    | 'plugins.design.ui.download2'
+    | 'plugins.design.ui.downloadFiles'
+    | 'plugins.design.ui.downloadPdf'
+    | 'plugins.design.ui.downloadPngs'
+    | 'plugins.design.ui.downloadZip'
+    | 'plugins.design.ui.downloaded'
+    | 'plugins.design.ui.downloaded2'
+    | 'plugins.design.ui.downloaded3'
+    | 'plugins.design.ui.downloadingBackgroundRemovalModel'
+    | 'plugins.design.ui.draftRestored'
+    | 'plugins.design.ui.drawing'
+    | 'plugins.design.ui.drawing2'
+    | 'plugins.design.ui.drawingDesignVariants'
+    | 'plugins.design.ui.drawingStopped'
+    | 'plugins.design.ui.drawn'
+    | 'plugins.design.ui.drewThisDesign'
+    | 'plugins.design.ui.drop'
+    | 'plugins.design.ui.dropOrPasteImagesAnywhere'
+    | 'plugins.design.ui.dropOrPasteReferences'
+    | 'plugins.design.ui.dropOrPasteToAdd'
+    | 'plugins.design.ui.dropScreenshotsOrPasteA'
+    | 'plugins.design.ui.dropShadow'
+    | 'plugins.design.ui.dropped'
+    | 'plugins.design.ui.duotone'
+    | 'plugins.design.ui.duplicate'
+    | 'plugins.design.ui.duplicatedAsCopy'
+    | 'plugins.design.ui.eachDesignKeepsItsOwn'
+    | 'plugins.design.ui.eachFileIsReadAt'
+    | 'plugins.design.ui.eachIsReadOnIts'
+    | 'plugins.design.ui.eachListingIsReadAt'
+    | 'plugins.design.ui.eachRoundRedrawsTheBest'
+    | 'plugins.design.ui.edit'
+    | 'plugins.design.ui.editAltText'
+    | 'plugins.design.ui.editCss'
+    | 'plugins.design.ui.editFilters'
+    | 'plugins.design.ui.editRow'
+    | 'plugins.design.ui.editStrippedPreview'
+    | 'plugins.design.ui.editStrippedPreviewFor'
+    | 'plugins.design.ui.editWithAnAgent'
+    | 'plugins.design.ui.editableLayers'
+    | 'plugins.design.ui.editableParameters'
+    | 'plugins.design.ui.editableParameters2'
+    | 'plugins.design.ui.edited'
+    | 'plugins.design.ui.edited2'
+    | 'plugins.design.ui.editingAnAffectedFrameMay'
+    | 'plugins.design.ui.effects'
+    | 'plugins.design.ui.elementChanged'
+    | 'plugins.design.ui.elevated'
+    | 'plugins.design.ui.ellipse'
+    | 'plugins.design.ui.enterAWebsiteAddressLike'
+    | 'plugins.design.ui.enterTheUrlOfA'
+    | 'plugins.design.ui.enterValidDesignCssDeclarations'
+    | 'plugins.design.ui.esc'
+    | 'plugins.design.ui.everyAspectRead'
+    | 'plugins.design.ui.everyColumnNeedsAName'
+    | 'plugins.design.ui.everyFrameComesInThese'
+    | 'plugins.design.ui.everyNewSessionInThis'
+    | 'plugins.design.ui.everyoneWhoCanOpenThis'
+    | 'plugins.design.ui.everyoneWithThePreviewLink'
+    | 'plugins.design.ui.exclusion'
+    | 'plugins.design.ui.expand'
+    | 'plugins.design.ui.expandCodeInspector'
+    | 'plugins.design.ui.expandStyleInspector'
+    | 'plugins.design.ui.explore'
+    | 'plugins.design.ui.exploreAgain'
+    | 'plugins.design.ui.exploreIsNoLongerIn'
+    | 'plugins.design.ui.exploreOtherApproaches'
+    | 'plugins.design.ui.export'
+    | 'plugins.design.ui.exportCode'
+    | 'plugins.design.ui.exportFormat'
+    | 'plugins.design.ui.exportFormats'
+    | 'plugins.design.ui.exportPreview'
+    | 'plugins.design.ui.exportTypes'
+    | 'plugins.design.ui.exposure'
+    | 'plugins.design.ui.expression'
+    | 'plugins.design.ui.expressions'
+    | 'plugins.design.ui.expressionsAreUnavailableTryAgain'
+    | 'plugins.design.ui.extract'
+    | 'plugins.design.ui.extractADesignSystem'
+    | 'plugins.design.ui.extractBlend'
+    | 'plugins.design.ui.extractFromRepo'
+    | 'plugins.design.ui.extractedFrom'
+    | 'plugins.design.ui.extractedFrom2'
+    | 'plugins.design.ui.extractingYourDesignSystem'
+    | 'plugins.design.ui.fadeAngle'
+    | 'plugins.design.ui.fadeDirection'
+    | 'plugins.design.ui.fadesInAcrossTheLayer'
+    | 'plugins.design.ui.fadesToward'
+    | 'plugins.design.ui.fails'
+    | 'plugins.design.ui.features'
+    | 'plugins.design.ui.feedPost'
+    | 'plugins.design.ui.feedback'
+    | 'plugins.design.ui.feedbackForTheAgent'
+    | 'plugins.design.ui.feedbackOn'
+    | 'plugins.design.ui.feedbackOn2'
+    | 'plugins.design.ui.files'
+    | 'plugins.design.ui.filesSkipped'
+    | 'plugins.design.ui.fill'
+    | 'plugins.design.ui.fill2'
+    | 'plugins.design.ui.fillKind'
+    | 'plugins.design.ui.fillOrDesign'
+    | 'plugins.design.ui.fillParameters'
+    | 'plugins.design.ui.fillTheLettersWithA'
+    | 'plugins.design.ui.filter'
+    | 'plugins.design.ui.filters'
+    | 'plugins.design.ui.findALayer'
+    | 'plugins.design.ui.findPagesFramesAndLayers'
+    | 'plugins.design.ui.findingSessions'
+    | 'plugins.design.ui.fit'
+    | 'plugins.design.ui.fixed'
+    | 'plugins.design.ui.flipHorizontal'
+    | 'plugins.design.ui.flipVertical'
+    | 'plugins.design.ui.flow'
+    | 'plugins.design.ui.focalPoint'
+    | 'plugins.design.ui.focalPointAltTextAnd'
+    | 'plugins.design.ui.folder'
+    | 'plugins.design.ui.folderArtifacts'
+    | 'plugins.design.ui.folderSvgs'
+    | 'plugins.design.ui.folders'
+    | 'plugins.design.ui.followShape'
+    | 'plugins.design.ui.followTheResultsInWorkflow'
+    | 'plugins.design.ui.followingThisDesignPanelRequires'
+    | 'plugins.design.ui.followingThisDesignPanelWas'
+    | 'plugins.design.ui.followsShape'
+    | 'plugins.design.ui.font'
+    | 'plugins.design.ui.font2'
+    | 'plugins.design.ui.fonts'
+    | 'plugins.design.ui.for'
+    | 'plugins.design.ui.forANewRound'
+    | 'plugins.design.ui.forkALibrary'
+    | 'plugins.design.ui.format'
+    | 'plugins.design.ui.format2'
+    | 'plugins.design.ui.formatPreviews'
+    | 'plugins.design.ui.formats'
+    | 'plugins.design.ui.formats2'
+    | 'plugins.design.ui.foundIn'
+    | 'plugins.design.ui.frame'
+    | 'plugins.design.ui.frame1'
+    | 'plugins.design.ui.frame2'
+    | 'plugins.design.ui.frame3'
+    | 'plugins.design.ui.frameStyles'
+    | 'plugins.design.ui.frames'
+    | 'plugins.design.ui.frames2'
+    | 'plugins.design.ui.frames3'
+    | 'plugins.design.ui.framesToAttach'
+    | 'plugins.design.ui.framesToExport'
+    | 'plugins.design.ui.from'
+    | 'plugins.design.ui.from2'
+    | 'plugins.design.ui.fromAFileOrA'
+    | 'plugins.design.ui.fromAnImageAppWebsite'
+    | 'plugins.design.ui.fromDesignMd'
+    | 'plugins.design.ui.fromReferences'
+    | 'plugins.design.ui.fromTheCommunity'
+    | 'plugins.design.ui.fromYourDesignSettingsUntil'
+    | 'plugins.design.ui.fullAt'
+    | 'plugins.design.ui.fullLock'
+    | 'plugins.design.ui.fullLockTextAndStyle'
+    | 'plugins.design.ui.fullScreenCover'
+    | 'plugins.design.ui.gap'
+    | 'plugins.design.ui.gifFilesCanBeImported'
+    | 'plugins.design.ui.gifUnavailable'
+    | 'plugins.design.ui.giveAgentsInASense'
+    | 'plugins.design.ui.goesToThisSessionAnd'
+    | 'plugins.design.ui.googleFontsByName'
+    | 'plugins.design.ui.gradient'
+    | 'plugins.design.ui.gradientFade'
+    | 'plugins.design.ui.gradientMaskCanvasHandles'
+    | 'plugins.design.ui.gradientText'
+    | 'plugins.design.ui.grading'
+    | 'plugins.design.ui.grain'
+    | 'plugins.design.ui.grayscale'
+    | 'plugins.design.ui.green'
+    | 'plugins.design.ui.grid'
+    | 'plugins.design.ui.guest'
+    | 'plugins.design.ui.guestUnverified'
+    | 'plugins.design.ui.guidelines'
+    | 'plugins.design.ui.hand'
+    | 'plugins.design.ui.handwriting'
+    | 'plugins.design.ui.happierMember'
+    | 'plugins.design.ui.happierPicks'
+    | 'plugins.design.ui.happierSeesTheOneWindow'
+    | 'plugins.design.ui.happiersDefaultUntilThisProjectSets'
+    | 'plugins.design.ui.hardLight'
+    | 'plugins.design.ui.headlineSubheadLaunchWeekFaster'
+    | 'plugins.design.ui.height'
+    | 'plugins.design.ui.hereNow'
+    | 'plugins.design.ui.hiddenFromGuests'
+    | 'plugins.design.ui.hideFromGuests'
+    | 'plugins.design.ui.hideLayer'
+    | 'plugins.design.ui.hidePanels'
+    | 'plugins.design.ui.hideUnsetProperties'
+    | 'plugins.design.ui.highlights'
+    | 'plugins.design.ui.historicalVersion'
+    | 'plugins.design.ui.history'
+    | 'plugins.design.ui.historyCouldNotBeOpened'
+    | 'plugins.design.ui.home'
+    | 'plugins.design.ui.horizontal'
+    | 'plugins.design.ui.horizontalAutoLayout'
+    | 'plugins.design.ui.howTheNextDesignsShould'
+    | 'plugins.design.ui.hue'
+    | 'plugins.design.ui.hug'
+    | 'plugins.design.ui.iconSet'
+    | 'plugins.design.ui.icons'
+    | 'plugins.design.ui.iconsAndShapes'
+    | 'plugins.design.ui.illustrations'
+    | 'plugins.design.ui.illustrations2'
+    | 'plugins.design.ui.image'
+    | 'plugins.design.ui.image2'
+    | 'plugins.design.ui.imageChanged'
+    | 'plugins.design.ui.imageFormat'
+    | 'plugins.design.ui.imageResolution'
+    | 'plugins.design.ui.imageSavedToArtifacts'
+    | 'plugins.design.ui.imageScale'
+    | 'plugins.design.ui.images'
+    | 'plugins.design.ui.images1Image'
+    | 'plugins.design.ui.images2'
+    | 'plugins.design.ui.imagesInThisExport'
+    | 'plugins.design.ui.imagesReadyInSocial'
+    | 'plugins.design.ui.imagesSavedInThisLibrary'
+    | 'plugins.design.ui.imagesSvgFilesOrFolders'
+    | 'plugins.design.ui.imagesSvgZipIconifyJson'
+    | 'plugins.design.ui.import'
+    | 'plugins.design.ui.importAssets'
+    | 'plugins.design.ui.importAssets2'
+    | 'plugins.design.ui.importDesignMd'
+    | 'plugins.design.ui.importFigma'
+    | 'plugins.design.ui.importFromFigma'
+    | 'plugins.design.ui.importIntoWork'
+    | 'plugins.design.ui.importPreview'
+    | 'plugins.design.ui.importSvgFolder'
+    | 'plugins.design.ui.imported1AssetIntoThis'
+    | 'plugins.design.ui.importedAssets'
+    | 'plugins.design.ui.importedAssetsIntoThisWork'
+    | 'plugins.design.ui.importedWithFidelityDifferences'
+    | 'plugins.design.ui.importing'
+    | 'plugins.design.ui.importingFigma'
+    | 'plugins.design.ui.in'
+    | 'plugins.design.ui.in2'
+    | 'plugins.design.ui.inEveryFormat'
+    | 'plugins.design.ui.inRepo'
+    | 'plugins.design.ui.inRepository'
+    | 'plugins.design.ui.inRepository2'
+    | 'plugins.design.ui.inThisDesign'
+    | 'plugins.design.ui.inThisProject'
+    | 'plugins.design.ui.inThisSession'
+    | 'plugins.design.ui.inThisWork'
+    | 'plugins.design.ui.includingYours'
+    | 'plugins.design.ui.inherited'
+    | 'plugins.design.ui.ink'
+    | 'plugins.design.ui.ink2'
+    | 'plugins.design.ui.inner'
+    | 'plugins.design.ui.innerShadow'
+    | 'plugins.design.ui.insert'
+    | 'plugins.design.ui.insertAll'
+    | 'plugins.design.ui.insertCategories'
+    | 'plugins.design.ui.insertI'
+    | 'plugins.design.ui.insertImage'
+    | 'plugins.design.ui.inset'
+    | 'plugins.design.ui.insetOrEllipse'
+    | 'plugins.design.ui.insideTheEdge'
+    | 'plugins.design.ui.inspector'
+    | 'plugins.design.ui.inspiredBy'
+    | 'plugins.design.ui.intoOneDesignWithA'
+    | 'plugins.design.ui.invert'
+    | 'plugins.design.ui.invitePeopleToViewOr'
+    | 'plugins.design.ui.isEditing'
+    | 'plugins.design.ui.isKept'
+    | 'plugins.design.ui.isLocked'
+    | 'plugins.design.ui.isNoLongerAvailableHere'
+    | 'plugins.design.ui.isNotASupportedImage'
+    | 'plugins.design.ui.issues'
+    | 'plugins.design.ui.itStartsFromTheLast'
+    | 'plugins.design.ui.itWasSavedApproveThe'
+    | 'plugins.design.ui.itWasSavedButNot'
+    | 'plugins.design.ui.itWasSavedButThe'
+    | 'plugins.design.ui.items'
+    | 'plugins.design.ui.judge'
+    | 'plugins.design.ui.judge2'
+    | 'plugins.design.ui.judgedRoundsOnAnyModel'
+    | 'plugins.design.ui.justify'
+    | 'plugins.design.ui.keepAtLeastOneFormat'
+    | 'plugins.design.ui.keepImproving'
+    | 'plugins.design.ui.keepImproving2'
+    | 'plugins.design.ui.keepImproving3'
+    | 'plugins.design.ui.keepImprovingCouldNotBe'
+    | 'plugins.design.ui.keepImprovingFinished'
+    | 'plugins.design.ui.keepImprovingFinishedAfterOf'
+    | 'plugins.design.ui.keepImprovingFrom'
+    | 'plugins.design.ui.keepImprovingFromHere'
+    | 'plugins.design.ui.keepImprovingStopped'
+    | 'plugins.design.ui.keepMineAsASeparate'
+    | 'plugins.design.ui.keepOriginal'
+    | 'plugins.design.ui.keepUnchanged'
+    | 'plugins.design.ui.keptUnchanged'
+    | 'plugins.design.ui.key'
+    | 'plugins.design.ui.kind'
+    | 'plugins.design.ui.label'
+    | 'plugins.design.ui.labelInFill'
+    | 'plugins.design.ui.landscapePost'
+    | 'plugins.design.ui.laptop'
+    | 'plugins.design.ui.layer'
+    | 'plugins.design.ui.layerBlur'
+    | 'plugins.design.ui.layerCss'
+    | 'plugins.design.ui.layerCssProperty'
+    | 'plugins.design.ui.layerMaskMode'
+    | 'plugins.design.ui.layerOrder'
+    | 'plugins.design.ui.layerParameter'
+    | 'plugins.design.ui.layers'
+    | 'plugins.design.ui.layers2'
+    | 'plugins.design.ui.layersChanged'
+    | 'plugins.design.ui.layersWereImportedBeforeThe'
+    | 'plugins.design.ui.layout'
+    | 'plugins.design.ui.leading'
+    | 'plugins.design.ui.left'
+    | 'plugins.design.ui.less'
+    | 'plugins.design.ui.level'
+    | 'plugins.design.ui.levels'
+    | 'plugins.design.ui.levelsOrDuotone'
+    | 'plugins.design.ui.library'
+    | 'plugins.design.ui.libraryBlock'
+    | 'plugins.design.ui.libraryContent'
+    | 'plugins.design.ui.libraryName'
+    | 'plugins.design.ui.libraryToFork'
+    | 'plugins.design.ui.libraryUpdateAvailable'
+    | 'plugins.design.ui.libraryUpdates'
+    | 'plugins.design.ui.licence'
+    | 'plugins.design.ui.licence2'
+    | 'plugins.design.ui.light'
+    | 'plugins.design.ui.lighten'
+    | 'plugins.design.ui.lightness'
+    | 'plugins.design.ui.line'
+    | 'plugins.design.ui.linear'
+    | 'plugins.design.ui.lines'
+    | 'plugins.design.ui.linkADesignSystemTo'
+    | 'plugins.design.ui.linkCards'
+    | 'plugins.design.ui.linkedFromTheImageStays'
+    | 'plugins.design.ui.linkedTo'
+    | 'plugins.design.ui.linkedToAProject'
+    | 'plugins.design.ui.list'
+    | 'plugins.design.ui.loadAgain'
+    | 'plugins.design.ui.loadGif'
+    | 'plugins.design.ui.loadMore'
+    | 'plugins.design.ui.loadMoreComments'
+    | 'plugins.design.ui.loadOlderLinkReviews'
+    | 'plugins.design.ui.loadedTheLatestFromThe'
+    | 'plugins.design.ui.loading'
+    | 'plugins.design.ui.loading2'
+    | 'plugins.design.ui.loadingArtifacts'
+    | 'plugins.design.ui.loadingDesignPanel'
+    | 'plugins.design.ui.loadingDesignSystem'
+    | 'plugins.design.ui.loadingDesignSystems'
+    | 'plugins.design.ui.loadingDesignWork'
+    | 'plugins.design.ui.loadingDesignWorks'
+    | 'plugins.design.ui.loadingDiscussions'
+    | 'plugins.design.ui.loadingPreviousLinkReviews'
+    | 'plugins.design.ui.loadingProjectCheckouts'
+    | 'plugins.design.ui.loadingProjects'
+    | 'plugins.design.ui.loadingRepositoryDesigns'
+    | 'plugins.design.ui.loadingSharedFolders'
+    | 'plugins.design.ui.loadingTheDesignSystem'
+    | 'plugins.design.ui.loadingVersions'
+    | 'plugins.design.ui.localChangesKept'
+    | 'plugins.design.ui.localInferenceIsUnavailableOn'
+    | 'plugins.design.ui.localOverridesReset'
+    | 'plugins.design.ui.looksAndRulesYourAgents'
+    | 'plugins.design.ui.luminance'
+    | 'plugins.design.ui.luminosity'
+    | 'plugins.design.ui.machine'
+    | 'plugins.design.ui.madeForThisProjectIn'
+    | 'plugins.design.ui.makeToken'
+    | 'plugins.design.ui.managedBrowser'
+    | 'plugins.design.ui.manualRows'
+    | 'plugins.design.ui.marketingPage'
+    | 'plugins.design.ui.marks'
+    | 'plugins.design.ui.markup'
+    | 'plugins.design.ui.mask'
+    | 'plugins.design.ui.maskedBy'
+    | 'plugins.design.ui.maskedBy2'
+    | 'plugins.design.ui.maskedByTheLayerAbove'
+    | 'plugins.design.ui.masks'
+    | 'plugins.design.ui.matchingTextAndImageValues'
+    | 'plugins.design.ui.maximum'
+    | 'plugins.design.ui.medium'
+    | 'plugins.design.ui.mid'
+    | 'plugins.design.ui.midPointGamma'
+    | 'plugins.design.ui.middleCenter'
+    | 'plugins.design.ui.middleLeft'
+    | 'plugins.design.ui.middleRight'
+    | 'plugins.design.ui.minimum'
+    | 'plugins.design.ui.missing'
+    | 'plugins.design.ui.missing2'
+    | 'plugins.design.ui.mix'
+    | 'plugins.design.ui.mixed'
+    | 'plugins.design.ui.mobile'
+    | 'plugins.design.ui.mode'
+    | 'plugins.design.ui.models'
+    | 'plugins.design.ui.modelsOn'
+    | 'plugins.design.ui.modes'
+    | 'plugins.design.ui.mono'
+    | 'plugins.design.ui.more'
+    | 'plugins.design.ui.more2'
+    | 'plugins.design.ui.moreNotes'
+    | 'plugins.design.ui.moreReactions'
+    | 'plugins.design.ui.moreRowsNeedAFix'
+    | 'plugins.design.ui.moreSpacious'
+    | 'plugins.design.ui.moreVariants'
+    | 'plugins.design.ui.moreWorkIsAvailable'
+    | 'plugins.design.ui.moveDown'
+    | 'plugins.design.ui.moveUp'
+    | 'plugins.design.ui.moved'
+    | 'plugins.design.ui.movedTo'
+    | 'plugins.design.ui.movedToTopLevel'
+    | 'plugins.design.ui.multiline'
+    | 'plugins.design.ui.multiply'
+    | 'plugins.design.ui.name'
+    | 'plugins.design.ui.name2'
+    | 'plugins.design.ui.nameAndProject'
+    | 'plugins.design.ui.needsYou'
+    | 'plugins.design.ui.newBatch'
+    | 'plugins.design.ui.newChangesProposed'
+    | 'plugins.design.ui.newChangesProposedFor'
+    | 'plugins.design.ui.newComponent'
+    | 'plugins.design.ui.newDesign'
+    | 'plugins.design.ui.newDesignSystem'
+    | 'plugins.design.ui.newFolder'
+    | 'plugins.design.ui.newFrame'
+    | 'plugins.design.ui.newLibrary'
+    | 'plugins.design.ui.newOrder'
+    | 'plugins.design.ui.newPage'
+    | 'plugins.design.ui.newSharedFolder'
+    | 'plugins.design.ui.newWork'
+    | 'plugins.design.ui.next'
+    | 'plugins.design.ui.nextScreen'
+    | 'plugins.design.ui.noArtifactsInThisFolder'
+    | 'plugins.design.ui.noChangesToShow'
+    | 'plugins.design.ui.noCommentsYetPressC'
+    | 'plugins.design.ui.noComponentsMatch'
+    | 'plugins.design.ui.noComponentsYet'
+    | 'plugins.design.ui.noConnectedMachineCanRender'
+    | 'plugins.design.ui.noDesignIsCalledTry'
+    | 'plugins.design.ui.noDesignPanelResultIs'
+    | 'plugins.design.ui.noDesignSystemsMatch'
+    | 'plugins.design.ui.noDesignVariantsWereDrawn'
+    | 'plugins.design.ui.noDesignWorkYet'
+    | 'plugins.design.ui.noDesignsInThisCheckout'
+    | 'plugins.design.ui.noDesignsInThisFolder'
+    | 'plugins.design.ui.noEarlierVersionsAreAvailable'
+    | 'plugins.design.ui.noFoldersYet'
+    | 'plugins.design.ui.noFontInTheList'
+    | 'plugins.design.ui.noFontInThisWork'
+    | 'plugins.design.ui.noHereYet'
+    | 'plugins.design.ui.noImage'
+    | 'plugins.design.ui.noImageIsCalledTry'
+    | 'plugins.design.ui.noJudge'
+    | 'plugins.design.ui.noLibraryImagesMatch'
+    | 'plugins.design.ui.noLibraryImagesYet'
+    | 'plugins.design.ui.noMatch'
+    | 'plugins.design.ui.noMatchingDesigns'
+    | 'plugins.design.ui.noMatchingLibraries'
+    | 'plugins.design.ui.noModelsAreSetUp'
+    | 'plugins.design.ui.noModelsAreSetUpFor'
+    | 'plugins.design.ui.noNotes'
+    | 'plugins.design.ui.noPagesMatch'
+    | 'plugins.design.ui.noPartsSelected'
+    | 'plugins.design.ui.noProject'
+    | 'plugins.design.ui.noRegistrySourceListsDesign'
+    | 'plugins.design.ui.noRendererWasAvailableOn'
+    | 'plugins.design.ui.noRendererWasAvailableSo'
+    | 'plugins.design.ui.noResolvedDiscussions'
+    | 'plugins.design.ui.noSessionCanTakeThis'
+    | 'plugins.design.ui.noSharedFoldersYet'
+    | 'plugins.design.ui.noSourceIsOnFor'
+    | 'plugins.design.ui.noTemplatesMatch'
+    | 'plugins.design.ui.noTemplatesYet'
+    | 'plugins.design.ui.noUploadsMatch'
+    | 'plugins.design.ui.noWindowsAreOpenOn'
+    | 'plugins.design.ui.noWorksYet'
+    | 'plugins.design.ui.none'
+    | 'plugins.design.ui.noneOfThese'
+    | 'plugins.design.ui.normal'
+    | 'plugins.design.ui.notChecked'
+    | 'plugins.design.ui.notInThisWork'
+    | 'plugins.design.ui.notLinkedToAProject'
+    | 'plugins.design.ui.notSaved'
+    | 'plugins.design.ui.notSent'
+    | 'plugins.design.ui.notSet'
+    | 'plugins.design.ui.notUsed'
+    | 'plugins.design.ui.notes'
+    | 'plugins.design.ui.nothingChangesUntilYouPress'
+    | 'plugins.design.ui.nothingHereIsCalledTry'
+    | 'plugins.design.ui.nothingInIsCalledTry'
+    | 'plugins.design.ui.nothingInIsCalledTryA'
+    | 'plugins.design.ui.nothingIsSavedUntilYou'
+    | 'plugins.design.ui.nothingIsSavedUntilYouChoose'
+    | 'plugins.design.ui.nothingIsSavedUntilYouSave'
+    | 'plugins.design.ui.nothingOnThisPageYet'
+    | 'plugins.design.ui.nothingWasDrawnUseFewer'
+    | 'plugins.design.ui.nothingWasSavedGoBack'
+    | 'plugins.design.ui.of'
+    | 'plugins.design.ui.of2'
+    | 'plugins.design.ui.ofReady'
+    | 'plugins.design.ui.ofRounds'
+    | 'plugins.design.ui.ofUsed'
+    | 'plugins.design.ui.off'
+    | 'plugins.design.ui.offeredByReferences'
+    | 'plugins.design.ui.offset'
+    | 'plugins.design.ui.on'
+    | 'plugins.design.ui.onAnEarlierVersion'
+    | 'plugins.design.ui.onByDefault'
+    | 'plugins.design.ui.onExtract'
+    | 'plugins.design.ui.onThisHome'
+    | 'plugins.design.ui.oneFrameShownAtDesktop'
+    | 'plugins.design.ui.oneReferenceNeedsYou'
+    | 'plugins.design.ui.oneResponsiveFrameReadyTo'
+    | 'plugins.design.ui.oneSlide'
+    | 'plugins.design.ui.oneSlidePerRow'
+    | 'plugins.design.ui.oneSource'
+    | 'plugins.design.ui.oneTemplateEverySizePick'
+    | 'plugins.design.ui.oneWindowSeeOnly'
+    | 'plugins.design.ui.oneWork'
+    | 'plugins.design.ui.oneWorkPerRow'
+    | 'plugins.design.ui.onlineIconSearchIsOff'
+    | 'plugins.design.ui.onlyPeopleWhoCanEdit'
+    | 'plugins.design.ui.onlyYouSeeHowYou'
+    | 'plugins.design.ui.opacity'
+    | 'plugins.design.ui.opacity2'
+    | 'plugins.design.ui.open'
+    | 'plugins.design.ui.openADesignWorkFrom'
+    | 'plugins.design.ui.openAFrameToInsert'
+    | 'plugins.design.ui.openAProjectCheckoutTo'
+    | 'plugins.design.ui.openASessionToRead'
+    | 'plugins.design.ui.openAgain'
+    | 'plugins.design.ui.openComponentLibraryInStudio'
+    | 'plugins.design.ui.openDesignFromAProject'
+    | 'plugins.design.ui.openDiscussions'
+    | 'plugins.design.ui.openFile'
+    | 'plugins.design.ui.openFile2'
+    | 'plugins.design.ui.openFolder'
+    | 'plugins.design.ui.openInDetails'
+    | 'plugins.design.ui.openInDetails2'
+    | 'plugins.design.ui.openInSocialComposer'
+    | 'plugins.design.ui.openInStudio'
+    | 'plugins.design.ui.openPreview'
+    | 'plugins.design.ui.openSession'
+    | 'plugins.design.ui.openTheSessionComposerTo'
+    | 'plugins.design.ui.openThisFromTheProjects'
+    | 'plugins.design.ui.openThisProjectOnThe'
+    | 'plugins.design.ui.openWindows'
+    | 'plugins.design.ui.openedAsADraftIn'
+    | 'plugins.design.ui.openedForYouToFinish'
+    | 'plugins.design.ui.openedInSideChat'
+    | 'plugins.design.ui.openedInYourBrowser'
+    | 'plugins.design.ui.openingADraft'
+    | 'plugins.design.ui.openingASideChat'
+    | 'plugins.design.ui.openingRepositoryDesign'
+    | 'plugins.design.ui.opensADraftInA'
+    | 'plugins.design.ui.opensADraftInSocial'
+    | 'plugins.design.ui.opensASideChatAbout'
+    | 'plugins.design.ui.opensAsANewCopy'
+    | 'plugins.design.ui.optional'
+    | 'plugins.design.ui.orPickASourceBelow'
+    | 'plugins.design.ui.orange'
+    | 'plugins.design.ui.originalSvg'
+    | 'plugins.design.ui.otherLibrariesCouldNotBe'
+    | 'plugins.design.ui.otherSources'
+    | 'plugins.design.ui.otherStyles'
+    | 'plugins.design.ui.others'
+    | 'plugins.design.ui.outline'
+    | 'plugins.design.ui.overlay'
+    | 'plugins.design.ui.owner'
+    | 'plugins.design.ui.pack'
+    | 'plugins.design.ui.packName'
+    | 'plugins.design.ui.packType'
+    | 'plugins.design.ui.padding'
+    | 'plugins.design.ui.page'
+    | 'plugins.design.ui.page1'
+    | 'plugins.design.ui.page2'
+    | 'plugins.design.ui.page3'
+    | 'plugins.design.ui.pageOrder'
+    | 'plugins.design.ui.pageOrder2'
+    | 'plugins.design.ui.pageType'
+    | 'plugins.design.ui.pageUrl'
+    | 'plugins.design.ui.pages'
+    | 'plugins.design.ui.pages2'
+    | 'plugins.design.ui.pagesLayers'
+    | 'plugins.design.ui.parameterFor'
+    | 'plugins.design.ui.parameterKey'
+    | 'plugins.design.ui.parameters'
+    | 'plugins.design.ui.parametersEveryFormatUpdatesLive'
+    | 'plugins.design.ui.partsOfArrowKeysMove'
+    | 'plugins.design.ui.passed'
+    | 'plugins.design.ui.paste'
+    | 'plugins.design.ui.pasteASupportedLayerHtml'
+    | 'plugins.design.ui.pasteAWebsiteAddressOr'
+    | 'plugins.design.ui.pasteRows'
+    | 'plugins.design.ui.pastedRows'
+    | 'plugins.design.ui.pathRelativeToTheCheckout'
+    | 'plugins.design.ui.pdfIsRenderedOnA'
+    | 'plugins.design.ui.pencil'
+    | 'plugins.design.ui.people'
+    | 'plugins.design.ui.phone'
+    | 'plugins.design.ui.photos'
+    | 'plugins.design.ui.photos2'
+    | 'plugins.design.ui.pickAColourToSee'
+    | 'plugins.design.ui.pickOneDesignSystemTo'
+    | 'plugins.design.ui.pickOneWindowToRead'
+    | 'plugins.design.ui.pickPartsFromAtLeast'
+    | 'plugins.design.ui.pickingAGoogleFamilyAdds'
+    | 'plugins.design.ui.pinToLeftRail'
+    | 'plugins.design.ui.pinToRightRail'
+    | 'plugins.design.ui.placedComponentsStayLinkedTo'
+    | 'plugins.design.ui.placementsInThisDesignAre'
+    | 'plugins.design.ui.play'
+    | 'plugins.design.ui.playTheFlow'
+    | 'plugins.design.ui.pluginRunsOn'
+    | 'plugins.design.ui.pluginRunsOn2'
+    | 'plugins.design.ui.pngJpegWebpGifOr'
+    | 'plugins.design.ui.pngJpegWebpGifOrSvg'
+    | 'plugins.design.ui.pngOnly'
+    | 'plugins.design.ui.pngOrJpegHerePdf'
+    | 'plugins.design.ui.pngOrJpegImages'
+    | 'plugins.design.ui.pngsAndAltTextInto'
+    | 'plugins.design.ui.pngsKeepTheWorksFrame'
+    | 'plugins.design.ui.positionStyleLocked'
+    | 'plugins.design.ui.postComment'
+    | 'plugins.design.ui.preflightResultsAreUnavailable'
+    | 'plugins.design.ui.preparing'
+    | 'plugins.design.ui.preparing2'
+    | 'plugins.design.ui.preparing3'
+    | 'plugins.design.ui.preparingFormats'
+    | 'plugins.design.ui.preparingPngs'
+    | 'plugins.design.ui.preparingSocialAttachments'
+    | 'plugins.design.ui.presets'
+    | 'plugins.design.ui.pressACellToEdit'
+    | 'plugins.design.ui.preview'
+    | 'plugins.design.ui.previewMode'
+    | 'plugins.design.ui.previewNotSaved'
+    | 'plugins.design.ui.previewOn'
+    | 'plugins.design.ui.previewUnavailable'
+    | 'plugins.design.ui.previewingOn'
+    | 'plugins.design.ui.previousExploration'
+    | 'plugins.design.ui.previousFrame'
+    | 'plugins.design.ui.previousLink'
+    | 'plugins.design.ui.previousLinkReviews'
+    | 'plugins.design.ui.previousLinkReviewsCouldNot'
+    | 'plugins.design.ui.previousScreen'
+    | 'plugins.design.ui.primaryOnBackground'
+    | 'plugins.design.ui.productFace'
+    | 'plugins.design.ui.progressiveBlur'
+    | 'plugins.design.ui.progressiveBlurCanvasHandles'
+    | 'plugins.design.ui.progressiveBlurType'
+    | 'plugins.design.ui.project'
+    | 'plugins.design.ui.projectBreakpointsSaved'
+    | 'plugins.design.ui.projectCheckouts'
+    | 'plugins.design.ui.projectFiles'
+    | 'plugins.design.ui.projectLibrary'
+    | 'plugins.design.ui.projectsCouldNotBeListed'
+    | 'plugins.design.ui.proposal'
+    | 'plugins.design.ui.proposal2'
+    | 'plugins.design.ui.proposedAChangeReview'
+    | 'plugins.design.ui.proposedAfterReadingPressA'
+    | 'plugins.design.ui.proposedAfterReadingTapA'
+    | 'plugins.design.ui.publicPreviewRevision'
+    | 'plugins.design.ui.publishFrozenPreview'
+    | 'plugins.design.ui.publishUpdate'
+    | 'plugins.design.ui.quickReactions'
+    | 'plugins.design.ui.radial'
+    | 'plugins.design.ui.radius'
+    | 'plugins.design.ui.range'
+    | 'plugins.design.ui.reReadRepo'
+    | 'plugins.design.ui.reactVueSvelteHtmlSvg'
+    | 'plugins.design.ui.reactions'
+    | 'plugins.design.ui.reactions2'
+    | 'plugins.design.ui.readDesignMd'
+    | 'plugins.design.ui.readInTheManagedBrowser'
+    | 'plugins.design.ui.reading'
+    | 'plugins.design.ui.reading2'
+    | 'plugins.design.ui.readingAvailableModels'
+    | 'plugins.design.ui.readingDesignMd'
+    | 'plugins.design.ui.readingTheSessionsModels'
+    | 'plugins.design.ui.readingYourDesignSystems'
+    | 'plugins.design.ui.readsDesignMdTokensCss'
+    | 'plugins.design.ui.readyInTheComposerSend'
+    | 'plugins.design.ui.recentlyEdited'
+    | 'plugins.design.ui.rectangle'
+    | 'plugins.design.ui.red'
+    | 'plugins.design.ui.redesignALivePage'
+    | 'plugins.design.ui.redesignSource'
+    | 'plugins.design.ui.redo'
+    | 'plugins.design.ui.redoZ'
+    | 'plugins.design.ui.references'
+    | 'plugins.design.ui.referencesEachIsReadOn'
+    | 'plugins.design.ui.refine'
+    | 'plugins.design.ui.refineLatest'
+    | 'plugins.design.ui.refineWithAgent'
+    | 'plugins.design.ui.refineWithThis'
+    | 'plugins.design.ui.refresh'
+    | 'plugins.design.ui.refreshCheckout'
+    | 'plugins.design.ui.refreshFromRepo'
+    | 'plugins.design.ui.refreshTheCheckoutBeforeChanging'
+    | 'plugins.design.ui.refreshing'
+    | 'plugins.design.ui.refreshingCheckout'
+    | 'plugins.design.ui.regenerate'
+    | 'plugins.design.ui.registry'
+    | 'plugins.design.ui.registry2'
+    | 'plugins.design.ui.registry3'
+    | 'plugins.design.ui.registryUrl'
+    | 'plugins.design.ui.releaseMask'
+    | 'plugins.design.ui.remove'
+    | 'plugins.design.ui.remove2'
+    | 'plugins.design.ui.remove3'
+    | 'plugins.design.ui.removeFill'
+    | 'plugins.design.ui.removeFrom'
+    | 'plugins.design.ui.removeReaction'
+    | 'plugins.design.ui.removeStop'
+    | 'plugins.design.ui.removed'
+    | 'plugins.design.ui.removedParameters'
+    | 'plugins.design.ui.removingBackground'
+    | 'plugins.design.ui.removingBackground2'
+    | 'plugins.design.ui.renameOrLinkToA'
+    | 'plugins.design.ui.reopen'
+    | 'plugins.design.ui.reopenDiscussion'
+    | 'plugins.design.ui.replace'
+    | 'plugins.design.ui.replace2'
+    | 'plugins.design.ui.replace3'
+    | 'plugins.design.ui.replaceFile'
+    | 'plugins.design.ui.replaceImage'
+    | 'plugins.design.ui.replaceImageFile'
+    | 'plugins.design.ui.replaceMyChanges'
+    | 'plugins.design.ui.replaceWith'
+    | 'plugins.design.ui.replaced'
+    | 'plugins.design.ui.replacesItEverywhere'
+    | 'plugins.design.ui.replies'
+    | 'plugins.design.ui.replyOrMention'
+    | 'plugins.design.ui.repo'
+    | 'plugins.design.ui.repoDesignMdTokensCss'
+    | 'plugins.design.ui.repoFolder'
+    | 'plugins.design.ui.repositoryCheckout'
+    | 'plugins.design.ui.repositoryDesigns'
+    | 'plugins.design.ui.repositoryDesignsCouldNotBe'
+    | 'plugins.design.ui.repositoryFolderName'
+    | 'plugins.design.ui.requestTweak'
+    | 'plugins.design.ui.required'
+    | 'plugins.design.ui.reset'
+    | 'plugins.design.ui.reset2'
+    | 'plugins.design.ui.resetOverrides'
+    | 'plugins.design.ui.resizePanel'
+    | 'plugins.design.ui.resolve'
+    | 'plugins.design.ui.resolved'
+    | 'plugins.design.ui.responsiveScreen'
+    | 'plugins.design.ui.restoreBackground'
+    | 'plugins.design.ui.restoreTurn'
+    | 'plugins.design.ui.restoreVersion'
+    | 'plugins.design.ui.resultsLandOnTheSessions'
+    | 'plugins.design.ui.retry'
+    | 'plugins.design.ui.retry1FailedRow'
+    | 'plugins.design.ui.retryDiscussions'
+    | 'plugins.design.ui.retryFailedRows'
+    | 'plugins.design.ui.retryRestore'
+    | 'plugins.design.ui.review'
+    | 'plugins.design.ui.reviewTheFlaggedRowsBefore'
+    | 'plugins.design.ui.reviewedBy'
+    | 'plugins.design.ui.revision'
+    | 'plugins.design.ui.revision2'
+    | 'plugins.design.ui.revision3'
+    | 'plugins.design.ui.right'
+    | 'plugins.design.ui.rotate90'
+    | 'plugins.design.ui.rotation'
+    | 'plugins.design.ui.round'
+    | 'plugins.design.ui.round2'
+    | 'plugins.design.ui.round3'
+    | 'plugins.design.ui.roundCaps'
+    | 'plugins.design.ui.roundCouldntBeDrawn'
+    | 'plugins.design.ui.roundCouldntBeReviewed'
+    | 'plugins.design.ui.roundCouldntBeReviewedBy'
+    | 'plugins.design.ui.roundOfImproving'
+    | 'plugins.design.ui.roundOfImprovingWith'
+    | 'plugins.design.ui.rounded'
+    | 'plugins.design.ui.roundsOf'
+    | 'plugins.design.ui.row'
+    | 'plugins.design.ui.row2'
+    | 'plugins.design.ui.row3'
+    | 'plugins.design.ui.rowHasMoreValuesThan'
+    | 'plugins.design.ui.rows'
+    | 'plugins.design.ui.rows2'
+    | 'plugins.design.ui.rowsFromAFile'
+    | 'plugins.design.ui.rowsToPaste'
+    | 'plugins.design.ui.rules'
+    | 'plugins.design.ui.runChecks'
+    | 'plugins.design.ui.runsOn'
+    | 'plugins.design.ui.safeZone'
+    | 'plugins.design.ui.sameStructureDifferentVisualTreatments'
+    | 'plugins.design.ui.sanitizedSvgArtwork'
+    | 'plugins.design.ui.sans'
+    | 'plugins.design.ui.saturation'
+    | 'plugins.design.ui.save'
+    | 'plugins.design.ui.saveACopyToA'
+    | 'plugins.design.ui.saveACopyToARepository'
+    | 'plugins.design.ui.saveAsAssetPack'
+    | 'plugins.design.ui.saveAsImage'
+    | 'plugins.design.ui.saveAssetPack'
+    | 'plugins.design.ui.saveCopy'
+    | 'plugins.design.ui.saveCopyToHappierHome'
+    | 'plugins.design.ui.saveDesignSystem'
+    | 'plugins.design.ui.saveDraft'
+    | 'plugins.design.ui.saveParameter'
+    | 'plugins.design.ui.saveStatus'
+    | 'plugins.design.ui.saveTheCurrentDesignChanges'
+    | 'plugins.design.ui.saveTo'
+    | 'plugins.design.ui.saveTo2'
+    | 'plugins.design.ui.saveTo3'
+    | 'plugins.design.ui.saveToLibrary'
+    | 'plugins.design.ui.saveToLibrary2'
+    | 'plugins.design.ui.saveToYourLibrary'
+    | 'plugins.design.ui.saved'
+    | 'plugins.design.ui.savedAsRevision'
+    | 'plugins.design.ui.savedImage'
+    | 'plugins.design.ui.savedTo'
+    | 'plugins.design.ui.savedToTheCheckout'
+    | 'plugins.design.ui.savedToYourLibrary'
+    | 'plugins.design.ui.saving'
+    | 'plugins.design.ui.savingCopy'
+    | 'plugins.design.ui.savingImage'
+    | 'plugins.design.ui.sayWhatToChange'
+    | 'plugins.design.ui.scale'
+    | 'plugins.design.ui.screen'
+    | 'plugins.design.ui.screenSize'
+    | 'plugins.design.ui.screenSizes'
+    | 'plugins.design.ui.screens'
+    | 'plugins.design.ui.screens2'
+    | 'plugins.design.ui.screenshots'
+    | 'plugins.design.ui.search'
+    | 'plugins.design.ui.searchComponents'
+    | 'plugins.design.ui.searchDesignSystems'
+    | 'plugins.design.ui.searchDesigns'
+    | 'plugins.design.ui.searchFonts'
+    | 'plugins.design.ui.searchFontsOrTypeA'
+    | 'plugins.design.ui.searchLibraries'
+    | 'plugins.design.ui.searchLibraryImages'
+    | 'plugins.design.ui.searchTemplates'
+    | 'plugins.design.ui.searchYourUploads'
+    | 'plugins.design.ui.sections'
+    | 'plugins.design.ui.seesEachRoundRenderedAnd'
+    | 'plugins.design.ui.select'
+    | 'plugins.design.ui.selectALayer'
+    | 'plugins.design.ui.selectALayerAndChoose'
+    | 'plugins.design.ui.selectAPartOfAnother'
+    | 'plugins.design.ui.selectAPartOfAny'
+    | 'plugins.design.ui.selectATextBearingLayer'
+    | 'plugins.design.ui.selectAnImageLayerTo'
+    | 'plugins.design.ui.selectParts'
+    | 'plugins.design.ui.selectRow'
+    | 'plugins.design.ui.selectThisPart'
+    | 'plugins.design.ui.selected'
+    | 'plugins.design.ui.selected2'
+    | 'plugins.design.ui.selectedDesignWork'
+    | 'plugins.design.ui.selection'
+    | 'plugins.design.ui.selectionColors'
+    | 'plugins.design.ui.send'
+    | 'plugins.design.ui.sendThisThreadToThe'
+    | 'plugins.design.ui.sendToSocial'
+    | 'plugins.design.ui.sending'
+    | 'plugins.design.ui.sendingToThisSession'
+    | 'plugins.design.ui.sends'
+    | 'plugins.design.ui.sentToSideChat'
+    | 'plugins.design.ui.sentToYourSession'
+    | 'plugins.design.ui.sepia'
+    | 'plugins.design.ui.serif'
+    | 'plugins.design.ui.serifDisplay'
+    | 'plugins.design.ui.sessions'
+    | 'plugins.design.ui.sessionsInThisProjectDesign'
+    | 'plugins.design.ui.sessionsList'
+    | 'plugins.design.ui.setForThisProjectEveryone'
+    | 'plugins.design.ui.setOnThisWork'
+    | 'plugins.design.ui.severalModelsEachDesignA'
+    | 'plugins.design.ui.shadow'
+    | 'plugins.design.ui.shadow2'
+    | 'plugins.design.ui.shadowType'
+    | 'plugins.design.ui.shadows'
+    | 'plugins.design.ui.shadowsTheVisiblePixelsNot'
+    | 'plugins.design.ui.shape'
+    | 'plugins.design.ui.shapes'
+    | 'plugins.design.ui.share'
+    | 'plugins.design.ui.shareWork'
+    | 'plugins.design.ui.sharedFolders'
+    | 'plugins.design.ui.sharedFoldersCouldNotBe'
+    | 'plugins.design.ui.sharedFoldersCouldNotBeListed'
+    | 'plugins.design.ui.sharedWithTeam'
+    | 'plugins.design.ui.sharingCouldNotBeOpened'
+    | 'plugins.design.ui.show'
+    | 'plugins.design.ui.show2'
+    | 'plugins.design.ui.showAffectedFiles'
+    | 'plugins.design.ui.showDesigns'
+    | 'plugins.design.ui.showInterface'
+    | 'plugins.design.ui.showLayer'
+    | 'plugins.design.ui.showMore'
+    | 'plugins.design.ui.showMoreLibraries'
+    | 'plugins.design.ui.showToGuests'
+    | 'plugins.design.ui.showTokensAs'
+    | 'plugins.design.ui.showWhen'
+    | 'plugins.design.ui.sideBySide'
+    | 'plugins.design.ui.signInToAHome'
+    | 'plugins.design.ui.single'
+    | 'plugins.design.ui.singleOrBulk'
+    | 'plugins.design.ui.size'
+    | 'plugins.design.ui.sizes'
+    | 'plugins.design.ui.sizing'
+    | 'plugins.design.ui.sizingOptions'
+    | 'plugins.design.ui.sketchScreensWithYourAgents'
+    | 'plugins.design.ui.slide'
+    | 'plugins.design.ui.slider'
+    | 'plugins.design.ui.slides'
+    | 'plugins.design.ui.socialDraftFacts'
+    | 'plugins.design.ui.socialFormats'
+    | 'plugins.design.ui.socialFormats2'
+    | 'plugins.design.ui.socialIsUnavailable'
+    | 'plugins.design.ui.soft'
+    | 'plugins.design.ui.softLight'
+    | 'plugins.design.ui.softerCorners'
+    | 'plugins.design.ui.solid'
+    | 'plugins.design.ui.someArtifactsCouldNotBe'
+    | 'plugins.design.ui.someAspectsRead'
+    | 'plugins.design.ui.someCheckoutsCouldNotBe'
+    | 'plugins.design.ui.someEarlierCommentsCantBe'
+    | 'plugins.design.ui.someFilesCouldNotBe'
+    | 'plugins.design.ui.someProjectsAreUnavailable'
+    | 'plugins.design.ui.someone'
+    | 'plugins.design.ui.sortDesigns'
+    | 'plugins.design.ui.soul'
+    | 'plugins.design.ui.source'
+    | 'plugins.design.ui.sourceSession'
+    | 'plugins.design.ui.sources'
+    | 'plugins.design.ui.spacing'
+    | 'plugins.design.ui.spacingScale'
+    | 'plugins.design.ui.specimenBackground'
+    | 'plugins.design.ui.specimenCard'
+    | 'plugins.design.ui.specimenForeground'
+    | 'plugins.design.ui.specimenMode'
+    | 'plugins.design.ui.specimenMuted'
+    | 'plugins.design.ui.specimenOrder'
+    | 'plugins.design.ui.specimenSidebar'
+    | 'plugins.design.ui.specimenSubtle'
+    | 'plugins.design.ui.specimens'
+    | 'plugins.design.ui.speckle'
+    | 'plugins.design.ui.spread'
+    | 'plugins.design.ui.squareCaps'
+    | 'plugins.design.ui.standalonePage'
+    | 'plugins.design.ui.star'
+    | 'plugins.design.ui.start1Round'
+    | 'plugins.design.ui.startADesignPanel'
+    | 'plugins.design.ui.startADesignPanel2'
+    | 'plugins.design.ui.startFrom'
+    | 'plugins.design.ui.startPanel'
+    | 'plugins.design.ui.startRounds'
+    | 'plugins.design.ui.startWithAFrameThen'
+    | 'plugins.design.ui.startedADesignPanel1'
+    | 'plugins.design.ui.startedADesignPanelVariants'
+    | 'plugins.design.ui.startingDesignPanel'
+    | 'plugins.design.ui.starts'
+    | 'plugins.design.ui.state'
+    | 'plugins.design.ui.step'
+    | 'plugins.design.ui.steps'
+    | 'plugins.design.ui.stickers'
+    | 'plugins.design.ui.stickers2'
+    | 'plugins.design.ui.stop'
+    | 'plugins.design.ui.stop2'
+    | 'plugins.design.ui.stopAndClose'
+    | 'plugins.design.ui.stopColour'
+    | 'plugins.design.ui.stopDrawing'
+    | 'plugins.design.ui.stopEsc'
+    | 'plugins.design.ui.stopPosition'
+    | 'plugins.design.ui.stops'
+    | 'plugins.design.ui.storeVersion'
+    | 'plugins.design.ui.stroke'
+    | 'plugins.design.ui.stroke2'
+    | 'plugins.design.ui.strokeStyle'
+    | 'plugins.design.ui.strokeWidth'
+    | 'plugins.design.ui.structureOnly'
+    | 'plugins.design.ui.style'
+    | 'plugins.design.ui.styleLocked'
+    | 'plugins.design.ui.styles'
+    | 'plugins.design.ui.stylesheet'
+    | 'plugins.design.ui.svgFiles'
+    | 'plugins.design.ui.swapBlock'
+    | 'plugins.design.ui.swappedLibraryBlock'
+    | 'plugins.design.ui.swatchesOnePerLine'
+    | 'plugins.design.ui.switch'
+    | 'plugins.design.ui.synthesizingDesignMdLivePreview'
+    | 'plugins.design.ui.systemSpecimens'
+    | 'plugins.design.ui.tablet'
+    | 'plugins.design.ui.technicalDetails'
+    | 'plugins.design.ui.tellTheAgent'
+    | 'plugins.design.ui.tellTheAgentWhatYou'
+    | 'plugins.design.ui.templateImage'
+    | 'plugins.design.ui.templates'
+    | 'plugins.design.ui.templatesInThisProject'
+    | 'plugins.design.ui.text'
+    | 'plugins.design.ui.textEffects'
+    | 'plugins.design.ui.textFill'
+    | 'plugins.design.ui.textOnPrimary'
+    | 'plugins.design.ui.textShadow'
+    | 'plugins.design.ui.textShadow2'
+    | 'plugins.design.ui.textures'
+    | 'plugins.design.ui.thatChangeWasntSavedTry'
+    | 'plugins.design.ui.thatSourceCouldNotBe'
+    | 'plugins.design.ui.theApprovalRequestWasCanceled'
+    | 'plugins.design.ui.theAssetCouldNotBe'
+    | 'plugins.design.ui.theAssetPackCouldNot'
+    | 'plugins.design.ui.theAssetsCouldNotBe'
+    | 'plugins.design.ui.theAssetsCouldNotBeImported'
+    | 'plugins.design.ui.theAssetsCouldNotBePlaced'
+    | 'plugins.design.ui.theAttachedDesignSystemIs'
+    | 'plugins.design.ui.theBlockCouldNotBe'
+    | 'plugins.design.ui.theBreakpointsCouldNotBe'
+    | 'plugins.design.ui.theCantBeCopied'
+    | 'plugins.design.ui.theCheckoutChangedBeforeThis'
+    | 'plugins.design.ui.theCommentCouldNotBe'
+    | 'plugins.design.ui.theCommentWasNotPosted'
+    | 'plugins.design.ui.theComposerChangedTryAdding'
+    | 'plugins.design.ui.theConnectionToDesignClosed'
+    | 'plugins.design.ui.theCopiedLayersUseImages'
+    | 'plugins.design.ui.theCopyCouldNotBe'
+    | 'plugins.design.ui.theCopyCouldNotBeSaved'
+    | 'plugins.design.ui.theCopyIsSavedUnder'
+    | 'plugins.design.ui.theDesignActionCouldNot'
+    | 'plugins.design.ui.theDesignCouldNotBe'
+    | 'plugins.design.ui.theDesignCouldNotBeCreated'
+    | 'plugins.design.ui.theDesignEditCouldNot'
+    | 'plugins.design.ui.theDesignMdCouldNot'
+    | 'plugins.design.ui.theDesignMixOutcomeIs'
+    | 'plugins.design.ui.theDesignPanelActionCould'
+    | 'plugins.design.ui.theDesignPanelCouldNot'
+    | 'plugins.design.ui.theDesignPanelCouldNotBe'
+    | 'plugins.design.ui.theDesignProjectSourceCould'
+    | 'plugins.design.ui.theDesignProposalCouldNot'
+    | 'plugins.design.ui.theDesignReviewCouldNot'
+    | 'plugins.design.ui.theDesignReviewCouldNotRun'
+    | 'plugins.design.ui.theDesignSystemCouldNot'
+    | 'plugins.design.ui.theDesignSystemCouldNotBe'
+    | 'plugins.design.ui.theDesignSystemCouldNotBeOpened'
+    | 'plugins.design.ui.theDesignSystemCouldNotBeSynthesized'
+    | 'plugins.design.ui.theDesignVariantCouldNot'
+    | 'plugins.design.ui.theDiscussionCouldNotBe'
+    | 'plugins.design.ui.theDiscussionCouldNotBeResolved'
+    | 'plugins.design.ui.theDraftOverlapsChangesIn'
+    | 'plugins.design.ui.theEarlierStoreVersionIs'
+    | 'plugins.design.ui.theEditCouldNotBe'
+    | 'plugins.design.ui.theEditIsInvalid'
+    | 'plugins.design.ui.theEditWasNotSaved'
+    | 'plugins.design.ui.theExploreBadgeCouldNot'
+    | 'plugins.design.ui.theExportCouldNotBe'
+    | 'plugins.design.ui.theFeedbackWasNotSent'
+    | 'plugins.design.ui.theFigmaFileCouldNot'
+    | 'plugins.design.ui.theFolderCouldNotBe'
+    | 'plugins.design.ui.theFolderPickerCouldNot'
+    | 'plugins.design.ui.theFoldersArtifactsCouldNot'
+    | 'plugins.design.ui.theFoldersArtifactsCouldNotBe'
+    | 'plugins.design.ui.theFormatToCopyIs'
+    | 'plugins.design.ui.theFormatsCouldNotBe'
+    | 'plugins.design.ui.theFrom'
+    | 'plugins.design.ui.theImageCouldNotBe'
+    | 'plugins.design.ui.theImportedAssetsCouldNot'
+    | 'plugins.design.ui.theImportedDesignWorkCould'
+    | 'plugins.design.ui.theItemCouldNotBe'
+    | 'plugins.design.ui.theJsonCouldNotBe'
+    | 'plugins.design.ui.theLatestDesignCouldNot'
+    | 'plugins.design.ui.theLibraryBlockChangeCould'
+    | 'plugins.design.ui.theLibraryBlockCouldNot'
+    | 'plugins.design.ui.theLibraryBlockCouldNotBe'
+    | 'plugins.design.ui.theLibraryCouldNotBe'
+    | 'plugins.design.ui.theMachinePickerCouldNot'
+    | 'plugins.design.ui.theMarkedImageExceedsYour'
+    | 'plugins.design.ui.theMarkupCouldNotBe'
+    | 'plugins.design.ui.theMediaSourcesCouldNot'
+    | 'plugins.design.ui.theMixCouldNotBe'
+    | 'plugins.design.ui.theMixIsNowRevision'
+    | 'plugins.design.ui.theMixPreviewCouldNot'
+    | 'plugins.design.ui.theMixReviewCouldNot'
+    | 'plugins.design.ui.theMixWasDeclinedYour'
+    | 'plugins.design.ui.theModelsForThisPlacement'
+    | 'plugins.design.ui.theNewDesignCouldNot'
+    | 'plugins.design.ui.theOpenWindowsCouldNot'
+    | 'plugins.design.ui.theOriginalDesignPanelInputs'
+    | 'plugins.design.ui.theOwnerPickerCouldNot'
+    | 'plugins.design.ui.theParameterCouldNotBe'
+    | 'plugins.design.ui.thePngsCouldNotBe'
+    | 'plugins.design.ui.thePreviewFormatIsUnavailable'
+    | 'plugins.design.ui.thePreviousExplorationCouldNot'
+    | 'plugins.design.ui.thePreviousSideChatsCould'
+    | 'plugins.design.ui.theProjectAttachmentIsNo'
+    | 'plugins.design.ui.theProjectCheckoutsCouldNot'
+    | 'plugins.design.ui.theProjectDesignPageCould'
+    | 'plugins.design.ui.theProjectsCouldNotBe'
+    | 'plugins.design.ui.theProjectsDefaultMachineIs'
+    | 'plugins.design.ui.theProposalCouldNotBe'
+    | 'plugins.design.ui.theProposalPreviewIsUnavailable'
+    | 'plugins.design.ui.theProposedDesignSystemCould'
+    | 'plugins.design.ui.theReactionCouldNotBe'
+    | 'plugins.design.ui.theRegistryUrlCouldNot'
+    | 'plugins.design.ui.theRenderedPdfIsUnavailable'
+    | 'plugins.design.ui.theReplyWasNotPosted'
+    | 'plugins.design.ui.theRepoCouldNotBe'
+    | 'plugins.design.ui.theRepoFolderCouldNot'
+    | 'plugins.design.ui.theRepositoryDesignCouldNot'
+    | 'plugins.design.ui.theRequestCouldNotBe'
+    | 'plugins.design.ui.theRequestWasSentBut'
+    | 'plugins.design.ui.theReviewCanStopSooner'
+    | 'plugins.design.ui.theRoundsCouldNotBe'
+    | 'plugins.design.ui.theRunMayStillBe'
+    | 'plugins.design.ui.theRunPlacementCouldNot'
+    | 'plugins.design.ui.theSavedAssetPackCould'
+    | 'plugins.design.ui.theSavedDesignCouldNot'
+    | 'plugins.design.ui.theSavedDesignFrameIs'
+    | 'plugins.design.ui.theSavedDesignSystemAttachment'
+    | 'plugins.design.ui.theSavedDesignVariantsCould'
+    | 'plugins.design.ui.theSavedDesignWorkCould'
+    | 'plugins.design.ui.theSavedFrameIsUnavailable'
+    | 'plugins.design.ui.theSavedImageCouldNot'
+    | 'plugins.design.ui.theSavedImageReceiptIs'
+    | 'plugins.design.ui.theSavedLayerEditCould'
+    | 'plugins.design.ui.theSavedStoreCopyIs'
+    | 'plugins.design.ui.theSavedVariantCouldNot'
+    | 'plugins.design.ui.theSelectedDesignFrameIs'
+    | 'plugins.design.ui.theSelectedFolderHasNo'
+    | 'plugins.design.ui.theSelectedFrameIsMissing'
+    | 'plugins.design.ui.theSelectedFrameIsMissing2'
+    | 'plugins.design.ui.theSelectedFrameIsNo'
+    | 'plugins.design.ui.theSelectedFrameIsUnavailable'
+    | 'plugins.design.ui.theSelectedLayersCouldNot'
+    | 'plugins.design.ui.theSessionComposerCouldNot'
+    | 'plugins.design.ui.theSessionCouldNotBe'
+    | 'plugins.design.ui.theSourceReturnedEvidenceThis'
+    | 'plugins.design.ui.theVariantCouldNotBe'
+    | 'plugins.design.ui.theWholeImageShows'
+    | 'plugins.design.ui.theWorkCouldNotBe'
+    | 'plugins.design.ui.theWorkRevisionIsUnavailable'
+    | 'plugins.design.ui.theWorkflowObservationDoesNot'
+    | 'plugins.design.ui.theWorkflowResultCouldNot'
+    | 'plugins.design.ui.thereAreNoRowsTo'
+    | 'plugins.design.ui.thereAreNoRowsUnder'
+    | 'plugins.design.ui.theseBreakpointsCouldNotBe'
+    | 'plugins.design.ui.theseDesignPartsGoWith'
+    | 'plugins.design.ui.theseLayersCouldNotBe'
+    | 'plugins.design.ui.thesePartsAreTooLarge'
+    | 'plugins.design.ui.theseRowsCouldNotBe'
+    | 'plugins.design.ui.thick'
+    | 'plugins.design.ui.thicker'
+    | 'plugins.design.ui.thin'
+    | 'plugins.design.ui.thinner'
+    | 'plugins.design.ui.thisBackgroundRemovalCannotBe'
+    | 'plugins.design.ui.thisBackgroundRemovalIsNo'
+    | 'plugins.design.ui.thisBlock'
+    | 'plugins.design.ui.thisCheckoutIsReadOnly'
+    | 'plugins.design.ui.thisDesignActionNeedsA'
+    | 'plugins.design.ui.thisDesignArtifactCouldNot'
+    | 'plugins.design.ui.thisDesignChangedSelectThe'
+    | 'plugins.design.ui.thisDesignChangedSinceYou'
+    | 'plugins.design.ui.thisDesignCouldNotBe'
+    | 'plugins.design.ui.thisDesignCouldNotBeDuplicated'
+    | 'plugins.design.ui.thisDesignCouldNotBeReloaded'
+    | 'plugins.design.ui.thisDesignFrameCouldNot'
+    | 'plugins.design.ui.thisDesignIsDrawnApprove'
+    | 'plugins.design.ui.thisDesignIsNext'
+    | 'plugins.design.ui.thisDesignPanelDoesNot'
+    | 'plugins.design.ui.thisDesignPartIsUnavailable'
+    | 'plugins.design.ui.thisDesignPartIsUnavailable2'
+    | 'plugins.design.ui.thisDesignSystemCouldNot'
+    | 'plugins.design.ui.thisDesignVersionIsUnavailable'
+    | 'plugins.design.ui.thisDesignWorkChangedBefore'
+    | 'plugins.design.ui.thisDiscussionCouldNotBe'
+    | 'plugins.design.ui.thisDiscussionCouldNotBeRefreshed'
+    | 'plugins.design.ui.thisDiscussionCouldNotBeWatched'
+    | 'plugins.design.ui.thisDiscussionObservationCouldNot'
+    | 'plugins.design.ui.thisFrame'
+    | 'plugins.design.ui.thisFrameIsNoLonger'
+    | 'plugins.design.ui.thisFrameIsNoLongerIn'
+    | 'plugins.design.ui.thisGradientCannotBePainted'
+    | 'plugins.design.ui.thisItemIsNoLonger'
+    | 'plugins.design.ui.thisLayerHasNoStyles'
+    | 'plugins.design.ui.thisListingCouldNotBe'
+    | 'plugins.design.ui.thisListingHasNoPinned'
+    | 'plugins.design.ui.thisListingIsRestricted'
+    | 'plugins.design.ui.thisParameterKeyIsAlready'
+    | 'plugins.design.ui.thisPlacement'
+    | 'plugins.design.ui.thisPlacementOnlyLibraryUpdates'
+    | 'plugins.design.ui.thisProject'
+    | 'plugins.design.ui.thisProjectChangedReloadThe'
+    | 'plugins.design.ui.thisProjectChangedReviewIts'
+    | 'plugins.design.ui.thisProjectCouldNotBe'
+    | 'plugins.design.ui.thisProjectIsUnavailable'
+    | 'plugins.design.ui.thisProjectsFiles'
+    | 'plugins.design.ui.thisReferenceCannotBeRead'
+    | 'plugins.design.ui.thisReferenceCouldNotBe'
+    | 'plugins.design.ui.thisRegistryCouldNotBe'
+    | 'plugins.design.ui.thisReviewCouldNotBe'
+    | 'plugins.design.ui.thisReviewObservationCouldNot'
+    | 'plugins.design.ui.thisRoundHasNoDraft'
+    | 'plugins.design.ui.thisRoundHasNoDrawn'
+    | 'plugins.design.ui.thisRoundHasNothingSaved'
+    | 'plugins.design.ui.thisRowCannotBeApplied'
+    | 'plugins.design.ui.thisSessionCouldNotAccept'
+    | 'plugins.design.ui.thisSessionIsntOnA'
+    | 'plugins.design.ui.thisSessionsAgent'
+    | 'plugins.design.ui.thisSize'
+    | 'plugins.design.ui.thisSourceOnlySuppliesA'
+    | 'plugins.design.ui.thisStoreListingIsUnavailable'
+    | 'plugins.design.ui.thisStoreUpdateCouldNot'
+    | 'plugins.design.ui.thisUrlDoesNotList'
+    | 'plugins.design.ui.thisVariantBelongsToAnother'
+    | 'plugins.design.ui.thisVersionCouldNotBe'
+    | 'plugins.design.ui.thisVersionCouldNotBeRestored'
+    | 'plugins.design.ui.thisWorkCouldNotBe'
+    | 'plugins.design.ui.thisWorkHasNoFonts'
+    | 'plugins.design.ui.thisWorkHasNoTokens'
+    | 'plugins.design.ui.tint'
+    | 'plugins.design.ui.toKeepOneHereOpen'
+    | 'plugins.design.ui.today'
+    | 'plugins.design.ui.token'
+    | 'plugins.design.ui.token2'
+    | 'plugins.design.ui.tokens'
+    | 'plugins.design.ui.tokens2'
+    | 'plugins.design.ui.tokens3'
+    | 'plugins.design.ui.tokens4'
+    | 'plugins.design.ui.tonalHistogram'
+    | 'plugins.design.ui.top'
+    | 'plugins.design.ui.topCenter'
+    | 'plugins.design.ui.topLeft'
+    | 'plugins.design.ui.topRight'
+    | 'plugins.design.ui.transparentBackground'
+    | 'plugins.design.ui.tryAgain'
+    | 'plugins.design.ui.tryAgain2'
+    | 'plugins.design.ui.twoColumnsShareAName'
+    | 'plugins.design.ui.type'
+    | 'plugins.design.ui.typeAWordToFind'
+    | 'plugins.design.ui.typeBody'
+    | 'plugins.design.ui.typeHeading'
+    | 'plugins.design.ui.typeScale'
+    | 'plugins.design.ui.typeSmall'
+    | 'plugins.design.ui.typeTitle'
+    | 'plugins.design.ui.typography'
+    | 'plugins.design.ui.undo'
+    | 'plugins.design.ui.undoAndRedo'
+    | 'plugins.design.ui.undoEdit'
+    | 'plugins.design.ui.undoZ'
+    | 'plugins.design.ui.unit'
+    | 'plugins.design.ui.unlock'
+    | 'plugins.design.ui.unlock2'
+    | 'plugins.design.ui.unlocked'
+    | 'plugins.design.ui.unpinPanel'
+    | 'plugins.design.ui.unreadableGuestComment'
+    | 'plugins.design.ui.unreadableReply'
+    | 'plugins.design.ui.unsupportedFeaturesWillBeDropped'
+    | 'plugins.design.ui.unsupportedMarkupInThisWork'
+    | 'plugins.design.ui.untitledArtifact'
+    | 'plugins.design.ui.untitledDesign'
+    | 'plugins.design.ui.upTo1Round'
+    | 'plugins.design.ui.upTo1RoundWith'
+    | 'plugins.design.ui.upToRounds'
+    | 'plugins.design.ui.upToRoundsWith'
+    | 'plugins.design.ui.update'
+    | 'plugins.design.ui.update1LibraryBlock'
+    | 'plugins.design.ui.updateAll'
+    | 'plugins.design.ui.updateAvailable'
+    | 'plugins.design.ui.updateAvailable2'
+    | 'plugins.design.ui.updateAvailable3'
+    | 'plugins.design.ui.updateLibraryBlocks'
+    | 'plugins.design.ui.updateOn'
+    | 'plugins.design.ui.updated'
+    | 'plugins.design.ui.updatedComponentIn'
+    | 'plugins.design.ui.updatedLibraryBlocks'
+    | 'plugins.design.ui.updates'
+    | 'plugins.design.ui.updatesComponentIn'
+    | 'plugins.design.ui.updatesFromYourLibraries'
+    | 'plugins.design.ui.uploadAnImage'
+    | 'plugins.design.ui.useAJsonListOf'
+    | 'plugins.design.ui.useAsMask'
+    | 'plugins.design.ui.useExistingLibrary'
+    | 'plugins.design.ui.useRows'
+    | 'plugins.design.ui.variant'
+    | 'plugins.design.ui.variant2'
+    | 'plugins.design.ui.variant3'
+    | 'plugins.design.ui.variants'
+    | 'plugins.design.ui.variation'
+    | 'plugins.design.ui.vector'
+    | 'plugins.design.ui.vectorImage'
+    | 'plugins.design.ui.version'
+    | 'plugins.design.ui.versionHistory'
+    | 'plugins.design.ui.vertical'
+    | 'plugins.design.ui.verticalAutoLayout'
+    | 'plugins.design.ui.verticalStack'
+    | 'plugins.design.ui.videoCover'
+    | 'plugins.design.ui.viewOptions'
+    | 'plugins.design.ui.viewingVersion'
+    | 'plugins.design.ui.viewportName'
+    | 'plugins.design.ui.viewports'
+    | 'plugins.design.ui.viewports2'
+    | 'plugins.design.ui.voice'
+    | 'plugins.design.ui.voiceAndRules'
+    | 'plugins.design.ui.waitingForApproval'
+    | 'plugins.design.ui.waitingForApprovalBeforeIt'
+    | 'plugins.design.ui.waitingInYourSession'
+    | 'plugins.design.ui.waitingInYourSessionIt'
+    | 'plugins.design.ui.waitsForYourChoice'
+    | 'plugins.design.ui.warmer'
+    | 'plugins.design.ui.wasSavedButCouldntBe'
+    | 'plugins.design.ui.waves'
+    | 'plugins.design.ui.website'
+    | 'plugins.design.ui.websiteAddress'
+    | 'plugins.design.ui.weight'
+    | 'plugins.design.ui.whatChangedIn'
+    | 'plugins.design.ui.whatShouldChange'
+    | 'plugins.design.ui.whatShouldTheVariantsTry'
+    | 'plugins.design.ui.white'
+    | 'plugins.design.ui.whitePoint'
+    | 'plugins.design.ui.whoIsHereCouldNot'
+    | 'plugins.design.ui.whoItsFor'
+    | 'plugins.design.ui.whoReacted'
+    | 'plugins.design.ui.wholeWorkAllModes'
+    | 'plugins.design.ui.wide'
+    | 'plugins.design.ui.width'
+    | 'plugins.design.ui.widthInPixels'
+    | 'plugins.design.ui.window'
+    | 'plugins.design.ui.windowSeen'
+    | 'plugins.design.ui.with'
+    | 'plugins.design.ui.work'
+    | 'plugins.design.ui.wrap'
+    | 'plugins.design.ui.you'
+    | 'plugins.design.ui.youCanStillDecideOn'
+    | 'plugins.design.ui.youDoNotHaveEdit'
+    | 'plugins.design.ui.youEditedThisToo'
+    | 'plugins.design.ui.youNeedEditAccessTo'
+    | 'plugins.design.ui.youNoLongerHavePermission'
+    | 'plugins.design.ui.youRefined'
+    | 'plugins.design.ui.youStartedKeepImproving'
+    | 'plugins.design.ui.youStoppedKeepImprovingDuring'
+    | 'plugins.design.ui.yourDesignIsUnchanged'
+    | 'plugins.design.ui.yourDesignPreferencesCouldNot'
+    | 'plugins.design.ui.yourDesignSystemsCouldNot'
+    | 'plugins.design.ui.yourDesignsCouldNotBe'
+    | 'plugins.design.ui.yourDraftIsStillHere'
+    | 'plugins.design.ui.yourEdits'
+    | 'plugins.design.ui.yourEditsAreReplacedBy'
+    | 'plugins.design.ui.yourFolders'
+    | 'plugins.design.ui.yourFoldersChangedReviewThe'
+    | 'plugins.design.ui.yourFoldersCouldNotBe'
+    | 'plugins.design.ui.yourLibrariesCouldNotBe'
+    | 'plugins.design.ui.yourNoteIsKept'
+    | 'plugins.design.ui.yourRefinement'
+    | 'plugins.design.ui.yourRefinementRevision'
+    | 'plugins.design.ui.yourSavedCopy'
+    | 'plugins.design.ui.yourSessionStaysOn'
+    | 'plugins.design.ui.yourTemplates'
+    | 'plugins.design.ui.yourUploads'
+    | 'plugins.design.ui.yours'
+    | 'plugins.design.ui.yours2'
+    | 'plugins.design.ui.yours3'
+    | 'plugins.design.ui.zoom'
+    | 'plugins.design.ui.zoomIn'
+    | 'plugins.design.ui.zoomLevel'
+    | 'plugins.design.ui.zoomLevel2'
+    | 'plugins.design.ui.zoomOut'
     | 'plugins.devcontainer.actions.acquire'
     | 'plugins.devcontainer.actions.bootstrap'
     | 'plugins.devcontainer.actions.check'
@@ -6788,11 +8653,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.competitorKeywordGap'
     | 'plugins.seo.ui.connect'
     | 'plugins.seo.ui.connectBing'
-    | 'plugins.seo.ui.connectBingWebmaster'
-    | 'plugins.seo.ui.connectDataforseo'
     | 'plugins.seo.ui.connectDeploymentsToCrawlAfter'
     | 'plugins.seo.ui.connectDeploymentsToGrowth'
-    | 'plugins.seo.ui.connectSearchConsole'
     | 'plugins.seo.ui.connected'
     | 'plugins.seo.ui.conversionGoalEvent'
     | 'plugins.seo.ui.conversions'
@@ -7217,6 +9079,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.submitChangedPagesFrom'
     | 'plugins.seo.ui.submitChangedPagesFromThe'
     | 'plugins.seo.ui.suggested301Redirects'
+    | 'plugins.seo.ui.syncBingWebmasterNow'
     | 'plugins.seo.ui.syncSearchConsoleDaily'
     | 'plugins.seo.ui.syncSearchConsoleNow'
     | 'plugins.seo.ui.tag'
@@ -9815,8 +11678,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "forgeCi.state.refusedAs.machineLogin",
   "forgeCi.state.retry",
   "forgeCi.state.tryAgain",
-  "github.automation.historyGapReset.confirmation.body",
-  "github.automation.historyGapReset.confirmation.title",
   "machineBoat.presentation.compute",
   "machineBoat.presentation.description",
   "machineBoat.presentation.kind",
@@ -12851,6 +14712,13 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.actions.work.refresh-block.confirm",
   "plugins.design.actions.work.update",
   "plugins.design.actions.work.update.confirm",
+  "plugins.design.owner.all",
+  "plugins.design.owner.filter",
+  "plugins.design.owner.fromTeam",
+  "plugins.design.owner.fromYourTeam",
+  "plugins.design.owner.label",
+  "plugins.design.owner.shared",
+  "plugins.design.owner.yours",
   "plugins.design.panelCard.description",
   "plugins.design.settings.breakpoints",
   "plugins.design.settings.breakpointsDescription",
@@ -12945,6 +14813,1866 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.text.useTheSelectedRevisionForNewSessions",
   "plugins.design.text.why",
   "plugins.design.text.withPartsFrom",
+  "plugins.design.ui.1Change",
+  "plugins.design.ui.1ChangeAccepted",
+  "plugins.design.ui.1ChangeProposed",
+  "plugins.design.ui.1ChangeProposedFor",
+  "plugins.design.ui.1Colour",
+  "plugins.design.ui.1Column",
+  "plugins.design.ui.1DesignCreated",
+  "plugins.design.ui.1EditableParameter",
+  "plugins.design.ui.1Format",
+  "plugins.design.ui.1Frame",
+  "plugins.design.ui.1Image",
+  "plugins.design.ui.1Item",
+  "plugins.design.ui.1LayerChanged",
+  "plugins.design.ui.1LocalChangeKept",
+  "plugins.design.ui.1Mark",
+  "plugins.design.ui.1MoreNote",
+  "plugins.design.ui.1MoreRowNeedsA",
+  "plugins.design.ui.1Note",
+  "plugins.design.ui.1Other",
+  "plugins.design.ui.1Page",
+  "plugins.design.ui.1ParameterEveryFormatUpdates",
+  "plugins.design.ui.1Person",
+  "plugins.design.ui.1PlacementInThisDesign",
+  "plugins.design.ui.1Reaction",
+  "plugins.design.ui.1Reference",
+  "plugins.design.ui.1Reply",
+  "plugins.design.ui.1Row",
+  "plugins.design.ui.1Screen",
+  "plugins.design.ui.1Section",
+  "plugins.design.ui.1Step",
+  "plugins.design.ui.1Token",
+  "plugins.design.ui.1UnsupportedFeatureWillBe",
+  "plugins.design.ui.1Update",
+  "plugins.design.ui.1UpdateFromYourLibraries",
+  "plugins.design.ui.1Variant",
+  "plugins.design.ui.aCsvOrJsonFile",
+  "plugins.design.ui.aDesignSystemTellsEvery",
+  "plugins.design.ui.aFigmaJsonExportAs",
+  "plugins.design.ui.aFigmaJsonExportAsEditable",
+  "plugins.design.ui.aFinishedDesignPanelResult",
+  "plugins.design.ui.aFrameIsDrawnIn",
+  "plugins.design.ui.aFrameIsDrawnOnly",
+  "plugins.design.ui.aNewSessionCouldNot",
+  "plugins.design.ui.aQuotedValueIsNever",
+  "plugins.design.ui.aReadOnlyLinkPinned",
+  "plugins.design.ui.aSavedRoundCouldNot",
+  "plugins.design.ui.aSelectedDesignIsUnavailable",
+  "plugins.design.ui.aStrokeAroundEachGlyph",
+  "plugins.design.ui.aUrlAnImageOr",
+  "plugins.design.ui.aUrlImageOrApp",
+  "plugins.design.ui.aaLarge",
+  "plugins.design.ui.accept",
+  "plugins.design.ui.acceptTheModelLicenseIn",
+  "plugins.design.ui.acceptingSavesRevision",
+  "plugins.design.ui.accountWorks",
+  "plugins.design.ui.actions",
+  "plugins.design.ui.actions2",
+  "plugins.design.ui.actionsFor",
+  "plugins.design.ui.add",
+  "plugins.design.ui.addAComment",
+  "plugins.design.ui.addAFormat",
+  "plugins.design.ui.addASize",
+  "plugins.design.ui.addAWidth",
+  "plugins.design.ui.addAnotherTheyStack",
+  "plugins.design.ui.addDarkMode",
+  "plugins.design.ui.addEffect",
+  "plugins.design.ui.addExpression",
+  "plugins.design.ui.addFrame",
+  "plugins.design.ui.addFromASource",
+  "plugins.design.ui.addFromRegistry",
+  "plugins.design.ui.addMore",
+  "plugins.design.ui.addProperty",
+  "plugins.design.ui.addReaction",
+  "plugins.design.ui.addReaction2",
+  "plugins.design.ui.addRow",
+  "plugins.design.ui.addScreenshotsOrALink",
+  "plugins.design.ui.addSource",
+  "plugins.design.ui.addStop",
+  "plugins.design.ui.addThisPrivateRegistryIn",
+  "plugins.design.ui.addUrl",
+  "plugins.design.ui.addViewport",
+  "plugins.design.ui.added",
+  "plugins.design.ui.added2",
+  "plugins.design.ui.added3",
+  "plugins.design.ui.addedToThisWork",
+  "plugins.design.ui.adding",
+  "plugins.design.ui.addsToPeopleAndAgents",
+  "plugins.design.ui.adjust",
+  "plugins.design.ui.adjustAroundIt",
+  "plugins.design.ui.adjustTheSurroundingLayoutAnd",
+  "plugins.design.ui.adjusted",
+  "plugins.design.ui.after",
+  "plugins.design.ui.agentIsEditing",
+  "plugins.design.ui.align",
+  "plugins.design.ui.alignAndDistribute",
+  "plugins.design.ui.alignBottom",
+  "plugins.design.ui.alignHorizontalCentres",
+  "plugins.design.ui.alignLeft",
+  "plugins.design.ui.alignRight",
+  "plugins.design.ui.alignTop",
+  "plugins.design.ui.alignVerticalCentres",
+  "plugins.design.ui.alignment",
+  "plugins.design.ui.alignsToTheSelectionDistribute",
+  "plugins.design.ui.all",
+  "plugins.design.ui.allDesigns",
+  "plugins.design.ui.allDesigns2",
+  "plugins.design.ui.allFrames",
+  "plugins.design.ui.allSizes",
+  "plugins.design.ui.alpha",
+  "plugins.design.ui.alphaMask",
+  "plugins.design.ui.alreadyMatchesTheRepo",
+  "plugins.design.ui.altText",
+  "plugins.design.ui.altText2",
+  "plugins.design.ui.altTextDraftedFromEach",
+  "plugins.design.ui.always",
+  "plugins.design.ui.alwaysIncludeMyPersonalBreakpoints",
+  "plugins.design.ui.amount",
+  "plugins.design.ui.anAlphaMask",
+  "plugins.design.ui.anEditToTheDesign",
+  "plugins.design.ui.anIndependentSceneOnThis",
+  "plugins.design.ui.and",
+  "plugins.design.ui.andMoreComeFromThe",
+  "plugins.design.ui.angle",
+  "plugins.design.ui.angleDial",
+  "plugins.design.ui.anotherModelThanTheOne",
+  "plugins.design.ui.anyOtherDesignInThis",
+  "plugins.design.ui.anySiteOrPage",
+  "plugins.design.ui.app",
+  "plugins.design.ui.appOnThisMachine",
+  "plugins.design.ui.appOneWindowSeeOnly",
+  "plugins.design.ui.appWindow",
+  "plugins.design.ui.applied",
+  "plugins.design.ui.apply",
+  "plugins.design.ui.applyAltText",
+  "plugins.design.ui.applyAsACopy",
+  "plugins.design.ui.applyThisMixBeforeSending",
+  "plugins.design.ui.applyTo",
+  "plugins.design.ui.applyUpdate",
+  "plugins.design.ui.approaches",
+  "plugins.design.ui.approvalWasDeclined",
+  "plugins.design.ui.approveReadingTheProjectBefore",
+  "plugins.design.ui.approveSavingThisRoundTo",
+  "plugins.design.ui.approveTheCaptureToSave",
+  "plugins.design.ui.approveTheDesignSystemAttachment",
+  "plugins.design.ui.approveTheNewDesignPanel",
+  "plugins.design.ui.approveTheRequestToFinish",
+  "plugins.design.ui.approveTheRequestToFinishAdding",
+  "plugins.design.ui.approveTheRequestToFinishAddingThe",
+  "plugins.design.ui.approveTheRequestToFinishAddingTheBackground",
+  "plugins.design.ui.approveTheRequestToFinishAddingTheBackgroundRemoval",
+  "plugins.design.ui.approveTheRequestToFinishAddingTheDesign",
+  "plugins.design.ui.approveTheRequestToFinishAddingTheDraft",
+  "plugins.design.ui.approveTheRequestToFinishAddingTheEdit",
+  "plugins.design.ui.approveTheRequestToFinishAddingTheFolder",
+  "plugins.design.ui.approveTheRequestToFinishAddingTheFont",
+  "plugins.design.ui.approveTheRequestToFinishAddingTheFormat",
+  "plugins.design.ui.approveTheRequestToFinishAddingTheFrame",
+  "plugins.design.ui.approveTheRequestToFinishAddingTheLayer",
+  "plugins.design.ui.approveTheRequestToFinishAddingTheLibrary",
+  "plugins.design.ui.approveTheRequestToFinishAddingTheLibraryBlock",
+  "plugins.design.ui.approveTheRequestToFinishAddingTheLibraryBlockThe",
+  "plugins.design.ui.approveTheRequestToFinishAddingTheLibraryDetach",
+  "plugins.design.ui.approveTheRequestToFinishAddingTheLibrarySwap",
+  "plugins.design.ui.approveTheRequestToFinishAddingTheLibraryUpdate",
+  "plugins.design.ui.approveTheRequestToFinishAddingTheMode",
+  "plugins.design.ui.approveTheRequestToFinishAddingTheTemplate",
+  "plugins.design.ui.approveTheRequestToFinishAddingTheToken",
+  "plugins.design.ui.approveTheRequestToFinishAddingTheViewport",
+  "plugins.design.ui.approveTheRequestToFinishCreating",
+  "plugins.design.ui.approveTheRequestToFinishCreatingThe",
+  "plugins.design.ui.approveTheRequestToFinishDeciding",
+  "plugins.design.ui.approveTheRequestToFinishDuplicating",
+  "plugins.design.ui.approveTheRequestToFinishImporting",
+  "plugins.design.ui.approveTheRequestToFinishImportingAssets",
+  "plugins.design.ui.approveTheRequestToFinishSaving",
+  "plugins.design.ui.approveTheRequestToFinishSavingThe",
+  "plugins.design.ui.approveTheRequestToFinishSavingTheCopy",
+  "plugins.design.ui.approveTheRequestToFinishSavingThis",
+  "plugins.design.ui.approveTheRequestToFinishThe",
+  "plugins.design.ui.approveTheRequestToFinishUpdating",
+  "plugins.design.ui.approveTheRequestToKeep",
+  "plugins.design.ui.approveTheRequestToPost",
+  "plugins.design.ui.approveTheRequestToPostThis",
+  "plugins.design.ui.approveTheRequestToReopen",
+  "plugins.design.ui.approveTheRequestToResolve",
+  "plugins.design.ui.approveTheRequestToRestore",
+  "plugins.design.ui.approveTheRequestToRestoreThis",
+  "plugins.design.ui.approveTheRequestToStart",
+  "plugins.design.ui.approveTheRequestToStop",
+  "plugins.design.ui.arrow",
+  "plugins.design.ui.arrowKeysMoveBetweenParts",
+  "plugins.design.ui.artifactTransferIsUnavailableOn",
+  "plugins.design.ui.asADetachedRun",
+  "plugins.design.ui.asDrawn",
+  "plugins.design.ui.ask",
+  "plugins.design.ui.askAgentToFillRows",
+  "plugins.design.ui.askAnAgentToAdjust",
+  "plugins.design.ui.askAnAgentToAdjustThe",
+  "plugins.design.ui.askForAnotherChange",
+  "plugins.design.ui.askTheAgentAboutThis",
+  "plugins.design.ui.askTheAgentToAdd",
+  "plugins.design.ui.askTheAgentToAdjust",
+  "plugins.design.ui.askToUpdateIt",
+  "plugins.design.ui.assetRoles",
+  "plugins.design.ui.assets",
+  "plugins.design.ui.attachedExpressions",
+  "plugins.design.ui.attributesChanged",
+  "plugins.design.ui.awaitingAcceptance",
+  "plugins.design.ui.back",
+  "plugins.design.ui.backCouldNotLeaveThis",
+  "plugins.design.ui.backTo",
+  "plugins.design.ui.backToCurrent",
+  "plugins.design.ui.backToDesign",
+  "plugins.design.ui.backToParts",
+  "plugins.design.ui.backToProject",
+  "plugins.design.ui.backToProjectDesign",
+  "plugins.design.ui.backToTemplates",
+  "plugins.design.ui.backgroundGlass",
+  "plugins.design.ui.backgroundRemoved",
+  "plugins.design.ui.badge",
+  "plugins.design.ui.basedOnRevision",
+  "plugins.design.ui.basedOnRevisionTheWork",
+  "plugins.design.ui.before",
+  "plugins.design.ui.bindParameter",
+  "plugins.design.ui.black",
+  "plugins.design.ui.blackPoint",
+  "plugins.design.ui.blank",
+  "plugins.design.ui.blend",
+  "plugins.design.ui.blendMode",
+  "plugins.design.ui.blendModes",
+  "plugins.design.ui.blendPlan",
+  "plugins.design.ui.blendedFrom",
+  "plugins.design.ui.blendedFromReferences",
+  "plugins.design.ui.blendingRepositoryDesignSystem",
+  "plugins.design.ui.block",
+  "plugins.design.ui.blockOrder",
+  "plugins.design.ui.blue",
+  "plugins.design.ui.blur",
+  "plugins.design.ui.blurFadeAngle",
+  "plugins.design.ui.blurType",
+  "plugins.design.ui.border",
+  "plugins.design.ui.bottom",
+  "plugins.design.ui.bottomCenter",
+  "plugins.design.ui.bottomLeft",
+  "plugins.design.ui.bottomRight",
+  "plugins.design.ui.brightness",
+  "plugins.design.ui.brightnessContrastHueAnd6",
+  "plugins.design.ui.bringAProjectsTokensType",
+  "plugins.design.ui.bringWhatYouLoveEach",
+  "plugins.design.ui.bringWhatYouLoveTry",
+  "plugins.design.ui.browseDesignSystems",
+  "plugins.design.ui.bulk",
+  "plugins.design.ui.bulkOutput",
+  "plugins.design.ui.bulkRows",
+  "plugins.design.ui.button",
+  "plugins.design.ui.cancel",
+  "plugins.design.ui.cancelBackgroundRemoval",
+  "plugins.design.ui.cancelReplace",
+  "plugins.design.ui.cantCheckUpdates",
+  "plugins.design.ui.canvas",
+  "plugins.design.ui.canvasTools",
+  "plugins.design.ui.canvasesAndScreensYouMake",
+  "plugins.design.ui.caps",
+  "plugins.design.ui.captureAppWindow",
+  "plugins.design.ui.cards",
+  "plugins.design.ui.case",
+  "plugins.design.ui.cases",
+  "plugins.design.ui.category",
+  "plugins.design.ui.center",
+  "plugins.design.ui.change",
+  "plugins.design.ui.changeParts",
+  "plugins.design.ui.changePlacement",
+  "plugins.design.ui.changed",
+  "plugins.design.ui.changes",
+  "plugins.design.ui.changesAccepted",
+  "plugins.design.ui.changesProposed",
+  "plugins.design.ui.changesProposedFor",
+  "plugins.design.ui.checkAgain",
+  "plugins.design.ui.checkDesignHomeToSee",
+  "plugins.design.ui.checkInboxForTheEarlier",
+  "plugins.design.ui.checkInboxForThePending",
+  "plugins.design.ui.checkInboxForTheRequest",
+  "plugins.design.ui.checkTheParameterKeyLabel",
+  "plugins.design.ui.checkingFrame",
+  "plugins.design.ui.checkout",
+  "plugins.design.ui.checkoutUploadsCouldNotBe",
+  "plugins.design.ui.checksComplete",
+  "plugins.design.ui.choice",
+  "plugins.design.ui.choices",
+  "plugins.design.ui.choicesOnePerLine",
+  "plugins.design.ui.choose",
+  "plugins.design.ui.chooseAConnectedMachineWith",
+  "plugins.design.ui.chooseACsvOrJson",
+  "plugins.design.ui.chooseAFolderNameThat",
+  "plugins.design.ui.chooseALibrary",
+  "plugins.design.ui.chooseAPngJpegWebp",
+  "plugins.design.ui.chooseAPngJpegWebpOr",
+  "plugins.design.ui.chooseARowsFile",
+  "plugins.design.ui.chooseASession",
+  "plugins.design.ui.chooseASessionOnThis",
+  "plugins.design.ui.chooseCheckout",
+  "plugins.design.ui.chooseDesignMd",
+  "plugins.design.ui.chooseFigmaFile",
+  "plugins.design.ui.chooseFile",
+  "plugins.design.ui.chooseFiles",
+  "plugins.design.ui.chooseHowToApplyThe",
+  "plugins.design.ui.chooseImage",
+  "plugins.design.ui.chooseMachine",
+  "plugins.design.ui.chooseProjectCheckout",
+  "plugins.design.ui.chooseSvgFolder",
+  "plugins.design.ui.chooseTheDesignSystemThis",
+  "plugins.design.ui.chooseWhereItRuns",
+  "plugins.design.ui.chooseWhereThisPanelRuns",
+  "plugins.design.ui.chooseWhereToSendIt",
+  "plugins.design.ui.chosen",
+  "plugins.design.ui.chroma",
+  "plugins.design.ui.circle",
+  "plugins.design.ui.clear",
+  "plugins.design.ui.clearAt",
+  "plugins.design.ui.clearSearch",
+  "plugins.design.ui.clearUntil",
+  "plugins.design.ui.clip",
+  "plugins.design.ui.clipMask",
+  "plugins.design.ui.close",
+  "plugins.design.ui.closeFeedback",
+  "plugins.design.ui.closeHistory",
+  "plugins.design.ui.closeInsert",
+  "plugins.design.ui.closeInspector",
+  "plugins.design.ui.closePreview",
+  "plugins.design.ui.closeRefinement",
+  "plugins.design.ui.closeReview",
+  "plugins.design.ui.closeWork",
+  "plugins.design.ui.code",
+  "plugins.design.ui.codeFacts",
+  "plugins.design.ui.codeScope",
+  "plugins.design.ui.collapse",
+  "plugins.design.ui.color",
+  "plugins.design.ui.colorBurn",
+  "plugins.design.ui.colorDodge",
+  "plugins.design.ui.colorGrading",
+  "plugins.design.ui.colorMode",
+  "plugins.design.ui.colors",
+  "plugins.design.ui.colour",
+  "plugins.design.ui.colour2",
+  "plugins.design.ui.colourAndContrast",
+  "plugins.design.ui.colourValue",
+  "plugins.design.ui.colours",
+  "plugins.design.ui.colours2",
+  "plugins.design.ui.columns",
+  "plugins.design.ui.columns2",
+  "plugins.design.ui.columnsParameters",
+  "plugins.design.ui.comeFromTheTemplateFor",
+  "plugins.design.ui.comesFromTheTemplateFor",
+  "plugins.design.ui.comment",
+  "plugins.design.ui.commentByOn",
+  "plugins.design.ui.commentOnDesign",
+  "plugins.design.ui.commentThread",
+  "plugins.design.ui.comments",
+  "plugins.design.ui.commentsOn",
+  "plugins.design.ui.commentsOnTheCloudPreview",
+  "plugins.design.ui.commentsOnThePreviewLink",
+  "plugins.design.ui.commentsOnThePreviewLinkCould",
+  "plugins.design.ui.commit",
+  "plugins.design.ui.compare",
+  "plugins.design.ui.compareBeforeAndAfter",
+  "plugins.design.ui.compareVersions",
+  "plugins.design.ui.component",
+  "plugins.design.ui.componentLibrary",
+  "plugins.design.ui.components",
+  "plugins.design.ui.condensed",
+  "plugins.design.ui.conic",
+  "plugins.design.ui.contain",
+  "plugins.design.ui.continueInNewSessionTo",
+  "plugins.design.ui.continueWithoutIt",
+  "plugins.design.ui.contrast",
+  "plugins.design.ui.contrastAa",
+  "plugins.design.ui.contrastUnavailable",
+  "plugins.design.ui.copiedIntoThisDesignAs",
+  "plugins.design.ui.copiedIntoThisDesignWhen",
+  "plugins.design.ui.copiesTheseExactPartsUses",
+  "plugins.design.ui.copy",
+  "plugins.design.ui.copy2",
+  "plugins.design.ui.copySavedToHappierHome",
+  "plugins.design.ui.copyTo",
+  "plugins.design.ui.copyToHappierHome",
+  "plugins.design.ui.copyWasBlockedSelectThe",
+  "plugins.design.ui.cornerRadius",
+  "plugins.design.ui.corners",
+  "plugins.design.ui.cornersAndBorders",
+  "plugins.design.ui.couldNotBeAdded",
+  "plugins.design.ui.couldNotBeImported",
+  "plugins.design.ui.couldNotBeRead",
+  "plugins.design.ui.couldNotBeRead2",
+  "plugins.design.ui.couldNotBeRead3",
+  "plugins.design.ui.couldNotBeReadAs",
+  "plugins.design.ui.couldNotBeReadAsAn",
+  "plugins.design.ui.couldNotListSessions",
+  "plugins.design.ui.couldNotLoadADesign",
+  "plugins.design.ui.couldNotLoadDesignBreakpoint",
+  "plugins.design.ui.couldNotOpenSideChat",
+  "plugins.design.ui.couldNotOpenSourceControl",
+  "plugins.design.ui.couldNotOpenThisCheckout",
+  "plugins.design.ui.couldNotReadToAttach",
+  "plugins.design.ui.couldNotRefreshTheCheckout",
+  "plugins.design.ui.couldNotRemoveTheImage",
+  "plugins.design.ui.couldNotSaveThisDrawing",
+  "plugins.design.ui.couldNotUndoThisDraft",
+  "plugins.design.ui.couldntBeDrawn",
+  "plugins.design.ui.couldntBeDrawn2",
+  "plugins.design.ui.couldntBeOpened",
+  "plugins.design.ui.couldntBeReviewed",
+  "plugins.design.ui.couldntBeReviewed2",
+  "plugins.design.ui.couldntRead",
+  "plugins.design.ui.couldntReadFor",
+  "plugins.design.ui.couldntSendIt",
+  "plugins.design.ui.cover",
+  "plugins.design.ui.coversTheWholeFrameChange",
+  "plugins.design.ui.create1Design",
+  "plugins.design.ui.create1Slide",
+  "plugins.design.ui.createADesign",
+  "plugins.design.ui.createAFrameToPlace",
+  "plugins.design.ui.createASeparateWorkIn",
+  "plugins.design.ui.createDesign",
+  "plugins.design.ui.createDesigns",
+  "plugins.design.ui.createFolder",
+  "plugins.design.ui.createSlides",
+  "plugins.design.ui.createSlides2",
+  "plugins.design.ui.created",
+  "plugins.design.ui.created2",
+  "plugins.design.ui.creating",
+  "plugins.design.ui.crisp",
+  "plugins.design.ui.crosshatch",
+  "plugins.design.ui.cssCustomProperties",
+  "plugins.design.ui.curatedSystems",
+  "plugins.design.ui.curatedSystemsToPreviewAnd",
+  "plugins.design.ui.currentImage",
+  "plugins.design.ui.currentRevision",
+  "plugins.design.ui.custom",
+  "plugins.design.ui.customSizes",
+  "plugins.design.ui.dark",
+  "plugins.design.ui.darken",
+  "plugins.design.ui.dash",
+  "plugins.design.ui.dashed",
+  "plugins.design.ui.declareParameter",
+  "plugins.design.ui.decline",
+  "plugins.design.ui.defaultBreakpoints",
+  "plugins.design.ui.defaultImage",
+  "plugins.design.ui.defaultMode",
+  "plugins.design.ui.defaultValue",
+  "plugins.design.ui.delete",
+  "plugins.design.ui.delete2",
+  "plugins.design.ui.deleteComment",
+  "plugins.design.ui.deliveredToThisSession",
+  "plugins.design.ui.deliveryCouldNotBeConfirmed",
+  "plugins.design.ui.density",
+  "plugins.design.ui.description",
+  "plugins.design.ui.designCanvas",
+  "plugins.design.ui.designChecks",
+  "plugins.design.ui.designCopy",
+  "plugins.design.ui.designCouldNotBeOpened",
+  "plugins.design.ui.designDiscussionsCouldNotBe",
+  "plugins.design.ui.designIsUnavailable",
+  "plugins.design.ui.designNotesAndTokens",
+  "plugins.design.ui.designPanelStarted",
+  "plugins.design.ui.designReview",
+  "plugins.design.ui.designRightNextToYour",
+  "plugins.design.ui.designSystem",
+  "plugins.design.ui.designSystem2",
+  "plugins.design.ui.designSystems",
+  "plugins.design.ui.designSystemsCouldNotBe",
+  "plugins.design.ui.designVersionHistoryIsUnavailable",
+  "plugins.design.ui.designWork",
+  "plugins.design.ui.designWorkCouldNotBe",
+  "plugins.design.ui.designWorkCouldNotBeCreated",
+  "plugins.design.ui.designWorkCouldNotBeListed",
+  "plugins.design.ui.designWorksAndSystems",
+  "plugins.design.ui.designWorksCouldNotBe",
+  "plugins.design.ui.designWorksCouldNotBeListed",
+  "plugins.design.ui.designs",
+  "plugins.design.ui.designsCreated",
+  "plugins.design.ui.desktop",
+  "plugins.design.ui.detach",
+  "plugins.design.ui.detachedFromLibrary",
+  "plugins.design.ui.diagonal",
+  "plugins.design.ui.didNotAnswer",
+  "plugins.design.ui.didNotAnswer2",
+  "plugins.design.ui.difference",
+  "plugins.design.ui.differentAnswersToTheSame",
+  "plugins.design.ui.directEditsAndAgentProposals",
+  "plugins.design.ui.direction",
+  "plugins.design.ui.discussionResolved",
+  "plugins.design.ui.discussionState",
+  "plugins.design.ui.display",
+  "plugins.design.ui.distributeHorizontally",
+  "plugins.design.ui.distributeVertically",
+  "plugins.design.ui.done",
+  "plugins.design.ui.doneEsc",
+  "plugins.design.ui.dots",
+  "plugins.design.ui.download",
+  "plugins.design.ui.download2",
+  "plugins.design.ui.downloadFiles",
+  "plugins.design.ui.downloadPdf",
+  "plugins.design.ui.downloadPngs",
+  "plugins.design.ui.downloadZip",
+  "plugins.design.ui.downloaded",
+  "plugins.design.ui.downloaded2",
+  "plugins.design.ui.downloaded3",
+  "plugins.design.ui.downloadingBackgroundRemovalModel",
+  "plugins.design.ui.draftRestored",
+  "plugins.design.ui.drawing",
+  "plugins.design.ui.drawing2",
+  "plugins.design.ui.drawingDesignVariants",
+  "plugins.design.ui.drawingStopped",
+  "plugins.design.ui.drawn",
+  "plugins.design.ui.drewThisDesign",
+  "plugins.design.ui.drop",
+  "plugins.design.ui.dropOrPasteImagesAnywhere",
+  "plugins.design.ui.dropOrPasteReferences",
+  "plugins.design.ui.dropOrPasteToAdd",
+  "plugins.design.ui.dropScreenshotsOrPasteA",
+  "plugins.design.ui.dropShadow",
+  "plugins.design.ui.dropped",
+  "plugins.design.ui.duotone",
+  "plugins.design.ui.duplicate",
+  "plugins.design.ui.duplicatedAsCopy",
+  "plugins.design.ui.eachDesignKeepsItsOwn",
+  "plugins.design.ui.eachFileIsReadAt",
+  "plugins.design.ui.eachIsReadOnIts",
+  "plugins.design.ui.eachListingIsReadAt",
+  "plugins.design.ui.eachRoundRedrawsTheBest",
+  "plugins.design.ui.edit",
+  "plugins.design.ui.editAltText",
+  "plugins.design.ui.editCss",
+  "plugins.design.ui.editFilters",
+  "plugins.design.ui.editRow",
+  "plugins.design.ui.editStrippedPreview",
+  "plugins.design.ui.editStrippedPreviewFor",
+  "plugins.design.ui.editWithAnAgent",
+  "plugins.design.ui.editableLayers",
+  "plugins.design.ui.editableParameters",
+  "plugins.design.ui.editableParameters2",
+  "plugins.design.ui.edited",
+  "plugins.design.ui.edited2",
+  "plugins.design.ui.editingAnAffectedFrameMay",
+  "plugins.design.ui.effects",
+  "plugins.design.ui.elementChanged",
+  "plugins.design.ui.elevated",
+  "plugins.design.ui.ellipse",
+  "plugins.design.ui.enterAWebsiteAddressLike",
+  "plugins.design.ui.enterTheUrlOfA",
+  "plugins.design.ui.enterValidDesignCssDeclarations",
+  "plugins.design.ui.esc",
+  "plugins.design.ui.everyAspectRead",
+  "plugins.design.ui.everyColumnNeedsAName",
+  "plugins.design.ui.everyFrameComesInThese",
+  "plugins.design.ui.everyNewSessionInThis",
+  "plugins.design.ui.everyoneWhoCanOpenThis",
+  "plugins.design.ui.everyoneWithThePreviewLink",
+  "plugins.design.ui.exclusion",
+  "plugins.design.ui.expand",
+  "plugins.design.ui.expandCodeInspector",
+  "plugins.design.ui.expandStyleInspector",
+  "plugins.design.ui.explore",
+  "plugins.design.ui.exploreAgain",
+  "plugins.design.ui.exploreIsNoLongerIn",
+  "plugins.design.ui.exploreOtherApproaches",
+  "plugins.design.ui.export",
+  "plugins.design.ui.exportCode",
+  "plugins.design.ui.exportFormat",
+  "plugins.design.ui.exportFormats",
+  "plugins.design.ui.exportPreview",
+  "plugins.design.ui.exportTypes",
+  "plugins.design.ui.exposure",
+  "plugins.design.ui.expression",
+  "plugins.design.ui.expressions",
+  "plugins.design.ui.expressionsAreUnavailableTryAgain",
+  "plugins.design.ui.extract",
+  "plugins.design.ui.extractADesignSystem",
+  "plugins.design.ui.extractBlend",
+  "plugins.design.ui.extractFromRepo",
+  "plugins.design.ui.extractedFrom",
+  "plugins.design.ui.extractedFrom2",
+  "plugins.design.ui.extractingYourDesignSystem",
+  "plugins.design.ui.fadeAngle",
+  "plugins.design.ui.fadeDirection",
+  "plugins.design.ui.fadesInAcrossTheLayer",
+  "plugins.design.ui.fadesToward",
+  "plugins.design.ui.fails",
+  "plugins.design.ui.features",
+  "plugins.design.ui.feedPost",
+  "plugins.design.ui.feedback",
+  "plugins.design.ui.feedbackForTheAgent",
+  "plugins.design.ui.feedbackOn",
+  "plugins.design.ui.feedbackOn2",
+  "plugins.design.ui.files",
+  "plugins.design.ui.filesSkipped",
+  "plugins.design.ui.fill",
+  "plugins.design.ui.fill2",
+  "plugins.design.ui.fillKind",
+  "plugins.design.ui.fillOrDesign",
+  "plugins.design.ui.fillParameters",
+  "plugins.design.ui.fillTheLettersWithA",
+  "plugins.design.ui.filter",
+  "plugins.design.ui.filters",
+  "plugins.design.ui.findALayer",
+  "plugins.design.ui.findPagesFramesAndLayers",
+  "plugins.design.ui.findingSessions",
+  "plugins.design.ui.fit",
+  "plugins.design.ui.fixed",
+  "plugins.design.ui.flipHorizontal",
+  "plugins.design.ui.flipVertical",
+  "plugins.design.ui.flow",
+  "plugins.design.ui.focalPoint",
+  "plugins.design.ui.focalPointAltTextAnd",
+  "plugins.design.ui.folder",
+  "plugins.design.ui.folderArtifacts",
+  "plugins.design.ui.folderSvgs",
+  "plugins.design.ui.folders",
+  "plugins.design.ui.followShape",
+  "plugins.design.ui.followTheResultsInWorkflow",
+  "plugins.design.ui.followingThisDesignPanelRequires",
+  "plugins.design.ui.followingThisDesignPanelWas",
+  "plugins.design.ui.followsShape",
+  "plugins.design.ui.font",
+  "plugins.design.ui.font2",
+  "plugins.design.ui.fonts",
+  "plugins.design.ui.for",
+  "plugins.design.ui.forANewRound",
+  "plugins.design.ui.forkALibrary",
+  "plugins.design.ui.format",
+  "plugins.design.ui.format2",
+  "plugins.design.ui.formatPreviews",
+  "plugins.design.ui.formats",
+  "plugins.design.ui.formats2",
+  "plugins.design.ui.foundIn",
+  "plugins.design.ui.frame",
+  "plugins.design.ui.frame1",
+  "plugins.design.ui.frame2",
+  "plugins.design.ui.frame3",
+  "plugins.design.ui.frameStyles",
+  "plugins.design.ui.frames",
+  "plugins.design.ui.frames2",
+  "plugins.design.ui.frames3",
+  "plugins.design.ui.framesToAttach",
+  "plugins.design.ui.framesToExport",
+  "plugins.design.ui.from",
+  "plugins.design.ui.from2",
+  "plugins.design.ui.fromAFileOrA",
+  "plugins.design.ui.fromAnImageAppWebsite",
+  "plugins.design.ui.fromDesignMd",
+  "plugins.design.ui.fromReferences",
+  "plugins.design.ui.fromTheCommunity",
+  "plugins.design.ui.fromYourDesignSettingsUntil",
+  "plugins.design.ui.fullAt",
+  "plugins.design.ui.fullLock",
+  "plugins.design.ui.fullLockTextAndStyle",
+  "plugins.design.ui.fullScreenCover",
+  "plugins.design.ui.gap",
+  "plugins.design.ui.gifFilesCanBeImported",
+  "plugins.design.ui.gifUnavailable",
+  "plugins.design.ui.giveAgentsInASense",
+  "plugins.design.ui.goesToThisSessionAnd",
+  "plugins.design.ui.googleFontsByName",
+  "plugins.design.ui.gradient",
+  "plugins.design.ui.gradientFade",
+  "plugins.design.ui.gradientMaskCanvasHandles",
+  "plugins.design.ui.gradientText",
+  "plugins.design.ui.grading",
+  "plugins.design.ui.grain",
+  "plugins.design.ui.grayscale",
+  "plugins.design.ui.green",
+  "plugins.design.ui.grid",
+  "plugins.design.ui.guest",
+  "plugins.design.ui.guestUnverified",
+  "plugins.design.ui.guidelines",
+  "plugins.design.ui.hand",
+  "plugins.design.ui.handwriting",
+  "plugins.design.ui.happierMember",
+  "plugins.design.ui.happierPicks",
+  "plugins.design.ui.happierSeesTheOneWindow",
+  "plugins.design.ui.happiersDefaultUntilThisProjectSets",
+  "plugins.design.ui.hardLight",
+  "plugins.design.ui.headlineSubheadLaunchWeekFaster",
+  "plugins.design.ui.height",
+  "plugins.design.ui.hereNow",
+  "plugins.design.ui.hiddenFromGuests",
+  "plugins.design.ui.hideFromGuests",
+  "plugins.design.ui.hideLayer",
+  "plugins.design.ui.hidePanels",
+  "plugins.design.ui.hideUnsetProperties",
+  "plugins.design.ui.highlights",
+  "plugins.design.ui.historicalVersion",
+  "plugins.design.ui.history",
+  "plugins.design.ui.historyCouldNotBeOpened",
+  "plugins.design.ui.home",
+  "plugins.design.ui.horizontal",
+  "plugins.design.ui.horizontalAutoLayout",
+  "plugins.design.ui.howTheNextDesignsShould",
+  "plugins.design.ui.hue",
+  "plugins.design.ui.hug",
+  "plugins.design.ui.iconSet",
+  "plugins.design.ui.icons",
+  "plugins.design.ui.iconsAndShapes",
+  "plugins.design.ui.illustrations",
+  "plugins.design.ui.illustrations2",
+  "plugins.design.ui.image",
+  "plugins.design.ui.image2",
+  "plugins.design.ui.imageChanged",
+  "plugins.design.ui.imageFormat",
+  "plugins.design.ui.imageResolution",
+  "plugins.design.ui.imageSavedToArtifacts",
+  "plugins.design.ui.imageScale",
+  "plugins.design.ui.images",
+  "plugins.design.ui.images1Image",
+  "plugins.design.ui.images2",
+  "plugins.design.ui.imagesInThisExport",
+  "plugins.design.ui.imagesReadyInSocial",
+  "plugins.design.ui.imagesSavedInThisLibrary",
+  "plugins.design.ui.imagesSvgFilesOrFolders",
+  "plugins.design.ui.imagesSvgZipIconifyJson",
+  "plugins.design.ui.import",
+  "plugins.design.ui.importAssets",
+  "plugins.design.ui.importAssets2",
+  "plugins.design.ui.importDesignMd",
+  "plugins.design.ui.importFigma",
+  "plugins.design.ui.importFromFigma",
+  "plugins.design.ui.importIntoWork",
+  "plugins.design.ui.importPreview",
+  "plugins.design.ui.importSvgFolder",
+  "plugins.design.ui.imported1AssetIntoThis",
+  "plugins.design.ui.importedAssets",
+  "plugins.design.ui.importedAssetsIntoThisWork",
+  "plugins.design.ui.importedWithFidelityDifferences",
+  "plugins.design.ui.importing",
+  "plugins.design.ui.importingFigma",
+  "plugins.design.ui.in",
+  "plugins.design.ui.in2",
+  "plugins.design.ui.inEveryFormat",
+  "plugins.design.ui.inRepo",
+  "plugins.design.ui.inRepository",
+  "plugins.design.ui.inRepository2",
+  "plugins.design.ui.inThisDesign",
+  "plugins.design.ui.inThisProject",
+  "plugins.design.ui.inThisSession",
+  "plugins.design.ui.inThisWork",
+  "plugins.design.ui.includingYours",
+  "plugins.design.ui.inherited",
+  "plugins.design.ui.ink",
+  "plugins.design.ui.ink2",
+  "plugins.design.ui.inner",
+  "plugins.design.ui.innerShadow",
+  "plugins.design.ui.insert",
+  "plugins.design.ui.insertAll",
+  "plugins.design.ui.insertCategories",
+  "plugins.design.ui.insertI",
+  "plugins.design.ui.insertImage",
+  "plugins.design.ui.inset",
+  "plugins.design.ui.insetOrEllipse",
+  "plugins.design.ui.insideTheEdge",
+  "plugins.design.ui.inspector",
+  "plugins.design.ui.inspiredBy",
+  "plugins.design.ui.intoOneDesignWithA",
+  "plugins.design.ui.invert",
+  "plugins.design.ui.invitePeopleToViewOr",
+  "plugins.design.ui.isEditing",
+  "plugins.design.ui.isKept",
+  "plugins.design.ui.isLocked",
+  "plugins.design.ui.isNoLongerAvailableHere",
+  "plugins.design.ui.isNotASupportedImage",
+  "plugins.design.ui.issues",
+  "plugins.design.ui.itStartsFromTheLast",
+  "plugins.design.ui.itWasSavedApproveThe",
+  "plugins.design.ui.itWasSavedButNot",
+  "plugins.design.ui.itWasSavedButThe",
+  "plugins.design.ui.items",
+  "plugins.design.ui.judge",
+  "plugins.design.ui.judge2",
+  "plugins.design.ui.judgedRoundsOnAnyModel",
+  "plugins.design.ui.justify",
+  "plugins.design.ui.keepAtLeastOneFormat",
+  "plugins.design.ui.keepImproving",
+  "plugins.design.ui.keepImproving2",
+  "plugins.design.ui.keepImproving3",
+  "plugins.design.ui.keepImprovingCouldNotBe",
+  "plugins.design.ui.keepImprovingFinished",
+  "plugins.design.ui.keepImprovingFinishedAfterOf",
+  "plugins.design.ui.keepImprovingFrom",
+  "plugins.design.ui.keepImprovingFromHere",
+  "plugins.design.ui.keepImprovingStopped",
+  "plugins.design.ui.keepMineAsASeparate",
+  "plugins.design.ui.keepOriginal",
+  "plugins.design.ui.keepUnchanged",
+  "plugins.design.ui.keptUnchanged",
+  "plugins.design.ui.key",
+  "plugins.design.ui.kind",
+  "plugins.design.ui.label",
+  "plugins.design.ui.labelInFill",
+  "plugins.design.ui.landscapePost",
+  "plugins.design.ui.laptop",
+  "plugins.design.ui.layer",
+  "plugins.design.ui.layerBlur",
+  "plugins.design.ui.layerCss",
+  "plugins.design.ui.layerCssProperty",
+  "plugins.design.ui.layerMaskMode",
+  "plugins.design.ui.layerOrder",
+  "plugins.design.ui.layerParameter",
+  "plugins.design.ui.layers",
+  "plugins.design.ui.layers2",
+  "plugins.design.ui.layersChanged",
+  "plugins.design.ui.layersWereImportedBeforeThe",
+  "plugins.design.ui.layout",
+  "plugins.design.ui.leading",
+  "plugins.design.ui.left",
+  "plugins.design.ui.less",
+  "plugins.design.ui.level",
+  "plugins.design.ui.levels",
+  "plugins.design.ui.levelsOrDuotone",
+  "plugins.design.ui.library",
+  "plugins.design.ui.libraryBlock",
+  "plugins.design.ui.libraryContent",
+  "plugins.design.ui.libraryName",
+  "plugins.design.ui.libraryToFork",
+  "plugins.design.ui.libraryUpdateAvailable",
+  "plugins.design.ui.libraryUpdates",
+  "plugins.design.ui.licence",
+  "plugins.design.ui.licence2",
+  "plugins.design.ui.light",
+  "plugins.design.ui.lighten",
+  "plugins.design.ui.lightness",
+  "plugins.design.ui.line",
+  "plugins.design.ui.linear",
+  "plugins.design.ui.lines",
+  "plugins.design.ui.linkADesignSystemTo",
+  "plugins.design.ui.linkCards",
+  "plugins.design.ui.linkedFromTheImageStays",
+  "plugins.design.ui.linkedTo",
+  "plugins.design.ui.linkedToAProject",
+  "plugins.design.ui.list",
+  "plugins.design.ui.loadAgain",
+  "plugins.design.ui.loadGif",
+  "plugins.design.ui.loadMore",
+  "plugins.design.ui.loadMoreComments",
+  "plugins.design.ui.loadOlderLinkReviews",
+  "plugins.design.ui.loadedTheLatestFromThe",
+  "plugins.design.ui.loading",
+  "plugins.design.ui.loading2",
+  "plugins.design.ui.loadingArtifacts",
+  "plugins.design.ui.loadingDesignPanel",
+  "plugins.design.ui.loadingDesignSystem",
+  "plugins.design.ui.loadingDesignSystems",
+  "plugins.design.ui.loadingDesignWork",
+  "plugins.design.ui.loadingDesignWorks",
+  "plugins.design.ui.loadingDiscussions",
+  "plugins.design.ui.loadingPreviousLinkReviews",
+  "plugins.design.ui.loadingProjectCheckouts",
+  "plugins.design.ui.loadingProjects",
+  "plugins.design.ui.loadingRepositoryDesigns",
+  "plugins.design.ui.loadingSharedFolders",
+  "plugins.design.ui.loadingTheDesignSystem",
+  "plugins.design.ui.loadingVersions",
+  "plugins.design.ui.localChangesKept",
+  "plugins.design.ui.localInferenceIsUnavailableOn",
+  "plugins.design.ui.localOverridesReset",
+  "plugins.design.ui.looksAndRulesYourAgents",
+  "plugins.design.ui.luminance",
+  "plugins.design.ui.luminosity",
+  "plugins.design.ui.machine",
+  "plugins.design.ui.madeForThisProjectIn",
+  "plugins.design.ui.makeToken",
+  "plugins.design.ui.managedBrowser",
+  "plugins.design.ui.manualRows",
+  "plugins.design.ui.marketingPage",
+  "plugins.design.ui.marks",
+  "plugins.design.ui.markup",
+  "plugins.design.ui.mask",
+  "plugins.design.ui.maskedBy",
+  "plugins.design.ui.maskedBy2",
+  "plugins.design.ui.maskedByTheLayerAbove",
+  "plugins.design.ui.masks",
+  "plugins.design.ui.matchingTextAndImageValues",
+  "plugins.design.ui.maximum",
+  "plugins.design.ui.medium",
+  "plugins.design.ui.mid",
+  "plugins.design.ui.midPointGamma",
+  "plugins.design.ui.middleCenter",
+  "plugins.design.ui.middleLeft",
+  "plugins.design.ui.middleRight",
+  "plugins.design.ui.minimum",
+  "plugins.design.ui.missing",
+  "plugins.design.ui.missing2",
+  "plugins.design.ui.mix",
+  "plugins.design.ui.mixed",
+  "plugins.design.ui.mobile",
+  "plugins.design.ui.mode",
+  "plugins.design.ui.models",
+  "plugins.design.ui.modelsOn",
+  "plugins.design.ui.modes",
+  "plugins.design.ui.mono",
+  "plugins.design.ui.more",
+  "plugins.design.ui.more2",
+  "plugins.design.ui.moreNotes",
+  "plugins.design.ui.moreReactions",
+  "plugins.design.ui.moreRowsNeedAFix",
+  "plugins.design.ui.moreSpacious",
+  "plugins.design.ui.moreVariants",
+  "plugins.design.ui.moreWorkIsAvailable",
+  "plugins.design.ui.moveDown",
+  "plugins.design.ui.moveUp",
+  "plugins.design.ui.moved",
+  "plugins.design.ui.movedTo",
+  "plugins.design.ui.movedToTopLevel",
+  "plugins.design.ui.multiline",
+  "plugins.design.ui.multiply",
+  "plugins.design.ui.name",
+  "plugins.design.ui.name2",
+  "plugins.design.ui.nameAndProject",
+  "plugins.design.ui.needsYou",
+  "plugins.design.ui.newBatch",
+  "plugins.design.ui.newChangesProposed",
+  "plugins.design.ui.newChangesProposedFor",
+  "plugins.design.ui.newComponent",
+  "plugins.design.ui.newDesign",
+  "plugins.design.ui.newDesignSystem",
+  "plugins.design.ui.newFolder",
+  "plugins.design.ui.newFrame",
+  "plugins.design.ui.newLibrary",
+  "plugins.design.ui.newOrder",
+  "plugins.design.ui.newPage",
+  "plugins.design.ui.newSharedFolder",
+  "plugins.design.ui.newWork",
+  "plugins.design.ui.next",
+  "plugins.design.ui.nextScreen",
+  "plugins.design.ui.noArtifactsInThisFolder",
+  "plugins.design.ui.noChangesToShow",
+  "plugins.design.ui.noCommentsYetPressC",
+  "plugins.design.ui.noComponentsMatch",
+  "plugins.design.ui.noComponentsYet",
+  "plugins.design.ui.noConnectedMachineCanRender",
+  "plugins.design.ui.noDesignIsCalledTry",
+  "plugins.design.ui.noDesignPanelResultIs",
+  "plugins.design.ui.noDesignSystemsMatch",
+  "plugins.design.ui.noDesignVariantsWereDrawn",
+  "plugins.design.ui.noDesignWorkYet",
+  "plugins.design.ui.noDesignsInThisCheckout",
+  "plugins.design.ui.noDesignsInThisFolder",
+  "plugins.design.ui.noEarlierVersionsAreAvailable",
+  "plugins.design.ui.noFoldersYet",
+  "plugins.design.ui.noFontInTheList",
+  "plugins.design.ui.noFontInThisWork",
+  "plugins.design.ui.noHereYet",
+  "plugins.design.ui.noImage",
+  "plugins.design.ui.noImageIsCalledTry",
+  "plugins.design.ui.noJudge",
+  "plugins.design.ui.noLibraryImagesMatch",
+  "plugins.design.ui.noLibraryImagesYet",
+  "plugins.design.ui.noMatch",
+  "plugins.design.ui.noMatchingDesigns",
+  "plugins.design.ui.noMatchingLibraries",
+  "plugins.design.ui.noModelsAreSetUp",
+  "plugins.design.ui.noModelsAreSetUpFor",
+  "plugins.design.ui.noNotes",
+  "plugins.design.ui.noPagesMatch",
+  "plugins.design.ui.noPartsSelected",
+  "plugins.design.ui.noProject",
+  "plugins.design.ui.noRegistrySourceListsDesign",
+  "plugins.design.ui.noRendererWasAvailableOn",
+  "plugins.design.ui.noRendererWasAvailableSo",
+  "plugins.design.ui.noResolvedDiscussions",
+  "plugins.design.ui.noSessionCanTakeThis",
+  "plugins.design.ui.noSharedFoldersYet",
+  "plugins.design.ui.noSourceIsOnFor",
+  "plugins.design.ui.noTemplatesMatch",
+  "plugins.design.ui.noTemplatesYet",
+  "plugins.design.ui.noUploadsMatch",
+  "plugins.design.ui.noWindowsAreOpenOn",
+  "plugins.design.ui.noWorksYet",
+  "plugins.design.ui.none",
+  "plugins.design.ui.noneOfThese",
+  "plugins.design.ui.normal",
+  "plugins.design.ui.notChecked",
+  "plugins.design.ui.notInThisWork",
+  "plugins.design.ui.notLinkedToAProject",
+  "plugins.design.ui.notSaved",
+  "plugins.design.ui.notSent",
+  "plugins.design.ui.notSet",
+  "plugins.design.ui.notUsed",
+  "plugins.design.ui.notes",
+  "plugins.design.ui.nothingChangesUntilYouPress",
+  "plugins.design.ui.nothingHereIsCalledTry",
+  "plugins.design.ui.nothingInIsCalledTry",
+  "plugins.design.ui.nothingInIsCalledTryA",
+  "plugins.design.ui.nothingIsSavedUntilYou",
+  "plugins.design.ui.nothingIsSavedUntilYouChoose",
+  "plugins.design.ui.nothingIsSavedUntilYouSave",
+  "plugins.design.ui.nothingOnThisPageYet",
+  "plugins.design.ui.nothingWasDrawnUseFewer",
+  "plugins.design.ui.nothingWasSavedGoBack",
+  "plugins.design.ui.of",
+  "plugins.design.ui.of2",
+  "plugins.design.ui.ofReady",
+  "plugins.design.ui.ofRounds",
+  "plugins.design.ui.ofUsed",
+  "plugins.design.ui.off",
+  "plugins.design.ui.offeredByReferences",
+  "plugins.design.ui.offset",
+  "plugins.design.ui.on",
+  "plugins.design.ui.onAnEarlierVersion",
+  "plugins.design.ui.onByDefault",
+  "plugins.design.ui.onExtract",
+  "plugins.design.ui.onThisHome",
+  "plugins.design.ui.oneFrameShownAtDesktop",
+  "plugins.design.ui.oneReferenceNeedsYou",
+  "plugins.design.ui.oneResponsiveFrameReadyTo",
+  "plugins.design.ui.oneSlide",
+  "plugins.design.ui.oneSlidePerRow",
+  "plugins.design.ui.oneSource",
+  "plugins.design.ui.oneTemplateEverySizePick",
+  "plugins.design.ui.oneWindowSeeOnly",
+  "plugins.design.ui.oneWork",
+  "plugins.design.ui.oneWorkPerRow",
+  "plugins.design.ui.onlineIconSearchIsOff",
+  "plugins.design.ui.onlyPeopleWhoCanEdit",
+  "plugins.design.ui.onlyYouSeeHowYou",
+  "plugins.design.ui.opacity",
+  "plugins.design.ui.opacity2",
+  "plugins.design.ui.open",
+  "plugins.design.ui.openADesignWorkFrom",
+  "plugins.design.ui.openAFrameToInsert",
+  "plugins.design.ui.openAProjectCheckoutTo",
+  "plugins.design.ui.openASessionToRead",
+  "plugins.design.ui.openAgain",
+  "plugins.design.ui.openComponentLibraryInStudio",
+  "plugins.design.ui.openDesignFromAProject",
+  "plugins.design.ui.openDiscussions",
+  "plugins.design.ui.openFile",
+  "plugins.design.ui.openFile2",
+  "plugins.design.ui.openFolder",
+  "plugins.design.ui.openInDetails",
+  "plugins.design.ui.openInDetails2",
+  "plugins.design.ui.openInSocialComposer",
+  "plugins.design.ui.openInStudio",
+  "plugins.design.ui.openPreview",
+  "plugins.design.ui.openSession",
+  "plugins.design.ui.openTheSessionComposerTo",
+  "plugins.design.ui.openThisFromTheProjects",
+  "plugins.design.ui.openThisProjectOnThe",
+  "plugins.design.ui.openWindows",
+  "plugins.design.ui.openedAsADraftIn",
+  "plugins.design.ui.openedForYouToFinish",
+  "plugins.design.ui.openedInSideChat",
+  "plugins.design.ui.openedInYourBrowser",
+  "plugins.design.ui.openingADraft",
+  "plugins.design.ui.openingASideChat",
+  "plugins.design.ui.openingRepositoryDesign",
+  "plugins.design.ui.opensADraftInA",
+  "plugins.design.ui.opensADraftInSocial",
+  "plugins.design.ui.opensASideChatAbout",
+  "plugins.design.ui.opensAsANewCopy",
+  "plugins.design.ui.optional",
+  "plugins.design.ui.orPickASourceBelow",
+  "plugins.design.ui.orange",
+  "plugins.design.ui.originalSvg",
+  "plugins.design.ui.otherLibrariesCouldNotBe",
+  "plugins.design.ui.otherSources",
+  "plugins.design.ui.otherStyles",
+  "plugins.design.ui.others",
+  "plugins.design.ui.outline",
+  "plugins.design.ui.overlay",
+  "plugins.design.ui.owner",
+  "plugins.design.ui.pack",
+  "plugins.design.ui.packName",
+  "plugins.design.ui.packType",
+  "plugins.design.ui.padding",
+  "plugins.design.ui.page",
+  "plugins.design.ui.page1",
+  "plugins.design.ui.page2",
+  "plugins.design.ui.page3",
+  "plugins.design.ui.pageOrder",
+  "plugins.design.ui.pageOrder2",
+  "plugins.design.ui.pageType",
+  "plugins.design.ui.pageUrl",
+  "plugins.design.ui.pages",
+  "plugins.design.ui.pages2",
+  "plugins.design.ui.pagesLayers",
+  "plugins.design.ui.parameterFor",
+  "plugins.design.ui.parameterKey",
+  "plugins.design.ui.parameters",
+  "plugins.design.ui.parametersEveryFormatUpdatesLive",
+  "plugins.design.ui.partsOfArrowKeysMove",
+  "plugins.design.ui.passed",
+  "plugins.design.ui.paste",
+  "plugins.design.ui.pasteASupportedLayerHtml",
+  "plugins.design.ui.pasteAWebsiteAddressOr",
+  "plugins.design.ui.pasteRows",
+  "plugins.design.ui.pastedRows",
+  "plugins.design.ui.pathRelativeToTheCheckout",
+  "plugins.design.ui.pdfIsRenderedOnA",
+  "plugins.design.ui.pencil",
+  "plugins.design.ui.people",
+  "plugins.design.ui.phone",
+  "plugins.design.ui.photos",
+  "plugins.design.ui.photos2",
+  "plugins.design.ui.pickAColourToSee",
+  "plugins.design.ui.pickOneDesignSystemTo",
+  "plugins.design.ui.pickOneWindowToRead",
+  "plugins.design.ui.pickPartsFromAtLeast",
+  "plugins.design.ui.pickingAGoogleFamilyAdds",
+  "plugins.design.ui.pinToLeftRail",
+  "plugins.design.ui.pinToRightRail",
+  "plugins.design.ui.placedComponentsStayLinkedTo",
+  "plugins.design.ui.placementsInThisDesignAre",
+  "plugins.design.ui.play",
+  "plugins.design.ui.playTheFlow",
+  "plugins.design.ui.pluginRunsOn",
+  "plugins.design.ui.pluginRunsOn2",
+  "plugins.design.ui.pngJpegWebpGifOr",
+  "plugins.design.ui.pngJpegWebpGifOrSvg",
+  "plugins.design.ui.pngOnly",
+  "plugins.design.ui.pngOrJpegHerePdf",
+  "plugins.design.ui.pngOrJpegImages",
+  "plugins.design.ui.pngsAndAltTextInto",
+  "plugins.design.ui.pngsKeepTheWorksFrame",
+  "plugins.design.ui.positionStyleLocked",
+  "plugins.design.ui.postComment",
+  "plugins.design.ui.preflightResultsAreUnavailable",
+  "plugins.design.ui.preparing",
+  "plugins.design.ui.preparing2",
+  "plugins.design.ui.preparing3",
+  "plugins.design.ui.preparingFormats",
+  "plugins.design.ui.preparingPngs",
+  "plugins.design.ui.preparingSocialAttachments",
+  "plugins.design.ui.presets",
+  "plugins.design.ui.pressACellToEdit",
+  "plugins.design.ui.preview",
+  "plugins.design.ui.previewMode",
+  "plugins.design.ui.previewNotSaved",
+  "plugins.design.ui.previewOn",
+  "plugins.design.ui.previewUnavailable",
+  "plugins.design.ui.previewingOn",
+  "plugins.design.ui.previousExploration",
+  "plugins.design.ui.previousFrame",
+  "plugins.design.ui.previousLink",
+  "plugins.design.ui.previousLinkReviews",
+  "plugins.design.ui.previousLinkReviewsCouldNot",
+  "plugins.design.ui.previousScreen",
+  "plugins.design.ui.primaryOnBackground",
+  "plugins.design.ui.productFace",
+  "plugins.design.ui.progressiveBlur",
+  "plugins.design.ui.progressiveBlurCanvasHandles",
+  "plugins.design.ui.progressiveBlurType",
+  "plugins.design.ui.project",
+  "plugins.design.ui.projectBreakpointsSaved",
+  "plugins.design.ui.projectCheckouts",
+  "plugins.design.ui.projectFiles",
+  "plugins.design.ui.projectLibrary",
+  "plugins.design.ui.projectsCouldNotBeListed",
+  "plugins.design.ui.proposal",
+  "plugins.design.ui.proposal2",
+  "plugins.design.ui.proposedAChangeReview",
+  "plugins.design.ui.proposedAfterReadingPressA",
+  "plugins.design.ui.proposedAfterReadingTapA",
+  "plugins.design.ui.publicPreviewRevision",
+  "plugins.design.ui.publishFrozenPreview",
+  "plugins.design.ui.publishUpdate",
+  "plugins.design.ui.quickReactions",
+  "plugins.design.ui.radial",
+  "plugins.design.ui.radius",
+  "plugins.design.ui.range",
+  "plugins.design.ui.reReadRepo",
+  "plugins.design.ui.reactVueSvelteHtmlSvg",
+  "plugins.design.ui.reactions",
+  "plugins.design.ui.reactions2",
+  "plugins.design.ui.readDesignMd",
+  "plugins.design.ui.readInTheManagedBrowser",
+  "plugins.design.ui.reading",
+  "plugins.design.ui.reading2",
+  "plugins.design.ui.readingAvailableModels",
+  "plugins.design.ui.readingDesignMd",
+  "plugins.design.ui.readingTheSessionsModels",
+  "plugins.design.ui.readingYourDesignSystems",
+  "plugins.design.ui.readsDesignMdTokensCss",
+  "plugins.design.ui.readyInTheComposerSend",
+  "plugins.design.ui.recentlyEdited",
+  "plugins.design.ui.rectangle",
+  "plugins.design.ui.red",
+  "plugins.design.ui.redesignALivePage",
+  "plugins.design.ui.redesignSource",
+  "plugins.design.ui.redo",
+  "plugins.design.ui.redoZ",
+  "plugins.design.ui.references",
+  "plugins.design.ui.referencesEachIsReadOn",
+  "plugins.design.ui.refine",
+  "plugins.design.ui.refineLatest",
+  "plugins.design.ui.refineWithAgent",
+  "plugins.design.ui.refineWithThis",
+  "plugins.design.ui.refresh",
+  "plugins.design.ui.refreshCheckout",
+  "plugins.design.ui.refreshFromRepo",
+  "plugins.design.ui.refreshTheCheckoutBeforeChanging",
+  "plugins.design.ui.refreshing",
+  "plugins.design.ui.refreshingCheckout",
+  "plugins.design.ui.regenerate",
+  "plugins.design.ui.registry",
+  "plugins.design.ui.registry2",
+  "plugins.design.ui.registry3",
+  "plugins.design.ui.registryUrl",
+  "plugins.design.ui.releaseMask",
+  "plugins.design.ui.remove",
+  "plugins.design.ui.remove2",
+  "plugins.design.ui.remove3",
+  "plugins.design.ui.removeFill",
+  "plugins.design.ui.removeFrom",
+  "plugins.design.ui.removeReaction",
+  "plugins.design.ui.removeStop",
+  "plugins.design.ui.removed",
+  "plugins.design.ui.removedParameters",
+  "plugins.design.ui.removingBackground",
+  "plugins.design.ui.removingBackground2",
+  "plugins.design.ui.renameOrLinkToA",
+  "plugins.design.ui.reopen",
+  "plugins.design.ui.reopenDiscussion",
+  "plugins.design.ui.replace",
+  "plugins.design.ui.replace2",
+  "plugins.design.ui.replace3",
+  "plugins.design.ui.replaceFile",
+  "plugins.design.ui.replaceImage",
+  "plugins.design.ui.replaceImageFile",
+  "plugins.design.ui.replaceMyChanges",
+  "plugins.design.ui.replaceWith",
+  "plugins.design.ui.replaced",
+  "plugins.design.ui.replacesItEverywhere",
+  "plugins.design.ui.replies",
+  "plugins.design.ui.replyOrMention",
+  "plugins.design.ui.repo",
+  "plugins.design.ui.repoDesignMdTokensCss",
+  "plugins.design.ui.repoFolder",
+  "plugins.design.ui.repositoryCheckout",
+  "plugins.design.ui.repositoryDesigns",
+  "plugins.design.ui.repositoryDesignsCouldNotBe",
+  "plugins.design.ui.repositoryFolderName",
+  "plugins.design.ui.requestTweak",
+  "plugins.design.ui.required",
+  "plugins.design.ui.reset",
+  "plugins.design.ui.reset2",
+  "plugins.design.ui.resetOverrides",
+  "plugins.design.ui.resizePanel",
+  "plugins.design.ui.resolve",
+  "plugins.design.ui.resolved",
+  "plugins.design.ui.responsiveScreen",
+  "plugins.design.ui.restoreBackground",
+  "plugins.design.ui.restoreTurn",
+  "plugins.design.ui.restoreVersion",
+  "plugins.design.ui.resultsLandOnTheSessions",
+  "plugins.design.ui.retry",
+  "plugins.design.ui.retry1FailedRow",
+  "plugins.design.ui.retryDiscussions",
+  "plugins.design.ui.retryFailedRows",
+  "plugins.design.ui.retryRestore",
+  "plugins.design.ui.review",
+  "plugins.design.ui.reviewTheFlaggedRowsBefore",
+  "plugins.design.ui.reviewedBy",
+  "plugins.design.ui.revision",
+  "plugins.design.ui.revision2",
+  "plugins.design.ui.revision3",
+  "plugins.design.ui.right",
+  "plugins.design.ui.rotate90",
+  "plugins.design.ui.rotation",
+  "plugins.design.ui.round",
+  "plugins.design.ui.round2",
+  "plugins.design.ui.round3",
+  "plugins.design.ui.roundCaps",
+  "plugins.design.ui.roundCouldntBeDrawn",
+  "plugins.design.ui.roundCouldntBeReviewed",
+  "plugins.design.ui.roundCouldntBeReviewedBy",
+  "plugins.design.ui.roundOfImproving",
+  "plugins.design.ui.roundOfImprovingWith",
+  "plugins.design.ui.rounded",
+  "plugins.design.ui.roundsOf",
+  "plugins.design.ui.row",
+  "plugins.design.ui.row2",
+  "plugins.design.ui.row3",
+  "plugins.design.ui.rowHasMoreValuesThan",
+  "plugins.design.ui.rows",
+  "plugins.design.ui.rows2",
+  "plugins.design.ui.rowsFromAFile",
+  "plugins.design.ui.rowsToPaste",
+  "plugins.design.ui.rules",
+  "plugins.design.ui.runChecks",
+  "plugins.design.ui.runsOn",
+  "plugins.design.ui.safeZone",
+  "plugins.design.ui.sameStructureDifferentVisualTreatments",
+  "plugins.design.ui.sanitizedSvgArtwork",
+  "plugins.design.ui.sans",
+  "plugins.design.ui.saturation",
+  "plugins.design.ui.save",
+  "plugins.design.ui.saveACopyToA",
+  "plugins.design.ui.saveACopyToARepository",
+  "plugins.design.ui.saveAsAssetPack",
+  "plugins.design.ui.saveAsImage",
+  "plugins.design.ui.saveAssetPack",
+  "plugins.design.ui.saveCopy",
+  "plugins.design.ui.saveCopyToHappierHome",
+  "plugins.design.ui.saveDesignSystem",
+  "plugins.design.ui.saveDraft",
+  "plugins.design.ui.saveParameter",
+  "plugins.design.ui.saveStatus",
+  "plugins.design.ui.saveTheCurrentDesignChanges",
+  "plugins.design.ui.saveTo",
+  "plugins.design.ui.saveTo2",
+  "plugins.design.ui.saveTo3",
+  "plugins.design.ui.saveToLibrary",
+  "plugins.design.ui.saveToLibrary2",
+  "plugins.design.ui.saveToYourLibrary",
+  "plugins.design.ui.saved",
+  "plugins.design.ui.savedAsRevision",
+  "plugins.design.ui.savedImage",
+  "plugins.design.ui.savedTo",
+  "plugins.design.ui.savedToTheCheckout",
+  "plugins.design.ui.savedToYourLibrary",
+  "plugins.design.ui.saving",
+  "plugins.design.ui.savingCopy",
+  "plugins.design.ui.savingImage",
+  "plugins.design.ui.sayWhatToChange",
+  "plugins.design.ui.scale",
+  "plugins.design.ui.screen",
+  "plugins.design.ui.screenSize",
+  "plugins.design.ui.screenSizes",
+  "plugins.design.ui.screens",
+  "plugins.design.ui.screens2",
+  "plugins.design.ui.screenshots",
+  "plugins.design.ui.search",
+  "plugins.design.ui.searchComponents",
+  "plugins.design.ui.searchDesignSystems",
+  "plugins.design.ui.searchDesigns",
+  "plugins.design.ui.searchFonts",
+  "plugins.design.ui.searchFontsOrTypeA",
+  "plugins.design.ui.searchLibraries",
+  "plugins.design.ui.searchLibraryImages",
+  "plugins.design.ui.searchTemplates",
+  "plugins.design.ui.searchYourUploads",
+  "plugins.design.ui.sections",
+  "plugins.design.ui.seesEachRoundRenderedAnd",
+  "plugins.design.ui.select",
+  "plugins.design.ui.selectALayer",
+  "plugins.design.ui.selectALayerAndChoose",
+  "plugins.design.ui.selectAPartOfAnother",
+  "plugins.design.ui.selectAPartOfAny",
+  "plugins.design.ui.selectATextBearingLayer",
+  "plugins.design.ui.selectAnImageLayerTo",
+  "plugins.design.ui.selectParts",
+  "plugins.design.ui.selectRow",
+  "plugins.design.ui.selectThisPart",
+  "plugins.design.ui.selected",
+  "plugins.design.ui.selected2",
+  "plugins.design.ui.selectedDesignWork",
+  "plugins.design.ui.selection",
+  "plugins.design.ui.selectionColors",
+  "plugins.design.ui.send",
+  "plugins.design.ui.sendThisThreadToThe",
+  "plugins.design.ui.sendToSocial",
+  "plugins.design.ui.sending",
+  "plugins.design.ui.sendingToThisSession",
+  "plugins.design.ui.sends",
+  "plugins.design.ui.sentToSideChat",
+  "plugins.design.ui.sentToYourSession",
+  "plugins.design.ui.sepia",
+  "plugins.design.ui.serif",
+  "plugins.design.ui.serifDisplay",
+  "plugins.design.ui.sessions",
+  "plugins.design.ui.sessionsInThisProjectDesign",
+  "plugins.design.ui.sessionsList",
+  "plugins.design.ui.setForThisProjectEveryone",
+  "plugins.design.ui.setOnThisWork",
+  "plugins.design.ui.severalModelsEachDesignA",
+  "plugins.design.ui.shadow",
+  "plugins.design.ui.shadow2",
+  "plugins.design.ui.shadowType",
+  "plugins.design.ui.shadows",
+  "plugins.design.ui.shadowsTheVisiblePixelsNot",
+  "plugins.design.ui.shape",
+  "plugins.design.ui.shapes",
+  "plugins.design.ui.share",
+  "plugins.design.ui.shareWork",
+  "plugins.design.ui.sharedFolders",
+  "plugins.design.ui.sharedFoldersCouldNotBe",
+  "plugins.design.ui.sharedFoldersCouldNotBeListed",
+  "plugins.design.ui.sharedWithTeam",
+  "plugins.design.ui.sharingCouldNotBeOpened",
+  "plugins.design.ui.show",
+  "plugins.design.ui.show2",
+  "plugins.design.ui.showAffectedFiles",
+  "plugins.design.ui.showDesigns",
+  "plugins.design.ui.showInterface",
+  "plugins.design.ui.showLayer",
+  "plugins.design.ui.showMore",
+  "plugins.design.ui.showMoreLibraries",
+  "plugins.design.ui.showToGuests",
+  "plugins.design.ui.showTokensAs",
+  "plugins.design.ui.showWhen",
+  "plugins.design.ui.sideBySide",
+  "plugins.design.ui.signInToAHome",
+  "plugins.design.ui.single",
+  "plugins.design.ui.singleOrBulk",
+  "plugins.design.ui.size",
+  "plugins.design.ui.sizes",
+  "plugins.design.ui.sizing",
+  "plugins.design.ui.sizingOptions",
+  "plugins.design.ui.sketchScreensWithYourAgents",
+  "plugins.design.ui.slide",
+  "plugins.design.ui.slider",
+  "plugins.design.ui.slides",
+  "plugins.design.ui.socialDraftFacts",
+  "plugins.design.ui.socialFormats",
+  "plugins.design.ui.socialFormats2",
+  "plugins.design.ui.socialIsUnavailable",
+  "plugins.design.ui.soft",
+  "plugins.design.ui.softLight",
+  "plugins.design.ui.softerCorners",
+  "plugins.design.ui.solid",
+  "plugins.design.ui.someArtifactsCouldNotBe",
+  "plugins.design.ui.someAspectsRead",
+  "plugins.design.ui.someCheckoutsCouldNotBe",
+  "plugins.design.ui.someEarlierCommentsCantBe",
+  "plugins.design.ui.someFilesCouldNotBe",
+  "plugins.design.ui.someProjectsAreUnavailable",
+  "plugins.design.ui.someone",
+  "plugins.design.ui.sortDesigns",
+  "plugins.design.ui.soul",
+  "plugins.design.ui.source",
+  "plugins.design.ui.sourceSession",
+  "plugins.design.ui.sources",
+  "plugins.design.ui.spacing",
+  "plugins.design.ui.spacingScale",
+  "plugins.design.ui.specimenBackground",
+  "plugins.design.ui.specimenCard",
+  "plugins.design.ui.specimenForeground",
+  "plugins.design.ui.specimenMode",
+  "plugins.design.ui.specimenMuted",
+  "plugins.design.ui.specimenOrder",
+  "plugins.design.ui.specimenSidebar",
+  "plugins.design.ui.specimenSubtle",
+  "plugins.design.ui.specimens",
+  "plugins.design.ui.speckle",
+  "plugins.design.ui.spread",
+  "plugins.design.ui.squareCaps",
+  "plugins.design.ui.standalonePage",
+  "plugins.design.ui.star",
+  "plugins.design.ui.start1Round",
+  "plugins.design.ui.startADesignPanel",
+  "plugins.design.ui.startADesignPanel2",
+  "plugins.design.ui.startFrom",
+  "plugins.design.ui.startPanel",
+  "plugins.design.ui.startRounds",
+  "plugins.design.ui.startWithAFrameThen",
+  "plugins.design.ui.startedADesignPanel1",
+  "plugins.design.ui.startedADesignPanelVariants",
+  "plugins.design.ui.startingDesignPanel",
+  "plugins.design.ui.starts",
+  "plugins.design.ui.state",
+  "plugins.design.ui.step",
+  "plugins.design.ui.steps",
+  "plugins.design.ui.stickers",
+  "plugins.design.ui.stickers2",
+  "plugins.design.ui.stop",
+  "plugins.design.ui.stop2",
+  "plugins.design.ui.stopAndClose",
+  "plugins.design.ui.stopColour",
+  "plugins.design.ui.stopDrawing",
+  "plugins.design.ui.stopEsc",
+  "plugins.design.ui.stopPosition",
+  "plugins.design.ui.stops",
+  "plugins.design.ui.storeVersion",
+  "plugins.design.ui.stroke",
+  "plugins.design.ui.stroke2",
+  "plugins.design.ui.strokeStyle",
+  "plugins.design.ui.strokeWidth",
+  "plugins.design.ui.structureOnly",
+  "plugins.design.ui.style",
+  "plugins.design.ui.styleLocked",
+  "plugins.design.ui.styles",
+  "plugins.design.ui.stylesheet",
+  "plugins.design.ui.svgFiles",
+  "plugins.design.ui.swapBlock",
+  "plugins.design.ui.swappedLibraryBlock",
+  "plugins.design.ui.swatchesOnePerLine",
+  "plugins.design.ui.switch",
+  "plugins.design.ui.synthesizingDesignMdLivePreview",
+  "plugins.design.ui.systemSpecimens",
+  "plugins.design.ui.tablet",
+  "plugins.design.ui.technicalDetails",
+  "plugins.design.ui.tellTheAgent",
+  "plugins.design.ui.tellTheAgentWhatYou",
+  "plugins.design.ui.templateImage",
+  "plugins.design.ui.templates",
+  "plugins.design.ui.templatesInThisProject",
+  "plugins.design.ui.text",
+  "plugins.design.ui.textEffects",
+  "plugins.design.ui.textFill",
+  "plugins.design.ui.textOnPrimary",
+  "plugins.design.ui.textShadow",
+  "plugins.design.ui.textShadow2",
+  "plugins.design.ui.textures",
+  "plugins.design.ui.thatChangeWasntSavedTry",
+  "plugins.design.ui.thatSourceCouldNotBe",
+  "plugins.design.ui.theApprovalRequestWasCanceled",
+  "plugins.design.ui.theAssetCouldNotBe",
+  "plugins.design.ui.theAssetPackCouldNot",
+  "plugins.design.ui.theAssetsCouldNotBe",
+  "plugins.design.ui.theAssetsCouldNotBeImported",
+  "plugins.design.ui.theAssetsCouldNotBePlaced",
+  "plugins.design.ui.theAttachedDesignSystemIs",
+  "plugins.design.ui.theBlockCouldNotBe",
+  "plugins.design.ui.theBreakpointsCouldNotBe",
+  "plugins.design.ui.theCantBeCopied",
+  "plugins.design.ui.theCheckoutChangedBeforeThis",
+  "plugins.design.ui.theCommentCouldNotBe",
+  "plugins.design.ui.theCommentWasNotPosted",
+  "plugins.design.ui.theComposerChangedTryAdding",
+  "plugins.design.ui.theConnectionToDesignClosed",
+  "plugins.design.ui.theCopiedLayersUseImages",
+  "plugins.design.ui.theCopyCouldNotBe",
+  "plugins.design.ui.theCopyCouldNotBeSaved",
+  "plugins.design.ui.theCopyIsSavedUnder",
+  "plugins.design.ui.theDesignActionCouldNot",
+  "plugins.design.ui.theDesignCouldNotBe",
+  "plugins.design.ui.theDesignCouldNotBeCreated",
+  "plugins.design.ui.theDesignEditCouldNot",
+  "plugins.design.ui.theDesignMdCouldNot",
+  "plugins.design.ui.theDesignMixOutcomeIs",
+  "plugins.design.ui.theDesignPanelActionCould",
+  "plugins.design.ui.theDesignPanelCouldNot",
+  "plugins.design.ui.theDesignPanelCouldNotBe",
+  "plugins.design.ui.theDesignProjectSourceCould",
+  "plugins.design.ui.theDesignProposalCouldNot",
+  "plugins.design.ui.theDesignReviewCouldNot",
+  "plugins.design.ui.theDesignReviewCouldNotRun",
+  "plugins.design.ui.theDesignSystemCouldNot",
+  "plugins.design.ui.theDesignSystemCouldNotBe",
+  "plugins.design.ui.theDesignSystemCouldNotBeOpened",
+  "plugins.design.ui.theDesignSystemCouldNotBeSynthesized",
+  "plugins.design.ui.theDesignVariantCouldNot",
+  "plugins.design.ui.theDiscussionCouldNotBe",
+  "plugins.design.ui.theDiscussionCouldNotBeResolved",
+  "plugins.design.ui.theDraftOverlapsChangesIn",
+  "plugins.design.ui.theEarlierStoreVersionIs",
+  "plugins.design.ui.theEditCouldNotBe",
+  "plugins.design.ui.theEditIsInvalid",
+  "plugins.design.ui.theEditWasNotSaved",
+  "plugins.design.ui.theExploreBadgeCouldNot",
+  "plugins.design.ui.theExportCouldNotBe",
+  "plugins.design.ui.theFeedbackWasNotSent",
+  "plugins.design.ui.theFigmaFileCouldNot",
+  "plugins.design.ui.theFolderCouldNotBe",
+  "plugins.design.ui.theFolderPickerCouldNot",
+  "plugins.design.ui.theFoldersArtifactsCouldNot",
+  "plugins.design.ui.theFoldersArtifactsCouldNotBe",
+  "plugins.design.ui.theFormatToCopyIs",
+  "plugins.design.ui.theFormatsCouldNotBe",
+  "plugins.design.ui.theFrom",
+  "plugins.design.ui.theImageCouldNotBe",
+  "plugins.design.ui.theImportedAssetsCouldNot",
+  "plugins.design.ui.theImportedDesignWorkCould",
+  "plugins.design.ui.theItemCouldNotBe",
+  "plugins.design.ui.theJsonCouldNotBe",
+  "plugins.design.ui.theLatestDesignCouldNot",
+  "plugins.design.ui.theLibraryBlockChangeCould",
+  "plugins.design.ui.theLibraryBlockCouldNot",
+  "plugins.design.ui.theLibraryBlockCouldNotBe",
+  "plugins.design.ui.theLibraryCouldNotBe",
+  "plugins.design.ui.theMachinePickerCouldNot",
+  "plugins.design.ui.theMarkedImageExceedsYour",
+  "plugins.design.ui.theMarkupCouldNotBe",
+  "plugins.design.ui.theMediaSourcesCouldNot",
+  "plugins.design.ui.theMixCouldNotBe",
+  "plugins.design.ui.theMixIsNowRevision",
+  "plugins.design.ui.theMixPreviewCouldNot",
+  "plugins.design.ui.theMixReviewCouldNot",
+  "plugins.design.ui.theMixWasDeclinedYour",
+  "plugins.design.ui.theModelsForThisPlacement",
+  "plugins.design.ui.theNewDesignCouldNot",
+  "plugins.design.ui.theOpenWindowsCouldNot",
+  "plugins.design.ui.theOriginalDesignPanelInputs",
+  "plugins.design.ui.theOwnerPickerCouldNot",
+  "plugins.design.ui.theParameterCouldNotBe",
+  "plugins.design.ui.thePngsCouldNotBe",
+  "plugins.design.ui.thePreviewFormatIsUnavailable",
+  "plugins.design.ui.thePreviousExplorationCouldNot",
+  "plugins.design.ui.thePreviousSideChatsCould",
+  "plugins.design.ui.theProjectAttachmentIsNo",
+  "plugins.design.ui.theProjectCheckoutsCouldNot",
+  "plugins.design.ui.theProjectDesignPageCould",
+  "plugins.design.ui.theProjectsCouldNotBe",
+  "plugins.design.ui.theProjectsDefaultMachineIs",
+  "plugins.design.ui.theProposalCouldNotBe",
+  "plugins.design.ui.theProposalPreviewIsUnavailable",
+  "plugins.design.ui.theProposedDesignSystemCould",
+  "plugins.design.ui.theReactionCouldNotBe",
+  "plugins.design.ui.theRegistryUrlCouldNot",
+  "plugins.design.ui.theRenderedPdfIsUnavailable",
+  "plugins.design.ui.theReplyWasNotPosted",
+  "plugins.design.ui.theRepoCouldNotBe",
+  "plugins.design.ui.theRepoFolderCouldNot",
+  "plugins.design.ui.theRepositoryDesignCouldNot",
+  "plugins.design.ui.theRequestCouldNotBe",
+  "plugins.design.ui.theRequestWasSentBut",
+  "plugins.design.ui.theReviewCanStopSooner",
+  "plugins.design.ui.theRoundsCouldNotBe",
+  "plugins.design.ui.theRunMayStillBe",
+  "plugins.design.ui.theRunPlacementCouldNot",
+  "plugins.design.ui.theSavedAssetPackCould",
+  "plugins.design.ui.theSavedDesignCouldNot",
+  "plugins.design.ui.theSavedDesignFrameIs",
+  "plugins.design.ui.theSavedDesignSystemAttachment",
+  "plugins.design.ui.theSavedDesignVariantsCould",
+  "plugins.design.ui.theSavedDesignWorkCould",
+  "plugins.design.ui.theSavedFrameIsUnavailable",
+  "plugins.design.ui.theSavedImageCouldNot",
+  "plugins.design.ui.theSavedImageReceiptIs",
+  "plugins.design.ui.theSavedLayerEditCould",
+  "plugins.design.ui.theSavedStoreCopyIs",
+  "plugins.design.ui.theSavedVariantCouldNot",
+  "plugins.design.ui.theSelectedDesignFrameIs",
+  "plugins.design.ui.theSelectedFolderHasNo",
+  "plugins.design.ui.theSelectedFrameIsMissing",
+  "plugins.design.ui.theSelectedFrameIsMissing2",
+  "plugins.design.ui.theSelectedFrameIsNo",
+  "plugins.design.ui.theSelectedFrameIsUnavailable",
+  "plugins.design.ui.theSelectedLayersCouldNot",
+  "plugins.design.ui.theSessionComposerCouldNot",
+  "plugins.design.ui.theSessionCouldNotBe",
+  "plugins.design.ui.theSourceReturnedEvidenceThis",
+  "plugins.design.ui.theVariantCouldNotBe",
+  "plugins.design.ui.theWholeImageShows",
+  "plugins.design.ui.theWorkCouldNotBe",
+  "plugins.design.ui.theWorkRevisionIsUnavailable",
+  "plugins.design.ui.theWorkflowObservationDoesNot",
+  "plugins.design.ui.theWorkflowResultCouldNot",
+  "plugins.design.ui.thereAreNoRowsTo",
+  "plugins.design.ui.thereAreNoRowsUnder",
+  "plugins.design.ui.theseBreakpointsCouldNotBe",
+  "plugins.design.ui.theseDesignPartsGoWith",
+  "plugins.design.ui.theseLayersCouldNotBe",
+  "plugins.design.ui.thesePartsAreTooLarge",
+  "plugins.design.ui.theseRowsCouldNotBe",
+  "plugins.design.ui.thick",
+  "plugins.design.ui.thicker",
+  "plugins.design.ui.thin",
+  "plugins.design.ui.thinner",
+  "plugins.design.ui.thisBackgroundRemovalCannotBe",
+  "plugins.design.ui.thisBackgroundRemovalIsNo",
+  "plugins.design.ui.thisBlock",
+  "plugins.design.ui.thisCheckoutIsReadOnly",
+  "plugins.design.ui.thisDesignActionNeedsA",
+  "plugins.design.ui.thisDesignArtifactCouldNot",
+  "plugins.design.ui.thisDesignChangedSelectThe",
+  "plugins.design.ui.thisDesignChangedSinceYou",
+  "plugins.design.ui.thisDesignCouldNotBe",
+  "plugins.design.ui.thisDesignCouldNotBeDuplicated",
+  "plugins.design.ui.thisDesignCouldNotBeReloaded",
+  "plugins.design.ui.thisDesignFrameCouldNot",
+  "plugins.design.ui.thisDesignIsDrawnApprove",
+  "plugins.design.ui.thisDesignIsNext",
+  "plugins.design.ui.thisDesignPanelDoesNot",
+  "plugins.design.ui.thisDesignPartIsUnavailable",
+  "plugins.design.ui.thisDesignPartIsUnavailable2",
+  "plugins.design.ui.thisDesignSystemCouldNot",
+  "plugins.design.ui.thisDesignVersionIsUnavailable",
+  "plugins.design.ui.thisDesignWorkChangedBefore",
+  "plugins.design.ui.thisDiscussionCouldNotBe",
+  "plugins.design.ui.thisDiscussionCouldNotBeRefreshed",
+  "plugins.design.ui.thisDiscussionCouldNotBeWatched",
+  "plugins.design.ui.thisDiscussionObservationCouldNot",
+  "plugins.design.ui.thisFrame",
+  "plugins.design.ui.thisFrameIsNoLonger",
+  "plugins.design.ui.thisFrameIsNoLongerIn",
+  "plugins.design.ui.thisGradientCannotBePainted",
+  "plugins.design.ui.thisItemIsNoLonger",
+  "plugins.design.ui.thisLayerHasNoStyles",
+  "plugins.design.ui.thisListingCouldNotBe",
+  "plugins.design.ui.thisListingHasNoPinned",
+  "plugins.design.ui.thisListingIsRestricted",
+  "plugins.design.ui.thisParameterKeyIsAlready",
+  "plugins.design.ui.thisPlacement",
+  "plugins.design.ui.thisPlacementOnlyLibraryUpdates",
+  "plugins.design.ui.thisProject",
+  "plugins.design.ui.thisProjectChangedReloadThe",
+  "plugins.design.ui.thisProjectChangedReviewIts",
+  "plugins.design.ui.thisProjectCouldNotBe",
+  "plugins.design.ui.thisProjectIsUnavailable",
+  "plugins.design.ui.thisProjectsFiles",
+  "plugins.design.ui.thisReferenceCannotBeRead",
+  "plugins.design.ui.thisReferenceCouldNotBe",
+  "plugins.design.ui.thisRegistryCouldNotBe",
+  "plugins.design.ui.thisReviewCouldNotBe",
+  "plugins.design.ui.thisReviewObservationCouldNot",
+  "plugins.design.ui.thisRoundHasNoDraft",
+  "plugins.design.ui.thisRoundHasNoDrawn",
+  "plugins.design.ui.thisRoundHasNothingSaved",
+  "plugins.design.ui.thisRowCannotBeApplied",
+  "plugins.design.ui.thisSessionCouldNotAccept",
+  "plugins.design.ui.thisSessionIsntOnA",
+  "plugins.design.ui.thisSessionsAgent",
+  "plugins.design.ui.thisSize",
+  "plugins.design.ui.thisSourceOnlySuppliesA",
+  "plugins.design.ui.thisStoreListingIsUnavailable",
+  "plugins.design.ui.thisStoreUpdateCouldNot",
+  "plugins.design.ui.thisUrlDoesNotList",
+  "plugins.design.ui.thisVariantBelongsToAnother",
+  "plugins.design.ui.thisVersionCouldNotBe",
+  "plugins.design.ui.thisVersionCouldNotBeRestored",
+  "plugins.design.ui.thisWorkCouldNotBe",
+  "plugins.design.ui.thisWorkHasNoFonts",
+  "plugins.design.ui.thisWorkHasNoTokens",
+  "plugins.design.ui.tint",
+  "plugins.design.ui.toKeepOneHereOpen",
+  "plugins.design.ui.today",
+  "plugins.design.ui.token",
+  "plugins.design.ui.token2",
+  "plugins.design.ui.tokens",
+  "plugins.design.ui.tokens2",
+  "plugins.design.ui.tokens3",
+  "plugins.design.ui.tokens4",
+  "plugins.design.ui.tonalHistogram",
+  "plugins.design.ui.top",
+  "plugins.design.ui.topCenter",
+  "plugins.design.ui.topLeft",
+  "plugins.design.ui.topRight",
+  "plugins.design.ui.transparentBackground",
+  "plugins.design.ui.tryAgain",
+  "plugins.design.ui.tryAgain2",
+  "plugins.design.ui.twoColumnsShareAName",
+  "plugins.design.ui.type",
+  "plugins.design.ui.typeAWordToFind",
+  "plugins.design.ui.typeBody",
+  "plugins.design.ui.typeHeading",
+  "plugins.design.ui.typeScale",
+  "plugins.design.ui.typeSmall",
+  "plugins.design.ui.typeTitle",
+  "plugins.design.ui.typography",
+  "plugins.design.ui.undo",
+  "plugins.design.ui.undoAndRedo",
+  "plugins.design.ui.undoEdit",
+  "plugins.design.ui.undoZ",
+  "plugins.design.ui.unit",
+  "plugins.design.ui.unlock",
+  "plugins.design.ui.unlock2",
+  "plugins.design.ui.unlocked",
+  "plugins.design.ui.unpinPanel",
+  "plugins.design.ui.unreadableGuestComment",
+  "plugins.design.ui.unreadableReply",
+  "plugins.design.ui.unsupportedFeaturesWillBeDropped",
+  "plugins.design.ui.unsupportedMarkupInThisWork",
+  "plugins.design.ui.untitledArtifact",
+  "plugins.design.ui.untitledDesign",
+  "plugins.design.ui.upTo1Round",
+  "plugins.design.ui.upTo1RoundWith",
+  "plugins.design.ui.upToRounds",
+  "plugins.design.ui.upToRoundsWith",
+  "plugins.design.ui.update",
+  "plugins.design.ui.update1LibraryBlock",
+  "plugins.design.ui.updateAll",
+  "plugins.design.ui.updateAvailable",
+  "plugins.design.ui.updateAvailable2",
+  "plugins.design.ui.updateAvailable3",
+  "plugins.design.ui.updateLibraryBlocks",
+  "plugins.design.ui.updateOn",
+  "plugins.design.ui.updated",
+  "plugins.design.ui.updatedComponentIn",
+  "plugins.design.ui.updatedLibraryBlocks",
+  "plugins.design.ui.updates",
+  "plugins.design.ui.updatesComponentIn",
+  "plugins.design.ui.updatesFromYourLibraries",
+  "plugins.design.ui.uploadAnImage",
+  "plugins.design.ui.useAJsonListOf",
+  "plugins.design.ui.useAsMask",
+  "plugins.design.ui.useExistingLibrary",
+  "plugins.design.ui.useRows",
+  "plugins.design.ui.variant",
+  "plugins.design.ui.variant2",
+  "plugins.design.ui.variant3",
+  "plugins.design.ui.variants",
+  "plugins.design.ui.variation",
+  "plugins.design.ui.vector",
+  "plugins.design.ui.vectorImage",
+  "plugins.design.ui.version",
+  "plugins.design.ui.versionHistory",
+  "plugins.design.ui.vertical",
+  "plugins.design.ui.verticalAutoLayout",
+  "plugins.design.ui.verticalStack",
+  "plugins.design.ui.videoCover",
+  "plugins.design.ui.viewOptions",
+  "plugins.design.ui.viewingVersion",
+  "plugins.design.ui.viewportName",
+  "plugins.design.ui.viewports",
+  "plugins.design.ui.viewports2",
+  "plugins.design.ui.voice",
+  "plugins.design.ui.voiceAndRules",
+  "plugins.design.ui.waitingForApproval",
+  "plugins.design.ui.waitingForApprovalBeforeIt",
+  "plugins.design.ui.waitingInYourSession",
+  "plugins.design.ui.waitingInYourSessionIt",
+  "plugins.design.ui.waitsForYourChoice",
+  "plugins.design.ui.warmer",
+  "plugins.design.ui.wasSavedButCouldntBe",
+  "plugins.design.ui.waves",
+  "plugins.design.ui.website",
+  "plugins.design.ui.websiteAddress",
+  "plugins.design.ui.weight",
+  "plugins.design.ui.whatChangedIn",
+  "plugins.design.ui.whatShouldChange",
+  "plugins.design.ui.whatShouldTheVariantsTry",
+  "plugins.design.ui.white",
+  "plugins.design.ui.whitePoint",
+  "plugins.design.ui.whoIsHereCouldNot",
+  "plugins.design.ui.whoItsFor",
+  "plugins.design.ui.whoReacted",
+  "plugins.design.ui.wholeWorkAllModes",
+  "plugins.design.ui.wide",
+  "plugins.design.ui.width",
+  "plugins.design.ui.widthInPixels",
+  "plugins.design.ui.window",
+  "plugins.design.ui.windowSeen",
+  "plugins.design.ui.with",
+  "plugins.design.ui.work",
+  "plugins.design.ui.wrap",
+  "plugins.design.ui.you",
+  "plugins.design.ui.youCanStillDecideOn",
+  "plugins.design.ui.youDoNotHaveEdit",
+  "plugins.design.ui.youEditedThisToo",
+  "plugins.design.ui.youNeedEditAccessTo",
+  "plugins.design.ui.youNoLongerHavePermission",
+  "plugins.design.ui.youRefined",
+  "plugins.design.ui.youStartedKeepImproving",
+  "plugins.design.ui.youStoppedKeepImprovingDuring",
+  "plugins.design.ui.yourDesignIsUnchanged",
+  "plugins.design.ui.yourDesignPreferencesCouldNot",
+  "plugins.design.ui.yourDesignSystemsCouldNot",
+  "plugins.design.ui.yourDesignsCouldNotBe",
+  "plugins.design.ui.yourDraftIsStillHere",
+  "plugins.design.ui.yourEdits",
+  "plugins.design.ui.yourEditsAreReplacedBy",
+  "plugins.design.ui.yourFolders",
+  "plugins.design.ui.yourFoldersChangedReviewThe",
+  "plugins.design.ui.yourFoldersCouldNotBe",
+  "plugins.design.ui.yourLibrariesCouldNotBe",
+  "plugins.design.ui.yourNoteIsKept",
+  "plugins.design.ui.yourRefinement",
+  "plugins.design.ui.yourRefinementRevision",
+  "plugins.design.ui.yourSavedCopy",
+  "plugins.design.ui.yourSessionStaysOn",
+  "plugins.design.ui.yourTemplates",
+  "plugins.design.ui.yourUploads",
+  "plugins.design.ui.yours",
+  "plugins.design.ui.yours2",
+  "plugins.design.ui.yours3",
+  "plugins.design.ui.zoom",
+  "plugins.design.ui.zoomIn",
+  "plugins.design.ui.zoomLevel",
+  "plugins.design.ui.zoomLevel2",
+  "plugins.design.ui.zoomOut",
   "plugins.devcontainer.actions.acquire",
   "plugins.devcontainer.actions.bootstrap",
   "plugins.devcontainer.actions.check",
@@ -16477,11 +20205,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.competitorKeywordGap",
   "plugins.seo.ui.connect",
   "plugins.seo.ui.connectBing",
-  "plugins.seo.ui.connectBingWebmaster",
-  "plugins.seo.ui.connectDataforseo",
   "plugins.seo.ui.connectDeploymentsToCrawlAfter",
   "plugins.seo.ui.connectDeploymentsToGrowth",
-  "plugins.seo.ui.connectSearchConsole",
   "plugins.seo.ui.connected",
   "plugins.seo.ui.conversionGoalEvent",
   "plugins.seo.ui.conversions",
@@ -16906,6 +20631,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.submitChangedPagesFrom",
   "plugins.seo.ui.submitChangedPagesFromThe",
   "plugins.seo.ui.suggested301Redirects",
+  "plugins.seo.ui.syncBingWebmasterNow",
   "plugins.seo.ui.syncSearchConsoleDaily",
   "plugins.seo.ui.syncSearchConsoleNow",
   "plugins.seo.ui.tag",

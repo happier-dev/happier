@@ -2652,6 +2652,7 @@
 | `./interactions` | `SessionCompanionPresentationItem` | type | any |
 | `./interactions` | `UiWidget` | type | any |
 | `./interactions` | `createMcpCatalogPermissionChoiceV1` | value | any |
+| `./interactions` | `describeToolPermissionRefusalV1` | value | any |
 | `./machine-provisioners` | `DevcontainerEffectReviewV1` | type | any |
 | `./machine-provisioners` | `DevcontainerNativeObservationV1` | type | any |
 | `./machine-provisioners` | `HOSTED_COMPUTE_SIZES` | value | any |
@@ -3483,7 +3484,6 @@
 | `./resources` | `CloudDesignPreviewDestinationV1` | type | any |
 | `./resources` | `CloudDesignPreviewDestinationV1ProtocolSchema` | value | any |
 | `./resources` | `CloudDesignPreviewDestinationV1Schema` | value | any |
-| `./resources` | `DESIGN_LAYER_EDIT_BATCH_LIMIT_V1` | value | any |
 | `./resources` | `DESIGN_MD_REGISTRY_CONTRIBUTIONS_V1` | value | any |
 | `./resources` | `DESIGN_PREVIEW_ARTIFACT_KIND_V1` | value | any |
 | `./resources` | `DESIGN_PREVIEW_PHOTO_DELIVERY_V1` | value | any |
