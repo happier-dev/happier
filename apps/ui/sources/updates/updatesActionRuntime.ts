@@ -4,7 +4,7 @@ import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } f
 import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_GET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { ManagedMachineActionOutputSchemasV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { buildManagedInstallationRetryInput } from '@/components/settings/machines/managed/managedCreationPresentation';
+import { buildManagedInstallationRetryInput, describeManagedInstallationFailure } from '@/components/settings/machines/managed/managedCreationPresentation';
 import { getInstallablesRegistryEntries } from '@/capabilities/installablesRegistry';
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -12,7 +12,7 @@ import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountC
 import { HappyError } from '@/utils/errors/errors';
 import type { UpdatesGroup } from './buildMachineUpdateGroups';
 import { isUpdateItemActionable, type UpdateItem } from './items/updateItem';
-import { observeRemoteCliUpdate, readUpdateBatch, runUpdateBatch, stopUpdateBatch } from './machineUpdateRuns';
+import { observeManagedCliUpdate, observeRemoteCliUpdate, readUpdateBatch, runUpdateBatch, stopUpdateBatch } from './machineUpdateRuns';
 
 export type UpdatesActionOwner = Readonly<{
     scope: ServerAccountScope | null;
@@ -27,6 +27,13 @@ const owners = new Set<() => UpdatesActionOwner>();
 export function registerUpdatesActionOwner(read: () => UpdatesActionOwner): () => void {
     owners.add(read);
     return () => { owners.delete(read); };
+}
+
+/** The same words the computer's own page uses for an installation that failed. */
+function describeManagedUpdateFailure(error: unknown): string | null {
+    if (!(error instanceof HappyError) || !error.code) return null;
+    return describeManagedInstallationFailure({ errorCode: error.code, error: error.message,
+        ...(error.failureCause ? { failureCause: error.failureCause } : {}) }, undefined);
 }
 
 const unavailable = () => ({ ok: false as const, errorCode: 'update_target_unavailable', error: 'update_target_unavailable' });
@@ -67,16 +74,19 @@ export function createUpdatesAction(
         const executeItem = async (targetOwner: UpdatesActionOwner, group: UpdatesGroup, item: UpdateItem) => {
             context.signal?.throwIfAborted();
             if (item.subject.kind === 'happier-cli') {
-                if (group.managedMachineRef) {
-                    const read = await executeChild(actionId, MANAGED_GET_ACTION_ID_V1, group.managedMachineRef, context);
-                    requireActionSuccess(read, MANAGED_GET_ACTION_ID_V1);
-                    const machine = unwrapManagedMachineReadV1(ManagedMachineActionOutputSchemasV1[MANAGED_GET_ACTION_ID_V1].parse(read.result));
-                    context.signal?.throwIfAborted();
-                    const updated = await executeChild(actionId, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, buildManagedInstallationRetryInput(machine), context);
-                    requireActionSuccess(updated, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1);
+                const machineId = item.machineId;
+                const managedMachineRef = group.managedMachineRef;
+                if (managedMachineRef && machineId) {
+                    await observeManagedCliUpdate(scope, item.id, machineId, describeManagedUpdateFailure, async () => {
+                        const read = await executeChild(actionId, MANAGED_GET_ACTION_ID_V1, managedMachineRef, context);
+                        requireActionSuccess(read, MANAGED_GET_ACTION_ID_V1);
+                        const machine = unwrapManagedMachineReadV1(ManagedMachineActionOutputSchemasV1[MANAGED_GET_ACTION_ID_V1].parse(read.result));
+                        context.signal?.throwIfAborted();
+                        const updated = await executeChild(actionId, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, buildManagedInstallationRetryInput(machine), context);
+                        requireActionSuccess(updated, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1);
+                    });
                     return;
                 }
-                const machineId = item.machineId;
                 if (group.kind === 'machine' && machineId) {
                     await observeRemoteCliUpdate(scope, item.id, machineId, group.lastCliUpdateSignature ?? '', async () => {
                         const updated = await executeChild(

@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { MANAGED_GET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { t } from '@/text';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { UpdateItem } from './items/updateItem';
 import type { UpdatesGroup } from './buildMachineUpdateGroups';
@@ -137,6 +141,37 @@ describe('createUpdatesAction', () => {
             });
         }
         expect(executeItemSpy).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { ends: 'finished', answer: { ok: true as const, result: { managedId: 'cloud' } }, run: { status: 'finished' } },
+        { ends: 'failed', answer: { ok: false as const, errorCode: 'guest_payload_missing', error: 'guest_payload_missing' },
+            run: { status: 'failed', message: t('managedMachines.creation.homeFilesMissing') } },
+        { ends: 'failed without a known cause', answer: { ok: false as const, errorCode: 'action_failed', error: 'action_failed' },
+            run: { status: 'failed', message: t('updates.row.failedGeneric') } },
+    ])('shows the update of a computer Happier made on its row, from the press until it $ends', async ({ answer, run }) => {
+        const provider = { pluginId: 'happier.machine.vercel', localId: 'vercel' };
+        const machine = ManagedMachineV1Schema.parse({ id: 'cloud', homeId: scope.serverId, custodianAccountId: scope.accountId,
+            launch: { provider, schemaVersion: 1, name: 'Cloud', choices: {} }, allocation: 'bound', creationState: 'active',
+            desired: 'start', desiredWhen: 'now', intentRevision: 4, enrolledMachineId: 'studio',
+            resource: { contributionRef: provider, schemaVersion: 1, value: { id: 'native' } },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
+        unregisters.push(registerUpdatesActionOwner(() => ({ scope, machineOnly: true, groups: [{
+            id: 'machine:studio', kind: 'machine', machineId: 'studio', machineName: 'Cloud', online: true, lastSeenAt: null,
+            managedMachineRef: { homeId: scope.serverId, managedId: machine.id }, items: [cliItem],
+        }] })));
+        let settle = (_: ActionExecuteResult) => {};
+        const retried = new Promise<ActionExecuteResult>(resolve => { settle = resolve; });
+        const action = createUpdatesAction(createAccountStub(), async (_parentId, childId) =>
+            childId === MANAGED_GET_ACTION_ID_V1 ? { ok: true, result: machine } : retried);
+
+        const pressed = action({ actionId: 'machines.cli.update', input: { target: { kind: 'machine', machineId: 'studio' } },
+            context: { surface: 'ui', authority: 'present_user', serverId: scope.serverId, runtimeAccountId: scope.accountId },
+        }).catch(() => undefined);
+        await vi.waitFor(() => expect(readMachineUpdateRuns(scope).get(cliItem.id)).toEqual({ status: 'running' }));
+        settle(answer);
+        await pressed;
+        expect(readMachineUpdateRuns(scope).get(cliItem.id)).toEqual(run);
     });
 
     it('does not silently fall back from home-wide Updates actions to a single-Machine tab owner', async () => {

@@ -337,6 +337,29 @@ export async function observeRemoteCliUpdate(
 }
 
 /**
+ * A computer Happier made gets its CLI from its Home: the call answers once the new one runs there, so its answer is the
+ * end of the run and the machine has no update record of its own to wait for.
+ */
+export async function observeManagedCliUpdate(
+    scope: ServerAccountScope,
+    itemId: string,
+    machineId: string,
+    describeFailure: (error: unknown) => string | null,
+    dispatch: () => Promise<void>,
+): Promise<void> {
+    setRecord(scope, itemId, { status: 'running' });
+    try {
+        await dispatch();
+    } catch (error) {
+        setRecord(scope, itemId, { status: 'failed', message: describeFailure(error) ?? t('updates.row.failedGeneric') });
+        throw error;
+    }
+    setRecord(scope, itemId, { status: 'finished' });
+    recordUpdateCompleted(scope, itemId);
+    fireAndForget(refreshMachineUpdateFacts(scope.serverId, machineId, { accountScope: scope }), { tag: 'observeManagedCliUpdate.refreshFacts' });
+}
+
+/**
  * Re-reads that machine's update facts fresh (the daemon's cache bypassed, each agent CLI with its
  * latest version) through the capability-cache owner, so a finished update resolves its row and
  * the pill count from the machine's own answer.
