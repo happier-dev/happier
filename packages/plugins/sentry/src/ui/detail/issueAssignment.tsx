@@ -1,13 +1,15 @@
 import * as React from 'react';
 import type { PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
 import { Button, PropertyList, Row, Stack, Text, useExecutePluginAction, usePluginTranslation, useTabPanelActivity } from '@happier-dev/plugin-ui';
-import { useTriageDetailRequest, type TriageSourceWriteSettlementV1 } from '@happier-dev/triage-sources/ui';
-import type { TriageDetailSurfaceInputV1 } from '@happier-dev/triage-protocol/v1';
+import { TriageSourceReadFailureDetails, useTriageDetailRequest, type TriageSourceWriteSettlementV1 } from '@happier-dev/triage-sources/ui';
+import type { TriageDetailSurfaceInputV1, TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 import { SentryReadIssueResultV1Schema } from '../../detail/detailContracts.js';
 import type { SentryAssigneeV1, SentryIssueAssignmentProjectionV1 } from '../../detail/assignment.js';
 import { SENTRY_ACTION_IDS, SENTRY_PLUGIN_ID } from '../../sentryContracts.js';
+import { dispatchFailure } from './panelReaders.js';
 
 const UNASSIGNED_CHOICE_ID = '__unassigned__';
+const READ_FAILED_CODE = 'sentry-detail-read-failed';
 
 /** Assignment choices live only while this source's changes section is consumed. */
 export function SentryIssueAssignment({ input, current, held, settle }: Readonly<{
@@ -44,13 +46,13 @@ export function SentryIssueAssignment({ input, current, held, settle }: Readonly
   }, [request]);
   const [result, setResult] = React.useState<SentryIssueAssignmentProjectionV1 | null>(null);
   const [loading, setLoading] = React.useState(false);
-  const [failed, setFailed] = React.useState(false);
-  const pending = requested && (loading || (result === null && !failed));
-  const readFailed = !pending && failed;
+  const [failure, setFailure] = React.useState<TriageSourceFailureV1 | null>(null);
+  const pending = requested && (loading || (result === null && failure === null));
+  const readFailed = !pending && failure !== null;
   React.useEffect(() => {
     if (revision === 0) {
       setResult(null);
-      setFailed(false);
+      setFailure(null);
       setLoading(false);
       return;
     }
@@ -64,11 +66,13 @@ export function SentryIssueAssignment({ input, current, held, settle }: Readonly
         const execution = await read({ v: 1, ...request, projection: 'assignment' }, { signal: controller.signal });
         if (controller.signal.aborted) return;
         const parsed = execution.status === 'success' ? SentryReadIssueResultV1Schema.safeParse(execution.result) : null;
-        if (parsed?.success && parsed.data.kind === 'assignment') {
-          setResult(parsed.data);
-          setFailed(parsed.data.failure !== undefined || parsed.data.omittedCandidateCount > 0);
-        } else setFailed(true);
-      } catch { if (!controller.signal.aborted) setFailed(true); }
+        const settled = parsed?.success ? parsed.data : null;
+        const assignment = settled?.kind === 'assignment' ? settled : null;
+        if (assignment !== null) setResult(assignment);
+        const sourceFailure = settled?.kind === 'assignment' || settled?.kind === 'unavailable' ? settled.failure : undefined;
+        setFailure(assignment !== null && sourceFailure === undefined && assignment.omittedCandidateCount === 0 ? null
+          : dispatchFailure(execution, READ_FAILED_CODE, sourceFailure));
+      } catch { if (!controller.signal.aborted) setFailure({ class: 'unknown', code: READ_FAILED_CODE }); }
       finally { if (!controller.signal.aborted) setLoading(false); }
     })();
     return () => { controller.abort(); activeSignal.removeEventListener('abort', abort); };
@@ -120,5 +124,6 @@ export function SentryIssueAssignment({ input, current, held, settle }: Readonly
       : readFailed ? <Row gap="small"><Text variant="meta">{text('plugins.sentry.ui.assignment.failed', 'Could not load people.')}</Text>
         <Button variant="plain" title={text('plugins.sentry.ui.assignment.retry', 'Retry')} onPress={refresh} /></Row>
         : emptyDirectory ? <Text variant="meta" tone="secondary">{text('plugins.sentry.ui.assignment.empty', 'No one to assign in {project}', { project: result?.projectName ?? input.observation.snapshot.scopeLabel })}</Text> : null}
+    {readFailed ? <TriageSourceReadFailureDetails failures={[failure]} /> : null}
   </Stack>;
 }

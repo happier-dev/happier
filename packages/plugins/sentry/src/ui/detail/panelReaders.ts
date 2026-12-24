@@ -60,7 +60,7 @@ const UNREADABLE_RESULT: TriageSourceFailureV1 = Object.freeze({
   code: 'sentry-detail-result-unreadable',
 });
 
-function dispatchFailure(execution: ExecuteResult, fallbackCode: string, sourceFailure?: TriageSourceFailureV1): TriageSourceFailureV1 {
+export function dispatchFailure(execution: ExecuteResult, fallbackCode: string, sourceFailure?: TriageSourceFailureV1): TriageSourceFailureV1 {
   return projectTriageSourceReadFailureV1(execution, fallbackCode, 'sentry-detail-read-not-dispatched', sourceFailure);
 }
 
