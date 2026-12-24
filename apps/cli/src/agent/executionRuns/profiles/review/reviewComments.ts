@@ -129,6 +129,9 @@ export function projectReviewRunTriage(comments: readonly ReviewCommentV1[]): Re
   }) };
 }
 
+type ReadCapturedComparisonPage = (input: Parameters<typeof readCapturedScmComparisonPage>[0])
+  => Promise<Awaited<ReturnType<typeof readCapturedScmComparisonPage>> | null>;
+
 /** Uses only the incumbent signed/encrypted ReviewComment transport and CAS owner. */
 export function createReviewRunCommentService(deps: Readonly<{
   cwd: string;
@@ -145,13 +148,15 @@ export function createReviewRunCommentService(deps: Readonly<{
     return deps;
   };
   /** A "new commits" round compares a range; its pull request is the one an earlier round of the same Review saved. */
-  const readRangePullRequestUrl = async (run: ExecutionRunState, reviewId: string): Promise<string | undefined> => {
+  const readRangePullRequestUrl = async (run: ExecutionRunState | undefined, reviewId: string,
+    readSessionPage: ReadCapturedComparisonPage | undefined): Promise<string | undefined> => {
     const capture = readReviewPullRequestCaptureV1(await readPorts(run).reviewRecords?.read?.(reviewId));
     if (!capture?.comparisonId) return undefined;
     const { cwd, sessionId, comparisonId } = capture;
-    const page = await runWithScmExecutionRunAccountScope(run, () => readCapturedScmComparisonPage({ cwd, comparisonId,
-      ...(sessionId ? { sessionId } : {}), projection: { kind: 'index', limit: 1 } }));
-    return page.success ? page.comparison.pullRequest?.url : undefined;
+    const request = { cwd, comparisonId, ...(sessionId ? { sessionId } : {}), projection: { kind: 'index' as const, limit: 1 } };
+    const page = run ? await runWithScmExecutionRunAccountScope(run, () => readCapturedScmComparisonPage(request))
+      : await readSessionPage?.(request);
+    return page?.success ? page.comparison.pullRequest?.url : undefined;
   };
   return {
     async prepareNewRound(run: ExecutionRunState, captureOptions?: Readonly<{
@@ -242,6 +247,8 @@ export function createReviewRunCommentService(deps: Readonly<{
       reviewedFingerprint: string | null;
       comparison?: ScmComparison;
       readCapturedFile?: Parameters<ReturnType<typeof createReviewCommentSnapshotResolver>>[0]['readCapturedFile'];
+      /** Reads a saved comparison with a reviewer Session's own access; a Run reads with its Account's. */
+      readCapturedComparisonPage?: ReadCapturedComparisonPage;
       review?: ReviewRoundBindingV1;
       workflowRunId?: string;
       workflowScope?: NonNullable<ReviewCommentPrincipalHeaderV1['workflowScope']>;
@@ -279,9 +286,9 @@ export function createReviewRunCommentService(deps: Readonly<{
           ...(producingSessionId ? { sessionId: producingSessionId } : {}) }).then(captured => captured.comparison, () => null)
         : undefined);
       const pullRequestUrl = comparison?.source.kind === 'pullRequest' ? comparison.pullRequest?.url
-        : comparison?.source.kind === 'revisionRange' && params.run && review && params.findings.length > 0
+        : comparison?.source.kind === 'revisionRange' && review && params.findings.length > 0
           // A missing link never costs the finding.
-          ? await readRangePullRequestUrl(params.run, review.reviewId).catch(() => undefined) : undefined;
+          ? await readRangePullRequestUrl(params.run, review.reviewId, params.readCapturedComparisonPage).catch(() => undefined) : undefined;
       const resolveSnapshot = createReviewCommentSnapshotResolver();
       const prepared = await Promise.all(params.findings.map(async finding => {
         try {

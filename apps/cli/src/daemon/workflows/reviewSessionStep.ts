@@ -3,7 +3,8 @@ import type { ReviewCommentActionExecutor } from '@/agent/reviews/comments/execu
 import type { ReviewStartTerminalValueV1Schema } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import type { z } from '@happier-dev/protocol/zodRuntimePolicy';
 import { ReviewPreparedRoundV1Schema, ReviewSessionInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
-import { ScmDiffFileResponseSchema, type ScmDiffFileActionRequest } from '@happier-dev/protocol/scm';
+import { ScmComparisonCaptureOutputSchema, ScmDiffFileResponseSchema, type ScmComparisonCaptureActionInput, type ScmDiffFileActionRequest } from '@happier-dev/protocol/scm';
+import type { ReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ReviewCommentWorkspaceV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { createWorkflowActionRequestIdV1 } from '@happier-dev/protocol/workflows/workflowSessionScopeV1';
@@ -56,7 +57,9 @@ export function projectWorkflowSessionReviewResult(
 export async function materializeWorkflowSessionReview(input: WorkflowSessionReviewInput & Readonly<{
   context: ActionExecutorContext;
   comments: NonNullable<ActionExecutorDeps['reviewCommentAction']>;
+  reviewRecords?: ReviewRecordPortV1;
   executeCapturedFile?: (request: ScmDiffFileActionRequest) => Promise<unknown>;
+  executeCapturedComparison?: (request: ScmComparisonCaptureActionInput) => Promise<unknown>;
   workspace: ReviewCommentWorkspaceV1;
   agentId: string;
   serverId: string;
@@ -64,7 +67,7 @@ export async function materializeWorkflowSessionReview(input: WorkflowSessionRev
   const step = readWorkflowSessionReviewStep(input.params.input);
   if (!step) return { kind: 'failed', code: 'invalid_parameters' };
   const { reviewRound, comparisonId, comparison, inlineThreshold } = step.prepared;
-  const { executeCapturedFile } = input;
+  const { executeCapturedFile, executeCapturedComparison } = input;
   const originSessionId = input.params.originSessionId;
   const readCapturedFile = executeCapturedFile && comparison && comparison.id === comparisonId
     && comparison.source.kind === 'pullRequest' ? async (path: string) => {
@@ -79,6 +82,7 @@ export async function materializeWorkflowSessionReview(input: WorkflowSessionRev
   const content = normalizeParsedReviewContent({ value: parseTrailingJsonObject(input.rawText), intentInput, generatedAtMs: Date.now() });
   if (!content) return { kind: 'failed', code: readWorkflowSessionReplyFailureCode(input.rawText, 'invalid_output') };
   const service = createReviewRunCommentService({ cwd: input.workspace.path, scope: { workspace: input.workspace },
+    ...(input.reviewRecords ? { reviewRecords: input.reviewRecords } : {}),
     execute: Object.assign((...[actionId, value, options]: Parameters<ReviewCommentActionExecutor>) => input.comments({ actionId, input: value,
       ...(options?.principal ? { reviewCommentPrincipal: options.principal } : {}),
       ...(input.context.signal ? { signal: input.context.signal } : {}) }), {
@@ -94,6 +98,8 @@ export async function materializeWorkflowSessionReview(input: WorkflowSessionRev
   }, findings: content.findings, reviewedFingerprint: null, review: reviewRound,
     ...(comparison ? { comparison } : {}),
     ...(readCapturedFile ? { readCapturedFile } : {}),
+    ...(executeCapturedComparison ? { readCapturedComparisonPage: async request =>
+      ScmComparisonCaptureOutputSchema.safeParse(await executeCapturedComparison(request)).data ?? null } : {}),
     workflowScope: {
       actionRequestId: createWorkflowActionRequestIdV1({ runId: input.params.runId,
         logicalInvocationId: input.params.invocation.logicalInvocationRecordId, attempt: input.params.invocation.attempt }),

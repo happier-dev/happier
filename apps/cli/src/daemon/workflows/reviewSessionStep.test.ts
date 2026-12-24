@@ -6,7 +6,8 @@ import { executeScmActionOperation } from '@/scm/actions/executeScmActionOperati
 import { runWithScmAccountScope } from '@/scm/accountScope';
 import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
-import type { ScmDiffFileActionRequest } from '@happier-dev/protocol/scm';
+import type { ScmComparisonCaptureActionInput, ScmDiffFileActionRequest } from '@happier-dev/protocol/scm';
+import { createInMemoryReviewRecordPortV1 } from '../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 import { ReviewStartTerminalValueV1Schema } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 import { projectNativeJsonValueForTransport, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -26,6 +27,8 @@ async function executeSessionReview(reply: string | SessionMessageReplyOutcomeV1
   root: string;
   comments: NonNullable<ActionExecutorDeps['reviewCommentAction']>;
   executeCapturedFile: (request: ScmDiffFileActionRequest) => Promise<unknown>;
+  executeCapturedComparison: (request: ScmComparisonCaptureActionInput) => Promise<unknown>;
+  reviewRecords: ReturnType<typeof createInMemoryReviewRecordPortV1>;
 }>) {
   const execute = createWorkflowSessionStepExecutor({
     credentials: { token: 'token', encryption: null },
@@ -40,7 +43,8 @@ async function executeSessionReview(reply: string | SessionMessageReplyOutcomeV1
       agentId: 'actual-agent', serverId: 'actual-home', workspace: { machineId: 'machine', path: '/repo' },
       comments: async () => { throw new Error('Empty findings do not publish a comment'); },
       ...(setup ? { workspace: { machineId: 'machine', path: setup.root }, comments: setup.comments,
-        executeCapturedFile: setup.executeCapturedFile } : {}),
+        executeCapturedFile: setup.executeCapturedFile, executeCapturedComparison: setup.executeCapturedComparison,
+        reviewRecords: setup.reviewRecords } : {}),
     }),
   });
   return await execute({ runId: 'actual-workflow',
@@ -81,14 +85,16 @@ it('seals Workflow Session findings with the admitted hosted patch from the orig
       const headOid = 'b'.repeat(40);
       const locator = { providerId: 'github', repository: 'owner/repo', number: 17 };
       const path = 'totals.py';
-      const capture = await captureScmComparison({ cwd: root, sessionId: originSessionId,
+      const url = 'https://github.com/owner/repo/pull/17';
+      const captureInput = { cwd: root, sessionId: originSessionId,
         source: { kind: 'pullRequest', locator: { ...locator, baseOid, headOid,
-          sourceAction: { action: { pluginId: 'happier.scm.forge.github', localId: 'triage/list-github-changed-files' }, input: {} } } },
+          sourceAction: { action: { pluginId: 'happier.scm.forge.github', localId: 'triage/list-github-changed-files' }, input: {} } } } } as const;
+      const capture = await captureScmComparison({ ...captureInput,
         // Only the authenticated forge page and signed comment HTTP transport are boundaries in this witness.
         readPullRequestComparisonPage: async () => ({ kind: 'changedFiles', omittedRowCount: 0, projectionTruncated: false,
           rows: [{ path, status: 'added', diffAvailable: true, evidence: { state: 'available',
             patch: '@@ -0,0 +1,2 @@\n+def average(values):\n+    return sum(values) / len(values)\n' } }],
-          comparison: { beforeOid: baseOid, baseOid, headOid, locator, totalFileCount: 1, enumeratedFileCount: 1,
+          comparison: { url, beforeOid: baseOid, baseOid, headOid, locator, totalFileCount: 1, enumeratedFileCount: 1,
             freshness: 'current', inventory: 'complete', content: 'complete', reasons: [] },
         }),
       });
@@ -108,21 +114,24 @@ it('seals Workflow Session findings with the admitted hosted patch from the orig
       );
       const modelFinding = { severity: 'high', category: 'correctness', filePath: path, startLine: 1, endLine: 2,
         title: 'Empty average raises', summary: 'The empty input divides by zero.' };
-      await executeSessionReview(JSON.stringify({ reviewOutcome: 'complete', summary: 'Inspected.', overviewMarkdown: 'Inspected.',
-        findings: [{ ...modelFinding, id: 'one' },
-          { ...modelFinding, id: 'two', title: 'Zero denominator', startLine: 2 }],
-      }), {
-        prepared: projectNativeJsonValueForTransport({
-          reviewRound, comparisonId: capture.comparison.id, comparison: projected.comparison,
-        }),
-        originSessionId, root, comments,
-        executeCapturedFile: async request => {
+      const reviewRecords = createInMemoryReviewRecordPortV1();
+      const authorizeSession = async (sessionId: string) => sessionId === originSessionId;
+      const boundary = { originSessionId, root, comments, reviewRecords,
+        executeCapturedFile: async (request: ScmDiffFileActionRequest) => {
           if (!('captured' in request) || !request.captured) throw new Error('A retained read is required');
           reads.push(request.captured.path);
-          return await executeScmActionOperation({ actionId: 'scm.diff.file', input: request, workingDirectory: root,
-            authorizeSession: async sessionId => sessionId === originSessionId });
+          return await executeScmActionOperation({ actionId: 'scm.diff.file', input: request, workingDirectory: root, authorizeSession });
         },
+        executeCapturedComparison: async (request: ScmComparisonCaptureActionInput) =>
+          await executeScmActionOperation({ actionId: 'scm.diffSummary.capture', input: request, workingDirectory: root, authorizeSession }),
+      };
+      const reply = JSON.stringify({ reviewOutcome: 'complete', summary: 'Inspected.', overviewMarkdown: 'Inspected.',
+        findings: [{ ...modelFinding, id: 'one' },
+          { ...modelFinding, id: 'two', title: 'Zero denominator', startLine: 2 }],
       });
+      await executeSessionReview(reply, { ...boundary, prepared: projectNativeJsonValueForTransport({
+        reviewRound, comparisonId: capture.comparison.id, comparison: projected.comparison,
+      }) });
       expect(written).toMatchObject([
         { anchor: { kind: 'range', filePath: path, startLine: 1, endLine: 2, side: 'after' },
           snapshot: { kind: 'text', selectedLines: ['def average(values):', '    return sum(values) / len(values)'],
@@ -131,6 +140,18 @@ it('seals Workflow Session findings with the admitted hosted patch from the orig
           snapshot: { kind: 'text', selectedLines: ['    return sum(values) / len(values)'] } },
       ]);
       expect(reads).toEqual([path]);
+
+      // A round over only the new commits compares a range; its findings still belong to the Review's pull request.
+      await reviewRecords.start({ reviewId: reviewRound.reviewId, title: 'Pull request', subjectKind: 'comparison', sourceKind: 'workflow',
+        reviewerIds: ['step-1-reviewer-1'], startedAt: 1, comparisonId: capture.comparison.id,
+        comparisonCapture: { input: { ...captureInput, comparisonId: capture.comparison.id }, target: { kind: 'machine', machineId: 'machine' } } });
+      written.length = 0;
+      await executeSessionReview(reply, { ...boundary, prepared: projectNativeJsonValueForTransport({
+        reviewRound, comparisonId: 'new-commits', comparison: { ...projected.comparison, id: 'new-commits', pullRequest: undefined,
+          source: { kind: 'revisionRange', baseOid, headOid } },
+      }) });
+      const link = { kind: 'pullRequest', url };
+      expect(written).toMatchObject([{ linkedRefs: expect.arrayContaining([link]) }, { linkedRefs: expect.arrayContaining([link]) }]);
     });
   } finally {
     await rm(repository.rootPath, { recursive: true, force: true });

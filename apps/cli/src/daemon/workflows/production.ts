@@ -3705,6 +3705,11 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
                 const result = await params.execution.detachedRun.actionExecutor.execute('scm.diff.file', request, context);
                 return result.ok ? result.result : null;
               },
+              ...(services.records ? { reviewRecords: services.records } : {}),
+              executeCapturedComparison: async request => {
+                const result = await params.execution.detachedRun.actionExecutor.execute('scm.diffSummary.capture', request, context);
+                return result.ok ? result.result : null;
+              },
               serverId: params.execution.serverIdentityId ?? params.execution.serverId });
           },
           ...(params.execution.sessionInput ? { sessionInput: params.execution.sessionInput } : {}),
