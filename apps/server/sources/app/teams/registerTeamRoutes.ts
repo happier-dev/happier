@@ -4,6 +4,8 @@ import { TEAM_SUMMARIES_READ_BATCH_PATH_V1, TeamSummariesReadBatchInputV1Schema,
 import { TeamSharedResourcesSummaryInputV1Schema, TeamSharedResourcesSummaryV1Schema } from '@happier-dev/protocol/teams/teamShareableResourceKindV1';
 import { TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, TEAM_SHARED_USAGE_GET_ACTION_ID_V1, TEAM_UPDATE_ACTION_ID_V1, TEAM_USAGE_GET_ACTION_ID_V1,
     TEAM_USAGE_SHARING_GET_ACTION_ID_V1, TEAM_USAGE_SHARING_SET_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
+import { TEAM_SHARED_USAGE_NAMES_PATH_V1, TEAM_USAGE_NAMES_PATH_V1, TeamSharedUsageNamesV1Schema, TeamUsageNamesV1Schema,
+    TeamUsageNamesWriteV1Schema } from '@happier-dev/protocol/teams/teamUsageNamesV1';
 import { TeamSharedUsageInputV1Schema, TeamSharedUsageResponseV1Schema, TeamUsageSharingSetInputV1Schema, TeamUsageSharingV1Schema } from '@happier-dev/protocol/teams/teamUsageSharingV1';
 import { TeamUsageResponseV1Schema, readServerEnabledBit } from '@happier-dev/protocol';
 
@@ -35,6 +37,7 @@ import { registerTeamCredentialResourceRoutes } from "./credentials/registerTeam
 import { readTeamOperationAuthenticationFromRequest } from "./actorContext";
 import { createTeamRouteApp } from "./teamRouteApp";
 import { readTeamSharedResourcesSummaryInTx } from './sharedResources';
+import { readOwnTeamUsageNames, readSharedTeamUsageNamesInTx, writeOwnTeamUsageNamesInTx } from './usageNames';
 import { readOwnTeamUsageSharingInTx, readSharedTeamUsage, setOwnTeamUsageSharingInTx } from './usageSharing';
 import { readTeamQuotaSnapshotInTx } from '@/app/plans/planQuotaSnapshot';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
@@ -165,10 +168,10 @@ export function registerTeamRoutes(
         schema: { body: TeamSharedUsageInputV1Schema, response: { 200: TeamSharedUsageResponseV1Schema, ...TEAM_ERROR_RESPONSES } },
     }, async (request, reply) => {
         if (request.validationError) return sendTeamError(reply, 'invalid_team_input');
-        const { teamId, firstDay, lastDay } = request.body;
+        const { teamId, firstDay, lastDay, accountId } = request.body;
         try {
             const result = await readSharedTeamUsage({
-                teamId, firstDay, lastDay, actorAccountId: request.userId,
+                teamId, firstDay, lastDay, accountId, actorAccountId: request.userId,
                 authentication: readTeamOperationAuthenticationFromRequest(request, env),
                 isReaderClosed: () => reply.raw.destroyed,
             });
@@ -179,6 +182,56 @@ export function registerTeamRoutes(
             if (reply.raw.destroyed) { reply.hijack(); return; }
             throw error;
         }
+    });
+
+    // The names behind shared usage are private labels, so they are no Action: only an App can write or open them.
+    teamsApp.get(TEAM_USAGE_NAMES_PATH_V1, {
+        preHandler: app.authenticate, attachValidation: true,
+        schema: { querystring: z.object({ teamId: TeamRefInputV1Schema.shape.teamId }),
+            response: { 200: TeamUsageNamesV1Schema, ...TEAM_ERROR_RESPONSES } },
+    }, async (request, reply) => {
+        if (request.validationError) return sendTeamError(reply, 'invalid_team_input');
+        try {
+            const result = await readOwnTeamUsageNames({
+                teamId: request.query.teamId, actorAccountId: request.userId,
+                authentication: readTeamOperationAuthenticationFromRequest(request, env),
+                isReaderClosed: () => reply.raw.destroyed,
+            });
+            if (!result.ok) return sendTeamError(reply, result.error);
+            return reply.send(result.names);
+        } catch (error) {
+            // The reader left; the fold stops by throwing.
+            if (reply.raw.destroyed) { reply.hijack(); return; }
+            throw error;
+        }
+    });
+
+    teamsApp.put(TEAM_USAGE_NAMES_PATH_V1, {
+        preHandler: app.authenticate, attachValidation: true,
+        schema: { body: TeamUsageNamesWriteV1Schema, response: { 200: z.strictObject({ ok: z.literal(true) }), ...TEAM_ERROR_RESPONSES } },
+    }, async (request, reply) => {
+        if (request.validationError) return sendTeamError(reply, 'invalid_team_input');
+        const { teamId, sharing, projects, sessions } = request.body;
+        const result = await inTx(tx => writeOwnTeamUsageNamesInTx(tx, {
+            teamId, sharing, projects, sessions, actorAccountId: request.userId,
+            authentication: readTeamOperationAuthenticationFromRequest(request, env),
+        }), { isolationLevel: 'ReadCommitted' /* As for the choice: the locks precede the membership and audience reads. */ });
+        if (!result.ok) return sendTeamError(reply, result.error);
+        return reply.send({ ok: true as const });
+    });
+
+    teamsApp.get(TEAM_SHARED_USAGE_NAMES_PATH_V1, {
+        preHandler: app.authenticate, attachValidation: true,
+        schema: { querystring: z.object({ teamId: TeamRefInputV1Schema.shape.teamId, accountId: z.optional(z.string().check(z.minLength(1))) }),
+            response: { 200: TeamSharedUsageNamesV1Schema, ...TEAM_ERROR_RESPONSES } },
+    }, async (request, reply) => {
+        if (request.validationError) return sendTeamError(reply, 'invalid_team_input');
+        const result = await inReadSnapshot(tx => readSharedTeamUsageNamesInTx(tx, {
+            ...request.query, actorAccountId: request.userId,
+            authentication: readTeamOperationAuthenticationFromRequest(request, env),
+        }));
+        if (!result.ok) return sendTeamError(reply, result.error);
+        return reply.send(result.names);
     });
 
     teamsApp.post(homeDomainActionPathForMethod(TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, 'POST'), {

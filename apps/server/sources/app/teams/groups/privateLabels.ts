@@ -74,8 +74,32 @@ export function toEnvelopeRows(label: PrivateLabelStoredV1): readonly ResourceRe
 
 /**
  * A human author supplies opaque label bytes; this server-side admission binds
- * their persisted mode and current Team recipient audience once at the write.
+ * their persisted mode and the label's current recipient audience once at the write.
  */
+export async function admitTeamLabelsForHumanWriteInTx(tx: Tx, params: Readonly<{
+    authorAccountId: string;
+    audience: Readonly<{ teamIds: readonly string[] } | { accountIds: readonly string[] }>;
+    labels: readonly PrivateLabelStoredV1[];
+}>): Promise<'ready' | 'invalid_mode' | 'invalid_recipients'> {
+    const author = await tx.account.findUnique({ where: { id: params.authorAccountId }, select: { encryptionMode: true } });
+    if (!author) return 'invalid_mode';
+    const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(author);
+    if (mode.status !== 'ready') return 'invalid_mode';
+    for (const label of params.labels) {
+        if (validatePrivateLabelStoredForModeV1({ mode: mode.mode, stored: label }).kind !== 'available') return 'invalid_mode';
+    }
+    if (mode.mode !== 'e2ee') return 'ready';
+    const { recipientAccountIds: expectedRecipientAccountIds, accountsById: recipientsById } =
+        await readSavedSecretAudienceRecipientAccountsInTx(tx, { ownerAccountId: params.authorAccountId, ...params.audience });
+    for (const label of params.labels) {
+        const envelopes = toEnvelopeRows(label);
+        if (envelopes === null || readRequiredPrivateLabelRecipientEnvelopeRejectionV1({
+            expectedRecipientAccountIds, envelopes, recipientsById, authorAccountId: params.authorAccountId,
+        }) !== null) return 'invalid_recipients';
+    }
+    return 'ready';
+}
+
 export async function prepareTeamGroupLabelsForHumanWriteInTx(params: Readonly<{
     tx: Tx;
     authorAccountId: string;
@@ -86,30 +110,10 @@ export async function prepareTeamGroupLabelsForHumanWriteInTx(params: Readonly<{
     if (params.labels.description === null) serialized.description = null;
     const supplied = Object.values(params.labels).filter((label): label is PrivateLabelStoredV1 => label != null);
     if (supplied.length === 0) return { kind: 'ready', serialized };
-    const author = await params.tx.account.findUnique({
-        where: { id: params.authorAccountId },
-        select: { encryptionMode: true },
+    const admitted = await admitTeamLabelsForHumanWriteInTx(params.tx, {
+        authorAccountId: params.authorAccountId, audience: { teamIds: [params.teamId] }, labels: supplied,
     });
-    if (!author) return { kind: 'invalid_mode' };
-    const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(author);
-    if (mode.status !== 'ready') return { kind: 'invalid_mode' };
-    for (const label of supplied) {
-        if (validatePrivateLabelStoredForModeV1({ mode: mode.mode, stored: label }).kind !== 'available') {
-            return { kind: 'invalid_mode' };
-        }
-    }
-    if (mode.mode === 'e2ee') {
-        const { recipientAccountIds: expectedRecipientAccountIds, accountsById: recipientsById } =
-            await readSavedSecretAudienceRecipientAccountsInTx(params.tx, {
-                ownerAccountId: params.authorAccountId, teamIds: [params.teamId],
-            });
-        for (const label of supplied) {
-            const envelopes = toEnvelopeRows(label);
-            if (envelopes === null || readRequiredPrivateLabelRecipientEnvelopeRejectionV1({
-                expectedRecipientAccountIds, envelopes, recipientsById, authorAccountId: params.authorAccountId,
-            }) !== null) return { kind: 'invalid_recipients' };
-        }
-    }
+    if (admitted !== 'ready') return { kind: admitted };
     if (params.labels.name !== undefined) serialized.name = serializePrivateLabelStoredV1(params.labels.name);
     if (params.labels.description != null) serialized.description = serializePrivateLabelStoredV1(params.labels.description);
     return { kind: 'ready', serialized };

@@ -573,6 +573,11 @@ model TeamMembership {
     /// `TeamUsageSharingV1`: the member's own choice; it ends with this membership.
     usageSharingLevel     String               @default("none")
     usageSharingIncludesOutside Boolean        @default(false)
+    /// Private labels (`teamUsageNamesV1`) for the member and the Team's owners and admins; null when the choice doesn't cover them.
+    usageProjectNames     String?
+    usageSessionTitles    String?
+    /// When the member's App last wrote them. Null: it owes them.
+    usageNamesAt          DateTime?
     createdAt             DateTime             @default(now())
 
     team             Team                  @relation(fields: [teamId], references: [id], onDelete: Cascade)

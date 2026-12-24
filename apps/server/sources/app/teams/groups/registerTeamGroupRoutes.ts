@@ -37,6 +37,7 @@ import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access
 import { readTeamOperationAuthenticationFromRequest } from "../actorContext";
 import { createTeamRouteApp } from "../teamRouteApp";
 import { readTeamLabelEnvelopeWorkInTx, repairTeamLabelEnvelopesInTx } from '../labelEnvelopes';
+import { readTeamsOwedUsageNamesInTx } from '../usageNames';
 
 import {
     addTeamGroupMemberForActorInTx,
@@ -108,9 +109,15 @@ export function registerTeamGroupRoutes(app: Fastify) {
     teamsApp.get('/v2/teams/label-envelopes', {
         onSend: httpEntityTagOnSend,
         preHandler: app.authenticate,
-        schema: { response: { 200: TeamLabelEnvelopeWorkV1Schema, 304: z.undefined(), ...TEAM_ERROR_RESPONSES } },
-    }, async (request, reply) => reply.send(await inReadSnapshot(tx => readTeamLabelEnvelopeWorkInTx(tx,
-        request.userId, readTeamOperationAuthenticationFromRequest(request)))));
+        // Older Apps refuse an answer with a part they don't know, so usage names are named only when asked for.
+        schema: { querystring: z.object({ usageNames: z.optional(z.string()) }),
+            response: { 200: TeamLabelEnvelopeWorkV1Schema, 304: z.undefined(), ...TEAM_ERROR_RESPONSES } },
+    }, async (request, reply) => reply.send(await inReadSnapshot(async tx => {
+        const authentication = readTeamOperationAuthenticationFromRequest(request);
+        const work = await readTeamLabelEnvelopeWorkInTx(tx, request.userId, authentication);
+        return request.query.usageNames === undefined ? work
+            : { ...work, usageNames: await readTeamsOwedUsageNamesInTx(tx, request.userId, authentication) };
+    })));
 
     teamsApp.patch('/v2/teams/label-envelopes', {
         preHandler: app.authenticate,

@@ -13,6 +13,8 @@ export const ACCOUNT_DIRECTORY_PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH = `${ACC
 export const PrivateLabelRecipientCensusOwnerV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('account'), accountId: z.string().check(z.trim(), z.minLength(1)) }),
   z.strictObject({ kind: z.literal('team'), teamId: z.string().check(z.trim(), z.minLength(1)) }),
+  /** The Team's current owners and admins, beside the member who writes. */
+  z.strictObject({ kind: z.literal('team_managers'), teamId: z.string().check(z.trim(), z.minLength(1)) }),
 ]));
 export type PrivateLabelRecipientCensusOwnerV1 = z.infer<typeof PrivateLabelRecipientCensusOwnerV1Schema>;
 

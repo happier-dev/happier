@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { TeamUsageProjectNamesV1Schema } from './teamUsageNamesV1.js';
 import { TeamSharedUsageInputV1Schema } from './teamUsageSharingV1.js';
 
 describe('the period a Team can ask shared usage for', () => {
@@ -19,5 +20,14 @@ describe('the period a Team can ask shared usage for', () => {
     expect(accepts({ v: 1, teamId: 'team' })).toBe(false);
     expect(accepts({ ...days, firstDay: '2026-02-30' })).toBe(false);
     expect(accepts({ ...days, firstDay: '2026-11-05' })).toBe(false);
+  });
+});
+
+describe('the names shared with a Team', () => {
+  it('hold a repository\'s resolved identity, never an address with a user name or password', () => {
+    const accepts = (deployment: string) => TeamUsageProjectNamesV1Schema.safeParse({ key: { name: 'Lantern', anchor: 'key',
+      repository: { kind: 'github', deployment, repository: 'quiet-harbor/lantern' } } }).success;
+    expect(accepts('https://github.com')).toBe(true);
+    expect(accepts('https://person:secret@github.com')).toBe(false);
   });
 });

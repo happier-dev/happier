@@ -4059,6 +4059,10 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             signingSecretKey,
             request: unsignedRequest,
         });
+        const names = serializePrivateLabelStoredV1(sealPrivateLabelV1({ mode: "plain", value: "{}",
+            binding: { entity: "team_membership", field: "usageProjectNames", id: "membership" } }));
+        await db.team.create({ data: { name: "Shared usage names", memberships: { create: { accountId: account.id, role: "member",
+            usageSharingLevel: "sessions", usageProjectNames: names, usageSessionTitles: names, usageNamesAt: new Date() } } } });
         const app = createTestApp();
         registerAccountEncryptionMigrateRoutes(app as any);
         await app.ready();
@@ -4073,6 +4077,9 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
                 payload: signedRequest,
             });
             expect(response.statusCode, response.body).toBe(200);
+            // Readable copies of shared names end with the plain mode; the member's App seals new ones.
+            expect(await db.teamMembership.findFirstOrThrow({ where: { accountId: account.id, team: { name: "Shared usage names" } } }))
+                .toMatchObject({ usageSharingLevel: "sessions", usageProjectNames: null, usageSessionTitles: null, usageNamesAt: null });
             await expect(db.account.findUniqueOrThrow({
                 where: { id: account.id },
                 select: { encryptionMode: true },

@@ -94,6 +94,19 @@ export async function prepareCurrentE2eePrivateLabelForAccount(
     }));
 }
 
+/** Seals for exactly the recipients the Home's census route answered, as an App does. */
+export async function sealE2eePrivateLabelForCensus(
+    recipients: Parameters<typeof sealSavedSecretResourceRecipientEnvelopesV1>[0]["recipients"],
+    binding: PrivateLabelBindingV1,
+    value: string,
+): Promise<PrivateLabelStoredV1> {
+    const homeId = await inTx(tx => readCurrentServerIdentityId(process.env, tx), { readOnly: true });
+    return sealE2eeFixtureLabel(binding, value, dataKey => sealSavedSecretResourceRecipientEnvelopesV1({
+        recipients, resourceDataKey: dataKey, purpose: "private-label", homeId, actor: null,
+        admits: HOME_READABLE_ITEM_RECIPIENTS_V1, freshKey: true, randomBytes: tweetnacl.randomBytes,
+    }));
+}
+
 async function sealE2eeFixtureLabel(
     binding: PrivateLabelBindingV1,
     value: string,

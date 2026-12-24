@@ -18,6 +18,7 @@ import {
 import type { Tx } from "@/storage/inTx";
 import { publishAccountEncryptionCurrentnessAfterTx } from './accountEncryptionCurrentness';
 import { withdrawAccountTeamArtifactRecipientsInTx } from '@/app/artifacts/artifactTeamCustody';
+import { clearTeamUsageNamesOfAccountInTx } from '@/app/teams/usageSharing';
 
 type AccountEncryptionTransitionFenceFailure =
     | Readonly<{ status: "account_not_found" }>
@@ -197,6 +198,7 @@ export async function applyAccountEncryptionTransitionInTx(
     if (sourceMode.mode === 'e2ee' && params.toMode === 'plain') {
         await withdrawAccountTeamArtifactRecipientsInTx(tx, params.accountId);
     }
+    if (sourceMode.mode !== params.toMode) await clearTeamUsageNamesOfAccountInTx(tx, params.accountId);
     // Every ingress, including the empty-only and staged paths, must leave
     // independently owned resources in the target mode before the Account flips.
     if (await tx.discussion.count({ where: { ownerAccountId: params.accountId, encryptionMode: { not: params.toMode } } }) > 0) {

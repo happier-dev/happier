@@ -946,7 +946,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     id: TEAM_USAGE_SHARING_SET_ACTION_ID_V1, approval: { result: 'required', flow: 'deferred' },
     mcp: true,
     title: 'Set your Team usage sharing',
-    description: 'Choose what a Team\'s owners and admins see of your own usage: none, or totals with days and Agents. Nobody can choose this for another person. Choosing none also takes back days shared before.',
+    description: 'Choose what a Team\'s owners and admins see of your own usage: none; totals with days and Agents; projects, which adds your usage by Project with each Project\'s name and repository; or sessions, which also adds your Sessions with their titles. Nobody can choose this for another person. A lower choice also takes back what was shared before.',
     safety: 'safe',
     sideEffectClass: 'write', changesAccount: true,
     cliPath: ['teams', 'usage', 'sharing', 'set'],
@@ -964,7 +964,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     mcp: true,
     returnsContent: 'none',
     title: 'Get shared Team usage',
-    description: 'Read, as a Team owner or admin, the usage each member chose to share. A member who shares nothing has usage null, which is not zero.',
+    description: 'Read, as a Team owner or admin, the usage each member chose to share. A member who shares nothing has usage null, which is not zero. Projects and Sessions come as ids; ask for one member with accountId to get their Sessions.',
     safety: 'safe',
     sideEffectClass: 'read',
     cliPath: ['teams', 'usage', 'shared', 'get'],
@@ -974,6 +974,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     inputHints: { description: 'Read the usage this Team\'s members chose to share.', fields: [
       TEAM_ID_FIELD, approvalField('firstDay', 'First day (UTC)', { required: true }),
       approvalField('lastDay', 'Last day (UTC), included; today counts once it is over', { required: true }),
+      approvalField('accountId', 'One member only'),
     ] },
   }),
   homeDomainActionRow({

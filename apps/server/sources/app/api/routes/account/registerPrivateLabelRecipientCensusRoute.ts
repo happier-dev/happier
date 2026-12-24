@@ -20,6 +20,7 @@ import {
     resolveTeamActorContextInTx,
     type TeamActorContext,
 } from '@/app/teams/actorContext';
+import { readOwnTeamUsageNamesAudienceInTx } from '@/app/teams/usageNames';
 import { inReadSnapshot } from '@/storage/inTx';
 import type { Fastify } from '../../types';
 
@@ -89,6 +90,11 @@ function registerRecipientCensusRoute(app: Fastify, input: Readonly<{
                 });
                 if (!admitted) return { kind: 'forbidden' } as const;
             }
+            const managers = parsed.data.owner.kind === 'team_managers' ? await readOwnTeamUsageNamesAudienceInTx(tx, {
+                teamId: parsed.data.owner.teamId, actorAccountId: request.userId,
+                authentication: readTeamOperationAuthenticationFromRequest(request),
+            }) : undefined;
+            if (managers === null) return { kind: 'forbidden' } as const;
             const author = await tx.account.findUnique({
                 where: { id: request.userId },
                 select: { encryptionMode: true },
@@ -98,10 +104,10 @@ function registerRecipientCensusRoute(app: Fastify, input: Readonly<{
             const teamIds = parsed.data.owner.kind === 'team' ? [parsed.data.owner.teamId] : [];
             let purpose: PrivateLabelRecipientCensusPurpose = 'classical';
             if (request.query?.recipient === ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1) {
-                purpose = mode.mode === 'e2ee' && teamIds.length > 0 ? 'team-seal' : 'seal';
+                purpose = mode.mode === 'e2ee' && parsed.data.owner.kind !== 'account' ? 'team-seal' : 'seal';
             }
             const recipients = await readPrivateLabelRecipientEnvelopeCensusInTx(tx, {
-                ownerAccountId: request.userId, teamIds, purpose,
+                ownerAccountId: request.userId, teamIds, purpose, ...(managers ? { accountIds: managers } : {}),
             });
             return {
                 kind: 'ready' as const,

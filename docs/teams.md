@@ -50,6 +50,7 @@ Home does not load Source bodies, setup resources, Machines, or vault material.
 | Who a new share may name (every shareable resource) | `apps/server/sources/app/teams/shareEligibility.ts` |
 | Received-resource list access (Artifacts, Tasks, shared Collection rows) | `resourceGrantPageAccessArms` in `apps/server/sources/app/teams/resourceGrantAccess.ts` |
 | What a member shares of their own usage with one Team | `apps/server/sources/app/teams/usageSharing.ts` |
+| The names of shared Projects and Sessions | `apps/server/sources/app/teams/usageNames.ts` |
 | Invalidation | `apps/server/sources/app/teams/teamChanges.ts` |
 | Wire contracts | `packages/protocol/src/teams/` |
 
@@ -762,25 +763,41 @@ of the same canonical measurement rule.
 ## Usage members share
 
 In 0.3 development source, each member chooses what one Team sees of their own
-usage: nothing (the default) or totals, and separately whether use outside
-Happier counts. The choice is two columns of `TeamMembership`, so it differs per
+usage: nothing (the default), totals, Projects, or Projects and Session titles, and separately
+whether use outside Happier counts. The choice is two columns of `TeamMembership`, so it differs per
 Team and ends with the membership. Only that member changes it, also while
 suspended or after the Team was archived; neither is read then.
 Only actors with `manageMembers` read the result; a Home administrator outside
 the Team cannot. `readSharedTeamUsage` takes the current choices on every read
 and folds each sharing member with `queryUsageAnalyticsBatch`, the owner behind
-the member's own usage page. Nothing is stored, so withdrawing also hides past
+the member's own usage page. No amount is stored, so withdrawing also hides past
 days. The Home answers totals, whole UTC days and agents with their coverage. A finer
 or shifted period cannot be asked for, because it would show single turns. For
 the same reason only days that are over count: whatever period is asked for, the
 Home cuts it at the start of today (UTC) by its own clock, so today appears
 tomorrow. A period without a finished day answers zero totals and no days or
-agents. The answer leaves out every Session, Machine, project and record. A member who shares nothing
+agents. From level `projects` a member also has amounts by Project key, and at level
+`sessions` an answer for that one member has them by Session id. The answer never names
+a Machine or record, and never carries a Project's name or a Session's title. A member who shares nothing
 answers `usage: null`, never zero. If one sharing member's usage can't be read, the
 others still show: that member answers no events with `unknown` coverage, so their
 amount is unknown and the Team's total says "at least". Records without proof of running in Happier
 need the choice to include outside use. This is separate from `teams.usage.get`,
 which reports the Team's billed quota.
+
+The names are two private labels on the same membership (`usageProjectNames`,
+`usageSessionTitles`), owned by `usageNames.ts`. The Home can't read an encrypted
+Account's names, so only that member's App writes them, sealed for the member and the
+Team's effective owners and admins; a plain Account stores readable text, and an admin
+without encryption can't open an encrypted member's names. `GET /v1/teams/usage/sharing/names`
+tells the App which Project keys and Session ids the Team can see over the longest period;
+`PUT` stores complete lists. A write states the choice it was made for and is refused when the
+choice has changed, so a late write can't restore withdrawn names. A lower choice deletes the
+names it no longer covers in the same transaction, and switching the Account between encrypted
+and plain empties them. `GET /v2/teams/label-envelopes?usageNames=1` lists the Teams whose
+names are due: after a new choice, after each finished UTC day, and when the owners and admins
+or their keys changed. Owners and admins read the lists from `GET /v1/teams/usage/shared/names`,
+Session titles for one member at a time.
 
 ## Live Session presence
 

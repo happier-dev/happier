@@ -225,10 +225,6 @@ describe('Team usage sharing', () => {
 
         const named = await post('/v1/teams/usage/sharing/set', owner.id, { v: 1, teamId, level: 'totals', includeOutside: false, accountId: member.id });
         expect([named.statusCode, named.json().error]).toEqual([400, 'invalid_team_input']);
-        for (const level of ['projects', 'sessions']) {
-            const refused = await share(member.id, teamId, level);
-            expect([refused.statusCode, refused.json().error]).toEqual([400, 'invalid_team_input']);
-        }
         expect((await share(outsider.id, teamId)).json()).toEqual({ error: 'team_not_found' });
         // The owner's own choice is the owner's only.
         await share(owner.id, teamId);

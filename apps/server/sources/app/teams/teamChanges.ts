@@ -71,6 +71,14 @@ export async function publishTeamCredentialBrokerConsumersChangedInTx(
     await markAccountsChanged(tx, { accountIds: input.custodianAccountIds, entityId: TEAM_CHANGE_ENTITY_ID });
 }
 
+/** A Team change that only the given readers can see, such as the names one member shares with its owners and admins. */
+export async function publishTeamReadersChangedInTx(
+    tx: Tx, input: Readonly<{ teamId: string; accountIds: readonly string[] }>,
+): Promise<void> {
+    await markAccountProjectionChanges(tx, "account", new Map([[TEAM_CHANGE_ENTITY_ID, [...input.accountIds].sort()]]),
+        { teamId: input.teamId, previousCursor: null });
+}
+
 /** Pure complete recipient census for the Team publisher and its resource effects. */
 export async function readTeamChangePublicationAudienceInTx(
     tx: Tx,

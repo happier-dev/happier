@@ -31,6 +31,7 @@ import {
 } from './actorContext';
 import { publishTeamChangedInTx } from './teamChanges';
 import { toEnvelopeRows } from './groups/privateLabels';
+import { SHARES_USAGE_NAMES_WHERE } from './usageSharing';
 
 type Census =
   TeamLabelEnvelopeWorkV1['teams'][number]['labels'][number]['recipients'];
@@ -46,7 +47,8 @@ type StoredTeamLabel = Readonly<{
   extraAudienceAccountId?: string;
 }>;
 
-async function eligibleTeams(
+/** The given (or all) Teams this member may read under each Team's sign-in rule. */
+export async function eligibleTeams(
   tx: Tx,
   actorAccountId: string,
   authentication: TeamOperationAuthenticationContext | undefined,
@@ -221,24 +223,24 @@ async function readStoredTeamLabelsInTx(
 
 const POSSIBLE_LABEL_ENVELOPE = { startsWith: '{' } as const;
 
-/** A membership can only owe a repair if one of its label sources holds an envelope. */
+/** A membership can only owe a repair if one of its label sources holds an envelope, or if it shares names of its usage. */
 export async function hasTeamLabelEnvelopeRepairCandidatesInTx(tx: Tx, accountId: string): Promise<boolean> {
   const namedLabel = { OR: [{ name: POSSIBLE_LABEL_ENVELOPE }, { description: POSSIBLE_LABEL_ENVELOPE }] };
   return (await tx.teamMembership.findFirst({
     where: {
       accountId,
       ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE,
-      team: {
-        ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE.team,
-        OR: [
+      OR: [
+        SHARES_USAGE_NAMES_WHERE,
+        { team: { OR: [
           { groups: { some: namedLabel } },
           { machinePools: { some: namedLabel } },
           { credentialResources: { some: { OR: [
             { displayName: POSSIBLE_LABEL_ENVELOPE },
             { externalApiKeys: { some: { label: POSSIBLE_LABEL_ENVELOPE } } },
           ] } } },
-        ],
-      },
+        ] } },
+      ],
     },
     select: { id: true },
   })) !== null;

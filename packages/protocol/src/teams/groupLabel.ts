@@ -48,5 +48,7 @@ export const TeamLabelEnvelopeWorkV1Schema = lazyZodSchema(() => z.strictObject(
       recipients: z.array(SavedSecretResourceEnvelopeCensusRecipientV1Schema),
     })),
   })),
+  /** Teams whose list of usage names the caller's App must write again; sent only when it was asked for. */
+  usageNames: z.optional(z.array(z.string().check(z.minLength(1)))),
 }));
 export type TeamLabelEnvelopeWorkV1 = z.infer<typeof TeamLabelEnvelopeWorkV1Schema>;

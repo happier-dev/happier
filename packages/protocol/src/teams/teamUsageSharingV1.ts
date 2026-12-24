@@ -19,8 +19,7 @@ export type TeamUsageSharingV1 = z.infer<typeof TeamUsageSharingV1Schema>;
 /** Always the acting person's own membership; there is no field that names somebody else's. */
 export const TeamUsageSharingSetInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...TeamRefInputV1Schema.shape,
-  // Projects and Session titles are refused until the member's App can seal their names for the Team.
-  level: z.enum(['none', 'totals']),
+  level: TeamUsageSharingLevelV1Schema,
   includeOutside: z.boolean(),
 }));
 export type TeamUsageSharingSetInputV1 = z.infer<typeof TeamUsageSharingSetInputV1Schema>;
@@ -33,6 +32,8 @@ export const TeamSharedUsageInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...TeamRefInputV1Schema.shape,
   firstDay: z.iso.date(),
   lastDay: z.iso.date(),
+  /** Answers this one member only, with their Sessions when they share those. */
+  accountId: z.optional(z.string().check(z.minLength(1))),
 }).check(z.refine(({ firstDay, lastDay }) => firstDay <= lastDay, 'The first day must not be after the last day')));
 export type TeamSharedUsageInputV1 = z.infer<typeof TeamSharedUsageInputV1Schema>;
 
@@ -45,7 +46,7 @@ const TeamSharedUsageTotalsV1Schema = lazyZodSchema(() => z.strictObject({
 const TeamSharedUsageDayV1Schema = lazyZodSchema(() => z.strictObject({
   ...z.omit(UsageAnalyticsSeriesBucketSchema, { context: true }).shape, cost: TeamSharedUsageCostV1Schema,
 }));
-const TeamSharedUsageAgentV1Schema = lazyZodSchema(() => z.strictObject({
+const TeamSharedUsageEntryV1Schema = lazyZodSchema(() => z.strictObject({
   ...z.omit(UsageAnalyticsBreakdownEntrySchema, { context: true, latestContextUsedTokens: true, latestContextWindowTokens: true }).shape,
   cost: TeamSharedUsageCostV1Schema,
 }));
@@ -53,7 +54,11 @@ const TeamSharedUsageAgentV1Schema = lazyZodSchema(() => z.strictObject({
 export const TeamSharedUsageV1Schema = lazyZodSchema(() => z.object({
   totals: TeamSharedUsageTotalsV1Schema,
   days: z.array(TeamSharedUsageDayV1Schema),
-  agents: z.array(TeamSharedUsageAgentV1Schema),
+  agents: z.array(TeamSharedUsageEntryV1Schema),
+  /** By Project key, from level `projects`. The key `unknown` is usage without a Project. Names: `teamUsageNamesV1.ts`. */
+  projects: z.optional(z.array(TeamSharedUsageEntryV1Schema)),
+  /** By Session id, at level `sessions` and only when one member was asked for. */
+  sessions: z.optional(z.array(TeamSharedUsageEntryV1Schema)),
   /** Enough for `readUsageCoverageTotalBound`; the sources behind it name computers and stay with the member. */
   coverage: z.pick(UsageAnalyticsCoverageSchema, { status: true, reasons: true, range: true }),
 }));
