@@ -58,12 +58,18 @@ export const CODEX_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestPr
         "settings": {
           "connectedServicesBinding": {
             "agent": "codex",
-            "description": "Connected Service account used by global Codex Voice sessions.",
+            "description": {
+              "fallback": "Connected Service account used by global Codex Voice sessions.",
+              "key": "plugins.codex.text.connectedServiceAccountUsedByGlobalCodex"
+            },
             "id": "globalConnectedServices",
             "serviceIds": [
               "openai-codex"
             ],
-            "title": "Codex account"
+            "title": {
+              "fallback": "Codex account",
+              "key": "plugins.codex.text.codexAccount"
+            }
           },
           "fields": [],
           "privacyDisclosure": {
@@ -80,7 +86,10 @@ export const CODEX_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestPr
           },
           "schemaVersion": 2
         },
-        "title": "Codex Realtime Voice"
+        "title": {
+          "fallback": "Codex Realtime Voice",
+          "key": "plugins.codex.text.codexRealtimeVoice"
+        }
       }
     ]
   },
@@ -1673,10 +1682,16 @@ export const OPENAI_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestP
             "value": "byo"
           },
           "slot": {
-            "description": "Credential used to mint short-lived OpenAI Realtime client authentication.",
+            "description": {
+              "fallback": "Credential used to mint short-lived OpenAI Realtime client authentication.",
+              "key": "plugins.openai.text.credentialUsedToMintShortLivedOpenai"
+            },
             "id": "api_key",
             "purpose": "voice.client-auth",
-            "title": "OpenAI credential"
+            "title": {
+              "fallback": "OpenAI credential",
+              "key": "plugins.openai.text.openaiCredential"
+            }
           },
           "sources": [
             {
@@ -1781,11 +1796,17 @@ export const OPENAI_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestP
                 "control": "select",
                 "options": [
                   {
-                    "title": "My OpenAI account",
+                    "title": {
+                      "fallback": "My OpenAI account",
+                      "key": "plugins.openai.text.myOpenaiAccount"
+                    },
                     "value": "byo"
                   },
                   {
-                    "title": "Custom endpoint",
+                    "title": {
+                      "fallback": "Custom endpoint",
+                      "key": "plugins.openai.text.customEndpoint"
+                    },
                     "value": "custom"
                   }
                 ]
@@ -1797,7 +1818,10 @@ export const OPENAI_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestP
                 ],
                 "type": "string"
               },
-              "title": "Billing mode"
+              "title": {
+                "fallback": "Billing mode",
+                "key": "bundledPlugins.shared.billingMode"
+              }
             },
             {
               "default": "",
@@ -1809,7 +1833,10 @@ export const OPENAI_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestP
                 "maxLength": 256,
                 "type": "string"
               },
-              "title": "Provider connection"
+              "title": {
+                "fallback": "Provider connection",
+                "key": "plugins.openai.text.providerConnection"
+              }
             },
             {
               "default": {
@@ -2095,7 +2122,10 @@ export const OPENAI_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestP
           ],
           "schemaVersion": 1
         },
-        "title": "OpenAI Realtime Voice"
+        "title": {
+          "fallback": "OpenAI Realtime Voice",
+          "key": "plugins.openai.text.openaiRealtimeVoice"
+        }
       }
     ]
   },
@@ -2115,7 +2145,10 @@ export const OPENAI_COMPAT_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceMa
           "slot": {
             "id": "api_key",
             "purpose": "voice.speech.transcribe",
-            "title": "OpenAI-compatible STT API key"
+            "title": {
+              "fallback": "OpenAI-compatible STT API key",
+              "key": "plugins.openaiCompat.text.openaiCompatibleSttApiKey"
+            }
           },
           "sources": [
             {
@@ -2167,7 +2200,10 @@ export const OPENAI_COMPAT_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceMa
                 "minLength": 0,
                 "type": "string"
               },
-              "title": "Transcription endpoint"
+              "title": {
+                "fallback": "Transcription endpoint",
+                "key": "plugins.openaiCompat.text.transcriptionEndpoint"
+              }
             },
             {
               "default": "",
@@ -2181,7 +2217,10 @@ export const OPENAI_COMPAT_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceMa
                 "minLength": 0,
                 "type": "string"
               },
-              "title": "Confirmed insecure local origin"
+              "title": {
+                "fallback": "Confirmed insecure local origin",
+                "key": "plugins.openaiCompat.text.confirmedInsecureLocalOrigin"
+              }
             },
             {
               "default": "",
@@ -2195,7 +2234,10 @@ export const OPENAI_COMPAT_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceMa
                 "minLength": 0,
                 "type": "string"
               },
-              "title": "Confirmed insecure local machine"
+              "title": {
+                "fallback": "Confirmed insecure local machine",
+                "key": "plugins.openaiCompat.text.confirmedInsecureLocalMachine"
+              }
             },
             {
               "default": "whisper-1",
@@ -2208,7 +2250,10 @@ export const OPENAI_COMPAT_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceMa
                 "minLength": 1,
                 "type": "string"
               },
-              "title": "Model"
+              "title": {
+                "fallback": "Model",
+                "key": "bundledPlugins.shared.model"
+              }
             },
             {
               "default": "",
@@ -2221,7 +2266,10 @@ export const OPENAI_COMPAT_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceMa
                 "minLength": 0,
                 "type": "string"
               },
-              "title": "Language"
+              "title": {
+                "fallback": "Language",
+                "key": "bundledPlugins.shared.language"
+              }
             }
           ],
           "privacyDisclosure": {
@@ -2238,7 +2286,7 @@ export const OPENAI_COMPAT_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceMa
               "key": "settingsVoice.pages.privacy.endpointOperator"
             },
             "retention": {
-              "fallback": "Follows your endpoint operator’s policy.",
+              "fallback": "Follows your endpoint’s retention policy.",
               "key": "settingsVoice.pages.privacy.endpointPolicy"
             }
           },
@@ -2250,7 +2298,10 @@ export const OPENAI_COMPAT_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceMa
           ],
           "schemaVersion": 2
         },
-        "title": "OpenAI-compatible Speech-to-Text"
+        "title": {
+          "fallback": "OpenAI-compatible Speech-to-Text",
+          "key": "plugins.openaiCompat.text.openaiCompatibleSpeechToText"
+        }
       },
       {
         "credentials": {
@@ -2260,7 +2311,10 @@ export const OPENAI_COMPAT_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceMa
           "slot": {
             "id": "api_key",
             "purpose": "voice.speech.synthesize",
-            "title": "OpenAI-compatible TTS API key"
+            "title": {
+              "fallback": "OpenAI-compatible TTS API key",
+              "key": "plugins.openaiCompat.text.openaiCompatibleTtsApiKey"
+            }
           },
           "sources": [
             {
@@ -2313,7 +2367,10 @@ export const OPENAI_COMPAT_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceMa
                 "minLength": 0,
                 "type": "string"
               },
-              "title": "Speech endpoint"
+              "title": {
+                "fallback": "Speech endpoint",
+                "key": "plugins.openaiCompat.text.speechEndpoint"
+              }
             },
             {
               "default": "",
@@ -2327,7 +2384,10 @@ export const OPENAI_COMPAT_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceMa
                 "minLength": 0,
                 "type": "string"
               },
-              "title": "Confirmed insecure local origin"
+              "title": {
+                "fallback": "Confirmed insecure local origin",
+                "key": "plugins.openaiCompat.text.confirmedInsecureLocalOrigin"
+              }
             },
             {
               "default": "",
@@ -2341,11 +2401,17 @@ export const OPENAI_COMPAT_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceMa
                 "minLength": 0,
                 "type": "string"
               },
-              "title": "Confirmed insecure local machine"
+              "title": {
+                "fallback": "Confirmed insecure local machine",
+                "key": "plugins.openaiCompat.text.confirmedInsecureLocalMachine"
+              }
             },
             {
               "default": 4096,
-              "description": "OpenAI accepts 4,096 characters. For a custom endpoint, use its documented input limit.",
+              "description": {
+                "fallback": "OpenAI accepts 4,096 characters. For a custom endpoint, use its documented input limit.",
+                "key": "plugins.openaiCompat.text.openaiAccepts4096CharactersForA"
+              },
               "id": "maxInputCharacters",
               "presentation": {
                 "control": "number",
@@ -2356,7 +2422,10 @@ export const OPENAI_COMPAT_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceMa
                 "minimum": 1,
                 "type": "integer"
               },
-              "title": "Endpoint input limit (characters)"
+              "title": {
+                "fallback": "Endpoint input limit (characters)",
+                "key": "plugins.openaiCompat.text.endpointInputLimitCharacters"
+              }
             },
             {
               "default": "tts-1",
@@ -2369,7 +2438,10 @@ export const OPENAI_COMPAT_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceMa
                 "minLength": 1,
                 "type": "string"
               },
-              "title": "Model"
+              "title": {
+                "fallback": "Model",
+                "key": "bundledPlugins.shared.model"
+              }
             },
             {
               "default": "alloy",
@@ -2382,7 +2454,10 @@ export const OPENAI_COMPAT_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceMa
                 "minLength": 1,
                 "type": "string"
               },
-              "title": "Voice"
+              "title": {
+                "fallback": "Voice",
+                "key": "bundledPlugins.shared.voice"
+              }
             },
             {
               "default": "mp3",
@@ -2407,7 +2482,10 @@ export const OPENAI_COMPAT_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceMa
                 ],
                 "type": "string"
               },
-              "title": "Audio format"
+              "title": {
+                "fallback": "Audio format",
+                "key": "bundledPlugins.shared.audioFormat"
+              }
             }
           ],
           "privacyDisclosure": {
@@ -2424,7 +2502,7 @@ export const OPENAI_COMPAT_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceMa
               "key": "settingsVoice.pages.privacy.endpointOperator"
             },
             "retention": {
-              "fallback": "Follows your endpoint operator’s policy.",
+              "fallback": "Follows your endpoint’s retention policy.",
               "key": "settingsVoice.pages.privacy.endpointPolicy"
             }
           },
@@ -2436,7 +2514,10 @@ export const OPENAI_COMPAT_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceMa
           ],
           "schemaVersion": 2
         },
-        "title": "OpenAI-compatible Text-to-Speech"
+        "title": {
+          "fallback": "OpenAI-compatible Text-to-Speech",
+          "key": "plugins.openaiCompat.text.openaiCompatibleTextToSpeech"
+        }
       }
     ]
   },

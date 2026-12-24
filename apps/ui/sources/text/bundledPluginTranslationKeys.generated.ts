@@ -450,6 +450,7 @@ export type BundledPluginTranslationKey =
     | 'managedPurpose.kimi.title'
     | 'managedPurpose.meta.title'
     | 'managedPurpose.openai.title'
+    | 'managedPurpose.openrouter.title'
     | 'managedPurpose.unavailable.sdkRegistration'
     | 'managedPurpose.xai.title'
     | 'newSession.factoryCloud.computer'
@@ -2083,6 +2084,26 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.widget.summaryMany'
     | 'plugins.channels.widget.summaryOne'
     | 'plugins.channels.widget.title'
+    | 'plugins.claude.apiKey.create'
+    | 'plugins.claude.text.claudeCodeLogin'
+    | 'plugins.claude.text.claudeSetupToken'
+    | 'plugins.claude.text.createAgentTeam'
+    | 'plugins.claude.text.createTeam'
+    | 'plugins.claude.text.launchTeammate'
+    | 'plugins.claude.text.legacyClaudeFileCheckpointingPreference'
+    | 'plugins.claude.text.setupToken'
+    | 'plugins.claude.text.signInWithClaude'
+    | 'plugins.codex.text.codexAccount'
+    | 'plugins.codex.text.codexAcpDependencyUsedByTheCodex'
+    | 'plugins.codex.text.codexCloudEnvironment'
+    | 'plugins.codex.text.codexLogin'
+    | 'plugins.codex.text.codexRealtimeVoice'
+    | 'plugins.codex.text.codexWorkspaceAccessToken'
+    | 'plugins.codex.text.connectedServiceAccountUsedByGlobalCodex'
+    | 'plugins.codex.text.happierCodexProfile'
+    | 'plugins.codex.text.listCodexCloudEnvironments'
+    | 'plugins.codex.text.signInWithChatgpt'
+    | 'plugins.codex.text.workspaceAccessToken'
     | 'plugins.cursor.text.allowAgentFallback'
     | 'plugins.cursor.text.cursorAgentCliWithoutLegacyAgentFallback'
     | 'plugins.cursor.text.cursorApiEndpoint'
@@ -3236,11 +3257,50 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.actions.workflows.label'
     | 'plugins.github.actions.workflows.noMatch'
     | 'plugins.github.actions.workflows.noMatch.description'
+    | 'plugins.github.automation.checksCompleted.title'
+    | 'plugins.github.automation.checksFailed.title'
+    | 'plugins.github.automation.checksPassed.title'
+    | 'plugins.github.ci.approveDeployment.title'
+    | 'plugins.github.ci.approveForkRun.title'
     | 'plugins.github.ci.backToChecks'
+    | 'plugins.github.ci.cancelRun.body'
+    | 'plugins.github.ci.cancelRun.title'
     | 'plugins.github.ci.counts.failed'
     | 'plugins.github.ci.counts.running'
+    | 'plugins.github.ci.disableWorkflow.body'
+    | 'plugins.github.ci.disableWorkflow.title'
+    | 'plugins.github.ci.dispatchWorkflow.body'
+    | 'plugins.github.ci.dispatchWorkflow.title'
+    | 'plugins.github.ci.downloadArtifact.body'
+    | 'plugins.github.ci.downloadArtifact.title'
+    | 'plugins.github.ci.downloadJobLog.body'
+    | 'plugins.github.ci.downloadJobLog.title'
+    | 'plugins.github.ci.enableWorkflow.body'
+    | 'plugins.github.ci.enableWorkflow.title'
+    | 'plugins.github.ci.forceCancelRun.title'
+    | 'plugins.github.ci.listAnnotations.title'
+    | 'plugins.github.ci.listArtifacts.title'
+    | 'plugins.github.ci.listDeployments.title'
+    | 'plugins.github.ci.listEnvironments.title'
+    | 'plugins.github.ci.listJobs.title'
+    | 'plugins.github.ci.listRuns.title'
+    | 'plugins.github.ci.listWorkflows.title'
     | 'plugins.github.ci.rail.back'
     | 'plugins.github.ci.rail.title'
+    | 'plugins.github.ci.readDeploymentHistory.title'
+    | 'plugins.github.ci.readFailureContext.title'
+    | 'plugins.github.ci.readJob.title'
+    | 'plugins.github.ci.readJobLog.title'
+    | 'plugins.github.ci.readRun.title'
+    | 'plugins.github.ci.readTrigger.title'
+    | 'plugins.github.ci.readWorkflow.title'
+    | 'plugins.github.ci.rejectDeployment.title'
+    | 'plugins.github.ci.rerunAll.body'
+    | 'plugins.github.ci.rerunAll.title'
+    | 'plugins.github.ci.rerunFailed.body'
+    | 'plugins.github.ci.rerunFailed.title'
+    | 'plugins.github.ci.rerunJob.body'
+    | 'plugins.github.ci.rerunJob.title'
     | 'plugins.github.ci.run.title'
     | 'plugins.github.deploymentReview.allow'
     | 'plugins.github.deploymentReview.approve'
@@ -3556,6 +3616,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.releases.compose.unknown.title'
     | 'plugins.github.releases.compose.write'
     | 'plugins.github.releases.compose.writeOwn'
+    | 'plugins.github.releases.createReleaseDraft.title'
+    | 'plugins.github.releases.downloadAsset.title'
     | 'plugins.github.releases.draft.eyebrow'
     | 'plugins.github.releases.draft.open'
     | 'plugins.github.releases.draft.saved'
@@ -3564,6 +3626,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.releases.earlier'
     | 'plugins.github.releases.earlier.more'
     | 'plugins.github.releases.earlier.order'
+    | 'plugins.github.releases.editReleaseDraft.title'
     | 'plugins.github.releases.empty.action'
     | 'plugins.github.releases.empty.body'
     | 'plugins.github.releases.empty.title'
@@ -3573,6 +3636,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.releases.fresh.rate'
     | 'plugins.github.releases.fresh.rateNoTime'
     | 'plugins.github.releases.fresh.signIn'
+    | 'plugins.github.releases.generateReleaseNotes.title'
+    | 'plugins.github.releases.listAssets.title'
+    | 'plugins.github.releases.listReleases.title'
     | 'plugins.github.releases.loading'
     | 'plugins.github.releases.mark.draft'
     | 'plugins.github.releases.mark.immutable'
@@ -3597,7 +3663,11 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.releases.pane.reading'
     | 'plugins.github.releases.pane.title'
     | 'plugins.github.releases.permissions.or'
+    | 'plugins.github.releases.publishReleaseDraft.title'
     | 'plugins.github.releases.published.refreshWarning'
+    | 'plugins.github.releases.readLatestRelease.title'
+    | 'plugins.github.releases.readNotesContext.title'
+    | 'plugins.github.releases.readRelease.title'
     | 'plugins.github.releases.retry'
     | 'plugins.github.releases.row.assets'
     | 'plugins.github.releases.row.assetsOne'
@@ -5149,6 +5219,24 @@ export type BundledPluginTranslationKey =
     | 'plugins.machineVercel.text.buildThisVercelSnapshotQuestion'
     | 'plugins.machineVercel.text.providerChargesApplyForRuntimeAndSnapshot'
     | 'plugins.machineVercel.text.savedToYourHappierAccountForDeploys'
+    | 'plugins.openai.text.credentialUsedToMintShortLivedOpenai'
+    | 'plugins.openai.text.customEndpoint'
+    | 'plugins.openai.text.myOpenaiAccount'
+    | 'plugins.openai.text.openaiApiKey'
+    | 'plugins.openai.text.openaiCredential'
+    | 'plugins.openai.text.openaiRealtimeVoice'
+    | 'plugins.openai.text.providerConnection'
+    | 'plugins.openaiCompat.text.confirmedInsecureLocalMachine'
+    | 'plugins.openaiCompat.text.confirmedInsecureLocalOrigin'
+    | 'plugins.openaiCompat.text.endpointInputLimitCharacters'
+    | 'plugins.openaiCompat.text.openaiAccepts4096CharactersForA'
+    | 'plugins.openaiCompat.text.openaiCompatibleSpeechToText'
+    | 'plugins.openaiCompat.text.openaiCompatibleSttApiKey'
+    | 'plugins.openaiCompat.text.openaiCompatibleTextToSpeech'
+    | 'plugins.openaiCompat.text.openaiCompatibleTtsApiKey'
+    | 'plugins.openaiCompat.text.speechEndpoint'
+    | 'plugins.openaiCompat.text.transcriptionEndpoint'
+    | 'plugins.pi.text.piCodingAgentCli'
     | 'plugins.posthog.account.description'
     | 'plugins.posthog.account.title'
     | 'plugins.posthog.auth.origin.description'
@@ -5334,6 +5422,299 @@ export type BundledPluginTranslationKey =
     | 'plugins.scm.forge.github.actions.triage.list-github-scope-units'
     | 'plugins.scm.forge.github.actions.triage.prepare-github-review-workspace'
     | 'plugins.scm.forge.github.actions.wait.pull-request-checks-v1'
+    | 'plugins.scmGithub.text.aFineGrainedPersonalTokenWithCopilot'
+    | 'plugins.scmGithub.text.aGithubFineGrainedPersonalAccessToken'
+    | 'plugins.scmGithub.text.aLabelWasAddedToAnIssue'
+    | 'plugins.scmGithub.text.aMonitoredDeploymentEnvironmentNeedsReviewOr'
+    | 'plugins.scmGithub.text.aNewIssueWasOpenedInA'
+    | 'plugins.scmGithub.text.aNewPullRequestWasOpenedIn'
+    | 'plugins.scmGithub.text.aPullRequestOpenedReopenedSynchronizedClosed'
+    | 'plugins.scmGithub.text.aPullRequestWasMergedInA'
+    | 'plugins.scmGithub.text.addBlockedIssue'
+    | 'plugins.scmGithub.text.addBlockedIssueQuestion'
+    | 'plugins.scmGithub.text.addBlocker'
+    | 'plugins.scmGithub.text.addBlockerQuestion'
+    | 'plugins.scmGithub.text.addLabels'
+    | 'plugins.scmGithub.text.addSubIssue'
+    | 'plugins.scmGithub.text.addSubIssueQuestion'
+    | 'plugins.scmGithub.text.addThisPullRequestToTheMerge'
+    | 'plugins.scmGithub.text.addToGithubProject'
+    | 'plugins.scmGithub.text.addToMergeQueueQuestion'
+    | 'plugins.scmGithub.text.addToProjectQuestion'
+    | 'plugins.scmGithub.text.afterNumber'
+    | 'plugins.scmGithub.text.afterRepository'
+    | 'plugins.scmGithub.text.allChecks'
+    | 'plugins.scmGithub.text.approveForkRun'
+    | 'plugins.scmGithub.text.approveOnlyTheSelectedPendingEnvironmentsWith'
+    | 'plugins.scmGithub.text.approveThisDeploymentQuestion'
+    | 'plugins.scmGithub.text.approveThisForkRunQuestion'
+    | 'plugins.scmGithub.text.assetContentTypes'
+    | 'plugins.scmGithub.text.assetDigests'
+    | 'plugins.scmGithub.text.assetIds'
+    | 'plugins.scmGithub.text.assetLabels'
+    | 'plugins.scmGithub.text.assetNames'
+    | 'plugins.scmGithub.text.assetSizesInBytes'
+    | 'plugins.scmGithub.text.assetStates'
+    | 'plugins.scmGithub.text.assignPeople'
+    | 'plugins.scmGithub.text.attempt'
+    | 'plugins.scmGithub.text.baseBranch'
+    | 'plugins.scmGithub.text.beforeNumber'
+    | 'plugins.scmGithub.text.beforeRepository'
+    | 'plugins.scmGithub.text.browseGithubRepositoriesByAccount'
+    | 'plugins.scmGithub.text.changeBaseBranchQuestion'
+    | 'plugins.scmGithub.text.changeGithubIssueStatus'
+    | 'plugins.scmGithub.text.changeIssueTypeQuestion'
+    | 'plugins.scmGithub.text.changeMilestoneQuestion'
+    | 'plugins.scmGithub.text.changePullRequestBase'
+    | 'plugins.scmGithub.text.changeYourViewedStateQuestion'
+    | 'plugins.scmGithub.text.checksToWatch'
+    | 'plugins.scmGithub.text.clearGithubProjectField'
+    | 'plugins.scmGithub.text.clearProjectFieldQuestion'
+    | 'plugins.scmGithub.text.closeReason'
+    | 'plugins.scmGithub.text.closeThisIssue'
+    | 'plugins.scmGithub.text.closeThisPullRequest'
+    | 'plugins.scmGithub.text.commentOnThisGithubIssue'
+    | 'plugins.scmGithub.text.commentOnThisGithubIssueOrPull'
+    | 'plugins.scmGithub.text.commentType'
+    | 'plugins.scmGithub.text.commit'
+    | 'plugins.scmGithub.text.commitMessage'
+    | 'plugins.scmGithub.text.commitTitle'
+    | 'plugins.scmGithub.text.commitsWerePushedToAGithubRepository'
+    | 'plugins.scmGithub.text.contributor'
+    | 'plugins.scmGithub.text.controlTheMountedActionsView'
+    | 'plugins.scmGithub.text.controlTheMountedReleasesEditor'
+    | 'plugins.scmGithub.text.convertPullRequestToDraft'
+    | 'plugins.scmGithub.text.convertToDraftQuestion'
+    | 'plugins.scmGithub.text.copilotCompatibleGithubToken'
+    | 'plugins.scmGithub.text.copilotDeviceSignIn'
+    | 'plugins.scmGithub.text.createAGithubIssue'
+    | 'plugins.scmGithub.text.createMissingLabels'
+    | 'plugins.scmGithub.text.createRevertPullRequestQuestion'
+    | 'plugins.scmGithub.text.deleteAPendingReview'
+    | 'plugins.scmGithub.text.deleteIssue'
+    | 'plugins.scmGithub.text.deleteIssueQuestion'
+    | 'plugins.scmGithub.text.deletePendingReviewQuestion'
+    | 'plugins.scmGithub.text.deletePullRequestHeadBranch'
+    | 'plugins.scmGithub.text.deleteSourceBranchQuestion'
+    | 'plugins.scmGithub.text.deploymentReviews'
+    | 'plugins.scmGithub.text.destinationRepository'
+    | 'plugins.scmGithub.text.discoverGithubAccounts'
+    | 'plugins.scmGithub.text.dismissAReview'
+    | 'plugins.scmGithub.text.dismissReviewQuestion'
+    | 'plugins.scmGithub.text.dismissThisCodeScanningAlert'
+    | 'plugins.scmGithub.text.dismissThisCodeScanningAlertQuestion'
+    | 'plugins.scmGithub.text.dismissThisDependabotAlert'
+    | 'plugins.scmGithub.text.dismissThisDependabotAlertQuestion'
+    | 'plugins.scmGithub.text.downloadThisReleaseAssetQuestion'
+    | 'plugins.scmGithub.text.draft'
+    | 'plugins.scmGithub.text.editAGithubComment'
+    | 'plugins.scmGithub.text.editAGithubIssue'
+    | 'plugins.scmGithub.text.editGithubProjectField'
+    | 'plugins.scmGithub.text.editPullRequestTitleOrDescription'
+    | 'plugins.scmGithub.text.enabled'
+    | 'plugins.scmGithub.text.enterTheGithubRepositoryAsOwnerRepository'
+    | 'plugins.scmGithub.text.enterTheNumericGithubIdForThe'
+    | 'plugins.scmGithub.text.expectedHead'
+    | 'plugins.scmGithub.text.field'
+    | 'plugins.scmGithub.text.fineGrainedPersonalAccessToken'
+    | 'plugins.scmGithub.text.forceCancelThisRunQuestion'
+    | 'plugins.scmGithub.text.getHappiersGithubStarStatus'
+    | 'plugins.scmGithub.text.getTheInstallationRecordIdFromYour'
+    | 'plugins.scmGithub.text.githubAccount'
+    | 'plugins.scmGithub.text.githubAccountUsedForRepositoryAndPull'
+    | 'plugins.scmGithub.text.githubAppInstallation'
+    | 'plugins.scmGithub.text.githubCliLogin'
+    | 'plugins.scmGithub.text.githubDeployment'
+    | 'plugins.scmGithub.text.githubDeploymentReviewChanged'
+    | 'plugins.scmGithub.text.githubIssueLabeled'
+    | 'plugins.scmGithub.text.githubIssueOpened'
+    | 'plugins.scmGithub.text.githubMayMergeThisPullRequestImmediately'
+    | 'plugins.scmGithub.text.githubPullRequestLifecycleChanged'
+    | 'plugins.scmGithub.text.githubPullRequestMerged'
+    | 'plugins.scmGithub.text.githubPullRequestOpened'
+    | 'plugins.scmGithub.text.githubRepositoryId'
+    | 'plugins.scmGithub.text.githubRepositoryPushed'
+    | 'plugins.scmGithub.text.githubToken'
+    | 'plugins.scmGithub.text.githubWillMergeThisPullRequestWhen'
+    | 'plugins.scmGithub.text.githubWillNotifyYouAboutThisConversation'
+    | 'plugins.scmGithub.text.githubWillNotifyYouOnlyWhenParticipating'
+    | 'plugins.scmGithub.text.headCommitSha'
+    | 'plugins.scmGithub.text.immutablePolicy'
+    | 'plugins.scmGithub.text.importGithubCliLogin'
+    | 'plugins.scmGithub.text.inspectLocalWorkflowChoices'
+    | 'plugins.scmGithub.text.issueType'
+    | 'plugins.scmGithub.text.label'
+    | 'plugins.scmGithub.text.latestChoice'
+    | 'plugins.scmGithub.text.linkClosingPullRequest'
+    | 'plugins.scmGithub.text.linkClosingReferenceQuestion'
+    | 'plugins.scmGithub.text.linkOrUnlinkAGithubPullRequest'
+    | 'plugins.scmGithub.text.listGithubTaskCreationPlaces'
+    | 'plugins.scmGithub.text.lockConversation'
+    | 'plugins.scmGithub.text.lockConversationQuestion'
+    | 'plugins.scmGithub.text.markThisPullRequestReadyForReview'
+    | 'plugins.scmGithub.text.mergeMethod'
+    | 'plugins.scmGithub.text.mergeThisPullRequest'
+    | 'plugins.scmGithub.text.mergeWhenReadyQuestion'
+    | 'plugins.scmGithub.text.milestone'
+    | 'plugins.scmGithub.text.moveSubIssue'
+    | 'plugins.scmGithub.text.moveSubIssueQuestion'
+    | 'plugins.scmGithub.text.notes'
+    | 'plugins.scmGithub.text.oauthScopes'
+    | 'plugins.scmGithub.text.openDeploymentMonitoringSetup'
+    | 'plugins.scmGithub.text.openOrEditTheLocalWorkflowForm'
+    | 'plugins.scmGithub.text.ownerRepository'
+    | 'plugins.scmGithub.text.pendingGithubDeploymentReviewsOpenTheReview'
+    | 'plugins.scmGithub.text.pinIssue'
+    | 'plugins.scmGithub.text.pinIssueQuestion'
+    | 'plugins.scmGithub.text.prepareGithubReviewWorkspace'
+    | 'plugins.scmGithub.text.prerelease'
+    | 'plugins.scmGithub.text.previewUrl'
+    | 'plugins.scmGithub.text.publishPreviewStatus'
+    | 'plugins.scmGithub.text.publishPreviewStatusQuestion'
+    | 'plugins.scmGithub.text.publishThisExactSavedDraftForRepository'
+    | 'plugins.scmGithub.text.publishThisPullRequestReviewComment'
+    | 'plugins.scmGithub.text.publishThisReleaseQuestion'
+    | 'plugins.scmGithub.text.pullRequestNumber'
+    | 'plugins.scmGithub.text.readAGithubChangedFilePage'
+    | 'plugins.scmGithub.text.readAGithubSecurityAlert'
+    | 'plugins.scmGithub.text.readAGithubTimelinePage'
+    | 'plugins.scmGithub.text.readCodeScanningAlertLocations'
+    | 'plugins.scmGithub.text.readCodeScanningLocationEvidence'
+    | 'plugins.scmGithub.text.readDeploymentReviewTarget'
+    | 'plugins.scmGithub.text.readGithubBranchHead'
+    | 'plugins.scmGithub.text.readGithubFixPullRequests'
+    | 'plugins.scmGithub.text.readGithubIssueNotificationAndPinFacts'
+    | 'plugins.scmGithub.text.readGithubProjectReadinessSources'
+    | 'plugins.scmGithub.text.readGithubPullRequestSessionLinks'
+    | 'plugins.scmGithub.text.readGithubPullRequestStatus'
+    | 'plugins.scmGithub.text.readGithubRepositoryCapabilities'
+    | 'plugins.scmGithub.text.readGithubViewedFiles'
+    | 'plugins.scmGithub.text.readOneGithubFeedbackConnection'
+    | 'plugins.scmGithub.text.readOneGithubPullRequestOrIssue'
+    | 'plugins.scmGithub.text.readTheDependabotFixPullRequest'
+    | 'plugins.scmGithub.text.readTheGithubChecksOfAPull'
+    | 'plugins.scmGithub.text.readThePullRequestPreview'
+    | 'plugins.scmGithub.text.reason'
+    | 'plugins.scmGithub.text.refreshTheGithubOverview'
+    | 'plugins.scmGithub.text.rejectOnlyTheSelectedPendingEnvironmentsWith'
+    | 'plugins.scmGithub.text.rejectThisDeploymentQuestion'
+    | 'plugins.scmGithub.text.relatedItemNumber'
+    | 'plugins.scmGithub.text.relatedItemRepository'
+    | 'plugins.scmGithub.text.releaseId'
+    | 'plugins.scmGithub.text.removeALabel'
+    | 'plugins.scmGithub.text.removeBlockedIssue'
+    | 'plugins.scmGithub.text.removeBlockedIssueQuestion'
+    | 'plugins.scmGithub.text.removeBlocker'
+    | 'plugins.scmGithub.text.removeBlockerQuestion'
+    | 'plugins.scmGithub.text.removeFromGithubProject'
+    | 'plugins.scmGithub.text.removeFromMergeQueueQuestion'
+    | 'plugins.scmGithub.text.removeFromProjectQuestion'
+    | 'plugins.scmGithub.text.removeSubIssue'
+    | 'plugins.scmGithub.text.removeSubIssueQuestion'
+    | 'plugins.scmGithub.text.removeThisPullRequestFromTheMerge'
+    | 'plugins.scmGithub.text.reopenThisCodeScanningAlert'
+    | 'plugins.scmGithub.text.reopenThisCodeScanningAlertQuestion'
+    | 'plugins.scmGithub.text.reopenThisDependabotAlert'
+    | 'plugins.scmGithub.text.reopenThisDependabotAlertQuestion'
+    | 'plugins.scmGithub.text.reopenThisIssue'
+    | 'plugins.scmGithub.text.reopenThisPullRequest'
+    | 'plugins.scmGithub.text.replaceExistingParent'
+    | 'plugins.scmGithub.text.replyToThisPullRequestReviewThread'
+    | 'plugins.scmGithub.text.repositoryVisibility'
+    | 'plugins.scmGithub.text.requestReviewFromPeople'
+    | 'plugins.scmGithub.text.requiredChecks'
+    | 'plugins.scmGithub.text.resolveAGithubResourceLink'
+    | 'plugins.scmGithub.text.resolveOrReopenAReviewConversation'
+    | 'plugins.scmGithub.text.restorePullRequestHeadBranch'
+    | 'plugins.scmGithub.text.restoreSourceBranchQuestion'
+    | 'plugins.scmGithub.text.revertPullRequest'
+    | 'plugins.scmGithub.text.reviewTeams'
+    | 'plugins.scmGithub.text.runAWorkflowLocally'
+    | 'plugins.scmGithub.text.runThisWorkflowLocallyQuestion'
+    | 'plugins.scmGithub.text.runWorkflowCodeInLinuxContainersOn'
+    | 'plugins.scmGithub.text.savePendingReviewQuestion'
+    | 'plugins.scmGithub.text.saveProjectFieldQuestion'
+    | 'plugins.scmGithub.text.savePullRequestChangesQuestion'
+    | 'plugins.scmGithub.text.saveTheseReleaseNotesAsAnUnpublished'
+    | 'plugins.scmGithub.text.saveThisGithubDraftQuestion'
+    | 'plugins.scmGithub.text.saveThisMachinesGithubCliLoginAs'
+    | 'plugins.scmGithub.text.setGithubFileViewed'
+    | 'plugins.scmGithub.text.setNativePullRequestAutoMerge'
+    | 'plugins.scmGithub.text.setOrClearIssueType'
+    | 'plugins.scmGithub.text.setOrClearMilestone'
+    | 'plugins.scmGithub.text.setUpGithubDeploymentReviewEventSource'
+    | 'plugins.scmGithub.text.setUpGithubPullRequestChecks'
+    | 'plugins.scmGithub.text.sourceDeployment'
+    | 'plugins.scmGithub.text.sourceRepository'
+    | 'plugins.scmGithub.text.starHappierOnGithub'
+    | 'plugins.scmGithub.text.starHappierOnGithubQuestion'
+    | 'plugins.scmGithub.text.starTheHappierRepositoryWithTheSelected'
+    | 'plugins.scmGithub.text.startANewGithubRepositoryEventBaseline'
+    | 'plugins.scmGithub.text.startAPendingReview'
+    | 'plugins.scmGithub.text.submitAPendingReview'
+    | 'plugins.scmGithub.text.submitPendingReviewQuestion'
+    | 'plugins.scmGithub.text.submitThisPullRequestReview'
+    | 'plugins.scmGithub.text.subscribeQuestion'
+    | 'plugins.scmGithub.text.subscribeToConversation'
+    | 'plugins.scmGithub.text.target'
+    | 'plugins.scmGithub.text.teamInstallationId'
+    | 'plugins.scmGithub.text.theFindingBecomesOpenAgainOnGithub'
+    | 'plugins.scmGithub.text.theFindingIsHiddenOnGithubDismissal'
+    | 'plugins.scmGithub.text.theFindingIsHiddenOnGithubDismissal2'
+    | 'plugins.scmGithub.text.theGithubAccountHappierUsesToWatch'
+    | 'plugins.scmGithub.text.theSelectedIssueWillBeMarkedAs'
+    | 'plugins.scmGithub.text.theSelectedIssueWillNoLongerBe'
+    | 'plugins.scmGithub.text.theSelectedPullRequestHeadChecksChanged'
+    | 'plugins.scmGithub.text.theSelectedPullRequestWillBeLinked'
+    | 'plugins.scmGithub.text.thisAddsTheSelectedEntryToThe'
+    | 'plugins.scmGithub.text.thisAllowsCommentsAgainUnderTheRepositorys'
+    | 'plugins.scmGithub.text.thisChangesTheMilestoneOnGithub'
+    | 'plugins.scmGithub.text.thisChangesTheSelectedIssuesTypeOn'
+    | 'plugins.scmGithub.text.thisChangesTheSelectedSubIssuesPosition'
+    | 'plugins.scmGithub.text.thisChangesTheTargetBranchAndThe'
+    | 'plugins.scmGithub.text.thisChangesYourPrivateViewedStateFor'
+    | 'plugins.scmGithub.text.thisClearsTheSelectedFieldOnThe'
+    | 'plugins.scmGithub.text.thisCreatesANewPullRequestOn'
+    | 'plugins.scmGithub.text.thisDeletesThePullRequestsSourceBranch'
+    | 'plugins.scmGithub.text.thisDeletesTheReviewDraftAndIts'
+    | 'plugins.scmGithub.text.thisExecutesUntrustedCodeFromTheContributor'
+    | 'plugins.scmGithub.text.thisIssueWillBeMarkedAsBlocked'
+    | 'plugins.scmGithub.text.thisIssueWillNoLongerBeMarked'
+    | 'plugins.scmGithub.text.thisLinksTheSelectedIssueUnderThis'
+    | 'plugins.scmGithub.text.thisMovesTheIssueAndItsConversation'
+    | 'plugins.scmGithub.text.thisPermanentlyDeletesTheIssueAndIts'
+    | 'plugins.scmGithub.text.thisPinsTheSelectedIssueOnGithub'
+    | 'plugins.scmGithub.text.thisPublishesTheSavedReviewAndIts'
+    | 'plugins.scmGithub.text.thisPullRequestWillNoLongerBe'
+    | 'plugins.scmGithub.text.thisRecreatesTheDeletedSourceBranchAt'
+    | 'plugins.scmGithub.text.thisRemovesTheSelectedEntryFromThe'
+    | 'plugins.scmGithub.text.thisRemovesTheSelectedIssueFromThis'
+    | 'plugins.scmGithub.text.thisRemovesTheSelectedManualLinkReferences'
+    | 'plugins.scmGithub.text.thisRestrictsNewCommentsAccordingToGithubs'
+    | 'plugins.scmGithub.text.thisSavesAReviewDraftOnGithub'
+    | 'plugins.scmGithub.text.thisSkipsIfAlwaysCleanupAndCan'
+    | 'plugins.scmGithub.text.thisUnpinsTheSelectedIssueOnGithub'
+    | 'plugins.scmGithub.text.thisUpdatesOneFieldOnTheSelected'
+    | 'plugins.scmGithub.text.thisUpdatesTheSelectedTitleOrDescription'
+    | 'plugins.scmGithub.text.thisWithdrawsTheReviewsApprovalOrRequest'
+    | 'plugins.scmGithub.text.transferIssue'
+    | 'plugins.scmGithub.text.transferIssueQuestion'
+    | 'plugins.scmGithub.text.unassignPeople'
+    | 'plugins.scmGithub.text.unlinkClosingPullRequest'
+    | 'plugins.scmGithub.text.unlinkClosingReferenceQuestion'
+    | 'plugins.scmGithub.text.unlockConversation'
+    | 'plugins.scmGithub.text.unlockConversationQuestion'
+    | 'plugins.scmGithub.text.unpinIssue'
+    | 'plugins.scmGithub.text.unpinIssueQuestion'
+    | 'plugins.scmGithub.text.unsubscribeFromConversation'
+    | 'plugins.scmGithub.text.unsubscribeQuestion'
+    | 'plugins.scmGithub.text.updateThisBranch'
+    | 'plugins.scmGithub.text.userInstalledLocalWorkflowRunnerInstallIt'
+    | 'plugins.scmGithub.text.value'
+    | 'plugins.scmGithub.text.viewed'
+    | 'plugins.scmGithub.text.watchAGithubRepository'
+    | 'plugins.scmGithub.text.withdrawReviewRequests'
+    | 'plugins.scmGithub.text.writeTheSelectedAssetToTheReceiving'
     | 'plugins.sentry.account.description'
     | 'plugins.sentry.account.title'
     | 'plugins.sentry.auth.cloud.title'
@@ -7360,7 +7741,20 @@ export type BundledPluginTranslationKey =
     | 'sessionInfo.kimiSessionIdCopied'
     | 'settingsAgents.plugins.claude.fields.claudeCodeIncludeInNativeHistory.subtitle'
     | 'settingsAgents.plugins.claude.fields.claudeCodeIncludeInNativeHistory.title'
+    | 'settingsAgents.plugins.claude.fields.claudeDynamicModelProbeEnabled.subtitle'
+    | 'settingsAgents.plugins.claude.fields.claudeDynamicModelProbeEnabled.title'
     | 'settingsAgents.plugins.claude.fields.claudeLocalPermissionBridgeEnabled.subtitle'
+    | 'settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.none.subtitle'
+    | 'settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.none.title'
+    | 'settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.project.subtitle'
+    | 'settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.project.title'
+    | 'settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.user_project.subtitle'
+    | 'settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.user_project.title'
+    | 'settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.subtitle'
+    | 'settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.title'
+    | 'settingsAgents.plugins.claude.fields.claudeSessionRetentionV1.subtitle'
+    | 'settingsAgents.plugins.claude.fields.claudeSessionRetentionV1.title'
+    | 'settingsAgents.plugins.claude.fields.claudeUnifiedTerminalHost.options.herdr.subtitle'
     | 'settingsAgents.plugins.claude.fields.claudeUnifiedTerminalPermissionResponseLocation.options.app_and_terminal.subtitle'
     | 'settingsAgents.plugins.claude.fields.claudeUnifiedTerminalPermissionResponseLocation.options.app_and_terminal.title'
     | 'settingsAgents.plugins.claude.fields.claudeUnifiedTerminalPermissionResponseLocation.options.app_only.subtitle'
@@ -7438,6 +7832,7 @@ export type BundledPluginTranslationKey =
     | 'settingsVoice.realtimeProviders.google.sttPrivacyDisclosure'
     | 'settingsVoice.realtimeProviders.google.ttsPrivacyDisclosure'
     | 'settingsVoice.realtimeProviders.openai.description'
+    | 'settingsVoice.realtimeProviders.openai.realtimePrivacyDisclosure'
     | 'settingsVoice.realtimeProviders.speechProcessing.openAiCompatStt'
     | 'settingsVoice.realtimeProviders.speechProcessing.openAiCompatTts'
     | 'settingsVoice.realtimeProviders.xai.description'
@@ -7905,6 +8300,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "managedPurpose.kimi.title",
   "managedPurpose.meta.title",
   "managedPurpose.openai.title",
+  "managedPurpose.openrouter.title",
   "managedPurpose.unavailable.sdkRegistration",
   "managedPurpose.xai.title",
   "newSession.factoryCloud.computer",
@@ -9538,6 +9934,26 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.widget.summaryMany",
   "plugins.channels.widget.summaryOne",
   "plugins.channels.widget.title",
+  "plugins.claude.apiKey.create",
+  "plugins.claude.text.claudeCodeLogin",
+  "plugins.claude.text.claudeSetupToken",
+  "plugins.claude.text.createAgentTeam",
+  "plugins.claude.text.createTeam",
+  "plugins.claude.text.launchTeammate",
+  "plugins.claude.text.legacyClaudeFileCheckpointingPreference",
+  "plugins.claude.text.setupToken",
+  "plugins.claude.text.signInWithClaude",
+  "plugins.codex.text.codexAccount",
+  "plugins.codex.text.codexAcpDependencyUsedByTheCodex",
+  "plugins.codex.text.codexCloudEnvironment",
+  "plugins.codex.text.codexLogin",
+  "plugins.codex.text.codexRealtimeVoice",
+  "plugins.codex.text.codexWorkspaceAccessToken",
+  "plugins.codex.text.connectedServiceAccountUsedByGlobalCodex",
+  "plugins.codex.text.happierCodexProfile",
+  "plugins.codex.text.listCodexCloudEnvironments",
+  "plugins.codex.text.signInWithChatgpt",
+  "plugins.codex.text.workspaceAccessToken",
   "plugins.cursor.text.allowAgentFallback",
   "plugins.cursor.text.cursorAgentCliWithoutLegacyAgentFallback",
   "plugins.cursor.text.cursorApiEndpoint",
@@ -10691,11 +11107,50 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.actions.workflows.label",
   "plugins.github.actions.workflows.noMatch",
   "plugins.github.actions.workflows.noMatch.description",
+  "plugins.github.automation.checksCompleted.title",
+  "plugins.github.automation.checksFailed.title",
+  "plugins.github.automation.checksPassed.title",
+  "plugins.github.ci.approveDeployment.title",
+  "plugins.github.ci.approveForkRun.title",
   "plugins.github.ci.backToChecks",
+  "plugins.github.ci.cancelRun.body",
+  "plugins.github.ci.cancelRun.title",
   "plugins.github.ci.counts.failed",
   "plugins.github.ci.counts.running",
+  "plugins.github.ci.disableWorkflow.body",
+  "plugins.github.ci.disableWorkflow.title",
+  "plugins.github.ci.dispatchWorkflow.body",
+  "plugins.github.ci.dispatchWorkflow.title",
+  "plugins.github.ci.downloadArtifact.body",
+  "plugins.github.ci.downloadArtifact.title",
+  "plugins.github.ci.downloadJobLog.body",
+  "plugins.github.ci.downloadJobLog.title",
+  "plugins.github.ci.enableWorkflow.body",
+  "plugins.github.ci.enableWorkflow.title",
+  "plugins.github.ci.forceCancelRun.title",
+  "plugins.github.ci.listAnnotations.title",
+  "plugins.github.ci.listArtifacts.title",
+  "plugins.github.ci.listDeployments.title",
+  "plugins.github.ci.listEnvironments.title",
+  "plugins.github.ci.listJobs.title",
+  "plugins.github.ci.listRuns.title",
+  "plugins.github.ci.listWorkflows.title",
   "plugins.github.ci.rail.back",
   "plugins.github.ci.rail.title",
+  "plugins.github.ci.readDeploymentHistory.title",
+  "plugins.github.ci.readFailureContext.title",
+  "plugins.github.ci.readJob.title",
+  "plugins.github.ci.readJobLog.title",
+  "plugins.github.ci.readRun.title",
+  "plugins.github.ci.readTrigger.title",
+  "plugins.github.ci.readWorkflow.title",
+  "plugins.github.ci.rejectDeployment.title",
+  "plugins.github.ci.rerunAll.body",
+  "plugins.github.ci.rerunAll.title",
+  "plugins.github.ci.rerunFailed.body",
+  "plugins.github.ci.rerunFailed.title",
+  "plugins.github.ci.rerunJob.body",
+  "plugins.github.ci.rerunJob.title",
   "plugins.github.ci.run.title",
   "plugins.github.deploymentReview.allow",
   "plugins.github.deploymentReview.approve",
@@ -11011,6 +11466,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.releases.compose.unknown.title",
   "plugins.github.releases.compose.write",
   "plugins.github.releases.compose.writeOwn",
+  "plugins.github.releases.createReleaseDraft.title",
+  "plugins.github.releases.downloadAsset.title",
   "plugins.github.releases.draft.eyebrow",
   "plugins.github.releases.draft.open",
   "plugins.github.releases.draft.saved",
@@ -11019,6 +11476,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.releases.earlier",
   "plugins.github.releases.earlier.more",
   "plugins.github.releases.earlier.order",
+  "plugins.github.releases.editReleaseDraft.title",
   "plugins.github.releases.empty.action",
   "plugins.github.releases.empty.body",
   "plugins.github.releases.empty.title",
@@ -11028,6 +11486,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.releases.fresh.rate",
   "plugins.github.releases.fresh.rateNoTime",
   "plugins.github.releases.fresh.signIn",
+  "plugins.github.releases.generateReleaseNotes.title",
+  "plugins.github.releases.listAssets.title",
+  "plugins.github.releases.listReleases.title",
   "plugins.github.releases.loading",
   "plugins.github.releases.mark.draft",
   "plugins.github.releases.mark.immutable",
@@ -11052,7 +11513,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.releases.pane.reading",
   "plugins.github.releases.pane.title",
   "plugins.github.releases.permissions.or",
+  "plugins.github.releases.publishReleaseDraft.title",
   "plugins.github.releases.published.refreshWarning",
+  "plugins.github.releases.readLatestRelease.title",
+  "plugins.github.releases.readNotesContext.title",
+  "plugins.github.releases.readRelease.title",
   "plugins.github.releases.retry",
   "plugins.github.releases.row.assets",
   "plugins.github.releases.row.assetsOne",
@@ -12604,6 +13069,24 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.machineVercel.text.buildThisVercelSnapshotQuestion",
   "plugins.machineVercel.text.providerChargesApplyForRuntimeAndSnapshot",
   "plugins.machineVercel.text.savedToYourHappierAccountForDeploys",
+  "plugins.openai.text.credentialUsedToMintShortLivedOpenai",
+  "plugins.openai.text.customEndpoint",
+  "plugins.openai.text.myOpenaiAccount",
+  "plugins.openai.text.openaiApiKey",
+  "plugins.openai.text.openaiCredential",
+  "plugins.openai.text.openaiRealtimeVoice",
+  "plugins.openai.text.providerConnection",
+  "plugins.openaiCompat.text.confirmedInsecureLocalMachine",
+  "plugins.openaiCompat.text.confirmedInsecureLocalOrigin",
+  "plugins.openaiCompat.text.endpointInputLimitCharacters",
+  "plugins.openaiCompat.text.openaiAccepts4096CharactersForA",
+  "plugins.openaiCompat.text.openaiCompatibleSpeechToText",
+  "plugins.openaiCompat.text.openaiCompatibleSttApiKey",
+  "plugins.openaiCompat.text.openaiCompatibleTextToSpeech",
+  "plugins.openaiCompat.text.openaiCompatibleTtsApiKey",
+  "plugins.openaiCompat.text.speechEndpoint",
+  "plugins.openaiCompat.text.transcriptionEndpoint",
+  "plugins.pi.text.piCodingAgentCli",
   "plugins.posthog.account.description",
   "plugins.posthog.account.title",
   "plugins.posthog.auth.origin.description",
@@ -12789,6 +13272,299 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.scm.forge.github.actions.triage.list-github-scope-units",
   "plugins.scm.forge.github.actions.triage.prepare-github-review-workspace",
   "plugins.scm.forge.github.actions.wait.pull-request-checks-v1",
+  "plugins.scmGithub.text.aFineGrainedPersonalTokenWithCopilot",
+  "plugins.scmGithub.text.aGithubFineGrainedPersonalAccessToken",
+  "plugins.scmGithub.text.aLabelWasAddedToAnIssue",
+  "plugins.scmGithub.text.aMonitoredDeploymentEnvironmentNeedsReviewOr",
+  "plugins.scmGithub.text.aNewIssueWasOpenedInA",
+  "plugins.scmGithub.text.aNewPullRequestWasOpenedIn",
+  "plugins.scmGithub.text.aPullRequestOpenedReopenedSynchronizedClosed",
+  "plugins.scmGithub.text.aPullRequestWasMergedInA",
+  "plugins.scmGithub.text.addBlockedIssue",
+  "plugins.scmGithub.text.addBlockedIssueQuestion",
+  "plugins.scmGithub.text.addBlocker",
+  "plugins.scmGithub.text.addBlockerQuestion",
+  "plugins.scmGithub.text.addLabels",
+  "plugins.scmGithub.text.addSubIssue",
+  "plugins.scmGithub.text.addSubIssueQuestion",
+  "plugins.scmGithub.text.addThisPullRequestToTheMerge",
+  "plugins.scmGithub.text.addToGithubProject",
+  "plugins.scmGithub.text.addToMergeQueueQuestion",
+  "plugins.scmGithub.text.addToProjectQuestion",
+  "plugins.scmGithub.text.afterNumber",
+  "plugins.scmGithub.text.afterRepository",
+  "plugins.scmGithub.text.allChecks",
+  "plugins.scmGithub.text.approveForkRun",
+  "plugins.scmGithub.text.approveOnlyTheSelectedPendingEnvironmentsWith",
+  "plugins.scmGithub.text.approveThisDeploymentQuestion",
+  "plugins.scmGithub.text.approveThisForkRunQuestion",
+  "plugins.scmGithub.text.assetContentTypes",
+  "plugins.scmGithub.text.assetDigests",
+  "plugins.scmGithub.text.assetIds",
+  "plugins.scmGithub.text.assetLabels",
+  "plugins.scmGithub.text.assetNames",
+  "plugins.scmGithub.text.assetSizesInBytes",
+  "plugins.scmGithub.text.assetStates",
+  "plugins.scmGithub.text.assignPeople",
+  "plugins.scmGithub.text.attempt",
+  "plugins.scmGithub.text.baseBranch",
+  "plugins.scmGithub.text.beforeNumber",
+  "plugins.scmGithub.text.beforeRepository",
+  "plugins.scmGithub.text.browseGithubRepositoriesByAccount",
+  "plugins.scmGithub.text.changeBaseBranchQuestion",
+  "plugins.scmGithub.text.changeGithubIssueStatus",
+  "plugins.scmGithub.text.changeIssueTypeQuestion",
+  "plugins.scmGithub.text.changeMilestoneQuestion",
+  "plugins.scmGithub.text.changePullRequestBase",
+  "plugins.scmGithub.text.changeYourViewedStateQuestion",
+  "plugins.scmGithub.text.checksToWatch",
+  "plugins.scmGithub.text.clearGithubProjectField",
+  "plugins.scmGithub.text.clearProjectFieldQuestion",
+  "plugins.scmGithub.text.closeReason",
+  "plugins.scmGithub.text.closeThisIssue",
+  "plugins.scmGithub.text.closeThisPullRequest",
+  "plugins.scmGithub.text.commentOnThisGithubIssue",
+  "plugins.scmGithub.text.commentOnThisGithubIssueOrPull",
+  "plugins.scmGithub.text.commentType",
+  "plugins.scmGithub.text.commit",
+  "plugins.scmGithub.text.commitMessage",
+  "plugins.scmGithub.text.commitTitle",
+  "plugins.scmGithub.text.commitsWerePushedToAGithubRepository",
+  "plugins.scmGithub.text.contributor",
+  "plugins.scmGithub.text.controlTheMountedActionsView",
+  "plugins.scmGithub.text.controlTheMountedReleasesEditor",
+  "plugins.scmGithub.text.convertPullRequestToDraft",
+  "plugins.scmGithub.text.convertToDraftQuestion",
+  "plugins.scmGithub.text.copilotCompatibleGithubToken",
+  "plugins.scmGithub.text.copilotDeviceSignIn",
+  "plugins.scmGithub.text.createAGithubIssue",
+  "plugins.scmGithub.text.createMissingLabels",
+  "plugins.scmGithub.text.createRevertPullRequestQuestion",
+  "plugins.scmGithub.text.deleteAPendingReview",
+  "plugins.scmGithub.text.deleteIssue",
+  "plugins.scmGithub.text.deleteIssueQuestion",
+  "plugins.scmGithub.text.deletePendingReviewQuestion",
+  "plugins.scmGithub.text.deletePullRequestHeadBranch",
+  "plugins.scmGithub.text.deleteSourceBranchQuestion",
+  "plugins.scmGithub.text.deploymentReviews",
+  "plugins.scmGithub.text.destinationRepository",
+  "plugins.scmGithub.text.discoverGithubAccounts",
+  "plugins.scmGithub.text.dismissAReview",
+  "plugins.scmGithub.text.dismissReviewQuestion",
+  "plugins.scmGithub.text.dismissThisCodeScanningAlert",
+  "plugins.scmGithub.text.dismissThisCodeScanningAlertQuestion",
+  "plugins.scmGithub.text.dismissThisDependabotAlert",
+  "plugins.scmGithub.text.dismissThisDependabotAlertQuestion",
+  "plugins.scmGithub.text.downloadThisReleaseAssetQuestion",
+  "plugins.scmGithub.text.draft",
+  "plugins.scmGithub.text.editAGithubComment",
+  "plugins.scmGithub.text.editAGithubIssue",
+  "plugins.scmGithub.text.editGithubProjectField",
+  "plugins.scmGithub.text.editPullRequestTitleOrDescription",
+  "plugins.scmGithub.text.enabled",
+  "plugins.scmGithub.text.enterTheGithubRepositoryAsOwnerRepository",
+  "plugins.scmGithub.text.enterTheNumericGithubIdForThe",
+  "plugins.scmGithub.text.expectedHead",
+  "plugins.scmGithub.text.field",
+  "plugins.scmGithub.text.fineGrainedPersonalAccessToken",
+  "plugins.scmGithub.text.forceCancelThisRunQuestion",
+  "plugins.scmGithub.text.getHappiersGithubStarStatus",
+  "plugins.scmGithub.text.getTheInstallationRecordIdFromYour",
+  "plugins.scmGithub.text.githubAccount",
+  "plugins.scmGithub.text.githubAccountUsedForRepositoryAndPull",
+  "plugins.scmGithub.text.githubAppInstallation",
+  "plugins.scmGithub.text.githubCliLogin",
+  "plugins.scmGithub.text.githubDeployment",
+  "plugins.scmGithub.text.githubDeploymentReviewChanged",
+  "plugins.scmGithub.text.githubIssueLabeled",
+  "plugins.scmGithub.text.githubIssueOpened",
+  "plugins.scmGithub.text.githubMayMergeThisPullRequestImmediately",
+  "plugins.scmGithub.text.githubPullRequestLifecycleChanged",
+  "plugins.scmGithub.text.githubPullRequestMerged",
+  "plugins.scmGithub.text.githubPullRequestOpened",
+  "plugins.scmGithub.text.githubRepositoryId",
+  "plugins.scmGithub.text.githubRepositoryPushed",
+  "plugins.scmGithub.text.githubToken",
+  "plugins.scmGithub.text.githubWillMergeThisPullRequestWhen",
+  "plugins.scmGithub.text.githubWillNotifyYouAboutThisConversation",
+  "plugins.scmGithub.text.githubWillNotifyYouOnlyWhenParticipating",
+  "plugins.scmGithub.text.headCommitSha",
+  "plugins.scmGithub.text.immutablePolicy",
+  "plugins.scmGithub.text.importGithubCliLogin",
+  "plugins.scmGithub.text.inspectLocalWorkflowChoices",
+  "plugins.scmGithub.text.issueType",
+  "plugins.scmGithub.text.label",
+  "plugins.scmGithub.text.latestChoice",
+  "plugins.scmGithub.text.linkClosingPullRequest",
+  "plugins.scmGithub.text.linkClosingReferenceQuestion",
+  "plugins.scmGithub.text.linkOrUnlinkAGithubPullRequest",
+  "plugins.scmGithub.text.listGithubTaskCreationPlaces",
+  "plugins.scmGithub.text.lockConversation",
+  "plugins.scmGithub.text.lockConversationQuestion",
+  "plugins.scmGithub.text.markThisPullRequestReadyForReview",
+  "plugins.scmGithub.text.mergeMethod",
+  "plugins.scmGithub.text.mergeThisPullRequest",
+  "plugins.scmGithub.text.mergeWhenReadyQuestion",
+  "plugins.scmGithub.text.milestone",
+  "plugins.scmGithub.text.moveSubIssue",
+  "plugins.scmGithub.text.moveSubIssueQuestion",
+  "plugins.scmGithub.text.notes",
+  "plugins.scmGithub.text.oauthScopes",
+  "plugins.scmGithub.text.openDeploymentMonitoringSetup",
+  "plugins.scmGithub.text.openOrEditTheLocalWorkflowForm",
+  "plugins.scmGithub.text.ownerRepository",
+  "plugins.scmGithub.text.pendingGithubDeploymentReviewsOpenTheReview",
+  "plugins.scmGithub.text.pinIssue",
+  "plugins.scmGithub.text.pinIssueQuestion",
+  "plugins.scmGithub.text.prepareGithubReviewWorkspace",
+  "plugins.scmGithub.text.prerelease",
+  "plugins.scmGithub.text.previewUrl",
+  "plugins.scmGithub.text.publishPreviewStatus",
+  "plugins.scmGithub.text.publishPreviewStatusQuestion",
+  "plugins.scmGithub.text.publishThisExactSavedDraftForRepository",
+  "plugins.scmGithub.text.publishThisPullRequestReviewComment",
+  "plugins.scmGithub.text.publishThisReleaseQuestion",
+  "plugins.scmGithub.text.pullRequestNumber",
+  "plugins.scmGithub.text.readAGithubChangedFilePage",
+  "plugins.scmGithub.text.readAGithubSecurityAlert",
+  "plugins.scmGithub.text.readAGithubTimelinePage",
+  "plugins.scmGithub.text.readCodeScanningAlertLocations",
+  "plugins.scmGithub.text.readCodeScanningLocationEvidence",
+  "plugins.scmGithub.text.readDeploymentReviewTarget",
+  "plugins.scmGithub.text.readGithubBranchHead",
+  "plugins.scmGithub.text.readGithubFixPullRequests",
+  "plugins.scmGithub.text.readGithubIssueNotificationAndPinFacts",
+  "plugins.scmGithub.text.readGithubProjectReadinessSources",
+  "plugins.scmGithub.text.readGithubPullRequestSessionLinks",
+  "plugins.scmGithub.text.readGithubPullRequestStatus",
+  "plugins.scmGithub.text.readGithubRepositoryCapabilities",
+  "plugins.scmGithub.text.readGithubViewedFiles",
+  "plugins.scmGithub.text.readOneGithubFeedbackConnection",
+  "plugins.scmGithub.text.readOneGithubPullRequestOrIssue",
+  "plugins.scmGithub.text.readTheDependabotFixPullRequest",
+  "plugins.scmGithub.text.readTheGithubChecksOfAPull",
+  "plugins.scmGithub.text.readThePullRequestPreview",
+  "plugins.scmGithub.text.reason",
+  "plugins.scmGithub.text.refreshTheGithubOverview",
+  "plugins.scmGithub.text.rejectOnlyTheSelectedPendingEnvironmentsWith",
+  "plugins.scmGithub.text.rejectThisDeploymentQuestion",
+  "plugins.scmGithub.text.relatedItemNumber",
+  "plugins.scmGithub.text.relatedItemRepository",
+  "plugins.scmGithub.text.releaseId",
+  "plugins.scmGithub.text.removeALabel",
+  "plugins.scmGithub.text.removeBlockedIssue",
+  "plugins.scmGithub.text.removeBlockedIssueQuestion",
+  "plugins.scmGithub.text.removeBlocker",
+  "plugins.scmGithub.text.removeBlockerQuestion",
+  "plugins.scmGithub.text.removeFromGithubProject",
+  "plugins.scmGithub.text.removeFromMergeQueueQuestion",
+  "plugins.scmGithub.text.removeFromProjectQuestion",
+  "plugins.scmGithub.text.removeSubIssue",
+  "plugins.scmGithub.text.removeSubIssueQuestion",
+  "plugins.scmGithub.text.removeThisPullRequestFromTheMerge",
+  "plugins.scmGithub.text.reopenThisCodeScanningAlert",
+  "plugins.scmGithub.text.reopenThisCodeScanningAlertQuestion",
+  "plugins.scmGithub.text.reopenThisDependabotAlert",
+  "plugins.scmGithub.text.reopenThisDependabotAlertQuestion",
+  "plugins.scmGithub.text.reopenThisIssue",
+  "plugins.scmGithub.text.reopenThisPullRequest",
+  "plugins.scmGithub.text.replaceExistingParent",
+  "plugins.scmGithub.text.replyToThisPullRequestReviewThread",
+  "plugins.scmGithub.text.repositoryVisibility",
+  "plugins.scmGithub.text.requestReviewFromPeople",
+  "plugins.scmGithub.text.requiredChecks",
+  "plugins.scmGithub.text.resolveAGithubResourceLink",
+  "plugins.scmGithub.text.resolveOrReopenAReviewConversation",
+  "plugins.scmGithub.text.restorePullRequestHeadBranch",
+  "plugins.scmGithub.text.restoreSourceBranchQuestion",
+  "plugins.scmGithub.text.revertPullRequest",
+  "plugins.scmGithub.text.reviewTeams",
+  "plugins.scmGithub.text.runAWorkflowLocally",
+  "plugins.scmGithub.text.runThisWorkflowLocallyQuestion",
+  "plugins.scmGithub.text.runWorkflowCodeInLinuxContainersOn",
+  "plugins.scmGithub.text.savePendingReviewQuestion",
+  "plugins.scmGithub.text.saveProjectFieldQuestion",
+  "plugins.scmGithub.text.savePullRequestChangesQuestion",
+  "plugins.scmGithub.text.saveTheseReleaseNotesAsAnUnpublished",
+  "plugins.scmGithub.text.saveThisGithubDraftQuestion",
+  "plugins.scmGithub.text.saveThisMachinesGithubCliLoginAs",
+  "plugins.scmGithub.text.setGithubFileViewed",
+  "plugins.scmGithub.text.setNativePullRequestAutoMerge",
+  "plugins.scmGithub.text.setOrClearIssueType",
+  "plugins.scmGithub.text.setOrClearMilestone",
+  "plugins.scmGithub.text.setUpGithubDeploymentReviewEventSource",
+  "plugins.scmGithub.text.setUpGithubPullRequestChecks",
+  "plugins.scmGithub.text.sourceDeployment",
+  "plugins.scmGithub.text.sourceRepository",
+  "plugins.scmGithub.text.starHappierOnGithub",
+  "plugins.scmGithub.text.starHappierOnGithubQuestion",
+  "plugins.scmGithub.text.starTheHappierRepositoryWithTheSelected",
+  "plugins.scmGithub.text.startANewGithubRepositoryEventBaseline",
+  "plugins.scmGithub.text.startAPendingReview",
+  "plugins.scmGithub.text.submitAPendingReview",
+  "plugins.scmGithub.text.submitPendingReviewQuestion",
+  "plugins.scmGithub.text.submitThisPullRequestReview",
+  "plugins.scmGithub.text.subscribeQuestion",
+  "plugins.scmGithub.text.subscribeToConversation",
+  "plugins.scmGithub.text.target",
+  "plugins.scmGithub.text.teamInstallationId",
+  "plugins.scmGithub.text.theFindingBecomesOpenAgainOnGithub",
+  "plugins.scmGithub.text.theFindingIsHiddenOnGithubDismissal",
+  "plugins.scmGithub.text.theFindingIsHiddenOnGithubDismissal2",
+  "plugins.scmGithub.text.theGithubAccountHappierUsesToWatch",
+  "plugins.scmGithub.text.theSelectedIssueWillBeMarkedAs",
+  "plugins.scmGithub.text.theSelectedIssueWillNoLongerBe",
+  "plugins.scmGithub.text.theSelectedPullRequestHeadChecksChanged",
+  "plugins.scmGithub.text.theSelectedPullRequestWillBeLinked",
+  "plugins.scmGithub.text.thisAddsTheSelectedEntryToThe",
+  "plugins.scmGithub.text.thisAllowsCommentsAgainUnderTheRepositorys",
+  "plugins.scmGithub.text.thisChangesTheMilestoneOnGithub",
+  "plugins.scmGithub.text.thisChangesTheSelectedIssuesTypeOn",
+  "plugins.scmGithub.text.thisChangesTheSelectedSubIssuesPosition",
+  "plugins.scmGithub.text.thisChangesTheTargetBranchAndThe",
+  "plugins.scmGithub.text.thisChangesYourPrivateViewedStateFor",
+  "plugins.scmGithub.text.thisClearsTheSelectedFieldOnThe",
+  "plugins.scmGithub.text.thisCreatesANewPullRequestOn",
+  "plugins.scmGithub.text.thisDeletesThePullRequestsSourceBranch",
+  "plugins.scmGithub.text.thisDeletesTheReviewDraftAndIts",
+  "plugins.scmGithub.text.thisExecutesUntrustedCodeFromTheContributor",
+  "plugins.scmGithub.text.thisIssueWillBeMarkedAsBlocked",
+  "plugins.scmGithub.text.thisIssueWillNoLongerBeMarked",
+  "plugins.scmGithub.text.thisLinksTheSelectedIssueUnderThis",
+  "plugins.scmGithub.text.thisMovesTheIssueAndItsConversation",
+  "plugins.scmGithub.text.thisPermanentlyDeletesTheIssueAndIts",
+  "plugins.scmGithub.text.thisPinsTheSelectedIssueOnGithub",
+  "plugins.scmGithub.text.thisPublishesTheSavedReviewAndIts",
+  "plugins.scmGithub.text.thisPullRequestWillNoLongerBe",
+  "plugins.scmGithub.text.thisRecreatesTheDeletedSourceBranchAt",
+  "plugins.scmGithub.text.thisRemovesTheSelectedEntryFromThe",
+  "plugins.scmGithub.text.thisRemovesTheSelectedIssueFromThis",
+  "plugins.scmGithub.text.thisRemovesTheSelectedManualLinkReferences",
+  "plugins.scmGithub.text.thisRestrictsNewCommentsAccordingToGithubs",
+  "plugins.scmGithub.text.thisSavesAReviewDraftOnGithub",
+  "plugins.scmGithub.text.thisSkipsIfAlwaysCleanupAndCan",
+  "plugins.scmGithub.text.thisUnpinsTheSelectedIssueOnGithub",
+  "plugins.scmGithub.text.thisUpdatesOneFieldOnTheSelected",
+  "plugins.scmGithub.text.thisUpdatesTheSelectedTitleOrDescription",
+  "plugins.scmGithub.text.thisWithdrawsTheReviewsApprovalOrRequest",
+  "plugins.scmGithub.text.transferIssue",
+  "plugins.scmGithub.text.transferIssueQuestion",
+  "plugins.scmGithub.text.unassignPeople",
+  "plugins.scmGithub.text.unlinkClosingPullRequest",
+  "plugins.scmGithub.text.unlinkClosingReferenceQuestion",
+  "plugins.scmGithub.text.unlockConversation",
+  "plugins.scmGithub.text.unlockConversationQuestion",
+  "plugins.scmGithub.text.unpinIssue",
+  "plugins.scmGithub.text.unpinIssueQuestion",
+  "plugins.scmGithub.text.unsubscribeFromConversation",
+  "plugins.scmGithub.text.unsubscribeQuestion",
+  "plugins.scmGithub.text.updateThisBranch",
+  "plugins.scmGithub.text.userInstalledLocalWorkflowRunnerInstallIt",
+  "plugins.scmGithub.text.value",
+  "plugins.scmGithub.text.viewed",
+  "plugins.scmGithub.text.watchAGithubRepository",
+  "plugins.scmGithub.text.withdrawReviewRequests",
+  "plugins.scmGithub.text.writeTheSelectedAssetToTheReceiving",
   "plugins.sentry.account.description",
   "plugins.sentry.account.title",
   "plugins.sentry.auth.cloud.title",
@@ -14815,7 +15591,20 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "sessionInfo.kimiSessionIdCopied",
   "settingsAgents.plugins.claude.fields.claudeCodeIncludeInNativeHistory.subtitle",
   "settingsAgents.plugins.claude.fields.claudeCodeIncludeInNativeHistory.title",
+  "settingsAgents.plugins.claude.fields.claudeDynamicModelProbeEnabled.subtitle",
+  "settingsAgents.plugins.claude.fields.claudeDynamicModelProbeEnabled.title",
   "settingsAgents.plugins.claude.fields.claudeLocalPermissionBridgeEnabled.subtitle",
+  "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.none.subtitle",
+  "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.none.title",
+  "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.project.subtitle",
+  "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.project.title",
+  "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.user_project.subtitle",
+  "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.user_project.title",
+  "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.subtitle",
+  "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.title",
+  "settingsAgents.plugins.claude.fields.claudeSessionRetentionV1.subtitle",
+  "settingsAgents.plugins.claude.fields.claudeSessionRetentionV1.title",
+  "settingsAgents.plugins.claude.fields.claudeUnifiedTerminalHost.options.herdr.subtitle",
   "settingsAgents.plugins.claude.fields.claudeUnifiedTerminalPermissionResponseLocation.options.app_and_terminal.subtitle",
   "settingsAgents.plugins.claude.fields.claudeUnifiedTerminalPermissionResponseLocation.options.app_and_terminal.title",
   "settingsAgents.plugins.claude.fields.claudeUnifiedTerminalPermissionResponseLocation.options.app_only.subtitle",
@@ -14893,6 +15682,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "settingsVoice.realtimeProviders.google.sttPrivacyDisclosure",
   "settingsVoice.realtimeProviders.google.ttsPrivacyDisclosure",
   "settingsVoice.realtimeProviders.openai.description",
+  "settingsVoice.realtimeProviders.openai.realtimePrivacyDisclosure",
   "settingsVoice.realtimeProviders.speechProcessing.openAiCompatStt",
   "settingsVoice.realtimeProviders.speechProcessing.openAiCompatTts",
   "settingsVoice.realtimeProviders.xai.description",
