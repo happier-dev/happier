@@ -1011,15 +1011,16 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     }
     return resolveSessionIdFromInput(admittedInput, context);
   };
+  const readApprovalOriginContext = async (context: ActionExecutorContext, targetSessionId: string | null) =>
+    await (context.prepareAdmittedExecutionOrigin?.() ?? deps.prepareApprovalExecutionOriginContext?.({
+      targetSessionId, ...(context.signal ? { signal: context.signal } : {}),
+    }));
   const prepareApprovalExecutionOrigin = async (params: Parameters<typeof resolveApprovalExecutionOriginV1>[0]) => {
     if (params.context.signal?.aborted) throw createActionExecuteFailureError({ ok: false, errorCode: 'cancelled', error: 'cancelled' });
     const requesterSessionContext = params.context.prepareAdmittedExecutionOrigin
       ? requesterOriginContexts.get(params.context.prepareAdmittedExecutionOrigin) ?? params.context
       : params.context;
-    const prepared = await (params.context.prepareAdmittedExecutionOrigin?.() ?? deps.prepareApprovalExecutionOriginContext?.({
-      targetSessionId: params.targetSessionId,
-      ...(params.context.signal ? { signal: params.context.signal } : {}),
-    }));
+    const prepared = await readApprovalOriginContext(params.context, params.targetSessionId);
     if (params.context.signal?.aborted) throw createActionExecuteFailureError({ ok: false, errorCode: 'cancelled', error: 'cancelled' });
     return resolveApprovalExecutionOriginV1({
       ...params,
@@ -1028,6 +1029,16 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         && (!prepared.defaultSessionMachineId || params.targetSessionId !== params.context.defaultSessionId)
         ? { requesterSessionContext: params.context } : {}),
     });
+  };
+  /** Requester consent for an Ask; an Ask no person caused needs the Home's identity, which origin preparation supplies. */
+  const resolveRequesterConfirmation = async (params: Readonly<{
+    context: ActionExecutorContext; actionId: ActionId; input: unknown; required: boolean; targetSessionId: string | null;
+  }>) => {
+    const { context, targetSessionId, ...request } = params;
+    const prepared = params.required && !context.serverIdentityId && context.actionRequestAttributionV1?.requester === null
+      ? await readApprovalOriginContext(context, targetSessionId) : undefined;
+    return resolveApprovalRequesterConfirmationV1({ ...request,
+      context: prepared?.serverIdentityId ? { ...context, serverIdentityId: prepared.serverIdentityId } : context });
   };
   const automaticApproval = createAutomaticApprovalContinuation(deps, writeApprovedDecision);
   const automaticContinuationContext = (request: StoredApprovalRequestV2, context: ActionExecutorContext): ActionExecutorContext => {
@@ -1152,8 +1163,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       return { ok: false, errorCode: 'plugin_action_caller_required', error: 'plugin_action_caller_required' };
     }
     const targetSessionId = resolveOriginTargetSessionId(readActionSessionTargetDeclaration(actionId, input, ctx), input, ctx);
-    const requesterAdmission = resolveApprovalRequesterConfirmationV1({ context: ctx, actionId,
-      input: args.actionArgs, required: args.sharedRequesterRequest });
+    const requesterAdmission = await resolveRequesterConfirmation({ context: ctx, actionId,
+      input: args.actionArgs, required: args.sharedRequesterRequest, targetSessionId });
     if (!requesterAdmission.ok) return requesterAdmission;
     const { requesterConfirmation } = requesterAdmission;
     // Requester confirmation resumes at its persona Session; a daemon-local
@@ -9763,8 +9774,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         const approvalActionArgs = preparedApproval.actionArgs;
         const sharedRequesterRequest = !delegatesApprovalClassificationToResolvedAction(targetActionId)
           && isSharedRequesterActionV1(ctx);
-        const requesterAdmission = resolveApprovalRequesterConfirmationV1({ context: ctx, actionId: targetActionId,
-          input: approvalActionArgs, required: sharedRequesterRequest });
+        const requesterAdmission = await resolveRequesterConfirmation({ context: ctx, actionId: targetActionId,
+          input: approvalActionArgs, required: sharedRequesterRequest, targetSessionId });
         if (!requesterAdmission.ok) return requesterAdmission;
         const { requesterConfirmation } = requesterAdmission;
         const originAdmission = await prepareApprovalExecutionOrigin({

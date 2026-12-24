@@ -588,16 +588,28 @@ export function buildApprovalRequesterConfirmationV1(params: Readonly<{
 /**
  * An input a mediated external sender (a Channel) wrote into this Session has no Happier Account.
  * Both facts are host-stamped on admission: the causal authority names its external mediator, and
- * the cause names no requester. The Session that admitted the input, on this Home, is the one asking.
+ * the cause names no requester. The asking Session that admitted the input, on this Home, is the one
+ * asking. The Home is compared by its identity, the one the cause's persona carries; a daemon's local
+ * server id names the same Home differently and never stands in for it.
  */
 export function isExternalSenderRequestV1(params: Readonly<{
-  attribution?: ActionRequestAttributionV1; causalPermissionAuthority?: unknown; sessionId?: string | null; serverId?: string | null;
+  attribution?: ActionRequestAttributionV1; causalPermissionAuthority?: unknown;
+  /** The Session whose input caused the request, not a Session the request targets. */
+  sessionId?: string | null; serverIdentityId?: string | null;
 }>): boolean {
   const cause = params.attribution;
-  if (!cause || cause.requester !== null || !params.sessionId || !params.serverId) return false;
+  if (!cause || cause.requester !== null || !params.sessionId || !params.serverIdentityId) return false;
   const authority = SessionInputCausalPermissionAuthorityV1Schema.safeParse(params.causalPermissionAuthority);
   return authority.success && authority.data.sourceAuthority?.kind === 'mediatedExternal'
-    && cause.persona.sessionId === params.sessionId && cause.persona.serverId === params.serverId;
+    && cause.persona.sessionId === params.sessionId && cause.persona.serverId === params.serverIdentityId;
+}
+
+/** The same decision for a stored request: its asking Session is the input's Session, never the request's target. */
+export function isExternalSenderApprovalOriginV1(origin: Pick<ApprovalExecutionOriginV1,
+  'actionRequestAttributionV1' | 'causalPermissionAuthority' | 'sessionInputSource' | 'caller' | 'serverIdentityId'>): boolean {
+  return isExternalSenderRequestV1({ attribution: origin.actionRequestAttributionV1,
+    causalPermissionAuthority: origin.causalPermissionAuthority, serverIdentityId: origin.serverIdentityId,
+    sessionId: origin.sessionInputSource?.sourceSessionId ?? (origin.caller.kind === 'session' ? origin.caller.sessionId : undefined) });
 }
 
 export const APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1 =
@@ -656,7 +668,7 @@ export function resolveApprovalRequesterConfirmationV1(params: Readonly<{
   // The Session's own Account decides an Ask caused by an external sender; no Happier requester exists to confirm it.
   if (params.context && isExternalSenderRequestV1({ attribution: params.context.actionRequestAttributionV1,
     causalPermissionAuthority: params.context.causalPermissionAuthority, sessionId: params.context.defaultSessionId,
-    serverId: params.context.serverId })) return { ok: true, requesterConfirmation: null };
+    serverIdentityId: params.context.serverIdentityId })) return { ok: true, requesterConfirmation: null };
   const requesterConfirmation = params.context
     ? buildApprovalRequesterConfirmationV1({ ...params, context: params.context }) : null;
   return requesterConfirmation
@@ -712,12 +724,11 @@ export async function admitApprovalRequesterDecisionV1(params: Readonly<{
     }
     const checkOnlyExecutionApproved = request.automaticChecks?.humanApprovalRequired === false
       && isApprovalRequestExecutionApproved(request);
-    const externalSenderAsk = origin?.accountId !== undefined && isExternalSenderRequestV1({ attribution: origin.actionRequestAttributionV1,
-      causalPermissionAuthority: origin.causalPermissionAuthority, sessionId: origin.sessionId, serverId: origin.serverId });
+    const externalSenderAsk = origin?.accountId !== undefined && isExternalSenderApprovalOriginV1(origin);
     const decidingAccount = starter?.requester.accountId ?? (accountWorkflowAsk ? origin?.accountId : undefined)
       ?? (externalSenderAsk ? origin?.accountId : undefined);
     const decidingHome = starter?.requester.serverId ?? (accountWorkflowAsk ? origin?.serverIdentityId : undefined)
-      ?? (externalSenderAsk ? origin?.serverIdentityId ?? origin?.serverId : undefined);
+      ?? (externalSenderAsk ? origin?.serverIdentityId : undefined);
     if (decidingAccount && (!checkOnlyExecutionApproved && context.authority !== 'present_user'
       || context.runtimeAccountId !== decidingAccount
       || (context.serverIdentityId ?? context.serverId) !== decidingHome)) {

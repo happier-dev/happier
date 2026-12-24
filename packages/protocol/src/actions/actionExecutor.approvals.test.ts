@@ -874,10 +874,11 @@ describe('Machine reboot approval review', () => {
 });
 
 function sharedRequesterContext(actionId: ApprovalRequest['actionId'], input: unknown,
-  attribution?: Pick<ActionExecutorContext, 'actionRequestAttributionV1'>, externalSender = false): ActionExecutorContext {
+  attribution?: Pick<ActionExecutorContext, 'actionRequestAttributionV1'>, externalSender = false,
+  /** The Session the Action targets; the asking Session (the caller) stays s1. */ targetSessionId = 's1'): ActionExecutorContext {
   const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(39));
   const caller = { kind: 'session' as const, sessionId: 's1', starterDepth: 0, turnDepth: 0 };
-  const target = { kind: 'session' as const, sessionId: 's1' };
+  const target = { kind: 'session' as const, sessionId: targetSessionId };
   const causalPermissionAuthority = { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'yolo' as const,
     ...(externalSender ? { sourceAuthority: { kind: 'mediatedExternal' as const, mediatorPluginId: 'happier.channels',
       sourceRef: 'channels:binding:binding-1', sourceRevisionOrEpoch: '4:7', admittedPermissionCeiling: 'yolo' as const,
@@ -1785,10 +1786,11 @@ describe('createActionExecutor (approvals)', () => {
   });
 
   describe('an external sender Ask (a Channel message has no Happier requester)', () => {
-    const channelCause = (sessionId = 's1') => ({ actionRequestAttributionV1: { requestRef: 'channel-input', requester: null,
-      persona: { serverId: 'server-1', sessionId }, origin: null } });
+    // The sender's record names the Home by its identity; the daemon's own id for it ('server-1') is a different string.
+    const channelCause = (sessionId = 's1', serverId = 'stable-home') => ({ actionRequestAttributionV1: { requestRef: 'channel-input',
+      requester: null, persona: { serverId, sessionId }, origin: null } });
     const input = { sessionId: 's1', message: 'hello' };
-    const setup = () => {
+    const setup = (extraDeps: Partial<ActionExecutorDeps> = {}) => {
       let row: ApprovalRequestV2 | null = null;
       // The decision also tells the Session its outcome; only the Action's own message is the effect.
       const effects: string[] = [];
@@ -1804,21 +1806,33 @@ describe('createActionExecutor (approvals)', () => {
         },
         isApprovalExecutionOriginCurrent: async () => true,
         sessionSendMessage: async ({ message }) => { if (message === input.message) effects.push(message); return { status: 'accepted', localId: 'confirmed' }; },
+        ...extraDeps,
       });
       return { executor, effects, row: () => row };
     };
     const owner = (authority: 'present_user' | 'account_automation' = 'present_user', runtimeAccountId = 'alice'): ActionExecutorContext => ({
       surface: 'rpc', authority, runtimeAccountId, serverId: 'server-1', serverIdentityId: 'stable-home' });
 
-    it.each(['approve', 'reject'] as const)('asks the Session owner once and %s decides the one effect', async decision => {
+    it.each([
+      ['approve', 's1'], ['reject', 's1'], ['approve', 's2'], ['reject', 's2'],
+    ] as const)('asks the Session owner once and %s decides the one effect (message to %s)', async (decision, target) => {
       const { executor, effects, row } = setup();
-      expect(await executor.execute('session.message.send', input, sharedRequesterContext('session.message.send', input, channelCause(), true)))
-        .toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'owner-ask' } });
+      const input = { sessionId: target, message: 'hello' };
+      const asked = await executor.execute('session.message.send', input, sharedRequesterContext('session.message.send', input, channelCause(), true, target));
+      expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'owner-ask' } });
       expect(effects).toEqual([]);
       const result = await executor.execute('approval.request.decide', { artifactId: 'owner-ask', decision }, owner());
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
       expect(effects).toEqual(decision === 'approve' ? [input.message] : []);
       expect(row()).toMatchObject({ status: decision === 'approve' ? 'executed' : 'rejected' });
+    });
+
+    it('takes the Home identity from origin preparation when the context does not carry it yet', async () => {
+      const { executor, row } = setup({ prepareApprovalExecutionOriginContext: async () => ({ serverIdentityId: 'stable-home' }) });
+      const context = { ...sharedRequesterContext('session.message.send', input, channelCause(), true), serverIdentityId: undefined };
+      expect(await executor.execute('session.message.send', input, context))
+        .toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'owner-ask' } });
+      expect(row()).toMatchObject({ status: 'open', executionOriginV1: { serverIdentityId: 'stable-home' } });
     });
 
     it.each([
@@ -1836,6 +1850,7 @@ describe('createActionExecutor (approvals)', () => {
     it.each([
       ['no recognised external sender', channelCause(), false],
       ['a cause admitted by another Session', channelCause('s2'), true],
+      ['a cause naming another Home', channelCause('s1', 'server-1'), true],
     ] as const)('still refuses to ask for %s', async (_name, cause, externalSender) => {
       const { executor, effects, row } = setup();
       expect(await executor.execute('session.message.send', input, sharedRequesterContext('session.message.send', input, cause, externalSender)))
