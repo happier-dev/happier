@@ -275,6 +275,9 @@ describe('phone Work List → Map', () => {
             expect(pending()).toBeNull();
             await show({ lead: managed(1), builder: { ...child, metadata: null } });
             expect(pending()).toBeNull();
+            // The Session list's own copy names the report, not the row it is.
+            await show({ lead: managed(1), builder: { ...child, metadataProjection: 'displayOnly', metadata: createSessionFixture().metadata } });
+            expect(pending()).toBeNull();
             await show({ lead: managed(1, 1) });
             expect(pending()).not.toBeNull();
             await show({ lead, builder: child });

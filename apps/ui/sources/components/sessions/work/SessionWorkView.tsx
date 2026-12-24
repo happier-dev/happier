@@ -478,10 +478,14 @@ export const SessionWorkView = React.memo((props: Readonly<{
         const report = selectSessionViewShellSessionForRouteState(state, id, sessionServerId);
         return report ? readSessionOwnerMetadataView(report) : null;
     })), { sessions: crewReportIds });
+    const crewReportsNamed = useStorage(state => crewReportIds.every(id => {
+        const report = sessionServerId ? selectSessionViewShellSessionForRouteState(state, id, sessionServerId) : null;
+        return report !== null && report.metadataProjection !== 'displayOnly' && readSessionOwnerMetadataView(report) !== null;
+    }), { sessions: crewReportIds });
     // The Home counts this Session's reports before the App has read them; each then says which row it is.
     const liveReportCount = useSessionSelector(props.sessionId, sessionServerId, lead =>
         (lead?.managedSessions?.total ?? 0) - (lead?.managedSessions?.archived ?? 0));
-    const crewReportsRead = !archivedReports.loading && crewReportMetadata.every(metadata => metadata !== null)
+    const crewReportsRead = !archivedReports.loading && crewReportsNamed
         && (projection?.sessions ?? EMPTY_ITEMS).filter(item => item.parentKey === null).length >= liveReportCount;
     const rowIdByItemKey = React.useMemo(() => {
         const ids = new Map<string, string>();
