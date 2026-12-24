@@ -13,6 +13,7 @@ import { isPrismaErrorCode } from "@/storage/db";
 import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
 import { readMachineInstallationRecipientInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
+import { isWorkflowRunHeldByMachine } from '@/app/workflows/workflowRunHeldByMachine';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 
 async function acquireBindingMutationAccountsInTx(tx: Tx, binding: SessionMachineAccessKeyBinding): Promise<void> {
@@ -194,9 +195,13 @@ const accessKeyRowSelect = {
  * Machine the recipient owner currently admits. Home cannot open it; the
  * opening Machine checks the exact binding through the envelope context.
  */
-async function admitMachineEnvelopeInTx(tx: Tx, machineId: string, machineEnvelope: Uint8Array): Promise<boolean> {
+async function admitMachineEnvelopeInTx(tx: Tx, { accountId, machineId, sessionId }: SessionMachineAccessKeyBinding, machineEnvelope: Uint8Array): Promise<boolean> {
     if (readEncryptedDataKeyEnvelopeV1Tag(machineEnvelope) !== ENCRYPTED_DATA_KEY_OTHER_TAG) return false;
-    return (await readMachineInstallationRecipientInTx(tx, { machineId })).status === "available";
+    if ((await readMachineInstallationRecipientInTx(tx, { machineId })).status === "available") return true;
+    // A cold computer was enrolled by the arm for one Run. It receives the key of that Run's step Sessions and no other.
+    const step = await tx.session.findFirst({ where: { id: sessionId, accountId, originKind: 'run_step' }, select: { originRunId: true } });
+    return !!step?.originRunId && await isWorkflowRunHeldByMachine({ accountId, runId: step.originRunId, machineId }, tx)
+        && (await readMachineInstallationRecipientInTx(tx, { machineId, enrolledForRun: true })).status === "available";
 }
 
 export async function readSessionMachineAccessKeyInTx(
@@ -321,7 +326,7 @@ export async function createSessionMachineAccessKeyInTx(
     if (existing) {
         return { ok: false, reason: "already-exists" };
     }
-    if (params.machineEnvelope && !await admitMachineEnvelopeInTx(tx, binding.machineId, params.machineEnvelope)) {
+    if (params.machineEnvelope && !await admitMachineEnvelopeInTx(tx, binding, params.machineEnvelope)) {
         return { ok: false, reason: "machine-recipient-unavailable" };
     }
 
@@ -403,7 +408,7 @@ export async function setSessionMachineEnvelopeInTx(
     };
     await acquireBindingMutationAccountsInTx(tx, binding);
     if (await readSessionMachineBindingStateInTx(tx, binding) !== "available") return { ok: false, reason: "not-found" };
-    if (!await admitMachineEnvelopeInTx(tx, binding.machineId, params.machineEnvelope)) {
+    if (!await admitMachineEnvelopeInTx(tx, binding, params.machineEnvelope)) {
         return { ok: false, reason: "machine-recipient-unavailable" };
     }
     const { count } = await tx.accessKey.updateMany({

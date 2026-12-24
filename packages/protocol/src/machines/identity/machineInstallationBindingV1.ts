@@ -227,6 +227,22 @@ export function signMachineInstallationBindingV3(input: Readonly<{
     return { v: 3, ...facts, approver: input.approver, approverSignature: encodeCanonicalBase64Url(signature) };
 }
 
+/**
+ * The arm and placement one delegated binding was signed for, read from the binding itself. The delegation in it
+ * carries the Account's signature and the delegate signed this exact scope, so another Run or allocation fails.
+ */
+export function readMachineInstallationDelegationContextV1(binding: unknown,
+    run: Readonly<{ runId: string; managedId: string }>): RestrictedArmingDelegationContextV1 | undefined {
+    const parsed = MachineInstallationBindingV2Schema.safeParse(binding);
+    if (!parsed.success) return undefined;
+    const { delegation, homeId, accountId, machineId, installationId, installationEd25519Pk, installationXWingPk } = parsed.data;
+    const { mlDsa65Pk: _delegateKey, ...delegate } = delegation.delegate;
+    return { currentArm: { ...delegation, armingDelegation: delegation }, presetId: delegation.presetId, delegate,
+        scope: { homeId, accountId, machineId, installationId, installationEd25519Pk, installationXWingPk,
+            automationId: delegation.automationId, templateVersion: delegation.templateVersion, armingGrantId: delegation.armingGrantId,
+            runId: run.runId, automationRunId: run.runId, managedId: run.managedId } };
+}
+
 type InstallationVerification = Readonly<{
     binding: unknown;
     expected: MachineInstallationBindingPayloadV1;

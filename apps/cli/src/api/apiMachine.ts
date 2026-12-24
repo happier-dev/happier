@@ -1618,12 +1618,33 @@ export class ApiMachineClient {
         const transportCurrent = () => !this.projectionSchedulingClosed && !active.controller.signal.aborted
             && this.sessionMessageReplyRecovery === active && this.socket === socket && socket.connected
             && this.isActiveTransportGeneration(generation);
+        const announceSupported = async (isCurrent: () => Promise<boolean>): Promise<void> => {
+            if (scope !== null || this.sessionMessageReplyRecoverySupported || !await isCurrent()) return;
+            this.sessionMessageReplyRecoverySupported = true;
+            try { await this.refreshOperationProtocolCapabilitiesAdvertisement(); }
+            catch {
+                // Support is already proven here. A lost/refused
+                // publication must not erase that fact: reply admission
+                // cannot create the Pending hint which would retry it.
+                if (transportCurrent()) this.machineControlReadinessRetry.schedule(async () => {
+                    if (transportCurrent()) await this.refreshOperationProtocolCapabilitiesAdvertisement();
+                });
+                logger.warn('[API MACHINE] Session reply capability publication remains unavailable');
+            }
+        };
         const runScope = async (): Promise<void> => {
             try {
                 while (activeEntry.pending && transportCurrent()) {
                     const retryFailed = activeEntry.retryFailedPublications;
                     activeEntry.pending = false;
                     activeEntry.retryFailedPublications = false;
+                    // A Restricted Machine may not read an Account's replies, so there is nothing to recover here.
+                    // Its sign-in itself proves a Home which accepts the capability.
+                    if (scope === null && readRestrictedMachineCredentialScope(this.token) !== undefined) {
+                        active.isCurrent = async () => transportCurrent();
+                        await announceSupported(active.isCurrent);
+                        continue;
+                    }
                     const requesterPort = this.lifecycleDependencies.requesterSessionRuntime;
                     let requester: Awaited<ReturnType<NonNullable<typeof requesterPort>['resolve']>> = null;
                     try {
@@ -1654,20 +1675,7 @@ export class ApiMachineClient {
                             retryFailedPublications: retryFailed,
                             ...(scope === null ? {} : { requesterSessionId: scope }),
                             signal: active.controller.signal, isCurrent,
-                            onSupported: async () => {
-                                if (scope !== null || this.sessionMessageReplyRecoverySupported || !await isCurrent()) return;
-                                this.sessionMessageReplyRecoverySupported = true;
-                                try { await this.refreshOperationProtocolCapabilitiesAdvertisement(); }
-                                catch {
-                                    // The inventory already proved support. A lost/refused
-                                    // publication must not erase that fact: reply admission
-                                    // cannot create the Pending hint which would retry it.
-                                    if (transportCurrent()) this.machineControlReadinessRetry.schedule(async () => {
-                                        if (transportCurrent()) await this.refreshOperationProtocolCapabilitiesAdvertisement();
-                                    });
-                                    logger.warn('[API MACHINE] Session reply capability publication remains unavailable');
-                                }
-                            },
+                            onSupported: () => announceSupported(isCurrent),
                             machineAdmissionTransport: (request, options) => this.enqueueSessionPendingByMachine(request, options),
                             publishDiscussionReply: createDiscussionReplyReturnPublisher({ credentials: runtime.credentials,
                                 machineId: this.machine.id,

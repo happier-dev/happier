@@ -152,6 +152,7 @@ import {
   WorkflowSessionCompositionError,
   workflowConversationUnavailable,
 } from './sessionStepExecutor';
+import { isAcceptedWorkflowStep } from './heldWorkflowStepSession';
 import { createWorkflowRunSessionStartupScope } from './workflowSessionStartup';
 import {
   createWorkflowDetachedExecutionRunStepExecutor,
@@ -3456,6 +3457,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       ...(claim.signal ? { signal: claim.signal } : {}),
     });
     try {
+    const { sessionStartup } = params.execution;
+    const { materializedLeaves } = accepted;
     const freshConversation = createProductionFreshWorkflowSessionConversation({
       credentials: params.execution.credentials,
       serverId: params.execution.serverId,
@@ -3471,7 +3474,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       visibleTeamId: initial.keyCensus.visibleTeamId,
       runStartupScope,
       ...(params.execution.action ? { action: params.execution.action } : {}),
-      ...(params.execution.sessionStartup ? { sessionStartup: params.execution.sessionStartup } : {}),
+      ...(sessionStartup ? { sessionStartup: request => sessionStartup({ ...request, isAcceptedStep: creationKey =>
+        isAcceptedWorkflowStep({ runId: claim.runId, creationKey, materializedLeaves, readRecordedStep: durableStore.readCommittedBindingRow }) }) } : {}),
     });
     const resolveFrozenRole = (executionParams: Pick<Parameters<WorkflowStepExecutor>[0], 'role'>) => executionParams.role;
     const conversations = createProductionWorkflowConversationOwner({

@@ -38,9 +38,11 @@ import { buildInactiveSessionResumeSpawnOptions } from '@/daemon/sessions/runtim
 import { cancelSessionInput } from '@/session/services/cancelSessionInput';
 import { requestSessionStop } from '@/session/services/requestSessionStop';
 import { stopDaemonSession } from '@/daemon/controlClient';
+import { isTerminalHostPhysicallyRetiredStopResult } from '@/daemon/sessions/stopSessionContract';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { isHeldWorkflowStepSession, readSessionOwnerMetadata } from './heldWorkflowStepSession';
+import { admitEnrolledStepSessionCalls, isEnrolledRunCredentials, openEnrolledStepSession } from './enrolledStepSession';
 import type { WorkflowInvocationRecoveryObservation } from './recovery';
 import { classifyWorkflowSessionInputResult, observeWorkflowDetachedExecutionRunInput, observeWorkflowSessionInputResult, resolveWorkflowDetachedExecutionRunInputTurn } from './stepExecution';
 import { observeWorkflowDetachedRunRecovery } from './detachedRunRecovery';
@@ -91,7 +93,13 @@ export async function resolveWorkflowAuthorizedSession(params: Readonly<{
   resolveAuthorizationHeaders?: WorkflowSessionAuthorizationHeaders;
   onUnavailable?: (details: WorkflowConversationUnavailableDetailsV1) => void;
 }>) {
-  const target = await resolveSessionTransportContext({ reason: 'session-control',
+  const enrolled = isEnrolledRunCredentials(params.credentials) ? await openEnrolledStepSession(params) : undefined;
+  if (enrolled && !enrolled.ok) {
+    params.onUnavailable?.({ code: 'workflow_conversation_unavailable', reason: enrolled.reason,
+      expected: { kind: 'session', ids: [params.sessionId] }, observed: { kind: 'unavailable' } });
+    return null;
+  }
+  const target = enrolled ? enrolled.target : await resolveSessionTransportContext({ reason: 'session-control',
     usage: 'read',
     credentials: params.credentials, idOrPrefix: params.sessionId,
     ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
@@ -109,7 +117,7 @@ export async function resolveWorkflowAuthorizedSession(params: Readonly<{
     credentials: params.credentials,
     sessionId: params.sessionId,
     ...(params.creationKey === undefined ? {} : { creationKey: params.creationKey }),
-    accountEncryptionMode: target.accountEncryptionCurrentness.mode,
+    accountEncryptionMode: target.accountEncryptionCurrentness?.mode ?? target.mode,
     rawSession: target.rawSession,
   });
   if (!metadata || typeof metadata.machineId !== 'string' || !metadata.machineId.trim()
@@ -501,8 +509,9 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
       // Physical Stop cannot retire a durable queued input: it could otherwise
       // be delivered when this Session resumes. Fence the exact admitted input
       // first, including when its admission acknowledgement was lost.
+      const enrolled = isEnrolledRunCredentials(params.credentials);
       try {
-        await discardPendingQueueV2Messages({ token: params.credentials.token, sessionId,
+        if (!enrolled || await admitEnrolledStepSessionCalls({ credentials: params.credentials, sessionId })) await discardPendingQueueV2Messages({ token: params.credentials.token, sessionId,
           localIds: [deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation',
             runId: input.run.id, invocationRecordId: input.index.id })], reason: 'session_input_cancelled' });
       } catch (error) {
@@ -513,6 +522,13 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
           || !('error' in body) || body.error !== 'not-found') {
           return { kind: 'unresolved', code: 'session_input_cancel_unavailable' };
         }
+      }
+      if (enrolled) {
+        // A cold computer reads and writes no Session record at the Home. Only this daemon can have started this Session.
+        const stopped = await stopDaemonSession(sessionId).catch(() => null);
+        return stopped && (stopped.status === 'not_found' || stopped.status !== 'not_sent' && isTerminalHostPhysicallyRetiredStopResult(stopped))
+          ? { kind: 'cancelled', code: 'workflow_startup_session_stopped', execution: { kind: 'session_ready', sessionId } }
+          : { kind: 'unresolved', code: 'workflow_startup_session_stop_unconfirmed' };
       }
       // Stop owns both physical termination and the confirmed-already-stopped
       // receipt. Never use the interrupted claim's observation signal here.
@@ -914,14 +930,16 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
       let cancelled: Awaited<ReturnType<typeof cancelSession>>;
       try {
         const machineId = input.progress.workspace?.descriptor?.machineId;
-        if (!machineId || !await resolveWorkflowAuthorizedSession({ credentials: params.credentials,
-          sessionId: execution.sessionId, machineId })) {
+        const authorized = machineId ? await resolveWorkflowAuthorizedSession({ credentials: params.credentials,
+          sessionId: execution.sessionId, machineId }) : null;
+        if (!authorized) {
           return { kind: 'unresolved', code: 'workflow_conversation_unavailable', ...completion };
         }
         cancelled = await cancelSession({
           credentials: params.credentials,
           sessionId: execution.sessionId,
           localId: execution.localInputId,
+          resolvedSessionTarget: authorized.target,
         });
       } catch {
         return { kind: 'unresolved', code: 'session_input_cancel_unavailable', ...completion };

@@ -26006,7 +26006,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
             producer_conversation_missing: "El pas seleccionat no té cap conversa disponible.",
             origin_session_missing: "La sessió d’origen no està disponible.",
             session_identity_mismatch: "La sessió resolta no és la sessió seleccionada.",
-            machine_mismatch: "Aquesta conversa pertany a una altra màquina.",
+            machine_mismatch: "Aquesta conversa és en una altra màquina. Executa-hi el flux de treball o deixa que aquest pas iniciï la seva pròpia sessió.",
             workspace_mismatch: "Aquesta conversa utilitza una altra carpeta de treball.",
             account_scope_unavailable: "Aquesta conversa no es pot obrir amb l’accés o el xifratge actual del compte.",
             owner_metadata_unavailable: "Aquesta conversa no té metadades del propietari o carpeta de treball llegibles.",

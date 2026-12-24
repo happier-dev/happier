@@ -25505,7 +25505,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
             producer_conversation_missing: "Der ausgewählte Schritt hat keine verfügbare Unterhaltung.",
             origin_session_missing: "Die ursprüngliche Session ist nicht verfügbar.",
             session_identity_mismatch: "Die ermittelte Session ist nicht die ausgewählte Session.",
-            machine_mismatch: "Diese Unterhaltung gehört zu einem anderen Rechner.",
+            machine_mismatch: "Diese Unterhaltung liegt auf einem anderen Rechner. Führe den Workflow dort aus oder lass diesen Schritt eine eigene Session starten.",
             workspace_mismatch: "Diese Unterhaltung verwendet einen anderen Arbeitsordner.",
             account_scope_unavailable: "Diese Unterhaltung kann mit dem aktuellen Kontozugriff oder Verschlüsselungszustand nicht geöffnet werden.",
             owner_metadata_unavailable: "Diese Unterhaltung hat keine lesbaren Eigentümermetadaten oder keinen Arbeitsordner.",

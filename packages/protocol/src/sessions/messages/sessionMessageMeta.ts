@@ -53,6 +53,8 @@ const SESSION_USER_MESSAGE_DELIVERY_INTENTS = new Set<SessionUserMessageDelivery
  * walkthrough discussion owner beside the question's display text, so the walkthrough can project the exchange
  * under its stop from the transcript itself.
  */
+/** Sealed into an Agent's answer: the Workflow input its turn worked on, so its reader needs nobody's word for it. */
+export const WORKFLOW_ANSWER_META_KEY_V1 = 'happierWorkflowAnswerV1' as const;
 export const SCM_WALKTHROUGH_QUESTION_META_KEY_V1 = 'scmWalkthroughQuestionV1' as const;
 export const ScmWalkthroughQuestionMetaV1Schema = lazyZodSchema(() => z.strictObject({
   resultId: z.string().check(z.minLength(1)),

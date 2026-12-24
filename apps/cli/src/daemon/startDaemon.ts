@@ -5124,6 +5124,7 @@ export async function startDaemon(
                         workDepth: request.request.workDepth ?? 0, admission: request.actionAdmission, serverId: stamp.serverId,
                         serverIdentityId: resolveBoundHomeServerIdentityId() ?? '', serverHttpBaseUrl: readRequesterRuntimeServerHttpBaseUrl(),
                         machineId: input.machineId, installation, isCurrent: current,
+                        isAcceptedStep: request.isAcceptedStep ?? (() => false),
                         ...(request.request.signal ? { signal: request.request.signal } : {}) }) : null;
                     const prepared = request.retainedOperation || held ? null : await prepareWorkflowSessionRequester({
                       credentials: request.request.credentials, attribution: stamp,

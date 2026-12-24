@@ -4042,17 +4042,40 @@ export async function deletePendingMessage(params: {
     }
 }
 
+type QueuedInput = Readonly<{ sessionId: string; actorUserId: string; localId: string }>;
+
 /** Withdraw the admitted occurrence retained by the authenticated reactor's fact. */
-export async function withdrawSessionReactionWakeInTx(tx: Tx, input: Readonly<{
-    sessionId: string;
-    actorUserId: string;
-    localId: string;
-}>): Promise<PendingMessageWithdrawOutcomeV1> {
-    const result = await deletePendingMessageInTx(tx, { ...input, targetExecutionRunId: null, withdraw: true });
-    if (!result.ok || !result.outcome) throw new Error("Reaction wake withdrawal did not settle");
-    if (result.outcome === 'already_delivered') {
+export async function withdrawSessionReactionWakeInTx(tx: Tx, input: QueuedInput): Promise<PendingMessageWithdrawOutcomeV1> {
+    const outcome = await withdrawQueuedInputInTx(tx, input, "reaction-wake-withdrawal");
+    if (outcome === 'already_delivered') {
         await markWithdrawnReactionWakeInTx(tx, input);
     }
+    return outcome;
+}
+
+/**
+ * Takes back the tasks of an ending Workflow Run that no Agent has taken yet, so a Session that wakes later
+ * doesn't start them. The computer that would do it may be off.
+ */
+export async function withdrawWorkflowRunTasksInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    runId: string;
+    invocationRecordIds: readonly string[];
+}>): Promise<void> {
+    if (input.invocationRecordIds.length === 0) return;
+    const waiting = await tx.sessionPendingMessage.findMany({
+        where: { status: 'queued', session: { accountId: input.accountId }, localId: { in: input.invocationRecordIds.map(
+            invocationRecordId => deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', runId: input.runId, invocationRecordId })) } },
+        select: { sessionId: true, localId: true },
+    });
+    if (waiting.length === 0) return;
+    await acquireSessionAccountCursorLocksInTx(tx, [...new Set(waiting.map(task => task.sessionId))]);
+    for (const task of waiting) await withdrawQueuedInputInTx(tx, { ...task, actorUserId: input.accountId }, "workflow-run-ended");
+}
+
+async function withdrawQueuedInputInTx(tx: Tx, input: QueuedInput, operation: string): Promise<PendingMessageWithdrawOutcomeV1> {
+    const result = await deletePendingMessageInTx(tx, { ...input, targetExecutionRunId: null, withdraw: true });
+    if (!result.ok || !result.outcome) throw new Error("Pending input withdrawal did not settle");
     if (result.outcome === "removed" && result.recipientCursors.length) {
         afterTx(tx, () => {
             scheduleTrackedSessionBadgeRefresh({ sessionId: input.sessionId, badgeAttentionChanged: result.badgeAttentionChanged });
@@ -4063,8 +4086,8 @@ export async function withdrawSessionReactionWakeInTx(tx: Tx, input: Readonly<{
                 pendingBlockedCount: result.pendingBlockedCount,
                 pendingVersion: result.pendingVersion,
                 recipientCursors: resolveSessionAccountChangePublications(result.recipientCursors),
-            }).catch(error => warn({ module: "session-pending-service", operation: "reaction-wake-withdrawal",
-                sessionId: input.sessionId, err: error }, "failed to publish reaction wake withdrawal"));
+            }).catch(error => warn({ module: "session-pending-service", operation,
+                sessionId: input.sessionId, err: error }, "failed to publish pending input withdrawal"));
         });
     }
     return result.outcome;

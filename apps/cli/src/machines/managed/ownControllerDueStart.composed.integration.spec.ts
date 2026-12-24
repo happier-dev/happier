@@ -5,25 +5,80 @@ import { enableAuthentication } from '../../../../server/sources/app/api/utils/e
 import { machinesRoutes } from '../../../../server/sources/app/api/routes/machines/machinesRoutes';
 import { registerAutomationV3Routes } from '../../../../server/sources/app/api/routes/automations/registerAutomationV3Routes';
 import { registerWorkflowRunStorageRoutes } from '../../../../server/sources/app/api/routes/automations/registerWorkflowRunStorageRoutes';
+import { registerExternalActionRoutes } from '../../../../server/sources/app/api/routes/actions/registerExternalActionRoutes';
+import { registerSessionCreateOrLoadRoute } from '../../../../server/sources/app/api/routes/session/registerSessionCreateOrLoadRoute';
+import { registerSessionListingRoutes } from '../../../../server/sources/app/api/routes/session/registerSessionListingRoutes';
+import { registerPluginAvailabilityRoutes } from '../../../../server/sources/app/plugins/availability/routes';
+import { homeGovernanceRoutes } from '../../../../server/sources/app/api/routes/home/homeGovernanceRoutes';
+import { registerSessionMessageRoutes } from '../../../../server/sources/app/api/routes/session/registerSessionMessageRoutes';
+import { registerSessionSecretGrantRoutes } from '../../../../server/sources/app/api/routes/session/registerSessionSecretGrantRoutes';
+import { registerSessionTurnMutationRoute } from '../../../../server/sources/app/api/routes/session/registerSessionTurnMutationRoute';
+import { sessionPendingRoutes } from '../../../../server/sources/app/api/routes/session/pendingRoutes';
+import { machineUpdateHandler } from '../../../../server/sources/app/api/socket/machineUpdateHandler';
+import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '../../../../server/sources/app/api/socket/machineSocketInstallationProof';
+import { createAuthenticatedFakeSocket, createSocketRoomDiscoveryHarness, getSocketHandler } from '../../../../server/sources/app/api/testkit/socketHarness';
+import { createPresentUserSessionAccessAuthentication } from '../../../../server/sources/app/session/access/sessionAccessAuthentication.testkit';
+import { materializeNextPendingMessage, resolveAcceptedPendingDelivery, settlePendingInputAdmission } from '../../../../server/sources/app/session/pending/pendingMessageService';
+import { applySessionTurnMutation } from '../../../../server/sources/app/session/sessionWriteService';
+import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
+import { WORKFLOW_ANSWER_META_KEY_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessageMeta';
+import { SessionMessageReplyProgressV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
+import { createSessionDataKeyCipher } from '@/api/encryption';
+import { ApiMachineClient } from '@/api/apiMachine';
+import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
+import { persistAcceptedSpawnMarker } from '@/daemon/spawn/persistAcceptedSpawnMarker';
+import type { WorkflowSessionStartup } from '@/daemon/workflows/sessionStepExecutor';
+import { accessKeysRoutes } from '../../../../server/sources/app/api/routes/accessKeys/accessKeysRoutes';
+import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '@happier-dev/protocol';
+import { SessionSpawnNewInputV2Schema, projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { openWorkflowStepSessionOwnerFactsV1 } from '@happier-dev/protocol/workflows/workflowStepSessionV1';
+import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
+import { commitDaemonLaunchSession } from '@/daemon/spawn/commitDaemonLaunchSession';
+import { readScopedSessionRequester } from '@/daemon/spawn/scopedSessionLaunch';
+import { listSessionMarkers, writeSessionMarker } from '@/daemon/sessionRegistry';
+import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { keepsAccountContentClosed } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
+import { readRestrictedSessionHttpAuthority } from '@/daemon/spawn/commitRestrictedDaemonSessionBirth';
+import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
+import { parseSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { isAcceptedWorkflowStep } from '@/daemon/workflows/heldWorkflowStepSession';
+import { prepareHeldWorkflowSessionStart } from '@/daemon/workflows/heldWorkflowSessionStart';
+import { resolveExternalActionServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
+import { requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
+import { resolveSessionSpawnManagedDefaults } from '@/session/creation/resolveSessionSpawnManagedDefaults';
+import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { createWorkflowActionContextResolver } from '@/daemon/workflows/workflowActionContext';
+import type { StoredCredentials } from '@/persistence';
+import { createDefaultPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
+import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import axios from '@/api/client/credentialAxios';
 import { createAutomationClaimClient } from '@/daemon/automation/automationClaimClient';
 import { createWorkflowRunActionOwner } from '@/session/actions/workflowRunActions';
 import { admitHeldWorkflowRunEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import type { WorkflowClaimForCoordination } from '@/daemon/workflows/worker';
+import type { RestrictedWorkflowFirstStart } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { bindRestrictedSessionSocketSigningPathV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import type { SessionPendingEnqueueByMachineRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { eventRouter } from '../../../../server/sources/app/events/eventRouter';
 import { createWorkflowRunStorageClient } from '@/daemon/workflows/workflowRunStorageClient';
 import { createProductionDaemonWorkflowRuntime } from '@/daemon/workflows/daemonRuntime';
 import { bindRestrictedStartToCredentials } from '@/daemon/workflows/restrictedWorkflowRunClaimPlaintext';
-import { runInstalledRestrictedWorkflowFirstStart } from '@/daemon/workflows/runInstalledRestrictedWorkflowFirstStart';
+import { createInstalledRestrictedWorkflowFirstStartWorker, runInstalledRestrictedWorkflowFirstStart } from '@/daemon/workflows/runInstalledRestrictedWorkflowFirstStart';
 import { installDaemonMachineAdmissionTransport } from '@/daemon/machineAdmissionTransport';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
-import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
+import { createDaemonPluginRuntimeOwner } from '@/plugins/daemon/runtimeOwner';
+import type { StablePluginConnectedAccountsOwner } from '@/plugins/runtime/invocation/services/connectedAccounts';
 import { configuration } from '@/configuration';
 import { buildInstallationProofForMachine } from '@/daemon/identity/proof';
 import { registerAndPersistRestrictedBootstrapEnrollment, verifyRestrictedBootstrapEnrollment } from '@/auth/restrictedBootstrapEnrollment';
 import { readConfirmedRestrictedMachineInstallation } from '@/daemon/machineIdentity/pairedInstallationBinding';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { verifyMachineInstallationBindingForRegistration } from '../../../../server/sources/app/machines/installationProof';
-import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
+import { matchesInstalledRestrictedSpawnScope, readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -79,6 +134,7 @@ import { auth } from '../../../../server/sources/app/auth/auth';
 import { createLightSqliteHarness } from '../../../../server/sources/testkit/lightSqliteHarness';
 import { db } from '../../../../server/sources/storage/db';
 import { inTx } from '../../../../server/sources/storage/inTx';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { deriveManagedRestrictedMachineIdV1, ManagedRestrictedEnrollmentActionV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
 import { automationRunGrantXWingContextV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { readRestrictedWorkflowRunClaimPlaintext } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
@@ -88,7 +144,7 @@ const definition = {
   defaults: {
     agentTarget: {
       kind: 'agent' as const,
-      identity: { pluginId: 'happier.agent.test', localId: 'test' },
+      identity: { pluginId: 'happier.agent.claude', localId: 'claude' },
     },
   },
   blocks: [{
@@ -96,6 +152,23 @@ const definition = {
     id: 'approval',
     execution: {},
     document: { text: 'Continue', references: [], attachments: [] },
+  }, {
+    kind: 'step' as const,
+    id: 'first',
+    document: { text: 'First task', references: [], attachments: [] },
+    input: [],
+    execution: { conversation: { kind: 'fresh' as const } },
+    result: { kind: 'text' as const },
+  }, {
+    kind: 'step' as const,
+    id: 'second',
+    document: { text: 'Second task', references: [], attachments: [] },
+    input: [],
+    // It asks for more than the first step, and for another model.
+    execution: { conversation: { kind: 'from_step' as const, producer: { blockId: 'first', scope: { kind: 'current' as const } } },
+      permissionMode: 'yolo' as const,
+      modelSelection: { v: 1 as const, updatedAt: 1, ref: { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'claude-haiku-4-5' } } },
+    result: { kind: 'text' as const },
   }],
 };
 
@@ -268,7 +341,9 @@ describe('own-controller cold Restricted enrollment', () => {
       privateKey: encodeBase64(deriveEd25519KeyPair(guestSeed).secretKey, 'base64url'), createdAt: 1 };
     vi.spyOn(installationStore, 'readOrCreateInstallationIdentity').mockResolvedValue(guestIdentity);
     vi.spyOn(installationStore, 'readInstallationIdentityIfExists').mockResolvedValue(guestIdentity);
+    vi.mocked(installationStore.readInstallationIdentityIfExistsSync).mockReturnValue(guestIdentity);
     vi.mocked(installationXWing.readInstallationXWingPublicKey).mockResolvedValue(guestInstallation.installationXWingPk);
+    vi.mocked(installationStore.readOrCreateInstallationXWingSeed).mockImplementation(async () => guestSeed.slice());
     await expect(verifyRestrictedBootstrapEnrollment({ registration: { ...registration,
       installationBinding: { ...registration.installationBinding, accountId: 'another-account' } }, enrollment }))
       .rejects.toMatchObject({ code: 'AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH' });
@@ -363,6 +438,16 @@ describe('own-controller cold Restricted enrollment', () => {
     machinesRoutes(app);
     registerAutomationV3Routes(app);
     registerWorkflowRunStorageRoutes(app);
+    registerExternalActionRoutes(app);
+    registerSessionCreateOrLoadRoute(app);
+    registerSessionListingRoutes(app);
+    accessKeysRoutes(app);
+    registerSessionMessageRoutes(app);
+    registerPluginAvailabilityRoutes(app);
+    homeGovernanceRoutes(app);
+    registerSessionSecretGrantRoutes(app);
+    registerSessionTurnMutationRoute(app);
+    sessionPendingRoutes(app);
     await app.ready();
     onTestFinished(() => app.close());
     const post = async (payload: Record<string, unknown>) => app.inject({ method: 'POST', url: '/v1/machines',
@@ -415,6 +500,9 @@ describe('own-controller cold Restricted enrollment', () => {
     if (!restrictedScope) throw new Error('Expected restricted scope');
     expect(await readConfirmedRestrictedMachineInstallation({ scope: restrictedScope, token: issued.token }))
       .toMatchObject({ accountId: account.id, installation: guestIdentity });
+    // A step's signed start names the computer without its enrollment.
+    const { managedEnrollment: _enrollment, ...startScope } = restrictedScope;
+    expect(await readConfirmedRestrictedMachineInstallation({ scope: startScope, token: issued.token })).toMatchObject({ accountId: account.id });
     await updateMachineRegistration(current => ({ ...current, installationBindingByMachineId: {
       [placement.machineId]: { ...delivery!.installationBinding, machineId: 'tampered' } } }));
     expect(await readConfirmedRestrictedMachineInstallation({ scope: restrictedScope, token: issued.token })).toBeNull();
@@ -425,19 +513,22 @@ describe('own-controller cold Restricted enrollment', () => {
     let unsent: Record<string, unknown> = {};
     let homeAnswer: ((operation: string, answer: Record<string, unknown>) => Record<string, unknown>) | undefined;
     let operations: string[] = [];
+    let stepRequest: Record<string, unknown> = {};
     axios.defaults.adapter = async config => {
       const sent: unknown = config.data === undefined ? {} : JSON.parse(String(config.data));
       const operation = sent && typeof sent === 'object' && 'operation' in sent ? String(sent.operation)
         : String(config.url).split('/').at(-1)!;
       operations.push(operation);
+      if (operation === 'execution-authorization') stepRequest = { ...sent as object };
       if (operation === stopBefore) unsent = { ...sent as object };
       if (operation === stopBefore) throw new Error(`daemon stopped before ${operation}`);
-      const response = await app.inject({ method: config.method === 'get' ? 'GET' : 'POST', url: new URL(String(config.url)).pathname,
+      const { pathname, search } = new URL(rawAxios.getUri(config));
+      const response = await app.inject({ method: config.method === 'get' ? 'GET' : config.method === 'put' ? 'PUT' : 'POST', url: `${pathname}${search}`,
         headers: Object.fromEntries(Object.entries(config.headers).map(([name, value]) => [name, String(value)])), ...(config.data === undefined ? {} : { payload: String(config.data) }) });
       const answer: Record<string, unknown> = response.json();
       const result = { data: homeAnswer && response.statusCode < 400 ? homeAnswer(operation, answer) : answer,
         status: response.statusCode, statusText: '', headers: {}, config };
-      if (response.statusCode >= 400) throw new rawAxios.AxiosError(response.body, 'ERR_BAD_REQUEST', config, undefined, result);
+      if (!config.validateStatus?.(response.statusCode)) throw new rawAxios.AxiosError(response.body, 'ERR_BAD_REQUEST', config, undefined, result);
       return result;
     };
     await updateMachineRegistration(current => ({ ...current, machineId: placement.machineId }));
@@ -447,26 +538,158 @@ describe('own-controller cold Restricted enrollment', () => {
     const noSessionYet = async () => { throw new Error('No Session starts before the Wait'); };
     onTestFinished(installDaemonMachineAdmissionTransport({ serverId: configuration.activeServerId, transport: noSessionYet }));
     const grantOnGuest = delivery.restrictedRunGrant;
-    const workspaceRuntime = await pluginReloadController.acquireRuntimeRegistry({ resolveRuntimeRegistry: () =>
-      resolveExecutablePluginRuntimeRegistry({ pluginIds: [] }) });
-    await workspaceRuntime.release();
+    // The daemon starts before this computer holds a Run, so the Home doesn't tell it the person's plugins yet.
+    const unused = async (): Promise<never> => { throw new Error('No connected account is used here'); };
+    const connectedAccounts: StablePluginConnectedAccountsOwner = { getBinding: unused, requestSelection: unused, materialize: unused,
+      listAccounts: unused, materializeListedAccount: unused, watch: () => { throw new Error('No connected account is used here'); } };
     onTestFinished(() => pluginReloadController.shutdown());
-    const runHere = async (beforeSteps?: (runId: string) => Promise<void>) => await runInstalledRestrictedWorkflowFirstStart({
+    await createDaemonPluginRuntimeOwner({ happyHomeDir: configuration.happyHomeDir, staleCandidateCleanup: 'disabled',
+      reloadController: pluginReloadController, connectedAccounts }).initialize();
+    const pluginSwitch = (pluginId: string) => pluginReloadController.getState().activeRegistry?.contributes.pluginEnablementById?.[pluginId];
+    expect(pluginSwitch('happier.agent.claude')).toMatchObject({ unavailableCode: 'plugin_account_census_failed' });
+    const launchStep = async ({ authorization }: Awaited<ReturnType<typeof prepareHeldWorkflowSessionStart>>) => await commitDaemonLaunchSession({
+      api: { getOrCreateSession: async () => { throw new Error('Only the signed start creates this Session'); } },
+      credentials: { token: guestToken, encryption: null }, directory: projectDirectory,
+      options: { directory: projectDirectory, spawnActionContext: { externalActionExecutionAuthorization: authorization } } });
+    // The daemon's own start of a step, up to the Agent's process: the Home signs it, the Session is made and the computer keeps the start.
+    const startedSteps: string[] = [];
+    const startStep: WorkflowSessionStartup = async ({ creationKey, request, actionAdmission, isAcceptedStep }) => {
+      if (!actionAdmission) throw new Error('Expected the admitted step');
+      startedSteps.push(creationKey);
+      const prepared = await prepareHeldWorkflowSessionStart({ credentials: request.credentials, runId: placement.runId, creationKey,
+        workDepth: request.workDepth ?? 0, admission: actionAdmission, serverId: configuration.activeServerId, serverIdentityId: scope.homeId,
+        serverHttpBaseUrl: 'http://localhost', machineId: placement.machineId, installation: guestIdentity, isCurrent: async () => true,
+        isAcceptedStep: isAcceptedStep ?? (() => false) });
+      const launched = await launchStep(prepared);
+      if (!launched.ok) throw new Error(JSON.stringify(launched.result));
+      await persistAcceptedSpawnMarker({ deviceLocalSecretStorage: await readOrCreateDeviceLocalSecretStorage({ path: join(projectDirectory, 'device-local-secret.json') }), trackedSession: {
+        trackingKey: mintSessionTrackingKey(), pid: process.pid, startedBy: 'daemon', happySessionId: launched.session.sessionId,
+        spawnOptions: { directory: projectDirectory, permissionMode: 'default' },
+        scopedSessionRequester: readScopedSessionRequester({ token: guestToken,
+          options: { spawnActionContext: { externalActionExecutionAuthorization: prepared.authorization } } }) } });
+      // The Agent's process then tells the daemon what it runs and where.
+      const marker = (await listSessionMarkers()).find(({ happySessionId }) => happySessionId === launched.session.sessionId)!;
+      await writeSessionMarker({ ...marker, metadata: createSessionMetadata({ flavor: 'claude', machineId: placement.machineId,
+        directory: projectDirectory, startedBy: 'daemon', permissionMode: actionAdmission.input.permissionMode ?? 'default',
+        launchControlMetadata: captureSessionLaunchControlMetadata({ processEnvironment: {} }) }).metadata });
+      return { sessionId: launched.session.sessionId };
+    };
+    // Socket.IO is the network boundary: the computer's real client on one side, the Home's real handler on the other.
+    const machineSocket = createAuthenticatedFakeSocket({ data: { clientType: 'machine-scoped', machineId: placement.machineId, userId: account.id,
+      authAuthority: 'account_automation', [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: guestInstallation.installationId },
+      nsp: { server: createSocketRoomDiscoveryHarness(async () => []) } });
+    machineUpdateHandler(account.id, machineSocket as unknown as Parameters<typeof machineUpdateHandler>[1], {
+      operationSocketBatchLimits: { ok: false, errorCode: 'socket_capacity_insufficient' } });
+    const atHome = async (event: string, request: unknown) => {
+      let answer: unknown;
+      await getSocketHandler(machineSocket, event)(request, (value: unknown) => { answer = value; });
+      return answer;
+    };
+    expect(await atHome(MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, { machineId: placement.machineId,
+      capabilities: { sessionInputAdmission: { protocolVersions: [1] }, sessionMessageReply: { protocolVersions: [1] } } })).toMatchObject({ result: 'success' });
+    const machineClient = new ApiMachineClient(guestToken, { encryptionMode: 'plain', id: placement.machineId, metadata: null, metadataVersion: 0,
+      daemonState: null, daemonStateVersion: 0 }, undefined, { resolveCurrentServerIdentityId: () => scope.homeId });
+    Reflect.set(machineClient, 'socket', createApiSessionSocketStub({ connected: true, emitWithAck: atHome }));
+    // The Agent's process is another program. It takes the one waiting task, and seals into its answer which task that was.
+    const waitingTask = async (sessionId: string) => await vi.waitFor(async () =>
+      await db.sessionPendingMessage.findFirstOrThrow({ where: { sessionId, status: 'queued' } }), { timeout: 20_000, interval: 50 });
+    // The person's own device opens the key that was sealed to them.
+    const openAsPerson = async (sessionId: string) => await openResourceDataKeyEnvelope({
+      credentials: { encryption: { type: 'legacy', secret: recoverySecret } }, purpose: 'session',
+      dataEncryptionKey: encodeBase64(new Uint8Array((await db.sessionDataKeyEnvelope.findFirstOrThrow({
+        where: { sessionId, recipientAccountId: account.id } })).encryptedDataKey)) });
+    const answerTask = async (sessionId: string, text: string) => {
+      const authentication = createPresentUserSessionAccessAuthentication();
+      const { localId, replyProgress, content } = await waitingTask(sessionId);
+      const { workflow, actionRequestAttributionV1 } = SessionMessageReplyProgressV1Schema.parse(replyProgress);
+      const { lastActiveAt } = await db.session.update({ where: { id: sessionId }, data: { active: true, lastActiveAt: new Date() } });
+      const publisherAuthority = { accountId: account.id, machineId: placement.machineId, sessionId, committedFence: lastActiveAt };
+      expect(await materializeNextPendingMessage({ actorUserId: account.id, sessionId, publisherAuthority, deliveryState: 'provider',
+        deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' })).toMatchObject({ ok: true, didMaterialize: true, message: { localId } });
+      expect(await settlePendingInputAdmission({ actorUserId: account.id, sessionId, localId: localId!, publisherAuthority,
+        decision: { kind: 'admit', finalContent: SessionStoredMessageContentSchema.parse(content), validation: { reply: { mode: 'wait', workflow,
+          ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}) } } } }))
+        .toMatchObject({ ok: true });
+      const cipher = createSessionDataKeyCipher((await openAsPerson(sessionId))!);
+      const input = await db.sessionMessage.findFirstOrThrow({ where: { sessionId, localId } });
+      const turn = { v: 1 as const, sessionId, turnId: `turn-${input.seq}` };
+      expect(await applySessionTurnMutation({ actorUserId: account.id, authentication, mutation: { ...turn, mutationId: `begin-${input.seq}`, action: 'begin',
+        observedAt: Date.now(), startingInputId: localId!, transcriptAnchors: { userMessageSeqs: [input.seq] } } })).toMatchObject({ ok: true });
+      expect(await resolveAcceptedPendingDelivery({ actorUserId: account.id, sessionId, localId: localId!, publisherAuthority,
+        acceptedDelivery: { t: 'encrypted', c: 'accepted' }, acceptedTurn: { kind: 'newTurn', turnId: turn.turnId } })).toMatchObject({ ok: true, didResolve: true });
+      const { purpose: _purpose, ...invocation } = workflow!;
+      const answer = await db.sessionMessage.create({ data: { sessionId, seq: input.seq + 1, messageRole: 'agent', content: { t: 'encrypted',
+        c: await cipher.seal({ role: 'agent', content: { type: 'text', text }, meta: { [WORKFLOW_ANSWER_META_KEY_V1]: invocation } }) } } });
+      await db.session.update({ where: { id: sessionId }, data: { seq: answer.seq } });
+      expect(await applySessionTurnMutation({ actorUserId: account.id, authentication, mutation: { ...turn, mutationId: `complete-${input.seq}`, action: 'complete',
+        observedAt: Date.now() + 1, transcriptAnchors: { startSeqInclusive: input.seq, endSeqInclusive: answer.seq, finalAssistantMessageSeq: answer.seq } } }))
+        .toMatchObject({ ok: true });
+      const stored = SessionStoredMessageContentSchema.parse(content);
+      return { task: JSON.stringify(await cipher.open(stored.t === 'encrypted' ? stored.c : '')), localId };
+    };
+    const sentTasks: Parameters<typeof machineClient.enqueueSessionPendingByMachine>[] = [];
+    // What this computer has installed is the only thing a Run asks it before its first step.
+    const installedAgent: Readonly<Record<string, unknown>> = {
+      [RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE]: { protocolVersion: 1, projection: { v: 2, generation: 1,
+        agentsById: { claude: { id: 'claude', identity: definition.defaults.agentTarget.identity,
+          capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } } } },
+      [RPC_METHODS.CAPABILITIES_DETECT]: { protocolVersion: 1, results: { 'cli.claude': { ok: true, data: { installed: true, version: '1', latestVersion: null,
+        update: { supported: false, command: null }, signIn: { status: 'unknown', loginSupport: 'unsupported' }, platform: { supported: true },
+        install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [] } } } },
+    };
+    const coordinateHere = async (claim: WorkflowClaimForCoordination, start: RestrictedWorkflowFirstStart) => {
+      const credentials = bindRestrictedStartToCredentials({ token: guestToken, encryption: null }, claim.runId, start);
+      return await createProductionDaemonWorkflowRuntime({ credentials, accountId: account.id })
+        .createCoordinatorForMachine({ machineId: placement.machineId, serverIdentityId: scope.homeId,
+          sessionStartup: startStep, machineAdmissionTransport: async (...task) => {
+            sentTasks.push(task);
+            return await machineClient.enqueueSessionPendingByMachine(...task);
+          },
+          machineActionDirectTargetTransport: { machineId: placement.machineId,
+            invoke: async method => {
+              const answer = installedAgent[method];
+              if (!answer) throw new Error(`Unexpected question to this computer: ${method}`);
+              return answer;
+            } } })(claim);
+    };
+    const firstStart = {
       serverId: scope.homeId, homeId: scope.homeId, accountId: account.id, machineId: placement.machineId,
       installationId: guestInstallation.installationId, managedEnrollment: { managedId: placement.managedId, requestId: placement.runId },
       leaseDurationMs: 6_000, loadInstallationXWingSeed: async () => guestSeed.slice(), readGrant: async () => grantOnGuest,
       claimRun: createAutomationClaimClient({ token: guestToken }).claimRun,
       heartbeatRun: createAutomationClaimClient({ token: guestToken }).heartbeatRun,
+      coordinate: coordinateHere,
+    };
+    const runHere = async (beforeSteps?: (runId: string) => Promise<void>, signal?: AbortSignal) => await runInstalledRestrictedWorkflowFirstStart({
+      ...firstStart, ...(signal ? { signal } : {}),
       coordinate: async (claim, start) => {
         await beforeSteps?.(claim.runId);
-        const credentials = bindRestrictedStartToCredentials({ token: guestToken, encryption: null }, claim.runId, start);
-        return await createProductionDaemonWorkflowRuntime({ credentials, accountId: account.id })
-          .createCoordinatorForMachine({ machineId: placement.machineId, serverIdentityId: scope.homeId,
-            machineAdmissionTransport: noSessionYet,
-            machineActionDirectTargetTransport: { machineId: placement.machineId,
-              invoke: async () => { throw new Error('No machine call without a Session'); } } })(claim);
+        return await coordinateHere(claim, start);
       },
     });
+    // The person turned Codex off and limited Gemini to one project. Another person turned Claude off.
+    const plugin = { writableCollections: [], offlineUiHosting: 'enabled' };
+    const otherPerson = await db.account.create({ data: { publicKey: 'other-person' } });
+    await db.accountPluginIntent.createMany({ data: [
+      { ...plugin, accountId: account.id, pluginId: 'happier.agent.codex', enabled: false },
+      { ...plugin, accountId: account.id, pluginId: 'happier.agent.gemini', enabled: true, projectScope: { kind: 'only', projectKeys: ['private-project'] } },
+      { ...plugin, accountId: otherPerson.id, pluginId: 'happier.agent.claude', enabled: false },
+    ] });
+    const pluginIds = ['happier.agent.claude', 'happier.agent.codex', 'happier.agent.gemini'];
+    const askPlugins = async (body: Readonly<Record<string, unknown>> = { pluginIds }, path = '/v1/plugins/availability/intents/list') => await app.inject({
+      method: 'POST', url: path, payload: body, headers: { authorization: `Bearer ${guestToken}`,
+        [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: (await createDefaultPluginInstallationPublisherHeader({ method: 'POST', path, body }))! } });
+    // The Home's own defaults, asked for with a step's signed start.
+    const claudeKey = 'agent:happier.agent.claude/claude';
+    const homeDefaults = { permissionModeByAgentTargetKey: { [claudeKey]: 'read-only' } };
+    await db.homeGovernancePolicy.upsert({ where: { id: 'home' }, create: { id: 'home', sessionDefaults: homeDefaults }, update: { sessionDefaults: homeDefaults } });
+    const askDefaults = async (start: ExternalActionExecutionAuthorizationV1, body: Readonly<Record<string, unknown>> = { projection: 'session_defaults' }) => {
+      const request = { method: 'POST' as const, path: '/v1/home/governance/get', body };
+      const headers = requireExternalActionHeaders(resolveExternalActionServerRequestHeaders({ ...request, effectActionId: 'home.governance.get',
+        context: { surface: 'cli', externalActionExecutionAuthorization: start, externalActionTarget: start.binding.target }, daemonToken: guestToken, serverIdentityId: scope.homeId,
+        privateKey: (await installationStore.readOrCreateInstallationIdentity()).privateKey, installationId: guestInstallation.installationId }));
+      return await app.inject({ method: 'POST', url: request.path, payload: body, headers: { ...headers, Authorization: `Bearer ${guestToken}` } });
+    };
     const readRunRow = async () => await db.automationRun.findUniqueOrThrow({ where: { id: placement.runId } });
     const leaseEnds = () => db.automationRun.update({ where: { id: placement.runId }, data: { leaseExpiresAt: new Date(0) } });
     // A Plain Account never gets this start: its own cold computer signs in as an ordinary computer.
@@ -477,7 +700,8 @@ describe('own-controller cold Restricted enrollment', () => {
     // The daemon stops between taking the Run and storing anything, then between its first two records.
     for (const operation of ['accepted-snapshot.resolve', 'initialize']) {
       stopBefore = operation;
-      await runHere().catch(() => null);
+      const stopped: unknown = await runHere().catch((error: unknown) => error);
+      expect(unsent.operation, `${String(stopped)} ${JSON.stringify(stopped)} after ${operations.join(', ')}`).toBe(operation);
       expect(await readRunRow()).toMatchObject({ state: 'claimed', workflowCheckpointEnvelope: null });
       stopBefore = undefined;
       expect(await runHere()).toBeNull();
@@ -490,6 +714,7 @@ describe('own-controller cold Restricted enrollment', () => {
         await expect(computer.execute(withoutStart as Parameters<typeof computer.execute>[0])).rejects.toMatchObject(refused);
         await expect(computer.execute({ operation: 'invocations.list', runId: placement.runId, parentRecordId: null, memberOrdinal: '0',
           pageByteLimit: 65_536 })).rejects.toMatchObject(refused);
+        expect((await askPlugins()).statusCode).toBe(403);
         expect(await readRunRow()).toMatchObject({ state: 'claimed', workflowCheckpointEnvelope: null });
       }
       await leaseEnds();
@@ -517,13 +742,16 @@ describe('own-controller cold Restricted enrollment', () => {
       { runId: placement.runId, birth: { runDataKey: encodeBase64(heldStart.runDataKey),
         dataEncryptionKey: heldStart.recipientKeyEnvelopes[0]!.encryptedDataKey, launchFacts: heldStart.launchFacts } });
     if (personEncryption.kind !== 'available') throw new Error('Expected the Run key');
-    const wait = await db.workflowRunInvocation.findFirstOrThrow({ where: { runId: placement.runId, lifecycle: 'waiting_for_review' } });
-    await createWorkflowRunActionOwner({ resolveAccountId: async () => account.id, storage: personStorage,
-      definitions: { get: async () => null }, resolveEncryption: async () => personEncryption }).execute({
-      actionId: 'workflow.run.invocations.complete_review', input: { runId: placement.runId, invocation: { recordId: wait.id },
-        expectedContentRevision: String(wait.contentRevision), mode: 'use_result' },
-      context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'yolo' } });
-    expect(await readRunRow()).toMatchObject({ state: 'queued', claimedByMachineId: null });
+    const answerWait = async () => {
+      const wait = await db.workflowRunInvocation.findFirstOrThrow({ where: { runId: placement.runId, lifecycle: 'waiting_for_review' } });
+      await createWorkflowRunActionOwner({ resolveAccountId: async () => account.id, storage: personStorage,
+        definitions: { get: async () => null }, resolveEncryption: async () => personEncryption }).execute({
+        actionId: 'workflow.run.invocations.complete_review', input: { runId: placement.runId, invocation: { recordId: wait.id },
+          expectedContentRevision: String(wait.contentRevision), mode: 'use_result' },
+        context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'yolo' } });
+      expect(await readRunRow()).toMatchObject({ state: 'queued', claimedByMachineId: null });
+    };
+    await answerWait();
 
     // Turning the Automation off keeps new Runs from starting; this one was started before.
     await db.automation.update({ where: { id: scope.automationId }, data: { enabled: false } });
@@ -547,19 +775,170 @@ describe('own-controller cold Restricted enrollment', () => {
     expect(await runHere()).toBeNull();
     await leaseEnds();
     // The restarted daemon goes on from its stored start, and keeps the lease for as long as it works.
-    expect(await runHere(async runId => {
+    const daemonStops = new AbortController();
+    const interrupted = runHere(async runId => {
       const claimedUntil = (await readRunRow()).leaseExpiresAt!.getTime();
       await vi.waitFor(async () => expect((await db.automationRun.findUniqueOrThrow({ where: { id: runId } })).leaseExpiresAt!.getTime())
         .toBeGreaterThan(claimedUntil), { timeout: 10_000, interval: 200 });
-    })).toMatchObject({ state: 'succeeded' });
+    }, daemonStops.signal).catch(() => null);
+    // It stops again while the first step's task waits for its Agent, which answers while no daemon runs.
+    const firstTask = async (working: Promise<unknown>) => {
+      const session = await Promise.race([
+        working.then(async answer => { throw new Error(`The Run ended before its first task: ${JSON.stringify(answer)} ${JSON.stringify((await readRunRow()).errorCode)}`); }),
+        vi.waitFor(async () => await db.session.findFirstOrThrow({ where: { accountId: account.id } }), { timeout: 90_000, interval: 100 })]);
+      return { session, task: await waitingTask(session.id) };
+    };
+    const { session: stepRow, task: waiting } = await firstTask(interrupted);
+    expect(pluginSwitch('happier.agent.claude')).toMatchObject({ enabled: true });
+    expect(pluginSwitch('happier.agent.codex')).toMatchObject({ enabled: false });
+    daemonStops.abort();
+    await interrupted;
+    // Meanwhile this computer may send, read and take back exactly this one task, and only while it holds the Run.
+    await db.automationRun.update({ where: { id: placement.runId }, data: { leaseExpiresAt: new Date(Date.now() + 60_000) } });
+    const [sent, { callerInputAuthorization: stepStart } = {}] = sentTasks[0]!;
+    if (sent.v !== 1 || !sent.reply?.workflow || sent.reply.workflow.purpose !== 'invocation' || !stepStart) throw new Error('Expected the step\'s signed task');
+    const { workflow } = sent.reply;
+    const send = async (change: Partial<SessionPendingEnqueueByMachineRequestV1> = {}, start = stepStart) =>
+      (await machineClient.enqueueSessionPendingByMachine({ ...sent, ...change }, { callerInputAuthorization: start })).status;
+    const otherOne = await db.session.create({ data: { id: 'other-session', tag: 'other-session', accountId: account.id, metadata: '' } });
+    const callHome = async (method: 'GET' | 'POST', sessionId = stepRow.id, localId = waiting.localId!) => {
+      const path = `/v2/sessions/${sessionId}/${method === 'GET' ? `messages/by-local-id/${encodeURIComponent(localId)}/reply`
+        : `pending/${encodeURIComponent(localId)}/discard`}`;
+      // Signed as the daemon signs a step Session's calls: with this installation's key, for that one Session.
+      const headers = requireExternalActionHeaders(resolveExternalActionServerRequestHeaders({ method: 'GET',
+        path: bindRestrictedSessionSocketSigningPathV1(sessionId), effectActionId: 'session.spawn_new',
+        context: { surface: 'cli', externalActionExecutionAuthorization: stepStart, externalActionTarget: stepStart.binding.target }, daemonToken: guestToken, serverIdentityId: scope.homeId,
+        privateKey: (await installationStore.readOrCreateInstallationIdentity()).privateKey, installationId: guestInstallation.installationId }));
+      return (await app.inject({ method, url: path, headers: { ...headers, Authorization: `Bearer ${guestToken}` }, ...(method === 'GET' ? {} : { payload: { reason: 'manual' } }) })).statusCode;
+    };
+    const anotherRun = { ...workflow, runId: 'another-run' };
+    expect(await send()).toBe('alreadyAccepted');
+    expect(await callHome('GET')).toBe(200);
+    expect(await send({ sessionId: otherOne.id })).toBe('rejected');
+    expect(await send({ localId: 'another-task' })).toBe('rejected');
+    expect(await send({ localId: deriveWorkflowSessionInputLocalIdV2(anotherRun), reply: { ...sent.reply, workflow: anotherRun } })).toBe('rejected');
+    const { enrolledWorkflowRunStep: _step, ...withoutRun } = stepStart.binding;
+    expect(await send({}, { ...stepStart, binding: withoutRun })).toBe('rejected');
+    for (const method of ['GET', 'POST'] as const) expect(await callHome(method, otherOne.id)).toBe(403);
+    const refusedHere = async () => {
+      expect(await send()).toBe('rejected');
+      for (const method of ['GET', 'POST'] as const) expect(await callHome(method)).toBe(403);
+    };
+    // Another computer's signature, a removed computer, an ended lease.
+    const otherIdentity = { ...guestIdentity, privateKey: encodeBase64(installationSigner.secretKey, 'base64url') };
+    vi.mocked(installationStore.readInstallationIdentityIfExistsSync).mockReturnValue(otherIdentity);
+    vi.mocked(installationStore.readInstallationIdentityIfExists).mockResolvedValue(otherIdentity);
+    vi.mocked(installationStore.readOrCreateInstallationIdentity).mockResolvedValue(otherIdentity);
+    await refusedHere();
+    vi.mocked(installationStore.readInstallationIdentityIfExistsSync).mockReturnValue(guestIdentity);
+    vi.mocked(installationStore.readInstallationIdentityIfExists).mockResolvedValue(guestIdentity);
+    vi.mocked(installationStore.readOrCreateInstallationIdentity).mockResolvedValue(guestIdentity);
+    // The step's Agent is working on it. A guest's running turn may finish after a removal; this computer's next request may not.
+    const removals: Readonly<Record<string, () => Promise<() => Promise<unknown>>>> = {
+      revoked: async () => {
+        await db.machine.update({ where: { id: placement.machineId }, data: { revokedAt: new Date() } });
+        return () => db.machine.update({ where: { id: placement.machineId }, data: { revokedAt: null } });
+      },
+      'on another installation': async () => {
+        await db.machine.update({ where: { id: placement.machineId }, data: { installationId: 'another-installation' } });
+        return () => db.machine.update({ where: { id: placement.machineId }, data: { installationId: guestInstallation.installationId } });
+      },
+      'signed out': async () => {
+        const { signInId } = await db.machine.findUniqueOrThrow({ where: { id: placement.machineId }, select: { signInId: true } });
+        const { refreshCredentialHistory: _history, ...signIn } = await db.accountSignIn.delete({ where: { id: signInId! } });
+        return () => db.accountSignIn.create({ data: signIn });
+      },
+    };
+    for (const active of [true, false]) {
+      await db.session.update({ where: { id: stepRow.id }, data: { active, lastActiveAt: new Date() } });
+      for (const [removal, remove] of Object.entries(removals)) {
+        expect(await callHome('GET'), `before it is ${removal}`).toBe(200);
+        for (const read of [await askPlugins(), await askDefaults(stepStart)]) expect(read.statusCode, `before it is ${removal}`).toBe(200);
+        const restore = await remove();
+        for (const method of ['GET', 'POST'] as const) expect([401, 403], `${method} ${removal}, active: ${active}`).toContain(await callHome(method));
+        // Signing out closes the computer's connection (disconnectSignInSockets). This stand-in connection can't be closed.
+        if (removal !== 'signed out') expect(await send(), `${removal}, active: ${active}`).toBe('rejected');
+        for (const read of [await askPlugins(), await askDefaults(stepStart)]) expect([401, 403], removal).toContain(read.statusCode);
+        await restore();
+      }
+    }
+    await leaseEnds();
+    await refusedHere();
+    expect(await db.sessionPendingMessage.findMany({ where: { session: { accountId: account.id } }, select: { localId: true, status: true } }))
+      .toEqual([{ localId: waiting.localId, status: 'queued' }]);
+    await db.session.delete({ where: { id: otherOne.id } });
+    expect((await answerTask(stepRow.id, 'First answer')).task).toContain('First task');
+    await leaseEnds();
+    // The next daemon takes that one answer into the Run and gives the same Session its second task.
+    const [finished, followUp] = await Promise.all([runHere(), answerTask(stepRow.id, 'Second answer')]);
+    expect(followUp.task).toContain('Second task');
+    expect(followUp.task).toContain('"requestedPermissionCeiling":"yolo"');
+    expect(followUp.task).toContain('"modelId":"claude-haiku-4-5"');
+    expect(finished).toMatchObject({ state: 'succeeded' });
     expect(await readRunRow()).toMatchObject({ state: 'succeeded', workflowCustodyState: 'settled' });
+    // The next daemon asked for the first step's Session again, by the same name, and got the same one.
+    expect(new Set(startedSteps).size).toBe(1);
+    expect(await db.session.count({ where: { accountId: account.id } })).toBe(1);
+    expect(await db.sessionMessage.count({ where: { sessionId: stepRow.id, messageRole: 'user' } })).toBe(2);
+    expect(await db.sessionPendingMessage.count({ where: { sessionId: stepRow.id } })).toBe(0);
     expect(await runHere()).toBeNull();
     await db.automation.update({ where: { id: scope.automationId }, data: { enabled: true } });
+    const startOver = async () => {
+      const ofThisAccount = { where: { session: { accountId: account.id } } };
+      await db.sessionMessage.deleteMany(ofThisAccount);
+      await db.accessKey.deleteMany(ofThisAccount);
+      await db.session.deleteMany({ where: { accountId: account.id } });
+      await db.workflowRunInvocation.deleteMany({ where: { runId: placement.runId } });
+      await db.automationRun.update({ where: { id: placement.runId }, data: { state: 'queued', attempt: 0, claimedByMachineId: null,
+        leaseExpiresAt: null, workflowAcceptedSnapshotEnvelope: null, workflowCheckpointEnvelope: null,
+        workflowCustodyState: 'pending', finishedAt: null, resultEnvelope: null } });
+    };
+    const personStops = async () => await personStorage.execute({ operation: 'cancel', runId: placement.runId, expectedRevision: (await readRunRow()).revision });
+    const nothingLeftToRun = async (sessionId: string) => {
+      const { lastActiveAt } = await db.session.update({ where: { id: sessionId }, data: { active: true, lastActiveAt: new Date() } });
+      expect(await materializeNextPendingMessage({ actorUserId: account.id, sessionId, deliveryState: 'provider',
+        publisherAuthority: { accountId: account.id, machineId: placement.machineId, sessionId, committedFence: lastActiveAt },
+        deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' })).toMatchObject({ ok: true, didMaterialize: false });
+      expect(await db.sessionMessage.count({ where: { sessionId } })).toBe(0);
+    };
+    // Stop while the task waits and the computer works on the Run: it hears of it and takes the task back.
+    await startOver();
+    await runHere();
+    await answerWait();
+    let settle: (result: unknown) => void = () => {};
+    const stopped = new Promise<unknown>(resolve => { settle = resolve; });
+    const worker = createInstalledRestrictedWorkflowFirstStartWorker({ ...firstStart, canStart: () => true, reportResult: settle, reportError: settle });
+    onTestFinished(() => worker.stop());
+    const updates = vi.spyOn(eventRouter, 'emitUpdate').mockImplementation(({ payload, recipientFilter }) => {
+      if (recipientFilter?.type === 'machine-only' && recipientFilter.machineId === placement.machineId) worker.handleServerUpdate(payload);
+    });
+    await worker.catchUp();
+    const { session: stoppedSession } = await firstTask(stopped);
+    // The computer has recorded that the Session has its task.
+    await vi.waitFor(async () => expect(await db.workflowRunInvocation.count({ where: { runId: placement.runId, lifecycle: 'admitting' } })).toBe(0),
+      { timeout: 20_000, interval: 25 });
+    await personStops();
+    expect(await stopped).toMatchObject({ state: 'cancelled' });
+    expect(await readRunRow()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'settled' });
+    await nothingLeftToRun(stoppedSession.id);
+    await worker.stop();
+    updates.mockRestore();
+    // Stop while the computer is off: the Home takes the task back itself, so the Session finds nothing when it wakes.
+    await startOver();
+    await runHere();
+    await answerWait();
+    const computerOff = new AbortController();
+    const working = runHere(undefined, computerOff.signal).catch(() => null);
+    const { session: sleepingSession } = await firstTask(working);
+    computerOff.abort();
+    await working;
+    await leaseEnds();
+    await personStops();
+    expect(await readRunRow()).toMatchObject({ state: 'cancelled' });
+    await nothingLeftToRun(sleepingSession.id);
+    expect(await runHere()).toBeNull();
     // The checks below start from the untouched Run again.
-    await db.workflowRunInvocation.deleteMany({ where: { runId: placement.runId } });
-    await db.automationRun.update({ where: { id: placement.runId }, data: { state: 'queued', attempt: 0, claimedByMachineId: null,
-      leaseExpiresAt: null, workflowAcceptedSnapshotEnvelope: null, workflowCheckpointEnvelope: null,
-      workflowCustodyState: 'pending', finishedAt: null, resultEnvelope: null } });
+    await startOver();
 
     const armDiag = await inTx(tx => readCurrentArmedWorkflowGrantForRunInTx(tx, {
       homeId: scope.homeId, accountId: account.id, automationId: scope.automationId,
@@ -610,13 +989,131 @@ describe('own-controller cold Restricted enrollment', () => {
     await expect(guestStorage.execute({ operation: 'recovery.list', pageByteLimit: 65_536 })).rejects.toMatchObject(refused);
     await expect(guestStorage.execute({ operation: 'run-key.commit', runId: placement.runId, recipientKeyEnvelopes: [],
       expectedDataEncryptionKey: encodeBase64(new Uint8Array(73).fill(1), 'base64') })).rejects.toMatchObject(refused);
+    // One step's Session starts here as this person's: the Home signs it for exactly this Run and step.
+    const held = bindRestrictedStartToCredentials({ token: guestToken, encryption: null }, placement.runId, heldStart);
+    const stepKey = `workflow:${placement.runId}:agent`;
+    const machineAdmission = { actorAccountId: account.id, custodianAccountId: account.id, machineId: placement.machineId,
+      installationId: guestInstallation.installationId, role: 'manage' as const, encryptionMode: 'e2ee' as const };
+    const prepareStep = async (credentials: StoredCredentials = held, runId = placement.runId, stepBlockId = 'agent') => {
+      const context = await createWorkflowActionContextResolver(async () => ({ agentStartPolicySnapshot: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+        workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } } as Awaited<ReturnType<Parameters<typeof createWorkflowActionContextResolver>[0]>>),
+      undefined, async () => ({ machineAdmission, verifyMachineAdmissionCurrent: async () => true }))({
+        runId, sessionStartup: true, workDepth: 0, workspace: { machineId: placement.machineId, directory: projectDirectory },
+        authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+        origin: { kind: 'direct', authenticatedStarterV1: { requestRef: 'due', requester: { accountId: account.id, serverId: configuration.activeServerId } } } });
+      const input = projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({ creationKey: stepKey,
+        executionTarget: { serverId: configuration.activeServerId, machineId: placement.machineId }, directory: { kind: 'path', path: projectDirectory },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } }));
+      return await prepareHeldWorkflowSessionStart({ credentials, runId, creationKey: stepKey, workDepth: 1,
+        admission: { input, context: { serverIdentityId: scope.homeId, ...context } }, serverId: configuration.activeServerId,
+        serverIdentityId: scope.homeId, serverHttpBaseUrl: 'http://localhost', machineId: placement.machineId,
+        installation: guestIdentity, isCurrent: async () => true,
+        // What the step loop recorded, checked against the definition it opened.
+        isAcceptedStep: name => isAcceptedWorkflowStep({ runId, creationKey: name, materializedLeaves: [{ kind: 'step', blockId: 'agent' }],
+          readRecordedStep: id => id === 'agent' ? { progress: { blockKind: 'step', invocationPath: { blockId: stepBlockId, scope: [] } } } : undefined }) });
+    };
+    const launched = await launchStep(await prepareStep());
+    if (!launched.ok) throw new Error(JSON.stringify(launched.result));
+    const { sessionId } = launched.session;
+    expect(await db.session.findUniqueOrThrow({ where: { id: sessionId } })).toMatchObject({ accountId: account.id, encryptionMode: 'e2ee' });
+    // This computer can't act as the person for the Agent, and its own sign-in never stands in for theirs.
+    const tracked = { trackingKey: mintSessionTrackingKey(), pid: process.pid, startedBy: 'daemon' as const, happySessionId: sessionId,
+      scopedSessionRequester: readScopedSessionRequester({ token: guestToken,
+        options: { spawnActionContext: { externalActionExecutionAuthorization: (await prepareStep()).authorization } } }) };
+    expect(tracked.scopedSessionRequester).toMatchObject({ attribution: { accountId: account.id } });
+    expect(keepsAccountContentClosed(tracked, account.id)).toBe(true);
+    // The person opens it with their own key and recognises it by the Run's key. The repeated step finds it again.
+    const stepSession = await db.session.findUniqueOrThrow({ where: { id: sessionId } });
+    const sessionDataKey = await openAsPerson(sessionId);
+    expect(openWorkflowStepSessionOwnerFactsV1({ runDataKey: heldStart.runDataKey, sessionId, sessionDataKey: sessionDataKey!,
+      ownerMetadata: parseSessionOwnerMetadataEnvelopeV1(stepSession.ownerMetadata!)! })).toMatchObject({ sessionId });
+    expect(await launchStep(await prepareStep())).toMatchObject({ ok: true, session: { sessionId, created: false } });
+    expect(await db.session.count({ where: { accountId: account.id } })).toBe(1);
+
+    // Before a step it reads which named plugins the person turned off, and nothing else about them.
+    const switches = await askPlugins();
+    expect(switches.statusCode).toBe(200);
+    const nothingElse = { availabilityCursor: 0, hostingCapability: expect.anything(), release: null, uiArtifacts: [], packageAssets: [] };
+    const known = { desiredVersion: null, offlineUiHosting: 'disabled', writableCollections: [], revision: '0' };
+    // The first one was never switched, so the Home has nothing saved for it.
+    expect(switches.json()).toEqual({ availabilityCursor: 0, pluginIds: pluginIds.slice(1), failedPluginIds: [], intentReads: [
+      { pluginId: pluginIds[0], response: { ...nothingElse, intent: null } },
+      { pluginId: pluginIds[1], response: { ...nothingElse, intent: { ...known, pluginId: pluginIds[1], enabled: false } } },
+      { pluginId: pluginIds[2], response: { ...nothingElse, intent: { ...known, pluginId: pluginIds[2], enabled: true, projectScope: { kind: 'only', projectKeys: [] } } } },
+    ] });
+    const { authorization: defaultsStart, admission: { input: stepInput } } = await prepareStep();
+    const defaults = await askDefaults(defaultsStart);
+    expect(defaults.json()).toEqual({ homeDefaults });
+    // They fill what the step leaves open. What its signed start names wins.
+    const startWith = async (named: Partial<typeof stepInput>) => (await resolveSessionSpawnManagedDefaults({ ...stepInput, ...named },
+      { agentId: 'claude', accountSettings: null, organizationPolicy: { status: 'absent' }, readHome: async () => defaults.json() })).permissionMode;
+    expect(await startWith({ permissionMode: undefined })).toBe('read-only');
+    expect(await startWith({ permissionMode: 'safe-yolo' })).toBe('safe-yolo');
+    // No list of all plugins, no other plugin request, nothing else of the Home's administration.
+    expect((await askPlugins({})).statusCode).toBe(403);
+    expect((await askPlugins({ pluginId: pluginIds[0] }, '/v1/plugins/availability/intents/read')).statusCode).toBe(403);
+    expect((await askDefaults(defaultsStart, {})).statusCode).toBe(403);
+    expect((await askDefaults(defaultsStart, { projection: 'administration_with_ownership' })).statusCode).toBe(403);
+    const readsRefused = async () => {
+      for (const read of [await askPlugins(), await askDefaults(defaultsStart)]) expect(read.statusCode).toBe(403);
+    };
+    // The Home signs nothing else for this computer: no ordinary start, no other Action and no other Run.
+    const askHome = async (change: Record<string, unknown> = {}, actionId = 'session.spawn_new') => {
+      const path = `/v1/actions/${actionId}/execution-authorization`;
+      const payload = Object.fromEntries(Object.entries({ ...stepRequest, ...change }).filter(([, value]) => value !== undefined));
+      return (await app.inject({ method: 'POST', url: path, payload, headers: { authorization: `Bearer ${guestToken}`,
+        [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: (await createDefaultPluginInstallationPublisherHeader({ method: 'POST', path, body: payload }))! } })).statusCode;
+    };
+    expect(await askHome()).toBe(200);
+    expect(await askHome({ enrolledWorkflowRunStep: undefined })).toBe(403);
+    expect(await askHome({ enrolledWorkflowRunStep: { runId: 'another-run', creationKey: stepKey } })).toBe(403);
+    expect(await askHome({ enrolledWorkflowRunStep: { runId: placement.runId, creationKey: 'another-step' } })).toBe(400);
+    expect(await askHome({ machineId: installation.machineId })).toBe(403);
+    for (const actionId of ['review.start', 'workflow.run.start']) expect(await askHome({}, actionId)).toBe(403);
+    // Its own sign-in alone reads and writes no Session, and this start's signature opens only the Session it made.
+    const otherSession = await db.session.create({ data: { id: 'another-session', tag: 'another-session', accountId: account.id, metadata: '' } });
+    const authority = readRestrictedSessionHttpAuthority((await prepareStep()).authorization, guestToken);
+    for (const [target, status] of [[sessionId, 409], [otherSession.id, 403]] as const) {
+      const request = { method: 'POST' as const, path: `/v1/access-keys/${target}/${placement.machineId}`, body: { data: 'sealed' } };
+      const write = async (headers: Readonly<Record<string, string>>) => (await app.inject({ method: 'POST', url: request.path, payload: request.body, headers })).statusCode;
+      expect(await write({ authorization: `Bearer ${guestToken}` })).toBe(403);
+      expect(await write((await authority!.authorizeRequest(request))!)).toBe(status);
+    }
+    // A start without the step loop behind it opens nothing here, although the Home signed it.
+    const { authorization: signedStart } = await prepareStep();
+    expect(matchesInstalledRestrictedSpawnScope(restrictedScope, signedStart)).toBe(true);
+    // It carries no sign-in, neither the person's nor this computer's.
+    expect(signedStart.binding).not.toHaveProperty('sealsRequesterSignIn');
+    const sealedInput = { kind: 'installation_sealed_v1' as const, installationId: guestInstallation.installationId, ciphertext: 'AA' };
+    for (const arrived of [{ ...signedStart }, { ...signedStart, requesterAccountContext: sealedInput }]) {
+      expect(matchesInstalledRestrictedSpawnScope(restrictedScope, arrived)).toBe(false);
+    }
+    // The Home signs this step for the right Run, but the opened definition doesn't have it.
+    stepRequest = {};
+    await expect(prepareStep(held, placement.runId, 'not-in-the-definition')).rejects.toMatchObject({ code: 'credential_scope_denied' });
+    expect(stepRequest).toMatchObject({ enrolledWorkflowRunStep: { runId: placement.runId, creationKey: stepKey } });
+    // This computer starts no step of a Run that it doesn't hold.
+    await expect(prepareStep({ ...held, heldWorkflowRun: undefined })).rejects.toMatchObject({ code: 'credential_scope_denied' });
+    await expect(prepareStep(bindRestrictedStartToCredentials({ token: guestToken, encryption: null }, 'another-run', heldStart), 'another-run'))
+      .rejects.toMatchObject({ code: 'credential_scope_denied' });
+    // The key comes from the saved start. A Home that names another one gets no Session.
+    const savedWithAnotherKey = { ...heldStart, ownerWriteRecipient: { ...heldStart.ownerWriteRecipient,
+      publicKey: encodeBase64(new Uint8Array(1216).fill(18), 'base64') } };
+    await expect(prepareStep(bindRestrictedStartToCredentials({ token: guestToken, encryption: null }, placement.runId, savedWithAnotherKey)))
+      .rejects.toMatchObject({ code: 'recipient_changed' });
     // Another computer's signature doesn't count, and the right ends with the lease and with the Run.
     vi.mocked(installationStore.readOrCreateInstallationIdentity).mockResolvedValue({ ...guestIdentity, privateKey: encodeBase64(installationSigner.secretKey, 'base64url') });
     await expect(readRun()).rejects.toMatchObject(refused);
+    expect(await askHome()).toBe(403);
+    await readsRefused();
     vi.mocked(installationStore.readOrCreateInstallationIdentity).mockResolvedValue(guestIdentity);
     await db.automationRun.update({ where: { id: placement.runId }, data: { leaseExpiresAt: new Date(0) } });
     await expect(readRun()).rejects.toMatchObject(refused);
+    expect(await askHome()).toBe(403);
+    await readsRefused();
     await db.automationRun.update({ where: { id: placement.runId }, data: { leaseExpiresAt: new Date(Date.now() + 60_000), state: 'succeeded' } });
     await expect(readRun()).rejects.toMatchObject(refused);
-  });
+    expect(await askHome()).toBe(403);
+    await readsRefused();
+  }, 240_000);
 });

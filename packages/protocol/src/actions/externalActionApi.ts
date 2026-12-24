@@ -118,7 +118,8 @@ import type { SourceArtifactRefV1 } from '../projects/sources/projectSourceAttac
 import { SessionActionRpcOriginV1Schema } from '../rpc/socket.js';
 import { SessionInputSourceSessionV1Schema } from '../sessions/messages/sessionInputAdmission.js';
 import { MachineInstallationProofV1Schema, MachineInstallationPublicKeySchema, MachineInstallationXWingPublicKeySchema } from '../machines/identity/installationKeySchemas.js';
-import { MachineInstallationStoredBindingSchema, MachineInstallationRecipientPublicationV1Schema } from '../machines/identity/machineInstallationBindingV1.js';
+import { MachineInstallationBindingV2Schema, MachineInstallationStoredBindingSchema, MachineInstallationRecipientPublicationV1Schema } from '../machines/identity/machineInstallationBindingV1.js';
+import { EnrolledWorkflowRunStepV1Schema, startsWithoutRequesterAccountKeyV1 } from '../sessions/creation/enrolledWorkflowRunStepV1.js';
 import { ManagedWakeTargetV1Schema } from '../machines/managed/managedIntentV1.js';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from './projectActionIdsV1.js';
 import { SessionRequesterInstallationSealedBootstrapV1Schema } from '../sessions/creation/sessionRequesterBootstrapSchemasV1.js';
@@ -1924,6 +1925,8 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     /** Home admitted Full on both sides of this sealed start: it carries the person's sign-in for that Machine. */
     sealsRequesterSignIn: z.optional(z.literal(true)),
     restrictedSpawnBeforeActionSelection: z.optional(RestrictedSpawnBeforeActionSelectionV1Schema),
+    /** Home admitted this step Session for the Run its same-Account cold computer was enrolled for. */
+    enrolledWorkflowRunStep: z.optional(EnrolledWorkflowRunStepV1Schema),
     /** Home-issued lineage for the exact collector read of an admitted scoped Usage root. */
     usageCollectorParent: z.optional(z.strictObject({
       requestId: ExternalActionRequestIdV1Schema,
@@ -1986,13 +1989,17 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
   if (value.restrictedSpawnBeforeActionSelection !== undefined && !value.restrictedSessionSpawnCodec) {
     context.addIssue({ code: 'custom', path: ['restrictedSpawnBeforeActionSelection'], message: 'Before-Action selection requires a Restricted E2EE spawn' });
   }
+  if (value.enrolledWorkflowRunStep && (!value.restrictedSessionSpawnCodec || !value.restrictedTarget
+    || value.accountId !== value.custodianAccountId || value.enrolledWorkflowRunStep.creationKey !== value.requestId)) {
+    context.addIssue({ code: 'custom', path: ['enrolledWorkflowRunStep'], message: 'A Run step binds its own sealed start on the same Account\'s Restricted Machine' });
+  }
   if ((value.restrictedSessionSpawnCodec || value.fullRequesterStart) && (!('authentication' in value)
     // The Home signs a sealed Session start for a person, or for their work on that computer (`terminal`).
     || value.fullRequesterStart && !startsEncryptedForeignRunV1(value) && value.authentication.kind !== 'account'
     || value.restrictedSessionSpawnCodec && (value.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1 || value.accountEncryptionMode !== 'e2ee')
     || value.fullRequesterStart && (value.restrictedTarget || value.restrictedSessionSpawnCodec
       || !startsEncryptedForeignRunV1(value) && (value.actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 || !value.workflowRequesterConfirmation))
-    || value.accountId === value.custodianAccountId || value.target.kind !== 'machine'
+    || !startsWithoutRequesterAccountKeyV1(value) || value.target.kind !== 'machine'
     || value.target.machineId !== value.machineId || value.sessionActionOrigin || value.sessionActionSource
     || value.workflowActionOrigin || value.managedAdmission || value.managedContinuation
     || value.sessionPresetAcquisition || value.nativeCredentialSpawnChild || value.handoffAdmission
@@ -2400,7 +2407,7 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
         installationPublicKey: typeof MachineInstallationPublicKeySchema;
         installationXWingPublicKey: typeof MachineInstallationXWingPublicKeySchema;
         accessClass: z.ZodMiniOptional<typeof MachineAccessClassV1Schema>;
-        installationBinding: z.ZodMiniOptional<typeof MachineInstallationStoredBindingSchema>;
+        installationBinding: z.ZodMiniOptional<z.ZodMiniUnion<[typeof MachineInstallationStoredBindingSchema, typeof MachineInstallationBindingV2Schema]>>;
         custodianRecipient: z.ZodMiniOptional<typeof ResourceCurrentAccountRecipientV1Schema>;
     }, z.core.$strict>>;
     telemetryReadInstallationPublicKey: z.ZodMiniOptional<typeof MachineInstallationPublicKeySchema>;
@@ -2434,8 +2441,8 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
     installationXWingPublicKey: MachineInstallationXWingPublicKeySchema,
     /** The installation's own class, not the requester's: only a Full one may lack the signed binding. */
     accessClass: z.optional(MachineAccessClassV1Schema),
-    /** Signed binding of these keys; the sealer verifies it before sealing. */
-    installationBinding: z.optional(MachineInstallationStoredBindingSchema),
+    /** Signed binding of these keys, or a cold computer's from the arm that enrolled it; the sealer verifies it before sealing. */
+    installationBinding: z.optional(z.union([MachineInstallationStoredBindingSchema, MachineInstallationBindingV2Schema])),
     custodianRecipient: z.optional(ResourceCurrentAccountRecipientV1Schema),
   })),
   telemetryReadInstallationPublicKey: z.optional(MachineInstallationPublicKeySchema),
@@ -2650,6 +2657,7 @@ type ExternalActionExecutionAuthorizationRequestShapeV1 = {
   envelope: typeof ExternalActionRequestEnvelopeSchema;
   executionAuthorization: z.ZodMiniOptional<typeof ExternalActionExecutionAuthorizationV1Schema>;
   restrictedSpawnBeforeActionSelection: z.ZodMiniOptional<typeof RestrictedSpawnBeforeActionSelectionV1Schema>;
+  enrolledWorkflowRunStep: z.ZodMiniOptional<typeof EnrolledWorkflowRunStepV1Schema>;
   startsWithoutSignIn: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
   deploymentReview: z.ZodMiniOptional<typeof DeploymentReviewReentryV1Schema>;
   nativeCredentialSpawnChild: z.ZodMiniOptional<typeof ExternalActionNativeCredentialSpawnChildV1Schema>;
@@ -2681,6 +2689,7 @@ function externalActionExecutionAuthorizationRequestSchemaV1(sessionTarget?: Ret
   v: z.literal(1), machineId: ExternalActionTargetIdV1Schema, envelope: ExternalActionRequestEnvelopeSchema,
   executionAuthorization: z.optional(ExternalActionExecutionAuthorizationV1Schema),
   restrictedSpawnBeforeActionSelection: z.optional(RestrictedSpawnBeforeActionSelectionV1Schema),
+  enrolledWorkflowRunStep: z.optional(EnrolledWorkflowRunStepV1Schema),
   /** The person didn't press Start: their Agent, a connected assistant or a program did. Their sign-in stays here. */
   startsWithoutSignIn: z.optional(z.literal(true)),
   deploymentReview: z.optional(DeploymentReviewReentryV1Schema),
@@ -2708,6 +2717,12 @@ function externalActionExecutionAuthorizationRequestSchemaV1(sessionTarget?: Ret
     || value.nativeCredentialSpawnChild || value.deploymentReview || value.workflowRequesterConfirmation
     || value.restrictedSpawnBeforeActionSelection !== undefined || value.startsWithoutSignIn)) {
     context.addIssue({ code: 'custom', path: ['executionAuthorization'], message: 'An admitted relay cannot author fresh origin or continuation claims' });
+  }
+  if (value.enrolledWorkflowRunStep && (value.enrolledWorkflowRunStep.creationKey !== value.envelope.requestId
+    || value.restrictedSpawnBeforeActionSelection === undefined || value.executionAuthorization || value.sessionActionOrigin
+    || value.workflowActionOrigin || value.managedContinuation || value.handoffContinuation || value.handoffPreflight
+    || value.nativeCredentialSpawnChild || value.deploymentReview)) {
+    context.addIssue({ code: 'custom', path: ['enrolledWorkflowRunStep'], message: 'A Run step starts one fresh sealed Session' });
   }
   if (value.nativeCredentialSpawnChild && (value.sessionActionOrigin || value.sessionActionSource || value.workflowActionOrigin
     || value.installationProof || value.managedContinuation || value.handoffContinuation || value.handoffPreflight)) {

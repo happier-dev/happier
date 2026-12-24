@@ -25974,7 +25974,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
             producer_conversation_missing: "A etapa selecionada não tem uma conversa disponível.",
             origin_session_missing: "A sessão de origem está indisponível.",
             session_identity_mismatch: "A sessão encontrada não é a sessão selecionada.",
-            machine_mismatch: "Esta conversa pertence a outra máquina.",
+            machine_mismatch: "Esta conversa está noutra máquina. Execute o fluxo de trabalho lá ou deixe esta etapa iniciar a sua própria sessão.",
             workspace_mismatch: "Esta conversa usa outra pasta de trabalho.",
             account_scope_unavailable: "Esta conversa não pode ser aberta com o acesso ou a criptografia atual da conta.",
             owner_metadata_unavailable: "Esta conversa não tem metadados do proprietário ou pasta de trabalho legíveis.",

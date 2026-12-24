@@ -30,13 +30,16 @@ export const WorkflowRunRecipientCensusInputV1Schema = lazyZodSchema(() => z.str
   executionAdmission: z.optional(WorkflowRunExecutionAdmissionV1Schema),
 }));
 export type WorkflowRunRecipientCensusInputV1 = z.infer<typeof WorkflowRunRecipientCensusInputV1Schema>;
+/** The public key of the Run's owner, named by the owner's own device. */
+export const WorkflowRunOwnerWriteRecipientV1Schema = lazyZodSchema(() => z.strictObject({ kind: z.literal('other'),
+  bindingFingerprint: ContentPublicKeyFingerprintSchema,
+  publicKey: z.string().check(z.refine(value => readXWingDraft11PublicKeyBase64(value) !== null)) }));
 export const WorkflowRunRecipientCensusResponseV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ResourceAccessRecipientCensusWithProvenanceV1Schema, {
   runId: WorkflowRunIdV1Schema,
   visibleTeamId: z.nullable(z.string().check(z.minLength(1))),
   ownerAccountCurrentness: AutomationAccountCurrentnessWitnessV1Schema,
   ownerWriteRecipient: z.optional(z.discriminatedUnion('kind', [
-    z.strictObject({ kind: z.literal('other'), bindingFingerprint: ContentPublicKeyFingerprintSchema,
-      publicKey: z.string().check(z.refine(value => readXWingDraft11PublicKeyBase64(value) !== null)) }),
+    WorkflowRunOwnerWriteRecipientV1Schema,
     z.strictObject({ kind: z.literal('unavailable') }),
   ])),
 })));

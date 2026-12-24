@@ -1347,7 +1347,7 @@ export const en = {
             producer_conversation_missing: "The selected step has no available conversation.",
             origin_session_missing: "The originating Session is unavailable.",
             session_identity_mismatch: "The resolved Session is not the selected Session.",
-            machine_mismatch: "This conversation belongs to another Machine.",
+            machine_mismatch: "This conversation is on another Machine. Run the Workflow there, or let this step start its own Session.",
             workspace_mismatch: "This conversation uses a different working folder.",
             account_scope_unavailable: "This conversation cannot be opened under the current Account access or encryption state.",
             owner_metadata_unavailable: "This conversation has no readable owner metadata or working folder.",

@@ -1273,7 +1273,8 @@ export async function prepareHostedRestrictedWorkflowReadyGrant(
         if (!originScope.success) throw new ManagedMachineError('automation_rearm_required');
 
         const packet = await useHostedWorkflowMaterialInTx(tx, target, grant, async (material, recipient, delegateSigningSeed) => {
-            if (material.definition.visibleTeamId != null
+            const { ownerWriteRecipient } = material.runKeyCensus;
+            if (material.definition.visibleTeamId != null || ownerWriteRecipient?.kind !== 'other'
                 || !sameAutomationAccountContentIdentityV1(material.runKeyCensus.ownerAccountCurrentness, accountCurrentness)) return null;
             const runDataKey = randomBytes(32);
             try {
@@ -1284,7 +1285,7 @@ export async function prepareHostedRestrictedWorkflowReadyGrant(
                     v: 1, accountId, automationId, templateVersion: grant.templateVersion,
                     armingGrantId: grant.armingGrantId, runId, automationRunId: runId,
                     accountCurrentness, definition: material.definition, launchFacts: material.launchFacts,
-                    triggerEvidence: null, triggerDefinition: null, resources: [], runDataKey, recipientKeyEnvelopes: [ownerEnvelope],
+                    triggerEvidence: null, triggerDefinition: null, resources: [], runDataKey, recipientKeyEnvelopes: [ownerEnvelope], ownerWriteRecipient,
                 });
                 const sealedContent = await sealMachineSecretGrantBoxV1({
                     plaintext, recipientXWingPublicKey, context: automationRunGrantXWingContextV1(scope), randomBytes,

@@ -2,7 +2,7 @@ import { isAxiosError } from 'axios';
 
 import type { StoredCredentials } from '@/persistence';
 import { discardPendingQueueV2Messages } from '@/api/session/pendingQueueV2Transport';
-import { resolveSessionTransportContext } from './resolveSessionTransportContext';
+import { resolveSessionTransportContext, type ResolvedSessionTransportTarget } from './resolveSessionTransportContext';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SessionInputCancelExactTurnResultV1Schema } from '@happier-dev/protocol/sessions/control/exactTurnCancellationV1';
@@ -23,6 +23,8 @@ export async function cancelSessionInput(params: Readonly<{
   credentials: StoredCredentials;
   sessionId: string;
   localId: string;
+  /** The same Session as its caller opened it moments ago. */
+  resolvedSessionTarget?: ResolvedSessionTransportTarget;
 }>): Promise<CancelSessionInputResult> {
   try {
     await discardPendingQueueV2Messages({
@@ -46,7 +48,7 @@ export async function cancelSessionInput(params: Readonly<{
   }
 
   try {
-    const transport = await resolveSessionTransportContext({
+    const transport = params.resolvedSessionTarget ?? await resolveSessionTransportContext({
       reason: 'session-control',
       credentials: params.credentials,
       idOrPrefix: params.sessionId,

@@ -1,6 +1,9 @@
 import axios from '@/api/client/credentialAxios';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
+import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import type { StoredCredentials } from '@/persistence';
+import { createDefaultPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
+import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import {
     PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentReadActionOutputV1Schema, PluginAvailabilityIntentsListActionOutputV1Schema,
     PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE, snapshotPluginReleaseFactsV1,
@@ -19,8 +22,12 @@ export type AccountPluginDeclarationCensus = Readonly<{
 
 export async function postAvailability(input: AccountReadBinding, path: string, body: unknown): Promise<unknown> {
     input.signal?.throwIfAborted();
+    // A cold computer may read only for the Run it holds, so the Home asks for this installation's signature too.
+    const installationProof = readRestrictedMachineCredentialScope(input.credentials.token)?.managedEnrollment
+        ? await createDefaultPluginInstallationPublisherHeader({ method: 'POST', path, body }) : null;
     const response = await axios.post(`${input.serverUrl.replace(/\/+$/, '')}${path}`, body, {
-        headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${input.credentials.token}` },
+        headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${input.credentials.token}`,
+            ...(installationProof ? { [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: installationProof } : {}) },
         timeout: 0, ...(input.signal ? { signal: input.signal } : {}),
     });
     input.signal?.throwIfAborted();

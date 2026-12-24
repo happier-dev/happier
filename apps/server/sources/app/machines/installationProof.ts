@@ -7,7 +7,7 @@ import { MachineInstallationProofV1Schema, MachineInstallationPublicKeySchema, v
 import { MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { MachineReplacementReasonSchema } from '@happier-dev/protocol/machines/identity/machineReplacement';
-import { MachineInstallationStoredBindingSchema, verifyMachineInstallationBindingV1, type MachineInstallationBindingPayloadV1, type MachineInstallationBindingV2, type MachineInstallationStoredBinding } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { MachineInstallationBindingV2Schema, MachineInstallationStoredBindingSchema, verifyMachineInstallationBindingV1, type MachineInstallationBindingPayloadV1, type MachineInstallationBindingV2, type MachineInstallationStoredBinding } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import type { MachineAutomationRunSecretGrantV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { HostedRestrictedRunGrantOriginV2Schema, verifyHostedRestrictedRunGrantOriginV1, type HostedRestrictedRunGrantOriginScopeV1, type RestrictedArmingDelegationContextV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
@@ -93,6 +93,12 @@ function decodeBase64UrlField(value: string, expectedLength: number): Uint8Array
 export function readStoredMachineInstallationBinding(value: unknown): Readonly<{ installationBinding?: MachineInstallationStoredBinding }> {
     const parsed = value === null || value === undefined ? null : MachineInstallationStoredBindingSchema.safeParse(value);
     return parsed?.success ? { installationBinding: parsed.data } : {};
+}
+
+/** A cold computer's binding may come from the arm that enrolled it instead of a paired device. */
+export function readStoredEnrolledInstallationBinding(value: unknown): Readonly<{ installationBinding?: MachineInstallationStoredBinding | MachineInstallationBindingV2 }> {
+    const delegated = MachineInstallationBindingV2Schema.safeParse(value);
+    return delegated.success ? { installationBinding: delegated.data } : readStoredMachineInstallationBinding(value);
 }
 
 /** Project only the public recipient of the installation the caller already admitted. */

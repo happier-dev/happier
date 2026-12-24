@@ -4,12 +4,30 @@ import { deriveWorkflowStepSessionSeedV1 } from '@happier-dev/protocol/crypto/ke
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { listSessionMarkers } from '@/daemon/sessionRegistry';
 import type { StoredCredentials } from '@/persistence';
+import type { WorkflowMaterializedLeafV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 
 /** The one Session a step of an encrypted guest's Run can have. Its id comes from the Run key, so the Home can't name another. */
 export function deriveHeldWorkflowStepSessionId(runDataKey: Uint8Array, creationKey: string): string {
   const id = Buffer.from(deriveWorkflowStepSessionSeedV1(runDataKey, creationKey, 'session-id', 16)).toString('hex');
   return `${id.slice(0, 8)}-${id.slice(8, 12)}-${id.slice(12, 16)}-${id.slice(16, 20)}-${id.slice(20)}`;
+}
+
+/**
+ * Whether a start's name is a step of the definition this computer opened for the Run. The step loop recorded that step
+ * itself before it asked for a Session; a name it never recorded, or a block the definition doesn't have, starts nothing.
+ */
+export function isAcceptedWorkflowStep(input: Readonly<{
+  runId: string;
+  creationKey: string;
+  materializedLeaves: readonly Pick<WorkflowMaterializedLeafV1, 'kind' | 'blockId'>[];
+  readRecordedStep: (recordId: string) => Readonly<{ progress: Pick<WorkflowProgressEnvelopeV1, 'blockKind' | 'invocationPath'> }> | undefined;
+}>): boolean {
+  const prefix = `workflow:${input.runId}:`;
+  const progress = input.creationKey.startsWith(prefix) ? input.readRecordedStep(input.creationKey.slice(prefix.length))?.progress : undefined;
+  return progress?.blockKind === 'step'
+    && input.materializedLeaves.some(leaf => leaf.kind === 'step' && leaf.blockId === progress.invocationPath.blockId);
 }
 
 /** Whether this is the Session that exactly this step of the held Run started on this computer. */

@@ -416,7 +416,8 @@ export function enableAuthentication(app: Fastify) {
                 return sendAuthenticationForbidden(reply, { ok: false, nativePurpose: 'machine_npm_profile_acquisition',
                     code: verified.machineNpmProfileAdmission.code, requiredRole: 'manage' });
             }
-            if (!isExternalActionSessionRoutePurposeAllowed(request, verified.effectActionId, verified.binding.approvalDecisionAdmission)) {
+            // A Restricted computer's call was admitted as exactly this route above; its signed start names no route Action.
+            if (restrictedAdmission === true && !isExternalActionSessionRoutePurposeAllowed(request, verified.effectActionId, verified.binding.approvalDecisionAdmission)) {
                 return sendAuthenticationForbidden(reply, { error: 'credential_scope_denied' });
             }
             if ('authentication' in verified.principal) {

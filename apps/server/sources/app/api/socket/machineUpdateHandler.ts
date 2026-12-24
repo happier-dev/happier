@@ -236,9 +236,11 @@ export function registerSessionPendingEnqueueHandler(
                 }) : null;
             // The custodian's socket carries its hosted requester's verified Action as
             // it carries the unsigned hosted tuple; Pending admission owns the Session.
-            // A Restricted connection carries only the first message its guest signed with the Start.
+            // A Restricted connection carries only the first message its guest signed with the Start,
+            // and the tasks of the Run the computer is enrolled for.
             const proofRefused = options.restrictedInstallationOnly === true
                 && verifiedInvocation?.verifiedPresentSessionSpawnFirstInput !== true
+                && verifiedInvocation?.enrolledWorkflowStepInput !== true
                 || externalAction !== undefined && (!verifiedInvocation
                 || verifiedInvocation.principal.accountId !== userId
                     && (verifiedInvocation.binding.custodianAccountId !== userId

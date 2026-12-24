@@ -25865,7 +25865,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
             producer_conversation_missing: "所选步骤没有可用的对话。",
             origin_session_missing: "发起会话不可用。",
             session_identity_mismatch: "找到的会话不是所选会话。",
-            machine_mismatch: "此对话属于另一台机器。",
+            machine_mismatch: "此对话在另一台机器上。请在那台机器上运行工作流，或让此步骤启动自己的会话。",
             workspace_mismatch: "此对话使用不同的工作文件夹。",
             account_scope_unavailable: "无法使用当前账户访问权限或加密状态打开此对话。",
             owner_metadata_unavailable: "此对话没有可读的所有者元数据或工作文件夹。",

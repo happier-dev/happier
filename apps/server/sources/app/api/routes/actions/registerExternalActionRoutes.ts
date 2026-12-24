@@ -1,5 +1,5 @@
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
-import { projectMachineInstallationRecipient } from "@/app/machines/installationProof";
+import { projectMachineInstallationRecipient, readStoredEnrolledInstallationBinding } from "@/app/machines/installationProof";
 import { isManagedEnrollmentPolicyChildActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { readAdmittedManagedCreationChildInTx, type ManagedCreationChildAdmission, type ManagedCreationEnrollmentPolicy } from '@/app/auth/externalActionManagedAdmission';
 import { MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/adminAccessActionIdsV1';
@@ -1166,7 +1166,13 @@ export function registerExternalActionRoutes(
             // On the computer it was made for, and on no other, a sign-in for work there starts a Session as the person's own does.
             const startSignIn = request.authOtherComputer !== undefined && request.authOtherComputer.machineId === receivingMachineId
                 ? 'account' as const : signIn;
-            const personRootStart = isScopedStartAction && directMachineRoot
+            // The route's sign-in admission already matched this Run, its lease and its begun start to this one computer.
+            const { enrolledWorkflowRunStep } = body.data;
+            if (enrolledWorkflowRunStep && (request.restrictedMachineRunAdmission?.route !== 'started' || !directMachineRoot
+                || requesterMode?.mode !== 'e2ee')) {
+                return sendExternalActionHttpError(reply, 'invalid_envelope', body.data.envelope.requestId);
+            }
+            const personRootStart = !enrolledWorkflowRunStep && isScopedStartAction && directMachineRoot
                 && (actionId.data === REVIEW_START_ACTION_ID_V1 || !body.data.sessionActionOrigin);
             const freshPersonStart = personRootStart && startSignIn === 'account';
             const workflowDisclosure = body.data.workflowRequesterConfirmation?.requesterDisclosure;
@@ -1254,7 +1260,7 @@ export function registerExternalActionRoutes(
                 // Home decided a person's own start placement once at admission; other starts keep the custody class.
                 const restrictedReviewStartCodec = actionId.data === REVIEW_START_ACTION_ID_V1 && scopedPersonStart
                     && requesterMode?.mode === 'e2ee' && principal.accountId !== admission.custodianAccountId;
-                const scopedStartCodec = restrictedReviewStartCodec || isScopedStartAction && requesterMode?.mode === 'e2ee'
+                const scopedStartCodec = restrictedReviewStartCodec || enrolledWorkflowRunStep !== undefined || isScopedStartAction && requesterMode?.mode === 'e2ee'
                     && principal.accountId !== admission.custodianAccountId
                     && (scopedPersonStart ? admission.requesterStart?.placement === 'scoped'
                         : readRestrictedTargetForAccountCustody(effectiveAccessClass, machine?.accessClass) === true);
@@ -1277,17 +1283,20 @@ export function registerExternalActionRoutes(
                         installationPublicKey: Buffer.from(installationPublicKey).toString('base64url'),
                         accessClass: machine.accessClass,
                         ...installationRecipient,
+                        ...(enrolledWorkflowRunStep ? readStoredEnrolledInstallationBinding(machine.installationBinding) : {}),
                     } : undefined;
                 const custodianRecipient = sealsStartKey
                     ? (await inReadSnapshot(tx => readCurrentAccountResourceRecipientsInTx(tx, [admission.custodianAccountId])))
                         .get(admission.custodianAccountId)
                     : undefined;
                 // The sender checks the same recipient the same way before it seals anything.
-                if (sealsStartKey && (scopedStartCodec && !scopedPersonStart || !sessionSpawnInstallation
+                if (sealsStartKey && (scopedStartCodec && !scopedPersonStart && !enrolledWorkflowRunStep || !sessionSpawnInstallation
                     || !await verifyRestrictedSpawnSessionRecipientV1({
                         binding: { actionId: actionId.data, accountEncryptionMode: 'e2ee', accountId: principal.accountId,
                             custodianAccountId: admission.custodianAccountId, serverIdentityId: homeId,
-                            machineId: receivingMachineId, installationId: sessionSpawnInstallation.installationId },
+                            machineId: receivingMachineId, installationId: sessionSpawnInstallation.installationId,
+                            ...(enrolledWorkflowRunStep ? { enrolledWorkflowRunStep } : {}) },
+                        managedId: request.authRestrictedMachine?.managedEnrollment?.managedId,
                         installation: { ...sessionSpawnInstallation, ...(custodianRecipient ? { custodianRecipient } : {}) } }))) {
                     // Signed, and still refused: the keys this Machine registered are not the ones its owner signed.
                     if (custodianRecipient && (scopedPersonStart || sealedRunStart) && sessionSpawnInstallation?.installationBinding) {
@@ -1339,6 +1348,7 @@ export function registerExternalActionRoutes(
                         restrictedSessionSpawnCodec: true as const,
                         ...(body.data.restrictedSpawnBeforeActionSelection === undefined ? {}
                             : { restrictedSpawnBeforeActionSelection: body.data.restrictedSpawnBeforeActionSelection }),
+                        ...(enrolledWorkflowRunStep ? { enrolledWorkflowRunStep } : {}),
                     } : {}),
                     ...(restrictedReviewStartCodec ? { restrictedReviewStartCodec: true as const } : {}),
                     ...(usageCollectorParent ? { usageCollectorParent: {

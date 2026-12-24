@@ -21,10 +21,10 @@ export type RestrictedMachineCredentialScopeV1 = z.infer<typeof RestrictedMachin
 export const SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 = 'session_runs_without_requester_sign_in';
 /** The same refusal for a CLI or SDK caller. The app words it in the person's language. */
 export const SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 =
-  "This Session runs on someone else's computer without your Account sign-in. If it has stopped, send it a message to continue.";
+  "This Session runs on a computer without your Account sign-in. If it has stopped, send it a message to continue.";
 /** The same refusal for the Agent of such a Session, which passes it on to the person. */
 const AGENT_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 =
-  "This Session runs on someone else's computer without your Account sign-in, so its Agent can't do this for you. You can do it yourself in the app.";
+  "This Session runs on a computer without your Account sign-in, so its Agent can't do this for you. You can do it yourself in the app.";
 
 /** Nothing was sent: the request would have carried the person's sign-in to that Machine. */
 export function refuseActionOnSessionWithoutRequesterSignInV1() {

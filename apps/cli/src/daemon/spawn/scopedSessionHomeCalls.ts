@@ -21,10 +21,13 @@ export async function readScopedSessionHomeAuthority(home: ScopedSessionHome, re
   return authorization && authority ? { authorization, authority } : null;
 }
 
-/** Lets this Machine make a scoped Session's own Home calls when its runner no longer can. Does nothing for other Sessions. */
-export async function addScopedSessionHomeCallProof(home: ScopedSessionHome, sessionId: string): Promise<void> {
-  const requester = await readScopedSessionRequester(sessionId);
+/** Lets this Machine make a scoped Session's own Home calls itself. Does nothing, and returns null, for other Sessions. */
+export async function addScopedSessionHomeCallProof(home: ScopedSessionHome, sessionId: string,
+  known?: StoppedScopedSession['scopedSessionRequester']) {
+  const requester = known ?? await readScopedSessionRequester(sessionId);
   const signed = requester && await readScopedSessionHomeAuthority(home, requester);
   const proof = await signed?.authority.authorizeRequest({ method: 'GET', path: bindRestrictedSessionSocketSigningPathV1(sessionId) });
-  if (proof) addRestrictedSessionRuntimeCallProof({ sessionId, serverUrl: home.serverHttpBaseUrl, token: home.token, proof });
+  if (!signed || !proof) return null;
+  addRestrictedSessionRuntimeCallProof({ sessionId, serverUrl: home.serverHttpBaseUrl, token: home.token, proof });
+  return signed;
 }

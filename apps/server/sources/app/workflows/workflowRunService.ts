@@ -57,6 +57,7 @@ import { SessionManagedCreationV1Schema, type SessionManagedCreationV1 } from '@
 import { applyManagedCreationScopeEndInTx, bindManagedCreationScopeRetentionInTx, validateManagedCreationBirthInTx } from '@/app/machines/managed/managedCreationBirth';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { buildMachineAdmissionFactsSelect, isMachineOwnedByAccountInTx, resolveMachineAdmissionFromFactsInTx } from '@/app/machines/machineAccess';
+import { withdrawWorkflowRunTasksInTx } from '@/app/session/pending/pendingMessageService';
 import { publishQueuedAutomationRuleMachineWakesInTx, publishWorkflowRunMachineWakeInTx } from './workflowRunMachineRouting';
 import { occupiesAutomationRuleSlot } from '@/app/automations/automationRunClaimEligibility';
 import { publishDeletedWorkflowRunsFollowWakesInTx, readWorkflowRunsFollowAudienceInTx } from '@/app/session/follow/changes';
@@ -4522,6 +4523,11 @@ export async function cancelWorkflowRunTx(
     // sibling's real Machine custody still needs reconciliation.
     await tx.workflowRunInvocation.updateMany({ where: { runId: params.runId, lifecycle: "waiting_for_review" },
         data: { lifecycle: "cancelled", contentRevision: { increment: 1 } } });
+    if (settlesNow) {
+        const ended = await tx.workflowRunInvocation.findMany({ select: { id: true },
+            where: { runId: params.runId, lifecycle: settlesCustody ? terminalState : "cancel_requested" } });
+        await withdrawWorkflowRunTasksInTx(tx, { accountId: params.accountId, runId: params.runId, invocationRecordIds: ended.map(({ id }) => id) });
+    }
     if (settlesNow && current.originKind === "automation") {
         await applyAutomationRunTerminalEffectsTx({
             tx,

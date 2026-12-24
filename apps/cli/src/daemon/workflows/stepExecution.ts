@@ -32,6 +32,7 @@ import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/r
 import { decodeExecutionRunResultObservation } from '@happier-dev/protocol/execution/runs/resultContract';
 import { resolveWorkflowStepResultContractV1, type WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 import { isWorkflowJsonObject } from './workflowValues';
+import { openEnrolledStepSession } from './enrolledStepSession';
 import { withWorkflowActionFailureRequestId } from './actionApproval';
 import { SESSION_REVIEW_INPUT_META_KEY, type SessionReviewInput } from '@/agent/reviews/normalize/sessionReviewAnswer';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
@@ -362,6 +363,8 @@ export async function enqueueWorkflowSessionInput(params: Readonly<{
         }
       : {}),
   };
+  const enrolled = await openEnrolledStepSession(params);
+  if (enrolled && !enrolled.ok) return { status: 'rejected', code: 'session_input_target_unavailable' };
   let offered = false;
   const machineAdmissionTransport: typeof params.machineAdmissionTransport = (...args) => {
     offered = true;
@@ -391,6 +394,8 @@ export async function enqueueWorkflowSessionInput(params: Readonly<{
       inputAdmission,
       ...(params.targetMachineId ? { targetMachineId: params.targetMachineId } : {}),
       machineAdmissionTransport,
+      // The signed start of this step Session admits its task. The Home wakes the Session when it isn't running.
+      ...(enrolled ? { signedStartSession: enrolled.session, callerInputAuthorization: enrolled.authorization, resumeInactiveSession: false } : {}),
       ...(params.signal ? { signal: params.signal } : {}),
     });
   } catch (error) {
@@ -428,13 +433,17 @@ export async function observeWorkflowSessionInputResult(params: Readonly<{
     ? params.timeoutAfterInputMs === undefined ? { kind: 'no_deadline' }
       : { kind: 'after_input', timeoutMs: params.timeoutAfterInputMs }
     : { kind: 'absolute_deadline', deadlineMs: params.deadlineMs };
+  const enrolled = params.resolvedSessionTarget?.accountEncryptionCurrentness === null ? undefined : await openEnrolledStepSession(params);
+  if (enrolled && !enrolled.ok) return { ok: false, code: 'session_not_found' };
+  const resolvedSessionTarget = enrolled?.target ?? params.resolvedSessionTarget;
   return await waitForSessionInputResult({
     credentials: params.credentials,
     idOrPrefix: params.sessionId,
     localId: params.localId,
     observeReply: params.observeReply !== false,
     observation,
-    ...(params.resolvedSessionTarget ? { resolvedSessionTarget: params.resolvedSessionTarget } : {}),
+    ...(resolvedSessionTarget ? { resolvedSessionTarget } : {}),
+    ...(resolvedSessionTarget?.accountEncryptionCurrentness === null ? { throughSignedStart: true as const } : {}),
     ...(params.beforeInputObservation ? { beforeInputObservation: params.beforeInputObservation } : {}),
     ...(params.onInputMaterialized ? { onInputMaterialized: params.onInputMaterialized } : {}),
     ...(params.onObservedWorkflowTurn ? { onObservedWorkflowTurn: params.onObservedWorkflowTurn } : {}),

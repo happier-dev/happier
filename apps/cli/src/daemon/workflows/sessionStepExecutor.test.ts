@@ -111,6 +111,7 @@ import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotFor
 import * as bootstrapAccountSettingsModule from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowsListResponseV1Schema, sealPromptLibraryContentV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
+import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '@happier-dev/protocol/account/settings/sessionAgentStartAllowListsV1';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { normalizeGithubWebhookDelivery } from '../../../../../packages/plugins/scm-github/src/observations/githubWebhookNormalization';
 import { createProductionWorkflowRunCoordinator } from './production';
@@ -313,6 +314,16 @@ function observeSessionSpawnAdmissions() {
     return harness;
   });
   return prepareCalls;
+}
+
+/** The sign-in of a cold computer together with the one Run it was enrolled for. */
+function enrolledRunCredentials(runId: string) {
+  const claims = { sub: 'account', sid: 'installed-sign-in',
+    restrictedMachine: { v: 1, homeId: `srv_${'h'.repeat(32)}`, machineId: 'machine-1', installationId: 'installation-1' },
+    provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' } };
+  return persistence.bindHeldWorkflowRun({ token: `header.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.signature`, encryption: null },
+    { runId, birth: { runDataKey: 'unused', dataEncryptionKey: 'unused',
+      launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } } });
 }
 
 describe('workflow Session step executor', () => {
@@ -2596,40 +2607,48 @@ describe('workflow Session step executor', () => {
     { incomingAt: 300, savedClear: false }, { incomingAt: null, savedClear: false },
     { incomingAt: 100, savedClear: true }, { incomingAt: 200, savedClear: true },
     { incomingAt: 300, savedClear: true },
-  ])('resolves existing Session controls by predecessor timestamps (%j)', async ({ incomingAt, savedClear }) => {
+    // A cold computer: what comes back through the Home, however new, never changes the sealed step.
+    { incomingAt: 100, savedClear: false, enrolled: true }, { incomingAt: 100, savedClear: true, enrolled: true },
+  ])('resolves existing Session controls by predecessor timestamps (%j)', async ({ incomingAt, savedClear, enrolled = false }) => {
+    const credentials = enrolled ? enrolledRunCredentials('run') : { token: 'token', encryption: null };
+    const retained = incomingAt !== null && incomingAt < 200 && !enrolled;
     const admitted: unknown[] = [];
     const target = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
     const model = (modelId: string) => ({ agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId });
+    const existing = { sessionId: 'retained', machineId: 'machine-1', directory: '/repo', agentTarget: target,
+      runtimeSnapshot: {
+        permissionMode: { value: 'read-only' as const, updatedAt: 200 },
+        modelSelection: { value: savedClear ? null : model('saved-model'), updatedAt: 200 },
+        teamModelSelection: null,
+      },
+    };
     const execute = createProductionWorkflowSessionStepExecutor({
-      credentials: { token: 'token', encryption: null }, machineId: 'machine-1',
+      credentials, machineId: 'machine-1',
       machineAdmissionTransport: vi.fn(), createFreshConversation: async () => { throw new Error('Existing target'); },
-      resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
-      resolveExistingSessionConversation: async () => ({ sessionId: 'retained', machineId: 'machine-1', directory: '/repo', agentTarget: target,
-        runtimeSnapshot: {
-          permissionMode: { value: 'read-only' as const, updatedAt: 200 },
-          modelSelection: { value: savedClear ? null : model('saved-model'), updatedAt: 200 },
-          teamModelSelection: null,
-        },
-      }),
+      resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => existing,
+      resolveExistingSessionConversation: async () => existing,
       sessionInput: { enqueue: async (request) => { admitted.push(request); return { status: 'accepted', localId: 'input' }; },
         observe: async ({ sessionId, localId }) => ({ ok: true, sessionId, localId, result: { kind: 'final_text', text: 'done' } }),
       },
     });
-    await execute({ runId: 'run',
+    const outcome = await execute({ runId: 'run',
       step: { kind: 'step', id: 'work', document: { text: 'work', references: [], attachments: [] }, input: [], result: { kind: 'text' } },
       invocation: { kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: 'work', scope: [] }, attempt: '0', logicalInvocationRecordId: 'logical' },
       input: { text: 'work', references: [], attachments: [], values: [] },
-      execution: { conversation: { kind: 'existing_session', sessionId: 'retained', machineId: 'machine-1' }, agentTarget: target,
+      // A cold computer continues only Sessions its own Run started.
+      execution: { conversation: enrolled ? { kind: 'from_step', producer: { blockId: 'first', scope: { kind: 'current' } } }
+        : { kind: 'existing_session', sessionId: 'retained', machineId: 'machine-1' }, agentTarget: target,
         permissionMode: incomingAt === null ? null : 'default', permissionModeUpdatedAt: incomingAt ?? undefined,
         modelSelection: incomingAt === null ? null : { v: 1, ref: model('incoming-model'), updatedAt: incomingAt } },
       executionTarget: { kind: 'session' }, authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
       workspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' },
       beforeInputAdmission: async () => {}, onInputAccepted: async () => {},
     });
-    expect(admitted).toEqual([expect.objectContaining({ permissionMode: incomingAt === null ? null : incomingAt < 200 ? 'read-only' : 'default',
-      modelSelectionInput: expect.objectContaining({ modelId: incomingAt === null || (savedClear && incomingAt < 200)
-        ? null : incomingAt < 200 ? 'saved-model' : 'incoming-model' }),
-      ...(incomingAt === null ? {} : { modelSelectionUpdatedAt: incomingAt < 200 ? 200 : incomingAt }),
+    expect(outcome).toEqual({ kind: 'completed', result: 'done' });
+    expect(admitted).toEqual([expect.objectContaining({ permissionMode: incomingAt === null ? null : retained ? 'read-only' : 'default',
+      modelSelectionInput: expect.objectContaining({ modelId: incomingAt === null || (savedClear && retained)
+        ? null : retained ? 'saved-model' : 'incoming-model' }),
+      ...(incomingAt === null ? {} : { modelSelectionUpdatedAt: retained ? 200 : incomingAt }),
     })]);
   });
 
@@ -3912,10 +3931,10 @@ describe('workflow Session step executor', () => {
     controller.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
 
     await expect(execution).resolves.toEqual({ kind: 'completed', result: 'finished before cancellation', usage: { inputTokens: 2, outputTokens: 3 } });
-    expect(cancel).toHaveBeenCalledWith({
+    expect(cancel).toHaveBeenCalledWith(expect.objectContaining({
       credentials: { token: 'token', encryption: null },
       sessionId: 'session-1', localId: 'local-1',
-    });
+    }));
   });
 
   it('leaves the accepted Session input running when the claim is interrupted without a cancellation reason', async () => {

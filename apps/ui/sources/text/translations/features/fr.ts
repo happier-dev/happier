@@ -26066,7 +26066,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
             producer_conversation_missing: "L’étape choisie n’a aucune conversation disponible.",
             origin_session_missing: "La session d’origine est indisponible.",
             session_identity_mismatch: "La session trouvée n’est pas la session choisie.",
-            machine_mismatch: "Cette conversation appartient à une autre machine.",
+            machine_mismatch: "Cette conversation se trouve sur une autre machine. Lancez-y le flux de travail ou laissez cette étape démarrer sa propre session.",
             workspace_mismatch: "Cette conversation utilise un autre dossier de travail.",
             account_scope_unavailable: "Cette conversation ne peut pas être ouverte avec l’accès ou le chiffrement actuel du compte.",
             owner_metadata_unavailable: "Cette conversation n’a pas de métadonnées du propriétaire ou de dossier de travail lisibles.",

@@ -39,6 +39,8 @@ import { normalizeParticipantRecipientRoutingIdentityV1, withParticipantRecipien
 import { ExecutionRunGetResponseSchema, ExecutionRunInputTurnV1Schema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { isExecutionRunTerminalStatus, isExecutionRunWaitingForReopen } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { SessionTurnWorkflowInvocationV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { WORKFLOW_ANSWER_META_KEY_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessageMeta';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, sanitizeSessionInputForgeEvidenceMetaV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { rejectMachineReachDeniedSessionInputV1, rejectUnavailableSessionInputV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { MachineReachDenialDetailsV1Schema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
@@ -117,7 +119,7 @@ import {
     scanAssistantTurnAfterCurrentUserTurn, type AssistantTurnFailure, type AssistantTurnOutcome, type AssistantTurnTranscriptReader,
 } from '@happier-dev/session-core/transcript';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
-import { resolveSessionTransportContext, type ResolveSessionTransportContextResult } from './resolveSessionTransportContext';
+import { resolveSessionTransportContext, type ResolvedSessionTransportTarget, type ResolveSessionTransportContextResult } from './resolveSessionTransportContext';
 import { rejectMissingOrArchivedSessionInputV1, requiresMachineAdmissionForSessionInput, resolveSessionInputTargetMachineId, supportsAccountPendingForCliSessionInput } from './sessionInputAdmissionIdentity';
 import { MachineAdmissionTransportUnavailableError } from '@/daemon/machineAdmissionTransport';
 import { readSessionOwnerMetadata } from '@/daemon/workflows/heldWorkflowStepSession';
@@ -138,7 +140,7 @@ import { getRandomBytes } from '@/api/encryption';
 import { SessionGitIdentityKeyV1Schema } from '@happier-dev/protocol/scm/gitIdentity';
 import { sealSessionGitIdentityV1 } from '@happier-dev/protocol/scm/sessionGitIdentityV1';
 
-export type ResolvedSessionTransportTarget = Extract<Awaited<ReturnType<typeof resolveSessionTransportContext>>, { ok: true }>;
+export type { ResolvedSessionTransportTarget };
 
 export type SendSessionMessageResult =
   | Readonly<{
@@ -248,6 +250,11 @@ export type WaitForSessionInputResultParams = Readonly<{
    * (`?wait=settled`) and wakes it when this input's reply custody settles.
    */
   observeThroughHomeReplyWait?: boolean;
+  /**
+   * `resolvedSessionTarget` was opened through a signed start, which gives no Account connection: Home holds the reply
+   * read as above. The reader checks by itself that the sealed answer belongs to this input, because Home only names a row.
+   */
+  throughSignedStart?: true;
   /** Workflow custody may close while this exact input waits for host dispatch. */
   beforeInputObservation?: () => Promise<void>;
   /** The input owner's committed transcript timestamp is the accepted fact. */
@@ -277,7 +284,7 @@ type SendSessionMessageParams = Readonly<{
   idOrPrefix: string;
   /** Captured sending Home; direct local callers retain the active Home default. */
   /** Optional observer receiving this invocation's resolved transport target for same-call reply waiting. */
-  onResolvedSessionTarget?: (target: ResolvedSessionTransportTarget) => void;
+  onResolvedSessionTarget?: (target: ResolvedSessionTransportTarget & Readonly<{ accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse }>) => void;
   serverId?: string;
   /** Already observed portable Home identity; null is a ready legacy Home. */
   serverIdentityId?: string | null;
@@ -841,10 +848,19 @@ type CliAssistantTurnTranscript = Readonly<{
     token: string;
     sessionId: string;
     sidechainId?: string;
+    /** Set when the sealed answer itself must name this Workflow input. */
+    answerOfInput?: string;
     ctx: Parameters<typeof decryptTranscriptRowContent>[0]['ctx'];
     signal?: AbortSignal;
     resolveAuthorizationHeaders?: ResolveSessionMessageAuthorizationHeaders;
 }>;
+
+/** The Agent's process sealed into its answer which Workflow input it worked on. */
+function isWorkflowInputAnswer(content: unknown, localId: string): boolean {
+    const invocation = createStoredReadSchema(SessionTurnWorkflowInvocationV1Schema)
+        .safeParse(asRecord(asRecord(content)?.meta)?.[WORKFLOW_ANSWER_META_KEY_V1]);
+    return invocation.success && deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', ...invocation.data }) === localId;
+}
 
 async function readOriginalReplyAnswer(params: CliAssistantTurnTranscript, messageId: string): Promise<AssistantTurnOutcome> {
     const { token, sessionId, sidechainId, ctx, signal, resolveAuthorizationHeaders } = params;
@@ -853,7 +869,13 @@ async function readOriginalReplyAnswer(params: CliAssistantTurnTranscript, messa
         ...(sidechainId !== undefined ? { scope: 'sidechain', sidechainId } : {}),
     });
     const message = page.messages.find(row => row.id === messageId);
-    const decoded = message && decodeTranscriptBody(decryptTranscriptRowContent({ content: message.content, ctx }));
+    const content = message && decryptTranscriptRowContent({ content: message.content, ctx });
+    // In an encrypted Session only a row that opened with its key says who answered; Home can write a plain one itself.
+    if (content && params.answerOfInput !== undefined
+        && ((ctx && message.content.t === 'plain') || !isWorkflowInputAnswer(content, params.answerOfInput))) {
+        return { kind: 'failed', message: 'The answer belongs to another input' };
+    }
+    const decoded = content && decodeTranscriptBody(content);
     return decoded?.semanticRole === 'assistant' && decoded.text
         ? { kind: 'completed', finalAssistantText: decoded.text, finalAssistantMessageId: messageId }
         : { kind: 'missing' };
@@ -898,6 +920,7 @@ type AssistantCompletionObservationParams = Readonly<{
   materializedSeq: number;
   materializedContent?: TranscriptMessageLookupResult['content'];
   sidechainId?: string;
+  answerOfInput?: string;
   ctx: Readonly<{
     encryptionKey: Uint8Array;
     encryptionVariant: 'legacy' | 'dataKey';
@@ -1082,10 +1105,14 @@ async function waitForAssistantCompletionAfterCurrentUserTurn(params: AssistantC
         if (replyOutcome?.kind === 'failed') {
           return outcome.kind === 'failed' ? outcome : { kind: 'fulfilled', outcome: replyOutcome };
         }
-        if ((!params.reply || originalHasNoReply) && outcome.kind !== 'missing') return outcome;
+        const checksAnswer = params.answerOfInput !== undefined;
+        // Only the row Home names is checked; a scan of later turns can't say which input they answer.
+        if ((!params.reply || originalHasNoReply) && outcome.kind !== 'missing' && !(checksAnswer && outcome.kind === 'completed')) return outcome;
+        // The named row opened, but it answers something else. Waiting longer can't change that.
+        if (checksAnswer && outcome.kind === 'failed') return outcome;
         // A reclaimed Discussion answer already has custody. Its publication
         // reference points outside the Session, so read prose from its accepted turn.
-        if (publishedDiscussionAnswer && acceptedTurnId
+        if (publishedDiscussionAnswer && acceptedTurnId && !checksAnswer
           && outcome.kind === 'completed' && outcome.finalAssistantText !== null) return outcome;
         if (replyOutcome && 'result' in replyOutcome
           && replyOutcome.result.sessionId === params.sessionId
@@ -1425,7 +1452,9 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
   const deadlineMs = observation !== undefined
     ? observation.kind === 'absolute_deadline'
       ? observation.deadlineMs
-      : observation.kind === 'snapshot' ? observation.atMs : null
+      : observation.kind === 'snapshot' ? observation.atMs
+        // Home's held read wakes only at the answer, so nothing tells when the Agent took the input: the time runs from now.
+        : params.throughSignedStart && observation.kind === 'after_input' ? Date.now() + observation.timeoutMs : null
     : Date.now() + (Number.isFinite(params.timeoutMs)
         ? Math.max(1, Math.trunc(params.timeoutMs))
         : 1);
@@ -1453,7 +1482,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       };
     }
 
-    events = params.observeThroughHomeReplyWait
+    events = params.observeThroughHomeReplyWait || params.throughSignedStart
       ? openHomeReplyWaitEventSource({ credentials: params.credentials, sessionId: sessionTarget.sessionId, localId,
           onSessionDeleted: () => removed.abort(),
           ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}) })
@@ -1532,7 +1561,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
     }
 
     await params.onInputMaterialized?.(promptDelivery.message.createdAt);
-    const acceptedDeadlineMs = observation?.kind === 'after_input'
+    const acceptedDeadlineMs = observation?.kind === 'after_input' && !params.throughSignedStart
       ? promptDelivery.message.createdAt + observation.timeoutMs : deadlineMs;
 
     const completionParams = {
@@ -1543,12 +1572,13 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       materializedContent: promptDelivery.message.content,
       ...(params.observeReply && promptDelivery.message.sidechainId ? { sidechainId: promptDelivery.message.sidechainId } : {}),
       ctx: sessionTarget.ctx,
+      ...(params.throughSignedStart ? { answerOfInput: localId } : {}),
       deadlineMs: acceptedDeadlineMs,
       scope: params.scope,
       events,
       ...(readTurns ? { readTurns } : {}),
       serverFeaturesSnapshot: params.serverFeaturesSnapshot,
-      ...(params.onAttentionRequired ? { onAttentionRequired: params.onAttentionRequired } : {}),
+      ...(params.onAttentionRequired && !params.throughSignedStart ? { onAttentionRequired: params.onAttentionRequired } : {}),
       ...(signal ? { signal } : {}),
       ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
     };
@@ -1717,11 +1747,11 @@ export async function sendSessionMessage(
   // A stopped Session's own computer can open them for a limited token whose call it has proven.
   const ownerCredentials = !usesScopedSessionKey ? params.credentials
     : sessionTarget.rawSession.active !== true ? params.provenSenderCredentials : undefined;
-  const decryptedMetadata = !ownerCredentials || !accountEncryptionCurrentness ? null : await readSessionOwnerMetadata({
+  const decryptedMetadata = !ownerCredentials || !(accountEncryptionCurrentness || ownerCredentials.heldWorkflowRun) ? null : await readSessionOwnerMetadata({
     credentials: ownerCredentials,
     sessionId,
     rawSession: sessionTarget.rawSession,
-    accountEncryptionMode: accountEncryptionCurrentness.mode,
+    accountEncryptionMode: accountEncryptionCurrentness?.mode ?? sessionTarget.mode,
     ...(sessionTarget.ctx ? { ctx: sessionTarget.ctx } : {}),
   });
   // A conversation begun outside Happier receives Agent-visible input only after

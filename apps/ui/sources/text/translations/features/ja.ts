@@ -25925,7 +25925,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
             producer_conversation_missing: "選択したステップには利用できる会話がありません。",
             origin_session_missing: "開始元のセッションは利用できません。",
             session_identity_mismatch: "取得したセッションは選択したセッションと異なります。",
-            machine_mismatch: "この会話は別のマシンに属しています。",
+            machine_mismatch: "この会話は別のマシンにあります。そのマシンでワークフローを実行するか、このステップで専用のセッションを開始してください。",
             workspace_mismatch: "この会話は別の作業フォルダを使用しています。",
             account_scope_unavailable: "現在のアカウントのアクセス権または暗号化状態ではこの会話を開けません。",
             owner_metadata_unavailable: "この会話には読み取れる所有者メタデータまたは作業フォルダがありません。",

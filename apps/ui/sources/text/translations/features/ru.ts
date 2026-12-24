@@ -26028,7 +26028,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
             producer_conversation_missing: "У выбранного шага нет доступного разговора.",
             origin_session_missing: "Исходная сессия недоступна.",
             session_identity_mismatch: "Найденная сессия не совпадает с выбранной.",
-            machine_mismatch: "Этот разговор принадлежит другой машине.",
+            machine_mismatch: "Этот разговор находится на другой машине. Запустите рабочий процесс там или разрешите этому шагу начать собственную сессию.",
             workspace_mismatch: "Этот разговор использует другую рабочую папку.",
             account_scope_unavailable: "Этот разговор нельзя открыть с текущим доступом или состоянием шифрования аккаунта.",
             owner_metadata_unavailable: "У этого разговора нет читаемых метаданных владельца или рабочей папки.",

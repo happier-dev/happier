@@ -97,9 +97,12 @@ export function isAnotherAccountsSession(session: Parameters<typeof readSessionA
 /**
  * This Session runs for another person whose encrypted Account can't be read here: its key stays on their devices,
  * also when their sign-in came along with the start. Settings, accounts and native login are only what the start lent.
+ * A cold computer that only holds the person's Run can't read it either.
  */
 export function keepsAccountContentClosed(tracked: TrackedSession | null | undefined, custodianAccountId: string | null | undefined): boolean {
-  return startsOnlyByItsPerson(tracked) && tracked?.scopedSessionRequester?.attribution.accountId !== custodianAccountId;
+  const scoped = tracked?.scopedSessionRequester;
+  return startsOnlyByItsPerson(tracked) && (scoped?.attribution.accountId !== custodianAccountId
+    || scoped?.start?.binding.enrolledWorkflowRunStep !== undefined);
 }
 
 /** A Session on one signed start: this Machine can neither open its content nor start it again by itself. */

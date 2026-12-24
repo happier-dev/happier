@@ -25928,7 +25928,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
             producer_conversation_missing: "El paso seleccionado no tiene una conversación disponible.",
             origin_session_missing: "La sesión de origen no está disponible.",
             session_identity_mismatch: "La sesión resuelta no es la sesión seleccionada.",
-            machine_mismatch: "Esta conversación pertenece a otra máquina.",
+            machine_mismatch: "Esta conversación está en otra máquina. Ejecuta el flujo de trabajo allí o deja que este paso inicie su propia sesión.",
             workspace_mismatch: "Esta conversación usa una carpeta de trabajo diferente.",
             account_scope_unavailable: "Esta conversación no se puede abrir con el acceso o cifrado actual de la cuenta.",
             owner_metadata_unavailable: "Esta conversación no tiene metadatos del propietario o una carpeta de trabajo legibles.",

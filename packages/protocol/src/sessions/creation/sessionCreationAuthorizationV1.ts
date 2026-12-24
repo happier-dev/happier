@@ -41,6 +41,11 @@ type RestrictedSessionRuntimeCallV1 = Readonly<{
   route: string;
   /** A write through a route that carries several tuple modes is admitted for this mode only. */
   bodyMode?: 'shared_editor';
+  /**
+   * Only for a step Session of the Run a computer is enrolled for, only for an input of that Run, and only
+   * while the computer runs it. When a Run ends in any other way, the Home takes back its waiting tasks itself.
+   */
+  enrolledStepInput?: true;
 }>;
 
 /**
@@ -55,6 +60,8 @@ export const RESTRICTED_SESSION_RUNTIME_CALLS_V1 = [
   { method: 'GET', route: '/v2/sessions/:sessionId/pending' },
   { method: 'GET', route: '/v2/sessions/:sessionId/execution-runs/:runId/pending' },
   { method: 'GET', route: '/v2/sessions/:sessionId/messages/reply-capability' },
+  { method: 'GET', route: '/v2/sessions/:sessionId/messages/by-local-id/:localId/reply', enrolledStepInput: true },
+  { method: 'POST', route: '/v2/sessions/:sessionId/pending/:localId/discard', enrolledStepInput: true },
   { method: 'GET', route: '/v2/sessions/:sessionId/system-records' },
   { method: 'GET', route: '/v2/sessions/:sessionId/system-records/record' },
   { method: 'GET', route: '/v2/sessions/:sessionId/system-records/latest' },
@@ -110,22 +117,29 @@ export function deriveRestrictedSpawnSessionCreationTagV1(binding: Pick<External
 
 type RestrictedSpawnRecipientInput = Readonly<{
   binding: Pick<ExternalActionExecutionAuthorizationBindingV1,
-    'actionId' | 'accountEncryptionMode' | 'accountId' | 'custodianAccountId' | 'serverIdentityId' | 'machineId' | 'installationId'>;
+    'actionId' | 'accountEncryptionMode' | 'accountId' | 'custodianAccountId' | 'serverIdentityId' | 'machineId' | 'installationId'
+    | 'enrolledWorkflowRunStep'>;
   installation: NonNullable<ExternalActionExecutionAuthorizationV1['sessionSpawnInstallation']>;
+  /** The allocation a cold computer's sign-in was enrolled with; its binding is signed for exactly this one. */
+  managedId?: string;
 }>;
 
 /**
  * The invocation, the Session or Workflow Run key and a background Run's accounts all use the same direct installation recipient.
  * A Restricted Machine needs its custodian's signature over these keys. A Full Machine may
  * have none; one the custodian's current key can check must still match.
+ * On the requester's own computer only a step of its enrolled Run is sealed, and always with that signature.
  */
-export async function verifyRestrictedSpawnSessionRecipientV1({ binding, installation }: RestrictedSpawnRecipientInput) {
+export async function verifyRestrictedSpawnSessionRecipientV1({ binding, installation, managedId }: RestrictedSpawnRecipientInput) {
+  const sameAccount = binding.accountId === binding.custodianAccountId;
+  const step = binding.enrolledWorkflowRunStep;
   const { custodianRecipient, installationBinding } = installation;
   if ((binding.actionId !== 'session.spawn_new' && binding.actionId !== 'review.start' && binding.actionId !== 'workflow.run.start'
     && binding.actionId !== EXECUTION_RUN_START_ACTION_ID_V1)
     || binding.accountEncryptionMode !== 'e2ee'
-    || binding.accountId === binding.custodianAccountId || installation.installationId !== binding.installationId
-    || installation.accessClass !== 'full' && (!custodianRecipient || !installationBinding)) return null;
+    || sameAccount !== (step !== undefined) || step && binding.actionId !== 'session.spawn_new'
+    || installation.installationId !== binding.installationId
+    || (sameAccount || installation.accessClass !== 'full') && (!custodianRecipient || !installationBinding)) return null;
   const expected: MachineInstallationBindingPayloadV1 = {
     v: 1, homeId: binding.serverIdentityId, accountId: binding.custodianAccountId,
     machineId: binding.machineId, installationId: binding.installationId,
@@ -137,9 +151,10 @@ export async function verifyRestrictedSpawnSessionRecipientV1({ binding, install
     homeId: expected.homeId, accountId: expected.accountId, ed25519Pk: custodianRecipient.recipientEd25519Pk,
   });
   if (!custodian) return null;
-  const { verifyMachineInstallationBindingV1 } = await import('../../machines/identity/machineInstallationBindingV1.js');
+  const { readMachineInstallationDelegationContextV1, verifyMachineInstallationBindingV1 } = await import('../../machines/identity/machineInstallationBindingV1.js');
   const accountMlDsa65Pk = custodian.binding.mlDsa65Pk;
-  if (!await verifyMachineInstallationBindingV1({ binding: installationBinding, expected, accountMlDsa65Pk })) return null;
+  const delegated = step && managedId ? readMachineInstallationDelegationContextV1(installationBinding, { runId: step.runId, managedId }) : undefined;
+  if (!await verifyMachineInstallationBindingV1({ binding: installationBinding, expected, accountMlDsa65Pk, delegated })) return null;
   return { expected };
 }
 
@@ -291,6 +306,7 @@ type RestrictedSpawnKeyPublicationInput = Readonly<{
   installation: NonNullable<ExternalActionExecutionAuthorizationV1['sessionSpawnInstallation']>;
   sessionId: string;
   dataKey: Uint8Array | undefined;
+  managedId?: string;
   randomBytes: (length: number) => Uint8Array;
   checkCurrent: () => void | Promise<void>;
   request: (method: 'POST' | 'PUT', path: string, body: unknown, headers?: Readonly<Record<string, string>>)
@@ -299,9 +315,9 @@ type RestrictedSpawnKeyPublicationInput = Readonly<{
 
 /** Bind the started Session to its Machine, with an encrypted Session's key sealed to that installation. */
 export async function publishRestrictedSpawnSessionKeyV1(input: RestrictedSpawnKeyPublicationInput): Promise<void> {
-  const { authorization: { binding }, installation, sessionId, dataKey, randomBytes, checkCurrent, request } = input;
+  const { authorization: { binding }, installation, sessionId, dataKey, managedId, randomBytes, checkCurrent, request } = input;
   const path = `/v1/access-keys/${encodeURIComponent(sessionId)}/${encodeURIComponent(binding.machineId)}`;
-  const machineEnvelope = dataKey ? await sealRestrictedSpawnSessionDataKeyV1({ binding, installation, sessionId, dataKey, randomBytes }) : null;
+  const machineEnvelope = dataKey ? await sealRestrictedSpawnSessionDataKeyV1({ binding, installation, sessionId, dataKey, managedId, randomBytes }) : null;
   if (binding.accountEncryptionMode === 'e2ee' && !machineEnvelope) throw new Error('Session Machine recipient unavailable');
   const envelopeFields = machineEnvelope ? { machineEnvelope: encodeBase64(machineEnvelope) } : {};
   await checkCurrent();

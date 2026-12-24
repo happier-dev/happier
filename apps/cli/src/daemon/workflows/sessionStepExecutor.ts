@@ -17,7 +17,8 @@ import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/ca
 import { formatWorkflowStepSessionTitle } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import type { SessionInputAttention } from '@/session/services/sessionInputAttention';
 import { cancelSessionInput } from '@/session/services/cancelSessionInput';
-import { readPendingQueueV2DeliveryStatusByLocalIdFromServer, withdrawPendingQueueV2Message } from '@/api/session/pendingQueueV2Transport';
+import { discardPendingQueueV2Messages, readPendingQueueV2DeliveryStatusByLocalIdFromServer, withdrawPendingQueueV2Message } from '@/api/session/pendingQueueV2Transport';
+import { readAdmittedAgentCatalogSnapshotForRequest } from '@/agent/catalog/snapshot';
 import { resolveSessionCreationAgentTarget } from '@/session/creation/resolveSessionCreationAgentTarget';
 import type { CreateSpawnedSessionParams } from '@/session/services/createSpawnedSession';
 import { buildSessionCreationCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
@@ -82,6 +83,7 @@ import type { SessionSpawnNewSelectionV2 } from '@happier-dev/protocol/sessions/
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
 import { askBeforeSessionStepInput, describeSessionStepAsk, readHeldSessionStepAsk, sessionStepAsksFirst, settleSessionStepAsk } from './sessionStepAsk';
+import { admitEnrolledStepSessionCalls, isEnrolledRunCredentials } from './enrolledStepSession';
 import { projectWorkflowSessionReviewResult, readWorkflowSessionReviewStep, type WorkflowSessionReviewInput } from './reviewSessionStep';
 import { DiscussionInviteResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
@@ -198,6 +200,8 @@ export type WorkflowSessionStartup = (input: Readonly<{
     sessionPlacement?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionPlacementSelectionV1;
     projectFiles?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionProjectFilesV1;
   }>;
+  /** Whether the accepted Run's definition has the step with this name. A held Run starts no Session without it. */
+  isAcceptedStep?: (creationKey: string) => boolean;
   /** Run-claim-scoped reuse of startup harness and /v1/features; cleared on claim abort. */
   runStartupScope?: WorkflowRunSessionStartupScope;
   /** Per-child-step-admission Account settings reuse (shared within one child step only). */
@@ -436,6 +440,9 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       if (participant.answerPolicy !== 'when_addressed') throw new WorkflowSessionCompositionError('discussion_answer_policy_denied');
       signal?.throwIfAborted();
     };
+    // The plugin list may have failed when the daemon started. A cold computer can read it only now, while it holds the Run.
+    if (selection.agentTarget) await readAdmittedAgentCatalogSnapshotForRequest({
+      pluginId: selection.agentTarget.identity.pluginId, ...(signal ? { signal } : {}) });
     const resolvedAgent = selection.agentTarget
       ? resolveSessionCreationAgentTarget(selection.agentTarget)
       : null;
@@ -844,7 +851,8 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       } catch {
         return { kind: 'needs_attention' as const, code: 'workflow_conversation_unavailable' };
       }
-      const cancelled = await sessionInput.cancel({ credentials: deps.credentials, sessionId, localId });
+      const cancelled = await sessionInput.cancel({ credentials: deps.credentials, sessionId, localId,
+        ...(authorizedTarget ? { resolvedSessionTarget: authorizedTarget } : {}) });
       switch (cancelled.kind) {
         case 'pending_retired': return { kind: 'cancelled' as const, code: 'session_input_pending_retired' };
         case 'turn_cancel_requested':
@@ -872,10 +880,16 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
     const agentHasEarlierInput = async (earlier: Readonly<{ sessionId: string; localInputId: string }>) => {
       const input = { token: deps.credentials.token, sessionId: earlier.sessionId, localId: earlier.localInputId,
         ...(params.signal ? { signal: params.signal } : {}) };
-      const { outcome } = await withdrawPendingQueueV2Message({ ...input,
-        resolveAuthorizationHeaders: () => ({ Authorization: `Bearer ${input.token}` }) });
+      const enrolled = isEnrolledRunCredentials(deps.credentials);
+      if (enrolled && !await admitEnrolledStepSessionCalls({ credentials: deps.credentials, sessionId: input.sessionId })) return false;
+      const outcome = enrolled ? undefined : (await withdrawPendingQueueV2Message({ ...input,
+        resolveAuthorizationHeaders: () => ({ Authorization: `Bearer ${input.token}` }) })).outcome;
       if (outcome === 'removed') return false;
       const delivery = await readPendingQueueV2DeliveryStatusByLocalIdFromServer(input);
+      if (enrolled && delivery?.status === 'queued') {
+        await discardPendingQueueV2Messages({ ...input, localIds: [input.localId], reason: 'session_input_cancelled' });
+        return false;
+      }
       if (delivery && delivery.status !== 'discarded') return true;
       let taken = false;
       const observed = await sessionInput.observe({ credentials: deps.credentials, sessionId: input.sessionId, localId: input.localId,
@@ -1007,7 +1021,8 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
           { kind: 'object' }, { kind: 'object' }, 'conversation_workspace_mismatch');
       }
     }
-    const runtime = prepared.existing?.runtimeSnapshot;
+    // What a Session says about itself comes back through the Home. On a cold computer the sealed step alone decides.
+    const runtime = isEnrolledRunCredentials(deps.credentials) ? undefined : prepared.existing?.runtimeSnapshot;
     const modelSelection = readAuthoredSessionModelSelection(params.execution);
     const trackedTeamModelSelection = runtime?.teamModelSelection;
     const selectedControls = runtime ? resolveSessionRuntimeSnapshot({

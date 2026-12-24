@@ -245,7 +245,8 @@ export async function readConfirmedRestrictedMachineInstallation(params: Restric
     if (!confirmed) return null;
     const { accountId, installation, registration, binding } = confirmed;
     const accountMlDsa65Pk = registration.accountMlDsa65PkByMachineId?.[scope.machineId];
-    if ((!binding || !accountMlDsa65Pk) && readRestrictedMachineCredentialScope(params.token) === undefined) return { accountId, installation };
+    const ownScope = readRestrictedMachineCredentialScope(params.token);
+    if ((!binding || !accountMlDsa65Pk) && ownScope === undefined) return { accountId, installation };
     if (!binding) return null;
     const installationXWingPk = await readInstallationXWingPublicKey(installation);
     const hosted = MachineInstallationBindingV2Schema.safeParse(binding);
@@ -253,13 +254,15 @@ export async function readConfirmedRestrictedMachineInstallation(params: Restric
         // Only the authenticated Home registration receipt may populate this
         // entry. The subsequent scoped Home read enforces live credential state.
         const facts = hosted.data;
+        // A Session's signed start names no enrollment. This computer's own sign-in does.
+        const managedEnrollment = scope.managedEnrollment ?? ownScope?.managedEnrollment;
         const installationPublicFacts = { installationEd25519Pk: installation.publicKey, installationXWingPk };
         if (facts.delegation.delegate.kind === 'teamController') {
             const run = ManagedRestrictedRunDeliveryV1Schema.safeParse(registration.restrictedRunGrant).data;
             const { mlDsa65Pk: _delegateKey, ...delegate } = facts.delegation.delegate;
-            if (!accountMlDsa65Pk || !run || !scope.managedEnrollment
-                || delegate.accountId !== accountId || run.managedId !== scope.managedEnrollment.managedId
-                || run.runId !== scope.managedEnrollment.requestId || run.automationRunId !== run.runId) return null;
+            if (!accountMlDsa65Pk || !run || !managedEnrollment
+                || delegate.accountId !== accountId || run.managedId !== managedEnrollment.managedId
+                || run.runId !== managedEnrollment.requestId || run.automationRunId !== run.runId) return null;
             const { v: _version, originProof: _proof, sealedContent: _content, ...runScope } = run;
             const verified = await verifyMachineInstallationBindingV1({ binding: facts, accountMlDsa65Pk,
                 expected: { v: 1, homeId: scope.homeId, accountId, machineId: scope.machineId,
@@ -269,7 +272,7 @@ export async function readConfirmedRestrictedMachineInstallation(params: Restric
                     presetId: facts.delegation.presetId, delegate } });
             return verified ? { accountId, installation, hostedDelegation: facts.delegation, installationPublicFacts } : null;
         }
-        return scope.managedEnrollment && facts.delegation.delegate.kind === 'home'
+        return managedEnrollment && facts.delegation.delegate.kind === 'home'
             && facts.homeId === scope.homeId && facts.machineId === scope.machineId && facts.accountId === accountId
             && namesThisInstallation(facts, installation, installationXWingPk)
             ? { accountId, installation, hostedDelegation: facts.delegation, installationPublicFacts } : null;

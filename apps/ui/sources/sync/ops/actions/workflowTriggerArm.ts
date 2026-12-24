@@ -6,6 +6,8 @@ import {
     MACHINE_PRESET_TEAM_KEY_PENDING,
     selectAdmittedMachinePresetReadProjectionV1,
 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { deriveWorkflowDestinationsV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
+import type { WorkflowConversationUnavailableDetailsV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 
 import { randomUUID } from '@/platform/randomUUID';
@@ -79,6 +81,18 @@ async function readHomeSealedArmingSettings(account: LazyActionAccountContext, s
 }
 
 /**
+ * An armed Workflow runs on a computer made for it, which opens only the Sessions its own Run starts. A step that
+ * continues another Session would stop there with this same reason, so the person hears it while saving.
+ */
+function requireStepsStartTheirSessions({ inlineDefinition, inputs }: Extract<Parameters<PrepareArm>[0], { presetTarget: object }>['context']): void {
+    const ids = inlineDefinition ? deriveWorkflowDestinationsV1({ definition: inlineDefinition, inputs }).targetSessionIds : [];
+    if (ids.length === 0) return;
+    const details: WorkflowConversationUnavailableDetailsV1 = { code: 'workflow_conversation_unavailable', reason: 'machine_mismatch',
+        expected: { kind: 'session', ids }, observed: { kind: 'unavailable' } };
+    throw Object.assign(new Error(details.code), { code: details.code, details });
+}
+
+/**
  * The UI's arm for one exact trigger definition. It reads the current facts the
  * arm pins (the preset row, the owner's Run recipient census and launch
  * settings). A hosted arm, Home-sealed or for the private Broker, needs the Account's opt-in; a Home-sealed one
@@ -97,6 +111,7 @@ export function createUiWorkflowTriggerPrepareArm(params: Readonly<{
 }>): PrepareArm {
     const { account, runStorage, prepareBrokerArm, observedPreset } = params;
     return async (input, signal) => {
+        if (input.presetTarget) requireStepsStartTheirSessions(input.context);
         if (input.presetTarget && input.armingIssuer === 'private_provision_broker') {
             if (!canArmWorkflowAwayFromOwnComputers()) refuse('automation_hosted_escrow_not_supported');
             // The Broker's keys are held by Happier too: the same Allow decides before its package is asked for.

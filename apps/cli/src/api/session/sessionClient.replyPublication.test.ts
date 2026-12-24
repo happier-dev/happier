@@ -5,6 +5,7 @@ import { createActionExecutor, FeaturesResponseSchema } from '@happier-dev/proto
 import { SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, SessionMessageReplyMutationV1Schema,
   SESSION_MESSAGE_REPLY_RELEASE_SOURCE_TURN_EVENT_V1, SessionMessageReplySourceTurnReleaseV1Schema,
   type SessionMessageReplyProgressV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+import { WORKFLOW_ANSWER_META_KEY_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessageMeta';
 import { SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1, SessionTranscriptObservationInputSchema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { createApiSessionSocketStub, createSessionTranscriptHomeStub, createSessionRuntimeActivityHomeStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createPlainPublishedMachineFixture } from '@/testkit/apiMachineTransport';
@@ -341,7 +342,8 @@ describe('Session reply publication through the real Action and publisher', () =
       .toMatchObject({ v: 1, ok: false, error: 'conflict' });
     expect(mutations).toEqual([]);
     expect(publications).toEqual([]);
-    client.observeHostTurnFacts({ turnId: 'accepted-turn', facts: { initiator: 'user', workDepth: 0 } });
+    const workflowInvocation = { runId: 'workflow-run-1', invocationRecordId: 'step-1' };
+    client.observeHostTurnFacts({ turnId: 'accepted-turn', facts: { initiator: 'workflow', workDepth: 0, workflowInvocation } });
     const deps = createCliActionDeps({ credentials, token: credentials.token, sessionId,
       mode: 'plain', ctx: null, sessionMessageReplyPublisher: client });
     const input = { sessionId, requestLocalId: 'original-input', reply: { kind: 'answer' as const, message } };
@@ -362,7 +364,7 @@ describe('Session reply publication through the real Action and publisher', () =
         outcome: { kind: 'answer', result: { sessionId, messageId: 'committed-answer' } } } })]);
     expect(publications).toHaveLength(1);
     expect(publications[0]).toMatchObject({ content: { t: 'plain', v: {
-      content: { data: { message: stored } }, meta: { actionRequestAttributionV1: cause },
+      content: { data: { message: stored } }, meta: { actionRequestAttributionV1: cause, [WORKFLOW_ANSWER_META_KEY_V1]: workflowInvocation },
     } } });
     expect(await deps.sessionMessageReply!({ context: { surface: 'cli' }, ...input, sessionId: 'other-session' }))
       .toMatchObject({ v: 1, ok: false, error: 'forbidden' });
@@ -378,5 +380,15 @@ describe('Session reply publication through the real Action and publisher', () =
     } } })).toMatchObject({ v: 1, ok: true });
     expect(mutations).toHaveLength(3);
     expect(publications).toHaveLength(1);
+    // The Agent's ordinary answer names the step its turn worked on, also when it arrives after the turn. Another turn's doesn't.
+    client.observeHostTurnFacts({ turnId: 'accepted-turn', facts: null });
+    for (const [turnId, expected] of [['accepted-turn', workflowInvocation], ['later-turn', undefined]] as const) {
+      await client.enqueueAgentMessageCommitted('happier', { type: 'message', message: turnId }, {
+        localId: `native-${turnId}`, provenance: { kind: 'non_dependent', source: 'external' }, meta: { runtimeTurnId: turnId } });
+      expect(publications.at(-1)).toMatchObject({ content: { v: { content: { data: { message: turnId } } } } });
+      const answers = SessionTranscriptObservationInputSchema.parse(publications.at(-1)).content;
+      if (answers.t !== 'plain') throw new Error('Expected a readable answer');
+      expect(answers.v).toMatchObject({ meta: expected ? { [WORKFLOW_ANSWER_META_KEY_V1]: expected } : expect.not.objectContaining({ [WORKFLOW_ANSWER_META_KEY_V1]: expect.anything() }) });
+    }
   });
 });

@@ -28,19 +28,21 @@ export function readExternalActionRequestPrincipal(
     // proof below; they never acquire original headless execution authority.
     const credentialProvenanceAvailable = request.authTokenLegacy === false
         || request.authTokenLegacy === true && readExternalActionSessionProposalSurface(origin) !== undefined;
-    if ((request.authTokenKind === 'terminal' || request.authTokenKind === 'account') && credentialProvenanceAvailable
+    // A cold computer starts a step of the Run it holds the way that person's CLI does: as their automation, never as the person.
+    const authTokenKind = request.restrictedMachineRunAdmission?.route === 'started' ? 'terminal' : request.authTokenKind;
+    if ((authTokenKind === 'terminal' || authTokenKind === 'account') && credentialProvenanceAvailable
         && request.authTokenEpoch !== undefined
         && (request.authAuthority === 'account_automation' || request.authAuthority === 'present_user')) {
         const spec = findActionSpec(actionId);
         if (spec && isSignedRootActionSpec(spec)) {
             const admission = resolveCredentialActionAdmissionV1({ spec,
-                authority: request.authTokenKind === 'terminal' || request.authTokenLegacy === true
+                authority: authTokenKind === 'terminal' || request.authTokenLegacy === true
                     ? 'account_automation' : request.authAuthority,
                 grant: null, surface: readExternalActionSessionProposalSurface(origin) });
             // Authentication succeeded; preserve the policy owner's refusal before
             // placement eligibility combines it with other provenance requirements.
             if (!admission.ok) return admission.errorCode;
-            if (request.authTokenKind === 'terminal' && isOriginalTerminalExecutionAction(actionId, origin)) {
+            if (authTokenKind === 'terminal' && isOriginalTerminalExecutionAction(actionId, origin)) {
                 // Managed FIN issuance still requires its installed source proof below;
                 // this is credential authentication, not a native Action admission.
                 // Current terminal policy may allow human local operations, but this
@@ -50,7 +52,7 @@ export function readExternalActionRequestPrincipal(
                     ...(request.authTokenAuthenticationEvidence ? { evidence: [...request.authTokenAuthenticationEvidence] } : {}),
                 } };
             }
-            if (request.authTokenKind === 'account' && isOriginalAccountExecutionAction(actionId, origin)) {
+            if (authTokenKind === 'account' && isOriginalAccountExecutionAction(actionId, origin)) {
                 return { accountId: request.userId, authority: request.authTokenLegacy === true ? 'account_automation' : request.authAuthority, authentication: {
                     kind: 'account', tokenEpoch: request.authTokenEpoch,
                     ...(request.authTokenAuthenticationEvidence ? { evidence: [...request.authTokenAuthenticationEvidence] } : {}),

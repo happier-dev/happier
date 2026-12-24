@@ -4,11 +4,13 @@ import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 import axios from 'axios';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { waitForSessionInputResult } from './sendSessionMessage';
+import { encryptSessionPayload } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { configuration } from '@/configuration';
 import { openSessionEventSource } from '@/session/transport/socket/sessionSocketAgentState';
 import { observeWorkflowSessionInputResult } from '@/daemon/workflows/stepExecution';
 import { SessionInputAuthorityV2Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { WORKFLOW_ANSWER_META_KEY_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessageMeta';
 import { stampTurnFacts } from '@/agent/runtime/session/turn/stampTurnFacts';
 import { buildAcpAgentMessageEnvelope } from '@/api/session/acpMessageEnvelope';
 import { WORKFLOW_STEP_INPUT_EVENT_MESSAGE } from '@/session/shared/sessionTurnLifecycle';
@@ -558,6 +560,49 @@ it.each(['pass', 'answer'] as const)('settles an explicit pass or answer (%s) fr
         : { kind: 'final_text', text: 'Use revision abc123', messageRef: {
             session: { serverId: 'captured-qualified-home', sessionId }, messageId: 'committed-explicit-answer' } },
     });
+});
+
+it.each(['plain', 'e2ee'] as const)('takes only the answer that names its own Workflow input, whatever Home says (%s)', async mode => {
+  const sessionId = 'c' + 'b'.repeat(24);
+  const invocation = (invocationRecordId: string) => ({ runId: 'enrolled-run', invocationRecordId });
+  const localId = deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', ...invocation('second') });
+  const ctx = mode === 'e2ee' ? { encryptionKey: new Uint8Array(32).fill(7), encryptionVariant: 'dataKey' as const } : null;
+  const plain = (v: unknown) => ({ t: 'plain' as const, v });
+  const stored = (v: unknown) => ctx ? { t: 'encrypted' as const, c: encryptSessionPayload({ ctx, payload: v }) } : plain(v);
+  const answerRow = (meta: Record<string, unknown>) => ({ role: 'agent', content: { type: 'text', text: 'An answer' }, meta });
+  let answer: ReturnType<typeof stored> = plain(null);
+  const reads: string[] = [];
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const { pathname } = new URL(url);
+    reads.push(pathname);
+    const reply = { v: 1, status: 'available', progress: { v: 1, mode: 'wait', acceptedTurnId: 'answer-turn',
+      disposition: 'observing', outcome: { kind: 'answer', result: { sessionId, messageId: 'answer' } } } };
+    if (pathname.endsWith(`/by-local-id/${encodeURIComponent(localId)}/reply`)) return { status: 200,
+      data: url.includes('wait=settled') ? { v: 1, settled: 'reply', reply } : reply };
+    if (pathname.endsWith(`/by-local-id/${encodeURIComponent(localId)}`)) return { status: 200, data: { message: {
+      id: 'task', localId, seq: 7, createdAt: 7, updatedAt: 7, content: stored({ role: 'user', content: { type: 'text', text: 'Second task' } }) } } };
+    if (pathname.endsWith('/turns')) return { status: 200, data: { v: 1, sessionId, updatedAt: 7, turns: [] } };
+    if (pathname.endsWith('/messages')) return { status: 200, data: { hasMore: false, messages: [{ id: 'answer', seq: 8, createdAt: 8,
+      content: answer }] } };
+    throw new Error(`unexpected_read:${url}`);
+  });
+  const observe = () => waitForSessionInputResult({ credentials: { token: 'token', encryption: null }, idOrPrefix: sessionId, localId,
+    observeReply: true, throughSignedStart: true, onAttentionRequired: async () => {}, serverId: 'home', observation: { kind: 'absolute_deadline', deadlineMs: Date.now() + 5_000 },
+    resolvedSessionTarget: { ok: true, mode, ctx, sessionId, accountEncryptionCurrentness: null,
+      rawSession: createSessionRecordFixture({ id: sessionId, encryptionMode: mode, metadata: '{}', active: true }) } });
+  const right = answerRow({ [WORKFLOW_ANSWER_META_KEY_V1]: invocation('second') });
+  for (const [content, result] of [
+    [stored(right), { kind: 'final_text', text: 'An answer' }],
+    [stored(answerRow({ [WORKFLOW_ANSWER_META_KEY_V1]: invocation('first') })), { kind: 'failed' }],
+    [stored(answerRow({})), { kind: 'failed' }],
+    // Home knows the Run and its records, so it could write this mark itself into a row nobody sealed.
+    ...(ctx ? [[plain(right), { kind: 'failed' }]] as const : []),
+  ] as const) {
+    answer = content;
+    expect(await observe()).toMatchObject({ ok: true, result });
+  }
+  // The signed start doesn't open the Session's request counts, so nobody asks for them.
+  expect(reads.filter(path => path === `/v2/sessions/${sessionId}`)).toEqual([]);
 });
 
 it.each([1_900_000_000_000, null, undefined])('carries the exact failed turn usage-limit issue into strict workflow progress (reset %s)', async resetAtMs => {

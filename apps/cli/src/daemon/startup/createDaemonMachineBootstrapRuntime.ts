@@ -912,7 +912,7 @@ export function createDaemonMachineBootstrapRuntime(
               // The sealed start is the person's part in this Run. Its steps run as for a guest, never as this computer's Account.
               runCredentials: { kind: 'requester', attribution: requesterWorkAttributionV1,
                 credentials: bindRestrictedStartToCredentials(params.credentials, claim.runId, start) },
-              machineAdmissionTransport: async () => { throw new Error('restricted_run_session_admission_unavailable'); },
+              machineAdmissionTransport: (request, options) => automationApiMachine.enqueueSessionPendingByMachine(request, options),
               machineActionDirectTargetTransport: {
                 machineId: runtimeMachineId,
                 invoke: (method, request, options) => {

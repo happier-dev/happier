@@ -26017,7 +26017,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
             producer_conversation_missing: "Wybrany krok nie ma dostępnej rozmowy.",
             origin_session_missing: "Sesja źródłowa jest niedostępna.",
             session_identity_mismatch: "Znaleziona sesja nie jest wybraną sesją.",
-            machine_mismatch: "Ta rozmowa należy do innej maszyny.",
+            machine_mismatch: "Ta rozmowa jest na innej maszynie. Uruchom tam przepływ pracy albo pozwól, aby ten krok rozpoczął własną sesję.",
             workspace_mismatch: "Ta rozmowa używa innego folderu roboczego.",
             account_scope_unavailable: "Nie można otworzyć tej rozmowy przy obecnym dostępie lub szyfrowaniu konta.",
             owner_metadata_unavailable: "Ta rozmowa nie ma czytelnych metadanych właściciela lub folderu roboczego.",

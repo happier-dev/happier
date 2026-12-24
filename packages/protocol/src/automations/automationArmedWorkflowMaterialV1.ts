@@ -35,7 +35,7 @@ import { createPrivateProvisionBrokerArmSigningInputV1, digestPrivateProvisionBr
   type PrivateProvisionBrokerArmV1 } from '../machines/managed/privateProvisionBrokerV1.js';
 import { projectVerifiedOtherResourceRecipientV1, requireOwnAccountSealRecipientV1,
   type VerifiedOtherResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
-import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopesV1Schema } from '../workflows/workflowRunKeyV1.js';
+import { WorkflowRunOwnerWriteRecipientV1Schema, WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopesV1Schema } from '../workflows/workflowRunKeyV1.js';
 import { AutomationAccountCurrentnessWitnessV1Schema } from './automationAccountCurrentnessV1.js';
 import { AutomationArmingGrantV1Schema, automationArmingGrantXWingContextV1,
   type AccountArmedWorkflowGrantV1, type AutomationArmingGrantV1, type MachineAutomationRunSecretGrantV1 } from './automationApiV3.js';
@@ -437,6 +437,8 @@ const scopedClaimPlaintextSchema = lazyZodSchema(() => z.strictObject({
   launchFacts: WorkflowMaterializationLaunchFactsSchema,
   runDataKey: dataKeySchema,
   recipientKeyEnvelopes: WorkflowRunRecipientKeyEnvelopesV1Schema,
+  /** From the person's own arm. The computer seals to this key and to no other the Home may name. */
+  ownerWriteRecipient: WorkflowRunOwnerWriteRecipientV1Schema,
 }));
 
 export type RestrictedWorkflowFirstStart = Readonly<

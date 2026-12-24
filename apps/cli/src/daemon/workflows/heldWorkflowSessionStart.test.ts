@@ -41,6 +41,7 @@ import { bindHeldWorkflowRun, type StoredCredentials } from '@/persistence';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
 import { prepareHeldWorkflowSessionStart } from './heldWorkflowSessionStart';
+import { isAcceptedWorkflowStep } from './heldWorkflowStepSession';
 import { createWorkflowInvocationRecoveryObserver, resolveWorkflowAuthorizedSession } from './invocationRecoveryObserver';
 import { createWorkflowActionContextResolver } from './workflowActionContext';
 import { enqueueWorkflowSessionInput } from './stepExecution';
@@ -166,13 +167,13 @@ async function createFixture(homeNames: keyof typeof secrets,
     origin: { kind: 'direct', authenticatedStarterV1: { requestRef: 'guest-start', requester: { accountId: 'bob', serverId: configuration.activeServerId } } },
   }) });
   const prepare = async (credentials: StoredCredentials = held, creationKey = `workflow:${runId}:step`,
-    connectedServices?: ConnectedServiceBindingsV2) => {
+    connectedServices?: ConnectedServiceBindingsV2, isAcceptedStep: (name: string) => boolean = () => true) => {
     const input = projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({ creationKey,
       executionTarget: { serverId: configuration.activeServerId, machineId }, directory: { kind: 'path', path: process.cwd() },
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, ...(connectedServices ? { connectedServices } : {}) }));
     return prepareHeldWorkflowSessionStart({ credentials, runId, creationKey, workDepth: 1, admission: { input, context: await resolveContext() },
       serverId: configuration.activeServerId, serverIdentityId: homeId, serverHttpBaseUrl: 'http://home.test', machineId,
-      installation, isCurrent: async () => true });
+      installation, isCurrent: async () => true, isAcceptedStep });
   };
   // The computer itself is signed in as Alice; only the signed start says whose Session this is.
   const launch = async ({ authorization }: Awaited<ReturnType<typeof prepare>>, options?: LaunchOptions) => await commitDaemonLaunchSession({
@@ -221,6 +222,25 @@ describe('prepareHeldWorkflowSessionStart', () => {
       expect(f.births[1]?.tag).toBe(f.births[0]?.tag);
       const other = await f.prepare(f.held, `workflow:${runId}:other-step`);
       expect(other.authorization.binding.requestId).not.toBe((await f.prepare()).authorization.binding.requestId);
+    });
+  });
+
+  it('starts nothing for a step the Home signed but the opened definition does not have', async () => {
+    await withGuestRun('guest', async f => {
+      const recorded = new Map([['step', 'review'], ['foreign', 'not-in-the-definition']]);
+      const prepare = (recordId: string) => {
+        const creationKey = `workflow:${runId}:${recordId}`;
+        return f.prepare(f.held, creationKey, undefined, name => isAcceptedWorkflowStep({ runId, creationKey: name,
+          materializedLeaves: [{ kind: 'step', blockId: 'review' }],
+          readRecordedStep: id => {
+            const blockId = recorded.get(id);
+            return blockId ? { progress: { blockKind: 'step', invocationPath: { blockId, scope: [] } } } : undefined;
+          } }));
+      };
+      await expect(prepare('step')).resolves.toMatchObject({ authorization: { binding: { requestId: `workflow:${runId}:step` } } });
+      for (const recordId of ['foreign', 'never-recorded']) await expect(prepare(recordId)).rejects.toMatchObject({ code: 'credential_scope_denied' });
+      // The Home signed all three; only the first can become a Session.
+      expect(f.order).toEqual(['mint', 'mint', 'mint']);
     });
   });
 

@@ -26004,7 +26004,7 @@ describe("external Action execution authorization", () => {
 
         it('admits each declared read for its own Session as the guest, and refuses it for any other Session like a missing one', async () => {
             const { RESTRICTED_SESSION_RUNTIME_CALLS_V1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1');
-            const reads = RESTRICTED_SESSION_RUNTIME_CALLS_V1.filter(call => call.method === 'GET').map(call => call.route);
+            const reads = RESTRICTED_SESSION_RUNTIME_CALLS_V1.filter(call => call.method === 'GET' && !('enrolledStepInput' in call)).map(call => call.route);
             const guestSession = await startGuestSession();
             const { app, sessionId, sibling, ownersSession, installedBearer, runtimeProof } = guestSession;
             try {
@@ -26049,6 +26049,9 @@ describe("external Action execution authorization", () => {
                 const reply = await call('/v2/sessions/:sessionId/messages/by-local-id/:localId/reply', sessionId);
                 expect(reply.statusCode, reply.body).toBeGreaterThanOrEqual(400);
                 expect(reply.body).not.toContain('message in');
+                // Taking a waiting message back is only for the computer of an enrolled Run, never for a guest's Session.
+                expect((await app.inject({ method: 'POST', url: `/v2/sessions/${sessionId}/pending/first:message/discard`,
+                    headers: { authorization: `Bearer ${installedBearer}`, ...runtimeProof(sessionId) }, payload: { reason: 'manual' } })).statusCode).toBe(403);
             } finally { await app.close(); }
         });
 

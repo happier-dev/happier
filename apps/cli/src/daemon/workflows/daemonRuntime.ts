@@ -87,7 +87,10 @@ import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
 import { observeForRunStart } from './missingAgentInstall';
 import { createWorkflowRunCommittedNotificationHandler, createWorkflowRunReviewEntryNotificationHandler } from '@/notifications/activity/dispatchWorkflowRunUpdateNotification';
 import { WorkflowSessionCompositionError } from './sessionStepExecutor';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveWorkflowSessionCreationTag } from './workflowSessionStartup';
+import { admitEnrolledStepSessionCalls, isEnrolledRunCredentials } from './enrolledStepSession';
+import { deriveHeldWorkflowStepSessionId } from './heldWorkflowStepSession';
 import { lookupSessionsByTags } from '@/session/transport/http/sessionsHttp';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
@@ -864,6 +867,12 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
                 machineId: input.machineId, key: 'startup' }, signal);
             },
             findSession: async ({ runId, creationKey, signal }) => {
+              const { heldWorkflowRun } = params.credentials;
+              if (heldWorkflowRun && isEnrolledRunCredentials(params.credentials)) {
+                // A cold computer can't look Sessions up at the Home. It knows the one this step makes, and kept its start.
+                const sessionId = deriveHeldWorkflowStepSessionId(decodeBase64(heldWorkflowRun.birth.runDataKey), creationKey);
+                return await admitEnrolledStepSessionCalls({ credentials: params.credentials, sessionId }) ? sessionId : null;
+              }
               const tag = deriveWorkflowSessionCreationTag(serverId, runId, creationKey);
               const found = await lookupSessionsByTags({ token: params.credentials.token, tags: [tag],
                 ...(signal ? { signal } : {}) });

@@ -179,6 +179,36 @@ it('wakes retained Workflow publication only for a current Workflow original-rep
   } finally { await client.shutdown(); }
 });
 
+it('announces message replies for a Restricted Machine, which has no reply list of its own to read', async () => {
+  vi.stubEnv('HAPPY_ENABLE_V2_CHANGES', 'false');
+  const pair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(51));
+  const installationId = '11111111-1111-4111-8111-111111111111';
+  os.identity = { version: 1, installationId, createdAt: 1,
+    publicKey: Buffer.from(pair.publicKey).toString('base64url'), privateKey: Buffer.from(pair.secretKey).toString('base64url') };
+  const claims = { sub: 'owner', sid: 'installed-sign-in', provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
+    restrictedMachine: { v: 1, homeId: 'home', machineId: 'target-machine', installationId } };
+  os.credentials = { token: `e30.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.fixture`, encryption: null };
+  // The Home refuses every Account read of this sign-in, the reply list included.
+  vi.spyOn(axios, 'get').mockResolvedValue({ status: 403, data: { error: 'credential_scope_denied' } });
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'credential_scope_denied' }), { status: 403 })));
+  const published: ReturnType<typeof MachineUpdateOperationProtocolCapabilitiesRequestV1Schema.parse>['capabilities'][] = [];
+  const socket = createApiSessionSocketStub({ emit: acknowledgeRegistration, emitWithAck: (event, raw) => {
+    if (event === MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1) {
+      published.push(MachineUpdateOperationProtocolCapabilitiesRequestV1Schema.parse(raw).capabilities);
+      return { v: 1, result: 'success', revision: published.length };
+    }
+    return { result: 'success', version: 1, daemonState: raw && typeof raw === 'object' && 'daemonState' in raw ? raw.daemonState : null };
+  } });
+  bindApiSessionSocketMock(io, socket);
+  const client = new ApiMachineClient(os.credentials.token, { id: 'target-machine', encryptionMode: 'plain',
+    metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
+  installControlRegistrations(client);
+  try {
+    client.connect();
+    await vi.waitFor(() => expect(published.at(-1)).toMatchObject({ sessionMessageReply: { protocolVersions: [1] } }));
+  } finally { await client.shutdown(); }
+});
+
 it.each(['refused_advertisement', 'late_feature_snapshot'] as const)('admits the first fresh Workflow input after %s without a target update', async scenario => {
   vi.stubEnv('HAPPY_ENABLE_V2_CHANGES', 'false');
   const pair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(51));

@@ -95,6 +95,7 @@ beforeEach(() => {
             return data;
         } },
         sessionFollowEdge: { findMany: async () => [] },
+        sessionPendingMessage: { findMany: async () => [] },
         accountSessionFollow: { findMany: async () => [] },
         automationRun: {
             findUnique: async () => runSnapshot(),
@@ -112,6 +113,7 @@ beforeEach(() => {
             groupBy: async ({ where }: { where: unknown }) =>
                 [...new Set(children.filter(child => matches(child, where)).map(child => child.runId))].map(runId => ({ runId })),
             findFirst: async ({ where }: { where: unknown }) => children.find(child => matches(child, where)) ?? null,
+            findMany: async ({ where }: { where: unknown }) => children.filter(child => matches(child, where)),
             updateMany: async ({ where, data }: { where: unknown; data: Record<string, unknown> }) => {
                 const selected = children.filter(child => matches(child, where));
                 for (const child of selected) apply(child, data);

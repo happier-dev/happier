@@ -12,11 +12,13 @@ import type { MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/mac
 import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 
 import { readAxiosResponseErrorCode } from '@/api/client/readAxiosResponseErrorCode';
+import { logger } from '@/ui/logger';
 import type { AutomationWorkerHandle } from '../automation/automationWorker';
 import type { LiveWorkListenerV1 } from '../lifecycle/managedActivity';
 import type { AutomationClaimClient } from '../automation/automationClaimClient';
 import type { WorkflowClaimCoordinationResult } from './production';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
+import { invalidateActiveAutomationRun, type ActiveAutomationRun } from '../automation/automationRunInvalidation';
 import { startAutomationLeaseHeartbeat } from '../automation/automationLeaseHeartbeat';
 import type { RestrictedWorkflowFirstStart } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { readRestrictedWorkflowRunClaimPlaintext } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
@@ -45,6 +47,8 @@ type PrivateFirstStartTransport = RegisteredInstallation & Readonly<{
 type ManagedFirstStart = Readonly<{
   managedEnrollment?: Readonly<{ managedId: string; requestId: string }>;
   heartbeatRun: AutomationClaimClient['heartbeatRun'];
+  /** Hands over what a Stop or an answered Wait needs to reach the Run while its steps are working. */
+  onActive?: (run: ActiveAutomationRun) => void;
 }> & (
   | Readonly<{ hostedDelegation: RestrictedArmingDelegationV1; readGrant?: never;
     installationPublicFacts: Pick<MachineInstallationPublicFactsV1, 'installationEd25519Pk' | 'installationXWingPk'> }>
@@ -115,7 +119,9 @@ export async function runInstalledRestrictedWorkflowFirstStart(input: PrivateFir
   plaintext.fill(0);
   if (!parsed) return unavailable;
   const lease = new AbortController();
-  const claimSignal = signal ? AbortSignal.any([signal, lease.signal]) : lease.signal;
+  const storageSignal = signal ? AbortSignal.any([signal, lease.signal]) : lease.signal;
+  const stop = new AbortController();
+  const active: ActiveAutomationRun & { refreshReviewHolds?: () => void } = { runId, attempt: run.attempt, controller: stop };
   const { heartbeatRun, leaseDurationMs } = input;
   const heartbeat = startAutomationLeaseHeartbeat({
     heartbeatMs: leaseDurationMs / 2, leaseExpiresAtMs: run.leaseExpiresAt,
@@ -125,6 +131,7 @@ export async function runInstalledRestrictedWorkflowFirstStart(input: PrivateFir
   });
   try {
     signal?.throwIfAborted();
+    input.onActive?.(active);
     return await input.coordinate({ runId, automationId: automation.id, automationName: automation.name,
       attempt: run.attempt, expectedRevision: run.revision, accountCurrentness: claim.accountCurrentness,
       definitionEnvelope: run.executionInputEnvelope, automationCause: run.cause, causeWorkDepth: run.causeWorkDepth,
@@ -134,7 +141,9 @@ export async function runInstalledRestrictedWorkflowFirstStart(input: PrivateFir
         acceptedEnvelope: run.workflowAcceptedSnapshotEnvelope, lastSucceededRun: run.lastSucceededRun,
         automationEvidenceEnvelope: run.automationEvidenceEnvelope, triggerDefinitionEnvelope: run.triggerDefinitionEnvelope,
         ...(run.workflowResumeRequestedRevision === undefined ? {} : { workflowResumeRequestedRevision: run.workflowResumeRequestedRevision }),
-      }), signal: claimSignal }, parsed);
+      }), signal: AbortSignal.any([storageSignal, stop.signal]), storageSignal,
+      registerReviewHoldRefresh: refresh => { active.refreshReviewHolds = () => { void refresh().catch(error =>
+        logger.warnLocalFile('[workflow] Refreshing the review holds failed', error)); }; } }, parsed);
   } finally {
     heartbeat.stop();
     parsed.runDataKey.fill(0);
@@ -219,13 +228,14 @@ export function createInstalledRestrictedWorkflowFirstStartWorker(input:
   let transportUnknown = false;
   let settled = false;
   let paused = false;
+  let active: ActiveAutomationRun | null = null;
   const start = () => {
     if (!received || inFlight || settled || paused || signal.aborted) return;
     dispatchPending = false;
     announcedInFlight = false;
     inFlight = Promise.resolve().then(async () => {
       if (!await input.canStart() || paused || signal.aborted) return;
-      const result = await runInstalledRestrictedWorkflowFirstStart({ ...input, signal });
+      const result = await runInstalledRestrictedWorkflowFirstStart({ ...input, signal, onActive: run => { active = run; } });
       transportUnknown = false;
       if (result === null) {
         if (announcedInFlight) dispatchPending = true;
@@ -242,6 +252,7 @@ export function createInstalledRestrictedWorkflowFirstStartWorker(input:
         input.reportError(error);
       }
     }).finally(() => {
+      active = null;
       inFlight = undefined;
       if (dispatchPending) start();
       for (const listener of listeners) listener('observation');
@@ -272,7 +283,11 @@ export function createInstalledRestrictedWorkflowFirstStartWorker(input:
       retryAfterLease = true;
       start();
     },
-    handleServerUpdate: ({ body }) => {
+    handleServerUpdate: update => {
+      const { body } = update;
+      if (body.t === 'automation-run-updated' && body.workflowControl) {
+        invalidateActiveAutomationRun({ update, active, machineId: input.machineId });
+      }
       if (!runId || body.t !== 'automation-run-updated' || body.state !== 'queued'
         || body.targetMachineId !== input.machineId || body.runId !== runId) return;
       received = true;

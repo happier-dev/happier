@@ -2,7 +2,7 @@ import { hash } from "node:crypto";
 import type { Fastify } from "@/app/api/types";
 import { readWebLatencyRequestId } from "@/utils/webLatencyTrace";
 import { PluginAvailabilityActionHttpPathsV1, PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1,
-    PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID } from '@happier-dev/protocol/plugins/availability/actions';
+    PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID, type PluginAvailabilityIntentsListActionOutputV1 } from '@happier-dev/protocol/plugins/availability/actions';
 import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import {
     COLLECTION_WRITER_CLAIM_FORMAT_HEADER, COLLECTION_WRITER_SHARED_ACTION_SCHEMAS_V1,
@@ -96,6 +96,19 @@ async function sendOperationError(
         return;
     }
     throw error;
+}
+
+/**
+ * What a cold computer learns about the person's plugins: only which ones are off. One that is limited to certain
+ * projects stays limited, without the projects: this computer has none.
+ */
+function projectPluginSwitches(list: PluginAvailabilityIntentsListActionOutputV1): PluginAvailabilityIntentsListActionOutputV1 {
+    return { availabilityCursor: 0, pluginIds: list.pluginIds, failedPluginIds: list.failedPluginIds,
+        intentReads: list.intentReads.map(({ pluginId, response: { hostingCapability, intent } }) => ({ pluginId, response: {
+            availabilityCursor: 0, hostingCapability, release: null, uiArtifacts: [], packageAssets: [],
+            intent: intent && { pluginId, desiredVersion: null, enabled: intent.enabled, offlineUiHosting: "disabled",
+                writableCollections: [], revision: "0", ...(intent.projectScope ? { projectScope: { kind: "only", projectKeys: [] } } : {}) },
+        } })) };
 }
 
 /**
@@ -211,10 +224,11 @@ export function registerPluginAvailabilityRoutes(
         preHandler: app.authenticate,
     }, async (request, reply) => {
         try {
-            return await operations.listIntentIds({
+            const list = await operations.listIntentIds({
                 accountId: requestUserId(request),
                 input: request.body,
             });
+            return request.restrictedMachineRunAdmission ? projectPluginSwitches(list) : list;
         } catch (error) {
             await sendOperationError(reply, error);
             return reply;

@@ -35,7 +35,7 @@ import type { AccountRecipientEnvelopeReadiness } from '@happier-dev/protocol/ac
 import { projectVerifiedOtherResourceRecipientV1, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
-import { MachineInstallationStoredBindingSchema, readMachineInstallationBindingPayloadV1, verifyMachineInstallationBindingV1, type MachineInstallationStoredBinding } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { MachineInstallationBindingV2Schema, MachineInstallationStoredBindingSchema, readMachineInstallationBindingPayloadV1, verifyMachineInstallationBindingV1, type MachineInstallationStoredBinding } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import type { MachineInstallationRecipientV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
 import { encodeCanonicalBase64Url } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
@@ -472,15 +472,16 @@ export type MachineInstallationRecipientReadiness =
  * Machine arm of the recipient owner. Registration verifies the signed binding and replacement clears it.
  * A Full Machine may receive with the key it registered. A Restricted one needs its custodian's signature,
  * except while that Account is plain and has no key to sign with.
+ * With `enrolledForRun` the signature may come from the arm that enrolled the Machine for the Run it holds.
  */
 export async function readMachineInstallationRecipientInTx(
     tx: Tx,
-    input: Readonly<{ machineId: string }>,
+    input: Readonly<{ machineId: string; enrolledForRun?: true }>,
 ): Promise<MachineInstallationRecipientReadiness> {
-    return readBoundMachineInstallationRecipientInTx(tx, input.machineId);
+    return readBoundMachineInstallationRecipientInTx(tx, input.machineId, input.enrolledForRun);
 }
 
-async function readBoundMachineInstallationRecipientInTx(tx: Tx, machineId: string): Promise<MachineInstallationRecipientReadiness> {
+async function readBoundMachineInstallationRecipientInTx(tx: Tx, machineId: string, enrolledForRun?: true): Promise<MachineInstallationRecipientReadiness> {
     const machine = await tx.machine.findUnique({
         where: { id: machineId },
         select: { id: true, accountId: true, revokedAt: true, replacedByMachineId: true,
@@ -498,7 +499,8 @@ async function readBoundMachineInstallationRecipientInTx(tx: Tx, machineId: stri
         return { status: "available", installationXWingPublicKey: new Uint8Array(machine.installationXWingPublicKey),
             recipient: { homeId, accountId: machine.accountId, machineId, installationId: machine.installationId } };
     }
-    const binding = MachineInstallationStoredBindingSchema.safeParse(machine.installationBinding);
+    const signed = MachineInstallationStoredBindingSchema.safeParse(machine.installationBinding);
+    const binding = signed.success || !enrolledForRun ? signed : MachineInstallationBindingV2Schema.safeParse(machine.installationBinding);
     const { installationPublicKey, installationXWingPublicKey } = machine;
     if (!binding.success || !installationPublicKey || !installationXWingPublicKey
         || binding.data.machineId !== machine.id || binding.data.accountId !== machine.accountId
@@ -509,7 +511,7 @@ async function readBoundMachineInstallationRecipientInTx(tx: Tx, machineId: stri
     }
     const { homeId, accountId, installationId } = binding.data;
     return { status: "available", recipient: { homeId, accountId, machineId, installationId },
-        binding: binding.data, installationXWingPublicKey: new Uint8Array(installationXWingPublicKey) };
+        ...(signed.success ? { binding: signed.data } : {}), installationXWingPublicKey: new Uint8Array(installationXWingPublicKey) };
 }
 
 /** Verify the target under the conversion's Account fence while source mode is still Plain. */

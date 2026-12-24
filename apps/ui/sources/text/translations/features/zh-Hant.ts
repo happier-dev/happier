@@ -25885,7 +25885,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
             producer_conversation_missing: "所選步驟沒有可用的對話。",
             origin_session_missing: "發起工作階段無法使用。",
             session_identity_mismatch: "找到的工作階段不是所選工作階段。",
-            machine_mismatch: "此對話屬於另一台機器。",
+            machine_mismatch: "此對話在另一台機器上。請在那台機器上執行工作流程，或讓此步驟啟動自己的工作階段。",
             workspace_mismatch: "此對話使用不同的工作資料夾。",
             account_scope_unavailable: "無法使用目前帳戶的存取權限或加密狀態開啟此對話。",
             owner_metadata_unavailable: "此對話沒有可讀取的擁有者中繼資料或工作資料夾。",

@@ -354,6 +354,8 @@ describe('scoped workflow claim admission', () => {
         automationId: scope.automationId, templateVersion: scope.templateVersion, armingGrantId: scope.armingGrantId,
         accountCurrentness: witness, definition, triggerEvidence: null, triggerDefinition: null,
         resources: [], runDataKey: encodeBase64(runDataKey), recipientKeyEnvelopes,
+        ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64((await createXWingDraft11Recipient(new Uint8Array(32).fill(14))).publicKey),
+          bindingFingerprint: recipientKeyEnvelopes[0].recipientContentPublicKeyFingerprint },
         launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3,
           allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 },
       })) });

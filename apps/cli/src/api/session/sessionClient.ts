@@ -45,6 +45,8 @@ import { captureSessionFollowRuleSourceEvidence, captureSemanticSessionFollowRul
 import { hasEffectiveSessionGoalChange } from '@/session/goalControls/commitGoalFollowOccurrence';
 import { projectSessionAwarenessV1 } from '@happier-dev/protocol/sessions/awareness/projectV1';
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
+import type { SessionTurnFactsV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { WORKFLOW_ANSWER_META_KEY_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessageMeta';
 import type { FollowEventV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { resolveAgentRequestKind } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { registerSensitiveDiagnosticValues } from '@happier-dev/protocol/bugs/reports/redaction';
@@ -657,7 +659,7 @@ export class ApiSessionClient extends EventEmitter {
     private rolePromptOrganization: Pick<import('@happier-dev/protocol').V2SessionByIdResponse['session'], 'manager' | 'origin'>;
     private hostCurrentTurnFacts: Readonly<{ turnId: string; facts: import('@happier-dev/protocol').SessionTurnFactsV1 }> | null = null;
     /** Describes the current turn's own answer. Kept past the turn's end: its last answer row can follow. */
-    private hostTurnAnswer: Readonly<{ turnId: string; describe: DescribeTurnAnswer }> | null = null;
+    private hostTurnAnswer: Readonly<{ turnId: string; describe?: DescribeTurnAnswer; workflowInvocation?: SessionTurnFactsV1['workflowInvocation'] }> | null = null;
     private questionWaitTurnId: string | null = null;
     /** This Session's transcript masker, in the hosted scope its writer uses. */
     private readonly redactOwnTranscriptSecrets = bindToHostedSessionScope((text: string) => redactTranscriptSecrets(text));
@@ -3673,6 +3675,12 @@ export class ApiSessionClient extends EventEmitter {
         return isSameCommittedState() ? result : null;
     }
 
+    /** Tells the reader of an answer which Workflow input it worked on, without anybody else's word for it. */
+    private readWorkflowAnswerMeta(turnId: string) {
+        const { workflowInvocation } = this.hostTurnAnswer?.turnId === turnId ? this.hostTurnAnswer : {};
+        return workflowInvocation ? { [WORKFLOW_ANSWER_META_KEY_V1]: workflowInvocation } : {};
+    }
+
     enqueueAgentMessageCommitted(
         provider: ACPProvider,
         body: ACPMessageData,
@@ -3685,9 +3693,10 @@ export class ApiSessionClient extends EventEmitter {
         const nativeForegroundAssistant = body.type === 'message'
             && readSidechainId(body.sidechainId) === null
             && typeof metadata.runtimeTurnId === 'string' && metadata.runtimeTurnId.trim().length > 0;
-        const answer = nativeForegroundAssistant && metadata.runtimeTurnId === this.hostTurnAnswer?.turnId
-            ? this.hostTurnAnswer?.describe(body.message) : null;
+        const turn = nativeForegroundAssistant && metadata.runtimeTurnId === this.hostTurnAnswer?.turnId ? this.hostTurnAnswer : null;
+        const answer = turn?.describe?.(body.message);
         const sourceOptions = { ...opts, meta: { ...metadata, ...(answer ? { happier: answer } : {}),
+            ...(turn ? this.readWorkflowAnswerMeta(turn.turnId) : {}),
             ...(evidence ? { [SESSION_FOLLOW_RULE_EVIDENCE_META_KEY_V1]: projectSessionFollowRuleSharedSourceEvidenceV1(evidence) } : {}) },
             // Terminal Turn anchors need Home's sequence, not journal-only
             // custody. Reuse this Session's delivery/cancellation lifetime.
@@ -4615,10 +4624,12 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     /** Projection of the host lifecycle's exact begin facts for Action/MCP callers. */
-    observeHostTurnFacts(input: Readonly<{ turnId: string; facts: import('@happier-dev/protocol').SessionTurnFactsV1 | null;
+    observeHostTurnFacts(input: Readonly<{ turnId: string; facts: SessionTurnFactsV1 | null;
         describeAnswer?: DescribeTurnAnswer }>): void {
         if (input.facts) {
-            this.hostTurnAnswer = input.describeAnswer ? { turnId: input.turnId, describe: input.describeAnswer } : null;
+            const { workflowInvocation } = input.facts;
+            this.hostTurnAnswer = input.describeAnswer || workflowInvocation ? { turnId: input.turnId,
+                ...(input.describeAnswer ? { describe: input.describeAnswer } : {}), ...(workflowInvocation ? { workflowInvocation } : {}) } : null;
             this.questionWaitTurnId = null;
             this.hostCurrentTurnFacts = { turnId: input.turnId, facts: input.facts };
         }
@@ -5679,7 +5690,7 @@ export class ApiSessionClient extends EventEmitter {
                     type: 'message', message: reply.message,
                     ...(original.sidechainId ? { sidechainId: original.sidechainId } : {}),
                 }, { localId, provenance: { kind: 'non_dependent', source: 'external' },
-                    ...(attribution ? { meta: { actionRequestAttributionV1: attribution } } : {}),
+                    meta: { ...this.readWorkflowAnswerMeta(actorTurnId), ...(attribution ? { actionRequestAttributionV1: attribution } : {}) },
                     admission: { signal, requireDelivery: true } });
                 if (!publication.persisted || !publication.delivered) return { v: 1, ok: false, error: 'unavailable' };
                 committed = await lookup();
