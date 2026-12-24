@@ -9,7 +9,7 @@ import { listActivelyFollowingAccountIdsBySessionInTx, resolveSessionFollowFacts
 import { applySessionArchiveTransitionToFollowsInTx } from "@/app/session/follow/lifecycle";
 import { findActiveSessionOrganizationFoldersById } from "@/app/session/organization/folderIdentity";
 import { readSessionMetadataOwnerAccountModes } from "@/app/session/metadata/sessionMetadataRecipientProjection";
-import { readInheritedQuietPendingContextInTx } from "@/app/session/pending/retainedPendingContext";
+import { readInheritedUndispatchedPendingInTx } from "@/app/session/pending/retainedPendingContext";
 import { resolveSessionHostReferencesForAuthenticationInTx } from "@/app/session/pluginCollectionHostReferenceAdapter";
 import { backgroundDeliveryAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 
@@ -94,7 +94,7 @@ describe("W57-E Session & Sandbox Server Cost & P2029 Contracts (real SQLite)", 
             });
             expect(folders).toEqual([]);
 
-            const retained = await readInheritedQuietPendingContextInTx(client as never, session.id, largeIds);
+            const retained = await readInheritedUndispatchedPendingInTx(client as never, session.id, largeIds);
             expect(retained).toEqual([]);
 
             const refs = await resolveSessionHostReferencesForAuthenticationInTx({

@@ -120,7 +120,8 @@ export async function resolveSessionInputForProviderDispatch(input: Readonly<{
           imageInputs: [...structuredInput?.imageInputs ?? [], ...images] };
       }
     } catch (error) {
-      if (isAbortLikeError(error) || error instanceof DiscussionAttachmentPreparationError) throw error;
+      if (isAbortLikeError(error) || error instanceof DiscussionAttachmentPreparationError
+        || error instanceof SessionInputDispatchAdmissionError) throw error;
       throw new DiscussionAttachmentPreparationError();
     }
   }

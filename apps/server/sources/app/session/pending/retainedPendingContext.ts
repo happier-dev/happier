@@ -16,8 +16,11 @@ function isQuietPendingContext(receipt: SessionInputAdmissionReceiptV1 | undefin
         || autonomousExchangeCause === 'returned_answer';
 }
 
-/** Match the publisher's in-memory custody to exact, still-claimed informational inputs. */
-export async function readInheritedQuietPendingContextInTx(
+/**
+ * Match the reconnecting publisher's own report to exact, still-claimed inputs. The publisher reports only
+ * inputs it holds and has not handed to its Agent, so none of them can have had an effect.
+ */
+export async function readInheritedUndispatchedPendingInTx(
     tx: Tx,
     sessionId: string,
     localIds: readonly string[],
@@ -28,13 +31,9 @@ export async function readInheritedQuietPendingContextInTx(
     for (const chunk of portableQueryChunks({ values: distinctLocalIds, bindingsPerValue: 1, fixedBindings: 3 })) {
         const claimed = await tx.sessionPendingMessage.findMany({
             where: { sessionId, localId: { in: [...chunk] }, status: 'queued', deliveryState: 'delivering', targetExecutionRunId: null },
-            select: { localId: true, inputAdmissionReceipt: true, autonomousExchangeCause: true },
+            select: { localId: true },
         });
-        for (const row of claimed) {
-            if (isQuietPendingContext(readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt), row.autonomousExchangeCause)) {
-                matched.push(row.localId);
-            }
-        }
+        for (const row of claimed) matched.push(row.localId);
     }
     return matched;
 }

@@ -675,8 +675,12 @@ describe('consumed ACP input → host turn → Pending', () => {
                 .toMatchObject({ type: 'materialized', localId: ordinaryId });
         }
         const humanId = `natural-${randomUUID()}`;
+        const humanHost = buildTrustedHostSessionInputAdmissionV1('cli');
+        const humanMeta = withSessionInputRequestV1({ [SESSION_MESSAGE_PROVENANCE_META_KEY]: humanHost.provenance },
+            SessionInputRequestV1Schema.parse(humanHost.request));
         const naturalAdmission = await enqueuePendingMessage({ actorUserId: owner.id, sessionId: session.id, localId: humanId, authentication,
-            ciphertext: encodeBase64(encrypt(sessionKey, encryptionVariant, { role: 'user', content: { type: 'text', text: 'Continue the work' } })),
+            ciphertext: encodeBase64(encrypt(sessionKey, encryptionVariant, { role: 'user', content: { type: 'text', text: 'Continue the work' },
+                ...(scenario === 'reconnect' ? { meta: humanMeta } : {}) })),
             requestedAction: { v: 1, kind: 'enqueue' } });
         expect(naturalAdmission, JSON.stringify(naturalAdmission)).toMatchObject({ ok: true });
         await client.reconcilePendingQueueState({ force: true });
@@ -719,6 +723,18 @@ describe('consumed ACP input → host turn → Pending', () => {
         expect(batch?.message).toMatchObject({ localId: humanId, text: 'Continue the work',
             ...(scenario === 'file-review' ? { fileReviewNoteContext: [{ localId: quietId }] }
                 : { followDeliveries: [{ localInputId: quietId, delivery }] }) });
+        const readHuman = () => db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: {
+            sessionId: session.id, localId: humanId } } });
+        if (scenario === 'reconnect') {
+            // The runner has taken the message and still prepares it, for example while its computer is away.
+            // It never reached the Agent, so losing the connection leaves nothing uncertain about it.
+            await reconnectPublisher();
+            expect(await readHuman()).toMatchObject({ status: 'queued', deliveryState: 'delivering', deliveryBlockedReason: null });
+            expect(await db.session.findUniqueOrThrow({ where: { id: session.id } }))
+                .toMatchObject({ pendingCount: 2, pendingBlockedCount: 0 });
+            expect(await client.reconcileSessionInputForProviderDispatch({ localId: humanId,
+                signal: new AbortController().signal })).toBe('admitted');
+        }
         const hydrateObservation = createSessionFollowSourceHydrator({ session: client, credentials });
         const reconciler = createSessionFollowContextReconciler({ session: client, hydrateObservation,
             maxFollowContextUtf8Bytes: scenario === 'omitted' ? 1 : 8192 });
@@ -797,6 +813,9 @@ describe('consumed ACP input → host turn → Pending', () => {
             await runtime.sendTurnPrompt(prompt, { localId: humanId, turnId });
             if (scenario === 'reconnect-after-dispatch') {
                 expect(await readQuiet()).toMatchObject({
+                    deliveryState: 'blocked', deliveryBlockedReason: 'delivery_outcome_uncertain',
+                });
+                expect(await readHuman()).toMatchObject({
                     deliveryState: 'blocked', deliveryBlockedReason: 'delivery_outcome_uncertain',
                 });
                 expect(primarySettlement).toBeUndefined();

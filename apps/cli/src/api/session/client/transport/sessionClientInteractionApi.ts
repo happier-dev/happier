@@ -1460,13 +1460,15 @@ export function createSessionClientInteractionApi(
             if (deps.getClosed() || input.signal.aborted) return 'outcomeUnknown';
             const socket = deps.getSocket();
             const epoch = deps.getSessionConnectionEpoch();
-            if (!socket.connected) return 'outcomeUnknown';
+            const connectionLost = () => deps.getSocket() !== socket || !socket.connected
+                || deps.getSessionConnectionEpoch() !== epoch;
+            if (!socket.connected) throw SessionInputDispatchAdmissionError.homeUnreachable();
             const original = await findTranscriptEncryptedMessageByLocalIdV2({ token: deps.token,
                 serverUrl, sessionId: deps.sessionId, localId: input.localId, signal: input.signal });
             if (original.type !== 'found') {
                 input.signal.throwIfAborted();
-                // A transport abort is unavailable admission, not cancellation of
-                // this input. Preserve its cause for the existing retry settlement.
+                // A Home that can't be reached refused nothing: the input waits for it.
+                if (original.type === 'unhealthy') throw SessionInputDispatchAdmissionError.homeUnreachable(original.error);
                 if ('error' in original) throw new SessionInputDispatchAdmissionError('outcomeUnknown', { cause: original.error });
                 return 'outcomeUnknown';
             }
@@ -1480,9 +1482,13 @@ export function createSessionClientInteractionApi(
                 signal: input.signal, expectedDiscussionAddressing: input.discussionAddressing,
                 ...(deps.readCurrentAutonomousCheckIn
                     ? { readCurrentAutonomousCheckIn: deps.readCurrentAutonomousCheckIn } : {}),
-            }));
-            if (deps.getClosed() || input.signal.aborted || deps.getSocket() !== socket
-                || !socket.connected || deps.getSessionConnectionEpoch() !== epoch) return 'outcomeUnknown';
+            })).catch((error: unknown) => {
+                if (deps.getClosed() || input.signal.aborted || !connectionLost()) throw error;
+                throw SessionInputDispatchAdmissionError.homeUnreachable(error);
+            });
+            if (deps.getClosed() || input.signal.aborted) return 'outcomeUnknown';
+            // The next check asks the Home again, which keeps its earlier decision for this input.
+            if (connectionLost()) throw SessionInputDispatchAdmissionError.homeUnreachable();
             // Pending has already retired this exact original. A definite
             // withdrawal is neither a provider failure nor a new settlement.
             if (result.status === 'rejected' && result.code === 'session_input_cancelled') return 'withdrawn';

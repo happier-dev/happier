@@ -4582,9 +4582,19 @@ export class ApiSessionClient extends EventEmitter {
             && !this.terminalPendingSettlementLocalIds.has(localId));
     }
 
+    /** Claimed main inputs that never crossed the native effect boundary and have no settlement yet. */
+    private readUndispatchedProviderInputLocalIds(): string[] {
+        return [...this.materializationRuntime.pendingQueueMaterializedLocalIds].filter(localId =>
+            !this.executionRunPendingCustody.has(localId)
+            && !this.dispatchedPendingProviderInputLocalIds.has(localId)
+            && !this.terminalPendingSettlementLocalIds.has(localId));
+    }
+
+    /** Until Home has registered this connection, tell it which claimed inputs cannot have had an effect. */
     private readUndispatchedRetainedPendingContext(): { localIds: string[] } | undefined {
-        if (this.runtimeActivityAcknowledgedConnectionEpoch === this.sessionConnectionEpoch) return undefined;
-        const localIds = this.readUndispatchedRetainedContextLocalIds();
+        if (this.providerInputClosing
+            || this.runtimeActivityAcknowledgedConnectionEpoch === this.sessionConnectionEpoch) return undefined;
+        const localIds = this.readUndispatchedProviderInputLocalIds();
         return localIds.length ? { localIds } : undefined;
     }
 
@@ -5894,10 +5904,7 @@ export class ApiSessionClient extends EventEmitter {
         this.providerInputClosing = true;
         // Claiming Pending is host custody, not native dispatch. Preserve the
         // exact pre-effect fact before a successor inherits these claims.
-        for (const localId of this.materializationRuntime.pendingQueueMaterializedLocalIds) {
-            if (this.executionRunPendingCustody.has(localId)
-                || this.dispatchedPendingProviderInputLocalIds.has(localId)
-                || this.terminalPendingSettlementLocalIds.has(localId)) continue;
+        for (const localId of this.readUndispatchedProviderInputLocalIds()) {
             void this.observeProviderInputSettlement({ kind: 'rejected_before_effect', localId,
                 userMessageSeq: null, reason: 'host_retired_before_dispatch',
                 diagnostic: { code: 'host_retired_before_dispatch', severity: 'warning' }, retryable: true });

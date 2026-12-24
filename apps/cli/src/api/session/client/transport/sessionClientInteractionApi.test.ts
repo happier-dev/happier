@@ -1444,7 +1444,8 @@ describe('createSessionClientInteractionApi diagnostics', () => {
 
   it.each((['valid', 'revoked', 'muted', 'held', 'unavailable', 'changed-cutoff', 'missing-service',
     'invalid-receipt', 'invalid-authority', 'settlement-unknown', 'permission-broadened', 'permission-narrowed',
-    'admitted-mute-changed', 'admitted-check-in-unavailable', 'unadmitted-check-in-unavailable', 'transport-abort'] as const)
+    'admitted-mute-changed', 'admitted-check-in-unavailable', 'unadmitted-check-in-unavailable', 'transport-abort',
+    'connection-away', 'connection-lost-at-settlement'] as const)
     .flatMap(state => (['normal', 'steer'] as const).flatMap(delivery =>
       (state === 'valid' || state === 'permission-narrowed' || state === 'admitted-mute-changed'
         || state === 'admitted-check-in-unavailable' || state === 'unadmitted-check-in-unavailable'
@@ -1456,6 +1457,12 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       const socket = createSocketStub();
       let checkpointFinished = false;
       let readBeforePreparationFinished = false;
+      // The Home can't be reached for the first check, then answers the next one.
+      const homeAwayOnce = state === 'unavailable' || state === 'transport-abort' || state === 'connection-away'
+        || state === 'connection-lost-at-settlement';
+      let homeAway = homeAwayOnce;
+      let connectionEpoch = 1;
+      const takeAway = () => { const away = homeAway; homeAway = false; return away; };
       const requestedOriginal = { id: 'committed-input', seq: 9, localId, createdAt: 1_000, updatedAt: 1_000, messageRole: 'user',
         content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Answer the original question' }, meta: {
           happierProvenanceV1: { v: 1, kind: 'host', producer: 'sessionAction' },
@@ -1490,21 +1497,27 @@ describe('createSessionClientInteractionApi diagnostics', () => {
           discussionAddressing: { ...discussionAddressing, throughSeq: 4 } } : requestedOriginal.inputAdmissionReceipt };
       const transportAbort = new AxiosError('connection aborted', 'ECONNABORTED');
       axiosGetMock.mockImplementation(async (url: string) => {
-        if (state === 'transport-abort' && url.includes('/messages/by-local-id/')) throw transportAbort;
+        if (state === 'transport-abort' && url.includes('/messages/by-local-id/') && takeAway()) throw transportAbort;
         if (!checkpointFinished) readBeforePreparationFinished = true;
-        if (url.includes('/messages/by-local-id/')) return { status: state === 'unavailable' ? 503 : 200, data: { message: original } };
+        if (url.includes('/messages/by-local-id/')) return { status: state === 'unavailable' && takeAway() ? 503 : 200, data: { message: original } };
         if (url.includes('/delivery-mutes')) return { status: 200, data: { scopes: state === 'muted' || state === 'admitted-mute-changed'
           ? [{ kind: 'source', source: { kind: 'discussion', discussionId: 'discussion' } }] : [] } };
         throw new Error(`Unexpected transport URL: ${url}`);
       });
       socketAckMock.mockImplementation(async () => {
+        if (state === 'connection-lost-at-settlement' && takeAway()) {
+          connectionEpoch += 1;
+          throw new Error('socket has been disconnected');
+        }
         return { v: 1, result: state === 'revoked' ? { status: 'rejected', code: 'session_input_cancelled' }
           : state === 'muted' ? { status: 'rejected', code: 'session_input_muted' }
           : state === 'held' ? { status: 'held', localId, code: 'autonomous_check_in' }
           : state === 'settlement-unknown' ? { status: 'outcomeUnknown', localId, code: 'settlement_unavailable' }
           : { status: 'alreadyAccepted', localId } };
       });
-      const api = createApi({ getSocket: () => socket as never,
+      const api = createApi({
+        getSocket: () => (state === 'connection-away' && checkpointFinished && takeAway() ? { ...socket, connected: false } : socket) as never,
+        getSessionConnectionEpoch: () => connectionEpoch,
         getStoredContentCryptoContext: () => mode === 'e2ee' ? { mode, ctx } : { mode, ctx: null },
         getMetadata: () => createTestMetadata({ permissionMode: state === 'permission-narrowed' ? 'read-only' : 'default' }),
         // Only a new admission needs the current preference. Retained input
@@ -1529,6 +1542,7 @@ describe('createSessionClientInteractionApi diagnostics', () => {
           onUserMessage: handler => { receiveUserMessage = handler; },
           observeProviderInputSettlement,
           confirmUserMessageLocallyConsumed,
+          ...(homeAwayOnce ? { waitForMetadataUpdate: async () => true } : {}),
           // The original Discussion carries no attachment sources; hydration of its cutoff resolves to nothing.
           materializeDiscussionAttachmentsForDispatch: async () => null,
           enqueueSessionEventCommitted: async () => ({ persisted: true, delivered: false }),
@@ -1582,13 +1596,13 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       } else {
         queue.push({ text: 'Answer the original question', localId, discussionAddressing: queuedAddressing }, { permissionMode: 'default' });
       }
-      if (state === 'revoked' || state === 'transport-abort') queue.pushIsolate({ text: 'UNRELATED_ORDINARY_INPUT', localId: 'ordinary-after-removal' }, { permissionMode: 'default' });
+      if (state === 'revoked') queue.pushIsolate({ text: 'UNRELATED_ORDINARY_INPUT', localId: 'ordinary-after-removal' }, { permissionMode: 'default' });
       await runPermissionModePromptLoop({ providerName: 'Test', agentMessageType: 'codex', explicitPermissionMode: undefined,
         session, messageQueue: queue, permissionHandler: { setPermissionMode() {}, reset() {} }, runtime,
         createOverrideSynchronizer: () => ({ syncFromMetadata() {}, flushPendingAfterStart: async () => {} }),
         messageBuffer: new MessageBuffer(), shouldExit: () => shouldExit, getAbortSignal: () => new AbortController().signal,
         keepAlive() {}, setThinking() {}, sendReady() {
-          shouldExit = (state !== 'revoked' && state !== 'transport-abort') || nativeSend.mock.calls.some(([text]) => text.includes('UNRELATED_ORDINARY_INPUT'));
+          shouldExit = state !== 'revoked' || nativeSend.mock.calls.some(([text]) => text.includes('UNRELATED_ORDINARY_INPUT'));
         }, currentPermissionModeUpdatedAt: 0,
         setCurrentPermissionMode() {}, setCurrentPermissionModeUpdatedAt() {}, formatPromptErrorMessage: String,
         onPromptFailure,
@@ -1596,22 +1610,21 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       });
       expect(checkpointFinished).toBe(true);
       expect(readBeforePreparationFinished).toBe(false);
-      if (state === 'transport-abort') {
-        expect(onPromptFailure).toHaveBeenCalledWith(expect.objectContaining({
-          code: 'session_input_admission_unavailable', retryable: true, cause: transportAbort,
-        }), expect.anything());
-        expect(observeProviderInputSettlement).toHaveBeenCalledWith(expect.objectContaining({
-          localId, kind: 'rejected_before_effect', retryable: true, retireLocalCustodyAfterDurableBlock: true,
-        }));
-        expect(nativeSend).toHaveBeenCalledWith(expect.stringContaining('UNRELATED_ORDINARY_INPUT'), expect.anything());
-        expect(queue.size()).toBe(0);
+      if (homeAwayOnce) {
+        // Nothing reached the Agent, so the message waited for the Home instead of being blocked.
+        expect(homeAway).toBe(false);
+        expect(observeProviderInputSettlement).not.toHaveBeenCalled();
+        expect(onPromptFailure).not.toHaveBeenCalled();
+        expect(published).not.toContainEqual(expect.objectContaining({ type: 'turn_failed' }));
+        expect(nativeSend).toHaveBeenCalledExactlyOnceWith(
+          expect.stringContaining('Answer the original question'), expect.anything());
       }
       expect(nativeSteer).not.toHaveBeenCalled();
       // The original's immutable authority already admitted this bounded input.
       // A later policy change applies to the next natural request.
       const admitted = state === 'valid' || state === 'permission-broadened' || state === 'permission-narrowed'
-        || state === 'admitted-mute-changed' || state === 'admitted-check-in-unavailable';
-      expect(nativeSend).toHaveBeenCalledTimes(admitted || state === 'revoked' || state === 'transport-abort' ? 1 : 0);
+        || state === 'admitted-mute-changed' || state === 'admitted-check-in-unavailable' || homeAwayOnce;
+      expect(nativeSend).toHaveBeenCalledTimes(admitted || state === 'revoked' ? 1 : 0);
       if (state === 'revoked') {
         expect(nativeSend).toHaveBeenCalledWith(expect.stringContaining('UNRELATED_ORDINARY_INPUT'), expect.anything());
         expect(nativeSend.mock.calls.some(([text]) => text.includes('Answer the original question'))).toBe(false);
@@ -1619,8 +1632,8 @@ describe('createSessionClientInteractionApi diagnostics', () => {
         expect(onPromptFailure).not.toHaveBeenCalled();
         expect(observeProviderInputSettlement).not.toHaveBeenCalled();
       } else if (!admitted) {
-        const retryable = state === 'held' || state === 'unavailable' || state === 'missing-service' || state === 'settlement-unknown'
-          || state === 'unadmitted-check-in-unavailable' || state === 'transport-abort';
+        const retryable = state === 'held' || state === 'missing-service' || state === 'settlement-unknown'
+          || state === 'unadmitted-check-in-unavailable';
         expect(observeProviderInputSettlement).toHaveBeenCalledWith(expect.objectContaining({
           kind: 'rejected_before_effect', localId, retryable,
           // Admission owns this code; the shared runtime classifier owns the

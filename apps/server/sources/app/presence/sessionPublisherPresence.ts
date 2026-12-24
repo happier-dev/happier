@@ -1,5 +1,5 @@
 import type { RetainedPendingContextV1 } from '@happier-dev/protocol/sessions/pending/retainedPendingContextV1';
-import { readInheritedQuietPendingContextInTx } from '@/app/session/pending/retainedPendingContext';
+import { readInheritedUndispatchedPendingInTx } from '@/app/session/pending/retainedPendingContext';
 import type { Prisma } from '@prisma/client';
 import { MACHINE_DELETED_SESSION_LIFECYCLE_REASON, type MachineDeletedSessionLifecycleReason } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
@@ -906,10 +906,10 @@ export function createSessionPublisherPresence(options: Readonly<{
             return { status: "rejected", reason: "revision_overflow" };
         }
 
-        // A surviving publisher can still hold quiet inputs for a natural prompt.
-        // Keep that custody in place. Without the host's exact local evidence,
+        // A surviving publisher can still hold inputs it never handed to its Agent: quiet
+        // context, or a message it still prepares. Keep that custody in place. Without the host's exact local evidence,
         // a claim may already have been represented in a provider invocation.
-        const retainedLocalIds = await readInheritedQuietPendingContextInTx(tx, binding.sessionId, retainedContext?.localIds ?? []);
+        const retainedLocalIds = await readInheritedUndispatchedPendingInTx(tx, binding.sessionId, retainedContext?.localIds ?? []);
         let inheritedCount = 0;
         if (retainedLocalIds.length <= portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 5 })) {
             const updated = await tx.sessionPendingMessage.updateMany({

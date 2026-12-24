@@ -323,6 +323,7 @@ describe('ApiSessionClient provider-input settlement', () => {
     const detached = resolvedAt.startsWith('after manager detaches');
     const legacy = resolvedAt.endsWith('(legacy)');
     const unavailable = resolvedAt.startsWith('while');
+    let homeAnswers = false;
     const admission = buildTrustedHostSessionInputAdmissionV1('agent');
     const receipt = SessionInputAdmissionReceiptV1Schema.parse({ v: 1, issuer: 'authenticatedAccount', actorAccountId: 'account',
       sessionRelationship: 'owner', admittedTarget: { homeId: 'home', accountId: 'account', sessionId: 's1',
@@ -331,8 +332,13 @@ describe('ApiSessionClient provider-input settlement', () => {
       const path = new URL(String(url)).pathname;
       if (path === '/v2/sessions/s1/delivery-mutes') return { status: 200, data: { scopes: [] } };
       if (path === `/v2/sessions/s1/messages/by-local-id/${localId}`) {
-        if (resolvedAt === 'while admission is unavailable') throw createTranscriptLookupHttpError({
-          message: 'Home unavailable', status: 503, data: { error: 'unavailable' } });
+        if (resolvedAt === 'while admission is unavailable' && !homeAnswers) {
+          homeAnswers = true;
+          // A further message wakes the waiting one before its paced retry.
+          setTimeout(() => queue.pushIsolate({ text: 'Later input', localId: 'later-input' }, { permissionMode: 'default' }), 0);
+          throw createTranscriptLookupHttpError({
+            message: 'Home unavailable', status: 503, data: { error: 'unavailable' } });
+        }
         return { status: 200, data: { message: {
         id: 'retained-follow-message', seq: 11, localId, createdAt: 1, updatedAt: 1, messageRole: 'user',
         inputAdmissionReceipt: receipt,
@@ -412,11 +418,9 @@ describe('ApiSessionClient provider-input settlement', () => {
         expect(sendTurnPrompt).not.toHaveBeenCalled();
         expect(activePending()).toEqual([localId, 'next-human-input']);
         expect(session.hasPendingProviderInput(localId)).toBe(true);
-        // The Home's own answer is kept; without one the missing Follow context is the reason.
+        // An unreachable Home only makes the input wait; once it answers, the missing Follow context is the reason.
         expect(onPromptFailure).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(
-          resolvedAt === 'while admission is unavailable'
-            ? { code: 'session_input_admission_unavailable', retryable: true }
-            : { settlement: expect.objectContaining({ code: 'session_follow_context_unavailable', retryable: true }) }),
+          { settlement: expect.objectContaining({ code: 'session_follow_context_unavailable', retryable: true }) }),
         { preparingPrompt: true, startupPhase: 'turn_start' });
         expect(requests.some(request => request.event === SESSION_FOLLOW_ACKNOWLEDGE_EVENT_V1)).toBe(false);
         return;

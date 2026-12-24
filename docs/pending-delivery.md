@@ -229,12 +229,17 @@ for host admission uses the same exact-input settlement when disposed.
 
 A successor publisher returns only that proven pre-dispatch disposition to the
 existing Pending queue, preserving its local id, content and requested action.
-When Home restarts and the same runner reconnects, registration can preserve
-claims for quiet context the runner still holds in its local queue. The runner
-reports exact local IDs from that queue before native dispatch. Home checks
-those IDs against the admitted informational claims and leaves the matching
-rows in the runner's custody for the next natural input. Registration neither
-sends nor acknowledges the context. Every inherited claim without that evidence
+When the same runner reconnects, after a Home restart or a lost connection,
+registration preserves the claims for inputs the runner still holds and has not
+handed to its Agent: quiet context for the next natural input, and a message it
+still prepares, for example while its computer's daemon is away. The runner
+reports their exact local IDs from the same record that decides
+`host_retired_before_dispatch`. Home checks those IDs against the main-Session
+claims and leaves the matching rows in the runner's custody. Registration
+neither sends nor acknowledges an input. The final admission check before
+dispatch follows the same rule: if Home cannot be reached, the runner keeps the
+input and checks again through its existing preparation recovery. Only an answer
+from Home can refuse it. Every inherited claim without that evidence
 remains `delivery_outcome_uncertain`. A late pre-dispatch settlement cannot
 overwrite that uncertainty. Historical
 `runtime_disposed_before_delivery` rows retain their existing behavior. A failed
