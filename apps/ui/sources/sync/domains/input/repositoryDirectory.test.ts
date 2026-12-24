@@ -1,11 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const machineFilesystemListDirectoryMock = vi.fn();
-const resolveWorkspaceTargetForSessionMock = vi.fn();
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 
-vi.mock('@/sync/ops/machineFileBrowser', () => ({
-    machineFilesystemListDirectory: (...args: unknown[]) => machineFilesystemListDirectoryMock(...args),
-}));
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
+/** What the Machine answers for one folder; the Home's HTTP Action boundary carries it. */
+const listDirectoryOnMachine = vi.fn();
+let serverId = '';
+const resolveWorkspaceTargetForSessionMock = vi.fn();
 
 vi.mock('@/sync/domains/session/resolveWorkspaceTargetForSession', () => ({
     resolveWorkspaceTargetForSession: (...args: unknown[]) => resolveWorkspaceTargetForSessionMock(...args),
@@ -15,11 +18,22 @@ async function loadRepositoryDirectoryModule() {
     return await import('./repositoryDirectory');
 }
 
-beforeEach(() => {
-    vi.resetModules();
-    machineFilesystemListDirectoryMock.mockReset();
+beforeEach(async () => {
+    await homes.reset();
+    listDirectoryOnMachine.mockReset();
     resolveWorkspaceTargetForSessionMock.mockReset();
+    serverId = await homes.addHome({ name: 'Files', serverUrl: 'https://repository-directory.test', serverIdentityId: 'srv_repository_directory', accountId: 'account', currentAccount: true });
+    await answerExternalActionAccountForHome(homes, serverId, {
+        actionId: 'daemon.filesystem.listDirectory', machineId: 'm1', tokenEpoch: 0, execute: listDirectoryOnMachine,
+    });
 });
+
+/** The checkout both Sessions work in. */
+async function repoTarget() {
+    const { buildWorkspaceCacheKey } = await import('@/sync/domains/workspaces/workspaceScope');
+    const scope = { serverId, machineId: 'm1', rootPath: '/repo' };
+    return { ...scope, workspaceCacheKey: buildWorkspaceCacheKey(scope) };
+}
 
 describe('sortRepositoryDirectoryEntries', () => {
     it('sorts directories first by name, then files by name (case-insensitive)', async () => {
@@ -45,19 +59,13 @@ describe('sortRepositoryDirectoryEntries', () => {
 describe('listRepositoryDirectoryEntries', () => {
     it('preserves raw directory entry names for identity (no Unicode normalization)', async () => {
         const { listRepositoryDirectoryEntries } = await loadRepositoryDirectoryModule();
-        resolveWorkspaceTargetForSessionMock.mockReturnValue({
-            workspaceCacheKey: 'server:m1:/repo',
-            machineId: 'm1',
-            rootPath: '/repo',
-            serverId: 'server',
-        });
-        machineFilesystemListDirectoryMock.mockResolvedValue({
-            ok: true,
-            path: '/repo',
+        resolveWorkspaceTargetForSessionMock.mockReturnValue(await repoTarget());
+        listDirectoryOnMachine.mockResolvedValue({
+            success: true,
             truncated: false,
             entries: [
-                { name: 'Å.txt', path: '/repo/Å.txt', type: 'file', size: 12, modified: 1700000000000 },
-                { name: 'a.txt', path: '/repo/a.txt', type: 'file' },
+                { name: '\u212B.txt', type: 'file', size: 12, modified: 1700000000000 },
+                { name: 'a.txt', type: 'file' },
             ],
         });
 
@@ -78,7 +86,7 @@ describe('listRepositoryDirectoryEntries', () => {
 
         const result = await listRepositoryDirectoryEntries({ sessionId: 's', directoryPath: '' });
         expect(result).toEqual({ ok: false, error: 'unknown_error' });
-        expect(machineFilesystemListDirectoryMock).not.toHaveBeenCalled();
+        expect(listDirectoryOnMachine).not.toHaveBeenCalled();
     });
 });
 
@@ -86,22 +94,7 @@ describe('warmRepositoryDirectoryCache', () => {
     it('dedupes in-flight warms and reuses cached entries across sessions in the same workspace', async () => {
         const { clearCachedRepositoryDirectoryEntries, warmRepositoryDirectoryCache } =
             await loadRepositoryDirectoryModule();
-        resolveWorkspaceTargetForSessionMock.mockImplementation((sessionId: string) => {
-            if (sessionId === 's' || sessionId === 's2') {
-                return {
-                    workspaceCacheKey: 'server:m1:/repo',
-                    machineId: 'm1',
-                    rootPath: '/repo',
-                    serverId: 'server',
-                };
-            }
-            return {
-                workspaceCacheKey: 'server:m2:/other',
-                machineId: 'm2',
-                rootPath: '/other',
-                serverId: 'server',
-            };
-        });
+        resolveWorkspaceTargetForSessionMock.mockReturnValue(await repoTarget());
         clearCachedRepositoryDirectoryEntries({ sessionId: 's' });
 
         let resolve!: (value: any) => void;
@@ -109,20 +102,19 @@ describe('warmRepositoryDirectoryCache', () => {
             resolve = r as any;
         });
 
-        machineFilesystemListDirectoryMock.mockReturnValueOnce(pending);
+        listDirectoryOnMachine.mockReturnValueOnce(pending);
 
         const first = warmRepositoryDirectoryCache({ sessionId: 's', directoryPath: '' });
         const second = warmRepositoryDirectoryCache({ sessionId: 's', directoryPath: '' });
 
-        expect(machineFilesystemListDirectoryMock).toHaveBeenCalledTimes(1);
+        await vi.waitFor(() => expect(listDirectoryOnMachine).toHaveBeenCalled());
 
         resolve({
-            ok: true,
-            path: '/repo',
+            success: true,
             truncated: false,
             entries: [
-                { name: 'src', path: '/repo/src', type: 'directory' },
-                { name: 'a.txt', path: '/repo/a.txt', type: 'file' },
+                { name: 'src', type: 'directory' },
+                { name: 'a.txt', type: 'file' },
             ],
         });
 
@@ -130,17 +122,18 @@ describe('warmRepositoryDirectoryCache', () => {
         const res2 = await second;
         expect(res1.ok).toBe(true);
         expect(res2.ok).toBe(true);
+        expect(listDirectoryOnMachine).toHaveBeenCalledTimes(1);
 
         // Subsequent warms should be satisfied from cache without another filesystem list call.
-        machineFilesystemListDirectoryMock.mockClear();
+        listDirectoryOnMachine.mockClear();
         const cached = await warmRepositoryDirectoryCache({ sessionId: 's', directoryPath: '' });
         expect(cached.ok).toBe(true);
-        expect(machineFilesystemListDirectoryMock).not.toHaveBeenCalled();
+        expect(listDirectoryOnMachine).not.toHaveBeenCalled();
 
         // A second session attached to the same machine+path should reuse the same cache.
         const cachedSecondSession = await warmRepositoryDirectoryCache({ sessionId: 's2', directoryPath: '' });
         expect(cachedSecondSession.ok).toBe(true);
-        expect(machineFilesystemListDirectoryMock).not.toHaveBeenCalled();
+        expect(listDirectoryOnMachine).not.toHaveBeenCalled();
     });
 });
 

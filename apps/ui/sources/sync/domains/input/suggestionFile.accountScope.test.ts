@@ -1,12 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { FILESYSTEM_BROWSER_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { createDeferred } from '@/dev/testkit';
 
-const boundary = vi.hoisted(() => ({ rpc: vi.fn() }));
-// The machine network is the boundary; composer, cache, credential binding and DTOs stay real.
-vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({
-    machineRpcWithServerScope: (input: unknown) => boundary.rpc(input),
-}));
+// The Home's HTTP answers and its Machine are the boundary; composer, cache, credential binding and DTOs stay real.
+const listFilesOnMachine = vi.fn<(accountId: string) => unknown>();
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 const { searchFiles, fileSearchCache } = await import('./suggestionFile');
@@ -14,19 +13,23 @@ const { searchFiles, fileSearchCache } = await import('./suggestionFile');
 beforeEach(async () => {
     await harness.reset();
     fileSearchCache.clearCache();
-    boundary.rpc.mockReset();
+    listFilesOnMachine.mockReset();
 });
 
 describe('composer file suggestions addressed to another Home', () => {
     it('uses the addressed credential Account and retires its pending/cache results when that credential changes', async () => {
         await harness.addHome({ name: 'Foreground A', serverUrl: 'https://suggestions-a.test', accountId: 'account-a' });
-        const serverId = await harness.addHome({ name: 'Selected B', serverUrl: 'https://suggestions-b.test', accountId: 'account-b', active: false });
+        const serverId = await harness.addHome({ name: 'Selected B', serverUrl: 'https://suggestions-b.test', serverIdentityId: 'srv_suggestions_b', accountId: 'account-b', active: false, currentAccount: true });
         const scope = { serverId, machineId: 'same-machine', rootPath: '/repo' };
+        const answerFileLists = (accountId: string) => answerExternalActionAccountForHome(harness, serverId, {
+            actionId: FILESYSTEM_BROWSER_ACTION_IDS_V1.listFiles, machineId: scope.machineId, tokenEpoch: 0,
+            execute: () => listFilesOnMachine(accountId),
+        });
+        await answerFileLists('account-b');
         const entered = createDeferred<void>();
         const release = createDeferred<{ ok: true; paths: string[]; truncated: false }>();
-        boundary.rpc.mockImplementationOnce((request: { accountId?: string }) => {
+        listFilesOnMachine.mockImplementationOnce(() => {
             entered.resolve();
-            expect(request.accountId).toBe('account-b');
             return release.promise;
         });
         const pending = searchFiles(scope, '', { limit: 50 });
@@ -34,15 +37,15 @@ describe('composer file suggestions addressed to another Home', () => {
         const rejected = expect(pending).rejects.toMatchObject({ code: 'WORKSPACE_FILE_SEARCH_UNAVAILABLE' });
         try {
             await entered.promise;
-            await harness.switchAccount(serverId, 'replacement-b');
+            await harness.switchAccount(serverId, 'replacement-b', { currentAccount: true });
         } finally {
             release.resolve({ ok: true, paths: ['old-b.ts'], truncated: false });
         }
         await rejected;
-        boundary.rpc.mockResolvedValue({ ok: true, paths: ['new-b.ts'], truncated: false });
+        await answerFileLists('replacement-b');
+        listFilesOnMachine.mockReturnValue({ ok: true, paths: ['new-b.ts'], truncated: false });
         expect((await searchFiles(scope, '', { limit: 50 })).map(item => item.fullPath)).toEqual(['new-b.ts']);
-        expect(boundary.rpc.mock.calls.at(-1)?.[0]).toMatchObject({ serverId, accountId: 'replacement-b' });
         await searchFiles(scope, '', { limit: 50 });
-        expect(boundary.rpc).toHaveBeenCalledTimes(2);
+        expect(listFilesOnMachine.mock.calls).toEqual([['account-b'], ['replacement-b']]);
     });
 });

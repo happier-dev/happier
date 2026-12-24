@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 
 const machineRipgrepMock = vi.fn();
-const machineFilesystemListDirectoryMock = vi.fn();
 const resolveWorkspaceTargetForSessionMock = vi.fn();
 
 vi.mock('@/sync/ops/machineWorkspaceFileList', () => ({
@@ -27,10 +26,6 @@ vi.mock('@/sync/ops/machineWorkspaceFileList', () => ({
     },
 }));
 
-vi.mock('@/sync/ops/machineFileBrowser', () => ({
-    machineFilesystemListDirectory: (...args: unknown[]) => machineFilesystemListDirectoryMock(...args),
-}));
-
 vi.mock('@/sync/domains/session/resolveWorkspaceTargetForSession', () => ({
     resolveWorkspaceTargetForSession: (...args: unknown[]) => resolveWorkspaceTargetForSessionMock(...args),
 }));
@@ -44,51 +39,9 @@ describe('searchFiles', () => {
         await credentialHarness.reset();
         SCOPE_A.serverId = await credentialHarness.addHome({ name: 'Suggestions', serverUrl: 'https://suggestions.test', accountId: 'account' });
         machineRipgrepMock.mockReset();
-        machineFilesystemListDirectoryMock.mockReset();
         resolveWorkspaceTargetForSessionMock.mockReset();
         const { fileSearchCache } = await import('./suggestionFile');
         fileSearchCache.clearCache();
-    });
-
-    it('falls back to directory listing when ripgrep fails', async () => {
-        machineRipgrepMock.mockRejectedValue(new Error('ripgrep unavailable'));
-
-        // Directory fallback should enumerate the repo root and `src`.
-        machineFilesystemListDirectoryMock
-            .mockResolvedValueOnce({
-                ok: true,
-                path: '/repo',
-                truncated: false,
-                entries: [
-                    { name: 'src', path: '/repo/src', type: 'directory' },
-                    { name: 'README.md', path: '/repo/README.md', type: 'file' },
-                ],
-            })
-            .mockResolvedValueOnce({
-                ok: true,
-                path: '/repo/src',
-                truncated: false,
-                entries: [
-                    { name: 'index.ts', path: '/repo/src/index.ts', type: 'file' },
-                ],
-            });
-
-        const { searchFiles } = await import('./suggestionFile');
-        const results = await searchFiles(SCOPE_A, '', { limit: 10 });
-
-        expect(machineFilesystemListDirectoryMock).toHaveBeenCalledWith(
-            'm1',
-            { path: '/repo', includeFiles: true },
-            expect.objectContaining({ serverId: SCOPE_A.serverId, accountId: 'account' }),
-        );
-        expect(machineFilesystemListDirectoryMock).toHaveBeenCalledWith(
-            'm1',
-            { path: '/repo/src', includeFiles: true },
-            expect.objectContaining({ serverId: SCOPE_A.serverId, accountId: 'account' }),
-        );
-        expect(results.map((entry) => entry.fullPath)).toContain('README.md');
-        expect(results.map((entry) => entry.fullPath)).toContain('src/');
-        expect(results.map((entry) => entry.fullPath)).toContain('src/index.ts');
     });
 
     it('uses ripgrep results directly when available', async () => {
@@ -102,7 +55,6 @@ describe('searchFiles', () => {
         const { searchFiles } = await import('./suggestionFile');
         const results = await searchFiles(SCOPE_A, '', { limit: 10 });
 
-        expect(machineFilesystemListDirectoryMock).not.toHaveBeenCalled();
         expect(results.map((entry) => entry.fullPath)).toContain('README.md');
         expect(results.map((entry) => entry.fullPath)).toContain('src/index.ts');
         expect(results.map((entry) => entry.fullPath)).toContain('src/');
@@ -207,7 +159,6 @@ describe('searchFiles', () => {
         await expect(searchFiles(null, '', { limit: 10 })).resolves.toEqual([]);
 
         expect(machineRipgrepMock).not.toHaveBeenCalled();
-        expect(machineFilesystemListDirectoryMock).not.toHaveBeenCalled();
     });
 
     /**
@@ -222,7 +173,6 @@ describe('searchFiles', () => {
         await expect(searchFiles({ serverId: '', machineId: 'm1', rootPath: '/repo' }, '', { limit: 10 })).resolves.toEqual([]);
 
         expect(machineRipgrepMock).not.toHaveBeenCalled();
-        expect(machineFilesystemListDirectoryMock).not.toHaveBeenCalled();
     });
 
     it('clears the index for the workspace a session sits in, and never every workspace', async () => {
