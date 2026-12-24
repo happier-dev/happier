@@ -1,3 +1,4 @@
+import type { RegistryItemSummaryV1 } from '@happier-dev/protocol/registries';
 import type { HostCatalogMark } from '@/components/ui/media/HappierBrandMark';
 import type {
   ThemeMiniatureData,
@@ -17,6 +18,7 @@ export type StoreThemeCardView = Readonly<{
   name: string;
   /** Publisher, then source ("mira.sato · Happier catalog"); ellipsized on the card, whole in the listing. */
   byline: string;
+  publisher?: RegistryItemSummaryV1['publisher'];
   /** Which modes it covers and whether it reshapes, e.g. "Light and dark · Reshapes layout". */
   summary: string;
   /** The faces' miniatures when known without opening (catalog, plugin); empty for Open VSX until opened. */
@@ -53,6 +55,7 @@ export type StoreThemeListingViewProps = Readonly<{
   kicker: string;
   /** Publisher, source, version and review, said once: "mira.sato · Happier catalog · 2.1.0 · Reviewed". */
   meta: string;
+  publisher?: RegistryItemSummaryV1['publisher'];
   description: string | null;
   faces: readonly StoreThemeListingFace[] | null;
   facesState: 'loading' | 'ready' | 'error';

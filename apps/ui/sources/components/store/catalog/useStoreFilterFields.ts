@@ -35,6 +35,7 @@ export function useStoreFilterFields(curation: RegistryCuration['curation'], pre
                 return contribution ? localize(contribution.pluginId, contribution.definition.title) : value;
             } },
             source,
+            verified: { label: t('capabilities.store.community.listing.verified'), icon: 'shield' as const, valueLabel: () => t('capabilities.store.community.listing.verified') },
             category: { label: t('capabilities.store.search.category'), icon: 'tag' as const, valueLabel: value => categories.get(value) ?? value },
             job: { label: t('capabilities.store.discover.jobsTitle'), icon: 'task' as const, valueLabel: value => jobs.get(value) ?? value },
         };

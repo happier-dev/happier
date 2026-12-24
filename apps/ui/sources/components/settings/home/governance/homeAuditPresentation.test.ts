@@ -127,3 +127,17 @@ describe('compute settings activity', () => {
         expect(presentHomeAuditEvent(event)).toMatchObject({ area: 'homeGovernance.compute.title', changes: [] });
     });
 });
+
+describe('Community listing activity', () => {
+    it.each([
+        ['community_index.listing.verification.granted', 'communityListingVerified'],
+        ['community_index.listing.verification.revoked', 'communityListingVerificationRevoked'],
+    ] as const)('says what %s did and why', (action, verb) => {
+        const event = HomeAdministrationEventV1Schema.parse({ ...base, action, summary: { slug: 'icons', reason: 'Reviewed source' } });
+        expect(presentHomeAuditEvent(event)).toMatchObject({
+            verb: `homeGovernance.activity.${verb}`,
+            area: 'homeGovernance.activity.areaCommunityIndex',
+            changes: [{ label: 'homeGovernance.activity.fieldReason', to: 'Reviewed source' }],
+        });
+    });
+});

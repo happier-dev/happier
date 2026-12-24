@@ -1534,6 +1534,8 @@ export const pl = {
     operator_community_index_reports_list: "Wyświetl zgłoszenia z Indeksu społeczności",
     operator_community_index_listing_restrict: "Ogranicz dostęp do wpisu w Sklepie",
     operator_community_index_listing_restore: "Przywróć wpis w Sklepie",
+    operator_community_index_listing_verification_grant: "Zweryfikuj wpis w Sklepie",
+    operator_community_index_listing_verification_revoke: "Cofnij weryfikację wpisu w Sklepie",
     operator_community_index_listing_purge: "Usuń trwale wpis ze Sklepu",
     operator_community_index_report_dismiss: "Odrzuć zgłoszenie z Indeksu społeczności",
     account_username_check: "Sprawdź swoją nazwę użytkownika",

@@ -1534,6 +1534,8 @@ export const ja = {
     operator_community_index_reports_list: "コミュニティインデックスの報告を一覧表示",
     operator_community_index_listing_restrict: "ストア掲載項目を制限",
     operator_community_index_listing_restore: "ストア掲載項目の制限を解除",
+    operator_community_index_listing_verification_grant: "ストア掲載項目を認証",
+    operator_community_index_listing_verification_revoke: "ストア掲載項目の認証を取り消す",
     operator_community_index_listing_purge: "ストア掲載項目を完全に削除",
     operator_community_index_report_dismiss: "コミュニティインデックスの報告を却下",
     account_username_check: "自分のユーザー名を確認",

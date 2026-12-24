@@ -1534,6 +1534,8 @@ export const zhHant = {
     operator_community_index_reports_list: "列出社群索引的檢舉",
     operator_community_index_listing_restrict: "限制 Store 項目",
     operator_community_index_listing_restore: "還原 Store 項目",
+    operator_community_index_listing_verification_grant: "認證 Store 項目",
+    operator_community_index_listing_verification_revoke: "撤銷 Store 項目的認證",
     operator_community_index_listing_purge: "永久移除 Store 項目",
     operator_community_index_report_dismiss: "駁回社群索引的檢舉",
     account_username_check: "檢查你的使用者名稱",

@@ -7,9 +7,10 @@ import { defineSettingsCollectionAdapter, type SettingsCollectionFilter,
 import type { RegistryCuration } from '@/registries/useRegistrySuggestions';
 import { storeKinds, type StoreKind } from './storeKinds';
 import { storeEditorialGroupKey } from './storeEditorialIdentity';
+import { isStorePublisherVerified } from './storeCommunityFacts';
 export { storeEditorialGroupKey } from './storeEditorialIdentity';
 
-export const storeColumnAdapter = defineSettingsCollectionAdapter(['kind', 'source', 'category', 'job']);
+export const storeColumnAdapter = defineSettingsCollectionAdapter(['kind', 'source', 'category', 'job', 'verified']);
 export type StoreColumnField = typeof storeColumnAdapter.fields[number];
 export type StoreSearchRow = { [Kind in StoreKind]: Readonly<{
     key: string; kind: Kind; summary: ReturnType<(typeof storeKinds)[Kind]['summary']>;
@@ -79,7 +80,7 @@ export function storeRowFacts(rows: readonly StoreSearchRow[], curation: Registr
             : row.kind === 'app' ? row.summary.ref.appMetadata?.category?.split(',').map(category => category.trim()).filter(Boolean) ?? []
             : [];
         return { key: row.key, title: row.summary.title, context: row.summary.description ?? null, status: null,
-            fields: { kind: [row.kind], source: row.kind === 'theme' && row.summary.ref.kind === 'pluginTheme' ? [row.summary.ref.pluginId]
+            fields: { verified: row.kind !== 'plugin' && 'publisher' in row.summary.ref && isStorePublisherVerified(row.summary.ref.publisher) ? ['verified'] : [], kind: [row.kind], source: row.kind === 'theme' && row.summary.ref.kind === 'pluginTheme' ? [row.summary.ref.pluginId]
                 : ref?.type === 'registryItem' ? [ref.sourceId] : null,
                 category: complete || nativeCategories.length ? [...nativeCategories, ...editorial.flatMap(item => item.category)] : null,
                 job: complete ? editorial.flatMap(item => item.job) : null } };

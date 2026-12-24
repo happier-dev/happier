@@ -1534,6 +1534,8 @@ export const ru = {
     operator_community_index_reports_list: "Показать жалобы в каталоге сообщества",
     operator_community_index_listing_restrict: "Ограничить позицию в Магазине",
     operator_community_index_listing_restore: "Восстановить позицию в Магазине",
+    operator_community_index_listing_verification_grant: "Подтвердить проверку позиции в Магазине",
+    operator_community_index_listing_verification_revoke: "Отозвать проверку позиции в Магазине",
     operator_community_index_listing_purge: "Безвозвратно удалить позицию в Магазине",
     operator_community_index_report_dismiss: "Отклонить жалобу в каталоге сообщества",
     account_username_check: "Проверить своё имя пользователя",

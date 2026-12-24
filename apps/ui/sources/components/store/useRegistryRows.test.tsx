@@ -239,7 +239,7 @@ it("states a Community listing's creator, verification and adoption counts on it
         publisher: { name: 'Jonas Lind' } };
     const hook = await renderHook(() => useRegistryRows({ items: [listing, plain, item('bare')], curation }, () => {}, sourceTitle));
     const [card, unverified, bare] = hook.getCurrent().rows;
-    expect(card?.facts?.extra).toEqual(['Ana Ruiz', 'Verified', '4.6k uses', '820 followers', '1.3k likes']);
+    expect(card?.facts?.extra).toEqual(['Ana Ruiz', '4.6k uses', '820 followers', '1.3k likes']);
     // Nothing is invented: no seal for an unverified creator, no counts the index did not send.
     expect(unverified?.facts?.extra).toEqual(['Jonas Lind']);
     expect(bare?.facts).toBeUndefined();

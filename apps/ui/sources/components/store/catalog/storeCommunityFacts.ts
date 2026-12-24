@@ -3,9 +3,18 @@ import { formatHappierCapabilityCount } from '@happier-dev/plugin-ui/presentatio
 
 import { t } from '@/text';
 
+/** The registry has already decided this fact; consumers only choose its positive presentation. */
+export function isStorePublisherVerified(publisher: RegistryItemSummaryV1['publisher']): boolean {
+  return publisher?.verification !== undefined;
+}
+
+export function storeVerificationLabel(publisher: RegistryItemSummaryV1['publisher']): string | null {
+  return isStorePublisherVerified(publisher) ? t('capabilities.store.community.listing.verified') : null;
+}
+
 /**
  * A Community listing's creator and the index's adoption counts, in the words Store cards and listing headers share:
- * the creator's name, Verified when the index verified them, then uses, followers and likes. Only facts the index sent
+ * the creator's name, then uses, followers and likes. Verification is painted by StoreVerifiedBadge. Only facts the index sent
  * are stated (lab sharing-store-client-review-1205, store-catalog / store-detail).
  */
 export function storeCommunityFacts(
@@ -20,14 +29,7 @@ export function storeCommunityFacts(
   });
   const { publisher, adoption } = summary;
   return {
-    creator: publisher
-      ? [
-          publisher.name,
-          ...(publisher.verification
-            ? [t('capabilities.store.community.listing.verified')]
-            : []),
-        ]
-      : [],
+    creator: publisher ? [publisher.name] : [],
     counts: adoption
       ? [
           t('capabilities.store.community.listing.uses', shown(adoption.uses)),

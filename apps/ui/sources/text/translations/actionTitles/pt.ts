@@ -1534,6 +1534,8 @@ export const pt = {
     operator_community_index_reports_list: "Listar denúncias do Índice da Comunidade",
     operator_community_index_listing_restrict: "Restringir listagem na Store",
     operator_community_index_listing_restore: "Restaurar listagem na Store",
+    operator_community_index_listing_verification_grant: "Verificar listagem na Store",
+    operator_community_index_listing_verification_revoke: "Revogar verificação de listagem na Store",
     operator_community_index_listing_purge: "Excluir definitivamente listagem da Store",
     operator_community_index_report_dismiss: "Dispensar denúncia do Índice da Comunidade",
     account_username_check: "Verificar seu nome de usuário",

@@ -1534,6 +1534,8 @@ export const it = {
     operator_community_index_reports_list: "Elenca le segnalazioni dell’indice della community",
     operator_community_index_listing_restrict: "Limita una scheda dello Store",
     operator_community_index_listing_restore: "Ripristina una scheda dello Store",
+    operator_community_index_listing_verification_grant: "Verifica una scheda dello Store",
+    operator_community_index_listing_verification_revoke: "Revoca la verifica di una scheda dello Store",
     operator_community_index_listing_purge: "Elimina definitivamente una scheda dallo Store",
     operator_community_index_report_dismiss: "Archivia una segnalazione dell’indice della community",
     account_username_check: "Controlla il tuo nome utente",

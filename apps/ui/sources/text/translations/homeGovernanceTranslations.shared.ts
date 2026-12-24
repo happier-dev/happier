@@ -1518,6 +1518,8 @@ export const en = {
         communityListingRestricted: ({ slug }: { slug: string }) => `restricted ${slug}`,
         communityListingPurged: ({ slug }: { slug: string }) => `permanently purged ${slug}`,
         communityListingRestored: ({ slug }: { slug: string }) => `restored ${slug}`,
+        communityListingVerified: ({ slug }: { slug: string }) => `verified ${slug}`,
+        communityListingVerificationRevoked: ({ slug }: { slug: string }) => `revoked verification of ${slug}`,
         communityReportDismissed: ({ slug }: { slug: string }) => `dismissed a report on ${slug}`,
         areaCommunityIndex: 'Community Index',
         fieldReason: 'Reason',
@@ -1686,6 +1688,14 @@ export const en = {
     },
     /** The Community index queue in the Home console: reports, notices, appeals and their decisions. */
     communityReports: {
+        verificationTitle: 'Listing verification',
+        verificationDescription: 'Grant or revoke the Verified badge for a Community listing. No report is needed.',
+        verificationGrant: 'Grant verification',
+        verificationRevoke: 'Revoke verification',
+        verificationListingTitle: 'Which listing?',
+        verificationListingBody: 'Enter the Community listing slug.',
+        verificationReason: 'Why are you changing verification? This reason is kept in Activity.',
+
         unavailableTitle: "Community reports are unavailable on this Home",
         title: "Community reports",
         description: "Reports, copyright notices and appeals about listings in this Home’s Community index.",

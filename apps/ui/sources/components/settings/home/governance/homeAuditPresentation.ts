@@ -317,12 +317,18 @@ function describe(event: HomeAdministrationEventV1, viewer: string | null, names
             };
         case 'community_index.listing.restricted':
         case 'community_index.listing.restored':
+        case 'community_index.listing.verification.granted':
+        case 'community_index.listing.verification.revoked':
         case 'community_index.report.dismissed':
             return {
                 verb: event.action === 'community_index.listing.restricted'
                     ? t('homeGovernance.activity.communityListingRestricted', { slug: event.summary.slug })
                     : event.action === 'community_index.listing.restored'
                         ? t('homeGovernance.activity.communityListingRestored', { slug: event.summary.slug })
+                        : event.action === 'community_index.listing.verification.granted'
+                        ? t('homeGovernance.activity.communityListingVerified', { slug: event.summary.slug })
+                        : event.action === 'community_index.listing.verification.revoked'
+                        ? t('homeGovernance.activity.communityListingVerificationRevoked', { slug: event.summary.slug })
                         : t('homeGovernance.activity.communityReportDismissed', { slug: event.summary.slug }),
                 area: t('homeGovernance.activity.areaCommunityIndex'),
                 changes: [{ label: t('homeGovernance.activity.fieldReason'),

@@ -10181,6 +10181,8 @@ const es: typeof en = {
         communityListingPurged: ({ slug }: { slug: string }) => `eliminó definitivamente ${slug}`,
         communityListingRestricted: ({ slug }: { slug: string }) => `restringió ${slug}`,
         communityListingRestored: ({ slug }: { slug: string }) => `restauró ${slug}`,
+        communityListingVerified: ({ slug }: { slug: string }) => `verificó ${slug}`,
+        communityListingVerificationRevoked: ({ slug }: { slug: string }) => `retiró la verificación de ${slug}`,
         communityReportDismissed: ({ slug }: { slug: string }) => `descartó un informe sobre ${slug}`,
         areaCommunityIndex: 'Índice de la comunidad',
         fieldReason: 'Motivo',
@@ -10353,6 +10355,13 @@ const es: typeof en = {
     },
     /** The Community index queue in the Home console: reports, notices, appeals and their decisions. */
     communityReports: {
+        verificationTitle: "Verificación de fichas",
+        verificationDescription: "Concede o retira la insignia Verificado de una ficha de Community. No hace falta ninguna denuncia.",
+        verificationGrant: "Conceder verificación",
+        verificationRevoke: "Retirar verificación",
+        verificationListingTitle: "¿Qué ficha?",
+        verificationListingBody: "Introduce el identificador (slug) de la ficha de Community.",
+        verificationReason: "¿Por qué cambias la verificación? El motivo se conserva en Actividad.",
         unavailableTitle: "Las denuncias de Community no están disponibles en este Home",
         title: "Denuncias de Community",
         description: "Denuncias, avisos de derechos de autor y apelaciones sobre fichas del índice Community de este Home.",

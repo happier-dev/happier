@@ -20,6 +20,34 @@ withdrawn listing or an unknown key returns the unavailable response. Account
 erasure removes listing gallery bytes, including when published Asset Pack
 versions are retained for use in messages.
 
+## Community listing verification (0.3 development)
+
+This contract is development source only until landed and validated; it does not
+claim released availability. `CommunityIndexListing.verified` owns the
+listing-scoped operator grant. `moderateCommunityIndex` authorizes
+`manage_community_index` through Home governance in the mutation transaction,
+records the reason in Home audit, and publishes the existing Community Index
+event. The Actions are
+`operator.community_index.listing.verification.grant` and
+`operator.community_index.listing.verification.revoke`, both with `{ slug, reason }`.
+The CLI path is `happier operator community-index listing verification grant|revoke`.
+These are Account-automation Actions, including admitted agent callers; they do
+not borrow the installed Account's operator authority. Native operator routes
+require present-user identity. Nonoperators retain `home_governance_forbidden`;
+scoped credentials on the native route retain `present_user_required`.
+
+The public read owner projects a true grant as
+`summary.publisher.verification: 'happier-reviewed'`; false or revoked grants
+omit that field. `publish.ts` clears the grant when the publisher adds a new
+version or changes the publisher name; an identical re-publish and other
+metadata edits keep it. Catalog and listing-detail consumers preserve that projection.
+The Website's `verifiedLabel` presents it as **Verified** with the existing check
+icon. An absent fact produces no badge or negative verification row. Publisher
+name and linked public profiles do not establish verification, and a listing's
+grant does not apply to other listings by its publisher. GitHub-account, domain
+and registry checks remain separate source facts; this grant introduces no
+account-level trust state.
+
 ## Source authority
 
 The Account's existing prompt-library `registry-sources` entity row owns user

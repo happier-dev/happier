@@ -6243,6 +6243,7 @@ model CommunityIndexListing {
     category            String?
     license             String
     status              String    @default("live")
+    verified            Boolean   @default(false)
     restrictionReason   String?
     restrictedBy        String?
     restrictedAt        DateTime?

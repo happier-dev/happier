@@ -3,7 +3,7 @@ import { createStore, useStore } from 'zustand';
 import type { MarketplaceCatalogReferenceV1 } from '@happier-dev/protocol/marketplace';
 import type { RegistryCatalogItemSummary } from '@/registries/registryBrandMark';
 
-type Identity = Pick<RegistryCatalogItemSummary, 'kind' | 'sourceId' | 'itemId' | 'version' | 'title' | 'brandMark'>;
+type Identity = Pick<RegistryCatalogItemSummary, 'kind' | 'sourceId' | 'itemId' | 'version' | 'title' | 'brandMark' | 'publisher'>;
 const identityKey = (item: Pick<Identity, 'kind' | 'sourceId' | 'itemId'>) =>
     JSON.stringify([item.kind, item.sourceId, item.itemId]);
 type IdentityIndex = ReadonlyMap<string, Identity>;

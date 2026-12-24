@@ -20,7 +20,7 @@ export const versionSummaryFields = {
 export const publishedVersionWhere = { byteSize: { gt: 0 } } satisfies Prisma.CommunityIndexVersionWhereInput;
 export const versionOrder = [{ createdAt: 'desc' }, { id: 'desc' }] satisfies Prisma.CommunityIndexVersionOrderByWithRelationInput[];
 export const listingFields = {
-    slug: true, kind: true, title: true, summary: true, publisherByline: true, publisherAccountId: true, license: true, updatedAt: true,
+    slug: true, kind: true, title: true, summary: true, publisherByline: true, publisherAccountId: true, license: true, updatedAt: true, verified: true,
     publisher: { select: { _count: { select: { communityIndexFollowers: true } } } },
     _count: { select: { uses: true, likes: true } },
 } satisfies Prisma.CommunityIndexListingSelect;
@@ -41,6 +41,7 @@ export function summaryForVersion(
         publisher: {
             name: listing.publisherByline,
             ...(listing.publisherAccountId ? { accountId: listing.publisherAccountId } : {}),
+            ...(listing.verified ? { verification: 'happier-reviewed' as const } : {}),
         },
         license: listing.license,
         updatedAt: listing.updatedAt.getTime(),

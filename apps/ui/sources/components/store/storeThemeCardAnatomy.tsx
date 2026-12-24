@@ -1,3 +1,5 @@
+import { storeVerificationLabel } from './catalog/storeCommunityFacts';
+import { StoreVerifiedBadge } from './catalog/StoreVerifiedBadge';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
@@ -31,7 +33,7 @@ export const STORE_THEME_CARD_MIN_WIDTH = THEME_MINIATURE_CARD_MIN_WIDTH * 1.5;
  * Store → Themes cards (lab C1): the shared Collection grid's preview card. The preview band is the theme
  * itself, both faces side by side when it has two. Missing colours are acquired near the viewport;
  * the registry mark keeps the same space while pending or unavailable. Under it: the name, then publisher ·
- * source, then modes · reshape. No ratings, counts or badges.
+ * source, then modes · reshape. Verification uses the public publisher fact.
  */
 export function useStoreThemeCardAnatomy(): CollectionAnatomy<StoreThemeCardView> {
     const phone = useDeviceType() === 'phone';
@@ -39,12 +41,13 @@ export function useStoreThemeCardAnatomy(): CollectionAnatomy<StoreThemeCardView
         glyph: () => null,
         title: (card) => card.name,
         where: (card) => card.byline,
+      titleMeta: card => <StoreVerifiedBadge publisher={card.publisher} testID={`store.verified.${card.key}`} />,
         reason: (card) => <StoreThemeCardFoot summary={card.summary} listing={card.listing} />,
         preview: (card) => <StoreThemeCardPreview faces={card.faces} mark={card.mark}
             sourceId={card.listing?.sourceId} itemId={card.listing?.itemId} version={card.listing?.version} />,
         // The preview is a window: it keeps its proportions at every card width (lab C1 1.6:1, phones 1.1:1).
         previewAspectRatio: phone ? STORE_THEME_PREVIEW_ASPECT_PHONE : STORE_THEME_PREVIEW_ASPECT,
-        accessibilityLabel: (card) => [card.name, card.byline, card.summary].filter(Boolean).join(', '),
+        accessibilityLabel: (card) => [card.name, card.byline, storeVerificationLabel(card.publisher), card.summary].filter(Boolean).join(', '),
         testID: (card) => `store.theme.card:${card.key}`,
         columnTitles: { title: t('themeStore.columnName'), where: t('themeStore.columnSource'), reason: t('themeStore.columnModes') },
     }), [phone]);

@@ -32,6 +32,7 @@ const modalState = vi.hoisted(() => ({
   alerts: [] as Array<{ title: string; body: string }>,
   /** What the operator types into the reason prompt; `null` cancels it. */
   promptResult: 'Copies the claimed template' as string | null,
+  promptResults: [] as Array<string | null>,
   prompts: [] as Array<{ title: string; body: string | undefined }>,
 }));
 const routerPush = vi.hoisted(() => vi.fn());
@@ -58,7 +59,7 @@ installSettingsViewCommonModuleMocks({
         },
         prompt: async (title: string, body?: string) => {
           modalState.prompts.push({ title, body });
-          return modalState.promptResult;
+          return modalState.promptResults.length ? (modalState.promptResults.shift() ?? null) : modalState.promptResult;
         },
       },
     }).module,
@@ -228,6 +229,7 @@ beforeEach(async () => {
   await harness.reset();
   modalState.alerts = [];
   modalState.prompts = [];
+  modalState.promptResults = [];
   modalState.promptResult = 'Copies the claimed template';
   routerPush.mockReset();
   retirePresentationNotice();
@@ -318,6 +320,29 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
         'home-community-reports-empty',
       );
     });
+  });
+
+  it.each(['grant', 'revoke'] as const)('can %s verification without an open report through the exact Home Action', async operation => {
+    const home = await addHome();
+    const path = `/v1/community-index/operator/listings/independent-kit/verification/${operation}`;
+    harness.answer(home, `GET ${REPORTS_PATH}`, { body: { reports: [] } });
+    harness.answer(home, path, { body: { ok: true } });
+    modalState.promptResults = ['independent-kit', 'Publisher checked by operator'];
+    resetHomeGovernanceEngineForTests();
+    const screen = await renderScreen(reportsPage(home));
+    await waitForHomeGovernance(() => expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('home-community-reports-empty'));
+    await screen.pressByTestIdAsync(`home-community-verification-${operation}`);
+    await waitForHomeGovernance(() => expect(harness.requestsFor(path)).toHaveLength(1));
+    expect(harness.requestsFor(path)[0]?.serverId).toBe(home);
+    expect(harness.requestsFor(path)[0]?.input).toEqual({ reason: 'Publisher checked by operator' });
+  });
+
+  it('does not send a verification change when its audited reason is cancelled', async () => {
+    const home = await addHome();
+    const screen = await renderReports(home);
+    modalState.promptResults = ['independent-kit', null];
+    await screen.pressByTestIdAsync('home-community-verification-grant');
+    expect(harness.requestsFor('/v1/community-index/operator/listings/independent-kit/verification/grant')).toHaveLength(0);
   });
 
   it('opens the exact report selected by a source-addressed Inbox route', async () => {

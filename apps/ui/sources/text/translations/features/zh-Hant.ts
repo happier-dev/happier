@@ -10203,6 +10203,8 @@ const zhHant: typeof en = {
         communityListingPurged: ({ slug }: { slug: string }) => `永久移除了 ${slug}`,
         communityListingRestricted: ({ slug }: { slug: string }) => `限制了 ${slug}`,
         communityListingRestored: ({ slug }: { slug: string }) => `恢復了 ${slug}`,
+        communityListingVerified: ({ slug }: { slug: string }) => `認證了 ${slug}`,
+        communityListingVerificationRevoked: ({ slug }: { slug: string }) => `撤銷了 ${slug} 的認證`,
         communityReportDismissed: ({ slug }: { slug: string }) => `駁回了對 ${slug} 的檢舉`,
         areaCommunityIndex: '社群索引',
         fieldReason: '原因',
@@ -10375,6 +10377,13 @@ const zhHant: typeof en = {
     },
     /** The Community index queue in the Home console: reports, notices, appeals and their decisions. */
     communityReports: {
+        verificationTitle: "項目認證",
+        verificationDescription: "授予或撤銷 Community 項目的「已認證」徽章，不需要檢舉。",
+        verificationGrant: "授予認證",
+        verificationRevoke: "撤銷認證",
+        verificationListingTitle: "哪個項目？",
+        verificationListingBody: "輸入 Community 項目的 slug。",
+        verificationReason: "為什麼要變更認證？此原因會保留在活動記錄中。",
         unavailableTitle: "此 Home 不提供 Community 檢舉",
         title: "Community 檢舉",
         description: "關於此 Home 的 Community 索引中項目的檢舉、著作權通知和申訴。",

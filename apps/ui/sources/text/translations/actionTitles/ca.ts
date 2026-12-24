@@ -1534,6 +1534,8 @@ export const ca = {
     operator_community_index_reports_list: "Llista les denúncies de l’índex de la comunitat",
     operator_community_index_listing_restrict: "Restringeix una fitxa de la Botiga",
     operator_community_index_listing_restore: "Restaura una fitxa de la Botiga",
+    operator_community_index_listing_verification_grant: "Verifica una fitxa de la Botiga",
+    operator_community_index_listing_verification_revoke: "Retira la verificació d’una fitxa de la Botiga",
     operator_community_index_listing_purge: "Suprimeix definitivament una fitxa de la Botiga",
     operator_community_index_report_dismiss: "Descarta una denúncia de l’índex de la comunitat",
     account_username_check: "Comprova el teu nom d’usuari",

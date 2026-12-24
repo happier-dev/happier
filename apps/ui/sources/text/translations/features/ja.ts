@@ -10243,6 +10243,8 @@ const ja: typeof en = {
         communityListingPurged: ({ slug }: { slug: string }) => `が ${slug} を完全に削除しました`,
         communityListingRestricted: ({ slug }: { slug: string }) => `が ${slug} を制限しました`,
         communityListingRestored: ({ slug }: { slug: string }) => `が ${slug} を復元しました`,
+        communityListingVerified: ({ slug }: { slug: string }) => `が ${slug} を認証しました`,
+        communityListingVerificationRevoked: ({ slug }: { slug: string }) => `が ${slug} の認証を取り消しました`,
         communityReportDismissed: ({ slug }: { slug: string }) => `が ${slug} への報告を却下しました`,
         areaCommunityIndex: 'コミュニティインデックス',
         fieldReason: '理由',
@@ -10415,6 +10417,13 @@ const ja: typeof en = {
     },
     /** The Community index queue in the Home console: reports, notices, appeals and their decisions. */
     communityReports: {
+        verificationTitle: "掲載の認証",
+        verificationDescription: "Community の掲載に「認証済み」バッジを付与または取り消します。報告は必要ありません。",
+        verificationGrant: "認証を付与",
+        verificationRevoke: "認証を取り消す",
+        verificationListingTitle: "どの掲載ですか？",
+        verificationListingBody: "Community の掲載のスラッグを入力してください。",
+        verificationReason: "認証を変更する理由は何ですか？理由はアクティビティに残ります。",
         unavailableTitle: "この Home では Community の報告を利用できません",
         title: "Community の報告",
         description: "この Home の Community インデックスにある掲載への報告、著作権通知、異議申し立て。",

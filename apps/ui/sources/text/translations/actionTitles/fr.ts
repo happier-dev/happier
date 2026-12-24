@@ -1534,6 +1534,8 @@ export const fr = {
     operator_community_index_reports_list: "Lister les signalements de la Boutique de la communauté",
     operator_community_index_listing_restrict: "Restreindre une fiche de la Boutique",
     operator_community_index_listing_restore: "Restaurer une fiche de la Boutique",
+    operator_community_index_listing_verification_grant: "Vérifier une fiche de la Boutique",
+    operator_community_index_listing_verification_revoke: "Retirer la vérification d’une fiche de la Boutique",
     operator_community_index_listing_purge: "Supprimer définitivement une fiche de la Boutique",
     operator_community_index_report_dismiss: "Classer un signalement de la Boutique de la communauté",
     account_username_check: "Vérifier ton nom d’utilisateur",

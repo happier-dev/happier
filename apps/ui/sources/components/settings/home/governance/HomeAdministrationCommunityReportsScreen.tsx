@@ -1,3 +1,4 @@
+import { CommunityListingVerificationControls } from './CommunityListingVerificationControls';
 import * as React from 'react';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 
@@ -43,7 +44,7 @@ import {
 import { requestCommunityRestrictionReason } from './requestCommunityRestrictionReason';
 
 type ReportKind = CommunityIndexReportV1['kind'];
-type DecisionOperation = CommunityIndexModerationDecision['operation'];
+type DecisionOperation = Extract<CommunityIndexModerationDecision['operation'], 'restrict' | 'restore' | 'dismiss' | 'purge'>;
 
 type ReportsRow = Readonly<{ key: string; render: () => React.ReactElement }>;
 
@@ -513,7 +514,7 @@ function CommunityReportsQueue(
           data={rows}
           keyExtractor={(item) => item.key}
           renderItem={renderRow}
-          ListHeaderComponent={<>{props.header}</>}
+          ListHeaderComponent={<>{props.header}<CommunityListingVerificationControls context={context} /></>}
           initialNumToRender={6}
           maxToRenderPerBatch={4}
           windowSize={7}

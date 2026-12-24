@@ -20271,10 +20271,33 @@ withdrawn, unavailable, and avatar-hidden profiles omit the projection or
 avatar respectively.
 
 Readers must accept the unchanged base response when the selector is ignored
-by an earlier 0.3 development Home. No `verified` member is emitted: Community
-Index and Account profiles have no canonical official/verified publisher or
-listing fact. A Store surface may show `Verified` only after that fact has a
-canonical owner.
+by an earlier 0.3 development Home. Creator-profile disclosure carries no
+verification claim. Listing verification is the separate operator-owned fact
+described below.
+
+## Community Index listing verification (unreleased 0.3)
+
+Home operators grant or revoke listing verification through
+`operator.community_index.listing.verification.grant` and
+`operator.community_index.listing.verification.revoke`, each taking `{slug, reason}`.
+The existing moderation owner authorizes `manage_community_index`, audits the
+change, and publishes the existing Community Index governance change. UI, CLI,
+Session agents and MCP consume the same Action rows and approval policy;
+Directory and publisher credentials acquire no operator authority.
+
+Apply the additive `20261224174500_community_index_verification` migration before
+loading the updated Home. Existing listings start unverified. The stored
+listing Boolean is the sole authority: catalog, detail, exact-version and
+Following summaries emit the existing `publisher.verification: 'happier-reviewed'`
+value only while granted. Revocation omits that value and changes conditional
+read ETags. A new version or a changed publisher name clears the grant, because the
+operator reviewed the earlier content and name. Republishing an identical
+version and other metadata edits keep it. Nothing the publisher does grants it.
+
+Matching 0.3 Home, Protocol and generated SDK projections add
+the new Actions and audit kinds together. An earlier Home returns the existing
+unsupported-operation result for those Actions. No new public verification
+enum, credential purpose or Account-profile verification authority is added.
 
 Store publish confirmation reads `GET /v1/community-index/publisher-preview`
 on the selected Index using native Home or scoped publisher authentication.

@@ -10294,6 +10294,8 @@ const it: typeof en = {
         communityListingPurged: ({ slug }: { slug: string }) => `ha eliminato definitivamente ${slug}`,
         communityListingRestricted: ({ slug }: { slug: string }) => `ha limitato ${slug}`,
         communityListingRestored: ({ slug }: { slug: string }) => `ha ripristinato ${slug}`,
+        communityListingVerified: ({ slug }: { slug: string }) => `ha verificato ${slug}`,
+        communityListingVerificationRevoked: ({ slug }: { slug: string }) => `ha revocato la verifica di ${slug}`,
         communityReportDismissed: ({ slug }: { slug: string }) => `ha archiviato una segnalazione su ${slug}`,
         areaCommunityIndex: 'Indice della community',
         fieldReason: 'Motivo',
@@ -10466,6 +10468,13 @@ const it: typeof en = {
     },
     /** The Community index queue in the Home console: reports, notices, appeals and their decisions. */
     communityReports: {
+        verificationTitle: "Verifica delle schede",
+        verificationDescription: "Concedi o revoca il badge Verificato di una scheda Community. Non serve alcuna segnalazione.",
+        verificationGrant: "Concedi verifica",
+        verificationRevoke: "Revoca verifica",
+        verificationListingTitle: "Quale scheda?",
+        verificationListingBody: "Inserisci lo slug della scheda Community.",
+        verificationReason: "Perché modifichi la verifica? Il motivo resta in Attività.",
         unavailableTitle: "Le segnalazioni di Community non sono disponibili su questo Home",
         title: "Segnalazioni Community",
         description: "Segnalazioni, avvisi di copyright e ricorsi sulle schede nell’indice Community di questo Home.",

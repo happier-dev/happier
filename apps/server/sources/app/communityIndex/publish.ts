@@ -234,7 +234,8 @@ export async function addCommunityIndexVersion(accountId: string, slug: string, 
         if (quota) return quotaExceeded(quota);
         await tx.communityIndexListing.update({
             where: { id: listing.id },
-            data: { updatedAt: new Date(), versions: { create: prepared } },
+            // The operator reviewed the previous version; new content needs a new review.
+            data: { updatedAt: new Date(), verified: false, versions: { create: prepared } },
             select: { id: true },
         });
         if (listing.status === 'live') await writeCommunityIndexCatalogRevisionInTx(tx, 'advance');
@@ -253,6 +254,10 @@ export async function updateCommunityIndexListing(accountId: string, slug: strin
         await admitPublisher(tx, accountId);
         if (metadata.publisherByline && !await bylineMatches(tx, accountId, metadata.publisherByline, env)) return bylineChanged;
         const where = { slug, publisherAccountId: accountId };
+        // The mark is shown beside the publisher name the operator reviewed; another name needs a new review.
+        if (metadata.publisherByline) await tx.communityIndexListing.updateMany({
+            where: { ...where, publisherByline: { not: metadata.publisherByline } }, data: { verified: false },
+        });
         if (galleryMedia === undefined && galleryKeys === undefined && cover === undefined) {
             const result = await tx.communityIndexListing.updateMany({ where, data: metadata });
             if (result.count === 0) return notFound;

@@ -38,14 +38,14 @@ export function listCommunityIndexReports(
 
 export type CommunityIndexModerationDecision =
   | Readonly<{
-      operation: 'restrict' | 'restore' | 'purge';
+      operation: 'restrict' | 'restore' | 'purge' | 'verificationGrant' | 'verificationRevoke';
       slug: string;
       reason: string;
       version?: string;
     }>
   | Readonly<{ operation: 'dismiss'; reportId: string; reason: string }>;
 
-/** Restricts or restores a listing, or dismisses one report, with the reason the Home audits. */
+/** Runs a listing or report decision with the reason the Home audits. */
 export async function moderateCommunityIndex(
   params: Readonly<{
     scope: ServerAccountScope;

@@ -83,8 +83,9 @@ export async function readCommunityIndexOperatorReports(actorAccountId: string) 
     });
 }
 
+/** Home governance owns listing moderation and verification, with one audit and change publication per mutation. */
 export async function moderateCommunityIndex(actorAccountId: string, input: Readonly<{
-    operation: ListingOperation; slug: string; reason: string;
+    operation: ListingOperation | 'verificationGrant' | 'verificationRevoke'; slug: string; reason: string;
 } | {
     operation: 'purge'; slug: string; reason: string; version?: string;
 } | {
@@ -122,6 +123,15 @@ export async function moderateCommunityIndex(actorAccountId: string, input: Read
             if (!result.count) return notFound;
             await recordHomeAdministrationEventInTx(tx, {
                 ...audit, detail: { action: 'community_index.report.dismissed', summary: { ...summary, reportId: input.reportId } },
+            });
+        } else if (input.operation === 'verificationGrant' || input.operation === 'verificationRevoke') {
+            const verified = input.operation === 'verificationGrant';
+            const result = await tx.communityIndexListing.updateMany({
+                where: { id: listing.id, verified: !verified }, data: { verified },
+            });
+            if (!result.count) return accepted;
+            await recordHomeAdministrationEventInTx(tx, {
+                ...audit, detail: { action: verified ? 'community_index.listing.verification.granted' : 'community_index.listing.verification.revoked', summary },
             });
         } else if (input.operation === 'purge') {
             if (!await purgeCommunityIndexListingInTx(tx, { listingId: listing.id, version: input.version })) return notFound;

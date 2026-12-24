@@ -4,7 +4,8 @@ import * as React from 'react';
 import { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader';
 import { StoreProjectScopeChip } from './StoreProjectScopeChip';
 import { StoreCatalogChips } from './StoreCatalogChips';
-import { storeCommunityFacts } from './catalog/storeCommunityFacts';
+import { StoreVerifiedBadge } from './catalog/StoreVerifiedBadge';
+import { storeCommunityFacts, storeVerificationLabel } from './catalog/storeCommunityFacts';
 import { storeCuratedRegistryCategories, storeCuratedRegistryItems, storeRegistryCurationIdentity } from './catalog/storeRegistryCuration';
 import { StoreAppDefinitionEntries } from './StoreAppDefinitionEntries';
 import { View } from 'react-native';
@@ -560,6 +561,7 @@ function ThemeDirectory(props: Readonly<{ mostUsed: boolean; list: StoreKindList
     glyph: row => cardAnatomy.glyph(row.card),
     title: row => cardAnatomy.title(row.card),
     where: row => cardAnatomy.where?.(row.card),
+    titleMeta: row => cardAnatomy.titleMeta?.(row.card),
     reason: row => cardAnatomy.reason?.(row.card),
     preview: row => cardAnatomy.preview?.(row.card),
     ...(cardAnatomy.previewAspectRatio ? { previewAspectRatio: cardAnatomy.previewAspectRatio } : {}),
@@ -650,6 +652,7 @@ function PetDirectory(props: Readonly<{ list: StoreKindList<'pet'>; sourceTitle:
     glyph: row => cardAnatomy.glyph(row.card),
     title: row => cardAnatomy.title(row.card),
     where: row => cardAnatomy.where?.(row.card),
+    titleMeta: row => cardAnatomy.titleMeta?.(row.card),
     reason: row => cardAnatomy.reason?.(row.card),
     preview: row => cardAnatomy.preview?.(row.card),
     accessibilityLabel: row => cardAnatomy.accessibilityLabel?.(row.card) ?? row.title,
@@ -1192,31 +1195,34 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
   const descriptionLines = useDeviceType() === 'phone' ? 2 : 1;
   const anatomy = React.useMemo(
     (): CollectionAnatomy<Row> =>
-      buildCapabilityCollectionAnatomy<Row>({
-        title: (row) => row.title,
-        description: (row) => row.description,
-        descriptionLines,
-        mark: (row) => row.mark,
-        facts: (row) => row.facts ?? {},
-        // The + is its own target: it opens the same Add owner the row does, never a second Add.
-        // A row with nothing to add opens its own page: it points onward, as a navigation row does.
-        actionContentEndInset: row => row.addable === false ? 0
-          : registryShelfAddControlEndInset(row.added ? 'added' : 'available'),
-        action: (row) => row.addable === false ? (
-          <Icon name="caret-right" size={ITEM_CHEVRON_SIZE.comfortable} color={onwardColor} />
-        ) : (
-          <RegistryShelfAddControl
-            testID={`store.kind.${props.kind}.row.${row.key}`}
-            state={row.added ? 'added' : 'available'}
-            title={row.title}
-            addLabel={row.addLabel ?? addLabel}
-            addedLabel={t('capabilities.store.added')}
-            failedLabel={t('capabilities.store.retry')}
-            onAdd={row.add ?? row.open}
-          />
-        ),
-        accessibilityLabel: (row) => row.title,
-        testID: (row) => `store.kind.${props.kind}.row.${row.key}`,
+      ({
+        ...buildCapabilityCollectionAnatomy<Row>({
+          title: (row) => row.title,
+          description: (row) => row.description,
+          descriptionLines,
+          mark: (row) => row.mark,
+          facts: (row) => row.facts ?? {},
+          // The + is its own target: it opens the same Add owner the row does, never a second Add.
+          // A row with nothing to add opens its own page: it points onward, as a navigation row does.
+          actionContentEndInset: row => row.addable === false ? 0
+            : registryShelfAddControlEndInset(row.added ? 'added' : 'available'),
+          action: (row) => row.addable === false ? (
+            <Icon name="caret-right" size={ITEM_CHEVRON_SIZE.comfortable} color={onwardColor} />
+          ) : (
+            <RegistryShelfAddControl
+              testID={`store.kind.${props.kind}.row.${row.key}`}
+              state={row.added ? 'added' : 'available'}
+              title={row.title}
+              addLabel={row.addLabel ?? addLabel}
+              addedLabel={t('capabilities.store.added')}
+              failedLabel={t('capabilities.store.retry')}
+              onAdd={row.add ?? row.open}
+            />
+          ),
+          accessibilityLabel: row => [row.title, storeVerificationLabel(row.item?.publisher)].filter(Boolean).join(', '),
+          testID: row => `store.kind.${props.kind}.row.${row.key}`,
+        }),
+        titleMeta: row => <StoreVerifiedBadge publisher={row.item?.publisher} testID={`store.kind.${props.kind}.verified.${row.key}`} />,
       }),
     [addLabel, descriptionLines, onwardColor, props.kind],
   );

@@ -10319,6 +10319,8 @@ const fr: typeof en = {
         communityListingPurged: ({ slug }: { slug: string }) => `a définitivement purgé ${slug}`,
         communityListingRestricted: ({ slug }: { slug: string }) => `a restreint ${slug}`,
         communityListingRestored: ({ slug }: { slug: string }) => `a rétabli ${slug}`,
+        communityListingVerified: ({ slug }: { slug: string }) => `a vérifié ${slug}`,
+        communityListingVerificationRevoked: ({ slug }: { slug: string }) => `a retiré la vérification de ${slug}`,
         communityReportDismissed: ({ slug }: { slug: string }) => `a classé un signalement sur ${slug}`,
         areaCommunityIndex: 'Index de la communauté',
         fieldReason: 'Motif',
@@ -10491,6 +10493,13 @@ const fr: typeof en = {
     },
     /** The Community index queue in the Home console: reports, notices, appeals and their decisions. */
     communityReports: {
+        verificationTitle: "Vérification des fiches",
+        verificationDescription: "Accordez ou retirez le badge Vérifié d’une fiche Community. Aucun signalement n’est nécessaire.",
+        verificationGrant: "Accorder la vérification",
+        verificationRevoke: "Retirer la vérification",
+        verificationListingTitle: "Quelle fiche ?",
+        verificationListingBody: "Saisissez l’identifiant (slug) de la fiche Community.",
+        verificationReason: "Pourquoi modifiez-vous la vérification ? Ce motif est conservé dans l’Activité.",
         unavailableTitle: "Les signalements de Community ne sont pas disponibles sur ce Home",
         title: "Signalements Community",
         description: "Signalements, avis de droit d’auteur et recours concernant les fiches de l’index Community de ce Home.",

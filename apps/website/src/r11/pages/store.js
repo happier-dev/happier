@@ -199,11 +199,12 @@ function highlight(text, q) {
 // A row names its kind when kinds mix (a job), and its source when its kind has several (Coolify or Dokploy, Claude or Cursor).
 function rowHTML(it, { q = '', mixed = false, option = false } = {}) {
   const filtered = state.kind === it.kind && state.source && !state.q.trim();
+  const verified = verifiedLabel(it);
   const tag = mixed ? KIND[it.kind].one : runsOf(it.kind).length > 1 && !filtered ? sourceName(it.sourceId) : '';
   return `<li role="presentation"><a class="row spot" href="#${it.slug}" id="opt-${it.slug}" ${option ? 'role="option" aria-selected="false"' : ''}>
     ${markHTML(it)}
     <span class="row__text">
-      <span class="row__name"><b>${highlight(it.title, q)}</b>${tag ? `<span class="row__kind">${esc(tag)}</span>` : ''}</span>
+      <span class="row__name"><b>${highlight(it.title, q)}</b>${verified ? `<span class="v">${ICON.check}${esc(verified)}</span>` : ''}${tag ? `<span class="row__kind">${esc(tag)}</span>` : ''}</span>
       <span class="row__desc">${highlight(it.description, q)}</span>
     </span>
     <span class="row__go">${ICON.chev}</span></a></li>`;
@@ -227,12 +228,12 @@ function tourHTML(stops) {
       <div class="feature__sky" aria-hidden="true" data-feature-sky="${esc(stops[tourAt].slug)}"></div>
       <div class="feature__body">
         <div class="tour" role="tablist" aria-label="Capabilities">${stops.map((s, n) => `<button class="tour__tab" type="button" role="tab" id="tour-tab-${n}" aria-controls="tour-${n}" aria-selected="${n === tourAt}" tabindex="${n === tourAt ? 0 : -1}" data-tour-tab="${n}">${esc(s.capability)}</button>`).join('')}</div>
-        <div class="tour__stage">${stops.map((s, n) => `<div class="tour__stop" role="tabpanel" id="tour-${n}" aria-labelledby="tour-tab-${n}"${n === tourAt ? ' data-on' : ' inert'}>
+        <div class="tour__stage">${stops.map((s, n) => { const verified = verifiedLabel(s.it); return `<div class="tour__stop" role="tabpanel" id="tour-${n}" aria-labelledby="tour-tab-${n}"${n === tourAt ? ' data-on' : ' inert'}>
           <span class="feature__kicker">${esc(KIND[s.it.kind].one)} · ${esc(sourceName(s.it.sourceId))}</span>
-          <h3 class="feature__name">${esc(s.title || s.it.title)}</h3>
+          <h3 class="feature__name">${esc(s.title || s.it.title)}</h3>${verified ? `<span class="feature__kicker v">${ICON.check}${esc(verified)}</span>` : ''}
           <p class="feature__desc">${esc(s.reason)} <a class="tour__link" href="${esc(s.href)}" aria-label="How ${esc(s.capability)} works">How it works ${ICON.chev}</a></p>
           <div class="feature__actions">${addAction(s.slug)}<a class="btn btn--ghost" href="#${s.slug}">Details</a></div>
-        </div>`).join('')}</div>
+        </div>`; }).join('')}</div>
       </div></div></div></section>`;
 }
 function setTour(n, { focus = false } = {}) {
@@ -642,7 +643,7 @@ const publisherByline = (it, fallback) => {
 // One listing, everywhere it opens: the overlay and the standalone page both render listingBody(), so no fact can live in one and not the other.
 // Order follows the app's listing (DESIGN.md, A listing): identity, one sentence, the kind's one action with its consequence, then what it
 // does or runs, what it needs, versions, source and licence. A fact the source does not state is simply absent or says so. No ratings, no counts.
-const verifiedLabel = (it) => { const v = it.publisher?.verification; return v === 'github-account' ? 'Verified GitHub account' : v === 'domain' ? 'Verified domain' : v === 'happier-reviewed' ? 'Made by Happier' : null; };
+const verifiedLabel = (it) => { const v = it.publisher?.verification; return v === 'github-account' ? 'Verified GitHub account' : v === 'domain' ? 'Verified domain' : v === 'happier-reviewed' ? 'Verified' : null; };
 const nOf = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 function listingStrip(it) {
   const r = it.runs, out = [];
@@ -716,7 +717,7 @@ function listingBody(it, { related = '#page-', lede = null } = {}) {
     ${rel.list.length ? `<section class="lp__related">
       <h2>${rel.byCategory ? `More in ${esc(it.category)}` : `More ${esc(k.label)}`}</h2>
       <p>${rel.byCategory ? `Other ${esc(k.label)} for the same job.` : `Other ${esc(k.label)} from the same registry.`}</p>
-      <div class="rel">${rel.list.map((x) => `<a class="rel__card group" href="${related === '#item-' ? '#' + x.slug : pageHref(x)}">${markHTML(x)}<h3>${esc(x.title)}</h3><p>${esc(x.description)}</p><span class="rel__go">View listing ${ICON.chev}</span></a>`).join('')}</div>
+      <div class="rel">${rel.list.map((x) => { const verified = verifiedLabel(x); return `<a class="rel__card group" href="${related === '#item-' ? '#' + x.slug : pageHref(x)}">${markHTML(x)}<h3>${esc(x.title)}</h3>${verified ? `<span class="v">${ICON.check}${esc(verified)}</span>` : ''}<p>${esc(x.description)}</p><span class="rel__go">View listing ${ICON.chev}</span></a>`; }).join('')}</div>
     </section>` : ''}`;
 }
 function itemHTML(it) {
@@ -1034,8 +1035,7 @@ function relatedOf(it) {
 
 function pageHTML(it) {
   const k = KIND[it.kind];
-  const v = it.publisher?.verification;
-  const verified = v === 'github-account' ? 'Verified GitHub account' : v === 'domain' ? 'Verified domain' : v === 'happier-reviewed' ? 'Made by Happier' : null;
+  const verified = verifiedLabel(it);
   const headline = DATA?.discoveryCopy[it.slug] || firstSentence(it.description) || it.title;
   const { prev, next, i, n } = stepOf(it);
   const src = DATA?.sources[it.sourceId];
@@ -1045,17 +1045,6 @@ function pageHTML(it) {
   const step = (x, dir) => x
     ? `<a class="lp__step lp__step--${dir} card-surface" href="${pageHref(x)}" aria-label="${dir === 'prev' ? 'Previous' : 'Next'}: ${esc(x.title)}" title="${esc(x.title)}">${ICON[dir === 'prev' ? 'left' : 'right']}</a>`
     : `<span class="lp__step lp__step--${dir} card-surface" aria-disabled="true">${ICON[dir === 'prev' ? 'left' : 'right']}</span>`;
-  const na = '<span class="na">Not stated</span>';
-  const meta = [
-    ['Kind', esc(k.one)],
-    ['Category', esc(it.category)],
-    ['Source', src ? linkTo(src.url, src.title) || esc(src.title) : null],
-    ['Publisher', it.publisher?.name ? publisherByline(it, it.publisher.name) : na],
-    ['Verification', verified ? `<span class="v">${ICON.check}${esc(verified)}</span>` : '<span class="na">Not verified by the source</span>'],
-    ['Version', it.version ? esc(it.version.replace(/^v/, '')) : na, !!it.version],
-    ['Licence', it.license ? esc(it.license) : na],
-    ['Updated', fmtDate(it.updatedAt) || na],
-  ];
   const links = [['Website', safeUrl(it.links?.website)], ['Repository', safeUrl(it.links?.repository)], ['Docs', safeUrl(it.links?.docs)]].filter((l) => l[1]);
   return `<nav class="lp__crumb" aria-label="Breadcrumb"><a href="#store">Store</a><span aria-hidden="true">/</span><a href="#${storeKindAnchor(it.kind)}">${esc(k.label)}</a><span aria-hidden="true">/</span><span aria-current="page">${esc(it.title)}</span></nav>
     <header class="lp__hero">

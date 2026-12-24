@@ -137,6 +137,7 @@ export function StoreThemeListingController(props: Readonly<{ listing: Listing;
     const update = () => run('update', THEME_ACTION_IDS.install, { listing: { sourceId, itemId } });
     return props.children({
         name: opened?.listing.summary.title ?? '', kicker: describeStoreThemeModes(faces?.map(face => face.mode) ?? []),
+        publisher: opened?.listing.summary.publisher,
         meta: opened ? [opened.listing.summary.publisher?.name, source?.title,
             opened.listing.pointer.version].filter(Boolean).join(' · ') : '',
         description: opened?.listing.summary.description ?? null,

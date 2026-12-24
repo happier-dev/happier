@@ -10280,6 +10280,8 @@ const pt: typeof en = {
         communityListingPurged: ({ slug }: { slug: string }) => `excluiu definitivamente ${slug}`,
         communityListingRestricted: ({ slug }: { slug: string }) => `restringiu ${slug}`,
         communityListingRestored: ({ slug }: { slug: string }) => `restaurou ${slug}`,
+        communityListingVerified: ({ slug }: { slug: string }) => `verificou ${slug}`,
+        communityListingVerificationRevoked: ({ slug }: { slug: string }) => `revogou a verificação de ${slug}`,
         communityReportDismissed: ({ slug }: { slug: string }) => `dispensou uma denúncia sobre ${slug}`,
         areaCommunityIndex: 'Índice da comunidade',
         fieldReason: 'Motivo',
@@ -10452,6 +10454,13 @@ const pt: typeof en = {
     },
     /** The Community index queue in the Home console: reports, notices, appeals and their decisions. */
     communityReports: {
+        verificationTitle: "Verificação de itens",
+        verificationDescription: "Conceda ou revogue o selo Verificado de um item da Community. Não é necessária nenhuma denúncia.",
+        verificationGrant: "Conceder verificação",
+        verificationRevoke: "Revogar verificação",
+        verificationListingTitle: "Qual item?",
+        verificationListingBody: "Digite o identificador (slug) do item da Community.",
+        verificationReason: "Por que você está alterando a verificação? O motivo fica registrado em Atividade.",
         unavailableTitle: "As denúncias da Community não estão disponíveis neste Home",
         title: "Denúncias da Community",
         description: "Denúncias, avisos de direitos autorais e recursos sobre itens no índice Community deste Home.",

@@ -1,3 +1,4 @@
+import { StoreVerifiedBadge } from './catalog/StoreVerifiedBadge';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -118,6 +119,7 @@ export const StoreThemeListing = React.memo(function StoreThemeListing(
         <Text variant="meta" style={styles.meta}>
           {props.meta}
         </Text>
+          <StoreVerifiedBadge publisher={props.publisher} testID={id('verified')} />
         {/* A phone keeps only the name on its line; the decision moves beneath the identity at full width. */}
         {phone ? primary : null}
       </View>

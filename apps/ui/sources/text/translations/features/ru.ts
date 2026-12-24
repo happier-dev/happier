@@ -10323,6 +10323,8 @@ const ru: typeof en = {
         communityListingPurged: ({ slug }: { slug: string }) => `безвозвратно удалено: ${slug}`,
         communityListingRestricted: ({ slug }: { slug: string }) => `ограничил(а) ${slug}`,
         communityListingRestored: ({ slug }: { slug: string }) => `восстановил(а) ${slug}`,
+        communityListingVerified: ({ slug }: { slug: string }) => `подтвердил(а) проверку ${slug}`,
+        communityListingVerificationRevoked: ({ slug }: { slug: string }) => `отозвал(а) проверку ${slug}`,
         communityReportDismissed: ({ slug }: { slug: string }) => `отклонил(а) жалобу на ${slug}`,
         areaCommunityIndex: 'Индекс сообщества',
         fieldReason: 'Причина',
@@ -10495,6 +10497,13 @@ const ru: typeof en = {
     },
     /** The Community index queue in the Home console: reports, notices, appeals and their decisions. */
     communityReports: {
+        verificationTitle: "Проверка записей",
+        verificationDescription: "Присвойте или отзовите значок «Проверено» у записи Community. Жалоба не требуется.",
+        verificationGrant: "Присвоить значок",
+        verificationRevoke: "Отозвать значок",
+        verificationListingTitle: "Какая запись?",
+        verificationListingBody: "Введите идентификатор (slug) записи Community.",
+        verificationReason: "Почему вы меняете статус проверки? Причина сохранится в разделе «Активность».",
         unavailableTitle: "Жалобы Community недоступны на этом Home",
         title: "Жалобы Community",
         description: "Жалобы, уведомления об авторских правах и апелляции по записям в индексе Community этого Home.",

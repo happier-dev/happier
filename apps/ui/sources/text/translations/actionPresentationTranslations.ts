@@ -1547,6 +1547,8 @@ const en = {
         operator_community_index_reports_list: "List Community Index reports",
         operator_community_index_listing_restrict: "Restrict Store listing",
         operator_community_index_listing_restore: "Restore Store listing",
+        operator_community_index_listing_verification_grant: "Verify Store listing",
+        operator_community_index_listing_verification_revoke: "Revoke Store listing verification",
         operator_community_index_listing_purge: "Purge Store listing",
         operator_community_index_report_dismiss: "Dismiss Community Index report",
         account_username_check: "Check your username",

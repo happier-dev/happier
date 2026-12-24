@@ -1,5 +1,6 @@
 import { DeploymentTemplateMappingCorrection } from '@/components/projects/deployments/DeploymentTemplateMappingCorrection';
 import { formatContentDigestPrefix } from '@/utils/formatContentDigestPrefix';
+import { StoreVerifiedBadge } from './catalog/StoreVerifiedBadge';
 import { useRegistrySourceDescriptor } from '@/registries/useRegistrySourceRevision';
 import { appListingCatalogFacts, appListingHeadlineFacts, appListingImage, appListingProse, curatedListingSentence } from './catalog/storeAppListingFacts';
 import { useRegistryCuration } from '@/registries/useRegistrySuggestions';
@@ -282,6 +283,7 @@ export function StoreAppListingBody(props: Readonly<{ state: StoreAppListingPres
               mark={<StoreItemMark facts={markFacts} size={30} />}
               kicker={kicker}
               title={name}
+              details={<StoreVerifiedBadge publisher={summary.publisher} testID="store.app.verified" />}
               {...(prose.purpose ? { purpose: prose.purpose } : {})}
               facts={{
                 // Who publishes it, where it comes from and its release, on one line; the kind leads the kicker.

@@ -1,3 +1,5 @@
+import type { RegistryItemSummaryV1 } from '@happier-dev/protocol/registries';
+import { StoreVerifiedBadge } from './catalog/StoreVerifiedBadge';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -45,6 +47,7 @@ export type StorePetListingViewProps = Readonly<{
   name: string;
   /** Author · source, said once (decision 8). */
   meta: string;
+  publisher?: RegistryItemSummaryV1['publisher'];
   description: string | null;
   /** The catalog's name, for the outcome lines and Report. */
   sourceTitle: string;
@@ -97,6 +100,7 @@ export const StorePetListing = React.memo(function StorePetListing(
           <Text variant="meta" style={styles.meta}>
             {props.meta}
           </Text>
+          <StoreVerifiedBadge publisher={props.publisher} testID={id('verified')} />
         </View>
 
         {props.art && version ? (

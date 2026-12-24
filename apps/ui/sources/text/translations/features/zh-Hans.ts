@@ -10183,6 +10183,8 @@ const zhHans: typeof en = {
         communityListingPurged: ({ slug }: { slug: string }) => `彻底删除了 ${slug}`,
         communityListingRestricted: ({ slug }: { slug: string }) => `限制了 ${slug}`,
         communityListingRestored: ({ slug }: { slug: string }) => `恢复了 ${slug}`,
+        communityListingVerified: ({ slug }: { slug: string }) => `认证了 ${slug}`,
+        communityListingVerificationRevoked: ({ slug }: { slug: string }) => `撤销了 ${slug} 的认证`,
         communityReportDismissed: ({ slug }: { slug: string }) => `驳回了对 ${slug} 的举报`,
         areaCommunityIndex: '社区索引',
         fieldReason: '原因',
@@ -10355,6 +10357,13 @@ const zhHans: typeof en = {
     },
     /** The Community index queue in the Home console: reports, notices, appeals and their decisions. */
     communityReports: {
+        verificationTitle: "条目认证",
+        verificationDescription: "授予或撤销 Community 条目的“已认证”徽章，无需举报。",
+        verificationGrant: "授予认证",
+        verificationRevoke: "撤销认证",
+        verificationListingTitle: "哪个条目？",
+        verificationListingBody: "输入 Community 条目的 slug。",
+        verificationReason: "为什么更改认证？此原因会保留在活动记录中。",
         unavailableTitle: "此 Home 不提供 Community 举报",
         title: "Community 举报",
         description: "关于此 Home 的 Community 索引中条目的举报、版权通知和申诉。",

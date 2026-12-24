@@ -10286,6 +10286,8 @@ const ca: typeof en = {
         communityListingPurged: ({ slug }: { slug: string }) => `ha purgat permanentment ${slug}`,
         communityListingRestricted: ({ slug }: { slug: string }) => `ha restringit ${slug}`,
         communityListingRestored: ({ slug }: { slug: string }) => `ha restaurat ${slug}`,
+        communityListingVerified: ({ slug }: { slug: string }) => `ha verificat ${slug}`,
+        communityListingVerificationRevoked: ({ slug }: { slug: string }) => `ha retirat la verificació de ${slug}`,
         communityReportDismissed: ({ slug }: { slug: string }) => `ha descartat una denúncia sobre ${slug}`,
         areaCommunityIndex: 'Índex de la comunitat',
         fieldReason: 'Motiu',
@@ -10458,6 +10460,13 @@ const ca: typeof en = {
     },
     /** The Community index queue in the Home console: reports, notices, appeals and their decisions. */
     communityReports: {
+        verificationTitle: "Verificació de fitxes",
+        verificationDescription: "Concedeix o retira la insígnia Verificat d’una fitxa de Community. No cal cap denúncia.",
+        verificationGrant: "Concedeix la verificació",
+        verificationRevoke: "Retira la verificació",
+        verificationListingTitle: "Quina fitxa?",
+        verificationListingBody: "Introdueix l’identificador (slug) de la fitxa de Community.",
+        verificationReason: "Per què canvies la verificació? El motiu es conserva a l’Activitat.",
         unavailableTitle: "Els informes de Community no estan disponibles en aquest Home",
         title: "Denúncies de Community",
         description: "Denúncies, avisos de drets d’autor i recursos sobre fitxes de l’índex Community d’aquest Home.",

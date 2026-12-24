@@ -10314,6 +10314,8 @@ const pl: typeof en = {
         communityListingPurged: ({ slug }: { slug: string }) => `trwale usunięto ${slug}`,
         communityListingRestricted: ({ slug }: { slug: string }) => `ograniczył(a) ${slug}`,
         communityListingRestored: ({ slug }: { slug: string }) => `przywrócił(a) ${slug}`,
+        communityListingVerified: ({ slug }: { slug: string }) => `zweryfikował(a) ${slug}`,
+        communityListingVerificationRevoked: ({ slug }: { slug: string }) => `cofnął(-ęła) weryfikację ${slug}`,
         communityReportDismissed: ({ slug }: { slug: string }) => `odrzucił(a) zgłoszenie dotyczące ${slug}`,
         areaCommunityIndex: 'Indeks społeczności',
         fieldReason: 'Powód',
@@ -10486,6 +10488,13 @@ const pl: typeof en = {
     },
     /** The Community index queue in the Home console: reports, notices, appeals and their decisions. */
     communityReports: {
+        verificationTitle: "Weryfikacja wpisów",
+        verificationDescription: "Przyznaj lub cofnij odznakę „Zweryfikowano” dla wpisu Community. Zgłoszenie nie jest potrzebne.",
+        verificationGrant: "Przyznaj weryfikację",
+        verificationRevoke: "Cofnij weryfikację",
+        verificationListingTitle: "Który wpis?",
+        verificationListingBody: "Podaj identyfikator (slug) wpisu Community.",
+        verificationReason: "Dlaczego zmieniasz weryfikację? Powód pozostanie w Aktywności.",
         unavailableTitle: "Zgłoszenia Community są niedostępne w tym Home",
         title: "Zgłoszenia Community",
         description: "Zgłoszenia, zawiadomienia o prawach autorskich i odwołania dotyczące wpisów w indeksie Community tego Home.",

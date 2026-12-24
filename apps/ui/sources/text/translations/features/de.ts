@@ -10295,6 +10295,8 @@ const de: typeof en = {
         communityListingPurged: ({ slug }: { slug: string }) => `hat ${slug} endgültig gelöscht`,
         communityListingRestricted: ({ slug }: { slug: string }) => `hat ${slug} eingeschränkt`,
         communityListingRestored: ({ slug }: { slug: string }) => `hat ${slug} wiederhergestellt`,
+        communityListingVerified: ({ slug }: { slug: string }) => `hat ${slug} verifiziert`,
+        communityListingVerificationRevoked: ({ slug }: { slug: string }) => `hat ${slug} die Verifizierung entzogen`,
         communityReportDismissed: ({ slug }: { slug: string }) => `hat eine Meldung zu ${slug} verworfen`,
         areaCommunityIndex: 'Community-Index',
         fieldReason: 'Grund',
@@ -10467,6 +10469,13 @@ const de: typeof en = {
     },
     /** The Community index queue in the Home console: reports, notices, appeals and their decisions. */
     communityReports: {
+        verificationTitle: "Verifizierung von Einträgen",
+        verificationDescription: "Vergib oder entziehe das Abzeichen „Verifiziert“ für einen Community-Eintrag. Dafür ist keine Meldung nötig.",
+        verificationGrant: "Verifizierung vergeben",
+        verificationRevoke: "Verifizierung entziehen",
+        verificationListingTitle: "Welcher Eintrag?",
+        verificationListingBody: "Gib den Slug des Community-Eintrags ein.",
+        verificationReason: "Warum änderst du die Verifizierung? Der Grund bleibt in der Aktivität erhalten.",
         unavailableTitle: "Community-Meldungen sind auf diesem Home nicht verfügbar",
         title: "Community-Meldungen",
         description: "Meldungen, Urheberrechtshinweise und Einsprüche zu Einträgen im Community-Index dieses Homes.",

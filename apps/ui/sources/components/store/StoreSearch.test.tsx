@@ -38,9 +38,24 @@ it('binds native Software job and category membership by exact choice rather tha
     expect(facts[1]?.fields).toMatchObject({ category: [], job: [] });
 });
 
-const fields = Object.fromEntries(['kind', 'source', 'category', 'job'].map(id =>
+it('filters by the admitted verification fact rather than creator name or listing text', async () => {
+    const { storeRowFacts, storeColumnAdapter } = await import('./catalog/storeColumnAdapter');
+    const { storeKinds } = await import('./catalog/storeKinds');
+    const { compileEntityListFilterV1 } = await import('@happier-dev/protocol/collections/filter/entityListFilterV1');
+    const { RegistryItemSummaryV1Schema } = await import('@happier-dev/protocol/registries');
+    const items = [
+        { kind: 'asset' as const, sourceId: 'community', itemId: 'checked', title: 'Kit', publisher: { name: 'Ana', verification: 'happier-reviewed' as const } },
+        { kind: 'asset' as const, sourceId: 'community', itemId: 'plain', title: 'Verified kit', publisher: { name: 'Verified' } },
+        { kind: 'asset' as const, sourceId: 'community', itemId: 'missing', title: 'Kit' },
+    ];
+    const rows = items.map(item => ({ kind: 'asset' as const, key: item.itemId, summary: storeKinds.asset.summary(RegistryItemSummaryV1Schema.parse(item)) }));
+    const matches = compileEntityListFilterV1(storeColumnAdapter.registry, { verified: { include: ['verified'], exclude: [] } });
+    expect(storeRowFacts(rows, [], true).filter(fact => matches(fact) === 'match').map(fact => fact.key)).toEqual(['checked']);
+});
+
+const fields = Object.fromEntries(['kind', 'source', 'category', 'job', 'verified'].map(id =>
     [id, { label: id, icon: 'circle-half' as const, valueLabel: (value: string) => value }])) as Record<
-        'kind' | 'source' | 'category' | 'job', { label: string; icon: 'circle-half'; valueLabel: (value: string) => string }>;
+        'kind' | 'source' | 'category' | 'job' | 'verified', { label: string; icon: 'circle-half'; valueLabel: (value: string) => string }>;
 
 it('aborts superseded Open VSX searches and renders only the newest Store query', async () => {
     const serverUrl = 'https://store-theme-demand.test';

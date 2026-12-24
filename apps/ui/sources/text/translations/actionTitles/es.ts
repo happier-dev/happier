@@ -1534,6 +1534,8 @@ export const es = {
     operator_community_index_reports_list: "Listar denuncias del índice de la comunidad",
     operator_community_index_listing_restrict: "Restringir una ficha de la Store",
     operator_community_index_listing_restore: "Restaurar una ficha de la Store",
+    operator_community_index_listing_verification_grant: "Verificar una ficha de la Store",
+    operator_community_index_listing_verification_revoke: "Retirar la verificación de una ficha de la Store",
     operator_community_index_listing_purge: "Eliminar definitivamente una ficha de la Store",
     operator_community_index_report_dismiss: "Descartar una denuncia del índice de la comunidad",
     account_username_check: "Comprobar tu nombre de usuario",

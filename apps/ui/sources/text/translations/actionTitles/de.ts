@@ -1534,6 +1534,8 @@ export const de = {
     operator_community_index_reports_list: "Meldungen im Community-Index auflisten",
     operator_community_index_listing_restrict: "Store-Eintrag einschränken",
     operator_community_index_listing_restore: "Store-Eintrag wiederherstellen",
+    operator_community_index_listing_verification_grant: "Store-Eintrag verifizieren",
+    operator_community_index_listing_verification_revoke: "Verifizierung eines Store-Eintrags entziehen",
     operator_community_index_listing_purge: "Store-Eintrag endgültig löschen",
     operator_community_index_report_dismiss: "Meldung im Community-Index abweisen",
     account_username_check: "Eigenen Benutzernamen prüfen",

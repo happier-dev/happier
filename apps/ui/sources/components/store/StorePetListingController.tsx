@@ -220,6 +220,7 @@ function RegistryPetListing(
     <StorePetListing
       testID="store.pet.listing"
       name={summary.title}
+      publisher={summary.publisher}
       meta={
         summary.publisher
           ? `${summary.publisher.name} · ${sourceTitle}`

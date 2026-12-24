@@ -126,6 +126,26 @@ happier actions invoke store.listing.publisher_preview --input-json '{"slug":"my
 The inventory is scoped to the signed-in Account. If that Account cannot open
 the requested publisher preview, the command returns `not_found`.
 
+## Verified Community listings in 0.3 development
+
+In unreleased 0.3 development source, **Verified** means that the listing's
+Community Index operator granted verification to that listing. It does not mean
+that Happier made the item or that its publisher's Account or public profile is
+verified. Listings without the grant have no verification badge.
+
+An operator with **Manage Community Index** permission can grant or revoke the
+badge using the Home moderation controls. The corresponding Actions are
+`operator.community_index.listing.verification.grant` and
+`operator.community_index.listing.verification.revoke`; each takes the listing's
+`slug` and a `reason`. The development CLI exposes these as
+`happier operator community-index listing verification grant` and `revoke`.
+Consult the [host Action catalog](/plugins/api/host-actions) for current argument
+schemas and approval requirements. The reason is recorded in Home Activity.
+Revocation removes the badge on the next listing read; it does not withdraw the
+listing. The badge also goes away when the publisher releases a new version or
+changes the publisher name, until the operator grants it again. GitHub-account and domain checks from other registry sources retain
+their separate meanings.
+
 ## Reporting a Community listing in 0.3 development
 
 On the Store website, choose **Report listing**. In the App, open the listing

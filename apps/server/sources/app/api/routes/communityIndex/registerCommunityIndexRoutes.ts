@@ -260,9 +260,15 @@ export function registerCommunityIndexRoutes(app: Fastify): void {
 
     app.get(homeDomainActionPathForMethod(action.reports, 'GET'), { ...native, schema: { response: { 200: CommunityIndexReportsV1Schema } } }, async (request, reply) =>
         sendResult(reply, await readCommunityIndexOperatorReports(request.userId)));
-    for (const operation of ['restrict', 'restore'] as const) {
+    const listingModerationOperations = {
+        restrict: native,
+        restore: native,
+        verificationGrant: admittedAction(action.verificationGrant),
+        verificationRevoke: admittedAction(action.verificationRevoke),
+    };
+    for (const operation of Object.keys(listingModerationOperations) as Array<keyof typeof listingModerationOperations>) {
         app.post(homeDomainActionPathForMethod(action[operation], 'POST'), {
-            ...native, schema: { params, body: CommunityIndexModerateInputV1Schema, response: { 200: CommunityIndexModerationReceiptV1Schema } },
+            ...listingModerationOperations[operation], schema: { params, body: CommunityIndexModerateInputV1Schema, response: { 200: CommunityIndexModerationReceiptV1Schema } },
         }, async (request, reply) => sendResult(reply, await moderateCommunityIndex(request.userId, {
             operation, slug: request.params.slug, reason: request.body.reason,
         })));

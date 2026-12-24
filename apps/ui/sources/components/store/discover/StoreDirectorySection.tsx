@@ -10,6 +10,8 @@ import { useOptionalScreenIsFocused } from '@/utils/navigation/useOptionalScreen
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useStoreRegistryIdentity } from '../catalog/StoreRegistryIdentity';
+import { StoreVerifiedBadge } from '../catalog/StoreVerifiedBadge';
+import { storeVerificationLabel } from '../catalog/storeCommunityFacts';
 import { storeKindWord } from '../catalog/storeKindCopy';
 
 import { directoryKeyOf } from '../StoreKindPage';
@@ -23,15 +25,16 @@ const ROW_MARK_PX = 26;
 /** The page is the scroller: the directory's Collection draws none of its own. */
 const passThroughScroller = (children: React.ReactNode) => children;
 
+function discoverMarkFacts(item: StoreDiscoverItem, identity: ReturnType<typeof useStoreRegistryIdentity>) {
+    return identity
+        ? { kind: item.kind, title: identity.title, brand: identity.brandMark, listing: true }
+        : storeMarkFactsOfReference(item.kind, item.title, item.reference);
+}
+
 /** Consume the page's admitted summary; a mark never acquires an item's install payload. */
 export function StoreDiscoverItemMark(props: Readonly<{ item: StoreDiscoverItem; size?: number }>): React.ReactElement {
-    const reference = props.item.reference;
-    const selected = useStoreRegistryIdentity(reference);
-    const facts = selected
-        ? { kind: props.item.kind, title: selected.title, brand: selected.brandMark, listing: true }
-        : storeMarkFactsOfReference(props.item.kind, props.item.title, reference);
-    return <StoreItemMark facts={facts}
-        size={props.size ?? ROW_MARK_PX} />;
+    const identity = useStoreRegistryIdentity(props.item.reference);
+    return <StoreItemMark facts={discoverMarkFacts(props.item, identity)} size={props.size ?? ROW_MARK_PX} />;
 }
 
 export type StoreDirectorySectionInput = Readonly<{
@@ -44,7 +47,17 @@ export type StoreDirectorySectionInput = Readonly<{
 }>;
 
 /** The item as the directory draws it: its group, and whether the Account already holds it (a fact of the row, not of the page). */
-type Row = StoreDiscoverItem & Readonly<{ group: string; added: boolean }>;
+type Row = StoreDiscoverItem & Readonly<{
+    group: string;
+    added: boolean;
+    identity?: ReturnType<typeof useStoreRegistryIdentity>;
+}>;
+
+function useDirectoryRowIdentity(row: Row): Row {
+    const identity = useStoreRegistryIdentity(row.reference);
+    return React.useMemo(() => identity ? { ...row, identity } : row, [row, identity]);
+}
+
 const keyOf = (row: Row) => `${row.group}|${row.key}`;
 const groupOfRow = (row: Row) => row.group;
 
@@ -131,27 +144,30 @@ export const StoreDirectory = React.memo(function StoreDirectory(props: Readonly
     }, [allLabels]);
     // One description line keeps a desktop directory's rows one height, beside a listing too; a phone row has room for two.
     const descriptionLines = useDeviceType() === 'phone' ? 2 : 1;
-    const anatomy = React.useMemo((): CollectionAnatomy<Row> => buildCapabilityCollectionAnatomy<Row>({
-        title: row => row.title,
-        description: row => row.description,
-        descriptionLines,
-        ...(showKind ? { kindLabel: (row: Row) => storeKindWord(row.kind) } : {}),
-        mark: row => <StoreDiscoverItemMark item={row} />,
-        facts: () => ({}),
-        actionContentEndInset: row => registryShelfAddControlEndInset(row.added ? 'added' : 'available'),
-        action: row => row.reference.type === 'agentContribution' ? null : (
-            <RegistryShelfAddControl
-                testID={`${testID}.${row.id}.add`}
-                state={row.added ? 'added' : 'available'}
-                title={row.title}
-                addLabel={t('capabilities.store.add')}
-                addedLabel={t('capabilities.store.added')}
-                failedLabel={t('capabilities.store.retry')}
-                onAdd={() => onAdd(row)}
-            />
-        ),
-        accessibilityLabel: row => row.title,
-        testID: row => `${testID}.${row.id}`,
+    const anatomy = React.useMemo((): CollectionAnatomy<Row> => ({
+        ...buildCapabilityCollectionAnatomy<Row>({
+            title: row => row.title,
+            description: row => row.description,
+            descriptionLines,
+            ...(showKind ? { kindLabel: (row: Row) => storeKindWord(row.kind) } : {}),
+            mark: row => <StoreItemMark facts={discoverMarkFacts(row, row.identity ?? null)} size={ROW_MARK_PX} />,
+            facts: () => ({}),
+            actionContentEndInset: row => registryShelfAddControlEndInset(row.added ? 'added' : 'available'),
+            action: row => row.reference.type === 'agentContribution' ? null : (
+                <RegistryShelfAddControl
+                    testID={`${testID}.${row.id}.add`}
+                    state={row.added ? 'added' : 'available'}
+                    title={row.title}
+                    addLabel={t('capabilities.store.add')}
+                    addedLabel={t('capabilities.store.added')}
+                    failedLabel={t('capabilities.store.retry')}
+                    onAdd={() => onAdd(row)}
+                />
+            ),
+            accessibilityLabel: row => [row.title, storeVerificationLabel(row.identity?.publisher)].filter(Boolean).join(', '),
+            testID: row => `${testID}.${row.id}`,
+        }),
+        titleMeta: row => <StoreVerifiedBadge publisher={row.identity?.publisher} testID={`store.discover.verified.${row.id}`} />,
     }), [descriptionLines, onAdd, showKind, testID]);
     if (rows.length === 0) return null;
     return (
@@ -159,6 +175,7 @@ export const StoreDirectory = React.memo(function StoreDirectory(props: Readonly
             <Collection<Row>
                 testID={testID}
                 model={model}
+                useRowItem={useDirectoryRowIdentity}
                 anatomy={anatomy}
                 accessibilityLabel={props.accessibilityLabel}
                 presentation="list"

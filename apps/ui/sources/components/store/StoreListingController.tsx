@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { StoreVerifiedBadge } from './catalog/StoreVerifiedBadge';
 import { COMMUNITY_INDEX_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { MarketplaceCatalogReferenceV1 } from '@happier-dev/protocol/marketplace';
 import { makeRegistryPublishedAssetPackIdV1 } from '@happier-dev/protocol/registries';
@@ -190,6 +191,7 @@ function StoreBrowserExtensionListing({ reference, children }: Readonly<{
     const config = React.useMemo<CapabilityListingConfig<RegistryItemV1>>(() => ({
         catalog: { itemKey: item => item.summary.itemId },
         renderDetail: item => <><CapabilityDetailHeader title={item.summary.title} purpose={item.summary.description}
+            details={<StoreVerifiedBadge publisher={item.summary.publisher} testID="store.listing.verified" />}
             mark={<StoreItemMark facts={{ kind: 'browserExtension', title: item.summary.title,
                 brand: admitRegistrySummaryMark(item.summary).brandMark }} size={40} />}
             facts={{ extra: [storeKindWord('browserExtension')] }} testID="store.browserExtension.header" /><CapabilityAddDetailAction />

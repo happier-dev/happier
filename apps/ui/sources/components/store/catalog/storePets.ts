@@ -1,3 +1,4 @@
+import type { RegistryItemSummaryV1 } from '@happier-dev/protocol/registries';
 import type { ImageProps } from 'expo-image';
 import type { AccountPetLibraryEntryV1 } from '@happier-dev/protocol/pets/accountLibrary';
 import type { PetCellBoundsV1 } from '@happier-dev/protocol/pets/atlasPixelInspection';
@@ -73,6 +74,7 @@ export type StorePetCardView = Readonly<{
   key: string;
   name: string;
   byline: string;
+  publisher?: RegistryItemSummaryV1['publisher'];
   summary: string;
   /** "In your pets": a registry pet the Account already holds (decision 5). */
   added: boolean;
@@ -144,6 +146,7 @@ export function projectStorePetCard(
   return {
     key: `pet|${item.sourceId}|${item.itemId}`,
     name: item.title,
+    publisher: item.publisher,
     byline: item.publisher
       ? `${item.publisher.name} · ${sourceTitle}`
       : sourceTitle,

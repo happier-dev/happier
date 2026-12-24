@@ -103,6 +103,8 @@ export const COMMUNITY_INDEX_ACTION_IDS_V1 = {
   reports: 'operator.community_index.reports.list',
   restrict: 'operator.community_index.listing.restrict',
   restore: 'operator.community_index.listing.restore',
+  verificationGrant: 'operator.community_index.listing.verification.grant',
+  verificationRevoke: 'operator.community_index.listing.verification.revoke',
   purge: 'operator.community_index.listing.purge',
   dismiss: 'operator.community_index.report.dismiss',
 } as const;

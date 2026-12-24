@@ -40,6 +40,7 @@ export function projectStoreThemeCard(item: StoreThemeItem, sourceTitle: string)
     return {
         key: `theme|${item.sourceId}|${item.itemId}`,
         name: item.title,
+        publisher: item.publisher,
         byline: item.publisher ? `${item.publisher.name} · ${sourceTitle}` : sourceTitle,
         summary: describeStoreThemeModes(item.themeMetadata?.includes.flatMap(face => face.mode ? [face.mode] : []) ?? []),
         faces: item.themeMetadata?.preview ?? NO_FACES,

@@ -10,6 +10,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { openExternalUrlWithFeedback } from '@/hooks/ui/useOpenExternalUrl';
+import { StoreVerifiedBadge } from '../catalog/StoreVerifiedBadge';
 
 /**
  * One engagement toggle the listing's own Home answered for this viewer (Like, Follow). `onPress` returns the
@@ -44,7 +45,6 @@ export function StoreListingByline(props: Readonly<{
     /** False while the Like button beside Use carries the count. */
     showLikes: boolean;
 }>): React.ReactElement | null {
-    const { theme } = useUnistyles();
     const { publisher, adoption } = props.summary;
     if (!publisher && !adoption) return null;
     const quiet = adoption ? [
@@ -57,11 +57,7 @@ export function StoreListingByline(props: Readonly<{
         <Avatar id={publisher.accountId ?? publisher.name} monogram={publisher.name} size={AVATAR_SIZE}
             imageUrl={creatorProfile?.avatarUrl} />
         <Text variant="body" emphasis="semiBold" numberOfLines={1}>{publisher.name}</Text>
-        {publisher.verification ? (
-            <View accessible accessibilityRole="image" accessibilityLabel={t('capabilities.store.community.listing.verified')}>
-                <Icon name="shield-check" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
-            </View>
-        ) : null}
+        <StoreVerifiedBadge publisher={publisher} iconOnly />
     </> : null;
     return (
         <View style={styles.row} testID="store.listing.byline">

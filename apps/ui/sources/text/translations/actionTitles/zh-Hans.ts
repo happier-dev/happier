@@ -1534,6 +1534,8 @@ export const zhHans = {
     operator_community_index_reports_list: "列出社区索引中的举报",
     operator_community_index_listing_restrict: "限制 Store 条目",
     operator_community_index_listing_restore: "恢复 Store 条目",
+    operator_community_index_listing_verification_grant: "认证 Store 条目",
+    operator_community_index_listing_verification_revoke: "撤销 Store 条目的认证",
     operator_community_index_listing_purge: "彻底删除 Store 条目",
     operator_community_index_report_dismiss: "关闭社区索引中的举报",
     account_username_check: "检查你的用户名",
