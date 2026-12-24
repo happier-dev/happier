@@ -496,6 +496,15 @@ describe('workflow project target control', () => {
         expect(onClose).toHaveBeenCalled();
     });
 
+    it.each(['rows', 'field'] as const)('says No folder for work without one to a person who can only read it (%s)', async presentation => {
+        const { Text } = await import('@/components/ui/text/Text');
+        const screen = await renderControl({
+            target: { machineId: 'machine-1', directory: { kind: 'managed' } }, presentation, machines: undefined, onChange: undefined,
+            renderRow: (row: string, label: string, control: React.ReactNode) => <React.Fragment key={row}><Text>{label}</Text>{control}</React.Fragment>,
+        });
+        try { expect(screen.getTextContent()).toContain(t('newSession.folder.noFolder')); } finally { await screen.unmount(); }
+    });
+
     it.each(['rows', 'sentence'] as const)('shows the plain offline Machine fact in Workflow placement %s (J6)', async presentation => {
         const { Text } = await import('@/components/ui/text/Text');
         const { recordMachineRequestFailed } = await import('@/sync/domains/machines/reachability/machineReachability');

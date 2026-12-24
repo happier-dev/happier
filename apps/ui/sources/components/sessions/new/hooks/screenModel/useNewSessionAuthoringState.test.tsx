@@ -19,7 +19,7 @@ describe('useNewSessionAuthoringState', () => {
         const params: Parameters<typeof useNewSessionAuthoringState>[0] = {
             automationDraft: DEFAULT_NEW_SESSION_AUTOMATION_DRAFT, automationFeatureEnabled: false,
             selectedMachineId: null, selectedMachine: null, targetServerId: 'home-a',
-            selectedPath: '/workspace', directoryKind: 'path',
+            selectedPath: '/workspace', directoryKind: 'path', launchDirectoryKind: 'path',
             executionTarget: { kind: 'machine', target: { serverId: 'home-a', machineId: 'machine-a' } },
             organizationPlacement: { folderId: null, tagIds: [] }, checkoutCreationDraft: null,
             promptStore: createNewSessionPromptStore('Reply ready'), staticAgentId: 'codex',
@@ -56,7 +56,7 @@ describe('useNewSessionAuthoringState', () => {
         let params: Parameters<typeof useNewSessionAuthoringState>[0] = {
             automationDraft: DEFAULT_NEW_SESSION_AUTOMATION_DRAFT, automationFeatureEnabled: false,
             selectedMachineId: null, selectedMachine: null, targetServerId: 'home-a',
-            selectedPath: '/workspace', directoryKind: 'path',
+            selectedPath: '/workspace', directoryKind: 'path', launchDirectoryKind: 'path',
             executionTarget: { kind: 'machine', target: { serverId: 'home-a', machineId: 'machine-a' } },
             organizationPlacement: { folderId: null, tagIds: [] }, checkoutCreationDraft: null,
             promptStore: createNewSessionPromptStore('Reply ready'), staticAgentId: 'codex',
@@ -124,7 +124,7 @@ describe('useNewSessionAuthoringState', () => {
             const localPlacement = { ...rawTarget, projectFiles: { kind: 'copy_once' } } as const;
             const cloudPlacement = { ...rawTarget, projectFiles: { kind: 'none' } } as const;
             const agentOptions = { cloudSelected: true, providerEnvironment };
-            params = { ...params, sessionPlacement: localPlacement,
+            params = { ...params, sessionPlacement: localPlacement, launchDirectoryKind: 'managed',
                 agentEnvironment: { placement: cloudPlacement, providerEnvironment },
                 backendNewSessionOptionStateByTargetKey: { 'selected-codex': agentOptions } };
             await hook.rerender();
@@ -137,7 +137,7 @@ describe('useNewSessionAuthoringState', () => {
             });
             expect(hook.getCurrent().buildCurrentPersistedDraft().directoryKind).toBeUndefined();
             const defaultEnvironment = {};
-            params = { ...params, executionTarget: rawTarget, agentEnvironment: {
+            params = { ...params, executionTarget: rawTarget, launchDirectoryKind: 'path', agentEnvironment: {
                 placement: cloudPlacement, providerEnvironment: defaultEnvironment, checkoutPath: '/workspace',
             } };
             await hook.rerender();
@@ -154,6 +154,12 @@ describe('useNewSessionAuthoringState', () => {
             await hook.rerender();
             expect(hook.getCurrent().currentAuthoringDraft).toMatchObject({ directory: '/workspace', sessionPlacement: localPlacement });
             expect(hook.getCurrent().currentAuthoringDraft.directoryKind).toBeUndefined();
+            // The chosen Preset starts without a folder: so does what goes out, and the draft still holds the person's own folder.
+            params = { ...params, agentEnvironment: undefined, selectedPath: '', launchDirectoryKind: 'managed' };
+            await hook.rerender();
+            expect(hook.getCurrent().currentAuthoringDraft).toMatchObject({ directoryKind: 'managed', directory: '' });
+            expect(hook.getCurrent().buildCurrentPersistedDraft()).toMatchObject({ selectedPath: '/chosen' });
+            expect(hook.getCurrent().buildCurrentPersistedDraft().directoryKind).toBeUndefined();
             expect(hook.getCurrent().currentAuthoringDraft.providerEnvironment).toBeUndefined();
         } finally { await hook.unmount(); }
     });
@@ -166,7 +172,7 @@ describe('useNewSessionAuthoringState', () => {
         let params: Parameters<typeof useNewSessionAuthoringState>[0] = {
             automationDraft: DEFAULT_NEW_SESSION_AUTOMATION_DRAFT, automationFeatureEnabled: false,
             selectedMachineId: null, selectedMachine: null, targetServerId: 'home-a',
-            selectedPath: '/workspace', directoryKind: 'path',
+            selectedPath: '/workspace', directoryKind: 'path', launchDirectoryKind: 'path',
             executionTarget: { kind: 'machine', target: { serverId: 'home-a', machineId: 'machine-a' } },
             organizationPlacement: { folderId: null, tagIds: [] }, checkoutCreationDraft: null,
             promptStore: createNewSessionPromptStore('Reply ready'), staticAgentId: 'codex',
@@ -214,7 +220,7 @@ describe('useNewSessionAuthoringState', () => {
             selectedMachine: null,
             targetServerId: 'home-a',
             selectedPath: '',
-            directoryKind: 'path',
+            directoryKind: 'path', launchDirectoryKind: 'path',
             executionTarget: { kind: 'temporary_computer', serverId: 'home-a', artifactTarget: 'linux-x64',
                 workspace: { kind: 'choose_on_endpoint' } },
             organizationPlacement: { folderId: null, tagIds: [] },

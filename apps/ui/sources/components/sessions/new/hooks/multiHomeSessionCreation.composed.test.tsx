@@ -4800,6 +4800,60 @@ describe('multi-Home Session creation composition', () => {
         } finally { await hook.unmount(); }
     });
 
+    it('creates an automation without a folder when the chosen Preset starts without one', async () => {
+        const { createWorkflowAutomationHttpBoundary } = await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+        const { writeNewSessionDraftToRepository, readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+        const automations = createWorkflowAutomationHttpBoundary();
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        sessionHttpBoundary = async (url, init) => {
+            const parsed = new URL(url);
+            if (parsed.origin === 'https://home-a-preset-folder.example.test') {
+                if (parsed.pathname.startsWith('/v1/artifacts')) return artifacts.handle(`${parsed.pathname}${parsed.search}`, init);
+                const response = await automations.handle(parsed, init);
+                if (response) return response;
+            }
+            return coreHttp(parsed.pathname);
+        };
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('preset-folder', { applyConnectionManager: true }));
+        const scope = { serverId: homeAScopeId, accountId: 'account-a' };
+        const draftId = crypto.randomUUID();
+        const clientId = crypto.randomUUID();
+        routeBoundary.params = { machineId: 'machine-b', spawnServerId: scope.serverId,
+            draftServerId: scope.serverId, draftAccountId: scope.accountId };
+        writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'seeded', draft: {
+            input: 'Read the release notes.', selectedMachineId: 'machine-b', selectedPath: null,
+            // The built-in Work Preset starts without a folder; the composer still remembers the machine's own.
+            selectedProfileId: 'builtin:work', selectedSecretId: null, agentType: 'codex', permissionMode: 'default',
+            targetServerId: scope.serverId, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            executionTarget: { kind: 'machine', target: { serverId: scope.serverId, machineId: 'machine-b' } },
+            acpSessionModeId: null, updatedAt: 1, entryIntent: 'session',
+            automationDraft: { enabled: true, name: '', description: '', creationMode: 'composer', pendingAutomationId: clientId,
+                triggers: [{ clientId, definition: { kind: 'schedule', enabled: true,
+                    schedule: { kind: 'cron', scheduleExpr: '0 9 * * 1-5', everyMs: null, timezone: 'Europe/Zurich' } } }] },
+        } });
+        const hook = await renderProductionCreateCaller({ activeServerId: scope.serverId, targetServerId: scope.serverId, draftId });
+        const readProps = () => {
+            const model = hook.getCurrent();
+            return model.variant === 'simple' ? model.simpleProps : model.wizardProps.footer;
+        };
+        try {
+            await vi.waitFor(() => expect(readProps().folderChipState).toEqual({ kind: 'none' }));
+            expect(hook.getCurrent()).toMatchObject({ simpleProps: { selectedPath: '' } });
+            await vi.waitFor(() => expect(readProps().automationSubmit?.disabled).toBe(false));
+            await act(async () => { await readProps().automationSubmit?.submit(); });
+            await vi.waitFor(() => expect(readProps().automationStatus?.status).toMatchObject({ kind: 'created' }));
+            // The Run still names its computer; the definition says it starts there without a folder.
+            expect(automations.creates).toMatchObject([{ assignments: [{ machineId: 'machine-b' }],
+                executionRecipe: { workflow: { v: { workspace: { directory: '~' } } } } }]);
+            const [definition] = artifacts.list();
+            expect(JSON.parse(artifacts.readPlainBody(definition!.id)!)).toMatchObject({
+                definition: { defaults: { conversation: { kind: 'fresh', directory: { kind: 'managed' } } } } });
+            // The Preset's "no folder" isn't saved as the person's own choice.
+            expect(readNewSessionDraftFromRepository({ scope, draftId })?.directoryKind).toBeUndefined();
+        } finally { await hook.unmount(); }
+    });
+
     it.each([false, true])('exposes and retains the separate follow-up after Create automation (remove: %s)', async (removeFollowUp) => {
         const { NEW_SESSION_TRIGGERS_CHIP_KEY } = await import('../newSessionActionChipPlacements');
         const { SessionSpawnNewInputV2Schema } = await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2');

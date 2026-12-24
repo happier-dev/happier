@@ -3,7 +3,7 @@ import { useRouter } from 'expo-router';
 
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { WorkflowDefinitionCreateResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
-import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, type WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import type { WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 
 import type { SessionAuthoringDraft } from '@/components/sessions/authoring/draft/sessionAuthoringDraft';
 import type { resolveAutomationAuthoringAvailability } from '@/components/sessions/new/modules/automationFeatureGate';
@@ -24,7 +24,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import { validateWorkflowEditorDraft } from '@/sync/domains/workflows/workflowAuthoring';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { createWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
-import { isWorkflowProjectTarget } from '@/sync/domains/workflows/workflowProjectTarget';
+import { toWorkflowTriggerProject } from '@/sync/domains/workflows/workflowProjectTarget';
 import { createWorkflowDefinitionRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { t } from '@/text';
 import { navigateWithBlurOnWeb } from '@/utils/platform/navigateWithBlurOnWeb';
@@ -52,7 +52,7 @@ export type NewSessionAutomationSubmit = Readonly<{
 type CreatedAutomation = Readonly<{
     receipt: WorkflowDefinitionCreateResultV1;
     lifetime: ServerAccountScopeLifetime;
-    project: WorkflowProjectTargetV1;
+    project: WorkflowTriggerProjectV1;
     triggers: NewSessionAutomationDraft['triggers'];
 }>;
 
@@ -140,8 +140,7 @@ export function useNewSessionAutomationCreation(params: Readonly<{
             return;
         }
         // A managed birth chooses its own directory. The Run still needs its Machine routing anchor.
-        const project = isWorkflowProjectTarget(seed.project) ? seed.project
-            : { machineId: seed.project.machineId, directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 };
+        const project = toWorkflowTriggerProject(seed.project);
         const validation = validateWorkflowEditorDraft(seed.draft);
         if (!validation.valid || !validation.normalizedDefinition) {
             setFailure(t('workflows.triggers.composerSentence.writePromptFirst'));

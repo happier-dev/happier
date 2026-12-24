@@ -3378,6 +3378,27 @@ describe('WorkflowEditorHostScreen composition', () => {
             expect(editor.stored()).toMatchObject({ project: preset('preset-b'), triggers: [{ schedule: { everyMs: 3600000 } }] });
         });
 
+        it('shows a Workflow without a folder as such, and moves it and its triggers to a folder chosen here', async () => {
+            const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+            await serveMountedDraftActionHome(createWorkflowDefinitionFixture({ defaults: { agentTarget,
+                conversation: { kind: 'fresh', directory: { kind: 'managed' } } } }), true, homeId);
+            const initial = await addDirectTrigger({ workflow: SAVED_TRIGGER_WORKFLOW_ID,
+                project: { machineId: 'machine-a', directory: '~' }, trigger: everyMs(86400000) });
+            await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
+            const noFolder = { machineId: 'machine-a', directory: { kind: 'managed' } };
+            await vi.waitFor(() => expect(readBodyProps()?.projectTarget).toEqual(noFolder));
+            const folder = { machineId: 'machine-a', directory: '/repo' };
+            await act(async () => readBodyProps()!.onChangeProjectTarget!(folder));
+            expect(readBodyProps()!.projectTarget).toEqual(folder);
+            await act(async () => { readBodyProps()!.history!.undo(); });
+            await vi.waitFor(() => expect(readBodyProps()!.projectTarget).toEqual(noFolder));
+            await act(async () => { readBodyProps()!.history!.redo(); });
+            await vi.waitFor(() => expect(readBodyProps()!.projectTarget).toEqual(folder));
+            await saveDirectlyFromUi();
+            expect(getStorage().getState().workflowTriggerSetsById[initial.set.automationId]).toMatchObject({ project: folder });
+            expect(readBodyProps()!.draftStore.get().defaults.conversation).toEqual({ kind: 'fresh' });
+        });
+
         it('leaves triggers that were given their own place where they are', async () => {
             const editor = await open(preset('preset-a'), preset('preset-c'));
             await editor.changeWhere(preset('preset-b'));

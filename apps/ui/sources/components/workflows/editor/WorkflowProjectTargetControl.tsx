@@ -155,7 +155,7 @@ export function useWorkflowPlace(params: Readonly<{
         }) } : null;
     const summary = !target || machineName === null ? null : [
         machineName,
-        ...(code ? [code.label] : preset ? [t('newSession.folder.noFolder')] : []),
+        ...(code ? [code.label] : preset || typeof target.directory !== 'string' ? [t('newSession.folder.noFolder')] : []),
         ...(sandbox ? [held?.name ?? sandbox.configuredSandbox!.presetId] : []),
     ].join(' · ');
     return { machineName, code, summary };
@@ -334,8 +334,10 @@ export const WorkflowProjectTargetControl = React.forwardRef<
                     style={place.machineName === null ? styles.unresolved : styles.value}>
                     {place.machineName ?? (target === undefined || target === null ? t('workflows.editor.targetNotChosen') : t('workflows.editor.targetOtherMachine'))}
                 </Text>)}
-                {place.code === null ? null : props.renderRow('folder', t('newSession.wizardSection.folder'),
-                    <Text testID={`${testIDPrefix}-project-directory-readonly`} style={place.code.kind === 'directory' ? [styles.value, styles.path] : styles.value}>{place.code.label}</Text>)}
+                {target === undefined || target === null ? null : props.renderRow('folder', t('newSession.wizardSection.folder'),
+                    <Text testID={`${testIDPrefix}-project-directory-readonly`} style={place.code?.kind === 'directory' ? [styles.value, styles.path] : styles.value}>
+                        {place.code?.label ?? t('newSession.folder.noFolder')}
+                    </Text>)}
                 {props.workspace === undefined ? null : props.renderRow('workspace', t('workflows.workspace.title'),
                     <Text testID={`${testIDPrefix}-workspace-readonly`} style={styles.value}>{workflowWorkspaceFieldLabel(props.workspace.value)}</Text>)}
             </>

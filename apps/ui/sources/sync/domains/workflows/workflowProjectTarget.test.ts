@@ -4,6 +4,7 @@ import { WorkflowProjectTargetV1Schema } from '@happier-dev/protocol/workflows';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 
 import {
+    readWorkflowAuthoringTarget,
     resolveWorkflowProjectWorkspaceRefId,
     selectWorkflowProjectMachine,
     setWorkflowProjectDirectory,
@@ -85,6 +86,15 @@ describe('workflow project target', () => {
         expect(next).toEqual({ machineId: 'machine-2', directory: { kind: 'managed' } });
         expect(setWorkflowProjectDirectory({ ...context, current: next, directory: '/home/dev/repo' }))
             .toEqual({ machineId: 'machine-2', directory: '/home/dev/repo', workspaceRefId: 'ws-elsewhere' });
+    });
+    it('reads a definition without a folder as no folder, and a cloud preset chosen from there as that preset', () => {
+        const project = { machineId: 'machine-1', directory: '~' };
+        const shown = readWorkflowAuthoringTarget(project, { kind: 'fresh', directory: { kind: 'managed' } });
+        expect(shown).toEqual({ machineId: 'machine-1', directory: { kind: 'managed' } });
+        expect(readWorkflowAuthoringTarget(project, { kind: 'fresh' })).toBe(project);
+        const placement = { kind: 'preset' as const, homeId: 'home-1', presetId: 'preset-1' };
+        expect(setWorkflowProjectSessionPlacement(shown, placement)).toEqual({ ...project, sessionPlacement: placement });
+        expect(setWorkflowProjectSessionPlacement(shown, undefined)).toBe(shown);
     });
     it('drops a binding the edited directory no longer names', () => {
         const next = setWorkflowProjectDirectory({

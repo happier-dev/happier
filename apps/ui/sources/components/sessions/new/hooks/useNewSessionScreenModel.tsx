@@ -1423,9 +1423,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
         setSelectedMachineId,
         setSelectedMachineTarget,
         setTemporaryComputerTarget,
-        selectedPath,
+        selectedPath: chosenPath,
         rememberedPath,
-        directoryKind,
+        directoryKind: chosenDirectoryKind,
         authoredDirectoryIntent,
         directoryIntentFixed,
         setDirectoryIntent,
@@ -1918,8 +1918,11 @@ export function useNewSessionScreenModel(input?: Readonly<{
 
     const inheritsPresetDirectory = !cloudSelected && !authoredDirectoryIntent && previewStart?.ok === true
         && previewStart.fields.directory?.kind === 'managed';
-    const launchDirectoryKind = cloudSelected ? cloudUsesCheckout ? 'path' : 'managed'
-        : inheritsPresetDirectory ? 'managed' : directoryKind;
+    // The folder this composer starts in. Everything below reads these two; only the saved draft keeps what was chosen
+    // before the Preset took the folder away.
+    const directoryKind = inheritsPresetDirectory ? 'managed' : chosenDirectoryKind;
+    const selectedPath = directoryKind === 'managed' ? '' : chosenPath;
+    const launchDirectoryKind = cloudSelected ? cloudUsesCheckout ? 'path' : 'managed' : directoryKind;
     const setSelectedProfileId = React.useCallback<React.Dispatch<React.SetStateAction<string | null>>>((next) => {
         setStartAsEdit({ key: approvalProfileDraftKey, choice: undefined });
         setAuthoredProfileId(typeof next === 'function' ? next(selectedProfileId) : next);
@@ -2764,7 +2767,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         executionTarget,
         managedMachineSelection,
         hydratedPlacement: hydratedSessionPlacement,
-        projectFilesSource: homeFolderNotChosen ? undefined : projectFilesSource,
+        projectFilesSource: homeFolderNotChosen || inheritsPresetDirectory ? undefined : projectFilesSource,
         controllerAgent: controllerAgentSupport,
         agentEnvironmentSelected: cloudSelected,
     });
@@ -3636,7 +3639,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         selectedMachine,
         selectedMachineSpawnReadiness,
         selectedPath: rememberedPath,
-        directoryKind,
+        directoryKind: chosenDirectoryKind,
+        launchDirectoryKind,
         checkoutCreationDraft,
         promptStore,
         staticAgentId,
@@ -5093,7 +5097,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         { ready: !cloudSelected || cloudAuthoring.ready, reason: cloudAuthoring.reason },
         { ready: !cloudHomeSelected || homeCloudStorageAllowed, reason: t('newSession.cloudWhere.controllerRequired') },
         { ready: !cloudAccountMissing, reason: t('projects.sources.chooseAccount') },
-        { ready: cloudSelected || directoryPreflight.ready,
+        { ready: cloudSelected || inheritsPresetDirectory || directoryPreflight.ready,
             reason: directoryPreflight.code === 'invalid_directory' ? t('errors.permissionDenied')
                 : directoryPreflight.code ? t('newSession.requesterFoldersFailed') : t('common.loading') },
         { ready: (poolMaySupplyLaunchRoute && !authoredBackendTarget)

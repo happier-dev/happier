@@ -1,4 +1,6 @@
 import type { WorkflowProjectTargetV1, WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
+import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import type { SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import { isResolvedSessionProjectFilesV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
@@ -48,6 +50,31 @@ export function isWorkflowProjectTarget(target: WorkflowAuthoringTarget): target
 /** Everything a Workflow or its trigger set can save as its place: a project on a computer, or a saved cloud computer alone. */
 export function isWorkflowTriggerProject(target: WorkflowAuthoringTarget): target is WorkflowTriggerProjectV1 {
     return typeof target.directory === 'string';
+}
+
+/** What a Workflow saves for this place. Work without a folder still names its computer; the definition says it has no folder. */
+export function toWorkflowTriggerProject(target: WorkflowAuthoringTarget): WorkflowTriggerProjectV1 {
+    return isWorkflowTriggerProject(target) ? target
+        : { machineId: target.machineId, directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 };
+}
+
+type WorkflowConversation = WorkflowStepExecutionSelection['conversation'];
+
+/** The definition starts its Sessions without a folder, whatever computer its project names. */
+export function startsWorkflowWithoutFolder(conversation: WorkflowConversation): boolean {
+    return conversation?.kind === 'fresh' && conversation.directory?.kind === 'managed';
+}
+
+/** The place a person reads and edits: the saved project, or "no folder" when the definition starts its Sessions without one. */
+export function readWorkflowAuthoringTarget<T extends WorkflowTriggerProjectV1 | null>(project: T,
+    conversation: WorkflowConversation): T | WorkflowAuthoringTarget {
+    if (project === null || project.machineId === undefined || project.sessionPlacement !== undefined) return project;
+    return startsWorkflowWithoutFolder(conversation) ? { machineId: project.machineId, directory: { kind: 'managed' } } : project;
+}
+
+/** Choosing a folder or another kind of computer ends the definition's "no folder"; another plain computer keeps it. */
+export function endsWorkflowWithoutFolder(project: WorkflowTriggerProjectV1): boolean {
+    return project.directory !== WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 || project.sessionPlacement !== undefined;
 }
 
 /** A folder typed for a Run. A cloud computer that isn't made yet has no folder to choose. */
@@ -201,7 +228,10 @@ export function workflowCloudProject(placement: WorkflowPresetPlacement): Workfl
 export function setWorkflowProjectSessionPlacement(current: WorkflowAuthoringTarget,
     placement: WorkflowProjectTargetV1['sessionPlacement'], sourceServerId?: string | null, machineHomeDir?: string | null): WorkflowAuthoringTarget {
     if (current.machineId === undefined) return placement?.kind === 'preset' ? workflowCloudProject(placement) : current;
-    if (!isWorkflowProjectTarget(current)) return current;
+    if (!isWorkflowProjectTarget(current)) {
+        return placement === undefined ? current
+            : setWorkflowProjectSessionPlacement(toWorkflowTriggerProject(current), placement, sourceServerId, machineHomeDir);
+    }
     const { sessionPlacement: previous, ...rest } = current;
     if (placement === undefined) return previous === undefined ? current : rest;
     if (placement.kind === 'preset') return { ...rest, sessionPlacement: presetPlacementFiles(placement) };

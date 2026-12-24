@@ -61,7 +61,7 @@ import { projectNativeJsonValueForTransport, type JsonValue } from '@happier-dev
 import type { WorkflowProjectTargetV1, WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
 import { WorkflowDefinitionV1Schema, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { supportsWorkflowTriggerPostSummaryV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerPostSummaryV1';
-import { isWorkflowProjectTarget, isWorkflowTriggerProject, withWorkflowRunDirectory, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
+import { endsWorkflowWithoutFolder, isWorkflowProjectTarget, readWorkflowAuthoringTarget, startsWorkflowWithoutFolder, toWorkflowTriggerProject, withWorkflowRunDirectory, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { resolveWorkspaceTargetForSession } from '@/sync/domains/session/resolveWorkspaceTargetForSession';
 
 import {
@@ -261,6 +261,7 @@ const NO_WORKFLOW_INPUTS: WorkflowEditorDraft['inputs'] = [];
 /** One empty identity, so clearing highlights that are already clear does not re-render the editor. */
 const NO_HIGHLIGHTED_BLOCKS: readonly string[] = [];
 const identityDraft = <T,>(value: T): T => value;
+const readDefaultConversation = (value: WorkflowEditorDraft | null) => value?.defaults.conversation;
 const readHasDraft = (value: WorkflowEditorDraft | null) => value !== null;
 const readTriggerInputs = (value: WorkflowEditorDraft | null) => value?.inputs ?? NO_WORKFLOW_INPUTS;
 
@@ -737,7 +738,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const rememberedProject = rememberedDefinitionId === null ? null
         : accountMemory.workflowProjectTargetsByDefinitionId[rememberedDefinitionId] ?? null;
     const rememberAuthoringMemory = accountMemory.remember;
-    const newSessionProject = newSessionSeed?.project && isWorkflowProjectTarget(newSessionSeed.project) ? newSessionSeed.project : null;
+    const newSessionProject = newSessionSeed?.project ? toWorkflowTriggerProject(newSessionSeed.project) : null;
     const resolveStarterProject = (target: WorkflowStarterSessionTarget): WorkflowProjectTargetV1 | null => {
         if (activeAccountScope === null) return null;
         const workspace = resolveWorkspaceTargetForSession({ sessionId: target.sessionId, serverId: activeAccountScope.serverId });
@@ -758,6 +759,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     }, []);
     const seededContextualTargetRef = React.useRef(definitionDraftSeed?.project !== undefined || reviewedRunSeed?.project !== undefined || newSessionProject !== null
         || definitionDraftSeed?.sessionTarget !== undefined || rememberedProject !== null);
+    /** Whether this logical source has already been offered the place its saved triggers run at. */
+    const offeredTriggerPlaceRef = React.useRef(false);
     /** Whether this logical source has already been offered the contextual Agent. */
     const seededContextualAgentRef = React.useRef(false);
     React.useEffect(() => {
@@ -769,21 +772,6 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         seededContextualTargetRef.current = true;
         setProjectTargetState(target);
     }, [definitionDraftSeed?.project, rememberedProject, reviewInputSeed.directory]);
-    React.useEffect(() => {
-        if (seededContextualTargetRef.current) return;
-        const contextual = resolveContextualWorkflowProjectTarget({
-            machines,
-            scope: accountLifetime?.isCurrent() ? activeAccountScope : null,
-            recentMachinePaths: recentMachinePaths ?? [],
-        });
-        // Nothing valid yet is not a reason to fabricate one; the control stays
-        // visibly unresolved and Run now states that as its blocking reason.
-        if (contextual === null) return;
-        seededContextualTargetRef.current = true;
-        const target = reviewInputSeed.directory === undefined ? contextual : { ...contextual, directory: reviewInputSeed.directory };
-        savedProjectTargetRef.current = target;
-        setProjectTargetState((current) => current ?? target);
-    }, [accountLifetime, activeAccountScope, initializationKey, machines, recentMachinePaths, reviewInputSeed.directory]);
     // Run as is one page-level, Run-scoped choice. A reviewed copy keeps the
     // runtime its predecessor actually accepted rather than silently reverting
     // to the protocol default. Which runtimes are offered is projected from the
@@ -906,6 +894,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         // contextual Agent is offered to it again rather than being consumed
         // for the whole mount.
         seededContextualAgentRef.current = false;
+        offeredTriggerPlaceRef.current = false;
         const seededProjectTarget = withdrawn ? null : definitionDraftSeed?.project ?? rememberedProject ?? nextReviewedRunSeed?.project ?? newSessionProject ?? starterProject;
         const nextProjectTarget = seededProjectTarget && nextReviewInputSeed.directory !== undefined
             ? withWorkflowRunDirectory(seededProjectTarget, nextReviewInputSeed.directory) : seededProjectTarget;
@@ -941,7 +930,9 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     }, [machines, projectTarget?.machineId]);
     // Folders read home-relative wherever this editor says where it runs (07 copy rules).
     const machineHomeDir = machines.find((candidate) => candidate.id === projectTarget?.machineId)?.metadata?.homeDir ?? null;
-    const { summary: whereSummary } = useWorkflowPlace({ target: projectTarget, machineName, machineHomeDir });
+    const defaultConversation = useWorkflowEditorSelector(draftStore, readDefaultConversation);
+    const shownTarget = React.useMemo(() => readWorkflowAuthoringTarget(projectTarget, defaultConversation), [defaultConversation, projectTarget]);
+    const { summary: whereSummary } = useWorkflowPlace({ target: shownTarget, machineName, machineHomeDir });
     // Trigger edits are part of the draft (04 §5.4): written after the definition on Save.
     const catalogEventSeed = catalogExample?.eventSeed;
     const initialIncomplete = React.useMemo(() => {
@@ -955,6 +946,26 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         ...(definitionDraftSeed?.startContext?.session === undefined ? {} : { sessionIntake: definitionDraftSeed.startContext.session }),
         accountLifetime, initialIncomplete, scheduleEnvironment: definitionDraftSeed?.scheduleEnvironment,
         shareDeployTrigger: definitionDraftSeed?.shareDeployTrigger });
+    React.useEffect(() => {
+        if (seededContextualTargetRef.current) return;
+        // A saved Workflow already runs somewhere when its triggers say so; that place comes before a guess.
+        if (triggers.status === 'loading') return;
+        // Triggers first saved from this page follow its Where; they never set it.
+        const triggerPlace = offeredTriggerPlaceRef.current ? null : triggers.set?.project;
+        offeredTriggerPlaceRef.current = true;
+        const contextual = triggerPlace ?? resolveContextualWorkflowProjectTarget({
+            machines,
+            scope: accountLifetime?.isCurrent() ? activeAccountScope : null,
+            recentMachinePaths: recentMachinePaths ?? [],
+        });
+        // Nothing valid yet is not a reason to fabricate one; the control stays
+        // visibly unresolved and Run now states that as its blocking reason.
+        if (contextual === null) return;
+        seededContextualTargetRef.current = true;
+        const target = reviewInputSeed.directory === undefined ? contextual : withWorkflowRunDirectory(contextual, reviewInputSeed.directory);
+        savedProjectTargetRef.current = target;
+        setProjectTargetState((current) => current ?? target);
+    }, [accountLifetime, activeAccountScope, initializationKey, machines, recentMachinePaths, reviewInputSeed.directory, triggers.set, triggers.status]);
     const approvals = useWorkflowApprovalStarts({ triggers, workflow: useWorkflowEditorSelector(draftStore, readWorkflowApprovalProfileId),
         machineId: projectTarget?.machineId ?? null, scope: accountLifetime?.scope });
     const eventValueContext = React.useMemo(() => ({ triggerEvents: triggers.triggerEvents, triggerNeedsSetup: triggers.valuesNeedSetup }),
@@ -1074,6 +1085,11 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const before = snapshotRef.current;
         if (before === null) return false;
         const after = { ...before, ...patch };
+        // The person chose where it works, so the definition no longer starts without a folder.
+        if (canEditDefinition && patch.projectTarget && endsWorkflowWithoutFolder(patch.projectTarget)
+            && startsWorkflowWithoutFolder(after.draft.defaults.conversation)) {
+            after.draft = setWorkflowDefaultField(after.draft, 'conversation', { kind: 'fresh' });
+        }
         if (!resultSelected) after.draft = followLastWorkflowStep(before.draft, after.draft);
         if (!history.record(before, after, label, committed)) return false;
         snapshotRef.current = after;
@@ -1482,10 +1498,10 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             serverId: activeAccountScope.serverId, sessionId: ownedPlanOriginId,
         } } : {}),
         startPlacement: {
-            target: runRetained?.project ?? projectTarget, machineName: whereMachineName, machineHomeDir: whereHomeDir,
+            target: runRetained?.project ? readWorkflowAuthoringTarget(runRetained.project, retainedDefinition?.defaults.conversation) : shownTarget, machineName: whereMachineName, machineHomeDir: whereHomeDir,
             machines, accountLifetime: props.accountLifetime,
             // The sent Where is shown without a setter; only a new start chooses again.
-            ...(runRetained?.project ? {} : { onChange: (target: WorkflowAuthoringTarget) => { if (isWorkflowTriggerProject(target)) changeReviewedProject(target); } }),
+            ...(runRetained?.project ? {} : { onChange: (target: WorkflowAuthoringTarget) => changeReviewedProject(toWorkflowTriggerProject(target)) }),
             testID: 'workflow-start-where-chip', testIDPrefix: 'workflow-start-where',
         },
         onStartPlacementRecovered: clearRefusal,
@@ -1513,7 +1529,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         pendingRunId: runNow.pendingRunId,
         reconciling: runNow.stateFor(pendingRunId ?? '') === 'reconciling',
         startProblem: runNow.refusal,
-    }), [activeAccountScope?.serverId, clearRefusal, definitionDraftDirty, descriptionDraftDirty, description, dismissInputSheet, executionTarget, runReviewDraft, inputRawTextValues, inputValues, machineName, machines, pendingRunId, projectTarget, retainedDefinition, whereHomeDir, whereMachineName, runNow, runRetained, saved?.definitionId, startRun, planReview, ownedPlanOriginId, planOriginName, reportShown, planPending, reviewIsTestRun, testStep, canEditDefinition, bodyDraftStore, changeReviewedEngine, changeReviewedProject, authoringHost.authoringFacts]);
+    }), [activeAccountScope?.serverId, clearRefusal, definitionDraftDirty, descriptionDraftDirty, description, dismissInputSheet, executionTarget, runReviewDraft, inputRawTextValues, inputValues, machineName, machines, pendingRunId, projectTarget, shownTarget, retainedDefinition, whereHomeDir, whereMachineName, runNow, runRetained, saved?.definitionId, startRun, planReview, ownedPlanOriginId, planOriginName, reportShown, planPending, reviewIsTestRun, testStep, canEditDefinition, bodyDraftStore, changeReviewedEngine, changeReviewedProject, authoringHost.authoringFacts]);
 
     const runComposer = useWorkflowRunComposerModal({ open: inputSheetOpen, props: inputModalProps,
         anchorRef: reviewIsTestRun ? testRunAnchorRef : runNowAnchorRef,
@@ -3309,11 +3325,10 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 highlightedBlockIds={highlightedBlockIds}
                 {...(newSessionSeed?.composer === undefined ? {} : { composerSeeds: [newSessionSeed.composer] })}
                 machineName={machineName}
-                projectTarget={projectTarget}
+                projectTarget={shownTarget}
                 projectMachines={machines}
                 onChangeProjectTarget={(target) => {
-                    if (!isWorkflowTriggerProject(target)) return;
-                    editMountedDraft({ expectedDraftRevision: history.getRevision(), settings: { projectTarget: target } }, t('workflows.editor.history.where'));
+                    editMountedDraft({ expectedDraftRevision: history.getRevision(), settings: { projectTarget: toWorkflowTriggerProject(target) } }, t('workflows.editor.history.where'));
                 }}
                 selectedBlockId={selection.selectedBlockId}
                 onSelectBlock={(blockId) => { setHighlightedBlockIds(NO_HIGHLIGHTED_BLOCKS); setSelection((current) => selectWorkflowBlock(current, blockId)); }}

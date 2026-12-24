@@ -53,8 +53,10 @@ export function useNewSessionAuthoringState(params: Readonly<{
     selectedMachineSpawnReadiness?: MachineSpawnReadiness | null;
     /** The authored folder; kept while there is no folder, so choosing it again restores it. */
     selectedPath: string;
-    /** `managed`: no folder (the machine keeps a private one). */
+    /** `managed`: no folder (the machine keeps a private one). What the person chose; the saved draft keeps it. */
     directoryKind: 'path' | 'managed';
+    /** What the work composed here starts in, with a Preset's own "no folder" and the cloud applied. */
+    launchDirectoryKind: 'path' | 'managed';
     executionTarget: SessionAuthoringDraft['executionTarget'];
     managedMachineSelection?: ManagedMachineSelectionDraft | null;
     managedMachineAcquisition?: ManagedMachineAcquisitionDraft | null;
@@ -170,7 +172,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
     // or imperative, e.g. persist/submit) must see the current text.
     const promptStore = params.promptStore;
     const { agentEnvironment } = params;
-    const launchDirectoryKind = agentEnvironment?.checkoutPath !== undefined ? 'path' : agentEnvironment ? 'managed' : params.directoryKind;
+    const { launchDirectoryKind } = params;
     const launchDirectory = agentEnvironment ? agentEnvironment.checkoutPath ?? '' : params.selectedPath;
     const buildCurrentAuthoringDraft = React.useCallback((effectiveAutomationDraft: NewSessionAutomationDraft) => {
         const sessionPrompt = promptStore.getPrompt();
@@ -309,11 +311,12 @@ export function useNewSessionAuthoringState(params: Readonly<{
         if (params.automationDraft.creationMode === 'composer' || !params.automationDraft.enabled) {
             draft = { ...draft, automation: params.automationDraft };
         }
+        // A Preset's "no folder" is never saved as the person's own choice: another Preset may bring the folder back.
+        draft = { ...draft, directoryKind: params.directoryKind };
         if (agentEnvironment) {
             draft = {
                 ...draft,
                 directory: params.selectedPath,
-                directoryKind: params.directoryKind,
                 checkoutCreationDraft: params.checkoutCreationDraft,
                 sessionPlacement: params.sessionPlacement,
                 resumeSessionId: params.resumeSessionId,
