@@ -1,17 +1,16 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest/ingest';
 import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
-import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createHealthCheckSourceInstanceIdV1 } from '@happier-dev/plugin-sdk';
 import { plugin as healthPlugin } from '../../../../../../packages/plugins/machine-services/src/manifest';
-import { HEALTH_KINDS_ACTION_ID } from '../../../../../../packages/plugins/machine-services/src/healthCatalog';
+import { HEALTH_CHECK_NOW_ACTION_REF } from '../../../../../../packages/plugins/machine-services/src/actionIds';
 import { healthResultProjectionAt } from '../../../../../../packages/plugins/machine-services/src/healthResultProjection';
 import { publishCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
 import { PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY } from '@/sync/domains/plugins/ui/projectionUnion';
-import * as machineTransport from '@/sync/ops/machineContributionRegistryProjection';
 import { AutomationDefinitionDetailSchema, AutomationDefinitionListItemSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
@@ -262,7 +261,7 @@ it('keeps Address editing on the Check page when the saved source needs recovery
   }
 });
 
-async function restoreSavedHttpCheck(onDelete?: () => void) {
+async function restoreSavedHttpCheck(onDelete?: () => void, runs = false) {
   const id = 'service-observer-offline';
   const checkId = 'readiness';
   const triggerId = AutomationTriggerIdSchema.parse('33333333-3333-4333-8333-333333333332');
@@ -299,7 +298,7 @@ async function restoreSavedHttpCheck(onDelete?: () => void) {
       },
     })),
   }] });
-  const scope = await account.restore({ machines: [observer], httpAnswers: {
+  const scope = await account.restore({ ...(runs ? { currentAccount: true, serverIdentityId: 'srv_saved_http_check' } : {}), machines: [observer], httpAnswers: {
     ['GET /v3/automations/' + id]: { body: detail },
     ...(onDelete ? { ['DELETE /v3/automations/' + id]: { select: () => {
       onDelete();
@@ -365,15 +364,12 @@ it('keeps saved Check settings readable with the observing Machine offline and l
 });
 
 it('settles one exact saved HTTP Action and displays the newer result from its ready observer', async () => {
-  const { row, scope, observer, checkId } = await restoreSavedHttpCheck();
+  const { row, scope, observer, checkId } = await restoreSavedHttpCheck(undefined, true);
   const parsed = ingestPluginManifestV2(healthPlugin.manifest);
   if (!parsed.ok) throw new Error('Expected the bundled Machine Services declaration');
   const manifest = parsed.manifest;
-  const catalog = manifest.contributes.healthCheckKinds.map(kind => ({ ...kind, pluginId: manifest.id }));
-  const http = catalog.find(kind => kind.id === 'http');
-  if (!http) throw new Error('Expected the bundled HTTP Check');
-  const actions = manifest.contributes.actions.filter(action => action.id === HEALTH_KINDS_ACTION_ID || action.id === http.action);
-  expect(actions).toHaveLength(2);
+  const actions = manifest.contributes.actions.filter(action => action.id === HEALTH_CHECK_NOW_ACTION_REF.localId);
+  expect(actions).toHaveLength(1);
   const occurrenceId = 'ready-health-observer-occurrence';
   const unpublish = publishCommittedAppShellPluginUiProjection(() => ({
     ...EMPTY_PLUGIN_UI_PROJECTION,
@@ -392,55 +388,46 @@ it('settles one exact saved HTTP Action and displays the newer result from its r
   const previous = HealthCheckResultV1Schema.parse({ ...result, observedAt: NOW - 60_000 });
   const savedRow: ManagedConfiguredCheckRow = { ...row,
     lastResults: { kind: 'available', checks: [{ checkId, result: previous }] } };
-  const kit = await createPluginTestkit({ manifest: healthPlugin.manifest, module: healthPlugin, services: {
-    healthChecks: {
-      listKinds: async () => catalog,
-      readSource: async () => { throw new Error('Unexpected saved source re-read'); },
-      manageHeartbeat: async () => { throw new Error('Unexpected heartbeat mutation'); },
-      setup: async () => { throw new Error('Unexpected health setup'); },
-      read: async ({ sourceInstanceId, checkIds }) => {
-        requests(sourceInstanceId, checkIds);
-        return [{ checkId, result }];
-      },
+  const phase = 'rpc.admission.caller_input_authorization';
+  let refuse = false;
+  await answerExternalActionAccountForHome(account.home, scope.serverId, {
+    actionId: 'action.invoke', machineId: observer.id, installationId: 'observer-installation', tokenEpoch: 0,
+    machine: { ...observer, active: true, activeAt: Date.now() }, requesterInvocation: 'optional',
+    failure: () => refuse ? {
+      errorCode: RPC_ERROR_CODES.FORBIDDEN, error: 'Invalid RPC caller input authorization', effectAttempted: false,
+      failureCause: { phase, errorClass: 'Error', errorCode: RPC_ERROR_CODES.FORBIDDEN, httpStatus: null },
+    } : null,
+    execute: (input, context) => {
+      requests(context.target.machineId, input);
+      return result;
     },
-  } });
-  const transport = vi.spyOn(machineTransport, 'machinePluginStructuredMessageActionExecute')
-    .mockImplementation(async (machineId, invocation) => {
-      expect(machineId).toBe(observer.id);
-      expect(invocation.serverId).toBe(scope.serverId);
-      const action = actions.find(({ id }) => invocation.qualifiedActionId === `${manifest.id}/${id}`);
-      if (!action) throw new Error('Unexpected Machine Services Action');
-      return { supported: true, result: { ok: true, result: await kit.invokeAction(action.id, normalizeStrictJsonValue(invocation.input)) } } as Awaited<ReturnType<typeof machineTransport.machinePluginStructuredMessageActionExecute>>;
-    });
+  });
   const screen = await renderScreen(<ServiceCheckDetail row={savedRow} nowMs={NOW} renderHeader={actions => actions} />);
   try {
     await vi.waitFor(() => expect(screen.findByTestId('services.check.checkNow')).not.toBeNull());
     expect(screen.findByTestId('services.check.offline')).not.toBeNull();
+    // An offline Machine is refused before anything is sent, so its return is what makes the press count.
+    storage.getState().applyMachineActivityUpdates([{ id: observer.id, active: true, activeAt: Date.now() }],
+      { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
+    await vi.waitFor(() => expect(screen.findByTestId('services.check.offline')).toBeNull());
     await screen.pressByTestIdAsync('services.check.checkNow');
     await vi.waitFor(() => {
-      expect(requests).toHaveBeenCalledExactlyOnceWith(createHealthCheckSourceInstanceIdV1({
+      expect(requests).toHaveBeenCalledExactlyOnceWith(observer.id, expect.objectContaining({
+        action: HEALTH_CHECK_NOW_ACTION_REF, input: { sourceInstanceId: createHealthCheckSourceInstanceIdV1({
         kind: 'machineService', machineId: observer.id, serviceId: 'systemd:qa-health',
-      }), [checkId]);
+      }), checkId } }));
       expect(screen.findByTestId('services.check.checkNow.pending')).toBeNull();
       expect(screen.findByTestId('services.check.checkNow.failed')).toBeNull();
-      expect([transport.mock.calls.length, Boolean(screen.findByTestId(`services.check.result.${NOW}`))]).toEqual([1, true]);
+      expect(screen.findByTestId(`services.check.result.${NOW}`)).not.toBeNull();
     });
-    const phase = 'rpc.admission.caller_input_authorization';
-    transport.mockResolvedValueOnce({ supported: true, result: {
-      ok: false, code: RPC_ERROR_CODES.FORBIDDEN, message: 'Invalid RPC caller input authorization',
-      effectAttempted: false,
-      failureCause: { phase, errorClass: 'Error', errorCode: RPC_ERROR_CODES.FORBIDDEN, httpStatus: null },
-    } });
+    refuse = true;
     await screen.pressByTestIdAsync('services.check.checkNow');
     await vi.waitFor(() => expect(screen.findByTestId('services.check.checkNow.failed-details-toggle')).not.toBeNull());
     await screen.pressByTestIdAsync('services.check.checkNow.failed-details-toggle');
     expect(screen.getTextContent()).toContain(phase);
-    expect(requests).toHaveBeenCalledTimes(1);
   } finally {
     await screen.unmount();
-    transport.mockRestore();
     unpublish();
-    await kit.dispose();
   }
 });
 
