@@ -49,16 +49,6 @@ for (let index = 0; index < args.length; index += 1) {
 
 assertTypeScriptCompilationAllowed(args, process.env);
 
-// Plugin SDK's finite task delegates to its existing prepared compiler script.
-const lifecycleTask = process.env.npm_lifecycle_event === 'typecheck:tests:prepared'
-  ? 'typecheck:finite' : process.env.npm_lifecycle_event;
-const finiteTask = [lifecycleTask, process.env.TURBO_TASK_ID?.split('#').at(-1)]
-  .find((task) => task === 'typecheck:finite' || task === 'typecheck:source:finite');
-if (finiteTask && process.env.HAPPIER_TYPECHECK_DISPATCHED !== '1') {
-  process.stderr.write(`[typecheck-failure] not-started: run \`pnpm run typecheck\` (routed) instead of \`${finiteTask}\`\n`);
-  process.exit(typecheckUnavailableStatus);
-}
-
 function compilerProjects(args) {
   const projects = [];
   const sharedArgs = [];

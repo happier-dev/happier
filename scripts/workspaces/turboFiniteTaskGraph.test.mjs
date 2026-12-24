@@ -327,20 +327,6 @@ process.exit(result.status ?? 1);
     assert.equal(completed.waitingCount, 0);
   });
 
-test('direct Turbo finite source task refuses without public dispatch', () => {
-  const pnpm = resolvePnpmCommandInvocation([
-    'exec', 'turbo', 'run', 'typecheck:source:finite', '--filter=@happier-dev/terminal-native', '--force',
-  ]);
-  const result = spawnSync(pnpm.command, pnpm.args, {
-    cwd: repoRoot,
-    encoding: 'utf8',
-    env: { ...process.env, HAPPIER_TYPECHECK_DISPATCHED: '' },
-  });
-  assert.ifError(result.error);
-  assert.equal(result.status, 1, result.stderr);
-  assert.match(`${result.stdout}\n${result.stderr}`, /run `pnpm typecheck` \(routed\) instead of `typecheck:source:finite`/);
-});
-
 test('source-only typecheck projects persist compiler state outside authored and packaged files', async () => {
   const projects = [
     ['apps/cli/tsconfig.json', 'node_modules/.cache/tsc/cli.typecheck.tsbuildinfo'],

@@ -10,6 +10,9 @@ import { dirname, join, sep } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+// The cases below decide themselves whether they run under the launcher.
+delete process.env.HSTACK_RUNNING;
+
 import { resolveTypeScriptCliInvocation } from './resolveTypeScriptCliInvocation.mjs';
 import { resolvePnpmCommandInvocation } from './execPnpmCommand.mjs';
 import { callerHoldsWorkspaceBundleLock, withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
@@ -543,31 +546,6 @@ test('root pnpm tsc delegates direct project compilation to the same AUTO owner'
   assert.deepEqual(routed.args.slice(3), ['-p', 'apps/ui/tsconfig.json']);
 });
 
-for (const env of [
-  { npm_lifecycle_event: 'typecheck:source:finite' },
-  { npm_lifecycle_event: 'typecheck:finite', CI: 'true' },
-  { npm_lifecycle_event: 'typecheck:tests:prepared' },
-  { npm_lifecycle_event: 'typecheck:tests:prepared', TURBO_TASK_ID: '@happier-dev/plugin-sdk#typecheck:finite' },
-  { npm_lifecycle_event: 'typecheck:source:finite', TURBO_TASK_ID: '@happier-dev/cli#test:finite' },
-]) {
-  test(`finite compiler refuses undispatched ${env.TURBO_TASK_ID ?? env.npm_lifecycle_event}`, async (t) => {
-    const setup = await fixture(t, { exitCode: 0 });
-    const { child, stderr } = setup.start([runner], { env: { ...env, HAPPIER_TYPECHECK_DISPATCHED: '' } });
-    assert.deepEqual(await once(child, 'exit'), [75, null], stderr());
-    assert.match(stderr(), /run `pnpm run typecheck` \(routed\) instead of `typecheck:(?:source:)?finite`/);
-    await assert.rejects(readFile(setup.pidFile), { code: 'ENOENT' });
-  });
-}
-
-test('finite compiler accepts explicit public-owner dispatch without changing compiler failure status', async (t) => {
-  const setup = await fixture(t, { exitCode: 7 });
-  const { child, stderr } = setup.start([runner], { env: {
-    npm_lifecycle_event: 'typecheck:source:finite', HAPPIER_TYPECHECK_DISPATCHED: '1',
-  } });
-  assert.deepEqual(await once(child, 'exit'), [7, null], stderr());
-  assert.ok(Number(await readFile(setup.pidFile, 'utf8')) > 0);
-});
-
 test('public CLI compiler checks its selected roots and admits concurrent additions on the next invocation', async t => {
   const setup = await fixture(t, { exitCode: 0, compilerBody: `
     const fs = require('node:fs');
@@ -733,57 +711,6 @@ for (const windows of [false, true]) {
       }
     });
   }
-}
-
-test('actual CLI and Plugin SDK direct finite Pnpm entries refuse before compilation', () => {
-  for (const [workspace, task] of [['apps/cli', 'typecheck:source:finite'], ['packages/plugin-sdk', 'typecheck:finite']]) {
-    const pnpm = resolvePnpmCommandInvocation(['--dir', fileURLToPath(new URL(`../../${workspace}/`, import.meta.url)), '-s', 'run', task]);
-    const result = spawnSync(pnpm.command, pnpm.args, {
-      encoding: 'utf8',
-      env: { ...process.env, HAPPIER_TYPECHECK_DISPATCHED: '', TURBO_TASK_ID: '' },
-    });
-    assert.ifError(result.error);
-    assert.equal(result.status, 75, result.stderr);
-    assert.ok(result.stderr.includes(`run \`pnpm run typecheck\` (routed) instead of \`${task}\``), result.stderr);
-  }
-});
-
-for (const explicitLocal of [false, true]) {
-  test(`public Pnpm typecheck reaches its finite compiler (${explicitLocal ? '--local' : 'already routed'})`, { skip: process.platform === 'win32' }, async (t) => {
-    const setup = await fixture(t, { exitCode: 0 });
-    const launcher = setup.admission.launcher;
-    const cliPackage = JSON.parse(await readFile(new URL('../../apps/cli/package.json', import.meta.url), 'utf8'));
-    const compilerArgs = cliPackage.scripts['typecheck:source:finite'].trim().split(/\s+/u);
-    const projects = compilerArgs.filter((arg, index) => compilerArgs[index - 1] === '--project');
-    for (const [index, project] of projects.entries()) {
-      const file = `fixture-${index}.ts`;
-      await writeFile(join(setup.root, file), 'export const value = 1;\n');
-      await writeFile(join(setup.root, project), JSON.stringify({ files: [file] }));
-    }
-    await writeFile(join(setup.root, 'tsconfig.json'), JSON.stringify({ include: ['fixture-*.ts'] }));
-    const binDir = join(setup.root, 'bin');
-    await mkdir(binDir, { recursive: true });
-    // The compiler is substituted; avoid admitting its tiny OS-boundary fixture
-    // as a full compilation on a worker below the real compiler memory floor.
-    await writeFile(join(binDir, 'uname'), '#!/bin/sh\nprintf "Darwin\\n"\n');
-    await chmod(join(binDir, 'uname'), 0o755);
-    await writeFile(join(setup.root, 'package.json'), JSON.stringify({
-      name: 'finite-dispatch-fixture',
-      packageManager: repositoryPackageManager,
-      scripts: {
-        typecheck: cliPackage.scripts.typecheck.replace('../stack/bin/hstack-exec', `${JSON.stringify(launcher)}${explicitLocal ? ' --local' : ''}`),
-        'typecheck:local': cliPackage.scripts['typecheck:local'],
-        'typecheck:source:finite': cliPackage.scripts['typecheck:source:finite'].replace('../../scripts/workspaces/runTypeScriptCli.mjs', JSON.stringify(runner)),
-      },
-    }));
-    const pnpm = resolvePnpmCommandInvocation(['-s', 'typecheck']);
-    const { child, stderr } = setup.start(pnpm.args, { command: pnpm.command, env: {
-      HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_TYPECHECK_DISPATCHED: '',
-      PATH: `${binDir}:${process.env.PATH}`,
-    } });
-    assert.deepEqual(await once(child, 'exit'), [0, null], stderr());
-    assert.ok(Number(await readFile(setup.pidFile, 'utf8')) > 0);
-  });
 }
 
 for (const windows of [false, true]) {

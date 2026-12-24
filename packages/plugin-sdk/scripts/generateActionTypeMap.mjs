@@ -11,8 +11,6 @@ import { ACTION_DTO_BUILTINS, captureActionSchemaInputs, deriveActionDtoSchemas,
 import { shareActionDtoStructures } from './shareActionDtoStructures.mjs';
 
 import { EMBEDDED_FEATURE_POLICIES_OUTPUT, writeEmbeddedFeaturePolicies } from '../../protocol/scripts/generate-embedded-feature-policies.mjs';
-import { isSdkActionDtoOutput } from '../../../scripts/workspaces/actionDtoCommitInputs.mjs';
-import { withStableCommitRef } from '../../../scripts/workspaces/commitWriterLock.mjs';
 import { withWorkspaceBundleLock } from '../../../scripts/workspaces/workspaceBundleLock.mjs';
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
@@ -21,6 +19,7 @@ const PACKAGE_ROOT = resolve(REPO_ROOT, 'packages/plugin-sdk');
 const ACTION_MAP_LOCK_PATH = resolve(REPO_ROOT, '.project/tmp/plugin-sdk-action-type-map.lock');
 const OUTPUT_PATH = resolve(REPO_ROOT, 'packages/plugin-sdk/src/actions/actionTypeMap.generated.ts');
 const DTO_OUTPUT_DIRECTORY = 'packages/plugin-sdk/src/actions/dtos';
+const DTO_OUTPUT_FILE = /^[A-Za-z0-9_-]+\.generated\.ts$/u;
 const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed });
 const FORBIDDEN_PUBLIC_VALIDATOR_IDENTIFIER = /^(?:Zod[A-Za-z0-9_]*|\$(?:brand|Zod[A-Za-z0-9_]*))$/u;
 
@@ -283,7 +282,7 @@ async function obsoleteActionDtoOutputs(dtoDirectory, outputs) {
   });
   const obsolete = [];
   for (const entry of entries) {
-    if (!entry.isFile() || !isSdkActionDtoOutput(DTO_OUTPUT_DIRECTORY + '/' + entry.name)) continue;
+    if (!entry.isFile() || !DTO_OUTPUT_FILE.test(entry.name)) continue;
     const path = resolve(dtoDirectory, entry.name);
     if (outputs.has(path)) continue;
     const text = await readFile(path, 'utf8').catch(error => {
@@ -661,34 +660,26 @@ export async function runActionTypeMapWithWorkspaceLock({
   if (run) return await withDerivationLock((context) => run(mode, context));
   const primaryWriter = mode === '--write' && lstatSync(resolve(repoRoot, '.git'), { throwIfNoEntry: false })?.isDirectory();
   const publishUnderActionMapLock = async (prepared, derivationContext) => {
-    const publishCurrent = async () => {
-      derivationContext.assertOwned();
-      if (primaryWriter) {
-        const policyOutput = resolve(repoRoot, EMBEDDED_FEATURE_POLICIES_OUTPUT);
-        const inputPaths = prepared.inputPaths;
-        if (inputPaths.includes(policyOutput)) {
-          // This ignored compiler input is generated from committed Protocol
-          // policy sources. Check it through its own writer without changing it.
-          assertCommittedActionInputs(repoRoot, [
-            ...inputPaths.filter(path => path !== policyOutput),
-            resolve(repoRoot, 'packages/protocol/scripts/generate-embedded-feature-policies.mjs'),
-            resolve(repoRoot, '.github/feature-policy/preview.json'),
-            resolve(repoRoot, '.github/feature-policy/production.json'),
-          ]);
-          await writeEmbeddedFeaturePolicies({ repoRoot, env: { ...env, HAPPIER_REQUIRE_FEATURE_POLICY: '1' }, check: true });
-        } else {
-          assertCommittedActionInputs(repoRoot, inputPaths);
-        }
+    derivationContext.assertOwned();
+    if (primaryWriter) {
+      const policyOutput = resolve(repoRoot, EMBEDDED_FEATURE_POLICIES_OUTPUT);
+      const inputPaths = prepared.inputPaths;
+      if (inputPaths.includes(policyOutput)) {
+        // This ignored compiler input is generated from committed Protocol
+        // policy sources. Check it through its own writer without changing it.
+        assertCommittedActionInputs(repoRoot, [
+          ...inputPaths.filter(path => path !== policyOutput),
+          resolve(repoRoot, 'packages/protocol/scripts/generate-embedded-feature-policies.mjs'),
+          resolve(repoRoot, '.github/feature-policy/preview.json'),
+          resolve(repoRoot, '.github/feature-policy/production.json'),
+        ]);
+        await writeEmbeddedFeaturePolicies({ repoRoot, env: { ...env, HAPPIER_REQUIRE_FEATURE_POLICY: '1' }, check: true });
+      } else {
+        assertCommittedActionInputs(repoRoot, inputPaths);
       }
-      derivationContext.assertInputsCurrent();
-      return publish(mode, prepared, derivationContext);
-    };
-    // Keep HEAD fixed while a shared checkout materializes tracked artifacts.
-    // Linked worktrees and exported trees only publish into their own root.
-    if (primaryWriter) return await withStableCommitRef({
-      repo: repoRoot, onWait: () => prepared.timing?.('publication-waiting-for-ref'),
-    }, publishCurrent);
-    return await publishCurrent();
+    }
+    derivationContext.assertInputsCurrent();
+    return publish(mode, prepared, derivationContext);
   };
   if (prepare !== prepareActionTypeMap || publish !== publishPreparedActionTypeMap) {
     return await withDerivationLock(async (lockContext) => {

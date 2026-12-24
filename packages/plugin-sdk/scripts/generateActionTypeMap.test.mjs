@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile, spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -7,7 +7,6 @@ import { dirname, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import test from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
 
 import ts from 'typescript';
 
@@ -22,14 +21,12 @@ import {
 import * as actionTypeMapGenerator from './generateActionTypeMap.mjs';
 import { captureActionSchemaInputs, deriveActionDtoSchemas, readActionCatalog } from './deriveActionDtos.mjs';
 import { EMBEDDED_FEATURE_POLICIES_OUTPUT, writeEmbeddedFeaturePolicies } from '../../protocol/scripts/generate-embedded-feature-policies.mjs';
-import { withCommitLock } from '../../../scripts/workspaces/commitWriterLock.mjs';
 import { withWorkspaceBundleLock } from '../../../scripts/workspaces/workspaceBundleLock.mjs';
 import { withPatchedProcessEnv } from '../../../apps/stack/scripts/testkit/core/env_scope.mjs';
 
 // These independent temporary-lock fixtures may contend. The routed runner's
 // charged-payload wait restriction belongs to its real workspace publication.
 withPatchedProcessEnv(test, { HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED: undefined });
-const hasFlock = process.platform !== 'win32' && spawnSync('flock', ['--version']).status === 0;
 
 test('Action map null fingerprints never admit stale outputs when an input disappears', async t => {
   const directory = mkdtempSync(resolve(tmpdir(), 'happier-action-null-fingerprint-'));
@@ -769,98 +766,6 @@ test('Action map rejects input drift before publishing any output shard', async 
     assert.equal(readFileSync(outputPath, 'utf8'), 'previous');
     assert.equal(existsSync(siblingPath), false);
   }
-});
-
-test('Action DTO publication proceeds while an older commit packet is still preparing', { skip: !hasFlock }, async (t) => {
-  const directory = mkdtempSync(resolve(tmpdir(), 'happier-action-commit-queue-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const git = (...args) => promisify(execFile)('git', args, { cwd: directory });
-  const sourcePath = resolve(directory, 'action.ts');
-  const outputPath = resolve(directory, 'generated.ts');
-  const source = 'export type Action = string;\n';
-  await git('init', '-q');
-  writeFileSync(sourcePath, source);
-  await git('add', '--', 'action.ts');
-  await git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', 'Action input');
-  const head = (await git('rev-parse', 'HEAD')).stdout.trim();
-  const planning = Promise.withResolvers();
-  const finishPlan = Promise.withResolvers();
-  const earlierWriter = withCommitLock({
-    repo: directory,
-    plan: async () => {
-      planning.resolve();
-      await finishPlan.promise;
-      return { head };
-    },
-  }, () => {});
-  await Promise.race([planning.promise, earlierWriter]);
-
-  const phases = [];
-  const publish = runActionTypeMapWithWorkspaceLock({
-    mode: '--write', repoRoot: directory, lockPath: resolve(directory, 'dto.lock'), env: {},
-    prepare: () => {
-      phases.push('dto-declaration-projection');
-      return {
-        inputPaths: [sourcePath], inputDigests: [[sourcePath, createHash('sha256').update(source).digest('hex')]],
-        outputs: new Map([[outputPath, source]]), timing: phase => phases.push(phase),
-      };
-    },
-  });
-  try {
-    const finished = await Promise.race([publish.then(() => true), delay(3000, false, { ref: false })]);
-    assert.ok(phases.includes('dto-declaration-projection'));
-    assert.equal(finished, true, `publication waited for a preparing commit packet after ${phases.at(-1)}`);
-    assert.equal(readFileSync(outputPath, 'utf8'), source);
-    assert.equal((await git('rev-parse', 'HEAD')).stdout.trim(), head);
-  } finally {
-    finishPlan.resolve();
-    await Promise.allSettled([publish, earlierWriter]);
-  }
-});
-
-test('Action DTO publication waits for an active ref writer and then checks its new HEAD', { skip: !hasFlock }, async (t) => {
-  const directory = mkdtempSync(resolve(tmpdir(), 'happier-action-ref-lock-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const git = (...args) => promisify(execFile)('git', args, { cwd: directory });
-  const sourcePath = resolve(directory, 'action.ts');
-  const outputPath = resolve(directory, 'generated.ts');
-  const source = 'export type Action = string;\n';
-  await git('init', '-q');
-  const commit = async content => {
-    writeFileSync(sourcePath, content);
-    await git('add', '--', 'action.ts');
-    await git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', content);
-  };
-  await commit(source);
-  const holdingRef = Promise.withResolvers();
-  const finishWriter = Promise.withResolvers();
-  const writer = withCommitLock({ repo: directory }, async () => {
-    holdingRef.resolve();
-    await finishWriter.promise;
-    await commit('export type Action = number;\n');
-    writeFileSync(sourcePath, source);
-  });
-  await Promise.race([holdingRef.promise, writer]);
-
-  const waitingForRef = Promise.withResolvers();
-  const publish = runActionTypeMapWithWorkspaceLock({
-    mode: '--write', repoRoot: directory, lockPath: resolve(directory, 'dto.lock'), env: {},
-    prepare: () => ({
-      inputPaths: [sourcePath], inputDigests: [[sourcePath, createHash('sha256').update(source).digest('hex')]],
-      outputs: new Map([[outputPath, source]]),
-      timing: phase => { if (phase === 'publication-waiting-for-ref') waitingForRef.resolve(true); },
-    }),
-  });
-  const refused = assert.rejects(publish, /inputs differ from HEAD.*action\.ts/s);
-  void refused.catch(() => {});
-  try {
-    assert.equal(await Promise.race([waitingForRef.promise, publish.then(() => false), delay(3000, false, { ref: false })]), true);
-    assert.equal(existsSync(outputPath), false);
-  } finally {
-    finishWriter.resolve();
-    await Promise.all([writer, refused]);
-  }
-  assert.equal(existsSync(outputPath), false);
 });
 
 test('Action DTO publication refuses stable pre-HEAD inputs in a primary checkout', async (t) => {

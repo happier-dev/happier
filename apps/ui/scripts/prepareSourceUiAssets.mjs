@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { access, copyFile, mkdir, readFile, realpath, rename, writeFile } from 'node:fs/promises';
@@ -112,10 +113,10 @@ async function browserResolutionUnchanged({ repository, tree }, previousTree) {
     if (!tree || !previousTree) return false;
     if (tree === previousTree) return true;
     if (!repository) return false;
-    const { gitIn, COMMIT_SOURCE_PATH } = await import('../../../scripts/workspaces/commitProducerClosure.mjs');
     let changes;
     try {
-        changes = gitIn(repository)(['diff-tree', '-r', '--no-renames', '--raw', '-z', previousTree, tree, '--']);
+        changes = execFileSync('git', ['diff-tree', '-r', '--no-renames', '--raw', '-z', previousTree, tree, '--'],
+            { cwd: repository, encoding: 'utf8', maxBuffer: 2 ** 31 - 1, stdio: ['ignore', 'pipe', 'ignore'] });
     } catch {
         // The previous tree may no longer be present in this worker's object store.
         return false;
@@ -123,7 +124,7 @@ async function browserResolutionUnchanged({ repository, tree }, previousTree) {
     const fields = changes.split('\0');
     for (let index = 0; index < fields.length - 1; index += 2) {
         const status = fields[index];
-        if (!status.startsWith(':100') || !status.endsWith(' M') || !COMMIT_SOURCE_PATH.test(fields[index + 1])) return false;
+        if (!status.startsWith(':100') || !status.endsWith(' M') || !/\.[cm]?[jt]sx?$/u.test(fields[index + 1])) return false;
     }
     return true;
 }
