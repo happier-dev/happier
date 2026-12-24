@@ -197,6 +197,14 @@ describe('Voice brief from the mounted Inbox', () => {
         const homeBrief = buildBrief({ inbox: { ...inbox, needsYouShelf: { count: 0, items: [], incomplete: false } }, settings });
         expect(JSON.parse(homeBrief.context).counts).toEqual({ needs_you: 0, failed: 1, ready: 1 });
     });
+    it('counts a failed Action once: as failed beside the sidebar, as needing the person in the Account Inbox', () => {
+        const base = source();
+        const inbox = { ...base, items: [], actionOperationEntries: [{ reason: 'failed' }, { reason: 'unknown' }] as unknown as VoiceBriefSource['actionOperationEntries'] };
+        const sidebar = JSON.parse(buildBrief({ inbox: { ...inbox, needsYouShelf: { count: 0, items: [], incomplete: false } }, settings: {} }).context);
+        expect(sidebar.counts).toMatchObject({ needs_you: 0, failed: 2 });
+        const account = JSON.parse(buildBrief({ inbox, settings: {} }).context);
+        expect(account.counts).toMatchObject({ needs_you: 2, failed: 1 });
+    });
     it('reports the sidebar total unavailable when its projection is absent rather than using an Account Inbox total', () => {
         const inbox = source();
         const brief = buildBriefFromInboxFixture({ inbox: { ...inbox, needsYouShelf: null }, settings: {} });

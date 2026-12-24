@@ -20,7 +20,7 @@ import { automationRunTone } from '@/components/automations/home/latestAutomatio
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
 import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import { presentExecutionRunFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
-import { countInboxNeedsYou, isInboxNeedsYouItem } from '@/components/inbox/inboxCounts';
+import { countInboxNeedsYou, countInboxNeedsYouByKind, isInboxNeedsYouItem } from '@/components/inbox/inboxCounts';
 import type { SessionListNeedsYouProjection } from '@/components/sessions/shell/sessionListPaneRetention';
 
 export type VoiceBriefSource = Pick<InboxModel, 'sessionPresentation' | 'workGroups' | 'automationAttentionItems'
@@ -187,7 +187,9 @@ export function buildVoiceBrief(input: Readonly<{ inbox: VoiceBriefSource; setti
     // Provider context is not the navigation model: never serialize route/identity,
     // callbacks or private records from Inbox. Decisions stay with canonical request tools/UI.
     const approval = formatVoiceApprovalGuidance(prefs.voiceCanApproveRequests);
-    const counts = { needs_you: accountBrief ? countInboxNeedsYou(inbox) : shelf?.count ?? null, failed: 0, ready: 0 };
+    const counts = { needs_you: accountBrief ? countInboxNeedsYou(inbox) : shelf?.count ?? null,
+        // The Account Inbox counts a failed Action as needing the person; the sidebar doesn't show it.
+        failed: accountBrief ? 0 : countInboxNeedsYouByKind(inbox).failedActions, ready: 0 };
     let projectedNeedsYou = 0;
     const spokenCounts = { needs_you: 0, failed: 0, ready: 0 };
     const speechGroups = new Map<string, Readonly<{ category: VoiceBriefItem['category']; title?: string; requests?: readonly string[] }> & { count: number }>();
