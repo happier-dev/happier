@@ -27,7 +27,7 @@ export async function refreshQualifiedConnectedAccount(input: Readonly<{
   reason?: 'provider_context';
   expectedCredential: QualifiedConnectedAccountCredentialSnapshotV4;
   signal?: AbortSignal;
-  establishedRuntimeOwner: Pick<QualifiedConnectedAccountEstablishedRuntimeOwner, 'invokeWithReceipt'>;
+  establishedRuntimeOwner: Pick<QualifiedConnectedAccountEstablishedRuntimeOwner, 'invokeWithReceipt' | 'admitCredentialSeal'>;
   resolveV4Support: () => QualifiedConnectedAccountV4Support;
   acquireRefreshLease?: RefreshLeaseClient;
   mutateCredential?: CredentialMutationClient;
@@ -41,6 +41,10 @@ export async function refreshQualifiedConnectedAccount(input: Readonly<{
         : 'connected_account_legacy_operation_unsupported',
     );
   }
+  // A computer that can't store the replacement must neither consume the token nor hold the lock a healthy one needs.
+  const sealCredential = input.reason === 'provider_context' ? undefined
+    : await input.establishedRuntimeOwner.admitCredentialSeal(
+      input.expectedCredential.content.t === 'plain' ? 'plain' : 'e2ee', input.signal);
   return refreshQualifiedConnectedAccountAtOwner({
     account: input.account,
     ownerId: input.ownerId,
@@ -49,7 +53,8 @@ export async function refreshQualifiedConnectedAccount(input: Readonly<{
     ...(input.reason ? { reason: input.reason } : {}),
     expectedCredential: input.expectedCredential,
     ...(input.signal ? { signal: input.signal } : {}),
-    invokeRefreshWithReceipt: request => input.establishedRuntimeOwner.invokeWithReceipt(request),
+    invokeRefreshWithReceipt: request => input.establishedRuntimeOwner.invokeWithReceipt({
+      ...request, ...(sealCredential ? { sealCredential } : {}) }),
     acquireRefreshLease: ({ lease, signal }) => (input.acquireRefreshLease ?? acquireQualifiedConnectedAccountRefreshLeaseV4)({
       token: input.token, lease, ...(signal ? { signal } : {}),
     }),

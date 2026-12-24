@@ -51,7 +51,7 @@ afterEach(async () => {
   }));
 });
 
-async function createHarness(idToken = 'id-old', accountMode: 'plain' | 'e2ee' = 'plain', randomBytes?: (length: number) => Uint8Array, provider?: 'railway' | 'digitalocean' | 'boat') {
+async function createHarness(idToken = 'id-old', accountMode: 'plain' | 'e2ee' = 'plain', randomBytes?: (length: number) => Uint8Array, provider?: 'railway' | 'digitalocean' | 'boat', keyByte = 5) {
   const activeAccount = provider
     ? { service: { pluginId: `happier.machine.${provider}`, localId: `${provider}-account` }, accountId: account.accountId }
     : account;
@@ -68,7 +68,7 @@ async function createHarness(idToken = 'id-old', accountMode: 'plain' | 'e2ee' =
     token: 'happier-token',
     encryption: accountMode === 'plain' ? null : {
       type: 'legacy',
-      secret: new Uint8Array(32).fill(5),
+      secret: new Uint8Array(32).fill(keyByte),
     },
   };
   accountHome.answer.mockImplementation(async () => (await createAccountEncryptionCurrentnessRequestFixture(credentials)()).data);
@@ -343,6 +343,27 @@ describe('refreshQualifiedConnectedAccount', () => {
     })).rejects.toMatchObject({ code: 'account_storage_currentness_unavailable' });
     expect(fetch).not.toHaveBeenCalled();
     expect(harness.mutateCredential).not.toHaveBeenCalled();
+  });
+
+  it('leaves the renewal lock to a healthy computer when another one holds superseded keys', async () => {
+    const superseded = await createHarness('id-old', 'e2ee');
+    // Created last, so Home reports the identity this computer holds.
+    const healthy = await createHarness('id-old', 'e2ee', undefined, undefined, 6);
+    let holder: string | null = null;
+    const renewOn = (computer: typeof healthy, ownerId: string) => refreshQualifiedConnectedAccount({
+      account, token: computer.credentials.token, ownerId, leaseMs: 120_000, operationId: `renew-${ownerId}`,
+      expectedCredential: computer.credentialSnapshot, resolveV4Support: () => 'advertised',
+      establishedRuntimeOwner: computer.owner, mutateCredential: computer.mutateCredential,
+      // Home keeps one lock per account, until it expires or the credential changes.
+      acquireRefreshLease: async () => {
+        holder ??= ownerId;
+        return { acquired: holder === ownerId, ownerId: holder, credentialRevision, leaseUntil: Date.now() + 120_000 };
+      },
+    });
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ access_token: 'access-new', refresh_token: 'refresh-new', expires_in: 3600 })));
+    await expect(renewOn(superseded, 'superseded')).rejects.toMatchObject({ code: 'account_storage_currentness_unavailable' });
+    await expect(renewOn(healthy, 'healthy')).resolves.toMatchObject({ status: 'refreshed' });
+    expect(fetch).toHaveBeenCalledOnce();
   });
 
   it.each(['not_attempted', 'unknown', 'confirmed'] as const)(

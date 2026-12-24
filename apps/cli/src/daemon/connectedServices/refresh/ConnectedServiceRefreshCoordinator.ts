@@ -132,7 +132,7 @@ export type QualifiedConnectedAccountRefreshRuntime = Readonly<{
   }>): QualifiedConnectedAccountPeerOperationTransport;
   establishedRuntimeOwner: Pick<
     QualifiedConnectedAccountEstablishedRuntimeOwner,
-    'invokeWithReceipt'
+    'invokeWithReceipt' | 'admitCredentialSeal'
   >;
   mutateCredentialHealth(input: Readonly<{
     token: string;
@@ -695,6 +695,8 @@ export class ConnectedServiceRefreshCoordinator {
           acquireRefreshLease: (input) => this.runCurrentAccountOperation(() => runtime.acquireRefreshLease(input), false, input.signal),
           mutateCredential: (input) => this.runCurrentAccountOperation(() => runtime.mutateCredential(input), false, input.signal),
           establishedRuntimeOwner: {
+            admitCredentialSeal: (accountMode, signal) => this.runCurrentAccountOperation(
+              () => runtime.establishedRuntimeOwner.admitCredentialSeal(accountMode, signal), true, signal),
             invokeWithReceipt: (input) => this.runCurrentAccountOperation(
               // Invocation publication is qualified by the dispatcher. Preserve
               // its completed receipt so an exchanged token can settle.

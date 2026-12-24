@@ -184,7 +184,7 @@ export type StartDaemonRuntimeBootstrapParams = Readonly<{
   trackedSessionsByKey: TrackedSessionMap;
   qualifiedConnectedAccountEstablishedRuntimeOwner?: Pick<
     QualifiedConnectedAccountEstablishedRuntimeOwner,
-    'invokeWithReceipt' | 'invokeScheduledWithReceipts' | 'readQuotaSourceSnapshot'
+    'invokeWithReceipt' | 'admitCredentialSeal' | 'invokeScheduledWithReceipts' | 'readQuotaSourceSnapshot'
   >;
   resolveQualifiedConnectedAccountV4Support?: () =>
     QualifiedConnectedAccountV4Support;

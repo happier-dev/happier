@@ -98,6 +98,7 @@ const codexQuotaProfile: QualifiedConnectedAccountProfileV4 = {
 function createQualifiedV4RuntimeFixture() {
   return {
     qualifiedConnectedAccountEstablishedRuntimeOwner: {
+      admitCredentialSeal: vi.fn(),
       invokeWithReceipt: vi.fn(),
       invokeScheduledWithReceipts: vi.fn(),
       readQuotaSourceSnapshot: vi.fn(async () => null),

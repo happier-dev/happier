@@ -3,7 +3,7 @@ import { readHttpStatus } from '@/api/client/httpStatusError';
 import { readAxiosResponseErrorCode } from '@/api/client/readAxiosResponseErrorCode';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { logger } from '@/utils/logger';
-import { createConnectedAccountEstablishedRuntimeOwner, readQualifiedConnectedAccountCredentialMaterial as readCredentialMaterial, type ConnectedAccountEstablishedRuntimeRegistry, type QualifiedConnectedAccountEstablishedRuntimeOwner as PortableEstablishedRuntimeOwner, type QualifiedConnectedAccountScheduledReceipt as PortableScheduledReceipt, type QualifiedConnectedAccountMaterialSnapshot, type QualifiedConnectedAccountScheduledOperationOptions, type QualifiedConnectedAccountEstablishedInvocationBasis, type QualifiedConnectedAccountCredentialMutationPreparationInput, type QualifiedConnectedAccountCredentialReplacementPreparation } from '@happier-dev/cli-common/connectedAccounts';
+import { createConnectedAccountEstablishedRuntimeOwner, readQualifiedConnectedAccountCredentialMaterial as readCredentialMaterial, type ConnectedAccountEstablishedRuntimeRegistry, type QualifiedConnectedAccountEstablishedRuntimeOwner as PortableEstablishedRuntimeOwner, type QualifiedConnectedAccountScheduledReceipt as PortableScheduledReceipt, type QualifiedConnectedAccountCredentialSeal, type QualifiedConnectedAccountMaterialSnapshot, type QualifiedConnectedAccountScheduledOperationOptions, type QualifiedConnectedAccountEstablishedInvocationBasis, type QualifiedConnectedAccountCredentialMutationPreparationInput, type QualifiedConnectedAccountCredentialReplacementPreparation } from '@happier-dev/cli-common/connectedAccounts';
 import { QualifiedConnectedAccountCredentialConflictError, mutateQualifiedConnectedAccountCredentialHealthV4, readQualifiedConnectedAccountConfigurationV4, readQualifiedConnectedAccountCredentialV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { admitConnectedAccountContentSeal, openConnectedAccountContent } from './accountScopedCryptoMaterial';
 import type { AccountEncryptionModeReadOptions, ConnectedServiceAccountEncryptionMode } from '@/api/client/connectedServiceCredentialApi';
@@ -23,7 +23,10 @@ type ConfigurationSnapshotReader = typeof readQualifiedConnectedAccountConfigura
 type CredentialMaterialSnapshotV4 = Extract<QualifiedConnectedAccountCredentialSnapshotV4, { revisionSemantics: 'revisioned' }> & Readonly<{ authenticationModeId: string }>;
 type CredentialSecretReader = Pick<ConnectedAccountDaemonPersistence['configuration']['secrets'], 'admit' | 'read' | 'readMaterial'>;
 type Quota = Awaited<ReturnType<NonNullable<ConnectedAccountRuntime['quota']>>>;
-export type QualifiedConnectedAccountEstablishedRuntimeOwner = PortableEstablishedRuntimeOwner<Quota>;
+export type QualifiedConnectedAccountEstablishedRuntimeOwner = PortableEstablishedRuntimeOwner<Quota> & Readonly<{
+  /** Admits this computer's credential storage. A refresh asks before its lock: the exchange consumes a single-use token. */
+  admitCredentialSeal(accountMode: 'plain' | 'e2ee', signal?: AbortSignal): Promise<QualifiedConnectedAccountCredentialSeal>;
+}>;
 export type QualifiedConnectedAccountScheduledReceipt<K extends 'status' | 'quota'> = PortableScheduledReceipt<K, Quota>;
 export type { QualifiedConnectedAccountMaterialSnapshot, QualifiedConnectedAccountScheduledOperationOptions, QualifiedConnectedAccountEstablishedInvocationBasis, QualifiedConnectedAccountCredentialMutationPreparationInput, QualifiedConnectedAccountCredentialReplacementPreparation };
 async function openEnvelope(input: Parameters<typeof openConnectedAccountContent>[0]): Promise<unknown> {
@@ -110,7 +113,7 @@ export function createQualifiedConnectedAccountEstablishedRuntimeOwner<TRegistry
   const randomBytes = params.randomBytes ?? ((length: number) => new Uint8Array(nodeRandomBytes(length)));
   const admitCredentialSeal = (accountMode: 'plain' | 'e2ee', signal?: AbortSignal) => admitConnectedAccountContentSeal({
     kind: 'credential', accountMode, credentials: params.credentials, serverBaseUrl, randomBytes, signal });
-  return createConnectedAccountEstablishedRuntimeOwner<Quota, TRegistry>({
+  const owner = createConnectedAccountEstablishedRuntimeOwner<Quota, TRegistry>({
     ...params,
     readScope: createEstablishedAccountReadScope(params),
     onExportProjectionPublicationFailure: error => {
@@ -123,8 +126,8 @@ export function createQualifiedConnectedAccountEstablishedRuntimeOwner<TRegistry
     readCredential: input => (params.readCredential ?? readQualifiedConnectedAccountCredentialV4)({ ...input, token: params.credentials.token }),
     readConfiguration: input => (params.readConfiguration ?? readQualifiedConnectedAccountConfigurationV4)({ ...input, token: params.credentials.token }),
     openContent: input => openEnvelope({ ...input, credentials: params.credentials, serverBaseUrl }),
-    admitCredentialSeal,
     sealCredentialContent: async (accountMode, payload, signal) => (await admitCredentialSeal(accountMode, signal))(payload),
     observePhase: observeMaterializationPhase,
   });
+  return Object.freeze({ ...owner, admitCredentialSeal });
 }

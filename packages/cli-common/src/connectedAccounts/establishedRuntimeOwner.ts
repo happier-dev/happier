@@ -97,6 +97,8 @@ export type QualifiedConnectedAccountScheduledReceipt<K extends 'status' | 'quot
   basis: QualifiedConnectedAccountEstablishedInvocationBasis;
 }>;
 
+export type QualifiedConnectedAccountCredentialSeal = (plaintext: unknown) => QualifiedConnectedAccountCredentialSnapshotV4['content'];
+
 export type QualifiedConnectedAccountEstablishedRuntimeOwner<TQuota extends ConnectedAccountRuntimeQuotaBase = ConnectedAccountRuntimeQuotaBase> = Readonly<{
   prepareScopeChange: PrepareConnectedAccountScopeChange;
   /** One due-account preparation; each operation retains its independent effect guards. */
@@ -187,6 +189,8 @@ export type QualifiedConnectedAccountEstablishedRuntimeOwner<TQuota extends Conn
       /** Synchronous quota admission at the provider leaf, after all preparation awaits. */
       assertProviderCallAllowed?: () => void;
       /** Lets the host establish usage before provider work under the admitted source basis. */
+      /** Storage the host admitted for this refresh before taking its lock; seals the replacement without another read. */
+      sealCredential?: QualifiedConnectedAccountCredentialSeal;
       beforeInvoke?: QualifiedConnectedAccountScheduledOperationOptions['beforeInvoke'];
       signal?: AbortSignal;
     }>,
@@ -440,12 +444,6 @@ export function createConnectedAccountEstablishedRuntimeOwner<
   }>>;
   /** Opens selected content, awaiting recovery history when needed. */
   openContent(input: Readonly<{ kind: 'credential' | 'configuration'; accountMode: 'plain' | 'e2ee'; envelope: QualifiedConnectedAccountCredentialSnapshotV4['content']; signal?: AbortSignal }>): unknown;
-  /**
-   * Admits this host's credential storage before a refresh reaches the provider. The exchange consumes a single-use
-   * token, so a host that can't store the replacement must refuse while the current token is still good.
-   */
-  admitCredentialSeal?(accountMode: 'plain' | 'e2ee', signal?: AbortSignal):
-    Promise<(plaintext: unknown) => QualifiedConnectedAccountCredentialSnapshotV4['content']>;
   sealCredentialContent(accountMode: 'plain' | 'e2ee', plaintext: unknown, signal?: AbortSignal):
     QualifiedConnectedAccountCredentialSnapshotV4['content'] | Promise<QualifiedConnectedAccountCredentialSnapshotV4['content']>;
   observePhase?: ConnectedAccountEstablishedPhaseObserver;
@@ -819,6 +817,7 @@ export function createConnectedAccountEstablishedRuntimeOwner<
       assertEffectfulOperationAllowed?: () => void;
       assertProviderCallAllowed?: () => void;
       assertConfiguredOrigin?: ConnectedAccountConfiguredOriginAssertion;
+      sealCredential?: QualifiedConnectedAccountCredentialSeal;
       beforeInvoke?: QualifiedConnectedAccountScheduledOperationOptions['beforeInvoke'];
       signal?: AbortSignal;
     }>,
@@ -1032,8 +1031,6 @@ export function createConnectedAccountEstablishedRuntimeOwner<
           assertNotAborted(input.signal);
           revalidateAfterHostEffect = disposition !== 'basis-unchanged';
         }
-        const sealRefreshedCredential = input.operation.kind === 'refresh'
-          ? await params.admitCredentialSeal?.(accountMode, input.signal) : undefined;
         const result = await observeMaterializationPhase('established_runtime', () => runCurrentAccountRead(() => invoker.invokeEstablished({
           target: Object.freeze({
             account: input.account,
@@ -1142,7 +1139,7 @@ export function createConnectedAccountEstablishedRuntimeOwner<
               if (input.operation.kind !== 'refresh' && !isCurrent()) {
                 throw new Error('Connected-account credential mutation basis is no longer current');
               }
-              const content = await (sealRefreshedCredential?.(plaintext)
+              const content = await (input.sealCredential?.(plaintext)
                 ?? params.sealCredentialContent(accountMode, plaintext, signal));
               return Object.freeze({
                 authenticationModeId,

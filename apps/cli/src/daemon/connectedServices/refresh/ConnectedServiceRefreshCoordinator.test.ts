@@ -514,7 +514,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
       machineIdProvider: () => 'fixture-machine', activeServerDir: '/tmp/qualified-read', baseDir: '/tmp/qualified-read',
       refreshWindowMs: 60_000, refreshLeaseMs: 30_000, now: () => 1_000,
       qualifiedConnectedAccountRuntime: {
-        resolvePeerClass: () => 'indeterminate', establishedRuntimeOwner: { invokeWithReceipt: vi.fn() },
+        resolvePeerClass: () => 'indeterminate', establishedRuntimeOwner: { admitCredentialSeal: vi.fn(), invokeWithReceipt: vi.fn() },
         readCredential, mutateCredential, acquireRefreshLease: vi.fn(), mutateCredentialHealth: vi.fn(),
       },
     });
@@ -548,7 +548,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
       now: () => 1_000_000,
       qualifiedConnectedAccountRuntime: {
         resolvePeerClass: () => 'advertised_v4',
-        establishedRuntimeOwner: { invokeWithReceipt: vi.fn() },
+        establishedRuntimeOwner: { admitCredentialSeal: vi.fn(), invokeWithReceipt: vi.fn() },
         mutateCredentialHealth: vi.fn(),
         readCredential: vi.fn(async () => QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
           ref: { service, accountId },
@@ -635,6 +635,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
       qualifiedConnectedAccountRuntime: {
         resolvePeerClass: () => 'advertised_v4',
         establishedRuntimeOwner: {
+          admitCredentialSeal: vi.fn(),
           invokeWithReceipt,
         } as never,
         readCredential,
@@ -2305,6 +2306,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
         resolvePeerClass: () => 'advertised_v4',
         readGroup,
         establishedRuntimeOwner: {
+          admitCredentialSeal: vi.fn(),
           invokeWithReceipt: vi.fn(async () => ({
             result: {
               status: 'connected' as const,
@@ -2920,6 +2922,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
         resolvePeerClass: () => 'advertised_v4',
         readGroup,
         establishedRuntimeOwner: {
+          admitCredentialSeal: vi.fn(),
           invokeWithReceipt: vi.fn(async () => ({
             result: { status: 'connected' as const, displayName: 'primary', scopes: [] },
             basis: {
