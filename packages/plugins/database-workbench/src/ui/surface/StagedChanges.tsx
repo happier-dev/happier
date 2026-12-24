@@ -28,6 +28,7 @@ import { databaseFailureDetails } from '../operationError.js';
 import { projectRelationColumns } from '../projections.js';
 import { presentCell } from './cells.js';
 import { isIdentifierColumn } from './grid.js';
+import { NewRow } from './NewRow.js';
 import { translateUnverifiedServerNotice } from './connectionCopy.js';
 import { formatMoment } from './insights/format.js';
 import { renderWorkbenchWriteSetup } from './writeSetup.js';
@@ -183,6 +184,9 @@ function changesLabel(count: number, translate: PluginTranslate): string {
 function ReviewRow(
   props: Readonly<{
     relation: DatabaseRelationV1;
+    targetKey: string;
+    /** A row that may be saved already is checked and taken back, never edited and sent again. */
+    editable: boolean;
     row: WorkbenchReview[number]['rows'][number];
     translate: PluginTranslate;
     conflict?: Readonly<{ rowKey: string; notice: string; reloadFailure?: WorkbenchConflictReloadFailure }>;
@@ -204,6 +208,8 @@ function ReviewRow(
   const conflict = props.conflict?.rowKey === row.rowKey ? props.conflict : undefined;
   const reloadFailure = conflict?.reloadFailure;
   const canReload = conflict !== undefined && row.kind !== 'insert';
+  const stagedRow = React.useMemo(() => ({ rowKey: row.rowKey,
+    values: row.changes.flatMap(change => change.new ? [{ column: change.column, value: change.new }] : []) }), [row]);
   const takeBack = (
     <Button
       variant="plain"
@@ -243,6 +249,11 @@ function ReviewRow(
             title={translate('plugins.database.review.reloadRow', 'Reload')}
             onPress={() => props.onReload(row.rowKey)}
           />
+        </Row>
+      ) : row.kind === 'insert' && props.editable && relationStructure ? (
+        <Row gap="small">
+          {takeBack}
+          <NewRow columns={relationStructure.columns} targetKey={props.targetKey} relation={props.relation} staged={stagedRow} />
         </Row>
       ) : takeBack}
     >
@@ -451,6 +462,8 @@ export function StagedReview(
         renderItem={({ relation, row }) => (
           <ReviewRow
             relation={relation}
+            targetKey={props.targetKey}
+            editable={unknown === undefined}
             row={row}
             translate={translate}
             {...(rowConflict && outcome ? { conflict: { ...rowConflict, notice: outcome.text } } : {})}

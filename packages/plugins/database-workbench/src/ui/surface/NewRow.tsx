@@ -1,7 +1,7 @@
 import * as React from 'react';
 import type { DatabaseColumnV1, DatabaseEditV1, DatabaseRelationV1 } from '@happier-dev/plugin-sdk/database';
 import { Button, Field, Row, Select, SheetMenu, Stack, Text, TextField, usePluginTranslation } from '@happier-dev/plugin-ui';
-import { readColumnValue } from '../consoleParameters.js';
+import { parameterInput, readColumnValue } from '../consoleParameters.js';
 import { useWorkbenchInstance } from '../hooks.js';
 
 type Insert = Extract<DatabaseEditV1, { kind: 'insert' }>;
@@ -21,6 +21,14 @@ function readNewRow(columns: readonly DatabaseColumnV1[], fields: ReadonlyMap<st
     else invalid.add(column.name);
   }
   return { values, invalid };
+}
+
+/** The fields as they were staged; a column the row leaves out keeps its default. */
+function stagedFields(values: Insert['values']): ReadonlyMap<string, Field> {
+  return new Map(values.map(({ column, value }): [string, Field] => [column,
+    value.kind === 'default' ? EMPTY_FIELD
+      : value.cell.type === 'null' ? { mode: 'null', text: '' }
+      : { mode: 'value', text: parameterInput(value.cell).text }]));
 }
 
 function NewRowFields(props: Readonly<{
@@ -52,7 +60,10 @@ function NewRowFields(props: Readonly<{
         const options = column.nullable ? nullableModes : modes;
         return (
           // The column names its field and its type says what it takes (TRACKING 1360); the value and its mode share the row.
-          <Field key={column.name} label={column.name} description={column.nativeType}
+          <Field key={column.name} label={column.name}
+            // Said, never enforced: a trigger may still fill a column that has no default of its own.
+            description={column.nullable === false && column.defaultExpression == null
+              ? translate('plugins.database.row.required', '{type}, required', { type: column.nativeType }) : column.nativeType}
             {...(invalid.has(column.name) ? { issue: translate(
               'plugins.database.row.invalidValue', 'Enter a valid {type} value', { type: column.nativeType },
             ) } : {})}>
@@ -102,13 +113,18 @@ export function NewRow(props: Readonly<{
   relation: DatabaseRelationV1;
   /** Opened from elsewhere (a phone's navigation actions), its own trigger hidden (lab dbBrowse/gridp). */
   control?: Readonly<{ open: boolean; onOpenChange: (open: boolean) => void; triggerHidden: boolean }>;
+  /** A new row that is already staged: it opens with its own values and replaces itself. */
+  staged?: Readonly<{ rowKey: string; values: Insert['values'] }>;
 }>) {
   const translate = usePluginTranslation();
   const instance = useWorkbenchInstance();
   const [ownOpen, setOwnOpen] = React.useState(false);
   const open = props.control?.open ?? ownOpen;
   const setOpen = props.control?.onOpenChange ?? setOwnOpen;
-  const [fields, setFields] = React.useState<ReadonlyMap<string, Field>>(EMPTY_FIELDS);
+  const { staged } = props;
+  const initialFields = React.useMemo(() => staged ? stagedFields(staged.values) : EMPTY_FIELDS, [staged]);
+  const [editedFields, setFields] = React.useState<ReadonlyMap<string, Field> | null>(null);
+  const fields = editedFields ?? initialFields;
   const controlId = React.useId();
   const nextRow = React.useRef(0);
   const label = translate('plugins.database.row.new', 'New row');
@@ -118,25 +134,30 @@ export function NewRow(props: Readonly<{
     const proposal = {
       targetKey: props.targetKey,
       relation: props.relation,
-      rowKey: `insert:${controlId}:${nextRow.current++}`,
+      rowKey: staged?.rowKey ?? `insert:${controlId}:${nextRow.current++}`,
       label,
       change: { kind: 'insert' as const, values: row.values },
     };
+    // Taking the staged row back first also retires the refusal that answered its old values.
+    if (staged) instance.takeBackChanges(proposal, [staged.rowKey]);
     instance.drafts.stage(instance.draftKey(proposal), proposal);
-    setFields(EMPTY_FIELDS);
+    setFields(null);
     setOpen(false);
   };
   // Stage row is the sheet's footer: the phone sheet pins it under the fields however many columns there are, and the
   // anchored surface ends with it (design review D11). The sheet keeps its own title band and close (N3).
-  const footer = row && <Button size="small" title={translate('plugins.database.row.stage', 'Stage row')}
+  const footer = row && <Button size="small" title={staged
+    ? translate('plugins.database.row.update', 'Update row') : translate('plugins.database.row.stage', 'Stage row')}
     disabled={row.invalid.size > 0} onPress={stage} />;
   return (
-    // A row starts empty each time it is offered, however the sheet was opened.
-    <SheetMenu open={open} onOpenChange={next => { if (!next) setFields(EMPTY_FIELDS); setOpen(next); }}
-      trigger={label} triggerAccessibilityLabel={label} triggerHidden={props.control?.triggerHidden === true}
+    // A row starts from its staged values, or empty, each time it is offered, however the sheet was opened.
+    <SheetMenu open={open} onOpenChange={next => { if (!next) setFields(null); setOpen(next); }}
+      trigger={staged ? translate('plugins.database.row.edit', 'Edit') : label}
+      triggerAccessibilityLabel={staged ? translate('plugins.database.row.editRow', 'Edit {row}', { row: label }) : label}
+      triggerHidden={props.control?.triggerHidden === true}
       triggerAppearance="control" triggerSize="small" placement="auto" sheet={{ title: label, footer }}
       content={({ sheet }) => row && <NewRowFields columns={props.columns}
         heading={sheet ? null : label} fields={fields} invalid={row.invalid}
-        onField={(name, field) => setFields(current => new Map(current).set(name, field))} onStage={stage} />} />
+        onField={(name, field) => setFields(current => new Map(current ?? initialFields).set(name, field))} onStage={stage} />} />
   );
 }

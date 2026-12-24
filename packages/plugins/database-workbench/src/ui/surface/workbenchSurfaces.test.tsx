@@ -3637,6 +3637,18 @@ describe('Database workbench surfaces', () => {
         await fixture.press(await fixture.getByRole('button', { name: 'Review' }));
         expect(await fixture.getByRole('heading', { name: reviewTitle })).toBeTruthy();
       }
+      // A staged new row opens again with what was typed, so a refused value is corrected instead of retyped.
+      await fixture.press(await fixture.getByRole('button', { name: 'Edit New row' }));
+      const staged = document.querySelector<HTMLInputElement>('input[aria-label="id"]')!;
+      expect(staged.value).toBe('1201');
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(staged, '1202');
+        staged.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await fixture.press(await fixture.getByRole('button', { name: 'Update row' }));
+      expect(await fixture.getByRole('heading', { name: reviewTitle })).toBeTruthy();
+      expect(document.querySelector('[aria-label="id set to 1202"]')).toBeTruthy();
+      expect(document.querySelector('[aria-label="id set to 1201"]')).toBeNull();
       // Take back names the row it takes back.
       await fixture.press(await fixture.getByRole('button', { name: 'Take back New row' }));
       expect(await fixture.findByRole('button', { name: '48212' })).toBeTruthy();
