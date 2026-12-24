@@ -250,6 +250,30 @@ it('returns canceled fresh Team authentication to its stored Team continuation',
     expect(boundary.request).not.toHaveBeenCalled();
 });
 
+it('says that the Team does not admit a person the company sign-in did recognise', async () => {
+    const fixture = createDirectoryHttpFixture();
+    const home = await adoptHomeProfile({ descriptor: fixture.home.connectionDescriptor,
+        source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
+    await TokenStorage.setPendingExternalAuth({ provider: 'github', proof: 'team-proof',
+        serverUrl: home.serverUrl, serverId: fixture.home.homeServerIdentityId,
+        teamContinuation: {
+            v: 1, purpose: 'team_admission', admissionReference: 'team-attempt',
+            teamId: 'team-1', homeServerIdentityId: fixture.home.homeServerIdentityId,
+            destination: { kind: 'team_sign_in', teamId: 'team-1' },
+        },
+    }, { serverUrl: home.serverUrl, serverId: fixture.home.homeServerIdentityId });
+    boundary.params.flow = 'auth';
+    boundary.params.error = 'team_authentication_required';
+    screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
+    await vi.waitFor(() => expect(screen?.findByTestId('oauth-team-failure')).toBeTruthy());
+    expect(screen.getTextContent()).toContain(t('teams.entry.notProvisionedTitle'));
+    await screen.pressByTestIdAsync('oauth-team-failure-action');
+    expect(router.replace).toHaveBeenCalledWith(
+        `/teams/team-1/sign-in?target=${encodeURIComponent(fixture.home.homeServerIdentityId)}`,
+    );
+    expect(await TokenStorage.getPendingExternalAuth()).toBeNull();
+});
+
 it.each([
     ['a new person', undefined, '/'],
     ['a person who opened a link first', '/session/shared-1', expect.objectContaining({ pathname: '/server' })],

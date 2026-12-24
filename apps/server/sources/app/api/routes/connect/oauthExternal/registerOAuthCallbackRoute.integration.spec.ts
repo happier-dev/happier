@@ -557,6 +557,8 @@ describe("OAuth callback provider security binding", () => {
         harness.resetEnv({
             HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test",
             HAPPIER_WEBAPP_URL: "https://app.example.test",
+            HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
             HAPPIER_FEATURE_TEAMS__ENABLED: "1",
             WORKOS_API_KEY: "sk_test",
             WORKOS_CLIENT_ID: "client_test",
@@ -625,6 +627,21 @@ describe("OAuth callback provider security binding", () => {
             connectionId: connection.id, connectionRevision: connection.revision,
             admissionMode: "provisioned", provisionedIdentityId: matchingPerson.id,
         } : null);
+
+        // Without a key of their own yet, the person is offered the Account kinds this Team's
+        // admission can create, or told that the Team does not admit them.
+        const keylessUrl = await createExternalAuthorizeUrl({
+            flow: "auth", providerId: providerRow.id, provider: resolved!.provider, reference: resolved!.reference,
+            env: process.env, purpose: "team_admission", connection: { id: connection.id, revision: connection.revision },
+            publicKeyHex: null, proofHash: "a".repeat(64),
+        });
+        const keylessResponse = await app.inject({ method: "GET", url:
+            `/v1/oauth/${providerRow.id}/callback?state=${encodeURIComponent(new URL(keylessUrl!).searchParams.get("state")!)}&code=code`,
+        });
+        const answer = new URL(keylessResponse.headers.location as string).searchParams;
+        expect({ error: answer.get("error"), modes: answer.get("provisioningModes"), pending: answer.has("pending") }).toEqual(idpId
+            ? { error: null, modes: "plain,e2ee", pending: true }
+            : { error: "team_authentication_required", modes: null, pending: false });
         expect(await db.account.count()).toBe(0);
         expect(await db.accountIdentity.count()).toBe(0);
         expect(await db.teamMembership.count()).toBe(0);

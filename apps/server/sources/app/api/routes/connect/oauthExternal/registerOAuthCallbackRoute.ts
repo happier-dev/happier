@@ -13,7 +13,7 @@ import { log } from "@/utils/logging/log";
 import { OAUTH_CALLBACK_ROUTE } from "@/app/oauth/oauthCallbackUrl";
 import { readAuthOauthKeylessFeatureEnv, readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { resolveKeylessAccountsAvailability } from "@/app/features/e2ee/resolveKeylessAccountsEnabled";
-import { resolveEffectiveHomeAuthMethods } from "@/app/auth/methods/effectiveHomeAuthMethods";
+import { isEffectiveHomeAuthMethodActionEnabled, resolveEffectiveHomeAuthMethods } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import { shouldDenyPublicSignupProvisioningAction } from "@/app/integrations/publicUrl/publicSignupProvisioningPolicy";
 import {
@@ -776,6 +776,38 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                 }
 
                 if (authMode === "keyless") {
+                    const encryptionEnv = readEncryptionFeatureEnv(requestHomeEnv);
+                    const provisioningModes = isAlreadyLinked ? "" : await (async () => {
+                        const admission = isTeamAdmission ? pendingSecurityBinding.admission ?? undefined : undefined;
+                        // Finalization decides a Team admission with this same owner, so the choice offered here is one it accepts.
+                        const canProvision = async (mode: "keyed" | "keyless") => (isTeamAdmission
+                            ? await isEffectiveHomeAuthMethodActionEnabled({
+                                env: requestHomeEnv,
+                                methodId: providerId,
+                                actionId: "provision",
+                                mode,
+                                ...(admission ? { admission } : {}),
+                            })
+                            : isHomeActionEnabled("provision", mode))
+                            && (admission !== undefined || !shouldDenyPublicSignupProvisioningAction({
+                                env: requestHomeEnv,
+                                requestIp: request.ip,
+                                methodId: providerId,
+                                mode,
+                            }));
+                        const modes: string[] = [];
+                        if (resolveKeylessAccountsAvailability(requestHomeEnv).ok
+                            && encryptionEnv.storagePolicy !== "required_e2ee"
+                            && await canProvision("keyless")) modes.push("plain");
+                        if (encryptionEnv.storagePolicy !== "plaintext_only" && await canProvision("keyed")) modes.push("e2ee");
+                        return modes.join(",");
+                    })();
+                    if (isTeamAdmission && !isAlreadyLinked && !provisioningModes) {
+                        return reply.redirect(buildRedirectUrl(webAppUrl, {
+                            ...redirectBaseParams,
+                            error: "team_authentication_required",
+                        }));
+                    }
                     const tokenEnc = provider.accessTokenCustody === "identity_proof_only"
                         ? undefined
                         : privacyKit.encodeBase64(
@@ -831,33 +863,6 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                             pending: pendingKey,
                         }));
                     }
-
-                    const encryptionEnv = readEncryptionFeatureEnv(requestHomeEnv);
-                    const availability = resolveKeylessAccountsAvailability(requestHomeEnv);
-
-                    const provisioningModes = (() => {
-                        const modes: Array<{ value: "plain" | "e2ee"; mode: "keyed" | "keyless" }> = [];
-                        const canProvisionPlain =
-                            isHomeActionEnabled("provision", "keyless") &&
-                            availability.ok &&
-                            encryptionEnv.storagePolicy !== "required_e2ee";
-                        if (canProvisionPlain) modes.push({ value: "plain", mode: "keyless" });
-                        const canProvisionE2ee =
-                            isHomeActionEnabled("provision", "keyed") &&
-                            encryptionEnv.storagePolicy !== "plaintext_only";
-                        if (canProvisionE2ee) modes.push({ value: "e2ee", mode: "keyed" });
-                        return modes
-                            .filter((entry) => {
-                                return !shouldDenyPublicSignupProvisioningAction({
-                                    env: requestHomeEnv,
-                                    requestIp: request.ip,
-                                    methodId: providerId,
-                                    mode: entry.mode,
-                                });
-                            })
-                            .map((entry) => entry.value)
-                            .join(",");
-                    })();
 
                     const redirectParams: Record<string, string> = {
                         ...redirectBaseParams,

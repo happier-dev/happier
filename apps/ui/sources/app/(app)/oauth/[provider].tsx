@@ -1333,6 +1333,7 @@ function OAuthProviderReturnBody() {
                 let passwordEnrollmentReturnTo = '/settings/account/security';
                 let authenticationReturnTo: Href = '/';
                 let homeRetry: HomeOAuthRetry | undefined;
+                let teamRefusal: typeof teamFailure = null;
                 if (flow !== 'auth') {
                     await TokenStorage.clearPendingExternalConnect();
                 } else if (isPasswordEnrollmentReturn) {
@@ -1358,10 +1359,12 @@ function OAuthProviderReturnBody() {
                     const pendingAuth = pendingAuthStateForFlow?.value;
                     if (!pendingAuthStateForFlow?.serverMismatch && pendingAuth?.provider === providerId) {
                         if (pendingAuth.teamContinuation) {
-                            authenticationReturnTo = admitInternalRouteHref(teamSignInReturnPath({
+                            const teamReturnTo = teamSignInReturnPath({
                                 teamId: pendingAuth.teamContinuation.destination.teamId,
                                 carrier: pendingAuth.teamContinuation.homeServerIdentityId,
-                            }));
+                            });
+                            authenticationReturnTo = admitInternalRouteHref(teamReturnTo);
+                            if (isTeamAuthenticationFailureCode(error)) teamRefusal = { code: error, returnTo: teamReturnTo };
                         } else if (!pendingAuth.accountContinuation && pendingAuth.serverId && pendingAuth.intent !== 'signup') {
                             const home = getServerProfileById(pendingAuth.serverId);
                             if (home) {
@@ -1391,6 +1394,7 @@ function OAuthProviderReturnBody() {
                 }
                 if (disposed || controller.signal.aborted) return;
                 if (failure === 'cancelled' || flow !== 'auth') router.replace(restart);
+                else if (teamRefusal) setTeamFailure(teamRefusal);
                 else setExternalFailure({ presentation: describeOAuthSignInFailure(failure), iconName, restart, retry: homeRetry });
                 return;
             }
