@@ -77,6 +77,11 @@ export type ClaudeUnifiedProviderTranscriptPublisherParams = Readonly<{
       publishHistorical?: ClaudeSourceTranscriptObservation['publishHistorical'];
     }>,
   ) => void | Promise<void>;
+  /** A live row of the ordered source, after everything it reports about turns was handled. Queued text comes here too. */
+  onSourceRowSettled?: (
+    row: RawJSONLines,
+    publishHistorical: ClaudeSourceTranscriptObservation['publishHistorical'],
+  ) => void | Promise<void>;
 }>;
 
 type TranscriptBinding = Readonly<{
@@ -604,6 +609,13 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
       activeBinding.observedSourceIds.add(input.sourceId);
       return;
     }
+    await observeLiveSourceRow(activeBinding, input);
+    const row = parseRawJsonLinesObject(input.row);
+    if (row) await params.onSourceRowSettled?.(row, input.publishHistorical);
+    activeBinding.observedSourceIds.add(input.sourceId);
+  }
+
+  async function observeLiveSourceRow(activeBinding: TranscriptBinding, input: ClaudeSourceTranscriptObservation): Promise<void> {
     const operation = readNativeQueuedCommandOperation(input.row);
     const operationCustody = operation
       ? observeNativeQueuedCommandOperation({ binding: activeBinding, operation, sourceId: input.sourceId })
@@ -612,13 +624,9 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
     if (acceptance) {
       await emitPayload(acceptance.payload);
       acceptance.markPublished();
-      activeBinding.observedSourceIds.add(input.sourceId);
       return;
     }
-    if (operation) {
-      activeBinding.observedSourceIds.add(input.sourceId);
-      return;
-    }
+    if (operation) return;
     const row = parseRawJsonLinesObject(input.row);
     if (!row) return;
     const fact = readClaudeTaskLifecycleEnvelope(row);
@@ -633,10 +641,7 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
     });
     if (fact) {
       // The row observer publishes an unlinked hand-back as peer text; it is never a prompt or lifecycle row.
-      if (fact.subtype === 'task_notification' || fact.subtype === 'handback' || projectedTaskResult) {
-        activeBinding.observedSourceIds.add(input.sourceId);
-        return;
-      }
+      if (fact.subtype === 'task_notification' || fact.subtype === 'handback' || projectedTaskResult) return;
     }
     const classification = classifyClaudeNativeTranscriptRow(row);
     if (!classification.sidechain && classification.lifecycle.kind === 'local_command_caveat') {
@@ -673,12 +678,7 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
       row,
       suppressPriorEraTurnClosure: false,
     });
-    if (!payload || !isOrderedLifecyclePayload(payload)) {
-      activeBinding.observedSourceIds.add(input.sourceId);
-      return;
-    }
-    await emitPayload(payload);
-    activeBinding.observedSourceIds.add(input.sourceId);
+    if (payload && isOrderedLifecyclePayload(payload)) await emitPayload(payload);
   }
 
   async function closeFollowHandle(

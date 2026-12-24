@@ -900,14 +900,15 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
     const notice = (...taskIds: string[]) => taskIds.map(id => `<task-notification>\n<task-id>${id}</task-id>\n<status>completed</status>\n</task-notification>`).join('\n');
     const generating = ['● working', '✶ Forging… (10s · esc to interrupt)', '  ⏸ manual'].join('\n');
 
-    async function openTerminal() {
+    async function openTerminal(reopened?: Readonly<{ storage: ReturnType<typeof createPluginContextFixture>['storage'] }>) {
       const transcripts = createManualTranscriptFollowFixture();
       const host = createTerminalHostFixture();
       let screen: string | null = null;
       const idleScreen = host.service.captureInputState!;
       host.service.captureInputState = vi.fn(async (...input: Parameters<typeof idleScreen>) =>
         screen === null ? await idleScreen(...input) : { stable: true, currentInput: screen, observedAt: Date.now(), cursor: { x: 7, y: 0 } });
-      const ctx = createPluginContextFixture(host.service, createEventsFixture().service, { transcripts: transcripts.service });
+      const fixture = createPluginContextFixture(host.service, createEventsFixture().service, { transcripts: transcripts.service });
+      const ctx = { ...fixture, storage: reopened?.storage ?? fixture.storage };
       const operations = createClaudeUnifiedTerminalProviderOperations({
         ctx, directory: '/tmp/claude-project', happierSessionId: 'background-causes', hostPreference: 'zellij', launchEnv: {}, permissionMode: 'default',
         staleTurnRecovery: { windowMs: 10, pollIntervalMs: 5 },
@@ -933,8 +934,10 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       };
       await hook({ hook_event_name: 'SessionStart', source: 'startup' });
       return {
-        hook, row,
-        shows: (next: string) => { screen = next; },
+        hook, row, storage: ctx.storage,
+        stopsInApp: (turnId: string) => operations.cancelProviderTurn(turnId),
+        escapes: () => vi.mocked(ctx.agentRuntime.terminalHost.interruptTurn).mock.calls.length,
+        shows: (next: string | null) => { screen = next; },
         /** The person interrupts a turn; Claude puts its message back into the input. */
         async putsBack(turnId: string) {
           screen = `❯ ${turnId}\n  ⏵⏵ accept edits on (shift+tab to cycle)`;
@@ -964,6 +967,15 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
         /** Somebody types while Claude works: Claude reads the text in the running turn. A Claude started inside another one leaves out `origin`. */
         typedMeanwhile: (text: string) => row({ type: 'attachment', uuid: `meanwhile-${text}`,
           attachment: { type: 'queued_command', commandMode: 'prompt', humanTurn: true, prompt: text } }),
+        /** The same, as an ordinary Claude writes it: the text leaves the queue before its row. */
+        async takesFromQueue(text: string, id: string) {
+          const timestamp = new Date().toISOString();
+          for (const operation of ['enqueue', 'remove']) {
+            await row({ type: 'queue-operation', uuid: `${operation}-${id}`, operation, content: text, timestamp });
+          }
+          await row({ type: 'attachment', uuid: `queued-${id}`, parentUuid: 'parent', isSidechain: false, timestamp,
+            attachment: { type: 'queued_command', commandMode: 'prompt', humanTurn: true, origin: { kind: 'human' }, prompt: text } });
+        },
         /** What the App shows as written by a person. */
         shownAsWritten,
         /** Somebody types in Claude's terminal. Claude marks text the host pasted there the same way. A Claude started inside another one leaves out `origin`. */
@@ -973,6 +985,10 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
         typed: () => events.flatMap(event => event.kind === 'turn-progress' && event.typedInTerminal ? [event.turnId] : []),
         failsToPaste: () => vi.mocked(ctx.agentRuntime.terminalHost.injectUserPrompt).mockResolvedValueOnce({ status: 'failed', reason: 'host_unavailable',
           phase: 'during_write', duplicateRisk: 'possible', recoverable: true } as never),
+        /** The terminal isn't ready for the next paste, so the host tries again. */
+        defersPaste: () => vi.mocked(ctx.agentRuntime.terminalHost.injectUserPrompt).mockResolvedValueOnce({ status: 'failed', reason: 'host_unavailable',
+          phase: 'before_write', duplicateRisk: 'none', recoverable: true } as never),
+        pastes: () => vi.mocked(ctx.agentRuntime.terminalHost.injectUserPrompt).mock.calls.length,
         /** Claude says that a command asks for input. It still runs, so this notice has no status. */
         async asksForInput(taskId: string) {
           const content = `<task-notification>\n<task-id>${taskId}</task-id>\n<summary>Background command appears to be waiting for interactive input</summary>\n</task-notification>`;
@@ -1218,6 +1234,72 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       await claude.typedRow('turn-a', 'again');
       expect(claude.typed()).toEqual([]);
       expect(claude.shownAsWritten).toEqual([]);
+    });
+
+    it('shows and counts typed text that equals an earlier message of the App', async () => {
+      const claude = await openTerminal();
+      await claude.sends('turn-a', 'continue');
+      await claude.typedHook('continue', 'app');
+      await claude.typedRow('continue', 'app');
+      await claude.stops();
+      expect(claude.shownAsWritten).toEqual([]);
+      await claude.typedHook('continue', 'person');
+      await claude.typedRow('continue', 'person');
+      expect(claude.shownAsWritten).toEqual(['continue']);
+      expect(claude.typed()).toEqual([claude.own()[0]!.turnId]);
+    });
+
+    it('shows text typed into a running turn once, also when it equals a message the App sent into it', async () => {
+      const claude = await openTerminal();
+      await claude.asks('turn-a');
+      claude.failsToPaste();
+      await claude.sends('turn-b', 'continue').catch(() => undefined);
+      await claude.takesFromQueue('continue', 'app');
+      expect(claude.shownAsWritten).toEqual([]);
+      await claude.takesFromQueue('continue', 'person');
+      expect(claude.shownAsWritten).toEqual(['continue']);
+    });
+
+    it.each([['has its row already', true], ['is still on its way', false]])(
+      'keeps the App\'s message apart from equal typed text after reopening, when it %s', async (_case, echoed) => {
+      const before = await openTerminal();
+      await before.sends('turn-a', 'continue');
+      await before.typedHook('continue', 'app');
+      if (echoed) await before.typedRow('continue', 'app');
+      const claude = await openTerminal(before);
+      if (!echoed) await claude.typedRow('continue', 'app');
+      expect(claude.shownAsWritten).toEqual([]);
+      await claude.typedHook('continue', 'person');
+      await claude.typedRow('continue', 'person');
+      expect(claude.shownAsWritten).toEqual(['continue']);
+    });
+
+    it('clears a message Claude puts back after the App stopped it, so the next one goes out', async () => {
+      const claude = await openTerminal();
+      await claude.sends('turn-a', 'continue');
+      await claude.typedHook('continue', 'app');
+      await claude.typedRow('continue', 'app');
+      await claude.stopsInApp('turn-a');
+      claude.shows('❯ continue\n  ⏵⏵ accept edits on (shift+tab to cycle)');
+      const pressed = claude.escapes();
+      const sent = claude.sends('turn-b');
+      await vi.waitFor(() => expect(claude.escapes()).toBeGreaterThan(pressed));
+      claude.shows(null);
+      await sent;
+      await vi.waitFor(() => expect(claude.pastes()).toBe(2));
+    });
+
+    it('explains only one row by a message of the App that needed a second try', async () => {
+      const claude = await openTerminal();
+      claude.defersPaste();
+      await claude.sends('turn-a', 'continue');
+      await vi.waitFor(() => expect(claude.pastes()).toBe(2));
+      await claude.typedHook('continue', 'app');
+      await claude.typedRow('continue', 'app');
+      await claude.stops();
+      await claude.typedHook('continue', 'person');
+      await claude.typedRow('continue', 'person');
+      expect(claude.shownAsWritten).toEqual(['continue']);
     });
 
     it('names nobody for a message whose delivery failed when it reaches Claude before the answer to a finished command', async () => {

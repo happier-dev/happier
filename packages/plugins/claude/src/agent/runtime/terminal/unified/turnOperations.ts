@@ -939,6 +939,14 @@ export function createClaudeUnifiedTerminalTurnOperations(
       const observation = mapClaudeUnifiedTranscriptLifecyclePayload(payload, params.happierSessionId);
       if (observation) await nativeRuntime.observeTerminalLifecycle(observation);
     },
+    onSourceRowSettled: async (row, publishHistorical) => {
+      if (isReplayClaudeAgentSdkMessage(row)) return;
+      const typedPrompt = readClaudeTypedPrompt(row, params.happierSessionId);
+      if (!typedPrompt) return;
+      // The App already shows the messages it pasted here itself.
+      if (unechoedTextLog.matches(typedPrompt.text)) unechoedTextLog.relinquish(typedPrompt.text, { once: true });
+      else await publishHistorical?.(typedPrompt);
+    },
     onObserveRow: async (row, observation) => {
       const primary = isClaudeUnifiedPrimaryTranscriptRow(row, observation.providerSessionId);
       if (primary) {
@@ -1002,12 +1010,8 @@ export function createClaudeUnifiedTerminalTurnOperations(
       // The answer's first row can be its text; its turn opens before that is published.
       observeTaskNotificationReactionTranscriptRow(row);
       const orderedPrimary = observation.orderedSource && primary && !isReplayClaudeAgentSdkMessage(row);
-      const typedPrompt = orderedPrimary ? readClaudeTypedPrompt(row, params.happierSessionId) : null;
-      if (typedPrompt && !undeliveredTextLog.matches(typedPrompt.text)) {
-        if (row.type === 'user') typedTurn.typed(row);
-        // The App already shows the messages it pasted here itself.
-        if (!ownInjectedTextLog.matches(typedPrompt.text)) await publishHistorical?.(typedPrompt);
-      }
+      const typedPrompt = orderedPrimary && row.type === 'user' ? readClaudeTypedPrompt(row, params.happierSessionId) : null;
+      if (typedPrompt && !unechoedTextLog.matches(typedPrompt.text)) typedTurn.typed(row);
       const belongsToTurn = orderedPrimary && observeOrderedTurnTaskRow(row, taskActivity, {
         notification: taskLifecycle?.subtype === 'task_notification' ? taskLifecycle : null,
         independentPrompt: row.type === 'user' && payload?.kind === 'text',
@@ -1355,17 +1359,22 @@ export function createClaudeUnifiedTerminalTurnOperations(
   let lastTurnProgressPublishedAtMs: number | null = null;
   const publishedLifecycleStartTurnIds = new Set<string>();
   const publishedTerminalLifecycleTurnIds = new Set<string>();
-  // Durable across runner respawns (ported S-1): a leftover own draft must still be recognized by
-  // the NEXT runner process, or it reads as a foreign user draft and idle injection starves.
-  const ownInjectedTextLog = createPersistedClaudeUnifiedOwnInjectedTextLog({
+  /**
+   * Messages of the App whose own transcript row hasn't come yet. That row looks typed, and uses its record up:
+   * the same text can wait twice, and somebody can type it later. Durable, because a row can come to the next runner.
+   */
+  const unechoedTextLog = createPersistedClaudeUnifiedOwnInjectedTextLog({
     storage: params.ctx.storage.daemonSession,
     onStorageError: (operation, error) => {
       params.ctx.logger.warn('[ClaudeUnifiedTerminal] own-injected-text log storage degraded', { operation, error });
     },
   });
-  /** Messages of the App that Claude hasn't taken yet, also those of the runner before this one. One can still arrive as if it was typed. */
-  const undeliveredTextLog = createClaudeUnifiedOwnInjectedTextLog();
-  void ownInjectedTextLog.hydrated.then(() => { for (const text of ownInjectedTextLog.snapshot()) undeliveredTextLog.record(text); });
+  // A leftover own draft must also be recognized by the next runner process (ported S-1), or it
+  // reads as a foreign user draft and idle injection starves. Claude can put a message back after its row.
+  const ownInjectedTextLog = createClaudeUnifiedOwnInjectedTextLog();
+  const ownInjectedTextHydrated = unechoedTextLog.hydrated.then(() => {
+    for (const text of unechoedTextLog.snapshot()) ownInjectedTextLog.record(text);
+  });
   const recentProviderPromptSubmissions: ClaudeUnifiedProviderAcceptanceEvidence[] = [];
   let pendingRuntimeConfigDeliveryBlocker: ClaudeUnifiedPromptDeliveryBlockedReason | null = null;
   let pendingProviderUnavailableDeliveryBlocker = false;
@@ -1817,17 +1826,21 @@ export function createClaudeUnifiedTerminalTurnOperations(
         params.ctx.logger.warn('[ClaudeUnifiedTerminal] usage-limit dialog release deferred prompt injection', { error });
         return { status: 'deferred', reason: 'provider_starting', recoverable: true, observedAt: Date.now() };
       }
-      // Recorded BEFORE the injection so failed/partial attempts (the own-leftover class)
-      // are matchable too.
-      ownInjectedTextLog.record(input.text);
-      undeliveredTextLog.record(input.text);
       if (input.origin.kind === 'ui_pending') await runtimeAuthIdentity.captureRequest();
       if (readProviderInputReadinessBlocker()) {
         return { status: 'deferred', reason: 'provider_starting', recoverable: true, observedAt: Date.now() };
       }
+      // Recorded BEFORE the injection so failed/partial attempts (the own-leftover class)
+      // are matchable too.
+      ownInjectedTextLog.record(input.text);
+      unechoedTextLog.record(input.text);
       const result = await params.ctx.agentRuntime.terminalHost.injectUserPrompt(handle, {
         ...input, resolveDeliveryState: delivery?.resolveDeliveryState,
       });
+      // Nothing was written, so no row comes for this attempt.
+      if (result.status === 'deferred' || (result.status === 'failed' && result.duplicateRisk === 'none')) {
+        unechoedTextLog.relinquish(input.text, { once: true });
+      }
       if (result.status === 'failed'
         && result.phase === 'during_write'
         && result.duplicateRisk !== 'none') {
@@ -1852,8 +1865,6 @@ export function createClaudeUnifiedTerminalTurnOperations(
     },
     onPromptAccepted: async (input, acceptance) => {
       recordProviderActivity();
-      // The same text can wait twice; the other one still isn't typed.
-      undeliveredTextLog.relinquish(input.text, { once: true });
       promptEchoSuppressor.recordAcceptedPrompt({
         text: input.text,
         agentTurnId: acceptance.agentTurnId ?? null,
@@ -2028,7 +2039,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
     if (state.handle) return state.handle;
     // Respawn-attach can land on a pane holding the PREVIOUS runner's leftover draft: the seeded
     // registry must be loaded before any readiness/draft classification runs (ported S-1).
-    await ownInjectedTextLog.hydrated;
+    await ownInjectedTextHydrated;
 
     const resolvedHookPluginDir = await ensureSessionHookPluginDir();
     if (requestedResumeProviderSessionId) {
@@ -3632,7 +3643,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
       && state.activePromptText === capturedPrompt
       && isClaudeScreenShowingRewoundPrompt(screen, normalizeClaudeUnifiedPromptIdentityText(capturedPrompt))) {
       ownInjectedTextLog.relinquish(capturedPrompt);
-      undeliveredTextLog.record(capturedPrompt);
+      if (!unechoedTextLog.matches(capturedPrompt)) unechoedTextLog.record(capturedPrompt);
       settleObservedTurnAbort('user_interrupt', 'Claude restored the submitted prompt to the composer');
       return;
     }
@@ -4603,14 +4614,14 @@ export function createClaudeUnifiedTerminalTurnOperations(
         const runningTurnId = state.activeTurnId;
         // A message of the App that only arrives now can be another person's.
         recordTerminalOriginTurnStarted(observation.promptText,
-          pendingTaskNotificationReaction !== null && !undeliveredTextLog.matches(observation.promptText));
+          pendingTaskNotificationReaction !== null && !unechoedTextLog.matches(observation.promptText));
         if (state.activeTurnId && state.activeTurnId !== runningTurnId) {
           openedByPrompt = { turnId: state.activeTurnId, promptId: observation.acceptanceEvidenceId };
         }
         // A late transcript row can open a turn too, for a message that already had its own; no hook follows that row.
         if (observation.source === 'hook' && openedByPrompt && openedByPrompt.turnId === state.activeTurnId
           && openedByPrompt.promptId === observation.acceptanceEvidenceId
-          && !undeliveredTextLog.matches(observation.promptText)) typedTurn.opens(openedByPrompt.turnId, openedByPrompt.promptId);
+          && !unechoedTextLog.matches(observation.promptText)) typedTurn.opens(openedByPrompt.turnId, openedByPrompt.promptId);
         await materializeTerminalOriginPrompt({
           ...(observation.promptText ? { text: observation.promptText } : {}),
           ...(typeof observation.observedAtMs === 'number' ? { observedAtMs: observation.observedAtMs } : {}),
