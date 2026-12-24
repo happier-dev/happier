@@ -138,6 +138,7 @@ export const en = {
         editDescription: 'Changes apply to sessions that start afterwards. Its key and models stay on its page.',
         turnOnTitle: "Turn Provider on",
         turnOffTitle: "Turn Provider off",
+        confirmModelAgain: "Choose the model again and confirm that you want to try it.",
         connectedTitle: ({ provider }: { provider: string }) => `${provider} is connected`,
         connectedHiddenCountDescription: ({ provider, count }: { provider: string; count: number }) => `${count} models are ready. They’re hidden from the picker by default, because ${provider} lists many models you may already have. Pick one any time from Runs through, or show them all.`,
         connectedHiddenDescription: ({ provider }: { provider: string }) => `Its models are hidden from the picker by default, because ${provider} lists many models you may already have. Pick one any time from Runs through, or show them all.`,

@@ -15948,6 +15948,7 @@ const ja: ProviderCollectionCopy = {
         editDescription: '変更はこのあと開始するセッションに適用されます。キーとモデルはそのページで管理します。',
         turnOnTitle: "プロバイダーを有効にする",
         turnOffTitle: "プロバイダーを無効にする",
+        confirmModelAgain: "モデルをもう一度選び、試すことを確認してください。",
         connectedTitle: ({ provider }: { provider: string }) => `${provider} に接続しました`,
         connectedHiddenCountDescription: ({ provider, count }: { provider: string; count: number }) => `${count} 個のモデルを使えます。${provider} にはすでにお持ちのモデルも多く含まれるため、既定ではモデル選択に表示されません。「経由先」からいつでも選べます。すべて表示することもできます。`,
         connectedHiddenDescription: ({ provider }: { provider: string }) => `${provider} にはすでにお持ちのモデルも多く含まれるため、既定ではモデル選択に表示されません。「経由先」からいつでも選べます。すべて表示することもできます。`,

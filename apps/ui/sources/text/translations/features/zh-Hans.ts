@@ -15888,6 +15888,7 @@ const zhHans: ProviderCollectionCopy = {
         editDescription: '更改将应用于之后开始的会话。密钥和模型仍在它的页面上管理。',
         turnOnTitle: "开启提供商",
         turnOffTitle: "关闭提供商",
+        confirmModelAgain: "请重新选择该模型，并确认要试用它。",
         connectedTitle: ({ provider }: { provider: string }) => `${provider} 已连接`,
         connectedHiddenCountDescription: ({ provider, count }: { provider: string; count: number }) => `${count} 个模型已就绪。由于 ${provider} 列出的许多模型你可能已经拥有，它们默认不在选择器中显示。可随时通过“运行通道”选择，或全部显示。`,
         connectedHiddenDescription: ({ provider }: { provider: string }) => `由于 ${provider} 列出的许多模型你可能已经拥有，它的模型默认不在选择器中显示。可随时通过“运行通道”选择，或全部显示。`,

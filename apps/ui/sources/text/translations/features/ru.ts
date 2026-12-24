@@ -16038,6 +16038,7 @@ const ru: ProviderCollectionCopy = {
         editDescription: 'Изменения применяются к сессиям, запущенным после этого. Ключ и модели остаются на его странице.',
         turnOnTitle: "Включить провайдера",
         turnOffTitle: "Отключить провайдера",
+        confirmModelAgain: "Выберите модель ещё раз и подтвердите, что хотите её попробовать.",
         connectedTitle: ({ provider }: { provider: string }) => `${provider} подключён`,
         connectedHiddenCountDescription: ({ provider, count }: { provider: string; count: number }) => `Готово моделей: ${count}. По умолчанию они скрыты в выборе, потому что ${provider} предлагает много моделей, которые у вас уже могут быть. Выберите любую в «Работает через» или покажите все.`,
         connectedHiddenDescription: ({ provider }: { provider: string }) => `Его модели по умолчанию скрыты в выборе, потому что ${provider} предлагает много моделей, которые у вас уже могут быть. Выберите любую в «Работает через» или покажите все.`,

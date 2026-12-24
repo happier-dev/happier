@@ -7702,8 +7702,6 @@ const enSettingsProviders = {
     incompatibleDescription:
       'Choose another provider or model that this agent supports.',
     unverifiedTitle: 'Compatibility needs confirmation',
-    unverifiedDescription:
-      'Review the experimental compatibility notice before using this model.',
     credentialUnsupportedTitle: 'API key format is not supported',
     credentialUnsupportedDescription:
       'Review this connection and choose a credential format supported by the selected agent.',

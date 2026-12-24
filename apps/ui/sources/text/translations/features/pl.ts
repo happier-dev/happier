@@ -16028,6 +16028,7 @@ const pl: ProviderCollectionCopy = {
         editDescription: 'Zmiany dotyczą sesji rozpoczętych później. Klucz i modele zostają na jego stronie.',
         turnOnTitle: "Włącz dostawcę",
         turnOffTitle: "Wyłącz dostawcę",
+        confirmModelAgain: "Wybierz model ponownie i potwierdź, że chcesz go wypróbować.",
         connectedTitle: ({ provider }: { provider: string }) => `${provider} jest połączony`,
         connectedHiddenCountDescription: ({ provider, count }: { provider: string; count: number }) => `Gotowe modele: ${count}. Domyślnie są ukryte w wyborze, bo ${provider} oferuje wiele modeli, które możesz już mieć. Wybierz dowolny w „Działa przez” albo pokaż wszystkie.`,
         connectedHiddenDescription: ({ provider }: { provider: string }) => `Jego modele są domyślnie ukryte w wyborze, bo ${provider} oferuje wiele modeli, które możesz już mieć. Wybierz dowolny w „Działa przez” albo pokaż wszystkie.`,

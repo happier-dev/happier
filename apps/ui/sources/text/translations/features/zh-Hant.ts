@@ -15908,6 +15908,7 @@ const zhHant: ProviderCollectionCopy = {
         editDescription: '變更會套用到之後開始的工作階段。金鑰和模型仍在它的頁面上管理。',
         turnOnTitle: "開啟供應商",
         turnOffTitle: "關閉供應商",
+        confirmModelAgain: "請重新選擇該模型，並確認要試用它。",
         connectedTitle: ({ provider }: { provider: string }) => `${provider} 已連接`,
         connectedHiddenCountDescription: ({ provider, count }: { provider: string; count: number }) => `${count} 個模型已就緒。由於 ${provider} 列出的許多模型你可能已經擁有，它們預設不在選擇器中顯示。可隨時透過「執行通道」選擇，或全部顯示。`,
         connectedHiddenDescription: ({ provider }: { provider: string }) => `由於 ${provider} 列出的許多模型你可能已經擁有，它的模型預設不在選擇器中顯示。可隨時透過「執行通道」選擇，或全部顯示。`,

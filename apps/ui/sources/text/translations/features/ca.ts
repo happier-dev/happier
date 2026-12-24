@@ -15995,6 +15995,7 @@ const ca: ProviderCollectionCopy = {
         editDescription: 'Els canvis s’apliquen a les sessions que comencin després. La clau i els models es queden a la seva pàgina.',
         turnOnTitle: "Activa el proveïdor",
         turnOffTitle: "Desactiva el proveïdor",
+        confirmModelAgain: "Torna a triar el model i confirma que el vols provar.",
         connectedTitle: ({ provider }: { provider: string }) => `${provider} està connectat`,
         connectedHiddenCountDescription: ({ provider, count }: { provider: string; count: number }) => `${count} models a punt. S’amaguen del selector per defecte perquè ${provider} ofereix molts models que potser ja tens. Tria’n un quan vulguis des de «S’executa a través de», o mostra’ls tots.`,
         connectedHiddenDescription: ({ provider }: { provider: string }) => `Els seus models s’amaguen del selector per defecte perquè ${provider} ofereix molts models que potser ja tens. Tria’n un quan vulguis des de «S’executa a través de», o mostra’ls tots.`,
