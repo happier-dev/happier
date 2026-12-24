@@ -31,6 +31,8 @@ it("opens this device's Homes page on a phone that starts while its Home refuses
     const { ExpoRoot, Stack, router } = await import('expo-router');
     const { getMockContext } = await import('expo-router/build/testing-library/mock-config');
     const { default: HomesLayoutRoute } = await import('@/app/(app)/settings/server/_layout');
+    // The list as a phone shows it: the route's own choice needs a measured page width.
+    const { HomesSettingsStageSurface } = await import('@/components/settings/server/collection/HomesSettingsIndex');
     const { default: DeviceRoute } = await import('@/app/(app)/settings/server/device');
     const { AuthProvider } = await import('@/auth/context/AuthContext');
     const { AppShellPluginUiProjectionProvider } = await import('../plugins/AppShellPluginUiProjection');
@@ -74,6 +76,7 @@ it("opens this device's Homes page on a phone that starts while its Home refuses
         '(app)/_layout': () => <Stack screenOptions={{ headerShown: false }} />,
         '(app)/index': () => React.createElement('HomeSurface'),
         '(app)/settings/server/_layout': HomesLayoutRoute,
+        '(app)/settings/server/index': () => <HomesSettingsStageSurface />,
         '(app)/settings/server/device': DeviceRoute,
     });
     window.history.replaceState(null, '', '/');
@@ -83,11 +86,14 @@ it("opens this device's Homes page on a phone that starts while its Home refuses
             const card = () => screen.findHostByTestId('home-unreachable');
             const standardOnly = () => screen.findByTestId('settings.server.standardOnly.switch');
             await vi.waitFor(() => expect(card()).not.toBeNull(), { timeout: 8000 });
-            await act(async () => { router.push('/settings/server/device'); });
+            await act(async () => { router.push('/settings/server'); });
+            await vi.waitFor(() => expect(screen.findByTestId('settings.homes.device')).not.toBeNull(), { timeout: 8000 });
+            await screen.pressByTestIdAsync('settings.homes.device');
             await vi.waitFor(() => expect(standardOnly()).not.toBeNull(), { timeout: 8000 });
             expect(card()).toBeNull();
 
             // Leaving without a change: the Home still refuses this phone.
+            await act(async () => { router.back(); });
             await act(async () => { router.back(); });
             await vi.waitFor(() => expect(card()).not.toBeNull(), { timeout: 8000 });
 

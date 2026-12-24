@@ -192,7 +192,9 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
     const publicPage = (nativeRefusal || (Platform.OS === 'web' && requestedPresentation === null))
         && !isWelcomeRoute(routeSegments) && isPublicRouteForUnauthenticated([...routeSegments]);
     const refused = nativeRefusal && !publicPage;
-    const inputPending = !publicPage && (displayScope !== null || refused);
+    // The saved view waits for its Account; a public page is the live one and its links work.
+    const shownScope = publicPage ? null : displayScope;
+    const inputPending = shownScope !== null || refused;
     if (!restoring && !inputPending && !publicPage && (presentation !== 'entry' && ((accountLifetime && !accountLifetime.isCurrent())
         || (!ready && admittedLifetime.current !== undefined && admittedLifetime.current !== accountLifetime)))) return null;
     if (!restoring && resolveDesktopWindowContext().role === 'secondary') {
@@ -202,8 +204,8 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
     // committed its auth landing in the presentation handoff above.
     const deferred = pendingFirstAccount;
     return <WorkspaceProvider enabled={presentation === 'shell' && !pendingFirstAccount} phone={presentation === 'phone'}
-        entry={presentation === 'entry'} deferred={deferred} restoreRetainedHome={restoreRetainedHome} displayScope={displayScope}
-        inputPending={displayScope !== null} presentationCatalog={presentationCatalog}
+        entry={presentation === 'entry'} deferred={deferred} restoreRetainedHome={restoreRetainedHome} displayScope={shownScope}
+        inputPending={shownScope !== null} presentationCatalog={presentationCatalog}
         waitForLaunchBody={Platform.OS === 'web' && !restoring && presentation !== 'entry'} catalog={catalog}>
         <WorkspaceStartupSurface restoring={restoring} prepaint={inputPending} refused={refused}
             admission={homeAdmission} returnTo={pendingPhonePluginHref ?? openPageHref ?? pathname}>
