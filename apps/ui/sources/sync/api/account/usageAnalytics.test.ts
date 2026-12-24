@@ -547,8 +547,9 @@ describe('buildUsageAnalyticsViewModel', () => {
 
         // Locale and timezone are environment boundaries, not analytics rules.
         const DateTimeFormat = Intl.DateTimeFormat;
-        const formatter = vi.spyOn(Intl, 'DateTimeFormat').mockImplementation((_locales, options) =>
-            new DateTimeFormat('en-US', { ...options, timeZone: 'UTC' }));
+        const formatter = vi.spyOn(Intl, 'DateTimeFormat').mockImplementation(function (_locales, options) {
+            return new DateTimeFormat('en-US', { ...options, timeZone: 'UTC' });
+        });
         try {
             const summary = buildUsageAnalyticsSummaryViewModel(response);
             expect(summary.topEngine?.label).toBe('Google Gemini Remote');

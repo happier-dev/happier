@@ -32,6 +32,11 @@ export interface UsageDayStreakSummary {
     longestRange?: Readonly<{ startDate: string; endDate: string; ongoing: boolean }>;
 }
 
+/** An active day is a day with recorded usage. Busy time alone is shown as busy time and never makes one. */
+export function isUsageActiveDay(day: Readonly<{ eventCount: number | null }>): boolean {
+    return (day.eventCount ?? 0) > 0;
+}
+
 /** Counts supplied calendar days with period-local coverage, never lifetime history or a guaranteed lower bound. */
 export function resolveUsageDayStreaks(input: UsageDayStreakInput): UsageDayStreakSummary {
     if (!input.days) return { activeDays: null, currentStreakDays: null, longestStreakDays: null, coverage: 'unknown' };
@@ -47,7 +52,7 @@ export function resolveUsageDayStreaks(input: UsageDayStreakInput): UsageDayStre
             if (coverage === 'complete') coverage = 'partial';
         } else {
             measured = true;
-            if (day.eventCount > 0) active.add(startMs);
+            if (isUsageActiveDay(day)) active.add(startMs);
         }
     }
     if (!measured && coverage !== 'complete') {

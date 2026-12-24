@@ -108,12 +108,12 @@ it('uses the same Crew day basis for each member and the period, with coverage i
   const contributions = ['codex', 'claude'].map(agentId => UsageAnalyticsContributionSchema.parse({
     id: agentId, agentId, source: 'runtime', sourceContext: { path: 'runtime', execution: 'happier' },
     machineId: agentId, sessionId: agentId, turnId: null, modelId: null, projectKey: null, workspaceId: null,
-    observedAtMs: startMs + 1, eventCount: 0, tokens, cost,
+    observedAtMs: startMs + 1, eventCount: 1, tokens, cost,
   }));
   function Placement({ mixed }: { mixed: boolean }) {
     const [caption, setCaption] = React.useState<string | null>(null);
     const value: UsageAnalyticsQueryResponse = {
-      v: 1, contributions, totals: { eventCount: 0, tokens: { ...tokens, input: 50, total: 50 }, cost },
+      v: 1, contributions, totals: { eventCount: 2, tokens: { ...tokens, input: 50, total: 50 }, cost },
       coverage: { status: 'partial', reasons: ['incomplete_history'], missingDimensions: [], ranked: [],
         range: { startMs, endMs, complete: true },
         sources: contributions.map(row => ({

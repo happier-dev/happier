@@ -32,9 +32,9 @@ export function composeUsageRecap(args: Readonly<{
   const selected = new Set(selectedFields);
   const facts: UsageRecapFacts = {};
   if (selected.has('tokens')) facts.tokens = accounting.totals.tokens;
-  if (selected.has('activeDays') && accounting.insights) facts.activeDays = accounting.insights.activeDays;
+  const days = resolveUsageAccountingDayStreaks(accounting, Date.now(), input.query.timeZoneOffsetMinutes);
+  if (selected.has('activeDays') && days.activeDays !== null) facts.activeDays = days.activeDays;
   if (selected.has('streak')) {
-    const days = resolveUsageAccountingDayStreaks(accounting, Date.now(), input.query.timeZoneOffsetMinutes);
     const streak = readUsageStreak(days.longestStreakDays, accounting.coverage);
     if (streak) facts.streak = { longestDays: streak.days };
   }

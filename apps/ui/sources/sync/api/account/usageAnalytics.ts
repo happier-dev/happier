@@ -977,7 +977,7 @@ function buildSummaryFromResponse(response: UsageAnalyticsQueryResponse, timeZon
 }
 
 function buildSummaryFromLegacyUsage(usage: UsageDataPoint[], timeZoneOffsetMinutes: number): UsageAnalyticsSummaryViewModel {
-    const totals = calculateTotals(usage, timeZoneOffsetMinutes);
+    const totals = calculateTotals(usage);
     const series = buildLegacyTrend(usage);
     const days = buildLegacyCalendarDays(usage, timeZoneOffsetMinutes);
     const nowMs = Date.now();
@@ -1765,7 +1765,7 @@ export function buildUsageAnalyticsViewModel(
     }
 
     const filteredUsage = source.filter((dataPoint) => matchesFocus(dataPoint, filters.focus));
-    const totals = calculateTotals(filteredUsage, timeZoneOffsetMinutes);
+    const totals = calculateTotals(filteredUsage);
     const canonicalTokens = filteredUsage.map((point) => normalizeLegacyUsageTokens(point.tokens));
     const canonicalTokenBreakdown = canonicalTokens.reduce<Record<string, number | null>>((sum, tokens) => {
         for (const [key, value] of Object.entries(tokens)) {

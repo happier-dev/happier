@@ -130,7 +130,7 @@ export function buildUsageInsights(
     timeZoneOffsetMinutes = 0,
     modelOrderRows: readonly { modelId: string | null }[] = rows,
 ): UsageInsights {
-    const activeDays = new Set<string>();
+    const dayEvents = new Map<string, number>();
     const sessions = new Set<string>();
     const models = new Map<string, number | null>();
     const months = new Map<string, number | null>();
@@ -141,7 +141,7 @@ export function buildUsageInsights(
     for (const row of rows) {
         const observedAtMs = row.observedAt.getTime();
         const dateKey = getLocalBucketKey(observedAtMs, "day", timeZoneOffsetMinutes);
-        activeDays.add(dateKey);
+        dayEvents.set(dateKey, (dayEvents.get(dateKey) ?? 0) + usageContributionEventCount(row));
         if (row.sessionId) {
             sessions.add(row.sessionId);
         }
@@ -158,7 +158,7 @@ export function buildUsageInsights(
         cacheSavingsUsd += row.cost.breakdown?.cacheSavingsUsd ?? 0;
     }
 
-    const daySummary = resolveUsageDayStreaks({ days: [...activeDays].map(date => ({ date, eventCount: 1 })),
+    const daySummary = resolveUsageDayStreaks({ days: [...dayEvents].map(([date, eventCount]) => ({ date, eventCount })),
         referenceMs: Date.now(), timeZoneOffsetMinutes });
     return {
         activeDays: daySummary.activeDays ?? 0,

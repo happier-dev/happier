@@ -442,7 +442,7 @@ export function usageRiverHasShape(model: UsageRiverModel): boolean {
   return model.weeks.filter(week => !week.partial && week.total !== 0).length >= 2;
 }
 
-function readCalendarUsageDayStreaks(calendar: UsageAgentCalendar, referenceMs: number, accounting?: UsageQueryResultSlice['accounting']) {
+export function readCalendarUsageDayStreaks(calendar: UsageAgentCalendar, referenceMs: number, accounting?: UsageQueryResultSlice['accounting']) {
   const days = accounting?.activity?.calendarDays ?? calendar.days.map(day => ({ date: day.date, eventCount: day.totals.eventCount }));
   return accounting ? resolveUsageAccountingDayStreaks(accounting, referenceMs, calendar.timeZoneOffsetMinutes, days)
     : resolveUsageDayStreaks({ referenceMs, timeZoneOffsetMinutes: calendar.timeZoneOffsetMinutes, range: calendar.period, days,

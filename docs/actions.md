@@ -4665,6 +4665,9 @@ earlier estimates remain raw facts and are not counted again. This differs from
 running a new query for one day, whose narrower population may not admit that
 report. Daily, Flow and the single-series projection share this temporal owner.
 
+An active day is a day with recorded usage; busy time alone does not make one, and
+it stays visible as busy time. `isUsageActiveDay` decides it for the page, widgets,
+Actions, exports and public profiles.
 Active days and current/best streaks use the shared calendar-day summary at the
 query's offset and range, not a count of hourly or monthly series buckets. The
 current streak ends today or yesterday; the best streak is period-local. Missing
@@ -10763,6 +10766,15 @@ The requirement is fixed for the life of the Artifact. Deferred replay consumes
 the accepted decision. Requests created without the field use the existing
 decision rules. Use matching development clients, daemon and SDK declarations
 for the closed request shape.
+
+When a daemon changes the power of a managed computer by itself, for example to start it
+for a waiting message, it runs `machines.managed.power.set` through this same
+approval (`executeManagedMachinePolicyAction`). On the person's own computer their
+saved Allow for that Action on the CLI surface answers it, and no Ask appears.
+Without a saved choice, or with Ask first, the Action asks and only a person may
+answer. Automatic Delete, a computer made for another Account and one that uses
+a Team credential always ask, whatever is saved. The computer is made for the
+Account in `enrollmentAccountId`, or for its custodian when that is absent.
 
 ### Database access in 0.3 development
 

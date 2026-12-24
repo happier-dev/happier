@@ -3,6 +3,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import type { UsageAnalyticsContribution, UsageAnalyticsQueryResponse } from './usageAnalyticsContracts.js';
 import { addUsageMeasurements, createEmptyUsageSelectedCost, mergeUsageSelectedCosts, resolveUsageContributionCosts, resolveUsageMeasuredTokens, selectResolvedUsageCost,
     type UsageSelectedCostAccumulator } from './usageAggregation.js';
+import { isUsageActiveDay } from './usageActivitySummary.js';
 import { createUsageFixedBucketResolver, resolveUsageBucketBounds, resolveUsageCalendarDateStart, resolveUsageCalendarInstant } from './usageCalendar.js';
 import type { UsageCostMode } from './usageCostFacts.js';
 import { isUsageNightHour, summarizeUsageConcurrency, UsageNightHoursV1Schema,
@@ -327,30 +328,16 @@ function projectDayNightActivity(input: Pick<UsageAgentCalendarInput, 'accountin
         coverage: input.accounting?.coverage?.status === 'complete' && input.accounting.coverage.range.complete ? 'complete_for_supplied_facts' : 'partial' };
 }
 
-export function isUsageCalendarActiveAgentDay(metrics: Pick<CalendarMetrics, 'tokens' | 'eventCount' | 'busyMs'>): boolean {
-    return (metrics.tokens ?? 0) > 0 || (metrics.eventCount ?? 0) > 0 || (metrics.busyMs ?? 0) > 0;
-}
-
-/** Counts the date union of the same Agent activity used for the per-Agent day totals. */
-export function countUsageCalendarActiveDays(days: UsageAgentCalendar['days']): number {
-    return days.filter(day => day.agents.some(agent => isUsageCalendarActiveAgentDay(agent.metrics))).length;
-}
-
-function projectActiveDays(days: UsageAgentCalendar['days'], accounting: ReadonlyMap<string | null, CalendarCoverage>,
-    busyAgents: ReadonlySet<string | null>, busyCoverage: CalendarCoverage): UsageAgentCalendar['agentActiveDays'] {
+function projectActiveDays(days: UsageAgentCalendar['days'], accounting: ReadonlyMap<string | null, CalendarCoverage>): UsageAgentCalendar['agentActiveDays'] {
     const membership = new Map<string | null, Set<string>>();
     for (const day of days) for (const agent of day.agents) {
-        if (!isUsageCalendarActiveAgentDay(agent.metrics)) continue;
+        if (!isUsageActiveDay(agent.metrics)) continue;
         const active = membership.get(agent.agentId) ?? new Set<string>();
         active.add(day.date);
         membership.set(agent.agentId, active);
     }
-    return [...membership.entries()].sort(([left], [right]) => compareAgent(left, right)).map(([agentId, active]) => {
-        const observedBusy = busyAgents.has(agentId);
-        let coverage = accounting.get(agentId) ?? (observedBusy ? busyCoverage : 'unavailable');
-        if (observedBusy && busyCoverage !== 'complete_for_supplied_facts' && coverage === 'complete_for_supplied_facts') coverage = 'partial';
-        return { agentId, days: active.size, coverage };
-    });
+    return [...membership.entries()].sort(([left], [right]) => compareAgent(left, right))
+        .map(([agentId, active]) => ({ agentId, days: active.size, coverage: accounting.get(agentId) ?? 'unavailable' }));
 }
 
 function projectWeeklyAgentMix(weeks: UsageAgentCalendar['weeks']): UsageAgentCalendar['weeklyAgentMix'] {
@@ -420,8 +407,7 @@ export function projectUsageAgentCalendar(input: UsageAgentCalendarInput): Usage
     const accountingAgents = new Map(accounting.periodSummary.agents.map(agent => [agent.agentId, agent]));
     const periodSummary: UsageAgentCalendar['periodSummary'] = { ...figures, agents: figures.agents.map(agent => ({ ...agent,
         shares: accountingAgents.get(agent.agentId)?.shares ?? { tokens: null, cost: null } })) };
-    const agentActiveDays = projectActiveDays(days, new Map(accounting.periodSummary.agents.map(agent => [agent.agentId, agent.coverage.accounting])),
-        new Set(detail.periodSummary.agents.filter(agent => (agent.metrics.busyMs ?? 0) > 0).map(agent => agent.agentId)), detail.coverage.busy);
+    const agentActiveDays = projectActiveDays(days, new Map(accounting.periodSummary.agents.map(agent => [agent.agentId, agent.coverage.accounting])));
     return { ...accounting, period: input.period, coverage: { accounting: accounting.coverage.accounting, busy: detail.coverage.busy, steering: detail.coverage.steering },
         days, weeks, hours, weekdayHourBuckets, hourOfDayBuckets, periodSummary, agentActiveDays,
         weeklyAgentMix: projectWeeklyAgentMix(weeks), weeklyPeakParallel: detail.weeklyPeakParallel, dayNightActivity: projectDayNightActivity(input) };
@@ -614,11 +600,10 @@ function projectUsageAgentCalendarPopulation(input: UsageAgentCalendarInput): Us
     const hourOfDayBuckets = [...hoursOfDay.values()].sort((left, right) => left.hour - right.hour)
         .map(cell => ({ hour: cell.hour, ...projectFigures(cell) }));
     const dayNightActivity = projectDayNightActivity(input);
-    const busyAgents = new Set(intervals?.lanes.filter(lane => lane.busy.length > 0).map(lane => lane.agentId));
     const accountingAgents = new Set([...periodPopulation.rows.map(row => row.agentId), ...periodPopulation.accounting.keys()]);
     const result: UsageAgentCalendar = { period, timeZoneOffsetMinutes, costMode, coverage, periodSummary, days, weeks, hours, weekdayHourBuckets, hourOfDayBuckets,
         agentActiveDays: projectActiveDays(days, new Map(periodFigures.agents.filter(agent => accountingAgents.has(agent.agentId))
-            .map(agent => [agent.agentId, agent.coverage.accounting])), busyAgents, busyCoverage),
+            .map(agent => [agent.agentId, agent.coverage.accounting]))),
         weeklyAgentMix: projectWeeklyAgentMix(weeks),
         weeklyPeakParallel: weeks.flatMap(week => week.totals.peakParallel === null ? [] : [{ startMs: week.startMs, endMs: week.endMs, peak: week.totals.peakParallel, coverage: busyCoverage }]),
         dayNightActivity, machineKinds: { status: 'unavailable', reason: 'no_witnessed_kind' } };

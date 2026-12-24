@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { UsageAnalyticsQueryResponseSchema, type UsageAnalyticsContribution } from './usageAnalyticsContracts.js';
 import { createEmptyUsageTokens } from './usageAggregation.js';
+import { projectUsageWorkIntervals } from './usageWorkIntervals.js';
 import { projectUsageAgentAccountingCalendar,
     projectUsageAgentCalendar, UsageAgentCalendarSchema } from './usageAgentCalendar.js';
 
@@ -108,4 +109,22 @@ it('combines dated hour membership without re-admitting each row into every wide
     expect(calendar.hours.map(cell => [cell.totals.tokens, cell.totals.sessions])).toEqual([[360, 1], [360, 1]]);
     expect(calendar.periodSummary.totals.tokens).toBe(720);
     expect(calendar.periodSummary.totals.sessions).toBe(1);
+});
+
+it('counts an active day only where usage was recorded, and keeps a busy-only day as busy time', () => {
+    const day = 86_400_000;
+    const period = { startMs: 0, endMs: 3 * day };
+    const tokens = { ...createEmptyUsageTokens(), total: 10 };
+    const cost = { reportedUsd: null, estimatedUsd: null, currency: 'USD' };
+    const contributions: UsageAnalyticsContribution[] = [{ id: 'turn', observedAtMs: 1000, agentId: 'codex', sessionId: 'one', turnId: null,
+        modelId: null, machineId: null, projectKey: null, workspaceId: null, source: 'runtime', eventCount: 1, tokens, cost }];
+    const accounting = UsageAnalyticsQueryResponseSchema.parse({ v: 1, contributions, totals: { eventCount: 1, tokens, cost } });
+    const intervals = projectUsageWorkIntervals({ period, timeZoneOffsetMinutes: 0, facts: [
+        { workId: 'a', evidenceId: 'a', agentId: 'codex', machineId: null, kind: 'busy', startMs: 1000, endMs: 2000 },
+        { workId: 'b', evidenceId: 'b', agentId: 'codex', machineId: null, kind: 'busy', startMs: day, endMs: day + 1000 },
+        { workId: 'c', evidenceId: 'c', agentId: 'pi', machineId: null, kind: 'busy', startMs: day, endMs: day + 1000 },
+    ] });
+    const calendar = projectUsageAgentCalendar({ accounting, period, timeZoneOffsetMinutes: 0, intervals, detailStatus: 'available' });
+    expect(calendar.agentActiveDays.map(({ agentId, days }) => ({ agentId, days }))).toEqual([{ agentId: 'codex', days: 1 }]);
+    expect(calendar.days[1]!.totals.busyMs).toBe(2000);
 });

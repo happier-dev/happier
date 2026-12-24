@@ -227,9 +227,8 @@ export function usageChartMetricName(metric: UsageChartMetric): string {
 }
 
 /**
- * What a card counts as an active day ("Days with busy time"), said in its caption beside its day figures. Sky and
- * Personal records count days with their chosen measure; Rhythm, Planet and Recap count days with recorded usage.
- * Until one classifier serves them all (owner 2026-11-29, W2), the label makes their different counts read as deliberate.
+ * What a card's days show, said in its caption. An active day is a day with recorded usage (`isUsageActiveDay`), so
+ * every card that counts active days or streaks says "Days with usage". Sky lights days by its chosen measure and names it.
  */
 export function usageActiveDayBasis(basis: UsageChartMetric | 'usage'): string {
   return t(`usage.board.charts.activeBasis_${basis}`);

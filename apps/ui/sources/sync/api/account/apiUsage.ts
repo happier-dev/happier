@@ -11,7 +11,6 @@ import type {
     UsageAnalyticsQueryRequest,
     UsageAnalyticsQueryResponse,
 } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
-import { resolveUsageCalendarInstant } from '@happier-dev/protocol/usage/usageCalendar';
 import { resolveUsageQueryPeriod } from '@happier-dev/protocol/inputs/usageQuery';
 import { buildUsageFocusFilters } from './usageFocusFilters';
 import { normalizeLegacyUsageTokens } from '@happier-dev/protocol/usage/legacyUsageTokens';
@@ -267,7 +266,7 @@ export async function getUsageForPeriod(
 /**
  * Calculate total tokens and cost from usage data
  */
-export function calculateTotals(usage: UsageDataPoint[], timeZoneOffsetMinutes?: number): {
+export function calculateTotals(usage: UsageDataPoint[]): {
     totalTokens: number | null;
     totalCost: number | null;
     tokensByModel: Record<string, number>;
@@ -275,7 +274,6 @@ export function calculateTotals(usage: UsageDataPoint[], timeZoneOffsetMinutes?:
     tokenBreakdown: Record<string, number>;
     costBreakdown: Record<string, number>;
     reportCount: number;
-    activeDays: number;
 } {
     const result = {
         totalTokens: usage.length === 0 ? 0 : null,
@@ -285,21 +283,12 @@ export function calculateTotals(usage: UsageDataPoint[], timeZoneOffsetMinutes?:
         tokenBreakdown: {} as Record<string, number>,
         costBreakdown: {} as Record<string, number>,
         reportCount: 0,
-        activeDays: 0,
     };
-    const activeDayKeys = new Set<string>();
-    
+
     for (const dataPoint of usage) {
         result.totalTokens = addUsageMeasurements(result.totalTokens, normalizeLegacyUsageTokens(dataPoint.tokens).total);
         result.totalCost = addUsageMeasurements(result.totalCost, getRecordTotal(dataPoint.cost));
         result.reportCount += Number.isFinite(dataPoint.reportCount) ? dataPoint.reportCount : 0;
-
-        const timestampMs = dataPoint.timestamp * 1000;
-        if (Number.isFinite(timestampMs)) {
-            // Omitted offset is the incumbent native-local Team/default contract.
-            const offset = timeZoneOffsetMinutes ?? -new Date(timestampMs).getTimezoneOffset();
-            activeDayKeys.add(resolveUsageCalendarInstant(timestampMs, offset).date);
-        }
 
         for (const [bucket, tokens] of Object.entries(dataPoint.tokens)) {
             if (typeof tokens === 'number' && Number.isFinite(tokens) && !isTotalKey(bucket)) {
@@ -316,6 +305,5 @@ export function calculateTotals(usage: UsageDataPoint[], timeZoneOffsetMinutes?:
         }
     }
 
-    result.activeDays = activeDayKeys.size;
     return result;
 }

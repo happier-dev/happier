@@ -34,6 +34,12 @@ describe('private recap composition', () => {
       kind: 'composed', unavailableFields: [], facts: { streak: { longestDays: 1 } },
     });
   });
+  it('counts the active days its calendar records, as the page does', () => {
+    const input = UsageRecapComposeInputSchema.parse({ query, selectedFields: ['activeDays'] });
+    const accounting = { ...response, insights: { ...response.insights!, activeDays: 2 },
+      activity: { calendarDays: [{ date: '1970-01-01', eventCount: 1 }, { date: '1970-01-02', eventCount: 0 }], weekdayHourBuckets: [] } };
+    expect(composeUsageRecap({ input, snapshot: { ...snapshot, accounting } })).toMatchObject({ kind: 'composed', facts: { activeDays: 1 } });
+  });
   it('keeps additive measured floors in mixes and selects the measured peak without replacing raw totals', () => {
     const raw = { input: 100, output: 50, reasoning: null, cacheRead: null, cacheWrite: null, total: null };
     const mixed = { ...raw, total: 1000, measured: { total: 1150, fromParts: true as const } };

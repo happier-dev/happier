@@ -82,8 +82,7 @@ it('shows the recorded usage streak on Sky when the busy-time plot only witnesse
   await screen.unmount();
 });
 
-// Owner decision 2026-11-29 (W2): the cards count active days differently until one classifier serves them; each
-// card's caption says what it counts, so different numbers read as deliberate.
+// An active day is a day with recorded usage (P03, 2026-12-24). Sky names the measure it plots instead.
 describe('each day-figure card names what it counts as an active day', () => {
   it.each([
     ['Sky of days counts days with its measure', <UsageRhythmWidget {...props} query={{ ...query, metric: 'busy' }} presentation={{ style: 'sky' }} />, 'usage.board.charts.activeBasis_busy'],

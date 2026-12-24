@@ -39,6 +39,17 @@ describe("buildUsagePremiumSections", () => {
         expect(result.favoriteModel?.key).toBe("z-zero");
     });
 
+    it("leaves a day that only repeats counted usage out of the active days", () => {
+        const base = { sessionId: "session", agentId: "codex", backendMode: null, modelId: "model",
+            projectKey: null, workspaceId: null, source: "runtime", contributingEventIds: ["event"],
+            tokens: { input: 1, output: 1, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 2 },
+            cost: { reportedUsd: null, estimatedUsd: null, currency: "USD" } };
+        expect(buildUsageInsights([
+            { ...base, observedAt: new Date("2026-01-01T01:00:00Z") },
+            { ...base, observedAt: new Date("2026-01-02T01:00:00Z"), repeatsCountedUsage: true },
+        ], { messageCount: 0 })).toMatchObject({ activeDays: 1, longestStreakDays: 1 });
+    });
+
     it("does not count the real QA snapshot alias as a different model or model switch", () => {
         const rows = ["claude-haiku-4-5-20251001", "claude-haiku-4-5", "claude-haiku-5-5"].map((modelId, index) => ({
             sessionId: "session", observedAt: new Date(1791720000000 + index), agentId: "claude", backendMode: null,

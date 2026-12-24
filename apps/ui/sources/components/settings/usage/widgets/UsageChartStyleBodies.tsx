@@ -7,7 +7,6 @@ import {
   UsageChartGhost, UsagePersonalRecords, UsageScore, UsageShipped, UsageSkyOfDays, UsageSteeringTide, UsageWeekTide, type UsageChartGhostShape,
 } from '@happier-dev/plugin-ui/presentation';
 import { readUsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
-import { countUsageCalendarActiveDays } from '@happier-dev/protocol/usage/usageAgentCalendar';
 import { readUsageAgentAccountingCalendar } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { t } from '@/text';
 import { usageAgentTitle } from '@/sync/domains/usage/usageLabels';
@@ -31,7 +30,7 @@ import {
   projectUsageAgentShares, projectUsageConstellationModel, projectUsageDayModel, projectUsageDaylight, projectUsageRiverModel, usageRiverHasShape,
   projectUsageRunLengthModel, projectUsageScoreModel, projectUsageShippedModel, projectUsageSkyModel, projectUsageSteeringModel, readUsageCalendarMetricCoverage,
   usageSteeringRecorded,
-  projectUsageRecordFacts, projectUsagePortraitModel, projectUsageWeekHours, readUsagePersonalCalendar, resolveUsageChartDay, resolveUsageChartMetric,
+  projectUsageRecordFacts, projectUsagePortraitModel, projectUsageWeekHours, readCalendarUsageDayStreaks, readUsagePersonalCalendar, resolveUsageChartDay, resolveUsageChartMetric,
 } from './usageChartModels';
 import { readUsageChartSources } from './usageSourceSelection';
 import { readUsageWorkOutcomesEvidence } from './usageWorkPresentation';
@@ -294,7 +293,7 @@ export function UsageCrewBody(props: UsageChartStyleBodyProps) {
     shares?.length ? usageActiveDayBasis('usage') : null, coverage.header));
   const agents = React.useMemo(() => (shares ?? []).flatMap((share) => share.agentId === null ? [] : [host.agent(share.agentId)]), [shares, host.agent]);
   if (!shares || shares.length === 0) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
-  const activeDays = calendar ? countUsageCalendarActiveDays(calendar.days) : null;
+  const activeDays = calendar ? readCalendarUsageDayStreaks(calendar, Date.now(), props.slice.accounting).activeDays : null;
   return <View style={{ gap: 12 }} testID={`${props.testID}.crew`}>
     <UsageCrew theme={host.theme} paint={host.paint} agents={agents} model={shares} testID={`${props.testID}.crewChart`} label={t('usage.board.charts.crewA11y')}
       labels={usageCrewLabels(activeDays)} />
