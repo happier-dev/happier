@@ -625,7 +625,7 @@ describe('the session-link writer Action', () => {
             const detail = registeredLinkHandler(TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1);
             expect(await detail({ v: 1, entryRef: { ...testkitEntryRef(), kindId: 'dependabot-alert' },
                 sourceInstanceId: configured.instance.sourceInstanceId }, context))
-                .toMatchObject({ kind: 'read', linkedSessions: [{ sessionId: 'session-a' }] });
+                .toMatchObject({ kind: 'read', linkedSessions: [{ sessionId: 'session-a', updatedAtMs: expect.any(Number) }] });
             expect(roleReads).toBe(0);
             expect(corpusReads).toBe(1);
             corpusReads = 0;

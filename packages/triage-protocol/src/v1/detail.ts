@@ -39,6 +39,7 @@ export const TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1 = 'entries/read-detail-
 export const TriageLinkedSessionProjectionV1Schema = defineProtocolObject({
     sessionId: SessionIdSchema,
     displayTitle: TriageTextV1ProtocolSchema.optional(),
+    /** When the Session was last put to work on this Entry. */
     updatedAtMs: defineProtocolNumber({ integer: true }).optional(),
 }, { policy: 'closed' });
 export type TriageLinkedSessionProjectionV1 = ReturnType<

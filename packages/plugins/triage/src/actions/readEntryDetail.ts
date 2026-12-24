@@ -69,7 +69,7 @@ export async function readTriageEntryDetail(
     return Object.freeze({
         kind: 'read',
         instance: row.value.configured,
-        linkedSessions: Object.freeze(sourceLinks.links.map(({ sessionId }) => Object.freeze({ sessionId }))),
+        linkedSessions: Object.freeze(sourceLinks.links.map(({ sessionId, linkedAtMs }) => Object.freeze({ sessionId, updatedAtMs: linkedAtMs }))),
         ...(admittedReview === undefined ? {} : { admittedReview }),
         ...(reviewSkip === undefined ? {} : { reviewSkip }),
         ...(sourceLinks.kind !== 'complete' && sourceLinks.nextCursor === undefined

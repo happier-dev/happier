@@ -31,6 +31,11 @@ export type SessionCardProps = Readonly<{
    * Session elsewhere keeps one watch. Omitted, the card reads the Session itself.
    */
   read?: SessionStateReadV1;
+  /**
+   * What tells this Session apart when its neighbours carry the same name (which agent, when it worked). It leads
+   * the card and names its Open; the Session's own name stays beneath.
+   */
+  lead?: string;
   /** Your sentence for the Session's state. Omitted, the host's own word; `null` shows no status. */
   status?: SessionCardStatus | null;
   /** Opens the Session: the trailing arrow. */
@@ -102,8 +107,12 @@ export function SessionCard(props: SessionCardProps): ReactElement {
   );
   const read = props.read ?? own;
   const state = read.state;
-  const title = nameSession(read, state?.title);
-  const where = readSessionWhere(read);
+  const name = nameSession(read, state?.title);
+  const title = props.lead ?? name;
+  const place = readSessionWhere(read);
+  const where = props.lead === undefined || place === name
+    ? place ?? (props.lead === undefined ? undefined : name)
+    : [name, place].filter(Boolean).join(' · ');
   const status: SessionCardStatus | null =
     props.status !== undefined
       ? props.status

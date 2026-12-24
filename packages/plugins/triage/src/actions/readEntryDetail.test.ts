@@ -66,7 +66,7 @@ describe('the entry detail read', () => {
         const ordinary = await handler(input, context);
         expect(ordinary).toMatchObject({ kind: 'read', instance: record.value.configured });
         if (ordinary.kind !== 'read') throw new Error('Expected the admitted detail');
-        expect(ordinary.linkedSessions).toEqual([{ sessionId: SESSION_ID }]);
+        expect(ordinary.linkedSessions).toEqual([{ sessionId: SESSION_ID, updatedAtMs: 2_000 }]);
         expect(await handler({ ...input, sourceInstanceRowId: record.rowId }, context)).toEqual(ordinary);
         expect(await handler({ ...input, sourceInstanceRowId: 'missing-exceptions-row' }, context)).toEqual({ kind: 'unavailable' });
         expect((await collections.sourceInstances.query({ index: 'by-lifecycle', order: 'asc' })).rows).toEqual([]);
@@ -230,6 +230,7 @@ describe('the entry detail read', () => {
         if (result.kind !== 'read') return;
         expect(result.linkedSessions).toEqual([{
             sessionId: SESSION_ID,
+            updatedAtMs: 2_000,
         }]);
         // The whole point of the read: what it returns has to satisfy the exact
         // schema the mounted source detail is admitted through.

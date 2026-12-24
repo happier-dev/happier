@@ -119,6 +119,25 @@ describe('common-header linked Sessions', () => {
     expect(watches.get('session-other')).toBe(otherWatch);
     await expect(header.getByRole('button', { name: 'Parser cleanup' })).resolves.toBeDefined();
   });
+  it('tells Sessions apart by when they worked when their names are all the same', async () => {
+    const hoursAgo = (hours: number) => Date.now() - hours * 3_600_000;
+    const state = (sessionId: string, title: string) => ({ status: 'ready' as const, state: {
+      sessionId, title, agent: { agentId: 'opencode', displayName: 'OpenCode' }, lifecycle: 'active' as const, runtime: 'waiting' as const,
+      operational: 'ready' as const, pendingPermissions: [],
+      workStatus: { state: 'ready', bucket: 'idle' as const, tone: 'neutral' as const, attentionType: null, word: 'Ready' },
+    } });
+    const states = new Map([['a', state('a', 'planted-defects')], ['b', state('b', 'planted-defects')], ['c', state('c', 'Route repair')]]);
+    const surface = defineUiSurface(function SameNames() {
+      return <TriageLinkedSessions hasMore={false} states={states} onSelect={() => {}} sessions={[
+        { sessionId: 'a', updatedAtMs: hoursAgo(2) }, { sessionId: 'b', updatedAtMs: hoursAgo(5) }, { sessionId: 'c', updatedAtMs: hoursAgo(7) }]} />;
+    });
+    const header = await mountHeader(undefined, { surface });
+    await expect(header.getByRole('button', { name: 'OpenCode · 2 hours ago' })).resolves.toBeDefined();
+    await expect(header.getByRole('button', { name: 'Open OpenCode · 5 hours ago' })).resolves.toBeDefined();
+    // The shared name stays readable beneath, and a name of its own still leads.
+    expect(document.querySelector('[data-testid="triage-session-card-a"]')?.textContent).toContain('planted-defects');
+    await expect(header.getByRole('button', { name: 'Route repair' })).resolves.toBeDefined();
+  });
   it('names linked Session controls from the current public host snapshot', async () => {
     const header = await mountHeader(['Current investigation', 'Current parser cleanup']);
     await expect(header.getByRole('button', { name: 'Current investigation' })).resolves.toBeDefined();

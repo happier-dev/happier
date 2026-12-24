@@ -7,10 +7,11 @@ import {
   Stack,
   Status,
   usePluginTranslation,
+  useSurfaceContext,
   useSessionState,
   type SessionStateReadV1,
 } from '@happier-dev/plugin-ui';
-import type { TriageLinkedSessionProjectionV1 } from '@happier-dev/triage-protocol/v1';
+import { formatTriageTimestampV1, type TriageLinkedSessionProjectionV1 } from '@happier-dev/triage-protocol/v1';
 
 import { useLinkedSessionOpen } from './useLinkedSessionOpen.js';
 import { describeTriageAgentStatusV1 } from './agentState.js';
@@ -18,6 +19,8 @@ import { describeTriageAgentStatusV1 } from './agentState.js';
 const LinkedSessionRow = React.memo(function LinkedSessionRow(props: Readonly<{
   sessionId: TriageLinkedSessionProjectionV1['sessionId'];
   read?: SessionStateReadV1;
+  /** Stands in for a name its neighbours share. */
+  lead?: string;
   busy: boolean;
   unavailable: boolean;
   failed: boolean;
@@ -42,6 +45,7 @@ const LinkedSessionRow = React.memo(function LinkedSessionRow(props: Readonly<{
     <SessionCard
       sessionId={props.sessionId}
       read={read}
+      {...(props.lead === undefined ? {} : { lead: props.lead })}
       status={status === null ? null : { label: text(status.labelKey, status.label, status.labelParams), tone: status.tone, live: status.live }}
       onOpen={() => { void props.open(props.sessionId); }}
       openBusy={props.busy}
@@ -101,6 +105,20 @@ export function TriageLinkedSessions(props: Readonly<{
     };
     return [...props.sessions.filter((session) => !isArchived(session)), ...props.sessions.filter(isArchived)];
   }, [props.sessions, props.states]);
+  // Sessions named after the same folder all read alike: the agent and when it worked here lead those cards.
+  const { locale } = useSurfaceContext();
+  const leads = React.useMemo(() => {
+    const titleOf = (session: TriageLinkedSessionProjectionV1) => props.states?.get(session.sessionId)?.state?.title?.trim();
+    const nowMs = Date.now();
+    return new Map(props.sessions.flatMap((session) => {
+      const title = titleOf(session);
+      const agent = props.states?.get(session.sessionId)?.state?.agent?.displayName;
+      if (!title || session.updatedAtMs === undefined
+        || !props.sessions.some((other) => other !== session && titleOf(other) === title)) return [];
+      const when = formatTriageTimestampV1(locale, session.updatedAtMs, 'relative', nowMs);
+      return [[session.sessionId, agent ? `${agent} · ${when}` : when] as const];
+    }));
+  }, [locale, props.sessions, props.states]);
   if (props.sessions.length === 0) return null;
   return (
     <Stack gap="small">
@@ -113,6 +131,7 @@ export function TriageLinkedSessions(props: Readonly<{
             key={session.sessionId}
             sessionId={session.sessionId}
             read={props.states?.get(session.sessionId)}
+            lead={leads.get(session.sessionId)}
             busy={busySessionId === session.sessionId}
             unavailable={busySessionId !== null && busySessionId !== session.sessionId}
             failed={failedSessionId === session.sessionId}
