@@ -38,6 +38,7 @@ import type { AgentSessionInput } from '@happier-dev/plugin-sdk/agents/runtime';
 import { dispatchExecutionRunInput } from '../takeExecutionRunInput';
 import type { ExecutionRunNativeInputContext } from '../executionRunHostRuntime';
 import { projectExecutionRunInputTurn } from '../runOccurrenceWitness';
+import { buildExecutionRunTurnResult } from '../turnResult';
 
 export async function executeBoundedBackendRun(args: Readonly<{
   runId: string;
@@ -705,14 +706,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
       const output = completion.toolResultOutput;
       const result: ExecutionRunTurnResultV1 | null = completion.status !== 'succeeded'
         ? null
-        : !params.resultContract || params.resultContract.kind === 'text'
-          ? {
-              kind: 'text',
-              value: typeof output === 'string' ? output : (JSON.stringify(output) ?? String(output)),
-            }
-          : params.resultContract.kind === 'decision'
-            ? { kind: 'decision', value: String(output) }
-            : { kind: 'json', value: output as JsonValue };
+        : buildExecutionRunTurnResult(params.resultContract, output === undefined ? '' : output as JsonValue);
       backendCtrl.lastInputTurn = {
         turnId: exactTurnId,
         // A message steered into this same turn shares its result.

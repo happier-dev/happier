@@ -5,7 +5,6 @@ import type { ExecutionBudgetRegistry } from '@/daemon/executionBudget/Execution
 import type {
   BackendTargetRefV1,
   ExecutionRunResultContractV1,
-  ExecutionRunTurnResultV1,
   SessionInputCausalPermissionAuthorityV1,
 } from '@happier-dev/protocol';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -46,22 +45,8 @@ import type { ReviewRunCommentService } from '@/agent/executionRuns/profiles/rev
 import { readRuntimeTurnFailureAlreadySurfacedEvent } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { resolveExecutionRunInputAuthority } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
 import { projectExecutionRunInputTurn } from '../runOccurrenceWitness';
-import { redactExecutionRunResultValue } from '@/agent/executionRuns/profiles/shared/redactExecutionRunResultValue';
-import { describeInvalidProfileResult } from '@/agent/executionRuns/profiles/shared/invalidResultOutput';
+import { readExecutionRunTurnResult } from '../turnResult';
 import { logger } from '@/ui/logger';
-
-function buildObservedTurnResult(
-  contract: ExecutionRunResultContractV1 | undefined,
-  value: import('@happier-dev/protocol').JsonValue | string,
-): ExecutionRunTurnResultV1 {
-  if (!contract || contract.kind === 'text') {
-    return { kind: 'text', value: typeof value === 'string' ? value : JSON.stringify(value) };
-  }
-  if (contract.kind === 'decision') {
-    return { kind: 'decision', value: typeof value === 'string' ? value : JSON.stringify(value) };
-  }
-  return { kind: 'json', value };
-}
 
 export async function sendBackendLongLivedRun(args: Readonly<{
   runId: string;
@@ -552,13 +537,8 @@ export async function sendBackendLongLivedRun(args: Readonly<{
       // disposal may release its completion waiter without an error.
       if (ctrl2.cancelled) return;
 
-      // Decode the exact Agent text first, then mask the decoded result's Agent-authored strings
-      // while the registered secrets are live. The profile does the same for what it publishes.
       const rawText = ctrl2.buffer.trim();
-      const decoded = decodeExecutionRunProfileResult(rawText, args.params.resultContract);
-      const result = decoded.ok
-        ? buildObservedTurnResult(args.params.resultContract, redactExecutionRunResultValue(decoded.value, args.params.resultContract))
-        : null;
+      const answered = readExecutionRunTurnResult(rawText, args.params.resultContract);
       // A retained Session already observed this exact input under its native
       // turn id. Keep that identity and its committed answer when adding the
       // direct caller's result, rather than creating a second host turn.
@@ -569,15 +549,14 @@ export async function sendBackendLongLivedRun(args: Readonly<{
       const consumedWorkflowImageCount = ctrl2.currentInputTurn?.consumedWorkflowImageCount;
       releaseTurnInteraction();
       if (localInputId) {
-        const error = observedTurn?.error ?? (decoded.ok ? undefined
-          : projectExecutionRunError(describeInvalidProfileResult(decoded)));
+        const error = observedTurn?.error ?? answered.error;
         ctrl2.lastInputTurn = {
           ...observedTurn,
           turnId: completedTurnId,
           inputIds: [localInputId],
           state: error ? 'failed' : 'completed',
           ...(!error && consumedWorkflowImageCount !== undefined ? { consumedWorkflowImageCount } : {}),
-          ...(error ? { error } : result ? { result } : {}),
+          ...(error ? { error } : answered.result ? { result: answered.result } : {}),
         };
         ctrl2.currentInputTurn = undefined;
         clearWorkflowObservation();

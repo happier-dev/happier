@@ -372,6 +372,33 @@ describe('executeBoundedBackendRun', () => {
       });
     });
 
+    it("keeps a decision's reason with the decision", async () => {
+      const answer = { decision: 'stop', reason: 'Every check is green.' };
+      let ctrl!: ExecutionRunBackendController;
+      ctrl = createController(createRuntime({
+        async deliverInput() {
+          ctrl.buffer = JSON.stringify(answer);
+          return { status: 'admitted' as const };
+        },
+        async waitForTurnCompletion() {},
+      }), 'child-decision');
+      const state: ExecutionRunState = {
+        runId: 'run-decision', callId: 'call-decision', sidechainId: 'side-decision', sessionId: null, depth: 0,
+        intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex',
+        instructions: 'Decide whether to go on.', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+        runClass: 'bounded', ioMode: 'request_response', status: 'running', startedAtMs: 0,
+      };
+      const runs = new Map([[state.runId, state]]);
+      await executeBoundedBackendRun({
+        ...state, params: { ...state, localInputId: 'step', resultContract: { kind: 'decision', decisions: ['continue', 'stop'] } },
+        runs, controllers: new Map([[state.runId, ctrl]]), sendAcp: async () => {}, parentProvider: 'codex', getNowMs: () => 1,
+        boundedTimeoutMs: null, finishRun: async () => {},
+      });
+      const result = runs.get(state.runId)?.inputTurns?.last?.result;
+      expect(result).toEqual({ kind: 'decision', value: expect.any(String) });
+      expect(JSON.parse(result?.kind === 'decision' ? result.value : 'null')).toEqual(answer);
+    });
+
     it.each(['the answer to a message', 'the last line'] as const)('keeps a finished answer when storing %s is refused once', async refused => {
       const text = JSON.stringify({ summary: 'The links are fine.', deliverables: [] });
       const state: ExecutionRunState = {
