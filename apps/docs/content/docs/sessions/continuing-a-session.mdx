@@ -94,9 +94,11 @@ tomorrow; keep it direct when the agent's own logs are the record you care about
 Some sessions can't be taken over at all — for example, a Cursor app
 conversation, which Cursor's CLI cannot resume. When neither takeover choice is
 available and the outside agent isn't running, the footer offers **Continue in a
-new session** instead (0.3 development builds). One press imports the session if
-it isn't imported yet, then starts a replay fork: a new session that begins from
-this conversation, and Happier opens it for you. It needs **Enable replay resume** (on by default, in the session resume
+new session** instead (0.3 development builds). If the session isn't imported
+yet, Happier first says that it copies the history to your Home, and does so when
+you confirm. Then it starts a replay fork: a new session that begins from this
+conversation, and Happier opens it for you. The old conversation stays as it is.
+It needs **Enable replay resume** (on by default, in the session resume
 settings); with it off, only **Import into Happier** is offered.
 
 ## What controls are available

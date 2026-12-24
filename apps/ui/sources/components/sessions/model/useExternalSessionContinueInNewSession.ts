@@ -108,6 +108,7 @@ export function useExternalSessionContinueInNewSession(params: Readonly<{
             canTakeOverDirect: false,
             canTakeOverPersist: false,
             canImportOnly: true,
+            continuesInNewSession: true,
             ...(params.sourceIdentity ? { sourceIdentity: params.sourceIdentity } : {}),
         });
         if (readPhase().kind !== 'starting_import') return;

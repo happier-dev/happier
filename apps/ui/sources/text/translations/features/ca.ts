@@ -7084,6 +7084,7 @@ const externalSessionOperationTranslations = { ca: {
     operationTitleContinuedInNewSession: 'Continuada en una sessió nova',
     operationContinueInNewSessionAvailable: 'Per continuar, obre una sessió nova que comenci a partir d’aquesta conversa.',
     operationContinueInNewSessionToSend: "Continua en una sessió nova per enviar",
+    continueInNewSessionExplanation: 'Happier copia l’historial en aquest Home i obre una sessió nova que continua a partir d’aquí. La conversa antiga es queda com està.',
     externalAgentStatusOnMachine: ({ agent, machine, status }: { agent: string; machine: string; status: string }) =>
         `${agent} a ${machine}: ${status}`,
     externalAgentRunsOnMachine: ({ agent, machine }: { agent: string; machine: string }) =>

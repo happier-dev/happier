@@ -98,6 +98,32 @@ describe('External session takeover sheet', () => {
         expect(onResolve).toHaveBeenLastCalledWith({ action: null });
     });
 
+    it('says what Continue in a new session does, without a choice to make', async () => {
+        const { screen, onResolve } = await renderSheet({
+            canTakeOverDirect: false, canTakeOverPersist: false, canImportOnly: true, continuesInNewSession: true, target: undefined,
+        });
+        expect(screen.getTextContent()).toContain('externalSessions.continueInNewSessionExplanation');
+        expect(screen.findByTestId('direct-session-takeover-dialog-choice:import')).toBeNull();
+        for (const other of ['takeoverImportOnlyTitle', 'takeoverImportOnlyPrimary', 'takeoverFactNoAgentStarts', 'takeoverNoteNothingChanges']) {
+            expect(screen.getTextContent()).not.toContain(other);
+        }
+        expect(screen.getTextContent()).toContain('externalSessions.operationTitleContinueInNewSession');
+        await screen.pressByTestIdAsync('direct-session-takeover-dialog-primary');
+        expect(onResolve).toHaveBeenCalledWith({ action: 'import' });
+    });
+
+    it('titles the opened sheet with the button the person pressed', async () => {
+        const { Modal } = await import('@/modal');
+        const { showExternalSessionTakeoverDialog } = await import('./showExternalSessionTakeoverDialog');
+        void showExternalSessionTakeoverDialog({
+            canTakeOverDirect: false, canTakeOverPersist: false, canImportOnly: true, continuesInNewSession: true,
+        });
+        expect(Modal.show).toHaveBeenLastCalledWith(expect.objectContaining({
+            props: expect.objectContaining({ continuesInNewSession: true }),
+            chrome: expect.objectContaining({ title: 'externalSessions.operationTitleContinueInNewSession' }),
+        }));
+    });
+
     it('keeps Continue linked visible with the unavailable reason while Take over is selected', async () => {
         const reason = 'Happier cannot verify that this Agent can continue linked.';
         const { screen } = await renderSheet({

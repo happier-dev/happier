@@ -7117,6 +7117,7 @@ const externalSessionOperationTranslations = { fr: {
     operationTitleContinuedInNewSession: 'Poursuivi dans une nouvelle session',
     operationContinueInNewSessionAvailable: 'Pour poursuivre, continue dans une nouvelle session qui reprend cette conversation.',
     operationContinueInNewSessionToSend: "Continue dans une nouvelle session pour envoyer",
+    continueInNewSessionExplanation: 'Happier copie l’historique sur ce Home et ouvre une nouvelle session qui part de là. L’ancienne conversation reste telle quelle.',
     externalAgentStatusOnMachine: ({ agent, machine, status }: { agent: string; machine: string; status: string }) =>
         `${agent} sur ${machine}: ${status}`,
     externalAgentRunsOnMachine: ({ agent, machine }: { agent: string; machine: string }) =>

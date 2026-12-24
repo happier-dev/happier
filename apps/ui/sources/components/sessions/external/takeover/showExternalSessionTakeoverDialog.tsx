@@ -61,6 +61,8 @@ type ExternalSessionTakeoverDialogProps = CustomModalInjectedProps & Readonly<{
     canTakeOverPersist: boolean;
     /** The session offers "Import only" (the existing Import into Happier); absent, the sheet does not list it. */
     canImportOnly?: boolean;
+    /** The import is the first step of "Continue in a new session": the sheet says that instead of a choice. */
+    continuesInNewSession?: boolean;
     nativeImport?: ExternalSessionTakeoverNativeImport;
     sourceIdentity?: ExternalSessionTakeoverSourceIdentity;
     runningProcessPid?: number | null;
@@ -71,6 +73,12 @@ type ExternalSessionTakeoverDialogProps = CustomModalInjectedProps & Readonly<{
 
 type TakeoverChoice = Extract<ExternalSessionTakeoverDialogAction, 'direct' | 'persisted' | 'import'>;
 type TakeoverConsequence = TakeoverChoice | 'native';
+
+function sheetTitle(continuesInNewSession: boolean | undefined): string {
+    return continuesInNewSession
+        ? t('externalSessions.operationTitleContinueInNewSession')
+        : t('chatFooter.takeoverSheetTitle');
+}
 type FactGlyph = 'terminal' | 'link' | 'cloud-slash' | 'copy' | 'users' | 'check-circle' | 'eye' | 'x';
 
 /** What each choice means against the others: shown only under the selected one (providers-gaps r3 to-a/to-b/to-c). */
@@ -244,8 +252,8 @@ export function ExternalSessionTakeoverDialog(props: ExternalSessionTakeoverDial
                     agent: nativeImportTarget?.title ?? t('capabilities.mcp.builtInHappier'),
                 })
                 : t('chatFooter.directTakeoverDialogPersistTitle')
-            : t('chatFooter.takeoverImportOnlyPrimary');
-    const note = runningProcessActive ? null
+            : props.continuesInNewSession ? sheetTitle(true) : t('chatFooter.takeoverImportOnlyPrimary');
+    const note = runningProcessActive || props.continuesInNewSession ? null
         : choice === 'import' ? t('chatFooter.takeoverNoteNothingChanges')
             : t('chatFooter.takeoverNoteContinuesOn', { machine });
     const footer = (
@@ -273,7 +281,7 @@ export function ExternalSessionTakeoverDialog(props: ExternalSessionTakeoverDial
         setChrome?.({
             kind: 'card',
             header: 'question',
-            title: t('chatFooter.takeoverSheetTitle'),
+            title: sheetTitle(props.continuesInNewSession),
             subtitle,
             footer,
         });
@@ -353,7 +361,9 @@ export function ExternalSessionTakeoverDialog(props: ExternalSessionTakeoverDial
                 />
             ) : null}
 
-            {orderedChoices.length > 0 ? (
+            {props.continuesInNewSession ? (
+                <Text variant="body">{t('externalSessions.continueInNewSessionExplanation')}</Text>
+            ) : orderedChoices.length > 0 ? (
                 <HappierRadioChoiceList<TakeoverChoice>
                     presentation="rows"
                     theme={fieldTheme}
@@ -395,6 +405,7 @@ export async function showExternalSessionTakeoverDialog(params: Readonly<{
     directUnavailableReason?: string;
     canTakeOverPersist: boolean;
     canImportOnly?: boolean;
+    continuesInNewSession?: boolean;
     nativeImport?: ExternalSessionTakeoverNativeImport;
     sourceIdentity?: ExternalSessionTakeoverSourceIdentity;
     runningProcessPid?: number | null;
@@ -408,6 +419,7 @@ export async function showExternalSessionTakeoverDialog(params: Readonly<{
             ...(params.directUnavailableReason ? { directUnavailableReason: params.directUnavailableReason } : {}),
             canTakeOverPersist: params.canTakeOverPersist,
             ...(params.canImportOnly ? { canImportOnly: true } : {}),
+            ...(params.continuesInNewSession ? { continuesInNewSession: true } : {}),
             ...(params.nativeImport ? { nativeImport: params.nativeImport } : {}),
             ...(params.runningProcessPid !== undefined
                 ? { runningProcessPid: params.runningProcessPid }
@@ -420,7 +432,7 @@ export async function showExternalSessionTakeoverDialog(params: Readonly<{
         chrome: {
             kind: 'card',
             header: 'question',
-            title: t('chatFooter.takeoverSheetTitle'),
+            title: sheetTitle(params.continuesInNewSession),
             testID: 'direct-session-takeover-dialog',
             phonePresentation: 'sheet',
             scrollHost: 'bounded',

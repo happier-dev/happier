@@ -6979,6 +6979,7 @@ const externalSessionOperationTranslations = { es: {
     operationTitleContinuedInNewSession: 'Continuada en una sesión nueva',
     operationContinueInNewSessionAvailable: 'Para seguir, continúa en una sesión nueva que empieza desde esta conversación.',
     operationContinueInNewSessionToSend: "Continúa en una sesión nueva para enviar",
+    continueInNewSessionExplanation: 'Happier copia el historial en este Home y abre una sesión nueva que continúa desde ahí. La conversación anterior se queda como está.',
     externalAgentStatusOnMachine: ({ agent, machine, status }: { agent: string; machine: string; status: string }) =>
         `${agent} en ${machine}: ${status}`,
     externalAgentRunsOnMachine: ({ agent, machine }: { agent: string; machine: string }) =>

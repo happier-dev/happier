@@ -24,6 +24,7 @@ export const en = {
     operationTitleContinuedInNewSession: 'Continued in a new session',
     operationContinueInNewSessionAvailable: 'To keep going, continue in a new session that starts from this conversation.',
     operationContinueInNewSessionToSend: "Continue in a new session to send",
+    continueInNewSessionExplanation: 'Happier copies the history to this Home and opens a new session that goes on from it. The old conversation stays as it is.',
     externalAgentStatusOnMachine: ({ agent, machine, status }: { agent: string; machine: string; status: string }) =>
         `${agent} on ${machine}: ${status}`,
     externalAgentRunsOnMachine: ({ agent, machine }: { agent: string; machine: string }) =>

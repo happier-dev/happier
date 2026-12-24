@@ -98,7 +98,7 @@ describe('useExternalSessionContinueInNewSession', () => {
         });
 
         expect(importSheet.shown).toEqual([expect.objectContaining({
-            canImportOnly: true, canTakeOverDirect: false, canTakeOverPersist: false,
+            canImportOnly: true, canTakeOverDirect: false, canTakeOverPersist: false, continuesInNewSession: true,
         })]);
         expect(params.requestMaterialize).not.toHaveBeenCalled();
         expect(params.openReplayFork).not.toHaveBeenCalled();

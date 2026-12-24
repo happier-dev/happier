@@ -7001,6 +7001,7 @@ const externalSessionOperationTranslations = { zhHant: {
     operationTitleContinuedInNewSession: '已在新工作階段中繼續',
     operationContinueInNewSessionAvailable: '如需繼續，請在以此對話為起點的新工作階段中繼續。',
     operationContinueInNewSessionToSend: "在新工作階段中繼續以傳送訊息",
+    continueInNewSessionExplanation: 'Happier 會將歷程複製到此 Home，並開啟一個從這裡接續的新工作階段。原本的對話保持不變。',
     externalAgentStatusOnMachine: ({ agent, machine, status }: { agent: string; machine: string; status: string }) =>
         `${agent} 上的 ${machine}：${status}`,
     externalAgentRunsOnMachine: ({ agent, machine }: { agent: string; machine: string }) =>

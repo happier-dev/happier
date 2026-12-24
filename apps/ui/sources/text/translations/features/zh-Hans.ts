@@ -6981,6 +6981,7 @@ const externalSessionOperationTranslations = { zhHans: {
     operationTitleContinuedInNewSession: '已在新会话中继续',
     operationContinueInNewSessionAvailable: '如需继续，请在以此对话为起点的新会话中继续。',
     operationContinueInNewSessionToSend: "在新会话中继续以发送消息",
+    continueInNewSessionExplanation: 'Happier 会将历史记录复制到此 Home，并打开一个从这里接续的新会话。原来的对话保持不变。',
     externalAgentStatusOnMachine: ({ agent, machine, status }: { agent: string; machine: string; status: string }) =>
         `${agent} 上的 ${machine}：${status}`,
     externalAgentRunsOnMachine: ({ agent, machine }: { agent: string; machine: string }) =>

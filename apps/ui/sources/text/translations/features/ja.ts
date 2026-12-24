@@ -7041,6 +7041,7 @@ const externalSessionOperationTranslations = { ja: {
     operationTitleContinuedInNewSession: '新しいセッションで続行しました',
     operationContinueInNewSessionAvailable: '続けるには、この会話から始まる新しいセッションで続行します。',
     operationContinueInNewSessionToSend: "送信するには新しいセッションで続ける",
+    continueInNewSessionExplanation: 'Happier は履歴をこの Home にコピーし、そこから続く新しいセッションを開きます。元の会話はそのまま残ります。',
     externalAgentStatusOnMachine: ({ agent, machine, status }: { agent: string; machine: string; status: string }) =>
         `${agent} 上の ${machine}: ${status}`,
     externalAgentRunsOnMachine: ({ agent, machine }: { agent: string; machine: string }) =>
