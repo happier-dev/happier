@@ -14,7 +14,7 @@ import type { WorkspaceProjectManagedServiceWitness } from '@/plugins/runtime/in
 import { isWorkspacePathWithin } from '@/daemon/local/services/inventory/provenance';
 async function projectFailure(error: unknown, fallback: string, phase?: string) {
   const { projectActionOperationFailure } = await import('@/daemon/actionOperations/actionOperationFailure');
-  return projectFailure(error, fallback, phase);
+  return projectActionOperationFailure(error, fallback, phase);
 }
 
 type ManagedTarget = Extract<LocalServiceActionTargetV1, { kind: 'managed_service' }>;
