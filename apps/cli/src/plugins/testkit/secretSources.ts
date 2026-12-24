@@ -34,7 +34,8 @@ export async function createSecretSourceHostFixture(params: Readonly<{
             targetRegistrations: registrations,
             isPluginOccurrenceCurrent: () => current,
         },
-        createInvocationContext(reference, _occurrence, signal) {
+        createInvocationContext(reference, _occurrence, options) {
+            const signal = options?.signal;
             return { context: {
                 plugin: { id: pluginId, version: plugin.manifest.version },
                 contribution: { id: reference.localId, qualifiedId: `${pluginId}/secretSources/${reference.localId}` },

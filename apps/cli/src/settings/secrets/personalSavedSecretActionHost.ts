@@ -248,6 +248,8 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
             const result = await params.home({ actionId: mutationActionId, input: value, context, signal: context.signal });
             return assertMutationSucceeded(result);
         };
+        // The source signs in as this Action's requester, whichever Account's runtime carries it.
+        const sourceOptions = { signal: context.signal, ...(params.operationContext ? { requester: params.operationContext } : {}) };
         const nativeSources = async (target: SavedSecretVaultQueryV1) => {
             await assertCurrent();
             if (target.machineId) refusal('target_unavailable');
@@ -277,7 +279,7 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
         const browse = async (query: SavedSecretVaultQueryV1) => {
             const result = await (await nativeSources(query)).listFields(query.contribution, {
                 account: query.account, ...(query.vaultId ? { vaultId: query.vaultId } : {}), ...(query.itemId ? { itemId: query.itemId } : {}),
-            }, { signal: context.signal });
+            }, sourceOptions);
             if (!result.ok) return nativeFailure(result);
             await assertCurrent();
             return { fields: result.fields, ...(result.vaults ? { vaults: result.vaults } : {}) };
@@ -285,7 +287,7 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
         const store = async (target: SavedSecretVaultTargetV1, title: string, value: string): Promise<SavedSecretExternalSourceV1> => {
             const result = await (await nativeSources(target)).store(target.contribution, {
                 account: target.account, vaultId: target.vaultId, title, value,
-            }, { signal: context.signal });
+            }, sourceOptions);
             if (!result.ok) return nativeFailure(result);
             return { kind: 'external', contribution: target.contribution, account: result.account, reference: result.reference };
         };
@@ -357,7 +359,7 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
                     return selectSavedSecretSourceForVerification(opened.content.source);
                 })();
                 const { contribution, ...request } = source;
-                const result = await (await nativeSources(source)).verify(contribution, request, { signal: context.signal });
+                const result = await (await nativeSources(source)).verify(contribution, request, sourceOptions);
                 await assertCurrent();
                 return result;
             },

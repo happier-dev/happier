@@ -118,6 +118,7 @@ import { createWorkspaceRootOwnershipManager } from '@/workspaces/sync/workspace
 import { readPrivateOwnerFile, replacePrivateBearerFile, writePrivateOwnerFile } from '../privateBearerFile';
 import { deriveSettingsSecretsKeyForCredentials, deriveSettingsSecretsReadKeysForCredentials } from '@/settings/secrets/settingsSecretsKey';
 import { encryptSecretStringV1, decryptSecretStringWithKeysV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
+import { applyAccountSettingsSavedSecretMutation } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { createSpawnNewSessionLifecycleActionHandler } from '@/session/actions/lifecycle/createSpawnNewSessionLifecycleActionHandler';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
@@ -470,7 +471,7 @@ async function home(options: Readonly<{ sessionId?: string; creationMachineId?: 
   sessionActive?: boolean; sessionActionCallerId?: string; sessionSeq?: number; encryptionSecret?: Uint8Array; beforeProfileRead?: () => Promise<void>;
   acceptInactiveModelIntent?: (metadata: unknown) => void;
   transcriptStoredContentUnavailable?: boolean;
-  beforeMachineAccessRead?: () => Promise<void>; beforeSettingsRead?: () => Promise<void>; accountSettingsCiphertext?: string; contentKeyFingerprint?: string; rotatedContentKeyFingerprint?: string;
+  beforeMachineAccessRead?: () => Promise<void>; beforeSettingsRead?: () => Promise<void>; accountSettingsCiphertext?: string; accountSettings?: Readonly<Record<string, unknown>>; contentKeyFingerprint?: string; rotatedContentKeyFingerprint?: string;
   serveEncryptedReviewRole?: Readonly<{ contentRoot: Uint8Array; instructions: string }> }> = {}) {
   const sessionId = options.sessionId ?? 'session';
   const custodianAccountId = options.custodianAccountId ?? 'alice';
@@ -566,7 +567,7 @@ async function home(options: Readonly<{ sessionId?: string; creationMachineId?: 
   });
   app.get('/v2/account/settings', async (_request, reply) => { await options.beforeSettingsRead?.(); return settingsAvailable
     ? options.accountSettingsCiphertext ? { content: { t: 'encrypted', c: options.accountSettingsCiphertext }, version: 1 }
-      : accountMode === 'plain' ? { content: { t: 'plain', v: {} }, version: 1 } : { content: null, version: 0 }
+      : accountMode === 'plain' ? { content: { t: 'plain', v: options.accountSettings ?? {} }, version: 1 } : { content: null, version: 0 }
     : reply.code(500).send({ error: 'database_unavailable' }); });
   app.get('/v1/account/entity-rows/acp', async () => ({ status: 'present', revision: 1, content: { t: 'plain', v: acpCatalog } }));
   const reviewRole = options.serveEncryptedReviewRole;
@@ -3257,8 +3258,15 @@ describe('requester Session lifecycle custody', () => {
     }
   });
 
-  it.each(['use', 'manage'] as const)('retains shared Machine %s admission when acquiring a native Saved Secret', async role => {
-    const host = await home({ custodianAccountId: 'alice', ...(role === 'manage' ? { machineGrantCount: 1 } : {}) });
+  it.each([
+    { role: 'use', signedIn: true },
+    { role: 'manage', signedIn: false },
+    { role: 'manage', signedIn: true },
+  ] as const)('retains shared Machine $role admission when acquiring a native Saved Secret (own sign-in: $signedIn)', async ({ role, signedIn }) => {
+    const host = await home({ custodianAccountId: 'alice', ...(signedIn ? { accountSettings: applyAccountSettingsSavedSecretMutation({}, {
+      kind: 'replacePluginSecret', target: { pluginId: 'acme.session-vault', localId: 'token' }, expectedSecretId: null,
+      expectedSecretUpdatedAt: null, secretId: formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: 'bob-vault-token' }),
+    }).settings } : {}), ...(role === 'manage' ? { machineGrantCount: 1 } : {}) });
     const prepared = await admitRequesterSessionBootstrap({
       bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: encodeStoredCredentials(credentials) },
       provenRequest: { request: null },
@@ -3281,7 +3289,10 @@ describe('requester Session lifecycle custody', () => {
     });
     onTestFinished(() => transport.mockRestore());
     const plugin = definePlugin({ id: 'acme.session-vault', version: '1.0.0', displayName: 'Session vault',
-      entrypoints: { daemon: './daemon.mjs' }, secretSources: { field: {
+      entrypoints: { daemon: './daemon.mjs' },
+      settings: { connection: { version: 1, title: 'Session vault', target: { kind: 'plugin' }, scope: 'account',
+        fields: [{ id: 'token', title: 'Token', schema: { type: 'string' }, secret: true }] } },
+      secretSources: { field: {
         declaration: { title: 'Session credential' }, runtime: { async acquire() {
           const response = await axios.get<{ value: string }>('https://vault.test/session-field');
           return { ok: true, value: response.data.value };
@@ -3309,8 +3320,9 @@ describe('requester Session lifecycle custody', () => {
     const acquisition = acquireSavedSecretMaterializerForOperation({ snapshot, references: [{ ref }],
       operationContext: context, secretSources: source.registry.secretSources });
     if (role === 'use') await expect(acquisition).rejects.toMatchObject({ reason: 'reference_forbidden' });
-    else expect((await acquisition).resolve(ref)).toMatchObject({ status: 'ready', value: 'private-session-vault-value' });
-    expect(nativeVaultReads).toBe(role === 'manage' ? 1 : 0);
+    else expect((await acquisition).resolve(ref)).toMatchObject(signedIn ? { status: 'ready', value: 'private-session-vault-value' }
+      : { status: 'temporarily_unavailable', sourceFailure: { code: 'source_unavailable', repair: 'configure' } });
+    expect(nativeVaultReads).toBe(role === 'manage' && signedIn ? 1 : 0);
     expect(JSON.stringify(snapshot)).not.toContain('private-session-vault-value');
   });
 

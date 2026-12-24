@@ -59,6 +59,7 @@ import { readPluginInvocationRequester, readRequesterAccountActionContext, readR
 import { createPluginTokenSessionReadPorts } from '@/session/services/pluginTokenSessionReads';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
+import { createRequesterPluginSettingsSource } from '@/daemon/sessionEncryption/requesterPluginSettings';
 import {
     createPluginRuntimeOccurrenceId,
     type PluginRuntimeOccurrenceId,
@@ -218,7 +219,7 @@ import type {
 import { createTargetVoiceSpeechRegistry } from './lifecycle/contributions/targetVoiceSpeech';
 import { createTargetComposerAttachmentRegistry } from './lifecycle/contributions/targetComposerAttachments';
 import { createTargetComposerReferenceRegistry } from './lifecycle/contributions/targetComposerReferences';
-import { createTargetSecretSources } from './lifecycle/contributions/targetSecretSources';
+import { createTargetSecretSources, type SecretSourceCallOptionsV1 } from './lifecycle/contributions/targetSecretSources';
 import { assertVoiceSpeechHttpRecipient, assertVoiceSpeechPlaintextDestinationLocal } from './lifecycle/contributions/voiceSpeechHttpPolicy';
 import { projectTargetProviderRuntimes } from './lifecycle/contributions/targetProviders';
 import { buildTargetActionInvocationRegistry } from './invocation/buildTargetActionRegistry';
@@ -8048,7 +8049,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 get targetRegistrations() { return activatedRegistry.targetRegistrations; },
                 isPluginOccurrenceCurrent: isCurrentPluginOccurrence,
             },
-            createInvocationContext(reference, occurrenceId, signal) {
+            createInvocationContext(reference, occurrenceId, { signal, requester }: SecretSourceCallOptionsV1 = {}) {
                 const target = resolveExactActivationTarget(reference.pluginId);
                 if (!target) throw new Error('Secret source occurrence is unavailable');
                 const lifetime = createPluginInvocationLifetime(composePluginConsumerSignal(reference.pluginId, signal));
@@ -8056,6 +8057,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     const seed: PluginInvocationServicesSeed = {
                         plugin: { id: reference.pluginId, version: target.manifest.version },
                         contribution: { id: reference.localId, qualifiedId: `${reference.pluginId}/secretSources/${reference.localId}` },
+                        ...(requester ? { requesterAccount: requester } : {}),
                         occurrenceId, sourceCustody: readCurrentPluginSourceCustody(reference.pluginId) ?? undefined,
                         correlationId: randomUUID(), surface: 'cli', signal: lifetime.signal,
                         redactionLifetimeSignal: lifetime.redactionLifetimeSignal,
@@ -8065,10 +8067,26 @@ export async function resolveExecutablePluginRuntimeRegistry(
                         manifest: target.manifest, pluginId: reference.pluginId, contribution: seed.contribution,
                     });
                     if (!hostAccessRequests) throw new Error('Secret source HostAccess is unavailable');
-                    const services = invocationServiceOwners.createOperationServices(seed, {
+                    const runtimeServices = invocationServiceOwners.createOperationServices(seed, {
                         filesystemRoots: { pluginData: join(pluginStorePaths.storageDir, reference.pluginId, 'fs'), projects: new Map() },
                         executionKind: 'machine_native', hostAccessRequests, environment: {},
                     });
+                    // Secrets follow the requester through the seed; the Settings record needs the requester's own reader.
+                    const services: typeof runtimeServices = requester ? { ...runtimeServices,
+                        settings: { forScope(scope) {
+                            if (scope.kind !== 'account') return runtimeServices.settings.forScope(scope);
+                            const own = resolvedRuntimeRegistryOwner?.createPluginSettingsService?.({
+                                pluginId: reference.pluginId, scope, signal: lifetime.signal,
+                                accountSettingsRecordAdapter: createRequesterPluginSettingsSource({
+                                    bootstrap: { credentials: requester.credentials, serverHttpBaseUrl: requester.serverHttpBaseUrl,
+                                        savedSecretOperationContext: requester },
+                                    isCurrent: () => requester.isCurrent(lifetime.signal), signal: lifetime.signal,
+                                }).recordAdapter,
+                            });
+                            if (!own) throw new PluginError({ code: 'plugin_settings_scope_unavailable',
+                                message: 'The requester\'s plugin settings are unavailable' });
+                            return own;
+                        } } } : runtimeServices;
                     return { context: { plugin: seed.plugin, contribution: seed.contribution, surface: seed.surface,
                         invokedAtMs: lifetime.invokedAtMs, signal: lifetime.signal, services }, complete: lifetime.complete };
                 } catch (error) { lifetime.complete(); throw error; }

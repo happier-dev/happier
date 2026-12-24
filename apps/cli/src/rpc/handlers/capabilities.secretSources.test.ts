@@ -87,6 +87,14 @@ it('admits the vault custodian and refuses an ungranted Account or Session Agent
         accountEncryptionMode: 'plain' }, machineAdmission: { ...request.machineAdmission, actorAccountId: 'separate-requester' },
     })).toEqual({ ok: false, code: 'access_denied' });
     expect(verified).toBe(0);
+    // Neither may a store or a listing sign in as the computer's Account for somebody else.
+    expect(await manager.handleRequest({ ...request,
+      machineAdmission: { ...request.machineAdmission, actorAccountId: 'separate-requester' },
+    })).toEqual({ ok: false, code: 'source_unavailable', repair: 'configure' });
+    expect(await manager.handleRequest({ ...request,
+      params: { operation: 'list', source: { contribution: source.contribution, account: 'account' }, accountEncryptionMode: 'plain' },
+      machineAdmission: { ...request.machineAdmission, actorAccountId: 'separate-requester' },
+    })).toEqual({ ok: false, code: 'source_unavailable', repair: 'configure' });
     expect(stored).toEqual([]);
     expect(await manager.handleRequest(request)).toEqual({ ok: true, account: 'account', reference: 'op://vault/item/secret' });
     expect(stored).toEqual(['private-fixture']);

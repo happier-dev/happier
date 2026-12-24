@@ -56,9 +56,12 @@ describe('Saved Secret vault Actions', () => {
             `);
             const output: string[] = [];
             const services = createUnavailablePluginServices();
+            let serviceAccountToken: string | null = null;
             const source = await createSecretSourceHostFixture({ plugin: ONEPASSWORD_PLUGIN, services: {
                 ...services,
-                secrets: { ...services.secrets, async status() { return { state: 'missing', revision: 'missing' }; } },
+                secrets: { ...services.secrets,
+                    async status() { return { state: serviceAccountToken ? 'configured' : 'missing', revision: 'fixture' }; },
+                    async get() { return serviceAccountToken!; } },
                 exec: createStablePluginExecService({
                     signal: new AbortController().signal, isOccurrenceCurrent: () => true,
                     resolveExecutable: async () => ({ command: process.execPath, args: [executablePath], env: {} }),
@@ -98,12 +101,16 @@ describe('Saved Secret vault Actions', () => {
                 expect(await invoke('manage', 'other-machine')).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
                 expect(await invoke('manage', 'installed-machine', 2)).toMatchObject({ ok: false, errorCode: 'revision_conflict' });
                 expect(await readFile(captured, 'utf8')).toBe('');
+                // The computer's own 1Password session belongs to its Account, not to this requester.
+                expect(await invoke('manage')).toMatchObject({ ok: false, errorCode: 'source_unavailable' });
+                expect(await readFile(captured, 'utf8')).toBe('');
+                serviceAccountToken = 'private-service-token';
                 const result = await invoke('manage');
                 expect(result).toMatchObject({ ok: true, result: { ok: true, scope: 'vault' } });
                 expect(JSON.stringify(result)).not.toMatch(/private-|linked-vault/);
                 expect(output).toEqual([]);
                 expect((await readFile(captured, 'utf8')).trim()).toBe(JSON.stringify(
-                    ['vault', 'get', '--cache=false', '--format=json', '--account', 'work', '--', 'linked-vault'],
+                    ['vault', 'get', '--cache=false', '--format=json', '--', 'linked-vault'],
                 ));
             } finally { await source.dispose(); }
         });

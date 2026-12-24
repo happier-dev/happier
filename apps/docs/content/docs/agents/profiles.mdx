@@ -233,7 +233,7 @@ In unreleased 0.3 development source, a personal Saved Secret can reference a 1P
 
 Opening the secret list or creating the link does not read the value; the executing Machine reads the field on each operation so rotated values are picked up automatically.
 
-Linked references can also be shared through Saved Secret sharing (sharing exposes the vault account, field reference, and vault/item/field names). Each recipient needs their own 1Password access on the executing Machine; Happier never falls back to the sharer's or Machine owner's vault identity. Reading on a shared Machine requires **Manage** access. For unattended use, link an inline Saved Secret containing the service-account token to the 1Password plugin's **Service account token** setting.
+Linked references can also be shared through Saved Secret sharing (sharing exposes the vault account, field reference, and vault/item/field names). Each recipient needs their own 1Password access on the executing Machine; Happier never falls back to the sharer's or Machine owner's vault identity. Reading on a shared Machine requires **Manage** access and your own service-account token in the plugin's settings, because the 1Password session on that Machine belongs to somebody else. For your own unattended use, link an inline Saved Secret containing the service-account token to the 1Password plugin's **Service account token** setting.
 
 ### Link a personal secret to HashiCorp Vault or Infisical (development)
 
@@ -246,6 +246,8 @@ In unreleased 0.3 development source, a personal Saved Secret can also reference
 You can also store new secrets there or move existing ones from Happier. The list shows only what the sign-in can read. Vault's key-value engine works in versions 1 and 2, and the token must be allowed to list the paths you want to browse. When a Vault token expires, replace the value of its Saved Secret. A self-hosted Infisical server needs a version that provides the `/api/v4/secrets` API.
 
 Sharing a link shares the server address and the path to the field, not the value or your sign-in. The recipient needs the plugin set up with the same server address and a sign-in of their own. A link to any other address is refused and nothing is sent to it. The same holds on somebody else's Machine: reading there requires **Manage** access and uses the sign-in from your own plugin settings, never the one of the Account the Machine belongs to.
+
+With an encrypted Account, links to 1Password, Vault or Infisical don't work on somebody else's Machine, because your settings and sign-in are never opened there. When you start a Session there from the app, choose a Saved Secret that holds the value itself, or use your own Machine.
 
 ### Credentials requested by Actions (development)
 

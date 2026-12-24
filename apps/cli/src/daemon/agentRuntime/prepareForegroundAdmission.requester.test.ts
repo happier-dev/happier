@@ -5,7 +5,8 @@ import tweetnacl from 'tweetnacl';
 import { describe, expect, it, vi } from 'vitest';
 import { join, relative, isAbsolute } from 'node:path';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { AccountSettingsSchema, FeaturesResponseSchema, SavedSecretResourceMaterialsResponseV1Schema,
+import { definePlugin } from '@happier-dev/plugin-sdk';
+import { AccountSettingsSchema, applyAccountSettingsSavedSecretMutation, FeaturesResponseSchema, SavedSecretResourceMaterialsResponseV1Schema,
   sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
 import { verifyMachineInstallationProof, type RequesterSessionCurrentnessPurposeV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -36,6 +37,17 @@ import { AgentSessionConnectedAccountsV1Schema } from '@/agent/runtime/session/p
 import { buildQualifiedConnectedAccountLocalSubjectId } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 
 describe('foreground requester Account admission through protected custody', () => {
+  /** A vault that answers with the address and sign-in it was handed. */
+  const vault = definePlugin({ id: 'acme.vault', version: '1.0.0', displayName: 'Vault', entrypoints: { daemon: './daemon.mjs' },
+    settings: { connection: { version: 1, title: 'Vault', target: { kind: 'plugin' }, scope: 'account', fields: [
+      { id: 'address', title: 'Address', schema: { type: 'string' } },
+      { id: 'token', title: 'Token', schema: { type: 'string' }, secret: true },
+    ] } },
+    secretSources: { vault: { declaration: { title: 'Vault' }, runtime: { async acquire(_input, { services }) {
+      const address = await services.settings.forScope({ kind: 'account' }).get('address');
+      return { ok: true, value: `${address} ${await services.secrets.get('token', { sourceKind: 'inline' })}` };
+    } } } } });
+
   it('claims Bob Profile material without publishing Bob as Alice, and refuses disposed custody or a revoked new admission', async () => {
     const service = { pluginId: 'acme.credentials', localId: 'native' } as const;
     const alicePurpose = createExternalConnectedAccountForegroundFixture({ service, materializationKinds: ['files'],
@@ -53,7 +65,8 @@ describe('foreground requester Account admission through protected custody', () 
         expect(request).toEqual({ kind: 'files', fileIds: ['auth.json'] });
         return { kind: 'files', files: { 'auth.json': await readFile(bobFile) } };
       } });
-    await withRealForegroundAdmissionFixture({ plugins: alicePurpose.plugins,
+    await withRealForegroundAdmissionFixture({ plugins: [...alicePurpose.plugins, { manifest: vault.manifest,
+      files: { 'daemon.mjs': 'export function activate() {}' }, instantiateCommittedModule: () => ({ activate: vault.activate }) }],
       runtimeOptions: { connectedAccounts: alicePurpose.owner } }, async fixture => {
       const admittedService = await fixture.runtime.registry.connectedAccountContributions?.resolve(service);
       expect(admittedService?.ref).toEqual(service);
@@ -76,18 +89,21 @@ describe('foreground requester Account admission through protected custody', () 
       const attribution = { serverId: configuration.activeServerId, accountId: 'bob', machineId: 'machine-1', installationId: 'install-1' };
       const sessionId = 'bob-foreground-session';
       const reference = 'happier:shared-secret:v1:bob-profile-secret';
+      const linkedReference = 'happier:shared-secret:v1:bob-linked-secret';
       let granted = true;
       const keyPair = tweetnacl.sign.keyPair();
       const reads: Array<{ path: string; bearer?: string }> = [];
-      const settings = AccountSettingsSchema.parse({
+      const settings = AccountSettingsSchema.parse(applyAccountSettingsSavedSecretMutation({
         connectedServicesAccountUsageReadsByServiceIdV1: {
           [buildQualifiedConnectedAccountLocalSubjectId({ service, accountId: 'bob-connected-account' })]: true,
         },
-      });
+      }, { kind: 'replacePluginSecret', target: { pluginId: 'acme.vault', localId: 'token' }, expectedSecretId: null,
+        expectedSecretUpdatedAt: null, secretId: 'happier:shared-secret:v1:bob-vault-token' }).settings);
       const profile = ProfileRecordV1Schema.parse({ v: 1, id: 'bob-profile', enabled: true, promptStack: [],
-        secretBindings: { BOB_PROFILE_SECRET: reference }, definition: { kind: 'legacy', profile: {
+        secretBindings: { BOB_PROFILE_SECRET: reference, BOB_LINKED_SECRET: linkedReference }, definition: { kind: 'legacy', profile: {
           id: 'bob-profile', name: 'Bob Profile',
-          envVarRequirements: [{ name: 'BOB_PROFILE_SECRET', kind: 'secret', required: true }], environmentVariables: [],
+          envVarRequirements: [{ name: 'BOB_PROFILE_SECRET', kind: 'secret', required: true },
+            { name: 'BOB_LINKED_SECRET', kind: 'secret', required: true }], environmentVariables: [],
           defaultPermissionModeByTargetKey: {}, compatibilityByTargetKey: {}, isBuiltIn: false,
           createdAt: 1, updatedAt: 1, version: '1.0.0',
         } } });
@@ -116,7 +132,7 @@ describe('foreground requester Account admission through protected custody', () 
           metadata: 'opaque-machine-content', metadataVersion: 1, daemonState: null, daemonStateVersion: 0,
           revokedAt: null, replacedByMachineId: null,
           access: { custodian: { accountId: 'alice', displayName: 'Alice' },
-            role: 'use', resourceMode: 'plain', accessState: 'ready' } }) }
+            role: 'manage', resourceMode: 'plain', accessState: 'ready' } }) }
         : reply.code(404).send({ error: 'machine_unavailable' }));
       app.post('/v1/machines/machine-1/admission/verify', async (request, reply) => {
         const body = request.body as { context: SocketRpcMachineAdmissionContextV1; method?: string;
@@ -130,14 +146,20 @@ describe('foreground requester Account admission through protected custody', () 
       });
       app.get(`/v2/sessions/${sessionId}`, async () => ({ session: createSessionRecordFixture({ id: sessionId,
         encryptionMode: 'plain', metadata: JSON.stringify({ machineId: 'machine-1' }), dataEncryptionKey: null, share: null }) }));
-      app.get('/v1/account/saved-secrets/resources/materials', async () => SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [{
-        resourceId: 'bob-profile-secret', encryptionMode: 'plain', recipientEnvelope: null,
-        entry: { ref: reference, source: 'shared_resource', relationship: 'recipient', name: 'Bob secret', kind: 'apiKey',
+      app.get('/v1/account/saved-secrets/resources/materials', async () => SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [
+        ['bob-profile-secret', { v: 1, name: 'Bob secret', kind: 'apiKey', value: 'bob-profile-value' }] as const,
+        ['bob-linked-secret', { v: 2, name: 'Bob secret', kind: 'apiKey', source: { kind: 'external',
+          contribution: { pluginId: 'acme.vault', localId: 'vault' }, account: 'team', reference: 'field' } }] as const,
+        ['bob-vault-token', { v: 1, name: 'Bob secret', kind: 'apiKey', value: 'bob-vault-token' }] as const,
+      ].map(([resourceId, content]) => ({
+        resourceId, encryptionMode: 'plain', recipientEnvelope: null,
+        entry: { ref: `happier:shared-secret:v1:${resourceId}`, source: 'shared_resource', relationship: 'recipient', name: 'Bob secret', kind: 'apiKey',
           ownerAccountId: 'bob', revision: 1, materialStatus: 'ready',
           capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } },
-        storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'bob-profile-secret', mode: 'plain',
-          content: { v: 1, name: 'Bob secret', kind: 'apiKey', value: 'bob-profile-value' } }),
-      }] }));
+        storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain', content }),
+      })) }));
+      app.get('/v1/account/plugin-settings/acme.vault', async () => ({ status: 'present', revision: 1,
+        content: { t: 'plain', v: { v: 1, values: { address: 'https://bob-vault.test' } } } }));
       await app.ready();
       const restore = installAxiosFastifyAdapter({ app, origin });
       const originalFetch = globalThis.fetch;
@@ -188,7 +210,9 @@ describe('foreground requester Account admission through protected custody', () 
         const claim = await prepared.prepared.claim({ canonicalSessionId: sessionId, httpPort: 43127,
           foregroundSatisfiedProfileSecretRequirementNames: [], nativeHomeSourceEnvironmentValue: aliceNativeHome });
         expect(claim, claim.ok ? undefined : JSON.stringify(claim)).toMatchObject({
-          ok: true, environment: { BOB_PROFILE_SECRET: 'bob-profile-value' } });
+          ok: true, environment: { BOB_PROFILE_SECRET: 'bob-profile-value',
+            // Linked to a vault: read with Bob's own address and sign-in, on Alice's computer.
+            BOB_LINKED_SECRET: 'https://bob-vault.test bob-vault-token' } });
         if (!claim.ok) throw new Error('Bob native Account claim refused');
         expect(AgentSessionConnectedAccountsV1Schema.parse(claim.sessionConnectedAccounts)).toEqual([
           { purpose: bobPurpose.binding.purpose.purpose, account: { service, accountId: 'bob-connected-account' }, accountStatusConsented: true },

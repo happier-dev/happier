@@ -21,8 +21,8 @@ export function createAccountPluginSecretReadCustody(params: Readonly<{
     /** Already bound by the Account router; throws after its captured lifetime retires. */
     readSnapshot(): ActiveAccountSettingsSnapshot;
     secretSources?: TargetSecretSourcesV1;
-    /** The requester's Machine access; acquisition owns the native-source Manage rule. */
-    machineAdmission?: SavedSecretOperationContextV1['machineAdmission'];
+    /** The requester; acquisition owns the native-source Manage rule and whose sign-in a source uses. */
+    operationContext?: SavedSecretOperationContextV1;
     isCurrent?(signal?: AbortSignal): Promise<boolean>;
     admitSharedReferences(input: Readonly<{
         references: readonly Reference[]; expectedScopeKey: string; signal?: AbortSignal;
@@ -60,7 +60,7 @@ export function createAccountPluginSecretReadCustody(params: Readonly<{
                 const materializer = await acquireSavedSecretMaterializerForOperation({ snapshot,
                     isCurrent,
                     references: [...references.values()], ...(params.secretSources ? { secretSources: params.secretSources } : {}),
-                    ...(params.machineAdmission ? { machineAdmission: params.machineAdmission } : {}),
+                    ...(params.operationContext ? { operationContext: params.operationContext } : {}),
                     ...(input.sourceKind ? { sourceKind: input.sourceKind } : {}), ...(input.signal ? { signal: input.signal } : {}) });
                 for (const [ref, reference] of references) {
                     if (reference.revision !== undefined && !materializer.matchesSharedResourceRevision(ref, reference.revision)) {

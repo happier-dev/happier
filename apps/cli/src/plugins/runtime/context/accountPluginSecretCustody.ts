@@ -605,7 +605,7 @@ function bindAccountCustodyScope(params: AccountPluginSecretCustodyOptions): Bou
             ...((params.secretSources ?? params.operationContext?.secretSources)
                 ? { secretSources: params.secretSources ?? params.operationContext?.secretSources } : {}),
             ...(params.operationContext ? { isCurrent: (signal?: AbortSignal) => params.operationContext!.isCurrent(signal) } : {}),
-            ...(params.operationContext?.machineAdmission ? { machineAdmission: params.operationContext.machineAdmission } : {}),
+            ...(params.operationContext ? { operationContext: params.operationContext } : {}),
         });
     }
 

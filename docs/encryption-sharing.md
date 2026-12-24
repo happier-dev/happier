@@ -85,7 +85,17 @@ an unavailable result, with no fallback to the sharer's or Machine custodian's
 vault identity. Team brokering is unsupported. Linking one's own resource is the
 grant, while another person's resource retains the existing consent flow. Native
 vault acquisition on a shared Machine requires Manage access before native code
-runs. If the Home catalog withdraws a recipient's access, the next launch
+runs. There the source receives the requester's plugin settings and secrets. It is
+not called unless one of its declared Account secrets is configured by the
+requester, so a vault command's own session on that Machine is never used for
+somebody else. Work that carries no requester Account, and listing or storing
+from the App on somebody else's Machine, get `source_unavailable`. So does every
+link of an encrypted Account there: its Settings are withheld from that Machine
+(`createWithheldRequesterAccountSettings`), so no sign-in counts as configured.
+A Session started from the App can carry a Saved Secret with its own value
+instead, because the person's device opens it and seals the value to that Machine;
+a link has no value to seal.
+If the Home catalog withdraws a recipient's access, the next launch
 refuses the reference as `reference_forbidden`, even when the binding pins a
 revision. The descriptor follows the Account-mode and Home-managed edit rules below;
 Plain Accounts remain keyless.

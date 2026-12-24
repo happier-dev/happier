@@ -59,12 +59,17 @@ export class SavedSecretOperationAdmissionError extends Error {
   }
 }
 
+/** Somebody else's computer: its Account must not lend this person a sign-in. */
+function isAnotherPersonsMachine(machine: SavedSecretOperationContextV1['machineAdmission']): boolean {
+  return Boolean(machine && machine.actorAccountId !== machine.custodianAccountId);
+}
+
 /** Native reads and writes share the Machine ingress' existing Manage authority. */
 export function assertSavedSecretNativeSourceAccessForOperation(
   machine: SavedSecretOperationContextV1['machineAdmission'], reference = '',
 ): void {
-  if (machine && machine.actorAccountId !== machine.custodianAccountId
-    && machine.role !== MACHINE_NATIVE_SECRET_SOURCE_ACCESS_POLICY_V1.sharedMachineAccess) {
+  if (isAnotherPersonsMachine(machine)
+    && machine?.role !== MACHINE_NATIVE_SECRET_SOURCE_ACCESS_POLICY_V1.sharedMachineAccess) {
     throw new SavedSecretOperationAdmissionError({ reason: 'reference_forbidden', reference });
   }
 }
@@ -416,6 +421,8 @@ async function acquireSavedSecretMaterializer(input: SavedSecretMaterializerAcqu
   const acquisitions = new Map<string, SavedSecretExternalAcquisitionV1>();
   const externalReferences: { ref: string; source: SavedSecretExternalSourceV1 }[] = [];
   const sources = input.secretSources ?? context?.secretSources;
+  const machineAdmission = context?.machineAdmission ?? input.machineAdmission;
+  const foreign = isAnotherPersonsMachine(machineAdmission);
   for (const ref of new Set(input.references.map(reference => reference.ref))) {
     input.signal?.throwIfAborted();
     const resolved = materializer.resolveContent(ref);
@@ -423,7 +430,7 @@ async function acquireSavedSecretMaterializer(input: SavedSecretMaterializerAcqu
     const parsed = parseSavedSecretRefV1(ref);
     if (parsed.kind === 'shared_resource') contents.set(parsed.resourceId, resolved.content);
     if (resolved.content.v !== 2 || resolved.content.source.kind !== 'external') continue;
-    assertSavedSecretNativeSourceAccessForOperation(context?.machineAdmission ?? input.machineAdmission, ref);
+    assertSavedSecretNativeSourceAccessForOperation(machineAdmission, ref);
     externalReferences.push({ ref, source: resolved.content.source });
   }
   // Native bootstrap may refresh this same catalog and retire its old DEKs.
@@ -435,7 +442,12 @@ async function acquireSavedSecretMaterializer(input: SavedSecretMaterializerAcqu
       acquisitions.set(ref, { status: 'temporarily_unavailable' });
       continue;
     }
-    const acquired = await sources.acquire(source, { signal: input.signal });
+    if (foreign && !context) {
+      acquisitions.set(ref, { status: 'temporarily_unavailable', sourceFailure: { code: 'source_unavailable', repair: 'configure' } });
+      continue;
+    }
+    // On their own computer its runtime already is this person's; an exact read's context carries no Settings to look in.
+    const acquired = await sources.acquire(source, { signal: input.signal, ...(foreign ? { requester: context } : {}) });
     input.signal?.throwIfAborted();
     if (acquired.ok) acquisitions.set(ref, { status: 'ready', value: acquired.value });
     else if (acquired.code === 'cancelled') throw new DOMException('Saved Secret acquisition canceled', 'AbortError');

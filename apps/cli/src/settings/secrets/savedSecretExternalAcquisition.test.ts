@@ -66,8 +66,8 @@ describe('external Saved Secret operation acquisition', () => {
         serverHttpBaseUrl: 'https://home.example', isCurrent: async () => true, secretSources: fixture.host,
         machineAdmission: { actorAccountId: 'member', custodianAccountId: 'owner', role: 'manage' } });
       expect((await acquireSavedSecretMaterializerForOperation({ ...input, operationContext: manager })).resolve(ref))
-        .toMatchObject({ status: 'ready', value: 'rotated-private-value' });
-      expect(nativeReads).toBe(3);
+        .toEqual({ status: 'temporarily_unavailable', sourceFailure: { code: 'source_unavailable', repair: 'configure' } });
+      expect(nativeReads).toBe(2);
     } finally {
       await fixture.dispose();
       await rm(directory, { recursive: true, force: true });

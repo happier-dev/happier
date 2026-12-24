@@ -654,16 +654,17 @@ export function registerCapabilitiesHandlers(
         const sources = dependencies.secretSources;
         if (!sources) return { ok: false, code: 'source_unavailable', repair: 'configure' };
         const options = { signal: context.signal };
+        const admission = context.machineAdmission;
+        const foreign = !!admission && admission.actorAccountId !== admission.custodianAccountId;
         if (input.operation === 'verify') {
             // This private route uses the installed Account's plugin runtime. Foreign users
             // reach verification through the Action receiver with their admitted Account custody.
-            const admission = context.machineAdmission;
-            if (admission && admission.actorAccountId !== admission.custodianAccountId) {
-                return { ok: false, code: 'access_denied' };
-            }
+            if (foreign) return { ok: false, code: 'access_denied' };
             const { contribution, ...source } = input.source;
             return sources.verify(contribution, source, options);
         }
+        // Their own vault sign-in can't be reached from here, and this Account's must not stand in for it.
+        if (foreign) return { ok: false, code: 'source_unavailable', repair: 'configure' };
         if (input.operation === 'list') {
             return sources.listFields(input.source.contribution, {
                 account: input.source.account,
