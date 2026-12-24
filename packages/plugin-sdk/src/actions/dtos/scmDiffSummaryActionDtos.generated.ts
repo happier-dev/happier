@@ -4,7 +4,7 @@
 import type { ActionFailureCauseV1 } from '../../errors/index.js';
 import type { JsonValue } from '../../identity.js';
 import type { ScmComparisonSource } from '../../scm/comparisonSource.js';
-import type { ActionDtoShape_233fcff0dc6bab25, ActionDtoShape_251d3f0a565749e5, ActionDtoShape_26dd4f27ec8a32b7, ActionDtoShape_35743730220635d7, ActionDtoShape_3f3b39d5e1a2a163, ActionDtoShape_4034bb660b008cef, ActionDtoShape_56665c050edd69d4, ActionDtoShape_59203e6d1aa7ebf6, ActionDtoShape_864722e2392066e5, ActionDtoShape_93f289539f64fac2, ActionDtoShape_a111c55e93b2fe12, ActionDtoShape_af55101c431f3f28, ActionDtoShape_afaceba5a5b8fe16, ActionDtoShape_bbc17b0cafb32f5c, ActionDtoShape_c045ad98f3dc0ef7, ActionDtoShape_cc15fc287481a101, ActionDtoShape_d0aaa33473d73b44, ActionDtoShape_d1e5ef10957a1690, ActionDtoShape_d333ab6f9fb054c9, ActionDtoShape_df23cc8b30e6de20, ActionDtoShape_e4fd4f6baeb34a35, ActionDtoShape_e680026a73aa4535, ActionDtoShape_f3458e214d55b4a6, ActionDtoShape_f7052c96eb7a4dca, ActionDtoShape_fcd27cd10179d82d } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_233fcff0dc6bab25, ActionDtoShape_251d3f0a565749e5, ActionDtoShape_26dd4f27ec8a32b7, ActionDtoShape_35743730220635d7, ActionDtoShape_3f3b39d5e1a2a163, ActionDtoShape_4034bb660b008cef, ActionDtoShape_56665c050edd69d4, ActionDtoShape_59203e6d1aa7ebf6, ActionDtoShape_6efb14b07b99d5ad, ActionDtoShape_864722e2392066e5, ActionDtoShape_93f289539f64fac2, ActionDtoShape_a111c55e93b2fe12, ActionDtoShape_af55101c431f3f28, ActionDtoShape_afaceba5a5b8fe16, ActionDtoShape_bbc17b0cafb32f5c, ActionDtoShape_c045ad98f3dc0ef7, ActionDtoShape_cc15fc287481a101, ActionDtoShape_d0aaa33473d73b44, ActionDtoShape_d1e5ef10957a1690, ActionDtoShape_d333ab6f9fb054c9, ActionDtoShape_df23cc8b30e6de20, ActionDtoShape_e4fd4f6baeb34a35, ActionDtoShape_e680026a73aa4535, ActionDtoShape_f3458e214d55b4a6, ActionDtoShape_f7052c96eb7a4dca, ActionDtoShape_fcd27cd10179d82d } from './pluginActionDtoShapes.generated.js';
 import type { SessionTargetV1 } from './pluginActionDtoSupport.generated.js';
 
 export type ScmDiffSummaryActionInputById = {
@@ -14,6 +14,7 @@ export type ScmDiffSummaryActionInputById = {
         expectedRef: null | string;
         cwd?: string | undefined;
         gitIdentity?: ActionDtoShape_af55101c431f3f28;
+        gitIdentityOfTurn?: ActionDtoShape_6efb14b07b99d5ad;
         backendPreference?: ActionDtoShape_35743730220635d7;
         outcomeVersion?: 1 | undefined;
     };

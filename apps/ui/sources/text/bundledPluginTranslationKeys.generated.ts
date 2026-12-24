@@ -511,6 +511,8 @@ export type BundledPluginTranslationKey =
     | 'plugin.design.workflows.panelImprove.title'
     | 'plugin.devcontainer.description'
     | 'plugin.devcontainer.name'
+    | 'plugin.dnsRoute53.description'
+    | 'plugin.dnsRoute53.name'
     | 'plugin.documentPreviews.description'
     | 'plugin.documentPreviews.name'
     | 'plugin.elevenlabs.name'
@@ -1486,6 +1488,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.bindingCreatePermissionYolo'
     | 'plugins.channels.surface.bindingCreatePolicies'
     | 'plugins.channels.surface.bindingCreatePolicySummary'
+    | 'plugins.channels.surface.bindingCreatePollingNoWake'
     | 'plugins.channels.surface.bindingCreatePrincipal'
     | 'plugins.channels.surface.bindingCreatePrincipalCandidates'
     | 'plugins.channels.surface.bindingCreatePrincipalFallback'
@@ -3298,6 +3301,18 @@ export type BundledPluginTranslationKey =
     | 'plugins.devin.text.signInWithDevin'
     | 'plugins.devin.text.useTheNativeEnterpriseSeatCredentialAnd'
     | 'plugins.devin.text.yourEnterpriseAdministratorMustGrantTheUse'
+    | 'plugins.dnsRoute53.text.accessKey'
+    | 'plugins.dnsRoute53.text.accessKeyId'
+    | 'plugins.dnsRoute53.text.allowPermissions'
+    | 'plugins.dnsRoute53.text.checkRecords'
+    | 'plugins.dnsRoute53.text.connectAws'
+    | 'plugins.dnsRoute53.text.createAccessKey'
+    | 'plugins.dnsRoute53.text.createReviewedRecords'
+    | 'plugins.dnsRoute53.text.createTheseRecordsQuestion'
+    | 'plugins.dnsRoute53.text.dnsRecords'
+    | 'plugins.dnsRoute53.text.openIamUsers'
+    | 'plugins.dnsRoute53.text.readHostedZones'
+    | 'plugins.dnsRoute53.text.secretAccessKey'
     | 'plugins.documentPreviews.archive'
     | 'plugins.documentPreviews.archiveContents'
     | 'plugins.documentPreviews.cancelled'
@@ -7354,6 +7369,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.prGlance.reading'
     | 'plugins.triage.prGlance.retry'
     | 'plugins.triage.prGlance.review.none'
+    | 'plugins.triage.prGlance.review.noneOn'
     | 'plugins.triage.prGlance.runLocally'
     | 'plugins.triage.prGlance.runLocallyUnavailable'
     | 'plugins.triage.prGlance.selectLabel'
@@ -9226,6 +9242,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugin.design.workflows.panelImprove.title",
   "plugin.devcontainer.description",
   "plugin.devcontainer.name",
+  "plugin.dnsRoute53.description",
+  "plugin.dnsRoute53.name",
   "plugin.documentPreviews.description",
   "plugin.documentPreviews.name",
   "plugin.elevenlabs.name",
@@ -10201,6 +10219,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.bindingCreatePermissionYolo",
   "plugins.channels.surface.bindingCreatePolicies",
   "plugins.channels.surface.bindingCreatePolicySummary",
+  "plugins.channels.surface.bindingCreatePollingNoWake",
   "plugins.channels.surface.bindingCreatePrincipal",
   "plugins.channels.surface.bindingCreatePrincipalCandidates",
   "plugins.channels.surface.bindingCreatePrincipalFallback",
@@ -12013,6 +12032,18 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.devin.text.signInWithDevin",
   "plugins.devin.text.useTheNativeEnterpriseSeatCredentialAnd",
   "plugins.devin.text.yourEnterpriseAdministratorMustGrantTheUse",
+  "plugins.dnsRoute53.text.accessKey",
+  "plugins.dnsRoute53.text.accessKeyId",
+  "plugins.dnsRoute53.text.allowPermissions",
+  "plugins.dnsRoute53.text.checkRecords",
+  "plugins.dnsRoute53.text.connectAws",
+  "plugins.dnsRoute53.text.createAccessKey",
+  "plugins.dnsRoute53.text.createReviewedRecords",
+  "plugins.dnsRoute53.text.createTheseRecordsQuestion",
+  "plugins.dnsRoute53.text.dnsRecords",
+  "plugins.dnsRoute53.text.openIamUsers",
+  "plugins.dnsRoute53.text.readHostedZones",
+  "plugins.dnsRoute53.text.secretAccessKey",
   "plugins.documentPreviews.archive",
   "plugins.documentPreviews.archiveContents",
   "plugins.documentPreviews.cancelled",
@@ -16069,6 +16100,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.prGlance.reading",
   "plugins.triage.prGlance.retry",
   "plugins.triage.prGlance.review.none",
+  "plugins.triage.prGlance.review.noneOn",
   "plugins.triage.prGlance.runLocally",
   "plugins.triage.prGlance.runLocallyUnavailable",
   "plugins.triage.prGlance.selectLabel",

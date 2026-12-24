@@ -113,8 +113,8 @@ export type SessionLifecycleActionInputById = {
         codeOnlyTranscriptDivergenceConfirmed?: boolean | undefined;
     };
     readonly "session.handoff": {
-        targetPath?: string | undefined;
         sessionId?: SessionTargetV1<true> | undefined;
+        targetPath?: string | undefined;
         targetMachineId?: string | undefined;
         workspaceAction?: undefined | ActionDtoShape_b2a4f4152723f9c0 | ActionDtoShape_3eec608d806f747f | {
             kind: 'linked_workspace';
