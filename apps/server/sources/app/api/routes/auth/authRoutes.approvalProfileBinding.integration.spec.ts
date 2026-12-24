@@ -14,7 +14,7 @@ import {
     ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1,
     AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListActionOutputV1Schema,
 } from "@happier-dev/protocol/auth/accountApiTokens";
-import { API_TOKEN_ENVIRONMENT_ACTION_IDS_V1, API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, materializeApiTokenApprovalProfileGrantV1, prepareApiTokenApprovalProfileUpdateV1, type ApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { API_TOKEN_CI_DEPLOY_ACTION_IDS_V1, API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, materializeApiTokenApprovalProfileGrantV1, prepareApiTokenApprovalProfileUpdateV1, type ApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { ACCOUNT_API_TOKENS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from "@happier-dev/protocol/changes";
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from "@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1";
 import { sealSessionDataKeyBundleV0 } from "@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto";
@@ -462,7 +462,7 @@ describe("API keys bound to a saved approval profile", () => {
 
     it("keeps Automatic deploys while a changed profile still names the deploy, and ends them when it no longer does", async () => {
         const owner = await createPerson();
-        const actions = Object.fromEntries(API_TOKEN_ENVIRONMENT_ACTION_IDS_V1.map(id => [id, { enabled: true }]));
+        const actions = Object.fromEntries(API_TOKEN_CI_DEPLOY_ACTION_IDS_V1.map(id => [id, { enabled: true }]));
         const opened = await save(owner, { ...refusing, actions });
         const other = await createConnection(owner, materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, opened));
         const deployment = await createConnection(owner, materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, opened));

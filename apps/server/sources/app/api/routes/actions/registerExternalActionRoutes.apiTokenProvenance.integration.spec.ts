@@ -35,6 +35,7 @@ import { inTx } from '@/storage/inTx';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { createDeploymentEnvironmentInTx, loadDeploymentEnvironmentInTx,
     projectDeploymentEnvironmentHeader } from '@/app/deployments/deploymentEnvironmentService';
+import { readDeploymentEnvironmentControllerInTx } from '@/app/deployments/deploymentReadService';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
@@ -348,6 +349,118 @@ describe("registerExternalActionRoutes (API-token provenance) (integration)", ()
             await db.artifact.delete({ where: { id: artifact.artifact.id } });
             await new Promise<void>(resolve => { io.close(() => resolve()); });
             await app.close();
+        }
+    });
+
+    it("lets a token for one Environment roll back, restart and back up there, and never in another Project's Environment", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const serverId = await getOrCreateServerIdentityId();
+        // Both Environments run on this one computer, so only the Environment can tell them apart.
+        const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: account.id,
+            metadata: encodePlainMachineStoredContent({ host: 'shared-host', platform: 'linux' }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey), active: true,
+            operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
+        } });
+        const installationId = machine.installationId!;
+        const content = async (kind: string) => {
+            const created = await createArtifact({ actorUserId: account.id, artifactId: crypto.randomUUID(),
+                header: decodeBase64(encodePlainArtifactStoredContent({ kind, title: 'CI app' }), 'base64'),
+                body: decodeBase64(encodePlainArtifactStoredContent({}), 'base64'),
+                dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64') });
+            if (!created.ok) throw new Error(created.error);
+            return { contentArtifactId: created.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+        };
+        const deployedProject = async (name: string) => {
+            const source = await inTx(tx => createProjectSourceInTx(tx, account.id, { serverId,
+                requestKey: crypto.randomUUID(), name, audience: [] }));
+            if (!source.ok) throw new Error(source.error);
+            const environment = await db.deploymentEnvironment.create({ data: { projectSourceId: source.source.id,
+                createdByAccountId: account.id, protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+                controllerMachineId: machine.id, buildMachineId: machine.id, ...await content('deployment-environment.v1') } });
+            const link = await db.deploymentTargetLink.create({ data: { environmentId: environment.id,
+                createdByAccountId: account.id, role: 'runtime', state: 'deployed', sourceKind: 'host', hostTargetId: 'own-server',
+                targetKind: 'ownServer', machines: { create: [{ machineId: machine.id, installationId, position: 0, state: 'active' }] },
+                ...await content('deployment-target-link.v1') } });
+            const receipt = await db.deployment.create({ data: { environmentId: environment.id, targetLinkId: link.id,
+                operation: 'deploy', state: 'succeeded', requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID(),
+                requestedByAccountId: account.id, ...await content('deployment-receipt.v1') } });
+            await db.deploymentTargetLink.update({ where: { id: link.id }, data: { activeDeploymentId: receipt.id } });
+            await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: link.id } });
+            const runtime = { serverId, environmentId: environment.id, deploymentId: receipt.id, targetLinkId: link.id,
+                machineId: machine.id, installationId };
+            return { environmentId: environment.id, inputs: {
+                'deployments.rollback': { serverId, environmentId: environment.id, deploymentId: receipt.id, requestKey: crypto.randomUUID() },
+                'deployments.restart': { ...runtime, expectedGeneration: 'generation-1', service: { kind: 'deployment', machineId: machine.id,
+                    environmentId: environment.id, environmentInstanceId: 'instance', composeService: 'web', serviceId: 'instance/web' } },
+                'deployments.backups.run': { ...runtime, expectedRevision: environment.revision, configRevision: 1 },
+            } };
+        };
+        const granted = await deployedProject('Granted app');
+        const other = await deployedProject('Other app');
+        const work = ['deployments.rollback', 'deployments.restart', 'deployments.backups.run'] as const;
+        const token = async (ids: readonly string[], machines: string[] = []) => auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(account.id, 'CI'), grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
+                actions: { families: [], ids: ['deployments.deploy', 'action.operations.get', ...ids] },
+                targets: { sessions: [], machines, environments: [granted.environmentId] } }) });
+        const forwarded: Array<readonly [string, string | undefined]> = [];
+        // Socket delivery is the boundary. Home's ingress, persisted token, grant evaluator and mint decide.
+        const io = new Server();
+        const app = createTestApp(createExternalActionDaemonDispatcher({ io, forwardRpc: async ({ callParams }) => {
+            const request = ExternalActionDaemonDispatchRequestSchema.parse(callParams);
+            const binding = request.executionAuthorization!.binding;
+            expect(await verifyCurrentExternalActionPrincipal(binding)).not.toBeNull();
+            // What Home signed for one Environment cannot be made out to the other.
+            await expect(auth.mintExternalActionExecutionAuthorization({ ...binding, environmentId: other.environmentId },
+                { input: granted.inputs[request.actionId as typeof work[number]] })).rejects.toMatchObject({ code: 'credential_scope_denied' });
+            forwarded.push([request.actionId, binding.environmentId]);
+            return { ok: true, result: createExternalActionDaemonDispatchResponseV1(prepareExternalActionResponseEnvelopeV1({ v: 1,
+                actionId: request.actionId, requestId: request.envelope.requestId,
+                execution: { ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict' } })) };
+        } }));
+        io.attach(app.server);
+        await app.listen({ host: '127.0.0.1', port: 0 });
+        const submit = (bearer: string, actionId: typeof work[number], input: unknown) => app.inject({ method: 'POST', url: `/v1/actions/${actionId}`,
+            headers: { authorization: `Bearer ${bearer}` },
+            payload: { v: 1, requestId: crypto.randomUUID(), target: { kind: 'machine', machineId: machine.id }, input } });
+        try {
+            const all = await token(work);
+            for (const actionId of work) {
+                const allowed = await submit(all.token, actionId, granted.inputs[actionId]);
+                expect(allowed.statusCode, `${actionId} ${allowed.body}`).toBe(200);
+                expect(allowed.json(), allowed.body).toMatchObject({ execution: { ok: false, errorCode: 'deployment_conflict' } });
+            }
+            expect(forwarded).toEqual(work.map(actionId => [actionId, granted.environmentId]));
+            const deployOnly = await token([]);
+            // Also giving this token the shared computer does not open the other Project on it.
+            const withComputer = await token(work, [machine.id]);
+            for (const actionId of work) for (const denied of [
+                await submit(all.token, actionId, other.inputs[actionId]),
+                await submit(withComputer.token, actionId, other.inputs[actionId]),
+                await submit(deployOnly.token, actionId, granted.inputs[actionId]),
+            ]) {
+                expect(denied.statusCode, `${actionId} ${denied.body}`).toBe(403);
+                expect(ExternalActionHttpErrorSchema.parse(denied.json())).toMatchObject({ error: 'credential_scope_denied' });
+            }
+            expect(forwarded).toHaveLength(work.length);
+            // CI finds the computer to ask only for the Environment it was given, whichever work it was given there.
+            const rollbackOnly = ApiTokenGrantV1Schema.parse({ ...all.grant, actions: { families: [], ids: ['deployments.rollback'] } });
+            const controller = (environmentId: string) => inTx(tx => readDeploymentEnvironmentControllerInTx(tx, account.id,
+                { serverId, environmentId }, { authenticationAuthority: 'account_automation' }, rollbackOnly));
+            expect(await controller(granted.environmentId)).toMatchObject({ ok: true, controllerMachineId: machine.id });
+            expect(await controller(other.environmentId)).toMatchObject({ ok: false, error: 'deployment_access_denied' });
+        } finally {
+            await new Promise<void>(resolve => { io.close(() => resolve()); });
+            await app.close();
+            await db.deploymentEnvironment.updateMany({ where: { createdByAccountId: account.id }, data: { runtimeTargetLinkId: null } });
+            await db.deploymentTargetLink.updateMany({ where: { createdByAccountId: account.id }, data: { activeDeploymentId: null } });
+            await db.deployment.deleteMany({ where: { requestedByAccountId: account.id } });
+            await db.deploymentTargetLinkMachine.deleteMany({ where: { machineId: machine.id } });
+            await db.deploymentTargetLink.deleteMany({ where: { createdByAccountId: account.id } });
+            await db.deploymentEnvironment.deleteMany({ where: { createdByAccountId: account.id } });
+            await db.projectSource.deleteMany({ where: { createdByAccountId: account.id } });
+            await db.artifact.deleteMany({ where: { accountId: account.id } });
         }
     });
 

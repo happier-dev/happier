@@ -1235,9 +1235,9 @@ class AuthModule {
         const comparison = input.deploymentReadAdmission && 'telemetryComparison' in input.deploymentReadAdmission
             ? input.deploymentReadAdmission.telemetryComparison : undefined;
         const environmentId = metadataEnvironmentId ?? comparison?.environmentId
-            ?? (input.actionId === 'deployments.deploy' || input.actionId === 'action.operations.get'
+            ?? (input.actionId === 'deployments.deploy' || input.actionId === 'deployments.rollback' || input.actionId === 'action.operations.get'
                 || domainRoot || nativeMemberRoot || ingressUpdateRoot || configureRoot || telemetryRoot
-                || 'authentication' in input && (input.actionId === 'deployments.rollback' || input.actionId === 'deployments.promote'
+                || 'authentication' in input && (input.actionId === 'deployments.promote'
                     || input.actionId === 'deployments.teardown')
                 ? nativeAdmission?.environmentId : undefined);
         if (input.environmentId !== undefined && input.environmentId !== environmentId) {

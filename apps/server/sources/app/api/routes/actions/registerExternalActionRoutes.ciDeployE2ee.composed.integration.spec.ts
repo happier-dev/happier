@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
-import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol';
 import { createCredentialedAccountArtifactStore } from '../../../../../../cli/src/api/artifacts/accountArtifactStore';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '../../../../../../cli/src/api/clientCompatibility/cliClientCompatibility';
@@ -140,12 +140,12 @@ describe('Deploy from CI with an Environment-scoped API token (integration)', ()
   });
 
   function ciDeploymentGrant(environmentId: string) {
-    // The product's Deploy from CI preset: exact Actions, one Environment, no approval.
+    // Deploy from CI with Roll back also chosen: exact Actions, one Environment, no approval.
     return ApiTokenGrantV1Schema.parse({
       ...API_TOKEN_FULL_GRANT_V1,
       actions: {
         families: [],
-        ids: ['deployments.deploy', 'action.operations.get'],
+        ids: ['deployments.deploy', 'action.operations.get', 'deployments.rollback'],
       },
       targets: {
         sessions: [],
@@ -349,7 +349,6 @@ describe('Deploy from CI with an Environment-scoped API token (integration)', ()
     } });
     const installationId = f.controller.installationId;
     if (!installationId) throw new Error('Missing controller installation');
-    const action = DEPLOYMENT_DEPLOY_ACTION_ID_V1;
     const target = { kind: 'machine' as const, machineId: f.controller.id };
     const directory = await mkdtemp(join(tmpdir(), 'ci-activate-'));
     const app = Fastify({ logger: false });
@@ -481,10 +480,11 @@ describe('Deploy from CI with an Environment-scoped API token (integration)', ()
             return { ok: true, result: result.kind === 'invalid_request'
               ? result : createExternalActionDaemonDispatchResponse(result.prepared) };
           };
-          const submit = (environmentId: string, controllerId: string) => {
+          const submit = (environmentId: string, controllerId: string, rollbackTo?: string) => {
             const requestId = crypto.randomUUID();
+            const action = rollbackTo ? DEPLOYMENT_ROLLBACK_ACTION_ID_V1 : DEPLOYMENT_DEPLOY_ACTION_ID_V1;
             const destination = { kind: 'machine' as const, machineId: controllerId };
-            const input = { serverId: f.serverId, environmentId, sha, requestKey: requestId };
+            const input = { serverId: f.serverId, environmentId, requestKey: requestId, ...(rollbackTo ? { deploymentId: rollbackTo } : { sha }) };
             const binding = { serverIdentityId: f.serverId, accountId: f.account.id, credentialId: f.tokenId,
               actionId: action, requestId, target: destination };
             const material = { type: 'dataKey' as const, machineKey: f.accountKey };
@@ -547,6 +547,26 @@ describe('Deploy from CI with an Environment-scoped API token (integration)', ()
             expect(persisted).toMatchObject({ ok: true, content: { ownServer: {
               imageArchives: [{ holder: { machineId: f.controller.id, installationId } }],
             } } });
+          } else {
+            // The same token rolls back in its own Environment, on the custody its deploy uses, and nowhere else.
+            const { response: siblingRollback } = await submit(sibling.id, f.controller.id, receipt.id);
+            expect(siblingRollback.statusCode, siblingRollback.body).toBe(403);
+            const redeployed = await submit(f.environmentId, f.controller.id);
+            expect(redeployed.openExecution()).toMatchObject({ ok: true, result: { state: 'succeeded' } });
+            // A finished deployment of the other Environment is no rollback source here, even with the same target.
+            const { id: siblingDeploymentId } = await db.deployment.create({ data: { environmentId: sibling.id, targetLinkId: receipt.targetLinkId,
+              operation: 'deploy', state: 'succeeded', requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID(),
+              requestedByAccountId: f.account.id, contentArtifactId: receipt.contentArtifactId,
+              contentHeaderVersion: receipt.contentHeaderVersion, contentBodyVersion: receipt.contentBodyVersion } });
+            const crossed = await submit(f.environmentId, f.controller.id, siblingDeploymentId);
+            // Home refuses the computer that other deployment's receipt under this Environment's admission.
+            expect(crossed.openExecution(), crossed.response.body).toMatchObject({ ok: false, errorCode: 'action_forbidden' });
+            expect(await db.deployment.count({ where: { rollbackOfDeploymentId: siblingDeploymentId } })).toBe(0);
+            const rolledBack = await submit(f.environmentId, f.controller.id, receipt.id);
+            expect(rolledBack.response.statusCode, rolledBack.response.body).toBe(200);
+            expect(rolledBack.openExecution(), rolledBack.response.body).toMatchObject({ ok: true, result: { state: 'succeeded' } });
+            expect(await db.deployment.findMany({ where: { environmentId: f.environmentId, operation: 'rollback' }, select: { state: true } }))
+              .toEqual([{ state: 'succeeded' }]);
           }
         } finally {
           await runtime.dispose();

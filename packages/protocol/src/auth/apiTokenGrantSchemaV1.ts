@@ -71,7 +71,7 @@ const GrantIdSchema = lazyZodSchema(() => z.string().check(z.minLength(1)));
 const modelKey = (ref: ProviderBoundModelRef) => JSON.stringify([ref.agentTargetKey, ref.providerConnectionId, ref.modelId]);
 
 
-/** The exact grant that "Deploy from CI" creates: one Environment, its deploys and nothing else. */
+/** A grant "Deploy from CI" creates: one Environment, its deploys, and what else the person let it do there. */
 export function isApiTokenDeploymentGrantV1(grant: Readonly<{
   approve: boolean;
   create: unknown;
@@ -81,8 +81,8 @@ export function isApiTokenDeploymentGrantV1(grant: Readonly<{
   const actions = grant.actions;
   return !grant.approve && grant.create === null
     && actions !== null && actions.families.length === 0
-    && actions.ids.length === API_TOKEN_ENVIRONMENT_ACTION_IDS_V1.length
-    && API_TOKEN_ENVIRONMENT_ACTION_IDS_V1.every(id => actions.ids.includes(id))
+    && actions.ids.includes(DEPLOY_ACTION_ID)
+    && actions.ids.every(id => API_TOKEN_ENVIRONMENT_ACTION_IDS_V1.some(allowed => allowed === id))
     && grant.targets !== null && grant.targets.sessions.length === 0 && grant.targets.machines.length === 0
     && grant.targets.environments?.length === 1;
 }

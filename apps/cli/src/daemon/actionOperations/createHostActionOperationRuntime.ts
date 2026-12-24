@@ -17,7 +17,7 @@ import { createActionOperationRunner, type ActionOperationRunner } from './actio
 import { createActionOperationStore, type ActionOperationStore, type DeploymentBackupOperation, type DeploymentBackupOperationTarget } from './actionOperationStore';
 import { isManagedCreationAcquisition, readManagedCreationContinuationResultPort, type ManagedCreationContinuationResultPort } from '@/machines/managed/creationContinuation';
 import { isReviewedManagedExecWake } from '@/machines/managed/managedExecWake';
-import { readDeploymentTokenOperationOrigin } from './deploymentTokenOrigin';
+import { isDeploymentTokenWorkActionId, readDeploymentTokenOperationOrigin } from './deploymentTokenOrigin';
 import type { ActionOperationCancellation, ActionOperationDomainOwner, ActionOperationProgressUpdate, ActionOperationQueryScope, HostActionOperationExecute } from './actionOperationTypes';
 import { RequesterWorkAttributionV1Schema, type RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { RpcError, RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
@@ -365,12 +365,12 @@ export function createHostActionOperationRuntime(deps: Readonly<{
       });
     }
     const attribution = acceptedAttribution(scope, request.rpcContext);
-    const deploymentInput = request.actionId === 'deployments.deploy'
-      ? DeploymentActionInputSchemasV1['deployments.deploy'].safeParse(request.input) : null;
-    const deploymentTokenOrigin = request.actionId === 'deployments.deploy'
-      ? readDeploymentTokenOperationOrigin({ actionId: request.actionId, scope, context: request.rpcContext,
-          environmentId: deploymentInput?.success ? deploymentInput.data.environmentId : undefined })
-      : undefined;
+    let deploymentTokenOrigin: ReturnType<typeof readDeploymentTokenOperationOrigin>;
+    if (isDeploymentTokenWorkActionId(request.actionId)) {
+      const work = DeploymentActionInputSchemasV1[request.actionId].safeParse(request.input);
+      deploymentTokenOrigin = readDeploymentTokenOperationOrigin({ actionId: request.actionId, scope, context: request.rpcContext,
+        environmentId: work.success ? work.data.environmentId : undefined });
+    }
     const cancellableActionId = request.actionId === 'session.fork'
       || request.actionId === 'session.spawn_new'
       || request.actionId === 'session.handoff'

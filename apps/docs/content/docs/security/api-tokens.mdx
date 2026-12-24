@@ -214,6 +214,14 @@ an exact commit and read its own operation; it does not grant general computer
 access. Before each deploy it reads which computer currently runs that
 Environment, and nothing else about it.
 
+The **Deploy from CI** sheet can also allow **Roll back**, **Restart services** and
+**Back up now** in that Environment (`deployments.rollback`, `deployments.restart`
+and `deployments.backups.run`). They are off until you turn them on, and what you
+turn on runs without another question. The token never reaches another Environment,
+even one on the same computer. A rollback can also put back the database copy made
+before a deploy, if the step asks for it. A restart names the exact running generation it
+replaces, so your CI step has to supply the current one.
+
 CI can't deploy for an account that uses end-to-end encryption: a deployment token
 is limited and carries no Account key, and the deploy needs one. Deploy from the app,
 with the Happier CLI on your own computer, or on a schedule. The **Deploy from CI**

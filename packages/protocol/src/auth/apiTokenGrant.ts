@@ -3,8 +3,8 @@ import { ApiTokenSessionPresetAcquisitionV1Schema, ApiTokenSessionSpawnAdmission
   readApiTokenGrantAvailabilityV1, hasApiTokenUsageAppCallsScopeV1,
   isApiTokenGrantCreationMachineCoveredV1, isApiTokenGrantTargetMemberV1, isApiTokenPlacementWithinTargetsV1, type ApiTokenGrantV1, type ApiTokenSessionSpawnAdmissionV1 } from './apiTokenGrantSchemaV1.js';
 export * from './apiTokenGrantSchemaV1.js';
-import { API_TOKEN_ENVIRONMENT_ACTION_IDS_V1, API_TOKEN_DISCOVERY_ACTION_IDS_V1, API_TOKEN_APPROVAL_OBSERVATION_ACTION_IDS_V1 } from './apiTokenActionIdsV1.js';
-export { API_TOKEN_ENVIRONMENT_ACTION_IDS_V1 } from './apiTokenActionIdsV1.js';
+import { API_TOKEN_ENVIRONMENT_ACTION_IDS_V1, API_TOKEN_ENVIRONMENT_WORK_ACTION_IDS_V1, API_TOKEN_DISCOVERY_ACTION_IDS_V1, API_TOKEN_APPROVAL_OBSERVATION_ACTION_IDS_V1 } from './apiTokenActionIdsV1.js';
+export { API_TOKEN_CI_DEPLOY_ACTION_IDS_V1, API_TOKEN_ENVIRONMENT_ACTION_IDS_V1, API_TOKEN_ENVIRONMENT_WORK_ACTION_IDS_V1 } from './apiTokenActionIdsV1.js';
 import type { ApiTokenGrantDenialReasonV1 } from './apiTokenGrantDenialReasonV1.js';
 export { ApiTokenGrantDenialReasonV1Schema, type ApiTokenGrantDenialReasonV1 } from './apiTokenGrantDenialReasonV1.js';
 import type { CallerInputConstraintsV1 } from './callerInputConstraintsV1.js';
@@ -246,6 +246,17 @@ function connectedServiceBindingsEqual(
   ));
 }
 
+/**
+ * Whether the Environment alone decides this call: always for a deploy, and for the other work in an Environment as soon
+ * as the token is limited to Environments. An operation read counts when it names one. A token for a computer keeps its reach.
+ */
+export function isApiTokenActionDecidedByEnvironmentV1(grant: ApiTokenGrantV1, actionId: string, environmentNamed: boolean): boolean {
+  if (actionId === 'deployments.deploy') return true;
+  const limited = !!grant.targets?.environments?.length;
+  if (actionId === 'action.operations.get') return environmentNamed && (limited || grant.targets === null);
+  return limited && API_TOKEN_ENVIRONMENT_WORK_ACTION_IDS_V1.some(id => id === actionId);
+}
+
 /** All transports call this owner; encrypted spawn fields are decisively rechecked by the daemon. */
 export function evaluateApiTokenGrantV1(input: Readonly<{
   grant: ApiTokenGrantV1;
@@ -281,16 +292,17 @@ export function evaluateApiTokenGrantV1(input: Readonly<{
     && actionId !== USAGE_PRICE_ACTION_IDS.get && !isUsagePrivateRecapActionIdV1(actionId)) {
     return { ok: false, reason: 'environment_not_granted' };
   }
-  if (actionId === 'deployments.deploy' || 'environmentId' in input || input.environmentAdmission !== undefined) {
+  const environmentNamed = 'environmentId' in input || input.environmentAdmission !== undefined;
+  const decidedByEnvironment = isApiTokenActionDecidedByEnvironmentV1(grant, actionId, environmentNamed);
+  if (decidedByEnvironment || environmentNamed) {
     const environment = DeploymentIdentifierV1Schema.safeParse(input.environmentId);
-    const environmentAction = API_TOKEN_ENVIRONMENT_ACTION_IDS_V1.some((id) => id === actionId);
     if (!environment.success || environment.data !== input.environmentId
-      || !environmentAction && input.environmentAdmission !== undefined
-      || environmentAction && (target?.kind === 'session'
+      || input.environmentAdmission !== undefined && !API_TOKEN_ENVIRONMENT_ACTION_IDS_V1.some((id) => id === actionId)
+      || decidedByEnvironment && (target?.kind === 'session'
         || grant.targets !== null && !grant.targets.environments?.includes(environment.data))) {
       return { ok: false, reason: 'environment_not_granted' };
     }
-    if (environmentAction) {
+    if (decidedByEnvironment) {
       // CI controller placement is routing, never a Machine grant.
       // The decoded operand and originating-token operation custody are rechecked at dispatch.
       return { ok: true };

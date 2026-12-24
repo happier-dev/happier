@@ -776,7 +776,7 @@ describe('actions root command', () => {
     expect(operationInputs).toEqual([{ serverId: 'home', machineId: 'controller', operationId: 'operation', waitForTerminal: true }]);
   });
 
-  it.each(['succeeded', 'held', 'missing', 'mismatched', 'home-alias', 'foreign-home'] as const)('finite pending submission observes its recorded host for %s', async outcome => {
+  it.each(['succeeded', 'held', 'missing', 'mismatched', 'home-alias', 'foreign-home', 'rollback'] as const)('finite pending submission observes its recorded host for %s', async outcome => {
     let output = '';
     vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...args) => {
       output += String(chunk);
@@ -789,8 +789,10 @@ describe('actions root command', () => {
       id: 'home', homeId: 'srv_finite_home', serverUrl: 'https://finite-home.example',
     });
     const scope = { accountId: 'account', machineId: 'original-host' };
+    const actionId = outcome === 'rollback' ? 'deployments.rollback' : 'deployments.deploy';
+    const observed: unknown[] = [];
     const store = createActionOperationStore();
-    store.create({ operationId: 'operation', actionId: 'deployments.deploy', scope,
+    store.create({ operationId: 'operation', actionId, scope,
       title: 'Deploy', cancellation: 'unsupported', inputIdentity: 'reviewed' });
     store.markRunning('operation');
     const receipt = { ok: true as const, environmentId: 'staging', revision: 2,
@@ -809,13 +811,15 @@ describe('actions root command', () => {
     });
     const executor = createCliActionExecutorHarness({ token: 'token', sessionId: '', mode: 'plain', ctx: null, serverId: 'home',
       serverIdentityId: await resolveServerProfileHomeIdentityId('home') ?? undefined }, {
-    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"deployments.deploy": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }), ...createUnavailableActionTransportDeps(),
+    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {[actionId]: Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }), ...createUnavailableActionTransportDeps(),
       // Current Environment metadata names a different controller. Only the
       // original returned operation address may select the observation host.
       deploymentAction: deployment,
       resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(deployment),
-      actionOperationAction: args => executeActionOperationActionV1({ ...args, transport: rpc }) }).executor;
-    await handleActionsCommand(['invoke', 'deployments.deploy', '--input-json', JSON.stringify({
+      actionOperationAction: args => { observed.push(args.input); return executeActionOperationActionV1({ ...args, transport: rpc }); } }).executor;
+    await handleActionsCommand(['invoke', actionId, '--input-json', JSON.stringify(outcome === 'rollback' ? {
+      serverId: 'home', environmentId: 'staging', deploymentId: 'earlier', requestKey: 'run-1',
+    } : {
       serverId: 'home', environmentId: 'staging', expectedRevision: 1, targetLinkId: 'target',
       expectedTargetLinkRevision: 1, contentArtifactId: 'content', contentHeaderVersion: 1,
       contentBodyVersion: 1, requestKey: 'run-1',
@@ -824,11 +828,13 @@ describe('actions root command', () => {
       createExecutorFn: () => ({ ...executor,
         resolveSessionTarget: async () => { throw new Error('No Session'); } }),
     });
-    const successful = outcome === 'succeeded' || outcome === 'home-alias';
+    const successful = outcome === 'succeeded' || outcome === 'home-alias' || outcome === 'rollback';
     expect(process.exitCode ?? 0, output).toBe(successful ? 0 : outcome === 'held' ? 3 : 5);
     expect(JSON.parse(output)).toMatchObject(successful ? { ok: true, data: receipt }
       : { ok: false, error: { code: outcome === 'held' ? 'approval_waiting' : 'outcome_unknown' } });
     expect(submit).toHaveBeenCalledOnce();
+    // A token for one Environment can read only an operation it names the Environment for.
+    if (successful) expect(observed).toEqual([expect.objectContaining({ operationId: 'operation', environmentId: 'staging' })]);
     expect(rpc).toHaveBeenCalledTimes(outcome === 'missing' || outcome === 'mismatched' || outcome === 'foreign-home' ? 0 : 1);
   });
 

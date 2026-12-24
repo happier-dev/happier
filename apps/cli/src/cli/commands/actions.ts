@@ -765,7 +765,8 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     if (address) {
       // Environment-token admission consumes the submitted protected scope;
       // operation custody remains the exact returned address, not placement.
-      const environmentId = invocation.actionId === 'deployments.deploy'
+      const { API_TOKEN_ENVIRONMENT_WORK_ACTION_IDS_V1 } = await import('@happier-dev/protocol/auth/apiTokenGrant');
+      const environmentId = API_TOKEN_ENVIRONMENT_WORK_ACTION_IDS_V1.some(id => id === invocation.actionId)
         && resolvedInput && typeof resolvedInput === 'object' && 'environmentId' in resolvedInput
         ? resolvedInput.environmentId : undefined;
       const observationInput = { ...address,

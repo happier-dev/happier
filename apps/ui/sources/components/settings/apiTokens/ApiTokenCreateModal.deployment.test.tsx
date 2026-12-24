@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
-import { API_TOKEN_ENVIRONMENT_ACTION_IDS_V1, API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { API_TOKEN_CI_DEPLOY_ACTION_IDS_V1, API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { renderScreen, standardCleanup, waitForTestEvent } from '@/dev/testkit';
 import { createApiTokenSettingsControllerHarness, disposeApiTokenSettingsControllerHarnesses } from './apiTokenSettingsControllerTestHarness';
 import type { CustomModalChromeConfig } from '@/modal';
@@ -41,7 +41,7 @@ it('creates only the selected Environment deployment grant while allowing its sa
     await controller.refreshEncryptionAvailability();
     controller.setCreateDraft({ label: 'Staging CI', expiryPreset: '90d', access: 'limited', grant: {
         ...API_TOKEN_FULL_GRANT_V1,
-        actions: { families: [], ids: [...API_TOKEN_ENVIRONMENT_ACTION_IDS_V1] },
+        actions: { families: [], ids: [...API_TOKEN_CI_DEPLOY_ACTION_IDS_V1] },
         targets: { sessions: [], machines: [], environments: ['env-staging'] }, deployApproval: 'automatic',
     } });
     const { screen, footer } = await renderDeploymentModal(controller, 'Staging');
@@ -54,12 +54,51 @@ it('creates only the selected Environment deployment grant while allowing its sa
     await waitForTestEvent(controller.subscribe, () => { expect(controller.getState().reveal?.token).toBeTruthy(); });
     const request = requests.find(row => row.path.endsWith('/create'));
     expect(request?.body.grant).toEqual({ ...API_TOKEN_FULL_GRANT_V1,
-        actions: { families: [], ids: [...API_TOKEN_ENVIRONMENT_ACTION_IDS_V1] },
+        actions: { families: [], ids: [...API_TOKEN_CI_DEPLOY_ACTION_IDS_V1] },
         targets: { sessions: [], machines: [], environments: ['env-staging'] },
     });
     expect(controller.getState().reveal?.token).toBeTruthy();
     expect(request?.body.encryption).toBeUndefined();
     expect(request?.body.authorizeUnattendedTeamAccess).not.toBe(true);
+});
+
+it('gives the token only the work the person turns on, and keeps listing it for its Environment', async () => {
+    const { controller, requests, scope } = await createApiTokenSettingsControllerHarness({ mode: 'plain' });
+    ({ ApiTokenCreateModal } = await import('./ApiTokenCreateModal'));
+    await controller.refreshEncryptionAvailability();
+    controller.setCreateDraft({ label: 'Staging CI', expiryPreset: '90d', access: 'limited', grant: {
+        ...API_TOKEN_FULL_GRANT_V1,
+        actions: { families: [], ids: [...API_TOKEN_CI_DEPLOY_ACTION_IDS_V1] },
+        targets: { sessions: [], machines: [], environments: ['env-staging'] }, deployApproval: 'automatic',
+    } });
+    const { screen, footer } = await renderDeploymentModal(controller, 'Staging');
+    await (await footer()).pressByTestIdAsync('settings-api-tokens-create-continue');
+    const toggle = async (id: string, value: boolean) => await React.act(async () => {
+        screen.findByTestId(`settings-api-tokens-ci-allow:${id}`)!.props.onValueChange(value);
+    });
+    for (const id of ['deployments.rollback', 'deployments.restart', 'deployments.backups.run']) {
+        expect(screen.findByTestId(`settings-api-tokens-ci-allow:${id}`)!.props.value).toBe(false);
+    }
+    await toggle('deployments.rollback', true);
+    await toggle('deployments.restart', true);
+    await toggle('deployments.restart', false);
+    await (await footer()).pressByTestIdAsync('settings-api-tokens-create-submit');
+    await waitForTestEvent(controller.subscribe, () => { expect(controller.getState().reveal?.token).toBeTruthy(); });
+    const request = requests.find(row => row.path.endsWith('/create'));
+    expect(request?.body.grant).toMatchObject({ targets: { sessions: [], machines: [], environments: ['env-staging'] },
+        actions: { families: [], ids: [...API_TOKEN_CI_DEPLOY_ACTION_IDS_V1, 'deployments.rollback'] } });
+    const tokenId = controller.getState().reveal!.apiToken.tokenId;
+    controller.clearReveal();
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Missing fixture Account lifetime');
+    const { DeploymentCiSheet } = await import('@/components/projects/deployments/DeploymentCiToken');
+    const sheet = await renderScreen(<DeploymentCiSheet controller={controller} onClose={() => {}}
+        input={{ environmentId: 'env-staging', name: 'Staging',
+            serverIdentityId: scope.serverId, serverApiUrl: 'https://home.example.test', scope, lifetime }} />);
+    await waitForTestEvent(sheet.subscribe, () => {
+        expect(sheet.findByTestId(`settings-api-tokens-row:${tokenId}`)).not.toBeNull();
+    });
 });
 
 it('says before creating a token that CI cannot deploy for an encrypted Account', async () => {
@@ -90,7 +129,7 @@ it('reopens an existing Environment token as its nonsecret summary and CI step',
     await controller.refreshEncryptionAvailability();
     controller.setCreateDraft({ label: 'Staging CI', expiryPreset: '90d', access: 'limited', grant: {
         ...API_TOKEN_FULL_GRANT_V1,
-        actions: { families: [], ids: [...API_TOKEN_ENVIRONMENT_ACTION_IDS_V1] },
+        actions: { families: [], ids: [...API_TOKEN_CI_DEPLOY_ACTION_IDS_V1] },
         targets: { sessions: [], machines: [], environments: ['env-staging'] }, deployApproval: 'automatic',
     } });
     await controller.createToken();

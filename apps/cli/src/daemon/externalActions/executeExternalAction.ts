@@ -12,7 +12,7 @@ import { projectContributedActionFailure } from '@/plugins/runtime/invocation/ac
 import { doesExternalActionConsumeRequesterAccountContentV1, projectExternalActionMachineRuntimeDemandV1, readExternalActionRequesterAccountContentDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { projectExternalActionWorkflowSessionLeafContextV1, readExternalActionPatAdmissionSurfaceV1, readForeignSessionCollectorRelaySourceV1, type ExternalActionDaemonDispatchRequest } from '@happier-dev/protocol/actions/externalActionApi';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { allowsApiTokenContentDelegation, API_TOKEN_NEW_TOKEN_REQUIRED_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { apiTokenEncryptionAccessRequired, retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
 import type { StoredCredentials } from '@/persistence';
@@ -1390,7 +1390,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     authorization: admittedAuthorization, isCurrent: originalRootCurrentness,
     ...(tokenStopAddress?.success ? { openedOperationCancelAddress: tokenStopAddress.data } : {}),
     ...('credentialId' in admittedAuthorization.binding
-      && admittedAuthorization.binding.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1
+      && (admittedAuthorization.binding.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1
+        || admittedAuthorization.binding.actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1)
       && admittedAuthorization.binding.deploymentChildRoot
       && !admittedAuthorization.binding.workflowActionOrigin
       && !admittedAuthorization.binding.sessionActionOrigin ? { openedCiDeploymentRoot: structuredClone(decodedInput) } : {}),

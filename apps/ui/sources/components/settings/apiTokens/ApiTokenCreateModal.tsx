@@ -35,7 +35,10 @@ import { ApiTokenExpiryChoiceItem } from './ApiTokenExpiryChoiceItem';
 import { ApiTokenRevealBody, ApiTokenRevealDone } from './ApiTokenReveal';
 import { opensOnlyOwnSessions, resolveApiTokenOperationErrorMessageKey } from './apiTokenSettingsPresentation';
 import { ApiTokenGrantDeployApprovalRow, ApiTokenGrantEditor, ApiTokenGrantPickerDone, doesApiTokenGrantPickerFill, useApiTokenGrantPicker } from './grant/ApiTokenGrantEditor';
-import { API_TOKEN_LIMITED_GRANT_START_V1, API_TOKEN_READ_ONLY_GRANT_V1, areApiTokenGrantsEqual, isApiTokenGrantDraftSendable } from './grant/apiTokenGrantDraft';
+import { API_TOKEN_LIMITED_GRANT_START_V1, API_TOKEN_READ_ONLY_GRANT_V1, areApiTokenGrantsEqual, isApiTokenGrantDraftSendable,
+    readApiTokenGrantSelection, setApiTokenGrantSelection } from './grant/apiTokenGrantDraft';
+import { toggleActionId } from '@/components/settings/actions/picker/actionPickerSelection';
+import type { API_TOKEN_ENVIRONMENT_WORK_ACTION_IDS_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { useApiTokenSettingsControllerState } from './useApiTokenSettingsControllerState';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 
@@ -137,6 +140,14 @@ export function ApiTokenCreateModal(props: Readonly<{
     if (props.mode === 'editAccess') return <ApiTokenEditAccessContent {...props} />;
     return <ApiTokenCreateContent {...props} />;
 }
+
+/** What a CI token can be given besides its deploys; the token's grant decides everything else. */
+const CI_ALLOW_ROWS = [
+    { actionId: 'deployments.rollback', titleKey: 'projects.deployments.overviewStatus.ciAllowRollback',
+        detailKey: 'projects.deployments.overviewStatus.ciAllowRollbackDetail' },
+    { actionId: 'deployments.restart', titleKey: 'projects.deployments.overviewStatus.ciAllowRestart' },
+    { actionId: 'deployments.backups.run', titleKey: 'projects.deployments.overviewStatus.ciAllowBackup' },
+] as const satisfies ReadonlyArray<{ actionId: typeof API_TOKEN_ENVIRONMENT_WORK_ACTION_IDS_V1[number]; titleKey: string; detailKey?: string }>;
 
 function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsController; revealAccessory?: React.ReactNode; revealCopy?: ApiTokenRevealCopy; deploymentTitle?: string }> & CustomModalInjectedProps) {
     const styles = stylesheet;
@@ -271,9 +282,30 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
                     </View>
                 ) : onAccessStage ? (
                     <View style={pickerFills ? styles.filled : styles.stack}>
-                        {deployment ? <ItemGroup title={props.deploymentTitle} description={t('projects.deployments.overviewStatus.ciAuthority')}>
-                            <ApiTokenGrantDeployApprovalRow value={grant} onChange={(next) => setDraft({ ...draft, grant: next })} disabled={state.createPending} />
-                        </ItemGroup> : <ApiTokenGrantEditor
+                        {deployment ? <>
+                            <ItemGroup title={props.deploymentTitle} description={t('projects.deployments.overviewStatus.ciAuthority')}>
+                                <ApiTokenGrantDeployApprovalRow value={grant} onChange={(next) => setDraft({ ...draft, grant: next })} disabled={state.createPending} />
+                            </ItemGroup>
+                            <ItemGroup title={t('projects.deployments.overviewStatus.ciAllowTitle')} description={t('projects.deployments.overviewStatus.ciAllowBody')}>
+                                {CI_ALLOW_ROWS.map(({ actionId, titleKey, ...row }) => (
+                                    <Item
+                                        key={actionId}
+                                        title={t(titleKey)}
+                                        subtitle={'detailKey' in row ? t(row.detailKey) : undefined}
+                                        subtitleLines={0}
+                                        rightElement={<Switch
+                                            testID={`settings-api-tokens-ci-allow:${actionId}`}
+                                            accessibilityLabel={t(titleKey)}
+                                            value={grant.actions?.ids.includes(actionId) === true}
+                                            disabled={state.createPending}
+                                            onValueChange={() => setDraft({ ...draft, grant: setApiTokenGrantSelection(grant,
+                                                toggleActionId(readApiTokenGrantSelection(grant), actionId)) })}
+                                        />}
+                                        showChevron={false}
+                                    />
+                                ))}
+                            </ItemGroup>
+                        </> : <ApiTokenGrantEditor
                             testID="settings-api-tokens-grant-editor"
                             value={grant}
                             onChange={(next) => setDraft({ ...draft, grant: next })}

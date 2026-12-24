@@ -171,11 +171,15 @@ describe('ActionExecutor API token grant admission', () => {
     expect(await executor.execute('action.operations.get', unscoped, { ...ctx, externalActionExecutionAuthorization: undefined }))
       .toMatchObject({ ok: true, result: { kind: 'not_found' } });
   });
-  it('rechecks a decoded deployment against the granted and signed Environment before the transport', async () => {
+  it.each([
+    { actionId: 'deployments.deploy' as const, operands: { expectedRevision: 1, targetLinkId: 'runtime', expectedTargetLinkRevision: 1,
+      contentArtifactId: 'candidate', contentHeaderVersion: 1, contentBodyVersion: 1 } },
+    { actionId: 'deployments.rollback' as const, operands: { deploymentId: 'earlier' } },
+  ])('rechecks a decoded $actionId against the granted and signed Environment before the transport', async ({ actionId, operands }) => {
     const effects: string[] = [];
-    const deploymentAction: NonNullable<ActionExecutorDeps['deploymentAction']> = async (actionId, input) => {
+    const deploymentAction: NonNullable<ActionExecutorDeps['deploymentAction']> = async (calledId, input) => {
       if (!('environmentId' in input) || typeof input.environmentId !== 'string') throw new Error('Expected Environment');
-      if (actionId === 'deployments.environments.get') return DeploymentEnvironmentGetResultV1Schema.parse({ ok: true,
+      if (calledId === 'deployments.environments.get') return DeploymentEnvironmentGetResultV1Schema.parse({ ok: true,
         environment: createDeploymentEnvironmentHeaderV1({ v: 1, id: input.environmentId, serverId: 'home', projectSourceId: 'source', revision: 1,
           owner: { kind: 'account', accountId: 'a1' }, protection: 'nonProduction', purpose: 'standard',
           deployerMode: 'managers', controllerMachineId: 'controller', createdByAccountId: 'a1',
@@ -188,7 +192,7 @@ describe('ActionExecutor API token grant admission', () => {
     // Only the HTTP storage boundary is substituted; scope and token policy stay real.
     const executor = createActionExecutor({ deploymentAction,
       resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(deploymentAction) } as unknown as ActionExecutorDeps);
-    const ctx = { ...context(['deployments.deploy'], []), serverId: 'home' };
+    const ctx = { ...context([actionId], []), serverId: 'home' };
     const credential = ctx.externalActionCredential!;
     credential.grant.targets = { sessions: [], machines: [], environments: ['staging', 'production'] };
     const target = { kind: 'machine' as const, machineId: 'controller' };
@@ -197,21 +201,19 @@ describe('ActionExecutor API token grant admission', () => {
     ctx.bypassApprovals = true;
     ctx.externalActionExecutionAuthorization = { v: 1, token: 'signed-home-root', binding: {
       ...credential, serverIdentityId: 'home', custodianAccountId: 'a1', installationId: 'installation',
-      actionId: 'deployments.deploy', machineId: target.machineId, target,
+      actionId, machineId: target.machineId, target,
       requestId: 'deploy-staging', requestEnvelopeDigest: 'A'.repeat(43), environmentId: 'staging',
     } };
-    const input = { serverId: 'home', environmentId: 'staging', expectedRevision: 1, requestKey: 'deploy-a',
-      targetLinkId: 'runtime', expectedTargetLinkRevision: 1,
-      contentArtifactId: 'candidate', contentHeaderVersion: 1, contentBodyVersion: 1 };
-    expect(await executor.execute('deployments.deploy', input, ctx))
+    const input = { serverId: 'home', environmentId: 'staging', requestKey: 'deploy-a', ...operands };
+    expect(await executor.execute(actionId, input, ctx))
       .toMatchObject({ ok: false, errorCode: 'deployment_conflict' });
     // Both Environments share a controller and are individually granted. The signed root still binds one.
-    expect(await executor.execute('deployments.deploy', { ...input, environmentId: 'production' }, ctx))
+    expect(await executor.execute(actionId, { ...input, environmentId: 'production' }, ctx))
       .toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
-    expect(await executor.execute('deployments.deploy', input, { ...ctx,
+    expect(await executor.execute(actionId, input, { ...ctx,
       externalActionTarget: { kind: 'machine', machineId: 'another-host' } }))
       .toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
-    expect(await executor.execute('deployments.deploy', input, { ...ctx, externalActionExecutionAuthorization: undefined }))
+    expect(await executor.execute(actionId, input, { ...ctx, externalActionExecutionAuthorization: undefined }))
       .toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
     expect(effects).toEqual(['staging']);
   });

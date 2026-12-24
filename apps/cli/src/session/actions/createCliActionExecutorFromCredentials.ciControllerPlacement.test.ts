@@ -15,7 +15,10 @@ afterEach(() => {
 });
 
 describe('Deploy from CI placement with an API token', () => {
-  it('submits to the controller Home names through the scoped read, with no saved Home profile', async () => {
+  it.each([
+    { actionId: 'deployments.deploy' as const, operands: { sha: 'a'.repeat(40) } },
+    { actionId: 'deployments.rollback' as const, operands: { deploymentId: 'earlier' } },
+  ])('submits $actionId to the controller Home names through the scoped read, with no saved Home profile', async ({ actionId, operands }) => {
     await withConfiguredDaemonTestHome(
       { prefix: 'happier-ci-controller-' },
       async () => {
@@ -44,7 +47,7 @@ describe('Deploy from CI placement with an API token', () => {
           'fetch',
           vi.fn(async (url: unknown, init?: RequestInit) => {
             const path = new URL(String(url), 'https://home.test').pathname;
-            if (path === '/v1/actions/deployments.deploy')
+            if (path === `/v1/actions/${actionId}`)
               submitted.push(JSON.parse(String(init?.body)));
             return Response.json(
               { error: 'credential_scope_denied' },
@@ -63,11 +66,11 @@ describe('Deploy from CI placement with an API token', () => {
           serverApiUrl: 'https://home.test',
         });
         await executor.execute(
-          'deployments.deploy',
+          actionId,
           {
             serverId: 'srv_home',
             environmentId: 'env',
-            sha: 'a'.repeat(40),
+            ...operands,
             requestKey: 'ci-1',
           },
           { surface: 'cli' },

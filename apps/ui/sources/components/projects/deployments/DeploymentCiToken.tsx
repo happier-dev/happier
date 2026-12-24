@@ -2,7 +2,7 @@ import * as React from 'react';
 import { ScrollView, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { renderDeploymentGithubActionsStep } from '@happier-dev/deployments';
-import { API_TOKEN_ENVIRONMENT_ACTION_IDS_V1, API_TOKEN_FULL_GRANT_V1, isApiTokenDeploymentGrantV1,
+import { API_TOKEN_CI_DEPLOY_ACTION_IDS_V1, API_TOKEN_FULL_GRANT_V1, isApiTokenDeploymentGrantV1,
   resolveApiTokenDeploymentGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { ApiTokenCreateModal } from '@/components/settings/apiTokens/ApiTokenCreateModal';
@@ -45,7 +45,7 @@ export function showDeploymentCiTokenSheet(input: DeploymentCiInput): void {
   const controller = createApiTokenSettingsController(undefined, input.lifetime);
   controller.setCreateDraft({ ...controller.getState().createDraft, label: `${input.name} CI`, access: 'limited',
     grant: resolveApiTokenDeploymentGrantV1({ ...API_TOKEN_FULL_GRANT_V1,
-      actions: { families: [], ids: [...API_TOKEN_ENVIRONMENT_ACTION_IDS_V1] },
+      actions: { families: [], ids: [...API_TOKEN_CI_DEPLOY_ACTION_IDS_V1] },
       targets: { sessions: [], machines: [], environments: [input.environmentId] },
     }, { environmentId: input.environmentId, deployApproval: 'automatic' }) });
   Modal.show({ component: DeploymentCiSheet, props: { input, controller }, closeOnBackdrop: true,

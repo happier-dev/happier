@@ -646,7 +646,7 @@ export async function resolvePatActionTransportPlan(params: Readonly<{
 
   // Deploy from CI (plan 40 §6.8): Home names the Environment's current controller
   // through one scoped content-free read before an encrypted request seals its target.
-  if (publicActionId.data === 'deployments.deploy') {
+  if (publicActionId.data === 'deployments.deploy' || publicActionId.data === 'deployments.rollback') {
     const parsed = spec.inputSchema.safeParse(params.input);
     if (!parsed.success) return { kind: 'settled', result: actionFailure('invalid_parameters') };
     const [{ resolveDeploymentEnvironmentExecutionMachineIdV1 }, { readApiTokenDeploymentController }] = await Promise.all([
@@ -660,8 +660,11 @@ export async function resolvePatActionTransportPlan(params: Readonly<{
         request,
       ),
     });
-    if (!selected.ok) return { kind: 'settled', result: selected };
-    return { kind: 'ready', input: params.input, target: { kind: 'machine', machineId: selected.machineId } };
+    if (selected.ok) return { kind: 'ready', input: params.input, target: { kind: 'machine', machineId: selected.machineId } };
+    // A hosted Environment has no controller; its rollback runs on the computer chosen below.
+    if (publicActionId.data === 'deployments.deploy' || selected.errorCode !== 'unsupported_action') {
+      return { kind: 'settled', result: selected };
+    }
   }
 
   if (daemonLocalMachineId) {

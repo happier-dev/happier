@@ -47,6 +47,7 @@ import { computeDaemonSpawnRequestKey, createSpawnRequestCoalescer } from '@/dae
 import { readDeploymentEnvironmentOperationRequestIdV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentChildRpcV1Schema, DeploymentDeployInputV1Schema, projectDeploymentChildRoutingV1, type DeploymentTeardownInputV1 } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectDeploymentNativeAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { createDeploymentChildExecutionProofV1, computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -803,6 +804,53 @@ describe('finite host operation custody', () => {
     } finally {
       finish();
       await runtime.runner.waitForTerminal({ accountId: 'owner', machineId }, 'pre-receipt-operation');
+    }
+  });
+  it.each(['deployments.rollback', 'deployments.restart', 'deployments.backups.run'] as const)(
+    'lets a token follow the %s it started in its Environment, and no other token or Environment', async actionId => {
+    const machineId = 'controller';
+    const environmentId = 'staging';
+    const runtimeTarget = { serverId: 'home', environmentId, deploymentId: 'current', targetLinkId: 'runtime', machineId, installationId: 'installation' };
+    const workInput = (requestKey: string) => actionId === 'deployments.rollback'
+      ? { serverId: 'home', environmentId, deploymentId: 'earlier', requestKey }
+      : actionId === 'deployments.restart' ? { ...runtimeTarget, expectedGeneration: requestKey, service: { kind: 'deployment', machineId,
+        environmentId, environmentInstanceId: 'instance', composeService: 'web', serviceId: 'instance/web' } }
+      : { ...runtimeTarget, expectedRevision: 1, configRevision: 1 };
+    const context = (contextActionId: string, credentialId = 'token-one', selectedEnvironment: string | null = environmentId,
+      targets: Record<string, string[]> = { sessions: [], machines: [], environments: [environmentId] }) => ({
+      callerInputAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-verified-root', binding: {
+        accountId: 'owner', principalId: 'owner', credentialId, custodianAccountId: 'owner', serverIdentityId: 'home', machineId,
+        installationId: 'installation', actionId: contextActionId, requestId: 'root', requestEnvelopeDigest: 'a'.repeat(43),
+        ...(selectedEnvironment ? { environmentId: selectedEnvironment } : {}), target: { kind: 'machine', machineId },
+        ...(contextActionId === actionId && actionId !== 'deployments.rollback'
+          ? { deploymentNativeAdmission: projectDeploymentNativeAdmissionV1(actionId, workInput('admitted')) } : {}),
+        grant: { ...API_TOKEN_FULL_GRANT_V1, targets, actions: { families: [], ids: [actionId, 'action.operations.get'] } },
+      } }),
+      machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId,
+        installationId: 'installation', role: 'manage' as const, encryptionMode: 'plain' as const },
+      verifyMachineAdmissionCurrent: async () => true,
+    });
+    let next = 0;
+    const runtime = createHostActionOperationRuntime({ machineId, resolveAccountId: async () => 'owner',
+      custodyBinding: { serverId: 'home', installationId: 'installation' }, generateOperationId: () => `operation-${++next}` });
+    const run = (rpcContext: ReturnType<typeof context>, requestKey: string) => runtime.observeExecution({ actionId,
+      actionRequestId: requestKey, input: workInput(requestKey), rpcContext,
+      execute: async operation => {
+        operation.operationAcceptance?.accept({ kind: 'waitingApproval' });
+        return { ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict' };
+      } });
+    await run(context(actionId), 'ci');
+    expect(await runtime.handlers.getV2({ operationId: 'operation-1' }, context('action.operations.get')))
+      .toMatchObject({ kind: 'found', operation: { actionId } });
+    for (const other of [context('action.operations.get', 'token-two'), context('action.operations.get', 'token-one', 'production')]) {
+      await expect(runtime.handlers.getV2({ operationId: 'operation-1' }, other)).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN });
+    }
+    // A token for the computer keeps running and reading as before.
+    const computer = { sessions: [], machines: [machineId] };
+    await run(context(actionId, 'token-three', environmentId, computer), 'computer');
+    for (const named of [null, environmentId]) {
+      expect(await runtime.handlers.getV2({ operationId: 'operation-2' }, context('action.operations.get', 'token-three', named, computer)))
+        .toMatchObject({ kind: 'found', operation: { actionId } });
     }
   });
   it.each(['person', 'agent'] as const)('keeps %s invocation provenance distinct from observed operation attribution', async caller => {

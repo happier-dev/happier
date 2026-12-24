@@ -4401,7 +4401,9 @@ grant does not open another Environment on it. A token without Environments keep
 its computer grant for these Actions. Each of them records the originating token
 like a deploy does, so only that token can follow the operation. Naming the Action
 is the person's yes for it. The Deploy from CI sheet offers the three as
-switches that start off.
+switches that start off. A rollback goes only to an earlier deployment of the same
+Environment. It may carry `restoreBackupId` and then also puts back that
+Environment's own copy made before a migration; the sheet says so beside the switch.
 
 In 0.3 development, `happier actions get deployments.deploy --github-actions
 --environment <id> --server-id <profile>` emits a copyable GitHub Actions steps
@@ -4422,7 +4424,9 @@ Placement for an API token reads one content-free fact before submission:
 returns `{ serverId, environmentId, controllerMachineId }`. Home answers only when
 the token's grant admits a deploy, rollback, restart or backup there (an ungranted
 Environment refuses the same way whether or not it exists) and the Account may
-deploy it now. The answer is routing, never a
+deploy it now. A deploy and a rollback use it; a restart and a backup name their
+computer themselves, and the rollback of a hosted Environment, which has no
+controller, uses the ordinary computer choice. The answer is routing, never a
 Machine grant; the submission is still admitted at Home against the current
 controller. Its success also confirms the authenticated Home identity, so a fresh
 CI runner needs no saved Home profile. The full Environment read stays closed to

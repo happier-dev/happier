@@ -18,7 +18,7 @@ import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import type { Tx } from '@/storage/inTx';
-import { evaluateApiTokenGrantV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { API_TOKEN_ENVIRONMENT_WORK_ACTION_IDS_V1, evaluateApiTokenGrantV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { deploymentFailure, resolveDeploymentEnvironmentAdmissionInTx, projectDeploymentSourceAdmission,
     canDeployDeploymentEnvironment, canTeardownDeploymentEnvironment, admitDeploymentDefinitionMachinesInTx, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
 import { DEPLOYMENT_ENVIRONMENT_HEADER_SELECT, loadDeploymentEnvironmentForReadInTx, loadDeploymentEnvironmentInTx, projectDeploymentEnvironmentHeader, readDeploymentDatabasePolicyInTx,
@@ -124,20 +124,23 @@ export async function readDeploymentEnvironmentAccessInTx(tx: Tx, actorAccountId
 }
 
 /**
- * Content-free routing for one deploy submission (plan 40 §6.8): the Environment's current
+ * Content-free routing for one deployment submission (plan 40 §6.8): the Environment's current
  * controller, disclosed only to a caller who may deploy it now. An API token must also be
- * granted `deployments.deploy` on this exact Environment by the canonical grant evaluator;
- * that is a routing fact, never a Machine grant. Home still admits the submission itself.
+ * granted a deploy, rollback, restart or backup there by the canonical grant evaluator; that is
+ * a routing fact, never a Machine grant. Home still admits the submission itself.
  */
 export async function readDeploymentEnvironmentControllerInTx(tx: Tx, actorAccountId: string,
     input: Readonly<{ serverId: string; environmentId: string }>, authentication: DeploymentAuthentication,
     apiTokenGrant?: ApiTokenGrantV1,
 ): Promise<DeploymentEnvironmentControllerResultV1> {
-    if (apiTokenGrant && !evaluateApiTokenGrantV1({ grant: apiTokenGrant, actionId: 'deployments.deploy',
-        environmentId: input.environmentId, environmentAdmission: 'pre_open' }).ok) {
+    const loaded = await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication);
+    const machineId = loaded.ok ? loaded.row.controllerMachineId : null;
+    // One answer for every Environment the token doesn't reach, whether or not it exists.
+    if (apiTokenGrant && !API_TOKEN_ENVIRONMENT_WORK_ACTION_IDS_V1.some(actionId => evaluateApiTokenGrantV1({ grant: apiTokenGrant,
+        actionId, environmentId: input.environmentId, environmentAdmission: 'pre_open',
+        ...(machineId ? { target: { kind: 'machine' as const, machineId }, targetMachineId: machineId } : {}) }).ok)) {
         return deploymentFailure('deployment_access_denied', { phase: 'deployment.environment.controller.grant', causeKind: 'access_denied' });
     }
-    const loaded = await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication);
     if (!loaded.ok) return loaded;
     if (loaded.row.deletedAt || !canDeployDeploymentEnvironment(loaded.admission, loaded.row)) {
         return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.controller.access',

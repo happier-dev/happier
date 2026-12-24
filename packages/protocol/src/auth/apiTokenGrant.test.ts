@@ -10,7 +10,7 @@ import {
   API_TOKEN_FULL_GRANT_V1 as full, ApiTokenGrantV1Schema,
   StoredApiTokenGrantV1Schema,
   evaluateApiTokenGrantV1 as evaluate, isApiTokenGrantWithinV1 as within,
-  isModelRefGrantedV1, isPermissionModeGrantedV1, isOriginAllowedByApiTokenGrantV1,
+  isApiTokenDeploymentGrantV1, isModelRefGrantedV1, isPermissionModeGrantedV1, isOriginAllowedByApiTokenGrantV1,
   resolveApiTokenSessionCapabilityCeilingV1,
   resolveEffectiveApiTokenModelRefV1,
   resolveEffectiveApiTokenPermissionModeV1,
@@ -188,6 +188,48 @@ describe('API token grant admission', () => {
     const controllerGrant = grant({ targets: { sessions: [], machines: ['m1'] } });
     expect(evaluate({ grant: controllerGrant, actionId: 'deployments.deploy', environmentId: 'staging', target: machine }).ok).toBe(false);
     expect(evaluate({ grant: full, actionId: 'deployments.deploy', environmentId: 'staging' })).toEqual({ ok: true });
+  });
+  it('gives a token for one Environment exactly the rollback, restart or backup the person named, there and nowhere else', () => {
+    const named = ['deployments.rollback', 'deployments.restart', 'deployments.backups.run'];
+    const ci = (ids: string[], machines: string[] = []) => ApiTokenGrantV1Schema.parse({ ...full,
+      actions: { families: [], ids: ['deployments.deploy', 'action.operations.get', ...ids] },
+      targets: { sessions: [], machines, environments: ['staging'] },
+    });
+    for (const actionId of named) {
+      expect(evaluate({ grant: ci([actionId]), actionId, environmentId: 'staging', target: machine })).toEqual({ ok: true });
+      expect(evaluate({ grant: ci([actionId]), actionId, environmentId: 'staging', environmentAdmission: 'pre_open', target: machine }))
+        .toEqual({ ok: true });
+      // Holding the computer too does not open another Environment that runs on it.
+      for (const g of [ci([actionId]), ci([actionId], ['m1'])]) for (const environmentId of [undefined, 'production', ' staging']) {
+        expect(evaluate({ grant: g, actionId, environmentId, target: machine, targetMachineId: 'm1' }), String(environmentId))
+          .toEqual({ ok: false, reason: 'environment_not_granted' });
+      }
+      expect(evaluate({ grant: ci([actionId], ['m1']), actionId, target: machine, targetMachineId: 'm1' }))
+        .toEqual({ ok: false, reason: 'environment_not_granted' });
+      // Nothing is given that was not named.
+      expect(evaluate({ grant: ci(named.filter(id => id !== actionId)), actionId, environmentId: 'staging', target: machine }))
+        .toEqual({ ok: false, reason: 'action_not_granted' });
+      // A token for a computer keeps the reach the person gave it.
+      const computer = grant({ actions: { families: [], ids: [actionId] }, targets: { sessions: [], machines: ['m1'] } });
+      expect(evaluate({ grant: computer, actionId, environmentId: 'staging', target: machine })).toEqual({ ok: true });
+      expect(evaluate({ grant: computer, actionId, environmentId: 'staging', target: { kind: 'machine', machineId: 'm2' } }).ok).toBe(false);
+      const reader = grant({ actions: { families: [], ids: ['action.operations.get'] }, targets: { sessions: [], machines: ['m1'] } });
+      expect(evaluate({ grant: reader, actionId: 'action.operations.get', environmentId: 'staging', target: machine })).toEqual({ ok: true });
+      expect(evaluate({ grant: reader, actionId: 'action.operations.get', environmentId: 'staging', target: { kind: 'machine', machineId: 'm2' } }).ok).toBe(false);
+    }
+  });
+  it('keeps every token made to deploy one Environment recognizable, with and without more work', () => {
+    const token = (ids: string[], more = {}) => ({ ...full, actions: { families: [], ids },
+      targets: { sessions: [], machines: [], environments: ['staging'] }, ...more });
+    for (const ids of [['deployments.deploy', 'action.operations.get'],
+      ['deployments.deploy', 'action.operations.get', 'deployments.rollback', 'deployments.backups.run']]) {
+      expect(isApiTokenDeploymentGrantV1(token(ids))).toBe(true);
+    }
+    for (const other of [token(['deployments.rollback']), token(['deployments.deploy', 'session.list']),
+      token(['deployments.deploy'], { targets: { sessions: [], machines: ['m1'], environments: ['staging'] } }),
+      token(['deployments.deploy'], { targets: { sessions: [], machines: [], environments: ['staging', 'production'] } })]) {
+      expect(isApiTokenDeploymentGrantV1(other)).toBe(false);
+    }
   });
   it('rejects unknown Environment operands and opaque admission outside its declared Actions', () => {
     for (const environmentId of [undefined, null, '', ' staging', { id: 'staging' }]) {

@@ -10,7 +10,7 @@ import type { ActionOperationCancellationContext, ActionOperationDomainOwner, Ac
 import { ProjectServiceMoveStartClaimV1Schema, ProjectServiceMoveStartClaimResultV1Schema } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readDeploymentArchiveOperationIdentityForHost } from '@/deployments/targets/ownServer/archiveFilesystemAdmission';
-import { readDeploymentTokenOperationOrigin } from './deploymentTokenOrigin';
+import { isDeploymentTokenWorkActionId, readDeploymentTokenOperationOrigin } from './deploymentTokenOrigin';
 import { readReviewedActionOperationCancelAddress } from '@/api/externalActionExecutionAuthorization';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
@@ -129,7 +129,7 @@ export function createActionOperationRpcHandlers(deps: Readonly<{
       const retained = deps.store.get(scope, request.operationId);
       if (deploymentTokenOrigin) {
         if (!retained) return { kind: 'not_found' };
-        if (retained.actionId !== 'deployments.deploy'
+        if (!isDeploymentTokenWorkActionId(retained.actionId)
           || !deps.store.hasMatchingDeploymentTokenOrigin(request.operationId, deploymentTokenOrigin)) {
           throw new RpcError(RPC_ERROR_MESSAGES.FORBIDDEN, RPC_ERROR_CODES.FORBIDDEN);
         }

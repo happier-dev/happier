@@ -332,7 +332,7 @@ import { SessionAgentTransitionRequestV1Schema } from '../sessions/agentTransiti
 import { parseWorkflowDefinitionRefV1 } from '../workflows/workflowDefinitionRefV1.js';
 import { ComputerSelectedTargetResponseV1Schema, ComputerTargetSelectRequestV1Schema, ComputerTargetsListResponseV1Schema, computerTargetKeyV1 } from '../computer/v1.js';
 import { isSessionFollowActionIdV1, SessionFollowActionInputSchemasV1 } from '../sessions/follow/actions.js';
-import { evaluateApiTokenGrantV1, hasApiTokenUsageAppCallsScopeV1, isApiTokenGrantActionAllowedV1, isApiTokenGrantTargetMemberV1, isPermissionModeGrantedV1 } from '../auth/apiTokenGrant.js';
+import { evaluateApiTokenGrantV1, hasApiTokenUsageAppCallsScopeV1, isApiTokenActionDecidedByEnvironmentV1, isApiTokenGrantActionAllowedV1, isApiTokenGrantTargetMemberV1, isPermissionModeGrantedV1 } from '../auth/apiTokenGrant.js';
 import { isApprovalWithdrawalDecisionV1, resolveCredentialActionAdmissionV1, resolveWorkspaceWriteActionAdmissionV1, requiresPresentUserExecutionAuthorityForActionInputV1, computeActionInputApprovalDigestV1, computeActionReviewDigestV1 } from './decisionAuthority.js';
 import { SessionActionRpcOriginV1Schema } from '../rpc/socket.js';
 import { SessionNeedsYouRaiseInputV1Schema } from '../sessions/permissions/questionV1.js';
@@ -1653,8 +1653,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const reviewedRoot = reviewedParent && !isContributedActionRoot(reviewedParent.actionId) ? reviewedParent : null;
     hostInternal ||= reviewedChild !== null;
     const deploymentRoot = readDeploymentRoleRootInputV1(ctx, actionId, input, hostInternal || discovery, discovery);
-    const environmentScoped = actionId === 'deployments.deploy' || actionId === 'action.operations.get'
-      && (readRecord(input).environmentId !== undefined || ctx.externalActionExecutionAuthorization?.binding.environmentId !== undefined);
+    // A child of admitted work spends its root's Environment below; a deploy or an operation read always names its own.
+    const environmentScoped = (actionId === 'deployments.deploy' || actionId === 'action.operations.get' || !reviewedRoot && !deploymentRoot)
+      && isApiTokenActionDecidedByEnvironmentV1(grant, actionId, readRecord(input).environmentId !== undefined
+        || ctx.externalActionExecutionAuthorization?.binding.environmentId !== undefined);
     if (environmentScoped) {
       // Discovery checks the Action ceiling only. Execution consumes the decoded
       // operand and the Home's exact Environment/receiving-host admission.
@@ -1737,7 +1739,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ? { contributedActionAdmission: 'pre_open' as const, sessionSpawnInputKind: 'public_api' as const }
         : {}),
       ...(actionId === 'workflow.trigger.run_now' ? { automationId: readRecord(input).automationId } : {}),
-      ...(deploymentRoot?.actionId === 'deployments.deploy' ? { environmentId: deploymentRoot.environmentId }
+      ...(rootInputAction && isApiTokenActionDecidedByEnvironmentV1(grant, rootInputAction, false)
+        ? { environmentId: deploymentRoot?.environmentId ?? (binding?.actionId === rootInputAction ? binding.environmentId : undefined) }
         : environmentScoped ? { environmentId: readRecord(input).environmentId } : {}),
       target, targetMachineId: (rootInputAction ? ctx.externalActionExecutionAuthorization?.binding.machineId : undefined)
         ?? (sessionId ? sourceMachineIds?.get(sessionId) : undefined) ?? (sessionId && sessionId !== ctx.defaultSessionId ? undefined : ctx.defaultSessionMachineId
