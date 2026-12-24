@@ -1578,8 +1578,9 @@ function buildNativeAgentSessionRuntimeIssue(
 function projectPublicNativeAgentRuntimeAuthClassification(value: unknown) {
     const classification = sanitizeConnectedServiceRuntimeFailureClassification(value);
     if (!classification) return null;
-    // Keep only the selected account's public recovery facts.
-    const { failingAccessTokenFingerprint: _fingerprint, sourceProviderOrganizationId: _organization, rateLimits: _raw, ...safe } = classification;
+    // Drop token evidence and raw provider detail. The account and organization stay: they tell the
+    // daemon whose limit it was once a refresh or a new sign-in has changed the credential revision.
+    const { failingAccessTokenFingerprint: _fingerprint, rateLimits: _raw, ...safe } = classification;
     return safe;
 }
 

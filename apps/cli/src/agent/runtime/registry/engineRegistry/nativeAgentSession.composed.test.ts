@@ -12448,9 +12448,9 @@ describe('native Agent session host adapter', () => {
         } });
         const event = events.find(event => event.kind === 'turn-failed');
         expect(event).toMatchObject({ diagnostic: { details: { runtimeAuthClassification: { serviceId: 'happier.agent.antigravity/antigravity-account',
-            profileId: 'selected-profile', groupId: 'selected-pool', groupGeneration: 4, expectedCredentialRevision: 'csr_abcdefghijklmnopqrstuv' } } } });
+            profileId: 'selected-profile', groupId: 'selected-pool', groupGeneration: 4, expectedCredentialRevision: 'csr_abcdefghijklmnopqrstuv',
+            sourceProviderAccountId: 'same-user', sourceProviderOrganizationId: 'org-internal-context' } } } });
         expect(JSON.stringify(event)).not.toContain('secret-');
-        expect(JSON.stringify(event)).not.toContain('org-internal-context');
     });
 
     it('preserves bounded native diagnostics while redacting private detail bags in public runtime listeners', async () => {

@@ -25,7 +25,14 @@ import { continueAccountQualifiedSessionAfterUsageLimitReset, continueSessionAft
 import { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
 import { createSessionConnectedServiceRuntimeAuthRefreshHandler } from '../sessionRuntimeAuthRefresh';
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } from '../connectedServiceChildEnvironment';
-import { readQualifiedConnectedAccountCredentialMaterial } from '../qualifiedConnectedAccountEstablishedRuntimeOwner';
+import { readQualifiedConnectedAccountCredentialIdentity, readQualifiedConnectedAccountCredentialMaterial } from '../qualifiedConnectedAccountEstablishedRuntimeOwner';
+import { reportConnectedServiceRuntimeAuthFailureToDaemon } from '../runtimeAuth/reportConnectedServiceRuntimeAuthFailureToDaemon';
+import { classifySelectedConnectedServiceRuntimeFailure } from '../runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
+import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
+import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
+import type { AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createClaudeRuntimeAuthIdentity } from '../../../../../../packages/plugins/claude/src/agent/auth/services/runtime/requestIdentity';
+import { classifyClaudeConnectedServiceRuntimeAuthFailure } from '../../../../../../packages/plugins/claude/src/agent/auth/services/runtime/failure';
 import type { ConnectedServiceRuntimeFailureClassification } from '../runtimeAuth/types';
 import { createConnectedServiceContinuationMessageDispatcher } from './createConnectedServiceContinuationMessageDispatcher';
 import { RuntimeAuthRecoveryScheduler } from '../runtimeAuth/RuntimeAuthRecoveryScheduler';
@@ -659,6 +666,91 @@ describe('continueSessionAfterUsageLimitReset', () => {
     });
     expect(http.post).toHaveBeenCalledOnce();
     expect(result).toEqual({ status: 'continuation_enqueued', credentialRevision: revisionB });
+  });
+
+  it.each([
+    { during: 'its token is refreshed', stored: {}, goesOn: true },
+    { during: 'another organization of the same person signs in', stored: { organizationId: 'org-other' }, goesOn: false },
+    { during: 'another account signs in', stored: { accountId: 'acct-other' }, goesOn: false },
+  ])('knows the account the runner reported when, during the wait, $during', async ({ stored, goesOn }) => {
+    const input = fixture();
+    http.post.mockResolvedValue({ status: 200, data: { didWrite: true, terminal: false } });
+    const revisionA = 'csr_0123456789ABCDEFGHJKMNPQRS';
+    const read = http.get.getMockImplementation()!;
+    // Every refresh and every sign-in writes a new revision; only the provider's identity says whose it is.
+    http.get.mockImplementation(async (url: string) => url.includes('/v4/connect/qualified/credential')
+      ? { status: 200, data: {
+        ref: { service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, accountId: 'account-1' },
+        authenticationModeId: 'oauth', revisionSemantics: 'revisioned', credentialRevision: 'csr_ZYXWVUTSRQPONMLKJHGFEDCBA1',
+        configurationRevision: null,
+        metadata: { scopes: [], providerIdentity: { accountId: 'acct-1', email: null, organizationId: 'org-1', ...stored } },
+        content: { t: 'plain', v: { v: 1, values: { accessToken: 'renewed-token' } } },
+      } } : read(url));
+
+    // The native home and the provider's refusal are the outside; Claude's identity and failure reading are real.
+    const file = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+    const identity = createClaudeRuntimeAuthIdentity({ logger: { warn() {} },
+      launchEnv: { HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{
+        kind: 'profile', serviceId, profileId: 'account-1', credentialRevision: revisionA }]) },
+      nativeHome: { readFiles: async () => ({
+        '.claude.json': file({ oauthAccount: { accountUuid: 'acct-1', organizationUuid: 'org-1' } }),
+        '.credentials.json': file({ claudeAiOauth: { accessToken: 'token-1', scopes: ['user:inference'] } }),
+        '.happier-claude-connected-service-home.json': file({ v: 1, serviceId: 'claude-subscription',
+          credentialProfileId: 'account-1', credentialCreatedAt: 1, credentialRevision: revisionA }),
+      }) } as unknown as NonNullable<Parameters<typeof createClaudeRuntimeAuthIdentity>[0]['nativeHome']> });
+    await identity.captureRequest();
+    const usageLimit = { ...issue.usageLimit!, limitCategory: 'usage_limit' as const };
+    const runtimeAuthClassification = classifyClaudeConnectedServiceRuntimeAuthFailure({
+      ...identity.readFailure(100)!, error: null, normalizedDetails: { usageLimit } });
+    if (!runtimeAuthClassification) throw new Error('Expected the Claude usage limit');
+    let publish!: (event: AgentSessionRuntimeEvent) => void;
+    const native: AgentSessionRuntime = { send: async () => ({ status: 'admitted' }),
+      watch(listener) { publish = listener; return { dispose() {} }; }, dispose() {} };
+    let failed: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }> | undefined;
+    createNativeAgentSessionOperations(native, sessionId, undefined, undefined, undefined, undefined, undefined, {
+      context: { agent: { id: 'claude' } } as AgentSessionRuntimeContext, cwd: '/repo', connectedAccounts: [],
+      capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
+      cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: undefined },
+    }).subscribeRuntimeEvents(event => {
+      if (event.kind === 'turn-failed') failed = event;
+    });
+    publish({ kind: 'turn-start', sequence: 1, sessionId, emittedAtMs: 90, turnId: 'interrupted-turn', startedBy: 'provider' });
+    publish({ kind: 'turn-failed', sequence: 2, sessionId, emittedAtMs: 100, turnId: 'interrupted-turn', diagnostic: {
+      code: 'usage_limit', severity: 'error', details: { v: 1, source: 'usage_limit', usageLimit, runtimeAuthClassification } } });
+    // What other people see of the failure never names the provider's organization or account.
+    expect(JSON.stringify(classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: failed!.diagnostic, occurredAt: 100 })))
+      .not.toMatch(/org-1|acct-1/u);
+
+    let now = 110;
+    const scheduler: RuntimeAuthRecoveryScheduler = new RuntimeAuthRecoveryScheduler({ nowMs: () => now, recover: async () => ({ status: 'waiting' }),
+      continueAfterUsageLimitReset: async intent => await continueAccountQualifiedSessionAfterUsageLimitReset({
+        continuation: { ...input, recovery: { ...recovery, issueFingerprint: intent.attemptId, runtimeAuthRecoveryAttemptId: intent.attemptId },
+          nowMs: now, isCurrent: () => scheduler.isCurrentUsageLimitContinuation(intent) },
+        classification: intent.classification, readActiveBinding: () => undefined,
+        readAccount: async () => {
+          const material = await readQualifiedConnectedAccountCredentialMaterial({ credentials,
+            account: { service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, accountId: 'account-1' },
+            getAccountEncryptionMode: async () => 'plain' });
+          return material && { ...readQualifiedConnectedAccountCredentialIdentity(material), requiresProviderOrganizationId: true };
+        },
+      }) });
+    try {
+      const classification = classifySelectedConnectedServiceRuntimeFailure(failed!.diagnostic,
+        [{ kind: 'profile', serviceId, profileId: 'account-1' }], [serviceId]);
+      await reportConnectedServiceRuntimeAuthFailureToDaemon({ sessionId, classification,
+        notify: async body => {
+          const sent = JSON.parse(JSON.stringify(body)) as { reportId: string; classification: ConnectedServiceRuntimeFailureClassification };
+          await scheduler.beginClassifiedFailure({ sessionId, reportId: sent.reportId, classification: sent.classification });
+          return { ok: true };
+        } });
+      const wait = scheduler.readForSession(sessionId)[0]!;
+      Object.assign(input.metadata.sessionUsageLimitRecoveryV1, { issueFingerprint: wait.attemptId, runtimeAuthRecoveryAttemptId: wait.attemptId });
+      input.rawSession.metadata = JSON.stringify(input.metadata);
+      now = 250;
+      await scheduler.wake({ sessionId, reason: 'timer' });
+      expect(postedModes()).toEqual(goesOn ? ['continuation_if_no_queued_user_input'] : []);
+      expect(scheduler.readForSession(sessionId).some(intent => intent.status === 'resumed_awaiting_proof')).toBe(goesOn);
+    } finally { scheduler.dispose(); }
   });
 
   it('keeps the saved wait until the provider answers when the account check changes after the message was accepted', async () => {
