@@ -8,7 +8,7 @@ import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/ac
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import { sealConnectedAccountCatalogContentV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { connectedAccountCatalogCipherKindV1, sealConnectedAccountCatalogContentV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 
 import { resolveSessionSpawnConnectedServicesDefaultsPayload, agentSupportsSpawnConnectedServicesDefaults } from '@/session/services/spawnConnectedServicesDefaults';
 import { resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
@@ -561,9 +561,9 @@ describe('bootstrapAccountSettingsContext', () => {
   const codexScope = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({
     agentId: 'codex', contributions: readCurrentContributionRegistry(),
   })?.authorizedPurposes.find((scope) => scope.serviceRefs[0]?.localId === 'openai-codex');
-  const sealSettings = (raw: unknown) => sealAccountScopedBlobCiphertext({
+  const sealSettings = (raw: unknown, kind: Parameters<typeof sealAccountScopedBlobCiphertext>[0]['kind'] = 'account_settings') => sealAccountScopedBlobCiphertext({
     writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-    kind: 'account_settings', material: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
+    kind, material: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
     payload: raw, randomBytes: length => new Uint8Array(length).fill(7),
   });
   const resolveOmittedSelection = (credentials: StoredCredentials = createCredentialsStub()) => resolveSessionSpawnConnectedServicesDefaultsPayload({
@@ -592,11 +592,8 @@ describe('bootstrapAccountSettingsContext', () => {
         settingsContent: { t: 'encrypted', c: sealSettings(validQualifiedDefaults()) },
       });
       // HTTP and persistent storage are genuine boundaries; the qualified catalog/default owner and bootstrap are real.
-      const malformed = { connectedServicesAdditionalDefaultAuthByAgentIdV1: { v: 1, bindingsByAgentId: {
-        antigravity: { v: 1, bindingsByServiceId: {
-          'happier.agent.antigravity/antigravity-account': { source: 'connected', selection: 'profile' },
-        } },
-      } } };
+      // Defaults live in their own row since f54f5ef3d46; Settings no longer carries them.
+      const malformed = { key: 'purposes', value: { v: 1, bindings: 'broken' } };
       const mode = encrypted ? 'e2ee' : 'plain';
       const crypto = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
         material: { type: 'legacy', secret: new Uint8Array(32).fill(1) } });
@@ -610,11 +607,13 @@ describe('bootstrapAccountSettingsContext', () => {
             : null,
         } };
         if (path === '/v1/account/entity-rows/connected-accounts/purposes') return {
-          status: 200, data: { status: 'absent' },
+          status: 200, data: { status: 'present', revision: 1, content: encrypted
+            ? { t: 'encrypted', c: sealSettings(malformed, connectedAccountCatalogCipherKindV1('purposes')) } : { t: 'plain', v: malformed } },
         };
         if (path === '/v2/account/settings') return { status: 200, data: {
-          version: 2, content: encrypted ? { t: 'encrypted', c: sealSettings(malformed) } : { t: 'plain', v: malformed },
+          version: 2, content: encrypted ? { t: 'encrypted', c: sealSettings({}) } : { t: 'plain', v: {} },
         } };
+        if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
         throw new Error(`Unexpected defaults Home read: ${path}`);
       });
       const mutate = vi.spyOn(axios, 'post').mockRejectedValue(new Error('Unexpected purpose row activation'));
