@@ -64,7 +64,7 @@ export async function readReviewReviewerIdentitiesV1(reviewInput: ReviewStartInp
     return [key, { displayName: item?.label, agentId }] as const;
   }));
   const [startedNameEntries, sessionIdentityEntries] = await Promise.all([startedNamesRead, sessionIdentitiesRead]);
-  const startedNames = new Map<ReviewReviewerSelectionV1, string | undefined>(startedNameEntries);
+  const startedNames = new Map<unknown, string | undefined>(startedNameEntries);
   const sessionIdentities = new Map(sessionIdentityEntries);
   return reviewReviewerIdentitiesForStartV1(reviewInput, reviewer => startedNames.get(reviewer),
     reviewer => sessionIdentities.get(sessionKey(reviewer.session)), reviewer => startedNames.get(reviewer));

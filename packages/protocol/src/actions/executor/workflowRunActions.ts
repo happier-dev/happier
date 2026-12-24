@@ -31,7 +31,7 @@ import { workflowDefinitionInvocationBlocksV1 } from '../../workflows/workflowV1
 import { AutomationRunPreExecutionFailureV1Schema, isAutomationRunPreExecutionFailureDetailCodeV1, openAutomationRunFailureDetailStoredEnvelopeV1,
   parseAutomationRunFailureDetailStoredEnvelopeV1 } from '../../automations/automationRunFailureDetailStoredContent.js';
 import { createWorkflowRunUsageAccumulatorV1, WORKFLOW_INVOCATION_LIFECYCLES_V1, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, type WorkflowAuthoredInputV1, type WorkflowInvocationLifecycleV1, type WorkflowProgressEnvelopeV1, type WorkflowTargetUnavailableDetailsV1, type WorkflowUsageV1, type WorkflowInvocationRecoveryAvailabilityV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1, classifyWorkflowHoldV1, isWorkflowDraftPublicationLifecycleV1, applyWorkflowInvocationFactV1 } from '../../workflows/workflowProgressV1.js';
-import { WorkflowActionOutputSchemasV1, WorkflowRunWaitSnapshotV1Schema, WorkflowRunListRequestV1Schema, WorkflowRunListResultV1Schema,
+import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRunWaitSnapshotV1Schema, WorkflowRunListRequestV1Schema, WorkflowRunListResultV1Schema,
   WorkflowRunAcceptedContextV1Schema, WorkflowRepositoryRunReviewCustodyV1Schema,
   type WorkflowRepositoryRunReviewCustodyV1, type WorkflowRepositoryTrustSnapshotV1,
   type WorkflowRepositoryDefinitionGetResultV1, type WorkflowRunPrivateMetadataV1, type WorkflowRunAcceptedContextV1 } from '../../workflows/actionsV1.js';
@@ -1532,13 +1532,13 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         const start = { ...args, context: { ...args.context,
           workflowStartProject: requestedTarget ?? { ...accepted.workspaceTarget.project, sessionPlacement: accepted.workspaceTarget.sessionPlacement },
           ...(accepted.origin?.originSessionId ? { defaultSessionId: accepted.origin.originSessionId } : {}),
-        }, input: { ...input, executionTarget: accepted.executionTarget,
+        }, input: WorkflowActionInputSchemasV1['workflow.run.start'].parse({ ...input, executionTarget: accepted.executionTarget,
           source: { ...inlineSource, definition: replayRequest.scope === 'new_commits'
             ? bindReviewWorkflowPreparedScopeV1(changed.definition) : changed.definition },
           inputs: { ...changed.inputs, [WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1]: startInputs[WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1]! },
           ...(accepted.metadata ? { metadata: accepted.metadata } : {}),
           ...(accepted.roleOverrides ? { roleOverrides: accepted.roleOverrides } : {}),
-        } };
+        }) };
         return await (approvalOnly ? prepareStart(start, ingressContext, combined, true, approvalPresentationDeps!)
           : prepareStart(start, ingressContext, combined));
       }

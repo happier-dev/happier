@@ -14,7 +14,7 @@ import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '../../../automatio
 import { utf8ByteLength } from '../../../bugs/reports/utf8.js';
 import { RpcError } from '../../../rpc/errors.js';
 import { invokeHostReviewedChildV1 } from '../deploymentRoleChild.js';
-import type { JsonObject } from '../../../json/strictJsonValue.js';
+import { StrictJsonValueSchema, type JsonObject } from '../../../json/strictJsonValue.js';
 import { createActionExecuteFailureError } from '../../actionExecutionResult.js';
 import { WorkspaceRefV1Schema } from '../../../workspaces/workspaceRefV1.js';
 import { resolveSessionProjectKeyV1 } from '../../../workspaces/workspaceRefResolutionV1.js';
@@ -232,7 +232,7 @@ export async function dispatchReviewRoundAction(inv: RoundActionInvocation): Pro
         ...(input.reviewers ? { reviewers: input.reviewers } : {}) } },
     };
     return await invokeHostReviewedChildV1({
-      parent: { actionId: inv.actionId, input }, context: inv.ctx,
+      parent: { actionId: inv.actionId, input: StrictJsonValueSchema.parse(input) as JsonObject }, context: inv.ctx,
       // Prepared Workflow values are JSON; the existing issuer owns normalization.
       child: { action: 'workflow.run.start', role: 'workflow.run.start', input: workflowInput as JsonObject },
       execute: (childInput, context, childId) => inv.executeHostChild(childId, childInput, context),
