@@ -242,7 +242,10 @@ serve() { # checkout-id folder wait places command...
   # The run's own folder: hard links, and real copies of what a build may write again in place. The sources come
   # last, so that they win over an installed file of the same name.
   if cp --version >/dev/null 2>&1; then link='cp -alf'; else link='cp -Rpc'; fi
-  run=$base/runs/$place; discard "$run"; $link "$installed/files" "$run" || exit 1
+  run=$base/runs/$place; discard "$run"
+  # Copying would otherwise go into the folder that is still there.
+  if [ -e "$run" ]; then say "could not remove $run on $(hostname); remove it there by hand"; exit 75; fi
+  $link "$installed/files" "$run" || exit 1
   (cd "$installed/files" && find . -name node_modules -prune -o -path ./apps/cli/tools -prune -o -type f -print | tar -cf - -T -) | tar -C "$run" -xf -
   $link "$mirror/src/." "$run/" || exit 1
   grep -iE 'generated|(^|/)package\.json$' "$mirror/names" | tar -C "$mirror/src" -cf - -T - | tar -C "$run" -xf -

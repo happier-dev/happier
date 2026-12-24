@@ -137,3 +137,15 @@ test('the bytes that arrive on a worker are those of the last edit', { skip }, t
   rmSync(join(repo, 'gone.txt')); link('two.txt');
   assert.deepEqual(seen(), ['same-second.txt two', 'set-back.txt two', 'older.txt two', 'gone.txt missing', 'link two.txt 2']);
 });
+
+test('a run stops when the folder of an earlier one cannot be removed', { skip: skip || (process.getuid() === 0 && 'root may remove everything') }, t => {
+  const { run, worker } = checkout(t);
+  const runs = join(worker, '.happier-stack/run/runs');
+  mkdirSync(join(runs, '1/old'), { recursive: true });
+  chmodSync(runs, 0o555);
+  const result = run('--target=w', '--', 'echo', 'started');
+  chmodSync(runs, 0o755);
+  assert.equal(result.status, 75, result.stderr);
+  assert.equal(result.stdout, '');
+  assert.match(result.stderr, /could not remove \S+\/runs\/1 on /);
+});
