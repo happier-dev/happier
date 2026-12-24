@@ -150,9 +150,10 @@ function notificationDedupeKey(event: ActivityNotificationEvent, accountId?: str
     ].join('\0');
   }
   if (event.topic === 'connected_service_credential_health') {
+    // One fact about one account, whichever Session it is first seen in.
     return [
       event.topic,
-      event.sessionId,
+      accountId ?? '',
       event.serviceId,
       event.profileId,
       event.status,

@@ -3108,6 +3108,60 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     expect(JSON.stringify(onCredentialHealthNotification.mock.calls)).not.toContain('secret-refresh-token');
   });
 
+  it('tells the person once when a renewed sign-in cannot be handed to a running Session', async () => {
+    const { ConnectedServiceMaterializationBlockedError } = await import('../materialize/materializeConnectedServicesForSpawn');
+    const onCredentialHealthNotification = vi.fn(async () => {});
+    const { coordinator, api } = createNeedsReauthRefreshHarness({ expiresAt: 1_030_000, onCredentialHealthNotification });
+    // The Home keeps what is written, so a later step reads the refusal an earlier one stored.
+    vi.mocked(api.updateConnectedServiceCredentialHealth).mockImplementation(async ({ health }) => {
+      qualifiedCredentialBoundaryHealth.set(api, health);
+    });
+    materializeConnectedServicesForSpawnOverride.mockImplementation(() => async () => {
+      throw new ConnectedServiceMaterializationBlockedError([{ code: 'synthetic_blocked', providerId: 'codex', severity: 'blocking',
+        serviceId: 'openai-codex', reason: 'missing_refresh_token', credentialRefreshFailure: { category: 'missing_refresh_token' } }]);
+    });
+    for (const [pid, sessionId] of [[124, undefined], [125, 'happy-session-1']] as const) coordinator.registerSpawnTarget({
+      pid, agentId: 'codex', materializationKey: `materialization-${pid}`, ...(sessionId ? { sessionId } : {}),
+      connectedServicesBindingsRaw: { v: 1, bindingsByServiceId: { 'openai-codex': { source: 'connected', profileId: 'work' } } },
+    });
+
+    await expect(coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure({
+      serviceId: 'openai-codex', profileId: 'work', sessionId: 'happy-session-1',
+    })).resolves.toMatchObject({ status: 'refresh_failed' });
+
+    expect(qualifiedCredentialBoundaryHealth.get(api)).toMatchObject({ status: 'needs_reauth' });
+    // The real Session comes first: it is the one the notification opens.
+    expect(onCredentialHealthNotification).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      healthStatus: 'reconnect_required',
+      diagnostic: expect.objectContaining({ profileId: 'work', category: 'missing_refresh_token', providerErrorCode: 'synthetic_blocked' }),
+      affectedTargets: [expect.objectContaining({ sessionId: 'happy-session-1' }), expect.objectContaining({ pid: 124 })],
+    }));
+  });
+
+  it('tells the person once while the same refresh failure repeats', async () => {
+    const onCredentialHealthNotification = vi.fn(async () => {});
+    const { coordinator, api, fetchMock } = createNeedsReauthRefreshHarness({ expiresAt: 1_030_000, onCredentialHealthNotification });
+    fetchMock.mockImplementation(async () => ({
+      ok: false, status: 503, statusText: 'Unavailable', text: async () => '{}',
+    }));
+    const fail = () => coordinator.refreshConnectedServiceCredentialForQuota({ serviceId: 'openai-codex', profileId: 'work', force: true });
+
+    await fail();
+    expect(onCredentialHealthNotification).toHaveBeenCalledOnce();
+    const written = vi.mocked(api.updateConnectedServiceCredentialHealth).mock.lastCall?.[0].health;
+    expect(written).toMatchObject({ status: 'refresh_failed_retryable' });
+
+    qualifiedCredentialBoundaryHealth.set(api, written!);
+    const attempts = fetchMock.mock.calls.length;
+    await fail();
+    expect(fetchMock.mock.calls.length).toBeGreaterThan(attempts);
+    expect(onCredentialHealthNotification).toHaveBeenCalledOnce();
+
+    qualifiedCredentialBoundaryHealth.set(api, { v: 1, status: 'connected', reconnectRequired: false });
+    await fail();
+    expect(onCredentialHealthNotification).toHaveBeenCalledTimes(2);
+  });
+
   it('revision-guards final rejected refresh health against a superseding credential', async () => {
     installGlobalFetchMock(vi.fn(async () => ({
       ok: false,

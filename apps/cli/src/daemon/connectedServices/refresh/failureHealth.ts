@@ -5,7 +5,7 @@ import { boundConnectedServiceMaterializationDiagnosticValue } from '../diagnost
 import type { ConnectedServicesMaterializationDiagnostic } from '../materialization/materializer';
 import { sanitizeConnectedServiceDiagnosticError } from '../runtimeAuth/sanitizeConnectedServiceDiagnosticString';
 import type { ConnectedServiceRefreshFailureCategory, QualifiedConnectedAccountRefreshRuntime } from './ConnectedServiceRefreshCoordinator';
-import { notifyQualifiedHealthSettled, recordCredentialHealthWrite } from './qualifiedHealthSettlement';
+import { isNewCredentialHealthFailure, notifyQualifiedHealthSettled, recordCredentialHealthWrite } from './qualifiedHealthSettlement';
 import type { BoundProfile } from './tick';
 
 export function isReauthRequiredFailure(category: ConnectedServiceRefreshFailureCategory): boolean {
@@ -51,6 +51,7 @@ export function classifyConnectedServiceMaterializationDiagnosticForCredentialRe
  * grant; every other blocking reason keeps its true category as a non-latching
  * `refresh_failed_retryable` status. Reused by the coordinator's rematerialize path AND the spawn
  * preflight path (`resolveConnectedServiceAuthForSpawn`) so no caller can fabricate an auth latch.
+ * Returns whether it stored a failure that was not stored before.
  */
 export async function persistConnectedServiceCredentialHealthForMaterializationFailure(input: Readonly<{
   signal?: AbortSignal;
@@ -69,8 +70,8 @@ export async function persistConnectedServiceCredentialHealthForMaterializationF
   mutateCredentialHealth?: QualifiedConnectedAccountRefreshRuntime['mutateCredentialHealth'];
   onReauthRequired?: QualifiedConnectedAccountRefreshRuntime['onReauthRequired'];
   onCredentialHealthChanged?: QualifiedConnectedAccountRefreshRuntime['onCredentialHealthChanged'];
-}>): Promise<void> {
-  if (!input.qualifiedCredential) return;
+}>): Promise<boolean> {
+  if (!input.qualifiedCredential) return false;
 
   const classification = classifyConnectedServiceMaterializationDiagnosticForCredentialRefresh(input.diagnostic);
   const health = {
@@ -99,6 +100,7 @@ export async function persistConnectedServiceCredentialHealthForMaterializationF
     }
     notifyQualifiedHealthSettled({ account: basis.ref, credentialRevision: basis.expectedCredentialRevision,
       previousHealth, previousStatus, previousReason, health }, { onReauthRequired: input.onReauthRequired, onCredentialHealthChanged: input.onCredentialHealthChanged });
+    return isNewCredentialHealthFailure({ previousHealth, previousStatus, previousReason, health });
   } catch (error) {
     input.signal?.throwIfAborted();
     logger.warn('[DAEMON RUN] Failed to update connected-service credential health after materialization failure', {
@@ -109,6 +111,7 @@ export async function persistConnectedServiceCredentialHealthForMaterializationF
         redactedValues: [input.binding.profileId],
       }),
     });
+    return false;
   }
 }
 

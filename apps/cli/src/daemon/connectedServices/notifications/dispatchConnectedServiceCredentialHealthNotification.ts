@@ -9,7 +9,6 @@ import {
   loadConnectedServiceNotificationProfilesById,
   resolveConnectedServiceNotificationDisplayName,
   resolveConnectedServiceNotificationProfileLabel,
-  type ConnectedServiceNotificationProfileSummary,
   type ConnectedServiceNotificationAccountReader,
 } from './connectedServiceNotificationLabels';
 
@@ -31,7 +30,6 @@ export async function dispatchConnectedServiceCredentialHealthNotificationAsync(
   settingsSecretsReadKeys?: ReadonlyArray<Uint8Array | null | undefined>;
   expoPushSender?: ExpoPushActivityNotificationSender | null;
   listQualifiedConnectedAccounts: ConnectedServiceNotificationAccountReader;
-  loadProfilesById?: () => Promise<ReadonlyMap<string, ConnectedServiceNotificationProfileSummary>>;
   source: ConnectedServiceCredentialHealthNotificationSource;
   nowMs?: () => number;
   dedupeWindowMs?: number;
@@ -59,12 +57,12 @@ export async function dispatchConnectedServiceCredentialHealthNotificationAsync(
     expoPushSender: params.expoPushSender,
     event,
     prepareEventContent: async () => {
-      const profilesById = await (params.loadProfilesById?.() ?? loadConnectedServiceNotificationProfilesById({
+      const profilesById = await loadConnectedServiceNotificationProfilesById({
         signal: params.signal,
         serviceId: params.source.serviceId,
         profileIds: [params.source.profileId],
         listQualifiedConnectedAccounts: params.listQualifiedConnectedAccounts,
-      }));
+      });
       return { ...event, profileLabel: resolveConnectedServiceNotificationProfileLabel(
         profilesById, params.source.profileId, serviceDisplayName ?? 'Provider',
       ) };
@@ -74,20 +72,20 @@ export async function dispatchConnectedServiceCredentialHealthNotificationAsync(
   });
 }
 
-export async function dispatchConnectedServiceCredentialHealthNotificationsAsync(params: Readonly<
-  Omit<Parameters<typeof dispatchConnectedServiceCredentialHealthNotificationAsync>[0], 'source' | 'loadProfilesById'> & {
+/**
+ * One notification for the account, however many Sessions use it. It names the Session only when that is the
+ * only one; otherwise the account leads and the tap opens the first of them.
+ */
+export async function dispatchConnectedServiceCredentialHealthNotificationForTargetsAsync(params: Readonly<
+  Omit<Parameters<typeof dispatchConnectedServiceCredentialHealthNotificationAsync>[0], 'source'> & {
     source: Omit<ConnectedServiceCredentialHealthNotificationSource, 'sessionId' | 'sessionTitle'>;
     targets: readonly Readonly<{ sessionId: string; sessionTitle?: string | null }>[];
   }
 >): Promise<void> {
-  let profilesRead: Promise<ReadonlyMap<string, ConnectedServiceNotificationProfileSummary>> | undefined;
-  const loadProfilesById = () => profilesRead ??= loadConnectedServiceNotificationProfilesById({
-    serviceId: params.source.serviceId,
-    profileIds: [params.source.profileId],
-    signal: params.signal,
-    listQualifiedConnectedAccounts: params.listQualifiedConnectedAccounts,
+  const target = params.targets[0];
+  if (!target) return;
+  await dispatchConnectedServiceCredentialHealthNotificationAsync({
+    ...params,
+    source: { ...params.source, sessionId: target.sessionId, sessionTitle: params.targets.length === 1 ? target.sessionTitle : null },
   });
-  await Promise.all(params.targets.map((target) => dispatchConnectedServiceCredentialHealthNotificationAsync({
-    ...params, source: { ...params.source, ...target }, loadProfilesById,
-  })));
 }

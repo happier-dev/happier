@@ -2005,5 +2005,19 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
       affectedTargets: [901, 902].map((pid) => ({ pid, agentId: null, sessionId: `novel-health-${pid}` })),
     }));
     expect(JSON.stringify(onCredentialHealthNotification.mock.calls)).not.toContain('private-provider-message');
+
+    // The same refusal again tells the person nothing new; a refusal after a reconnect does.
+    const refuse = () => coordinator.applyQualifiedConnectedAccountConfigurationConsequence({
+      account: novelAccount, authenticationModeId: 'manual', configurationScope: 'service', behavior: 'refresh',
+      runtimeConfigurationRevision: 'configuration-2',
+    });
+    storedHealth = { v: 1, status: 'needs_reauth', reconnectRequired: true, lastRefreshFailureKind: 'unknown' };
+    mutateCredentialHealth.mockClear();
+    await refuse();
+    expect(mutateCredentialHealth).toHaveBeenCalled();
+    expect(onCredentialHealthNotification).toHaveBeenCalledOnce();
+    storedHealth = { v: 1, status: 'connected', reconnectRequired: false };
+    await refuse();
+    expect(onCredentialHealthNotification).toHaveBeenCalledTimes(2);
   });
 });

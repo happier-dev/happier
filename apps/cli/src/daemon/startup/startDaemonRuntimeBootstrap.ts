@@ -59,7 +59,7 @@ import type {
 } from '../connectedServices/qualifiedConnectedAccountV4Support';
 import { startConnectedServiceRefreshLoop } from '../connectedServices/refresh/startConnectedServiceRefreshLoop';
 import { createConnectedServiceQuotaLoopCoordinator, createConnectedServiceRefreshLoopCoordinator } from './connectedServiceLoopCoordinators';
-import { dispatchConnectedServiceCredentialHealthNotificationsAsync } from '../connectedServices/notifications/dispatchConnectedServiceCredentialHealthNotification';
+import { dispatchConnectedServiceCredentialHealthNotificationForTargetsAsync } from '../connectedServices/notifications/dispatchConnectedServiceCredentialHealthNotification';
 import { dispatchConnectedServiceAutomaticQuotaResetNotificationAsync, dispatchConnectedServiceQuotaLifecycleNotificationAsync } from '../connectedServices/notifications/dispatchConnectedServiceQuotaLifecycleNotification';
 import {
   ConnectedServiceQuotasCoordinator,
@@ -667,7 +667,7 @@ export async function startDaemonConnectedServiceRuntime(
             sessionId: `connected-service:${diagnostic.serviceId}:${diagnostic.profileId}`,
             tracked: null,
           }];
-        await dispatchConnectedServiceCredentialHealthNotificationsAsync({
+        await dispatchConnectedServiceCredentialHealthNotificationForTargetsAsync({
             signal,
             settings: settingsSnapshot?.settings ?? null,
             secretSources: params.secretSources,

@@ -6,7 +6,7 @@ import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSna
 
 import { ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore } from '../accountGroups/quotas/ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore';
 import { dispatchConnectedServiceAccountSwitchNotificationAsync } from './dispatchConnectedServiceAccountSwitchNotification';
-import { dispatchConnectedServiceCredentialHealthNotificationAsync, dispatchConnectedServiceCredentialHealthNotificationsAsync } from './dispatchConnectedServiceCredentialHealthNotification';
+import { dispatchConnectedServiceCredentialHealthNotificationAsync, dispatchConnectedServiceCredentialHealthNotificationForTargetsAsync } from './dispatchConnectedServiceCredentialHealthNotification';
 import { commitConnectedServiceAccountSwitchSessionEvent } from '../runtimeAuth/commitConnectedServiceAccountSwitchSessionEvent';
 import { type ConnectedServiceNotificationAccountReader, type ConnectedServiceNotificationProfileSummary } from './connectedServiceNotificationLabels';
 
@@ -214,23 +214,36 @@ describe('dispatchConnectedServiceAccountSwitchNotificationAsync', () => {
             expect.objectContaining({ fromProfileLabel: 'Research', toProfileLabel: 'personal@example.test' }), expect.anything());
     });
 
-    it('hydrates a foreign health target once for recipient fanout', async () => {
+    it('tells the person once about an account several Sessions share', async () => {
         const sendToAllDevicesAsync = vi.fn(async () => true);
         const listQualifiedConnectedAccounts = vi.fn(async () => ({ accounts: [
             { ref: { service: { pluginId: 'acme.custom', localId: 'service' }, accountId: 'affected' }, displayName: 'Research' },
         ] }));
-        await dispatchConnectedServiceCredentialHealthNotificationsAsync({
+        await dispatchConnectedServiceCredentialHealthNotificationForTargetsAsync({
             settings, expoPushSender: { sendToAllDevicesAsync }, listQualifiedConnectedAccounts,
-            targets: ['health-foreign-one', 'health-foreign-two'].map(sessionId => ({ sessionId })),
+            targets: ['health-foreign-one', 'health-foreign-two'].map(sessionId => ({ sessionId, sessionTitle: `Title of ${sessionId}` })),
             source: { serviceId: 'acme.custom/service', profileId: 'affected', status: 'reconnect_required' },
             dedupeWindowMs: 0,
         });
-        expect(sendToAllDevicesAsync).toHaveBeenCalledTimes(2);
+        expect(sendToAllDevicesAsync).toHaveBeenCalledTimes(1);
         expect(listQualifiedConnectedAccounts).toHaveBeenCalledExactlyOnceWith({ accounts: [
             { service: { pluginId: 'acme.custom', localId: 'service' }, accountId: 'affected' },
         ] });
-        expect(sendToAllDevicesAsync).toHaveBeenCalledWith(expect.any(String), expect.any(String),
-            expect.objectContaining({ serviceId: 'acme.custom/service', profileLabel: 'Research' }), expect.anything());
+        // The account leads, not one of its Sessions; the tap still opens a Session that shows it.
+        expect(sendToAllDevicesAsync).toHaveBeenCalledWith(expect.not.stringContaining('Title of'), expect.any(String),
+            expect.objectContaining({ sessionId: 'health-foreign-one', serviceId: 'acme.custom/service', profileLabel: 'Research' }), expect.anything());
+    });
+
+    it('names the Session when it is the only one on the account', async () => {
+        const sendToAllDevicesAsync = vi.fn(async () => true);
+        await dispatchConnectedServiceCredentialHealthNotificationForTargetsAsync({
+            settings, expoPushSender: { sendToAllDevicesAsync }, listQualifiedConnectedAccounts: createAccountReader([]),
+            targets: [{ sessionId: 'health-single', sessionTitle: 'Fix the parser' }],
+            source: { serviceId: 'acme.custom/service', profileId: 'affected', status: 'reconnect_required' },
+            dedupeWindowMs: 0,
+        });
+        expect(sendToAllDevicesAsync).toHaveBeenCalledExactlyOnceWith('Fix the parser', expect.any(String),
+            expect.objectContaining({ sessionId: 'health-single' }), expect.anything());
     });
 
     it('does not read account summaries when health delivery has no enabled channel', async () => {
@@ -240,7 +253,7 @@ describe('dispatchConnectedServiceAccountSwitchNotificationAsync', () => {
             } });
         const listQualifiedConnectedAccounts = createAccountReader([{ profileId: 'affected', displayName: 'Research' }]);
         const sendToAllDevicesAsync = vi.fn(async () => true);
-        await dispatchConnectedServiceCredentialHealthNotificationsAsync({
+        await dispatchConnectedServiceCredentialHealthNotificationForTargetsAsync({
             settings, listQualifiedConnectedAccounts, expoPushSender: { sendToAllDevicesAsync },
             targets: [{ sessionId: 'disabled-health-one' }, { sessionId: 'disabled-health-two' }],
             source: { serviceId: 'acme.custom/service', profileId: 'affected', status: 'reconnect_required' },
@@ -257,15 +270,15 @@ describe('dispatchConnectedServiceAccountSwitchNotificationAsync', () => {
             source: { serviceId: 'acme.custom/service', profileId: 'affected', status: 'reconnect_required' as const },
             nowMs: () => 1000,
         };
-        await dispatchConnectedServiceCredentialHealthNotificationsAsync(request);
-        await dispatchConnectedServiceCredentialHealthNotificationsAsync(request);
+        await dispatchConnectedServiceCredentialHealthNotificationForTargetsAsync(request);
+        await dispatchConnectedServiceCredentialHealthNotificationForTargetsAsync({ ...request, targets: [{ sessionId: 'duplicate-health-other' }] });
         expect(sendToAllDevicesAsync).toHaveBeenCalledTimes(1);
         expect(listQualifiedConnectedAccounts).toHaveBeenCalledTimes(1);
     });
 
     it('does not read account summaries for health delivery without recipients', async () => {
         const listQualifiedConnectedAccounts = createAccountReader([{ profileId: 'affected', displayName: 'Research' }]);
-        await dispatchConnectedServiceCredentialHealthNotificationsAsync({
+        await dispatchConnectedServiceCredentialHealthNotificationForTargetsAsync({
             settings, listQualifiedConnectedAccounts, targets: [],
             source: { serviceId: 'acme.custom/service', profileId: 'affected', status: 'reconnect_required' },
         });

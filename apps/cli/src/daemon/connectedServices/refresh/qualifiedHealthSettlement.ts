@@ -8,6 +8,19 @@ import { sanitizeConnectedServiceDiagnosticError } from '../runtimeAuth/sanitize
 
 export type ConnectedServiceCredentialHealthTransition = Omit<ConnectedServiceCredentialHealthEventV1, 'serverId' | 'machineId'>;
 
+/** A refusal is news when its status or reason differs from the stored one. Reconnecting clears what is stored. */
+export function isNewCredentialHealthFailure(input: Readonly<{
+    previousHealth: ConnectedServiceCredentialHealthV1 | null | undefined;
+    previousStatus?: ConnectedServiceCredentialHealthV1['status'];
+    previousReason?: ConnectedServiceCredentialHealthV1['lastRefreshFailureKind'];
+    health: ConnectedServiceCredentialHealthV1;
+}>): boolean {
+    const { status } = input.health;
+    return (status === 'needs_reauth' || status === 'refresh_failed_retryable')
+        && ((input.previousHealth?.status ?? input.previousStatus) !== status
+            || (input.previousHealth?.lastRefreshFailureKind ?? input.previousReason ?? null) !== (input.health.lastRefreshFailureKind ?? null));
+}
+
 export function notifyQualifiedHealthSettled(input: Readonly<{
     account: QualifiedConnectedAccountRef;
     credentialRevision: ConnectedServiceCredentialRevisionV1;
@@ -17,13 +30,9 @@ export function notifyQualifiedHealthSettled(input: Readonly<{
     health: ConnectedServiceCredentialHealthV1;
 }>, runtime: Pick<QualifiedConnectedAccountRefreshRuntime, 'onReauthRequired' | 'onCredentialHealthChanged'>): void {
     const status = input.health.status;
-    const previousStatus = input.previousHealth?.status ?? input.previousStatus;
-    const reason = input.health.lastRefreshFailureKind ?? null;
-    const previousReason = input.previousHealth?.lastRefreshFailureKind ?? input.previousReason ?? null;
-    if ((status === 'needs_reauth' || status === 'refresh_failed_retryable')
-        && (previousStatus !== status || previousReason !== reason)) {
+    if ((status === 'needs_reauth' || status === 'refresh_failed_retryable') && isNewCredentialHealthFailure(input)) {
         runtime.onCredentialHealthChanged?.({ kind: 'credential_health', account: input.account,
-            status, reason,
+            status, reason: input.health.lastRefreshFailureKind ?? null,
             occurredAt: input.health.lastRefreshFailureAt ?? input.health.lastRuntimeAuthFailureAt ?? Date.now() });
     }
     if (input.health.status !== 'needs_reauth'

@@ -103,7 +103,7 @@ import {
 } from '../diagnostics/buildConnectedServiceDiagnosticSpawnErrorResult';
 
 import { bindingKey, qualifiedAccountKey, runConnectedServiceRefreshTick, type BoundProfile } from './tick';
-import { notifyQualifiedHealthSettled, recordCredentialHealthWrite, settleQualifiedHealth, type QualifiedHealthSettlementInput } from './qualifiedHealthSettlement';
+import { isNewCredentialHealthFailure, notifyQualifiedHealthSettled, recordCredentialHealthWrite, settleQualifiedHealth, type QualifiedHealthSettlementInput } from './qualifiedHealthSettlement';
 import type { ConnectedAccountReauthEvent } from '../accountGroups/switching/reauthPools';
 import { classifyConnectedServiceMaterializationDiagnosticForCredentialRefresh, isReauthRequiredFailure,
   persistConnectedServiceCredentialHealthForMaterializationFailure } from './failureHealth';
@@ -2717,6 +2717,9 @@ export class ConnectedServiceRefreshCoordinator {
         'Qualified Connected Account health settlement basis is no longer current',
       );
     }
+    const previousHealth = input.notificationPreviousHealth === undefined
+      ? input.basis.credentialHealth ?? null
+      : input.notificationPreviousHealth;
     let credentialRevision: ConnectedServiceCredentialRevisionV1 | undefined;
     try {
       credentialRevision = await settleQualifiedHealth(input, { runtime, token: this.params.credentials.token }, signal);
@@ -2727,9 +2730,7 @@ export class ConnectedServiceRefreshCoordinator {
           credentialRevision: input.basis.credentialRevision,
           configurationRevision: input.basis.credentialConfigurationRevision,
           health: input.health,
-          previousHealth: input.notificationPreviousHealth === undefined
-            ? input.basis.credentialHealth ?? null
-            : input.notificationPreviousHealth,
+          previousHealth,
         });
       }
       throw error;
@@ -2742,8 +2743,7 @@ export class ConnectedServiceRefreshCoordinator {
         this.scheduledHealthProbeAtByKey.set(key, { ...scheduled, credentialRevision });
       }
     }
-    if (input.healthWritePath !== 'status'
-      && (input.health.status === 'needs_reauth' || input.health.status === 'refresh_failed_retryable')) {
+    if (input.healthWritePath !== 'status' && isNewCredentialHealthFailure({ previousHealth, health: input.health })) {
       await this.notifyCredentialHealth({
         serviceId: buildQualifiedPluginContributionKey(input.account.service),
         profileId: input.account.accountId,
@@ -3222,8 +3222,7 @@ export class ConnectedServiceRefreshCoordinator {
     ) {
       this.armCredentialHealthReprobeBackoff(binding);
     }
-    const healthSettled = await this.persistCredentialHealthForRefreshResult(finalizedResult, signal);
-    if (healthSettled) {
+    if (await this.persistCredentialHealthForRefreshResult(finalizedResult, signal)) {
       await this.notifyCredentialHealthForRefreshResult(finalizedResult, signal);
     }
     return finalizedResult;
@@ -3280,6 +3279,7 @@ export class ConnectedServiceRefreshCoordinator {
     };
   }
 
+  /** Whether the stored health now holds a refusal the person has not been told about. */
   private async persistCredentialHealthForRefreshResult(
     result: ConnectedServiceCredentialRefreshResult, signal?: AbortSignal,
   ): Promise<boolean> {
@@ -3324,7 +3324,7 @@ export class ConnectedServiceRefreshCoordinator {
       }
       notifyQualifiedHealthSettled({ account: basis.ref, credentialRevision: basis.expectedCredentialRevision,
         previousHealth, health }, runtime);
-      return true;
+      return isNewCredentialHealthFailure({ previousHealth, health });
     } catch (error) {
       signal?.throwIfAborted();
       logger.warn('[DAEMON RUN] Failed to update connected-service credential health after refresh', {
@@ -3681,7 +3681,7 @@ export class ConnectedServiceRefreshCoordinator {
     signal?.throwIfAborted();
     const basis = await this.readQualifiedCredentialHealthBasis(binding, expectedCredentialRevision, signal);
     if (!basis) return;
-    await persistConnectedServiceCredentialHealthForMaterializationFailure({ ...(signal ? { signal } : {}),
+    const stored = await persistConnectedServiceCredentialHealthForMaterializationFailure({ ...(signal ? { signal } : {}),
       binding,
       diagnostic,
       now: this.params.now(),
@@ -3690,6 +3690,11 @@ export class ConnectedServiceRefreshCoordinator {
       onReauthRequired: this.params.qualifiedConnectedAccountRuntime?.onReauthRequired,
       onCredentialHealthChanged: this.params.qualifiedConnectedAccountRuntime?.onCredentialHealthChanged,
     });
+    if (!stored) return;
+    // The write that stores the failure tells; the refresh result that follows finds it stored and stays silent.
+    const failure = classifyConnectedServiceMaterializationDiagnosticForCredentialRefresh(diagnostic);
+    await this.notifyCredentialHealth({ ...binding, status: 'refresh_failed', ...failure },
+      isReauthRequiredFailure(failure.category) ? 'reconnect_required' : 'refresh_failed_retryable', signal);
   }
 
   private async readQualifiedCredentialHealthBasis(binding: BoundProfile, expectedCredentialRevision?: ConnectedServiceCredentialRevisionV1, signal?: AbortSignal) {
@@ -3809,7 +3814,9 @@ export class ConnectedServiceRefreshCoordinator {
     binding: Readonly<{ serviceId: string; profileId: string }>,
   ): ReadonlyArray<ConnectedServiceCredentialHealthNotificationTarget> {
     const serviceId = readBuiltInLegacyConnectedAccountServiceKeyIngress(binding.serviceId) ?? binding.serviceId;
-    return this.runtimeRegistry.listTargets().flatMap((target) => {
+    // A real Session comes first: the notification opens the first target.
+    const targets = this.runtimeRegistry.listTargets();
+    return [...targets.filter(target => target.sessionId), ...targets.filter(target => !target.sessionId)].flatMap((target) => {
       const sessionId = target.sessionId ?? target.materializationKey;
       if (!sessionId || !target.boundProfiles.some((candidate) =>
         candidate.serviceId === serviceId && candidate.profileId === binding.profileId,
