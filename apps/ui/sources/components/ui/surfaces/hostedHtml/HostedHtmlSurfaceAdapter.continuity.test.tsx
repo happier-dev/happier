@@ -241,6 +241,53 @@ it('materializes one caller document, retains it across equal inputs, and replac
     expect(materializationCount()).toBe(2);
 });
 
+it('gives a page that changed while it is open the same host environment as the first one', async () => {
+    const runtime: CallerHostedHtmlRuntime = {
+        serverIdentityId: 'home-a', accountId: 'account-a', accountEncryptionMode: 'plain', hostOrigin: 'https://app.example.com',
+        admittedHostMethods: [],
+        createRequestController: () => ({ handleRequest: async () => null, dispose: () => undefined }),
+        lifetime: { isCurrent: () => true, onRetire: () => ({ dispose: () => undefined }) },
+    };
+    const render = (body: string) => <HostedHtmlSurfaceAdapter title="checklist" recordRevision={body} approvalSubject="checklist"
+        source={artifactHtmlBundleFromBodyV1(body)} target={{ kind: 'app' }} runtime={runtime} testID="changing-html" />;
+    const posted: Array<{ kind?: string }> = [];
+    // The engine attaches its delivery once and again only when it is lent another owner.
+    let attached: unknown;
+    let detach: (() => void) | undefined;
+    const openGuest = async (body: string) => {
+        await vi.waitFor(async () => {
+            await act(async () => { await Promise.resolve(); });
+            expect(observations.frames.at(-1)?.html).toContain(body);
+        });
+        const frame = observations.frames.at(-1)!;
+        const encoded = String(frame.html).match(/Object\.freeze\((\{.*?\})\),writable:false/)?.[1];
+        if (!encoded) throw new Error('expected_inline_frame_bootstrap');
+        const { identity } = JSON.parse(encoded) as { identity: { instanceId: string; mountNonce: string } };
+        const transport = frame.webMessageBridge as Readonly<{
+            attachHostMessages: (send: (message: unknown) => void) => (() => void);
+            onMessage: (event: MessageEvent, receipt: { consumeTransientActivation(): boolean }) => unknown;
+        }>;
+        if (attached !== transport.attachHostMessages) {
+            detach?.();
+            attached = transport.attachHostMessages;
+            detach = transport.attachHostMessages((message) => posted.push(message as never));
+        }
+        posted.length = 0;
+        await act(async () => {
+            await transport.onMessage({ data: { version: 1, identity, sequence: 1, kind: 'ready', payload: { ready: true } }, origin: 'null' } as MessageEvent,
+                { consumeTransientActivation: () => false });
+        });
+        return posted.map((message) => message.kind);
+    };
+    const screen = await renderScreen(render('<main>before</main>'));
+    await waitForCallerFrame();
+    const first = await openGuest('<main>before</main>');
+    expect(first.length).toBeGreaterThan(0);
+    await screen.update(render('<main>after</main>'));
+    expect(await openGuest('<main>after</main>')).toEqual(first);
+    detach?.();
+});
+
 it('delivers the existing intrinsic height to a replacement presenter without reloading its frame', async () => {
     const runtime: CallerHostedHtmlRuntime = {
         serverIdentityId: 'home-a', accountId: 'account-a', accountEncryptionMode: 'plain', hostOrigin: 'https://app.example.com',

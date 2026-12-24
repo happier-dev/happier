@@ -155,10 +155,9 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
     const bridgeRef = React.useRef<ReturnType<typeof createCallerHostedHtmlHostApiBridgeHandler> | null>(null);
     const lifecycle = useHostedFrameLifecycle({
         lifetimeKey: logicalMountKey,
-        onRetireAttempt: () => {
-            frameSink.current = null;
-            bridgeRef.current?.dispose();
-        },
+        // The engine alone lends and takes back `frameSink`: it has already lent it to the
+        // replacement document when the previous attempt retires.
+        onRetireAttempt: () => { bridgeRef.current?.dispose(); },
     });
     const mount = useUiSurfaceRendererMount({
         lifetime: props.runtime.lifetime,
