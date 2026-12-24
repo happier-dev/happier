@@ -5265,8 +5265,9 @@ function isOwnArtifactHttpPurpose(verified: VerifiedSignedChildRequest, proof: E
     // daemon executes the create it admitted.
     if (ownCreate) return isOrdinaryArtifactCreateHttpPurpose(proof);
     if (isTargetRestrictedTokenBinding(binding)) return refuseScopedTokenGrant(proof, 'target_not_granted');
-    // A read spends only its own Artifact transport; the credential ceiling below the purpose and the
-    // Artifact routes keep the token's grant and the requester's per-record access.
+    // A read spends only its own Artifact transport and needs no grant of its own: a token that may run
+    // only this one plugin Action still lets the plugin read the requester's documents. The caller gets
+    // only that Action's answer, the Artifact routes keep per-record access, and a write needs its own grant.
     if (read) return read(proof);
     const admission = evaluateApiTokenGrantV1({ grant: binding.grant, actionId: effectActionId });
     if (!admission.ok) return refuseScopedTokenGrant(proof, admission.reason);

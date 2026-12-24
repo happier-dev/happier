@@ -697,7 +697,9 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       const destination = body && typeof body === 'object' && Reflect.get(body, 'workspaceSyncSourceRouting')
         && path.includes('/machine/') ? { machineId: ref.machineId, installationId: sourceInstallation.installationId,
           installationPublicKey: sourceInstallation.publicKey } : undefined;
-      return { status: 200, data: { v: 1, ok: true, ...(destination ? { destinationInstallation: destination } : {}) } };
+      return { status: 200, data: { v: 1, ok: true, ...(destination ? { destinationInstallation: destination,
+        receivingMachineAdmission: { actorAccountId: 'account', custodianAccountId: sourceAccountId, machineId: destination.machineId,
+          installationId: destination.installationId, role: 'manage', encryptionMode: 'plain' } } : {}) } };
     }
     if (path.endsWith('/verify')) return { status: 200, data: { v: 1, ok: true } };
     if (path === '/v1/account/project-trust/read') {
@@ -755,6 +757,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       return { status: 200, data: ActionOperationCancelV1ResponseSchema.parse({ kind: 'not_found' }) };
     }
     if (path === '/v1/account/encryption') return { status: 200, data: { mode: accountCurrentness().mode, updatedAt: encryptionVersion } };
+    if (path === '/v1/account/encryption/currentness') return { status: 200, data: accountCurrentness() };
     if (path === `${WORKSPACE_EXECUTION_CONFIG_ROUTE_V1}/read`) return { status: 200,
       data: WorkspaceExecutionConfigReadResponseV1Schema.parse(servicePlacementContent
         ? { status: 'present', revision: servicePlacementRevision, content: servicePlacementContent }
