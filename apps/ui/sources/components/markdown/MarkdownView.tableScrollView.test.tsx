@@ -34,9 +34,12 @@ vi.mock('./table/estimateMarkdownTableLayout', async (importOriginal) => {
     const actual = await importOriginal<typeof import('./table/estimateMarkdownTableLayout')>();
     return {
         ...actual,
-        estimateMarkdownTableLayout: (input: Parameters<typeof actual.estimateMarkdownTableLayout>[0]) => {
-            layoutEstimates.count += 1;
-            return actual.estimateMarkdownTableLayout(input);
+        createMarkdownTableLayoutEstimator: () => {
+            const estimator = actual.createMarkdownTableLayoutEstimator();
+            return { estimate: (input: Parameters<typeof estimator.estimate>[0]) => {
+                layoutEstimates.count += 1;
+                return estimator.estimate(input);
+            } };
         },
     };
 });
@@ -92,7 +95,7 @@ describe('MarkdownView (tables)', () => {
             expect(button).not.toBeNull();
             await pressTestInstanceAsync(button!, 'table copy');
             const expected = '| Left | Right |\n| :--- | ---: |\n| a \\| b | value |\n| short |  |';
-            expect(os === 'web' ? clipboard.writeText : nativeClipboard.setStringAsync).toHaveBeenCalledWith(expected);
+            await vi.waitFor(() => expect(os === 'web' ? clipboard.writeText : nativeClipboard.setStringAsync).toHaveBeenCalledWith(expected));
             expect(os === 'web' ? nativeClipboard.setStringAsync : clipboard.writeText).not.toHaveBeenCalled();
             expect(screen.findByTestId('markdown-table-copy-feedback')).toBeTruthy();
         } finally {

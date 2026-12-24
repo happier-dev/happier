@@ -96,6 +96,8 @@ export type SelectableRowProps = Readonly<{
     titleStyle?: StyleProp<TextStyle>;
     /** The title's line clamp, when the menu owning this row decides it. */
     titleLines?: number;
+    /** The subtitle's line clamp, when the menu owning this row decides it. */
+    subtitleLines?: number;
     subtitleStyle?: StyleProp<TextStyle>;
 }>;
 
@@ -378,8 +380,9 @@ export const SelectableRow = React.forwardRef<React.ElementRef<typeof Pressable>
         title={props.title}
         subtitle={props.subtitle}
         // A menu has no other place to read the rest of a choice's description (a
-        // permission mode's risk, a disabled action's recovery), so it wraps.
-        subtitleLines={isMenu ? 0 : undefined}
+        // permission mode's risk, a disabled action's recovery), so it wraps unless its menu sets the clamp
+        // (a table's copy formats preview their first line).
+        subtitleLines={props.subtitleLines ?? (isMenu ? 0 : undefined)}
         // Its title wraps like a grouped row's (a narrow phone menu beside a pin read "Workflo…"), unless its menu
         // sets the clamp (a field's choices read as the field's value, on one line).
         titleLines={props.titleLines ?? (isMenu ? ITEM_TITLE_MAX_LINES_WITHOUT_SUBTITLE : undefined)}
