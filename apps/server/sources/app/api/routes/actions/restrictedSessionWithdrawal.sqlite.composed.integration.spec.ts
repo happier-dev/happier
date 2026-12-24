@@ -149,8 +149,9 @@ it.each(['leave', 'revoke', 'archive', 'signOutEverywhere', 'signOutCurrent'] as
                 .toMatchObject({ kind: loss === 'leave' ? 'left' : 'removed' });
         }
         const deniedDetail = await installed('GET', path);
-        expect.soft(deniedDetail.statusCode, deniedDetail.body).toBe(403);
-        expect.soft(deniedDetail.json()).toMatchObject({ error: 'credential_scope_denied' });
+        // An archived Session keeps its requester's admission and says why it cannot start (c4a579e1ac6).
+        expect.soft(deniedDetail.statusCode, deniedDetail.body).toBe(loss === 'archive' ? 409 : 403);
+        expect.soft(deniedDetail.json()).toMatchObject({ error: loss === 'archive' ? 'session_archived' : 'credential_scope_denied' });
         expect.soft(deniedDetail.body).not.toContain(encodeBase64(machineEnvelope));
         const deniedRejoin = await installed('POST', '/v1/sessions', birth);
         if (loss === 'leave' || loss === 'revoke') {

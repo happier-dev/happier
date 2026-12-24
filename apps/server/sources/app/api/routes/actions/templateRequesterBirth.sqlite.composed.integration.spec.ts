@@ -66,7 +66,7 @@ describe('ordinary Session birth and owner-only onboarding', () => {
             expect((await enqueue(otherToken)).json()).toMatchObject({ result: {
                 status: 'rejected', code: 'session_input_target_unavailable' } });
             expect((await enqueue(f.presentUserToken, { ...request, targetMachineId: randomUUID() })).json())
-                .toMatchObject({ result: { status: 'rejected', code: 'session_input_target_unavailable' } });
+                .toMatchObject({ result: { status: 'rejected', code: 'session_input_machine_binding_unavailable' } });
         } finally { await f.app.close(); }
     });
 

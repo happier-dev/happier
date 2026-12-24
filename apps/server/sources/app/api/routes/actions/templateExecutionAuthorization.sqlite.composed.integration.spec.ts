@@ -111,7 +111,7 @@ describe('signed template parent HTTP purposes', () => {
     });
 
     it('does not accept a Release child role for signed-in link creation', async () => {
-        const f = await signedFixture('template.release', [], false, undefined, { signedInLinks: true });
+        const f = await signedFixture('template.release', [], false, undefined, { signedInLinks: true, accountScopedToken: true });
         try {
             const input = { draftArtifactId: randomUUID(),
                 expectedRevision: { headerVersion: 1, bodyVersion: 1 }, version: '1.0.0', changelog: '',
@@ -198,7 +198,7 @@ describe('signed template parent HTTP purposes', () => {
 
     it.each(['artifact.public_link.create', 'artifact.public_link.list', 'artifact.public_link.revoke'] as const)(
         '%s spends only its signed-in link management phase', async actionId => {
-            const f = await signedFixture(actionId);
+            const f = await signedFixture(actionId, [], false, undefined, { accountScopedToken: true });
             try {
                 const artifactId = randomUUID();
                 const lookupId = randomUUID();
@@ -240,7 +240,7 @@ describe('signed template parent HTTP purposes', () => {
         });
 
     it('signed-in join retains exact lookup preparation and self-envelope commit without grant or publication authority', async () => {
-        const f = await signedFixture('artifact.public_link.join');
+        const f = await signedFixture('artifact.public_link.join', [], false, undefined, { accountScopedToken: true });
         try {
             const lookupId = randomUUID();
             const authorization = await f.mint('artifact.public_link.join', { lookupId });
@@ -298,7 +298,7 @@ describe('signed template parent HTTP purposes', () => {
 
     it('draft retains Artifact publication and owner metadata CAS, with no grant or Session lifecycle effect', async () => {
         const sessionId = 'cmvtemplate-source';
-        const f = await signedFixture('template.draft', [sessionId]);
+        const f = await signedFixture('template.draft', [sessionId], false, undefined, { accountScopedToken: true });
         try {
             const id = randomUUID();
             const authorization = await f.mint('template.draft', { sourceSessionRef: { serverId: 'home', sessionId }, content });
@@ -374,7 +374,7 @@ describe('signed template parent HTTP purposes', () => {
     it.each(['template.updates.diff', 'template.updates.apply', 'template.updates.skip', 'template.follow.stop'] as const)(
         '%s retains its own read or owner-mutation scope without spending sibling effects', async actionId => {
         const sessionId = 'cmvtemplate-update-recipient';
-        const f = await signedFixture(actionId, [sessionId]);
+        const f = await signedFixture(actionId, [sessionId], false, undefined, { accountScopedToken: true });
         try {
             const authorization = await f.mint(actionId, { sessionRef: { serverId: 'home', sessionId },
                 ...(actionId === 'template.updates.apply' ? { expectedVersion: '1.1.0' } : {}),
@@ -437,7 +437,7 @@ describe('signed template parent HTTP purposes', () => {
     });
 
     it('release retains Account, Team and Group Can-copy grants and key delivery, excluding edit, anonymous links and removal', async () => {
-        const f = await signedFixture('template.release');
+        const f = await signedFixture('template.release', [], false, undefined, { accountScopedToken: true });
         try {
             const id = randomUUID();
             await db.artifact.create({ data: { id, accountId: f.account.id,
@@ -478,7 +478,7 @@ describe('signed template parent HTTP purposes', () => {
     });
 
     it('refuses a restricted Release token sharing an owned non-template Artifact', async () => {
-        const f = await signedFixture('template.release');
+        const f = await signedFixture('template.release', [], false, undefined, { accountScopedToken: true });
         try {
             const artifactId = randomUUID();
             await db.artifact.create({ data: { id: artifactId, accountId: f.account.id,
