@@ -6063,10 +6063,10 @@ describe('a clone onto a managed target', () => {
   let withGitHub: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
   beforeAll(async () => {
     withGitHub = await createAdmittedPluginRuntimeFixture({ happyHomeDir: configuration.happyHomeDir, controller: pluginReloadController,
-      runtimeOptions: { pluginIds: ['happier.agent.opencode', 'happier.scm.backend.git', GITHUB.id],
+      runtimeOptions: { pluginIds: ['happier.agent.codex', 'happier.scm.backend.git', GITHUB.id],
         connectedAccounts: gitAccountOwner('installed', () => installedGitAccount) } });
     await withGitHub.registry.activateContributionsOnDemand([
-      { pluginId: 'happier.agent.opencode', family: 'agents', localId: 'opencode' },
+      { pluginId: 'happier.agent.codex', family: 'agents', localId: 'codex' },
       { pluginId: 'happier.scm.backend.git', family: 'scmBackends', localId: 'git' },
     ]);
   });
@@ -6124,9 +6124,9 @@ describe('a clone onto a managed target', () => {
       const credentials = { ...storage.credentials, token: `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature` };
       if (!guest) storage.persistedToken = credentials.token;
       const started = params('alpha', async () => { throw new Error('A refused clone must not reach the runner'); });
-      // Any native program answers the version question and fits this target; it never gets to run there.
-      const launch = { ...started, credentials, processEnv: { ...started.processEnv, HAPPIER_OPENCODE_PATH: process.execPath }, options: { ...started.options,
-        agentTarget: AgentExecutionTargetV1Schema.parse({ kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } }) } };
+      // Any native program answers the version question and fits this target (OpenCode needs this computer itself); it never gets to run there.
+      const launch = { ...started, credentials, processEnv: { ...started.processEnv, HAPPIER_CODEX_PATH: process.execPath }, options: { ...started.options,
+        agentTarget: AgentExecutionTargetV1Schema.parse({ kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }) } };
       let requesterOptions = {};
       if (guest) {
         const prepared = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials, attribution,
