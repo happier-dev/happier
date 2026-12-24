@@ -14740,6 +14740,7 @@ const nativePasswordTranslations = { ca: {
         requestNewLink: "Demana un enllaç nou",
         revisionConflict: 'La teva contrasenya ha canviat en un altre lloc. Torna a carregar i prova-ho de nou.',
         serverUnavailable: 'Aquest Home no ha pogut completar la sol·licitud. Torna-ho a provar aviat.',
+        emailNotSetUp: 'Aquest Home encara no pot enviar correus. Qui l’administra pot configurar un servidor de correu i l’adreça del Home.',
         offline: 'Sense connexió amb aquest Home. Comprova la xarxa i torna-ho a provar.',
         homeUnreachable: 'No s\'ha pogut contactar amb aquest Home. Torna-ho a provar.',
         securityFactUnavailable: 'No s\'ha pogut llegir des del teu Home.',

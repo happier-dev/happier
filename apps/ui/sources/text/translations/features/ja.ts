@@ -14695,6 +14695,7 @@ const nativePasswordTranslations = { ja: {
         requestNewLink: "新しいリンクをリクエスト",
         revisionConflict: 'パスワードが別の場所で変更されました。再読み込みしてやり直してください。',
         serverUnavailable: 'このHomeはリクエストを完了できませんでした。しばらくしてからお試しください。',
+        emailNotSetUp: 'このHomeはまだメールを送信できません。Homeの管理者がメールサーバーとHomeのアドレスを設定できます。',
         offline: 'このHomeに接続できません。ネットワークを確認してからお試しください。',
         homeUnreachable: 'このHomeに接続できませんでした。もう一度お試しください。',
         securityFactUnavailable: 'Homeから読み取れませんでした。',

@@ -14734,6 +14734,7 @@ const nativePasswordTranslations = { pt: {
         requestNewLink: "Pedir um novo link",
         revisionConflict: 'Sua senha mudou em outro lugar. Recarregue e tente novamente.',
         serverUnavailable: 'Este Home não conseguiu concluir a solicitação. Tente novamente em breve.',
+        emailNotSetUp: 'Este Home ainda não consegue enviar e-mails. Quem o administra pode configurar um servidor de e-mail e o endereço do Home.',
         offline: 'Sem conexão com este Home. Verifique sua rede e tente novamente.',
         homeUnreachable: 'Não foi possível acessar este Home. Tente novamente.',
         securityFactUnavailable: 'Não foi possível ler isso do seu Home.',

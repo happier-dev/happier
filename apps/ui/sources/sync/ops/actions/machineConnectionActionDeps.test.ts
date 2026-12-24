@@ -4,6 +4,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import { markRpcRequestDisposition } from '@happier-dev/sync-client';
 import { createActionExecutor} from '@happier-dev/protocol/actions/actionExecutor';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { computeHomeQrBindingProofV2} from '@happier-dev/protocol/crypto/qrProvisioningV2';
 import { type ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -78,7 +79,8 @@ describe('UI machine connection Actions', () => {
         const serverId = await harness.addHome({ name: 'Requester Home', serverUrl: `https://requester-pairing-${mode}-${mismatch}.example`,
             serverIdentityId: homeId, accountId: 'member', accountEncryptionMode: mode,
             ...(mode === 'e2ee' ? { credentials: { token: requesterToken,
-                encryption: { publicKey: encodeBase64(requesterPublicKey), machineKey: encodeBase64(machineKey) } } } : {}) });
+                encryption: { publicKey: encodeBase64(requesterPublicKey), machineKey: encodeBase64(machineKey),
+                    contentRoot: encodeBase64(deriveAccountContentRootV2(machineKey)) } } } : {}) });
         await activateSshAccount(serverId, 'member');
         if (mode === 'e2ee') harness.answer(serverId, '/v1/account/encryption/currentness', { body: createDataKeyAccountEncryptionCurrentnessFixture({
             machineKey, publicKey: requesterPublicKey }) });

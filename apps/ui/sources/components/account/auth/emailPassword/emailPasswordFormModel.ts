@@ -202,7 +202,7 @@ export function describeEmailPasswordFailure(
         return { field: 'form', messageKey: 'settingsAccount.nativePassword.removePasswordConsequence' };
     }
     if (code === 'email_delivery_unavailable') {
-        return { field: 'form', messageKey: 'settingsAccount.nativePassword.serverUnavailable' };
+        return { field: 'form', messageKey: 'settingsAccount.nativePassword.emailNotSetUp' };
     }
     if (code === 'challenge_unavailable') {
         return { field: 'form', messageKey: 'settingsAccount.nativePassword.serverUnavailable' };

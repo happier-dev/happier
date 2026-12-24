@@ -27,6 +27,7 @@ export const nativePasswordTranslationsEnglish = { en: {
         requestNewLink: "Request a new link",
         revisionConflict: 'Your password changed somewhere else. Reload and try again.',
         serverUnavailable: 'This Home could not complete the request. Try again shortly.',
+        emailNotSetUp: 'This Home can’t send email yet. Whoever manages it can set up a mail server and the Home’s address.',
         offline: 'No connection to this Home. Check your network and try again.',
         homeUnreachable: 'Couldn\'t reach this Home. Try again.',
         securityFactUnavailable: 'Couldn\'t read this from your Home.',

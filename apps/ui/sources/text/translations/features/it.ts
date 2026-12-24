@@ -14748,6 +14748,7 @@ const nativePasswordTranslations = { it: {
         requestNewLink: "Richiedi un nuovo link",
         revisionConflict: 'La tua password è cambiata altrove. Ricarica e riprova.',
         serverUnavailable: 'Questo Home non ha potuto completare la richiesta. Riprova tra poco.',
+        emailNotSetUp: 'Questo Home non può ancora inviare email. Chi lo amministra può configurare un server di posta e l’indirizzo del Home.',
         offline: 'Nessuna connessione a questo Home. Controlla la rete e riprova.',
         homeUnreachable: 'Impossibile raggiungere questo Home. Riprova.',
         securityFactUnavailable: 'Impossibile leggerlo dal tuo Home.',

@@ -566,6 +566,8 @@ it('shows a mailbox-first failure even though that step has no password field', 
     await act(async () => { screen?.changeTextByTestId('settings-account-password-enroll-email', 'person@example.test'); });
     await screen!.pressByTestIdAsync('settings-account-change-password-submit');
     await vi.waitFor(() => expect(screen?.findByTestId('settings-account-password-form-error')).not.toBeNull());
+    // Trying again never helps: this Home has no mail server or no address for the link.
+    expect(screen?.getTextContent()).toContain(copy.emailNotSetUp);
     expect(screen?.findByTestId('settings-account-new-password')).toBeNull();
 });
 
