@@ -8,7 +8,7 @@ const blockedTransition = {
   groupId: 'main',
   activeProfileId: 'primary',
   sessionIds: ['sess-1', 'sess-2'],
-  cycleId: 'cycle-1900000',
+  cycleId: 'reset_at_1900000',
   issueFingerprint: 'quota-blocked:openai-codex:main',
   resetAtMs: 1_900_000,
   reason: 'connected_service_group_quota_exhausted',
@@ -38,7 +38,7 @@ describe('commitConnectedServiceQuotaLifecycleSessionEvents', () => {
     }));
   });
 
-  it('preserves stable incident ids across retries and reset-window re-observation', async () => {
+  it('keeps one incident id for a retained quota window and a new id for the next window', async () => {
     const eventIds: string[] = [];
     const mutationCustody = {
       stageTranscriptEvent: vi.fn(async (input: { eventId: string }) => {
@@ -51,18 +51,19 @@ describe('commitConnectedServiceQuotaLifecycleSessionEvents', () => {
       mutationCustody,
       transition: { ...blockedTransition, sessionIds: ['sess-1'] },
     });
+    // The lifecycle owner keeps the first reading's cycle while later reset clocks drift.
     await commitConnectedServiceQuotaLifecycleSessionEvents({
       mutationCustody,
-      transition: {
-        ...blockedTransition,
-        sessionIds: ['sess-1'],
-        cycleId: 'cycle-1900999',
-        resetAtMs: 1_900_999,
-      },
+      transition: { ...blockedTransition, sessionIds: ['sess-1'], resetAtMs: 1_900_999 },
+    });
+    await commitConnectedServiceQuotaLifecycleSessionEvents({
+      mutationCustody,
+      transition: { ...blockedTransition, sessionIds: ['sess-1'], cycleId: 'reset_at_19900000', resetAtMs: 19_900_000 },
     });
 
-    expect(eventIds).toHaveLength(2);
-    expect(eventIds[0]).toBe(eventIds[1]);
+    expect(eventIds).toHaveLength(3);
+    expect(eventIds[1]).toBe(eventIds[0]);
+    expect(eventIds[2]).not.toBe(eventIds[0]);
   });
 
   it('does not admit an invalid blocked edge without reset timing', async () => {
