@@ -563,7 +563,7 @@ describe('provider spawn authorization lifecycle', () => {
       selection: SessionModelSelectionV1Schema.parse({ v: 1, updatedAt: 1, ref: {
         agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: connectionId, modelId: 'model-a',
       } }), machineId: 'machine-a', agentTargetKey: 'agent:happier.agent.codex/codex', agentId: 'codex',
-      lease: runtime.lease, getAccountSettingsSnapshot: () => current, signal: controller.signal,
+      lease: runtime.lease, getAccountSettingsSnapshot: () => current, savedSecretOperationContext, signal: controller.signal,
       materializationBaseDir: '/unused', sessionId: 'account-switch-cancel', resolveAddresses: async () => ['8.8.8.8'],
     });
     if (!cancelled.ok) throw new Error(cancelled.error.code);
