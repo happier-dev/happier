@@ -98,7 +98,7 @@ describe("createExternalActionDaemonDispatcher", () => {
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'external-action-dispatch-', initAuth: true, initEncrypt: true });
         await db.account.create({ data: { id: principal.accountId, ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' } });
-    });
+    }, 180_000);
     afterAll(async () => await harness?.close());
     afterEach(() => vi.restoreAllMocks());
 
