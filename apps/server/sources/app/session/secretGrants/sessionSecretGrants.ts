@@ -10,6 +10,8 @@ import {
     type SessionSecretGrantWithheldV1,
 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { isConnectedServiceCredentialHealthStatusUsable } from '@happier-dev/protocol/connect/connected-service-schemas';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { deriveRestrictedSpawnSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
@@ -163,7 +165,10 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
         const sources = await readQualifiedConnectedAccountSourceIdentitiesInTx(tx, connected.map(({ service, accountId }) => ({
             accountId: actorAccountId, ref: { service, accountId },
         })));
-        if (sources.some(source => source?.status !== 'connected')) return failure('grant_invalid');
+        if (sources.some(source => source?.status === 'needs_reauth')) {
+            return failure('grant_invalid', CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired);
+        }
+        if (sources.some(source => !isConnectedServiceCredentialHealthStatusUsable(source?.status))) return failure('grant_invalid');
         for (const credential of credentials) {
             if (credential.kind !== 'teamCredential') continue;
             const retained = await validateSessionDirectTeamCredentialGrantInTx(tx, { sessionId: target.sessionId,

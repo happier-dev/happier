@@ -925,11 +925,12 @@ describe('captured Account Action response decoding', () => {
         } });
     }
 
-    it.each(['caller', 'composer', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick', 'lost Team pick reply', 'own connected account', 'own connected account, Restricted access', 'refused sign-in for the Machine'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
+    it.each(['caller', 'composer', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick', 'lost Team pick reply', 'own connected account', 'own connected account, Restricted access', 'own connected account that needs a new sign-in', 'refused sign-in for the Machine'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
         const unfinishedUpgrade = caller === 'unfinished Account upgrade';
         const teamPick = caller === 'Team pick' || caller === 'refused Team pick' || caller === 'lost Team pick reply';
         const refusedSignIn = caller === 'refused sign-in for the Machine';
-        const ownAccount = caller === 'own connected account' || caller === 'own connected account, Restricted access';
+        const ownRefused = caller === 'own connected account that needs a new sign-in';
+        const ownAccount = caller === 'own connected account' || caller === 'own connected account, Restricted access' || ownRefused;
         const { composeConnectedServiceTeamCredentialBindingIntents } = await import('@/components/sessions/new/modules/connectedServicesNewSessionBindings');
         const { deriveAccountXWingSeedV1 } = await import('@happier-dev/protocol/crypto/keyDerivation');
         const { computeTeamCredentialSourceMemberKeyV1, createTeamCredentialDirectMaterialOtherV1 } = await import('@happier-dev/protocol/teams/credentials/directMaterialV1');
@@ -1085,6 +1086,7 @@ describe('captured Account Action response decoding', () => {
                     machineId, installationId, sessionId, installationXWingSeed: new Uint8Array(32).fill(74) })).resolves.toEqual({
                     kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision: ownCredentialRevision,
                     payload: { v: 1, values: { accessToken: 'own-access', expiresAtMs: ownExpiry } } });
+                if (ownRefused) return { status: 400, body: { ok: false, error: 'grant_invalid', reason: 'connected_service_credential_reconnect_required' } };
                 return { body: { ok: true, grants: [] } };
             }
             if (!teamPick) {
@@ -1146,6 +1148,13 @@ describe('captured Account Action response decoding', () => {
                 // Home had already accepted the start, so the message says the Session exists.
                 expect(resolveSessionSpawnNewActionFailureMessage(refusal)).toBe([t('session.startFailure.teamCredentialSessionCreated'),
                     t('session.startFailure.teamCredentialBinding.access_removed')].join(' '));
+            } else if (ownRefused) {
+                const refusal = await result;
+                expect(refusal).toMatchObject({ ok: false, errorCode: 'connected_service_credential_reconnect_required', effectAttempted: true, details: { sessionId } });
+                const { resolveSessionSpawnNewActionFailureMessage } = await import('@/sync/ops/actions/sessionSpawnFailurePresentation');
+                if (!refusal || refusal.ok) throw new Error('Expected the refused account');
+                expect(resolveSessionSpawnNewActionFailureMessage(refusal))
+                    .toContain(t('connectedServices.diagnostics.body.connected_service_credential_reconnect_required'));
             } else if (caller === 'lost Team pick reply') {
                 await expect(result).resolves.toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
             } else if (refusedSignIn) {

@@ -18,7 +18,7 @@ import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingD
 import { signMachineInstallationBindingV1 } from "@happier-dev/protocol/machines/identity/machineInstallationBindingV1";
 
 import { createSavedSecretResourceInTx, updateSavedSecretResourceInTx } from "@/app/account/savedSecrets/savedSecretResourceService";
-import { mutateQualifiedConnectedServiceCredential } from "@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository";
+import { mutateQualifiedConnectedServiceCredential, mutateQualifiedConnectedServiceCredentialHealth, readQualifiedConnectedAccountSourceIdentitiesInTx } from "@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository";
 import { sessionRoutes } from "@/app/api/routes/session/sessionRoutes";
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
@@ -348,6 +348,28 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
             expect(await renew([renewed])).toEqual(refused);
             expect(await stored()).toBe(held.sealedContent);
         }, { authentication: "real" });
+    });
+
+    it("takes a sign-in that is being refreshed, and says when it must be made again", async () => {
+        const f = await fixture(true);
+        await shareMachine(f, "full");
+        await f.connectAccount();
+        await pairInstallation(f);
+        const grant = f.connectedGrant(f.sessionA.id);
+        await seedGrant(grant);
+        const ref = { service: { pluginId: "example.oauth", localId: "mail" }, accountId: "acct-1" };
+        const setAt = async (status: "refreshing" | "refresh_failed_retryable" | "needs_reauth") => {
+            const [source] = await inTx(tx => readQualifiedConnectedAccountSourceIdentitiesInTx(tx, [{ accountId: f.account.id, ref }]));
+            expect(await mutateQualifiedConnectedServiceCredentialHealth({ accountId: f.account.id, ref,
+                expectedCredentialRevision: source!.credentialRevision, expectedConfigurationRevision: source!.configurationRevision,
+                health: { v: 1, status, reconnectRequired: status === "needs_reauth" } })).toMatchObject({ status: "written" });
+            return await inTx(tx => accessSessionSecretGrantsInTx(tx, { accountId: f.account.id, presentUserIssuer: true },
+                { operation: "set", ...f.target(f.sessionA.id), grants: [grant] }));
+        };
+        expect(await setAt("refreshing")).toEqual({ ok: true, grants: [grant] });
+        expect(await setAt("refresh_failed_retryable")).toEqual({ ok: true, grants: [grant] });
+        expect(await setAt("needs_reauth"))
+            .toEqual({ ok: false, error: "grant_invalid", reason: "connected_service_credential_reconnect_required" });
     });
 
     it("tells only the Session's owner which sign-ins their Session has and where to seal them again", async () => {

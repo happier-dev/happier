@@ -19,6 +19,7 @@ import type { SessionDataKeyCipher } from '../../crypto/sessionDataKeyBundleV0.j
 import type { MachineSessionSecretGrantContentV1, SessionSecretGrantRequestV1 } from '../../deployments/machineSessionSecretGrantV1.js';
 import type { MachineSessionSecretGrantSubjectV1 } from '../../deployments/machineSecretGrantV1.js';
 import type { ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '../../connect/connectedServiceUxDiagnostics.js';
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '../../connect/qualifiedConnectedAccountPersistence.js';
 import type { SessionTeamCredentialBindingIntentListV1, SessionTeamCredentialBindingIntentV1 } from '../../teams/credentials/sessionBindingIntentV1.js';
 import type { ConnectedServiceCredentialRevisionV1 } from '../../connect/connectedServiceSchemas.js';
@@ -349,7 +350,9 @@ export async function publishRestrictedSpawnSessionV1(input: RestrictedSpawnKeyP
     const reason = result.success && !result.data.ok ? result.data.reason : undefined;
     if (!reason) throw failure;
     const { restorePluginErrorFromWire } = await import('../../plugins/errors.js');
-    throw restorePluginErrorFromWire({ name: 'PluginError', code: teamCredentialRefusalCodeV1(reason), message: failure.message });
+    // Without a Team credential the refused account is the person's own.
+    throw restorePluginErrorFromWire({ name: 'PluginError', code: teamCredentialBindings?.length ? teamCredentialRefusalCodeV1(reason) : reason,
+      message: failure.message });
   };
   if (teamCredentialBindings?.length) {
     await publishGrants({ operation: 'pick', sessionId, machineId: binding.machineId,
@@ -362,7 +365,8 @@ export async function publishRestrictedSpawnSessionV1(input: RestrictedSpawnKeyP
 export function projectRestrictedSpawnPublicationFailureV1(error: unknown, sessionId: string): ActionExecuteFailure {
   const failureCause = projectActionFailureCauseV1(error, 'external_action.session_birth.publish');
   const errorCode = 'kind' in failureCause ? null : failureCause.errorCode;
-  if (errorCode && readTeamCredentialRefusalCodeV1(errorCode) !== null) {
+  if (errorCode && (readTeamCredentialRefusalCodeV1(errorCode) !== null
+    || errorCode === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired)) {
     return { ok: false, errorCode, error: errorCode, effectAttempted: true, details: { sessionId }, failureCause };
   }
   return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown', failureCause };
