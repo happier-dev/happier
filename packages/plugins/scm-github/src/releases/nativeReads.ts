@@ -34,7 +34,7 @@ export async function admitReleaseInvocation(input: ReleaseTarget, context: Gith
     try {
         const bound = await resolveGithubBoundApiClient(context);
         const response = await bound.client.request({ url: buildGithubApiUrl(['repos', route.owner, route.name]) });
-        if (response.status !== 200) return await nameRefusedGithubSignIn(unavailable(classifyGithubResponseFailure(response, Date.now())), bound);
+        if (response.status !== 200) return await nameRefusedGithubSignIn(unavailable(classifyGithubResponseFailure(response, Date.now())), bound, context);
         const body = decodeGithubJsonResponse(response);
         const metadata = decodeGithubRepositoryMetadata(body);
         if (!metadata || (input.repositoryId !== undefined && metadata.repositoryId !== input.repositoryId) || metadata.repositoryKey !== buildGithubRepositoryKey(route))
@@ -43,7 +43,7 @@ export async function admitReleaseInvocation(input: ReleaseTarget, context: Gith
         return { ...bound, target: { repository, repositoryId: metadata.repositoryId,
             repositoryVisibility: isPrivate === true ? 'private' : isPrivate === false ? 'public' : 'unknown' },
             baseUrl: buildGithubApiUrl(['repos', route.owner, route.name, 'releases']) };
-    } catch (error) { return unavailable(classifyGithubTransportFailure(error)); }
+    } catch (error) { return await nameRefusedGithubSignIn(unavailable(classifyGithubTransportFailure(error)), undefined, context); }
 }
 
 function pageUrl(admitted: AdmittedReleaseInvocation, operation: 'listReleases' | 'listAssets', releaseId: string | undefined, cursor: string | undefined) {

@@ -4,6 +4,8 @@ import { defineProtocolObject, projectNativeJsonValueForTransport, ScmHostingRep
 import { createTriageConfigureSourceOfferV1, TriageReadConfiguredSourceInstancesResultV1Schema,
   TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1 } from '@happier-dev/triage-protocol/v1';
 import { ForgeCiActionResultSchemasV1 } from '@happier-dev/triage-protocol/ci/v1';
+import { SCM_HOSTING_ACCOUNT_CHOICE_PURPOSE_ID } from '@happier-dev/plugin-sdk/scm/hosting';
+import { selectGithubRepositoryAccount } from '../observations/githubHttpInvocation.js';
 import { GITHUB_PLUGIN_ID, GITHUB_CONNECTED_ACCOUNT_PURPOSE } from '../observations/githubProviderContracts.js';
 import { GITHUB_ACTIONS_PAGE_ID_V1 } from '../ui/forge/surfaceIds.js';
 import { GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1 } from '../triage/contribution.js';
@@ -40,13 +42,13 @@ export const GITHUB_PROJECT_READINESS_ACTIONS_V1 = {
     placementBindings: [], dangerLevel: 'safe' as const, readOnly: true as const, returnsContent: 'none' as const,
     execution: GITHUB_ACCOUNT_EXECUTION,
     inputSchema: inputSchema.jsonSchema, resultSchema: resultSchema.jsonSchema,
-    hostAccess: ['github-api', GITHUB_CONNECTED_ACCOUNT_PURPOSE],
+    hostAccess: ['github-api', GITHUB_CONNECTED_ACCOUNT_PURPOSE, SCM_HOSTING_ACCOUNT_CHOICE_PURPOSE_ID],
     async run(raw: unknown, context: GithubTriageInvocationContext) {
       const { repository } = inputSchema.parse(raw);
       const [ci, security] = await Promise.all([
         readFact(async () => {
           const workflows = ForgeCiActionResultSchemasV1.listWorkflows.parse(
-            await executeGithubCiAction('listWorkflows', { repository }, context));
+            await executeGithubCiAction('listWorkflows', { repository }, { ...context, ...await selectGithubRepositoryAccount(context) }));
           if (workflows.kind === 'unavailable') return unavailable(workflows.failure.code);
           if (workflows.kind === 'notModified') return unavailable('ci_source_read_incomplete');
           return workflows.value.rows.length > 0

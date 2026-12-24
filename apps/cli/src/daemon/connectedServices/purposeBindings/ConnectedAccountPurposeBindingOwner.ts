@@ -69,6 +69,7 @@ import { runConnectedAccountBindingStage, withConnectedAccountBindingDiagnostic 
 import {
   assertConnectedAccountPurposeTargetAuthorized as assertTargetAuthorized,
   assertConnectedAccountPurposeResolvedTargetMatchesIntent as assertResolvedTargetMatchesIntent,
+  findConnectedAccountPurposeChoice,
   readConnectedAccountPurposeBindingTarget,
 } from '@happier-dev/cli-common/connectedAccounts';
 
@@ -666,7 +667,7 @@ function unavailableBinding(input: Readonly<{ requireSelected?: true }>, reasonC
   return null;
 }
 
-function readUnavailableBindingReason(error: unknown): unknown {
+export function readUnavailableBindingReason(error: unknown): unknown {
   return isPluginError(error) && error.code === 'plugin_connected_account_binding_unavailable'
     && error.details !== null && typeof error.details === 'object'
     ? Reflect.get(error.details, 'reasonCode') : undefined;
@@ -709,10 +710,8 @@ function readPurposeTeamResourceSelection(
   collectionLike: QualifiedConnectedAccountPurposeBindingsV1,
   purpose: QualifiedConnectedAccountPurposeV1,
 ): QualifiedConnectedAccountPurposeTeamResourceSelectionV1 | null {
-  const key = qualifiedPurposeKey(purpose);
-  return createStoredReadSchema(ConnectedPurposeCatalogV1Schema).parse(collectionLike)
-    .teamResourceSelections
-    ?.find((entry) => qualifiedPurposeKey(entry.purpose) === key) ?? null;
+  return findConnectedAccountPurposeChoice(
+    createStoredReadSchema(ConnectedPurposeCatalogV1Schema).parse(collectionLike).teamResourceSelections ?? [], purpose);
 }
 
 function readPurposeBinding(

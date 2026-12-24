@@ -26,7 +26,7 @@ type PurposePort = ReturnType<typeof createConnectedAccountPurposePort<Connected
 export function createUiConnectedAccountActionServicesImpl(
     input: UiConnectedAccountActionServicesInput,
     captured: ConnectedAccountInvocationPurposeBinding | undefined,
-): Pick<ConnectedAccountsService, 'getBinding' | 'materialize' | 'listAccounts' | 'materializeListedAccount'> {
+): Required<Pick<ConnectedAccountsService, 'resolveSelection'>> & Pick<ConnectedAccountsService, 'getBinding' | 'materialize' | 'listAccounts' | 'materializeListedAccount'> {
     const unavailable = (): never => { throw new PluginError({ code: 'plugin_connected_account_binding_unavailable' }); };
     const read = async <T>(purpose: string, options: Readonly<{ signal?: AbortSignal; expectedAccount?: ConnectedAccountRef }>,
         invoke: (binding: Awaited<ReturnType<PurposePort['bind']>>) => Promise<T>) => {
@@ -100,10 +100,8 @@ export function createUiConnectedAccountActionServicesImpl(
             return await invoke(binding);
         } finally { account?.dispose(); cancellation.dispose(); }
     };
-    return {
-        async getBinding(purpose, options = {}) {
-            try {
-                return await read(purpose, options, async ({ binding }): Promise<ConnectedAccountBindingSummary> => {
+    const readBinding = (purpose: string, options: Readonly<{ signal?: AbortSignal; observation?: true }>) =>
+                read(purpose, options, async ({ binding }): Promise<ConnectedAccountBindingSummary> => {
                     const profile = options.observation ? binding.observation.profiles.find(profile =>
                         sameQualifiedConnectedAccountRef(profile.ref, binding.account)) : undefined;
                     return { purpose, account: binding.account, service: binding.account.service,
@@ -115,6 +113,23 @@ export function createUiConnectedAccountActionServicesImpl(
                         } : {}),
                     };
                 });
+    return {
+        async resolveSelection(purpose, options = {}) {
+            try {
+                return { credentialSource: 'connectedAccount', binding: await readBinding(purpose, options) };
+            } catch (error) {
+                const { code, details } = error instanceof PluginError ? error : { code: undefined, details: undefined };
+                if (code !== 'plugin_connected_account_binding_unavailable') throw error;
+                const reason = details && typeof details === 'object' ? Reflect.get(details, 'reasonCode') : undefined;
+                if (reason === 'unselected') return { credentialSource: 'machineLogin' };
+                // Without a reason the choices themselves could not be read; that says nothing about the account.
+                if (reason === undefined) throw new PluginError({ code: 'plugin_connected_account_settings_unavailable', retryable: true });
+                throw error;
+            }
+        },
+        async getBinding(purpose, options = {}) {
+            try {
+                return await readBinding(purpose, options);
             } catch (error) {
                 if (error instanceof PluginError && error.code === 'plugin_connected_account_binding_unavailable') return null;
                 throw error;

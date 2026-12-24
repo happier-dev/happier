@@ -6,6 +6,7 @@ import {
     ForgeReleaseMountedIntentInputV1Schema, ForgeReleaseMountedIntentResultV1Schema,
     type ForgeReleaseOperationIdV1,
 } from '@happier-dev/triage-protocol/releases/v1';
+import { SCM_HOSTING_ACCOUNT_CHOICE_PURPOSE_ID } from '@happier-dev/plugin-sdk/scm/hosting';
 import { GITHUB_CONNECTED_ACCOUNT_PURPOSE } from '../observations/githubProviderContracts.js';
 import { GITHUB_RELEASE_ACTION_IDS_V1, GITHUB_RELEASE_MOUNTED_ACTION_ID_V1 } from './contracts.js';
 import { defineGithubAccountHttpActions } from '../actions/accountHttpActions.js';
@@ -81,7 +82,7 @@ const releaseActions = {
         ...operation('downloadAsset', 'Download this release asset',
             'Download one selected GitHub release asset to the receiving device’s admitted destination with its explicit overwrite choice.'), dangerLevel: 'writesLocal' as const,
         operation: { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'activity' } } as const,
-        hostAccess: ['github-api', GITHUB_CONNECTED_ACCOUNT_PURPOSE, 'github-downloads'],
+        hostAccess: ['github-api', GITHUB_CONNECTED_ACCOUNT_PURPOSE, SCM_HOSTING_ACCOUNT_CHOICE_PURPOSE_ID, 'github-downloads'],
         confirmationWhen: { presentUserUi: false } as const,
         confirmation: { title: { key: 'plugins.scmGithub.text.downloadThisReleaseAssetQuestion', fallback: 'Download this release asset?' }, body: { key: 'plugins.scmGithub.text.writeTheSelectedAssetToTheReceiving', fallback: 'Write the selected asset to the receiving device’s admitted destination, preserving its overwrite choice.' }, confirmLabel: { key: 'plugins.scmGithub.text.download', fallback: 'Download' } },
     },

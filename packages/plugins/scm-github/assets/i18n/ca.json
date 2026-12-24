@@ -974,6 +974,7 @@
   "forgeCi.state.refusedAs.machine": "Happier ha fet servir l’inici de sessió de {forge} CLI d’aquest equip.",
   "forgeCi.state.refusedAs.machineLogin": "Happier ha fet servir l’inici de sessió de {forge} CLI d’aquest equip: {login}.",
   "forgeCi.state.refusedAs.account": "Happier ha fet servir el compte connectat {login}.",
+  "forgeCi.state.refusedAs.chosenAccount": "Happier ha fet servir el compte de {forge} que has triat, no l’inici de sessió de la CLI d’aquest equip.",
   "plugins.github.releases.compose.foot.permission": "GitHub ho ha rebutjat amb aquesta sessió. Les teves notes es queden aquí; no s’ha desat res.",
   "plugins.github.releases.compose.foot.permissionRequires": "GitHub requereix {permissions} per desar aquesta versió. Les teves notes es queden aquí; no s’ha desat res.",
   "plugins.github.releases.session.choose": "Tria com ajuda una sessió",

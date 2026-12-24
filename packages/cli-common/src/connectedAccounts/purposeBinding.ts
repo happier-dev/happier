@@ -1,6 +1,7 @@
 import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { isConnectedServiceCredentialHealthStatusReconnectRequired } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1, QualifiedConnectedAccountRefSchema, sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
+import { SCM_HOSTING_ACCOUNT_CHOICE_PURPOSE_ID, SCM_HOSTING_CONNECTED_ACCOUNT_PURPOSE_ID } from '@happier-dev/protocol/plugins/contributions/scmHostingProviders';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readInputOptionValue } from '@happier-dev/protocol/inputs/inputFields';
 import { readInputPath } from '@happier-dev/protocol/inputs/inputPredicates';
@@ -40,7 +41,9 @@ export type ConnectedAccountPurposeResolvedTarget = Readonly<{
 export class ConnectedAccountSourceReconnectRequiredError extends Error {
   readonly code = CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired;
   readonly retryable = false;
-  constructor(readonly account?: QualifiedConnectedAccountRef, readonly credentialRevision?: ConnectedServiceCredentialRevisionV1 | null) {
+  constructor(readonly account?: QualifiedConnectedAccountRef, readonly credentialRevision?: ConnectedServiceCredentialRevisionV1 | null,
+    /** The name the person knows the account by, so a refusal can say which one to sign in to. */
+    readonly displayName?: string) {
     super(CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired);
     this.name = 'ConnectedAccountSourceReconnectRequiredError';
   }
@@ -148,8 +151,23 @@ export function readConnectedAccountPurposeBindingTarget(
   collection: QualifiedConnectedAccountPurposeBindingsV1,
   purpose: QualifiedConnectedAccountPurposeV1,
 ): QualifiedConnectedAccountPurposeBindingTargetV1 | null {
+  return findConnectedAccountPurposeChoice(collection.bindings, purpose)?.target ?? null;
+}
+
+/**
+ * The stored choice a purpose reads: its own. Only an Action that asks for its hosting provider's account
+ * otherwise reads the one chosen for its own plugin's provider; two providers leave it unselected.
+ */
+export function findConnectedAccountPurposeChoice<T extends Readonly<{ purpose: QualifiedConnectedAccountPurposeV1 }>>(
+  choices: readonly T[],
+  purpose: QualifiedConnectedAccountPurposeV1,
+): T | null {
   const key = qualifiedPurposeKey(purpose);
-  return collection.bindings.find(binding => qualifiedPurposeKey(binding.purpose) === key)?.target ?? null;
+  const own = choices.find(choice => qualifiedPurposeKey(choice.purpose) === key);
+  if (own || purpose.purpose !== SCM_HOSTING_ACCOUNT_CHOICE_PURPOSE_ID) return own ?? null;
+  const hosting = choices.filter(choice => choice.purpose.purpose === SCM_HOSTING_CONNECTED_ACCOUNT_PURPOSE_ID
+    && choice.purpose.consumer.pluginId === purpose.consumer.pluginId);
+  return hosting.length === 1 ? hosting[0]! : null;
 }
 
 /** Shared service-scope admission; the MCP host exception remains host-issued. */
@@ -194,7 +212,9 @@ export function createConnectedAccountPurposePort<TMaterial>(source: ConnectedAc
       input.signal.throwIfAborted();
       const target = readConnectedAccountPurposeBindingTarget(input.purposeBindings, input.purpose);
       if (!target) throw new PluginError({ code: 'plugin_connected_account_binding_unavailable',
-        details: { reasonCode: 'unselected' } });
+        // A Team's shared account chosen for this purpose needs a Session; it is not "nothing chosen".
+        details: { reasonCode: findConnectedAccountPurposeChoice(input.purposeBindings.teamResourceSelections ?? [], input.purpose)
+          ? 'target_unavailable' : 'unselected' } });
       assertConnectedAccountPurposeTargetAuthorized(target, input.serviceRefs);
       const binding = await resolveTarget(target, input.signal);
       input.signal.throwIfAborted();
@@ -278,7 +298,8 @@ export function createPurposeTargetResolver(input: ConnectedAccountPurposeTarget
         ? { service: target.service, accountId: group.activeConnectedAccountId } : null;
     const selected = selectedRef ? accounts.find(profile => sameQualifiedConnectedAccountRef(profile.ref, selectedRef)) : undefined;
     if (selected && isConnectedServiceCredentialHealthStatusReconnectRequired(selected.status)) {
-      throw new ConnectedAccountSourceReconnectRequiredError(selected.ref, selected.credentialRevision);
+      throw new ConnectedAccountSourceReconnectRequiredError(selected.ref, selected.credentialRevision,
+        readConnectedAccountPurposeProfileLabel(selected) ?? undefined);
     }
     const profile = group && !keptAccount ? resolveQualifiedConnectedAccountGroupActiveAccountV4({ group, accounts,
       authentication: service.authentication, now: Date.now() })

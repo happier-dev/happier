@@ -250,6 +250,37 @@ describe('rate-limit read recovery', () => {
     await fixture.getByText('The sign-in for GitHub has no access to runs here. Add access to it on GitHub, or use another sign-in. Happier used the GitHub CLI sign-in on this Machine: octo.');
   });
 
+  it.each([
+    ['surface', 'permission', 'Choose account'], ['line', 'permission', 'Choose account'], ['banner', 'permission', 'Choose account'],
+    ['surface', 'authentication', 'Sign in again'],
+  ] as const)('offers the account choice beside a refused sign-in (%s, %s) and reads again only after a choice', async (presentation, failureClass, label) => {
+    let refreshes = 0;
+    let chosen = false;
+    const fixture = await mount(<ForgeCiStateNotice presentation={presentation}
+      about={{ forgeName: 'GitHub', subject: 'runs', accountChoice: { label: 'Choose account', choose: async () => chosen } }}
+      state={{ kind: 'failure', failure: { class: failureClass, code: 'refused' }, stale: presentation === 'line', recovery: 'none' }}
+      onRetry={() => { refreshes++; }} />);
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name: label })); });
+    expect(refreshes).toBe(0);
+    chosen = true;
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name: label })); });
+    expect(refreshes).toBe(1);
+  });
+
+  it('says a refused chosen account was not the CLI sign-in when nothing names it', async () => {
+    const fixture = await mount(<ForgeCiStateNotice presentation="banner" about={{ forgeName: 'GitHub', subject: 'runs' }}
+      state={{ kind: 'failure', failure: { class: 'authentication', code: 'gone', signIn: { kind: 'account' } }, stale: false, recovery: 'none' }} />);
+    await fixture.getByText('The GitHub sign-in expired. Everything here stays; sign in again to refresh it. Happier used the GitHub account you chose, not the CLI sign-in on this Machine.');
+  });
+
+  it('offers no account choice for a declined confirmation', async () => {
+    const fixture = await mount(<ForgeCiStateNotice presentation="banner"
+      about={{ forgeName: 'GitHub', subject: 'runs', accountChoice: { label: 'Choose account', choose: async () => true } }}
+      state={{ kind: 'failure', failure: { class: 'permission', code: 'plugin_action_current_intent_rejected' }, stale: false, recovery: 'none' }} />);
+    await fixture.getByText('Not done');
+    expect(await fixture.queryByRole('button', { name: 'Choose account' })).toBeUndefined();
+  });
+
   it.each(['surface', 'line'] as const)('keeps explicit recovery reachable in the %s notice without a provider deadline', async presentation => {
     let refreshes = 0;
     const fixture = await mount(<ForgeCiStateNotice

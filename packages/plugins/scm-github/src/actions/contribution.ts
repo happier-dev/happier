@@ -4,6 +4,7 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { ActionConfirmationInputField, PluginActionReadObserver } from '@happier-dev/plugin-sdk/actions';
 import { ForgeCiActionInputSchemasV1, ForgeCiActionResultSchemasV1, type ForgeCiOperationIdV1 } from './contracts.js';
+import { SCM_HOSTING_ACCOUNT_CHOICE_PURPOSE_ID } from '@happier-dev/plugin-sdk/scm/hosting';
 import { GITHUB_CONNECTED_ACCOUNT_PURPOSE } from '../observations/githubProviderContracts.js';
 import { GITHUB_CI_ACTION_IDS_V1 } from './actionIds.js';
 import type { GithubCiInvocationContextV1 } from './operations.js';
@@ -36,7 +37,8 @@ export function binding<K extends ForgeCiOperationIdV1>(operation: K, name: stri
 }
 
 function downloadBinding(operation: 'downloadArtifact' | 'downloadJobLog', title: string, description: string) {
-  return { ...binding(operation, title, description, 'writesLocal'), operation: { version: 1, visibility: 'activity',
+  const declared = binding(operation, title, description, 'writesLocal');
+  return { ...declared, hostAccess: [...declared.hostAccess, SCM_HOSTING_ACCOUNT_CHOICE_PURPOSE_ID], operation: { version: 1, visibility: 'activity',
     progress: 'indeterminate', presentation: { onStart: 'activity' } } } as const;
 }
 

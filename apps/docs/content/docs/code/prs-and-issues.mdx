@@ -103,6 +103,19 @@ obtains the token when needed on the executing machine and does not save or sync
 that token as a Connected Account. Switching execution to another machine
 requires a usable GitHub CLI login there too.
 
+### The account for Actions and Releases
+
+A project's **Actions** and **Releases** pages use the GitHub account chosen
+under **Repository access** in **Manage sources**. You can make the same choice
+from the pages' own menu with **Choose account**. Without a choice they use the
+machine's GitHub CLI login.
+
+The choice also applies to the GitHub Actions and release operations your Agents,
+the command line and MCP run for you, including the ones that write to GitHub. If
+the chosen account is signed out or removed, the operation is refused; it never
+switches to the CLI login. The account is read when an operation runs, not when
+you approve it.
+
 ## Sentry and PostHog issue alerts in development
 
 The 0.3 development integration adds watched issue changes from an existing

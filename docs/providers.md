@@ -2260,7 +2260,10 @@ reject secret-bearing names, case-insensitive credential collisions and controls
 GitHub forge credentials are Connected Service credentials, not model Provider
 connections. In 0.3 development, GitHub consumers may use the executing machine's
 GitHub CLI login through the existing native materialization path; an explicit
-Connected Account selection still takes precedence. This does not add a
+Connected Account selection still takes precedence. GitHub's Actions and Releases
+operations read, in order, the account chosen for the operation itself, the
+hosting provider's default account (`scm-hosting-account`), and only when neither
+was chosen the CLI login; a chosen account that can't be used is a refusal. This does not add a
 command-produced credential transport to custom model Providers. See
 [machine-native GitHub credentials](plugin-platform.md#machine-native-github-credentials-03-development).
 

@@ -67,6 +67,18 @@ it('names the Machine’s own login when GitHub refuses it on the Actions page',
     .toMatchObject({ kind: 'unavailable', failure: { class: 'permission', signIn: { kind: 'machine', login: 'octo' } } });
 });
 
+it.each([
+  ['the chosen account', 'work', { kind: 'account', login: 'work' }],
+  ['the Machine’s own login', null, { kind: 'machine' }],
+] as const)('names %s when GitHub no longer accepts it', async (_name, chosen, signIn) => {
+  const { context } = createStubGithubTransport({ ...(chosen === null ? { binding: null } : {}), nativeMaterialization: { kind: 'httpHeaders', headers: { Authorization: 'Bearer synthetic' } },
+    respond: () => ({ status: 401 }) });
+  const selected = chosen === null ? {} : { githubSelectedAccount: { service: GITHUB_CONNECTED_ACCOUNT_SERVICE, accountId: 'opaque' }, githubSelectedAccountName: chosen };
+  const result = ForgeCiActionResultSchemasV1.readRun.parse(await executeGithubCiAction('readRun', { repository, runId: '81' }, { ...context, ...selected }));
+  expect(result).toMatchObject({ kind: 'unavailable', failure: { class: 'authentication' } });
+  expect(result.kind === 'unavailable' && result.failure.signIn).toEqual(signIn);
+});
+
 function withGithubRunLease(
   responses: StubHttpResponse[],
   check: (lease: ForgeCiReadLeaseV1<'readRun'>, requests: GithubRequests) => Promise<void>,

@@ -1,6 +1,7 @@
 import { ScmHostingProviderKindSchema as canonicalScmHostingProviderKindSchema, resolveScmHostingProviderFollowupAllowedBaseUrl as canonicalResolveScmHostingProviderFollowupAllowedBaseUrl } from '@happier-dev/protocol/scm/pullRequests';
 
-import { resolveScmHostingConnectedAccountPurposeV1 as canonicalResolveScmHostingConnectedAccountPurposeV1 } from '@happier-dev/protocol/plugins/contributions/scmHostingProviders';
+import { SCM_HOSTING_ACCOUNT_CHOICE_PURPOSE_ID as canonicalScmHostingAccountChoicePurposeId,
+    resolveScmHostingConnectedAccountPurposeV1 as canonicalResolveScmHostingConnectedAccountPurposeV1 } from '@happier-dev/protocol/plugins/contributions/scmHostingProviders';
 
 import type {
     HostingProviderContribution,
@@ -23,6 +24,9 @@ export const resolveScmHostingProviderFollowupAllowedBaseUrl: (input: Readonly<{
 
 type HostingAccountService = NonNullable<HostingProviderContribution['authService']>;
 type QualifiedHostingAccountService = Exclude<HostingAccountService, string>;
+
+/** The `connectedAccounts` host access id with which an Action reads the account chosen for its plugin's hosting provider. */
+export const SCM_HOSTING_ACCOUNT_CHOICE_PURPOSE_ID: 'scm-hosting-account' = canonicalScmHostingAccountChoicePurposeId;
 
 /** The declared hosting sign-in target, for example when opening Connected Accounts. */
 export const resolveScmHostingConnectedAccountPurposeV1: (

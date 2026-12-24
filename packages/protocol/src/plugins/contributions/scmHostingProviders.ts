@@ -66,6 +66,12 @@ export type ScmHostingProviderContribution = z.infer<typeof ScmHostingProviderCo
  */
 export const SCM_HOSTING_CONNECTED_ACCOUNT_PURPOSE_ID = 'authentication';
 
+/**
+ * An Action of the provider's plugin that declares this purpose reads the account chosen above, so one choice
+ * serves the whole repository. A choice stored for the Action itself wins; without either it is unselected.
+ */
+export const SCM_HOSTING_ACCOUNT_CHOICE_PURPOSE_ID = 'scm-hosting-account';
+
 export function resolveScmHostingConnectedAccountPurposeV1(
   consumer: PluginContributionIdentityV1,
   authService: string | PluginContributionIdentityV1,

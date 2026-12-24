@@ -9,6 +9,7 @@ import type {
 } from '@happier-dev/protocol';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { PluginConnectedAccountAuthenticationV2Schema, QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol';
+import { SCM_HOSTING_ACCOUNT_CHOICE_PURPOSE_ID } from '@happier-dev/protocol/plugins/contributions/scmHostingProviders';
 import { createPurposeTargetResolver } from '@happier-dev/cli-common/connectedAccounts';
 import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '../accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 
@@ -54,6 +55,23 @@ it('selects native credentials only for an unbound purpose and never for unavail
   await expect(owner.resolveSelection!({ ...request, exactPurposeBindingSubjectId: 'retired-run' })).rejects.toMatchObject({
     code: 'plugin_connected_account_binding_unavailable',
   });
+});
+
+it('gives an Action the choice made for its hosting provider, only to the person who made it', async () => {
+  const { owner, store } = createOwner({ credentialOwnerAccountId: 'credential-owner' });
+  const signal = new AbortController().signal;
+  const hosting = { consumer: { ...purpose.consumer, localId: 'forge' }, purpose: 'authentication' };
+  const request = { purpose: { ...purpose, purpose: SCM_HOSTING_ACCOUNT_CHOICE_PURPOSE_ID }, serviceRefs: [service], signal };
+  expect(await owner.resolveSelection!(request)).toEqual({ credentialSource: 'machineLogin' });
+  await store.update(() => ({ v: 1, bindings: [{ purpose: hosting, target: { kind: 'account', account: { service, accountId: 'chosen' } } }] }));
+  expect(await owner.resolveSelection!({ ...request, requesterAccountId: 'credential-owner' }))
+    .toMatchObject({ credentialSource: 'connectedAccount', binding: { account: { accountId: 'chosen' } } });
+  await expect(owner.resolveSelection!({ ...request, requesterAccountId: 'guest' }))
+    .rejects.toMatchObject({ code: 'plugin_host_access_resource_not_selected' });
+  // A Team's shared account chosen there is refused outside a Session, never replaced by the Machine login.
+  await store.update(() => ({ v: 1, bindings: [], teamResourceSelections: [{ purpose: hosting, teamId: 'team',
+    selection: { source: 'team_resource', resourceId: 'shared', deliveryMode: 'brokered' } }] }));
+  await expect(owner.resolveSelection!(request)).rejects.toMatchObject({ code: 'plugin_connected_account_team_resource_unavailable' });
 });
 
 it('uses an explicit finite Account selection without replacing the default, and retires it after disposal', async () => {

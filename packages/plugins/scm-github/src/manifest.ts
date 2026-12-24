@@ -42,6 +42,7 @@ import { GITHUB_REPOSITORY_DIRECTORY_ACTIONS_V1 } from './repositories/directory
 import { GITHUB_LOCAL_ACT_ACTIONS_V1 } from './actions/local/contribution.js';
 import { beginGithubAccountRequestOccurrenceV1 } from './observations/githubApiClient.js';
 import { GITHUB_SCM_HOSTING_PROVIDER_LOCAL_ID } from './adapter.js';
+import { SCM_HOSTING_ACCOUNT_CHOICE_PURPOSE_ID } from '@happier-dev/plugin-sdk/scm/hosting';
 import { GITHUB_CI_MOUNTED_ACTION_ID_V1 } from './actions/mounted.js';
 import { GITHUB_CI_ACTION_BINDINGS_V1 } from './actions/contribution.js';
 import { githubCiBranchCountsResourceV1 } from './actions/branchCounts.js';
@@ -406,6 +407,15 @@ function createGithubPlugin(): GithubPlugin {
       id: GITHUB_CONNECTED_ACCOUNT_PURPOSE,
       capability: 'connectedAccounts',
       reason: 'Materialize the declared GitHub credential: an exact selected Connected Account or this machine’s GitHub CLI login.',
+      scope: {
+        serviceRefs: [GITHUB_CONNECTED_ACCOUNT_ID],
+        operations: ['select', 'use'],
+        materializationKinds: ['httpHeaders'],
+      },
+    }, {
+      id: SCM_HOSTING_ACCOUNT_CHOICE_PURPOSE_ID,
+      capability: 'connectedAccounts',
+      reason: 'Use the GitHub account chosen for repositories on the Actions and Releases pages.',
       scope: {
         serviceRefs: [GITHUB_CONNECTED_ACCOUNT_ID],
         operations: ['select', 'use'],

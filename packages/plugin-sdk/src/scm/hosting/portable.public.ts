@@ -41,7 +41,7 @@ export type { ScmHostingProviderKind } from '../hostingProvider.js';
 export { ScmHostingProviderKindSchema } from '../hostingProviderProjections.js';
 export type { ScmHostingProviderRef } from '../hostingProvider.js';
 export { requestScmForgeJson as requestForgeJson } from '../forgeHttp.js';
-export { resolveScmHostingConnectedAccountPurposeV1, resolveScmHostingProviderFollowupAllowedBaseUrl } from '../hostingProviderProjections.js';
+export { SCM_HOSTING_ACCOUNT_CHOICE_PURPOSE_ID, resolveScmHostingConnectedAccountPurposeV1, resolveScmHostingProviderFollowupAllowedBaseUrl } from '../hostingProviderProjections.js';
 
 export { createHostingProviderOperationActions } from '../hostingOperationActions.js';
 export { readScmHostingBearerToken, readScmHostingBasicCredentials } from '../hostingCredentials.js';

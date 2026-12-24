@@ -23,7 +23,7 @@ export async function executeGithubCiAction<K extends ForgeCiOperationIdV1>(oper
   const result = await runGithubCiOperation(operation, input, context, async () => (bound = 'credentialRef' in input && input.credentialRef
     ? { client: await createGithubApiClient(context, input.credentialRef), source: 'github' }
     : await resolveGithubBoundApiClient(context)).client);
-  return await nameRefusedGithubSignIn(result, bound);
+  return await nameRefusedGithubSignIn(result, bound, context);
 }
 
 async function runGithubCiOperation(operation: ForgeCiOperationIdV1, input: unknown,

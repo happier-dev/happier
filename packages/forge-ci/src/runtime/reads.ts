@@ -296,6 +296,13 @@ export function createForgeCiReadsV1({ adapter, scopeKey, authorityFailure: refu
         entry.request = request;
         return request;
     }
+    /** A person asked again after a refused sign-in: once it is answered, the rest of the page reads again too. */
+    async function refreshRefused(entry: Entry): Promise<void> {
+        authorityFailure = null;
+        await refresh(entry);
+        if (authorityFailure !== null || entry.snapshot.failure !== null) return;
+        for (const peer of entries.values()) if (peer !== entry && active(peer) && !retainedImmutableLog(peer)) void refresh(peer);
+    }
     function acquireExact<K extends ForgeCiReadOperationV1>(operation: K, input: ForgeCiActionInputByOperationV1[K], options: ForgeCiReadDemandV1 = {}): ForgeCiReadLeaseV1<K> {
         const { validator: _validator, ...query } = input as Readonly<Record<string, unknown>>;
         const key = `${scopeKey}:${operation}:${queryKey(query)}`;
@@ -331,7 +338,8 @@ export function createForgeCiReadsV1({ adapter, scopeKey, authorityFailure: refu
             getSnapshot: () => owned.snapshot as ForgeCiReadSnapshotV1<K>,
             subscribeValue: listener => { owned.semantic.add(listener); return () => owned.semantic.delete(listener); },
             subscribe: listener => { owned.presentation.add(listener); return () => owned.presentation.delete(listener); },
-            refresh: () => released ? Promise.resolve() : refresh(owned),
+            refresh: () => released ? Promise.resolve()
+                : refused === null && owned.snapshot.failure?.class === 'authentication' ? refreshRefused(owned) : refresh(owned),
             setActive(next) {
                 if (released || retired || next === demand.active) return;
                 demand.active = next;

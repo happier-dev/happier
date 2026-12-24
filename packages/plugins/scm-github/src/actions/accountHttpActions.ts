@@ -1,7 +1,9 @@
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { ActionHandler, PluginAccountActionContext, PluginAccountActionHandler, PluginActionDeclaration, PluginActionReadObserver } from '@happier-dev/plugin-sdk/actions';
 import { GITHUB_PLUGIN_ID } from '../observations/githubProviderContracts.js';
+import { SCM_HOSTING_ACCOUNT_CHOICE_PURPOSE_ID } from '@happier-dev/plugin-sdk/scm/hosting';
 import { selectGithubHttpCredentialSource } from '../observations/githubHttpInvocation.js';
+import { refuseChosenGithubAccount } from '../observations/githubRefusedSignIn.js';
 import type { GithubTriageInvocationContext } from '../triage/invocation.js';
 import { GITHUB_ACCOUNT_EXECUTION } from '../triage/readActions.js';
 import { githubNativeActionId } from './actionIds.js';
@@ -45,14 +47,23 @@ export function defineGithubAccountHttpActions<Results extends ActionResults>(
     definitions: HttpActions<Results>, credentialMode: 'inheritPurpose' | 'explicitSource',
 ): GithubHttpActionRoles<Results> {
     const accountEntries = Object.entries<HttpAction>(definitions).map(([id, action]) => {
-        const { run: execute, observeRead: nativeObserver, nativeRun: _nativeRun, ...declaration } = action;
+        const { run: execute, observeRead: nativeObserver, nativeRun: _nativeRun, ...declared } = action;
+        const declaration = credentialMode === 'inheritPurpose'
+            ? { ...declared, hostAccess: [...declared.hostAccess ?? [], SCM_HOSTING_ACCOUNT_CHOICE_PURPOSE_ID] } : declared;
         const nativeTarget = { pluginId: GITHUB_PLUGIN_ID, localId: githubNativeActionId(id) };
         const select = (input: JsonValue, context: PluginAccountActionContext) =>
             selectGithubHttpCredentialSource(declaration, input, context, credentialMode === 'inheritPurpose');
         const run: PluginAccountActionHandler = async (input, context) => {
-            const placement = await select(input, context);
-            return placement.kind === 'native' ? context.services.actions.execute(nativeTarget, input, { signal: context.signal })
-                : execute(input, { ...context, githubSelectedAccount: placement.githubSelectedAccount });
+            let placement: Awaited<ReturnType<typeof select>>;
+            try { placement = await select(input, context); }
+            catch (error) {
+                context.signal.throwIfAborted();
+                if (credentialMode !== 'inheritPurpose') throw error;
+                return refuseChosenGithubAccount(error, declaration.dangerLevel === 'safe' ? 'unavailable' : 'rejected');
+            }
+            const { kind, ...selected } = placement;
+            return kind === 'native' ? context.services.actions.execute(nativeTarget, input, { signal: context.signal })
+                : execute(input, { ...context, ...selected });
         };
         const observeRead: PluginActionReadObserver<JsonValue, PluginAccountActionContext> | undefined = nativeObserver
             && (async (input, invalidate, context) => {

@@ -974,6 +974,7 @@
   "forgeCi.state.refusedAs.machine": "Happier использовал вход через {forge} CLI на этом компьютере.",
   "forgeCi.state.refusedAs.machineLogin": "Happier использовал вход через {forge} CLI на этом компьютере: {login}.",
   "forgeCi.state.refusedAs.account": "Happier использовал подключённый аккаунт {login}.",
+  "forgeCi.state.refusedAs.chosenAccount": "Happier использовал выбранный вами аккаунт {forge}, а не вход через CLI на этом компьютере.",
   "plugins.github.releases.compose.foot.permission": "GitHub отклонил это с текущим входом. Ваши заметки остаются здесь; ничего не сохранено.",
   "plugins.github.releases.compose.foot.permissionRequires": "GitHub требует {permissions}, чтобы сохранить этот релиз. Ваши заметки остаются здесь; ничего не сохранено.",
   "plugins.github.releases.session.choose": "Выбрать, как поможет сессия",

@@ -88,6 +88,50 @@ describe('the mounted Actions page through public Action transport', () => {
     }
   });
 
+  it.each([['permission', 'Choose account'], ['authentication', 'Sign in again']] as const)(
+    'chooses the GitHub account beside a refused read (%s) and from the menu, and reads again with it', async (refusal, action) => {
+    const opened: unknown[] = [];
+    let accountChosen = false;
+    let reads = 0;
+    let fixture!: PluginUiTestkit;
+    await act(async () => {
+      fixture = await createPluginUiTestkit({
+        identity: { instanceId: 'account-choice', mountNonce: 'account-choice' },
+        authorPlugin: { id: GITHUB_PLUGIN_ID, version: '0.0.0' },
+        surface: defineUiSurface(context => <GithubActionsPage context={{ ...context, subPath: '' }} />),
+        surfaceContext: createSurfaceContextFixture({ mountId: 'account-choice', target: { kind: 'project', projectKey: 'project', repository } }),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true, ephemeralSharedScope: scope() }),
+        handlers: {
+          watchResource: async () => ({}),
+          openConnectedAccounts: async ({ request }) => {
+            opened.push(request);
+            accountChosen = true;
+            return { kind: 'selected', account: { service: { pluginId: 'happier.scm.forge.github', localId: 'github-account' }, accountId: 'work' } };
+          },
+          executeAction: async ({ action }): Promise<JsonValue> => {
+            const id = typeof action === 'string' ? action : action.localId;
+            if (id !== GITHUB_CI_ACTION_IDS_V1.listRuns) return { kind: 'value', value: page };
+            reads += 1;
+            return accountChosen ? { kind: 'value', value: { ...page, rows: [{ ...native.run, title: 'Read with the chosen account' }] } } as JsonValue
+              : { kind: 'unavailable', failure: { class: refusal, code: 'github_refused', signIn: { kind: 'machine', login: 'octo' } } };
+          },
+        },
+      });
+    });
+    mounted.push(fixture);
+    await act(async () => { await fixture.press(await fixture.findByRole('button', { name: action })); });
+    await fixture.getByText('Read with the chosen account');
+    const before = reads;
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'More Actions options' })); });
+    await act(async () => { await fixture.press(await fixture.findByRole('menuitem', { name: 'Choose account' })); });
+    expect(reads).toBeGreaterThan(before);
+    // The same choice as Repository access in PRs & Issues, for the person's own Account.
+    expect(opened).toEqual([1, 2].map(() => ({
+      service: { pluginId: 'happier.scm.forge.github', localId: 'github-account' },
+      purpose: { consumer: { pluginId: 'happier.scm.forge.github', localId: 'github' }, purpose: 'authentication' },
+    })));
+  });
+
   it.each([['runs', false], ['runs', true], ['workflows', false]] as const)('shows the %s read time without claiming live updates (active: %s)', async (view, active) => {
     const at = new Date(2026, 10, 16, 10, 42).getTime();
     const clock = vi.spyOn(Date, 'now').mockReturnValue(at);

@@ -142,7 +142,7 @@ export function GithubWorkflowDetail({
   const failure = runsStatus.snapshot?.failure ?? null;
   const fileUrl = workflow.webUrl ?? null;
   const about = {
-    forgeName: 'GitHub',
+    ...ci.about,
     subject: translate('plugins.github.actions.subject.runs', 'runs'),
   };
   const dispatchable = on && trigger.current?.dispatchable === true;

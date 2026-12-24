@@ -974,6 +974,7 @@
   "forgeCi.state.refusedAs.machine": "Happier hat die {forge}-CLI-Anmeldung auf diesem Computer verwendet.",
   "forgeCi.state.refusedAs.machineLogin": "Happier hat die {forge}-CLI-Anmeldung auf diesem Computer verwendet: {login}.",
   "forgeCi.state.refusedAs.account": "Happier hat das verbundene Konto {login} verwendet.",
+  "forgeCi.state.refusedAs.chosenAccount": "Happier hat das von dir gewählte {forge}-Konto verwendet, nicht die CLI-Anmeldung auf diesem Computer.",
   "plugins.github.releases.compose.foot.permission": "GitHub hat das mit dieser Anmeldung abgelehnt. Deine Notizen bleiben hier; nichts wurde gespeichert.",
   "plugins.github.releases.compose.foot.permissionRequires": "GitHub verlangt {permissions}, um dieses Release zu speichern. Deine Notizen bleiben hier; nichts wurde gespeichert.",
   "plugins.github.releases.session.choose": "Wählen, wie eine Session hilft",

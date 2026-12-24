@@ -194,7 +194,7 @@ function ReviewBody({
     location,
   });
   const about = {
-    forgeName: 'GitHub',
+    ...ci.about,
     subject: t('plugins.github.deploymentReview.subject', 'this deployment'),
   };
   const failure =

@@ -11,6 +11,7 @@ import { usePluginHostApi, useSurfaceContext } from '@happier-dev/plugin-ui';
 import {
   GITHUB_CI_ACTION_REFS_V1,
 } from './model.js';
+import { useGithubAccountChoiceV1 } from '../forge/githubAccountChoice.js';
 
 const GITHUB_FORGE_NAME = 'GitHub';
 
@@ -35,6 +36,7 @@ export function useGithubCiBindingV1(
 ): ForgeCiBindingV1 {
   const host = usePluginHostApi();
   const { target } = useSurfaceContext();
+  const accountChoice = useGithubAccountChoiceV1();
   const adapter = useMemo(
     () =>
       createForgeCiAdapterV1({
@@ -74,6 +76,7 @@ export function useGithubCiBindingV1(
         forgeName: GITHUB_FORGE_NAME,
         accountLabel: options.accountLabel ?? null,
         machineLabel: options.machineLabel ?? null,
+        accountChoice,
       },
       account: options.account ?? null,
       ...(options.fix === undefined ? {} : { fix: options.fix }),
@@ -84,6 +87,7 @@ export function useGithubCiBindingV1(
       options.account,
       options.accountLabel,
       options.machineLabel,
+      accountChoice,
       options.fix,
     ],
   );

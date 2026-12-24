@@ -379,6 +379,7 @@ function ActionsBody({
         ),
         icon: 'watch',
       },
+      ...(ci.about.accountChoice ? [{ id: 'account', label: ci.about.accountChoice.label, icon: 'key' as const }] : []),
       {
         id: 'github',
         label: translate(
@@ -390,6 +391,9 @@ function ActionsBody({
     ] satisfies readonly MenuItem[],
     onSelect: (id: string) => {
       if (id === 'github') void host.openExternalLink(webUrl);
+      if (id === 'account') void ci.about.accountChoice?.choose().then((chosen) => {
+        if (chosen) return Promise.all([runsStatus.refresh(), workflowsStatus.refresh()]);
+      });
       // Opens the existing Event setup for this repository; it enrolls nothing until the person submits it.
       if (id === 'monitoring')
         void host.executeAction(GITHUB_DEPLOYMENT_MONITORING_OPEN_REF, {
@@ -737,7 +741,7 @@ function RunsCollection({
                 hasRetainedValue: true,
               })}
               about={{
-                forgeName: 'GitHub',
+                ...ci.about,
                 subject: translate(
                   'plugins.github.actions.subject.runs',
                   'runs',
@@ -758,7 +762,7 @@ function RunsCollection({
               hasRetainedValue: false,
             })}
             about={{
-              forgeName: 'GitHub',
+              ...ci.about,
               subject: translate('plugins.github.actions.subject.runs', 'runs'),
             }}
             presentation="surface"

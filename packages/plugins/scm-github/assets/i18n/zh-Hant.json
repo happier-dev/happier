@@ -974,6 +974,7 @@
   "forgeCi.state.refusedAs.machine": "Happier 使用了這台電腦上的 {forge} CLI 登入。",
   "forgeCi.state.refusedAs.machineLogin": "Happier 使用了這台電腦上的 {forge} CLI 登入：{login}。",
   "forgeCi.state.refusedAs.account": "Happier 使用了已連結的帳號 {login}。",
+  "forgeCi.state.refusedAs.chosenAccount": "Happier 使用了你選擇的 {forge} 帳號，而不是這台電腦上的 CLI 登入。",
   "plugins.github.releases.compose.foot.permission": "GitHub 拒絕了目前登入的這次操作。你的說明仍在這裡；沒有儲存任何內容。",
   "plugins.github.releases.compose.foot.permissionRequires": "GitHub 需要 {permissions} 才能儲存此版本。你的說明仍在這裡；沒有儲存任何內容。",
   "plugins.github.releases.session.choose": "選擇工作階段如何協助",

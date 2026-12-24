@@ -974,6 +974,7 @@
   "forgeCi.state.refusedAs.machine": "Happier はこのマシンの {forge} CLI サインインを使いました。",
   "forgeCi.state.refusedAs.machineLogin": "Happier はこのマシンの {forge} CLI サインインを使いました: {login}。",
   "forgeCi.state.refusedAs.account": "Happier は接続済みアカウント {login} を使いました。",
+  "forgeCi.state.refusedAs.chosenAccount": "Happier は、このマシンの CLI サインインではなく、選択した {forge} アカウントを使いました。",
   "plugins.github.releases.compose.foot.permission": "GitHub が現在のサインインでは拒否しました。メモはここに残っており、何も保存されていません。",
   "plugins.github.releases.compose.foot.permissionRequires": "このリリースを保存するには GitHub で {permissions} が必要です。メモはここに残っており、何も保存されていません。",
   "plugins.github.releases.session.choose": "セッションの手伝い方を選ぶ",

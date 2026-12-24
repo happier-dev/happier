@@ -1,4 +1,5 @@
-import type { GithubHttpInvocationContextV1 } from '../observations/githubHttpInvocation.js';
+import { SCM_HOSTING_ACCOUNT_CHOICE_PURPOSE_ID } from '@happier-dev/plugin-sdk/scm/hosting';
+import { selectGithubRepositoryAccount, type GithubHttpInvocationContextV1 } from '../observations/githubHttpInvocation.js';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { ScmHostingRepositoryIdentityV1 } from '@happier-dev/plugin-sdk/scm';
@@ -49,10 +50,10 @@ export const GITHUB_OVERVIEW_TARGET_ACTIONS_V1 = {
     placementBindings: [], dangerLevel: 'safe' as const, readOnly: true as const, returnsContent: 'none' as const,
     execution: GITHUB_ACCOUNT_EXECUTION,
     inputSchema: GithubOverviewTargetInputV1Schema.jsonSchema, resultSchema: GithubOverviewTargetResultV1Schema.jsonSchema,
-    hostAccess: ['github-api', GITHUB_CONNECTED_ACCOUNT_PURPOSE],
+    hostAccess: ['github-api', GITHUB_CONNECTED_ACCOUNT_PURPOSE, SCM_HOSTING_ACCOUNT_CHOICE_PURPOSE_ID],
     async run(raw: unknown, context: GithubHttpInvocationContextV1) {
       const input = GithubOverviewTargetInputV1Schema.parse(raw);
-      try { return projectNativeJsonValueForTransport({ kind: 'value' as const, value: await readGithubOverviewTargetV1(await createGithubNativeApiClient(context), input.repository, input.ref) }); }
+      try { return projectNativeJsonValueForTransport({ kind: 'value' as const, value: await readGithubOverviewTargetV1(await createGithubNativeApiClient({ ...context, ...await selectGithubRepositoryAccount(context) }), input.repository, input.ref) }); }
       catch (error) {
         // Keep host-owned remedies on the existing Action failure envelope.
         if (isPluginError(error)) throw error;

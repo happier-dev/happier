@@ -1,4 +1,5 @@
 import { PluginError, isPluginError, readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/plugin-sdk/connected-accounts';
 import { readTriageResponseHeaderV1, MAX_TRIAGE_FAILURE_DETAIL_UTF8_BYTES_V1, projectTriageDisplayTextV1,
   type TriageSourceFailureClassV1 } from '@happier-dev/triage-protocol/v1';
 import { isBoundedInvocationDeadline, TriageSourceAuthorizationErrorV1 } from '@happier-dev/triage-sources/runtime';
@@ -239,6 +240,7 @@ function classifyGithubTransportOutcome(error: unknown): GithubResponseFailureV1
     : null;
   if (code === 'github_credential_unavailable'
     || code === 'github_credential_mismatch'
+    || code === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
     || code === 'plugin_connected_account_native_unavailable') {
     return Object.freeze({ class: 'authentication', code });
   }

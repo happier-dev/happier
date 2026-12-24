@@ -253,7 +253,7 @@ export function WorkflowsCollection({
                 hasRetainedValue: true,
               })}
               about={{
-                forgeName: 'GitHub',
+                ...ci.about,
                 subject: translate(
                   'plugins.github.actions.subject.workflows',
                   'workflows',
@@ -274,7 +274,7 @@ export function WorkflowsCollection({
               hasRetainedValue: false,
             })}
             about={{
-              forgeName: 'GitHub',
+              ...ci.about,
               subject: translate(
                 'plugins.github.actions.subject.workflows',
                 'workflows',
@@ -308,7 +308,7 @@ export function WorkflowsCollection({
       renderDetail={(key) => {
         const workflow = workflowForKey(key);
         return workflow === undefined ? selectedStatus.snapshot?.failure ? (
-          <ForgeCiStateNotice presentation="surface" about={{ forgeName: 'GitHub', subject: translate('plugins.github.actions.workflow', 'Workflow') }}
+          <ForgeCiStateNotice presentation="surface" about={{ ...ci.about, subject: translate('plugins.github.actions.workflow', 'Workflow') }}
             state={readForgeOperationStateV1({ failure: selectedStatus.snapshot.failure, hasRetainedValue: false })}
             onRetry={selectedStatus.refresh} />
         ) : <LoadingState title={translate('plugins.github.actions.workflow.loading', 'Loading workflow')} rows={3} layout="line" /> : (

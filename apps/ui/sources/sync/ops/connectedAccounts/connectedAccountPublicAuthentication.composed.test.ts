@@ -826,6 +826,7 @@ it.each([
     const selected = { service, accountId: 'selected' };
     const other = { service, accountId: 'other' };
     let defaultAccount: typeof selected | null = selected;
+    let purposesReadable = true;
     const sentinel = 'private-public-artifact-credential';
     const savedSentinel = 'private-account-action-saved-secret';
     let credential: ReturnType<typeof QualifiedConnectedAccountCredentialSnapshotV4Schema.parse> | undefined;
@@ -853,7 +854,7 @@ it.each([
                 bootstrapMachineRead.resolve();
                 return Response.json([]);
             }
-            if (request.pathname === `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`) { purposeCatalogReads += 1; return Response.json(ConnectedAccountCatalogRowReadResponseV1Schema.parse({
+            if (request.pathname === `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`) { purposeCatalogReads += 1; if (!purposesReadable) return new Response(null, { status: 503 }); return Response.json(ConnectedAccountCatalogRowReadResponseV1Schema.parse({
                 status: 'present', revision: 1, content: sealConnectedAccountCatalogContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, mode, material: catalogMaterial,
                     randomBytes: getRandomBytes, record: { key: 'purposes', value: { v: 1,
                     bindings: defaultAccount ? [{ purpose: { consumer: { pluginId: consumerPluginId, localId: 'inspect' }, purpose: 'provision' },
@@ -1020,6 +1021,18 @@ it.each([
             credential = { ...credential, authenticationModeId: 'manual', configurationRevision: null };
             configuration = undefined;
         } finally { launch.dispose(); noRetainedRevision.dispose(); defaultAccount = selected; }
+        // Only "nothing chosen" leaves the Machine's login to lead; a chosen account that is gone stays a refusal.
+        const readChoice = () => capability.services.connectedAccounts.resolveSelection!('provision');
+        try {
+            expect(await readChoice()).toMatchObject({ credentialSource: 'connectedAccount', binding: { account: selected } });
+            defaultAccount = null;
+            expect(await readChoice()).toEqual({ credentialSource: 'machineLogin' });
+            defaultAccount = { ...selected, accountId: 'removed' };
+            await expect(readChoice()).rejects.toMatchObject({ code: 'plugin_connected_account_binding_unavailable' });
+            // Choices that can't be read right now are not a lost account, and never "nothing chosen".
+            purposesReadable = false;
+            await expect(readChoice()).rejects.toMatchObject({ code: 'plugin_connected_account_settings_unavailable', retryable: true });
+        } finally { defaultAccount = selected; purposesReadable = true; }
         const { dispatchAppPageAction: dispatchPluginSurfaceAction } = await import('@/dev/testkit/harness/appPluginPage');
         const dispatch = (fail: boolean, list = false, account = selected, captured = true) => dispatchPluginSurfaceAction({ action: { pluginId: consumerPluginId, localId: 'inspect' },
             input: { account, fail, list }, clientAction: {}, pluginUiProjection: projection,

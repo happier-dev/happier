@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { PluginConnectedAccountAuthenticationV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { SCM_HOSTING_ACCOUNT_CHOICE_PURPOSE_ID } from '@happier-dev/protocol/plugins/contributions/scmHostingProviders';
 import { listConnectedAccountActionFormOptions, type ConnectedAccountPurposeTeamResource } from './purposeInventory.js';
 import { captureConnectedAccountInvocationPurposeBinding, createConnectedAccountPurposePort, readDeclaredConnectedAccountActionSelection,
   assertConnectedAccountPurposeTargetAuthorized,
@@ -118,6 +119,18 @@ describe('Account purpose selection through the shared Credentials owner', () =>
     })).rejects.toMatchObject({ code: 'plugin_connected_account_binding_out_of_scope' });
   });
 
+  it('says which account is signed out', async () => {
+    const port = createConnectedAccountPurposePort({ available: true,
+      resolveService: async () => ({ service, authentication }),
+      listAccounts: async () => [{ ...profile, status: 'needs_reauth', displayName: 'Work' }],
+      materializeAccount: async () => { throw new Error('Unadmitted material acquisition'); },
+    });
+    await expect(port.bind({ purpose, serviceRefs: [service],
+      purposeBindings: { v: 1, bindings: [{ purpose, target: { kind: 'account', account } }] },
+      signal: new AbortController().signal,
+    })).rejects.toMatchObject({ code: 'connected_service_credential_reconnect_required', account, displayName: 'Work' });
+  });
+
   it('acquires listed material once without postread metadata or configuration acquisitions', async () => {
     let materialized = false;
     let acquisitions = 0;
@@ -142,6 +155,34 @@ describe('Account purpose selection through the shared Credentials owner', () =>
     expect(postreadConfiguration).toBe(0);
     expect(metadataReads).toBe(1);
     expect(configurationReads).toBe(0);
+  });
+
+  it('uses the Account chosen for the hosting provider only for an Action that asks for that choice', async () => {
+    const port = createConnectedAccountPurposePort({ available: true,
+      resolveService: async () => ({ service, authentication }),
+      listAccounts: async () => [profile, { ...profile, ref: { service, accountId: 'own' }, displayName: 'Own' }],
+      materializeAccount: async () => { throw new Error('Unadmitted material acquisition'); },
+    });
+    const hosting = (pluginId: string, accountId = account.accountId) => ({
+      purpose: { consumer: { pluginId, localId: 'forge' }, purpose: 'authentication' },
+      target: { kind: 'account' as const, account: { service, accountId } } });
+    const bind = (id: string, bindings: Parameters<typeof port.bind>[0]['purposeBindings']['bindings']) => port.bind({
+      purpose: { ...purpose, purpose: id }, serviceRefs: [service], purposeBindings: { v: 1, bindings },
+      signal: new AbortController().signal }).then(result => result.binding.account.accountId);
+    const choice = SCM_HOSTING_ACCOUNT_CHOICE_PURPOSE_ID;
+    await expect(bind(choice, [hosting('acme.compute')])).resolves.toBe('selected');
+    // The Action's own choice wins; another plugin's choice, two hosting choices and an ordinary purpose never stand in.
+    await expect(bind(choice, [hosting('acme.compute'), { purpose: { ...purpose, purpose: choice },
+      target: { kind: 'account', account: { service, accountId: 'own' } } }])).resolves.toBe('own');
+    for (const [id, bindings] of [[choice, [hosting('other.plugin')]],
+      [choice, [hosting('acme.compute'), { ...hosting('acme.compute', 'own'), purpose: { ...hosting('acme.compute').purpose, consumer: { pluginId: 'acme.compute', localId: 'second-forge' } } }]],
+      [purpose.purpose, [hosting('acme.compute')]]] as const) {
+      await expect(bind(id, [...bindings])).rejects.toMatchObject({ details: { reasonCode: 'unselected' } });
+    }
+    await expect(port.bind({ purpose: { ...purpose, purpose: choice }, serviceRefs: [service], signal: new AbortController().signal,
+      purposeBindings: { v: 1, bindings: [], teamResourceSelections: [{ purpose: hosting('acme.compute').purpose, teamId: 'team',
+        selection: { source: 'team_resource', resourceId: 'shared', deliveryMode: 'brokered' } }] },
+    })).rejects.toMatchObject({ details: { reasonCode: 'target_unavailable' } });
   });
 
   it('distinguishes an absent selection from an unavailable selected target without acquiring material', async () => {

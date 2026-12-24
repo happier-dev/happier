@@ -816,9 +816,41 @@ describe('exact CI read demand', () => {
         expect(peer.getValue()?.ref.runId).toBe('43');
         expect(peer.getSnapshot().failure).toBeNull();
         const next = reads.acquire('readRun', { repository, runId: '44' });
-        await next.refresh();
+        await vi.waitFor(() => expect(next.getSnapshot().pending).toBe(false));
         expect(calls).toHaveLength(2);
         expect(next.getSnapshot().failure).toMatchObject({ class: 'authentication' });
         peer.release(); rejected.release(); next.release(); reads.retire();
+    });
+
+    it('reads the whole page again when a person refreshes the refused read, and parks it again on a second refusal', async () => {
+        let signedIn = true;
+        const { reads, calls } = boundary('readRun', input => signedIn
+            ? { kind: 'value', value: { ...run('completed'), ref: { ...runRef, runId: ForgeCiActionInputSchemasV1.readRun.parse(input).runId } } }
+            : { kind: 'unavailable', failure: { class: 'authentication', code: 'expired' } });
+        const healthy = reads.acquire('readRun', { repository, runId: '41' });
+        await healthy.refresh();
+        signedIn = false;
+        const refused = reads.acquire('readRun', { repository, runId: '42' });
+        await refused.refresh();
+        const parked = reads.acquire('readRun', { repository, runId: '43' });
+        const before = calls.length;
+        await refused.refresh();
+        expect(calls).toHaveLength(before + 1);
+        expect(refused.getSnapshot().failure).toMatchObject({ class: 'authentication' });
+        signedIn = true;
+        await refused.refresh();
+        await vi.waitFor(() => expect(parked.getValue()?.ref.runId).toBe('43'));
+        expect(refused.getSnapshot()).toMatchObject({ failure: null, value: { ref: { runId: '42' } } });
+        expect(calls).toHaveLength(before + 4);
+        healthy.release(); refused.release(); parked.release(); reads.retire();
+    });
+
+    it('never reads for a refresh the host refused before any read', async () => {
+        const { adapter, calls } = boundary('readRun', () => ({ kind: 'value', value: run('completed') }));
+        const reads = createForgeCiReadsV1({ adapter, scopeKey: 'refused', authorityFailure: { class: 'authentication', code: 'refused' } });
+        const lease = reads.acquire('readRun', { repository, runId: '42' });
+        await lease.refresh();
+        expect(calls).toHaveLength(0);
+        lease.release(); reads.retire();
     });
 });

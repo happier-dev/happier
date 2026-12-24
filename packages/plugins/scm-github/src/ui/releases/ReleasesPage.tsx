@@ -36,6 +36,7 @@ import type {
 } from '@happier-dev/triage-protocol/releases/v1';
 import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 import { GITHUB_PLUGIN_ID } from '../../observations/githubProviderContracts.js';
+import { useGithubAccountChoiceV1 } from '../forge/githubAccountChoice.js';
 import { useGithubReleaseQueryV1, useGithubReleaseBindingV1, useReleaseAssetDownloadsV1, useReleaseEditorLifetimeV1 } from './hooks.js';
 import { useReleaseDetailV1 } from './detail.js';
 import { hasUnsavedReleaseWorkV1, type ReleaseEditorSnapshotV1 } from './editor.js';
@@ -82,10 +83,6 @@ const PHONE_MAX_WIDTH = 600;
 const COLUMN_MAX_WIDTH = 944;
 /** Below this page width the Earlier rows drop their asset and download counts. */
 const COMPACT_ROW_MAX_WIDTH = 760;
-const GITHUB_ACCOUNT_SERVICE = Object.freeze({
-  pluginId: GITHUB_PLUGIN_ID,
-  localId: 'github-account',
-});
 
 /** Next tag suggestion: the newest tag with its last number incremented. A suggestion, never “latest”. */
 export function suggestNextReleaseTagV1(tag: string | null): string {
@@ -131,7 +128,7 @@ function failureCopy(
         description: t(
           'plugins.github.releases.state.signIn.body',
           'The GitHub sign-in for this project expired or was revoked. Signing in again changes nothing else.',
-        ),
+        ) + describeRefusedForgeSignIn(t, failure, 'GitHub'),
       };
     case 'rateLimit':
       return {
@@ -182,7 +179,7 @@ function freshnessReason(
       return t(
         'plugins.github.releases.fresh.signIn',
         'The GitHub sign-in expired. Drafting still works on this device.',
-      );
+      ) + describeRefusedForgeSignIn(t, failure, 'GitHub');
     case 'rateLimit':
       return failure.retryNotBeforeMs === undefined
         ? t(
@@ -494,11 +491,15 @@ function ReleasesBody(
     [host],
   );
   const releasesUrl = `${repository.deployment.replace(/\/$/u, '')}/${repositoryName}/releases`;
-  const signIn = React.useCallback(() => {
-    void host
-      .openConnectedAccounts({ service: GITHUB_ACCOUNT_SERVICE })
-      .catch(() => {});
-  }, [host]);
+  const accountChoice = useGithubAccountChoiceV1();
+  const chooseAccount = () => {
+    void accountChoice.choose().then((chosen) => { if (chosen) return runCommand('refresh'); });
+  };
+  const signInAction = (failureClass: TriageSourceFailureV1['class']) => failureClass === 'permission'
+    ? { label: accountChoice.label, onPress: chooseAccount }
+    : failureClass === 'authentication'
+      ? { label: t('plugins.github.releases.state.signIn.action', 'Sign in again'), onPress: chooseAccount }
+      : null;
 
   // The release expanded into the page returns to its details pane (Return). A phone has the shell's own back.
   const openRelease = route.kind === 'detail' && detail.release && !detail.release.draft ? detail.release : null;
@@ -586,12 +587,14 @@ function ReleasesBody(
             { id: 'view', label: t('plugins.github.releases.toolbar.viewOnGithub', 'View release on GitHub'), icon: 'external' as const },
             { id: 'copy', label: t('plugins.github.releases.toolbar.copyLink', 'Copy link'), icon: 'copy' as const },
           ] : []),
+          { id: 'account', label: accountChoice.label, icon: 'key' as const },
           { id: 'open', label: t('plugins.github.releases.toolbar.openOnGithub', 'Open releases on GitHub'), icon: 'external' as const },
         ]}
         onSelect={(id) => {
           setMenuOpen(false);
           if (id === 'view' && openRelease) openOnGithub(openRelease.webUrl);
           else if (id === 'copy' && openRelease) void host.writeClipboard(openRelease.webUrl).catch(() => {});
+          else if (id === 'account') chooseAccount();
           else if (id === 'open') openOnGithub(releasesUrl);
         }}
       />
@@ -617,7 +620,7 @@ function ReleasesBody(
           void runCommand(command);
         }}
         onOpenGithub={openOnGithub}
-        onSignIn={signIn}
+        signInAction={signInAction}
         loadMoreAssets={detail.loadMoreAssets}
       />
     ) : null;
@@ -646,6 +649,7 @@ function ReleasesBody(
       : (!hydrated ? failure : null);
     if (contentFailure) {
       const copy = failureCopy(t, contentFailure, repositoryName);
+      const repair = signInAction(contentFailure.class);
       return (
         <Stack style={{ paddingTop: 48 }}>
           <ErrorState
@@ -653,18 +657,8 @@ function ReleasesBody(
             title={copy.title}
             description={copy.description}
             details={[contentFailure.code, contentFailure.detail, contentFailure.requestId].filter(Boolean).join('\n')}
-            {...(contentFailure.class === 'authentication'
-              ? {
-                  action: (
-                    <Button
-                      title={t(
-                        'plugins.github.releases.state.signIn.action',
-                        'Sign in again',
-                      )}
-                      onPress={signIn}
-                    />
-                  ),
-                }
+            {...(repair
+              ? { action: <Button title={repair.label} onPress={repair.onPress} /> }
               : { onRetry: () => exactRoute ? detail.refresh() : list.refresh() })}
           />
         </Stack>
@@ -885,15 +879,7 @@ function ReleasesBody(
             reason={freshnessReason(t, failure)}
             tone="warning"
             action={
-              failure.class === 'authentication'
-                ? {
-                    label: t(
-                      'plugins.github.releases.state.signIn.action',
-                      'Sign in again',
-                    ),
-                    onPress: signIn,
-                  }
-                : {
+              signInAction(failure.class) ?? {
                     label: t('plugins.github.releases.retry', 'Retry'),
                     onPress: () => {
                       void list.refresh();

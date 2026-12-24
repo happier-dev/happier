@@ -16,7 +16,7 @@ export type UiConnectedAccountActionServicesInput = Readonly<{
     registerRawForRedaction(value: string): void;
 }>;
 
-type UiConnectedAccountActionServices = Pick<
+type UiConnectedAccountActionServices = Required<Pick<ConnectedAccountsService, 'resolveSelection'>> & Pick<
     ConnectedAccountsService,
     'getBinding' | 'materialize' | 'listAccounts' | 'materializeListedAccount'
 >;
@@ -47,6 +47,9 @@ export function createUiConnectedAccountActionServices(
         return implPromise;
     };
     return {
+        async resolveSelection(purpose, options) {
+            return (await loadImpl()).resolveSelection(purpose, options);
+        },
         async getBinding(purpose, options) {
             return (await loadImpl()).getBinding(purpose, options);
         },

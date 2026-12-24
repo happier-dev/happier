@@ -613,7 +613,7 @@ export async function resolveGithubBoundApiClient(
     throw new PluginError({ code: 'github_credential_mismatch', message: 'The explicit native GitHub service cannot substitute a Connected Account.' });
   }
   const materialized = await context.services.connectedAccounts.materialize(
-    GITHUB_CONNECTED_ACCOUNT_PURPOSE,
+    context.githubSelectedPurpose ?? GITHUB_CONNECTED_ACCOUNT_PURPOSE,
     { kind: 'httpHeaders', origin: GITHUB_API_ORIGIN, headerNames: ['authorization'] },
     { signal: context.signal, ...(account ? { expectedAccount: account } : { nativeService }) },
   );

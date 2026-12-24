@@ -13,6 +13,13 @@ import {
 import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 import type { ForgeOperationStateV1 } from '../operationState.js';
 
+/** The person's own choice of the account a forge is reached with; the forge plugin opens the host's account sheet. */
+export type ForgeCiAccountChoiceV1 = Readonly<{
+  label: string;
+  /** Resolves true once an account was chosen. */
+  choose: () => Promise<boolean>;
+}>;
+
 /**
  * Who the notice speaks for. The forge and account names come from the host binding (the forge plugin knows them),
  * so this shared composition never spells a vendor itself.
@@ -24,6 +31,8 @@ export type ForgeCiStateSubjectV1 = Readonly<{
   accountLabel?: string | null;
   /** The Machine that holds the forge sign-in, for offline copy ("devbox"). */
   machineLabel?: string | null;
+  /** Offered beside a refused sign-in. */
+  accountChoice?: ForgeCiAccountChoiceV1;
   /** What this surface lists, for a failed first read ("runs", "this run", "the jobs"). */
   subject: string;
 }>;
@@ -90,7 +99,10 @@ export function describeRefusedForgeSignIn(
   if (failure.signIn?.kind === 'machine') return login === undefined
     ? ` ${t('forgeCi.state.refusedAs.machine', 'Happier used the {forge} CLI sign-in on this Machine.', { forge })}`
     : ` ${t('forgeCi.state.refusedAs.machineLogin', 'Happier used the {forge} CLI sign-in on this Machine: {login}.', { forge, login })}`;
-  return login === undefined ? '' : ` ${t('forgeCi.state.refusedAs.account', 'Happier used the connected account {login}.', { login })}`;
+  if (failure.signIn?.kind !== 'account') return '';
+  return login === undefined
+    ? ` ${t('forgeCi.state.refusedAs.chosenAccount', 'Happier used the {forge} account you chose, not the CLI sign-in on this Machine.', { forge })}`
+    : ` ${t('forgeCi.state.refusedAs.account', 'Happier used the connected account {login}.', { login })}`;
 }
 
 function failureCopy(
@@ -116,6 +128,7 @@ function failureCopy(
     case 'permission':
       return {
         kind: 'denied' as const,
+        refusedSignIn: true,
         title: t(
           'forgeCi.state.permission.title',
           'Your {forge} sign-in can’t read this',
@@ -129,6 +142,18 @@ function failureCopy(
             subject: about.subject,
             forge: about.forgeName,
           },
+        ) + describeRefusedForgeSignIn(t, failure, about.forgeName),
+      };
+    // No connected account to repair: the login this Machine used, or a chosen account that is gone.
+    case 'authentication':
+      return {
+        kind: 'denied' as const,
+        refusedSignIn: true,
+        title: t('forgeCi.state.expired.title', 'Sign in to {forge} again', { forge: about.forgeName }),
+        body: t(
+          'forgeCi.state.expired.lineAnon',
+          'The {forge} sign-in expired. Everything here stays; sign in again to refresh it.',
+          { forge: about.forgeName },
         ) + describeRefusedForgeSignIn(t, failure, about.forgeName),
       };
     case 'transient':
@@ -196,11 +221,13 @@ export function ForgeCiStateNotice({
 
   if (state.kind === 'credentials-expired') {
     const who = about.accountLabel ?? null;
-    const repair = () =>
-      host.openConnectedAccounts({
+    const repair = async () => {
+      const result = await host.openConnectedAccounts({
         service: state.account.service,
         accountId: state.account.accountId,
       });
+      if (result?.kind === 'connected' || result?.kind === 'selected') await onRetry?.();
+    };
     const label = t('forgeCi.state.signInAgain', 'Sign in again');
     if (presentation === 'line') {
       return (
@@ -345,13 +372,19 @@ export function ForgeCiStateNotice({
   }
 
   const copy = failureCopy(t, state.failure, about);
+  const choice = 'refusedSignIn' in copy ? about.accountChoice : undefined;
+  const chooseAccount = choice === undefined ? null : {
+    label: state.failure.class === 'authentication' ? t('forgeCi.state.signInAgain', 'Sign in again') : choice.label,
+    // The chosen account answers from the next read on; a refused write waits for the person to send it again.
+    onPress: async () => { if (await choice.choose()) await onRetry?.(); },
+  };
   if (presentation === 'line' || state.stale) {
     return (
       <FreshnessLine
         asOf={asOfMs ?? null}
         tone="warning"
         reason={copy.body}
-        {...(onRetry
+        {...(chooseAccount ? { action: { label: chooseAccount.label, onPress: () => { void chooseAccount.onPress(); } } } : onRetry
           ? {
               action: {
                 label: t('forgeCi.state.retry', 'Retry'),
@@ -371,6 +404,9 @@ export function ForgeCiStateNotice({
         tone={copy.kind === 'warning' ? 'warning' : 'danger'}
         title={copy.title}
         description={copy.body}
+        {...(chooseAccount ? {
+          action: <Button title={chooseAccount.label} variant="secondary" size="small" onPress={() => { void chooseAccount.onPress(); }} />,
+        } : {})}
         {...(testID === undefined ? {} : { testID })}
       />
     );
@@ -381,7 +417,7 @@ export function ForgeCiStateNotice({
       title={copy.title}
       description={copy.body}
       details={[state.failure.code, state.failure.requestId].filter(Boolean).join('\n')}
-      {...(onRetry &&
+      {...(chooseAccount ? { action: chooseAccount } : onRetry &&
       state.failure.class !== 'permission'
         ? {
             action: {

@@ -124,6 +124,7 @@ async function mountReleases(
     active?: boolean;
     target?: RenderContext['surface']['target'];
     executeAction?: PluginUiTestkitHostHandlers['executeAction'];
+    openConnectedAccounts?: PluginUiTestkitHostHandlers['openConnectedAccounts'];
     notify?: PluginUiTestkitHostHandlers['notify'];
     sessionHelp?: ReleaseSessionHelpV1;
     withoutSessionHelp?: boolean;
@@ -221,6 +222,7 @@ async function mountReleases(
       ...(options.subPath === undefined ? {} : { subPath: options.subPath }),
       handlers: {
         ...(options.notify ? { notify: options.notify } : {}),
+        ...(options.openConnectedAccounts ? { openConnectedAccounts: options.openConnectedAccounts } : {}),
         setPageNavigation: ({ navigation }) => { options.navigation?.push(navigation); },
         // Overview's CI reader first establishes the host-owned credential authority watch.
         // The test controls that system boundary; the read owner and query lifecycle remain real.
@@ -773,6 +775,63 @@ describe('the Releases Project page', () => {
     expect(calls.filter(id => id === GITHUB_RELEASE_ACTION_IDS_V1.createReleaseDraft)).toHaveLength(1);
     await page.getByText('GitHub requires Contents: write to save this release. Your notes stay here; nothing was saved. Happier used the connected account octo.');
     await page.getByRole('textbox', { label: 'Release notes', value: '## Highlights\n\n- ' });
+  });
+
+  it('names the account whose sign-in expired beside the list and the draft it refused', async () => {
+    const calls: string[] = [];
+    let lists = 0;
+    const failure = { class: 'authentication', code: 'github_authentication_failed', signIn: { kind: 'account', login: 'work' } };
+    const page = await mountReleases({ rows: [RC4], calls, executeAction: async ({ action }): Promise<JsonValue> => {
+      const localId = (action as { localId: string }).localId;
+      if (localId === GITHUB_RELEASE_ACTION_IDS_V1.listReleases) return ++lists === 1
+        ? { kind: 'value', value: { ...emptyPage, rows: [RC4] } } as JsonValue : { kind: 'unavailable', failure };
+      if (localId === GITHUB_RELEASE_ACTION_IDS_V1.readLatestRelease) return { kind: 'value', value: null };
+      return { kind: 'rejected', failure };
+    } });
+    await page.getByText('Release candidate 4');
+    await act(async () => { await page.press(await page.getByRole('button', { name: 'Draft release' })); });
+    await act(async () => { await page.press(await page.findByRole('button', { name: 'Write my own' })); });
+    await act(async () => { await page.controls.press('Save draft'); });
+    await page.getByText('The GitHub sign-in expired before this reached GitHub. Nothing was saved, and the tag, name and notes below stay as they are. Happier used the connected account work.');
+    await act(async () => { await page.press(await page.getByRole('button', { name: 'Refresh releases' })); });
+    await page.getByText('The GitHub sign-in expired. Drafting still works on this device. Happier used the connected account work.');
+  });
+
+  it('reads again with the account chosen beside a refusal, and offers the same choice in the menu', async () => {
+    const calls: string[] = [];
+    const opened: unknown[] = [];
+    let chosen = false;
+    const page = await mountReleases({ rows: [RC4], calls,
+      openConnectedAccounts: async ({ request }) => {
+        opened.push(request);
+        chosen = true;
+        return { kind: 'selected', account: { service: { pluginId: 'happier.scm.forge.github', localId: 'github-account' }, accountId: 'work' } };
+      },
+      executeAction: async ({ action }): Promise<JsonValue> => {
+        const localId = (action as { localId: string }).localId;
+        if (localId === GITHUB_RELEASE_ACTION_IDS_V1.listReleases) return chosen
+          ? { kind: 'value', value: { ...emptyPage, rows: [RC4] } } as JsonValue
+          : { kind: 'unavailable', failure: { class: 'permission', code: 'github_insufficient_scope', signIn: { kind: 'machine', login: 'octo' } } };
+        if (localId === GITHUB_RELEASE_ACTION_IDS_V1.readLatestRelease) return { kind: 'value', value: null };
+        if (localId === GITHUB_RELEASE_ACTION_IDS_V1.createReleaseDraft) return { kind: 'rejected',
+          failure: { class: 'permission', code: 'github_insufficient_scope', signIn: { kind: 'account', login: 'work' } } };
+        return { kind: 'unavailable', failure: { class: 'transient', code: 'not-under-test' } };
+      } });
+    await act(async () => { await page.press(await page.findByRole('button', { name: 'Choose account' })); });
+    await page.getByText('Release candidate 4');
+    await act(async () => { await page.press(await page.getByRole('button', { name: 'More release actions' })); });
+    await act(async () => { await page.press(await page.findByRole('menuitem', { name: 'Choose account' })); });
+    // A refused write offers it beside the refusal too, and saving stays possible.
+    await act(async () => { await page.press(await page.getByRole('button', { name: 'Draft release' })); });
+    await act(async () => { await page.press(await page.findByRole('button', { name: 'Write my own' })); });
+    await act(async () => { await page.controls.press('Save draft'); });
+    await act(async () => { await page.press(await page.findByRole('button', { name: 'Choose account' })); });
+    await act(async () => { await page.controls.press('Save draft'); });
+    expect(calls.filter(id => id === GITHUB_RELEASE_ACTION_IDS_V1.createReleaseDraft)).toHaveLength(2);
+    expect(opened).toEqual([1, 2, 3].map(() => ({
+      service: { pluginId: 'happier.scm.forge.github', localId: 'github-account' },
+      purpose: { consumer: { pluginId: 'happier.scm.forge.github', localId: 'github' }, purpose: 'authentication' },
+    })));
   });
 
   it('lets the person choose a configured session action when none is the default, and sends nothing on dismiss', async () => {

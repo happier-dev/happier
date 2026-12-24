@@ -2,6 +2,7 @@ import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { FileDownloadResultV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { ForgeCiActionInputByOperationV1 } from '@happier-dev/triage-protocol/ci/v1';
 import { createGithubNativeApiClient } from '../observations/githubApiClient.js';
+import { selectGithubRepositoryAccount } from '../observations/githubHttpInvocation.js';
 import { readGithubPositiveDecimal } from '../observations/githubProviderContracts.js';
 import { classifyGithubResponseFailure, classifyGithubTransportFailure } from '../observations/githubResponseFailure.js';
 import { githubRecord } from './mapping.js';
@@ -15,7 +16,7 @@ export async function downloadGithubCiFile<K extends DownloadOperation>(operatio
   input: ForgeCiActionInputByOperationV1[K], context: PluginInvocationContext): Promise<FileDownloadResultV1> {
   let acquired: Readonly<{ name: string; bytes: Uint8Array; destination: typeof input.destination }>;
   try {
-    const client = await createGithubNativeApiClient(context);
+    const client = await createGithubNativeApiClient({ ...context, ...await selectGithubRepositoryAccount(context) });
     let url: string;
     let name: string;
     if (operation === 'downloadArtifact') {

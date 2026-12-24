@@ -32,6 +32,7 @@ import {
 import {
   useReleaseEditorSnapshotV1,
 } from './hooks.js';
+import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 import { GITHUB_RELEASE_ACTION_REFS_V1 } from './model.js';
 import type { ReleaseAssetDownloadsV1 } from './downloads.js';
 import type { useReleaseDetailV1 } from './detail.js';
@@ -95,7 +96,8 @@ export function ReleaseComposer(
     /** The page's operandless controls (close, discard, keep editing, use GitHub's version, check status, generate). */
     onCommand(command: ForgeReleaseMountedCommandV1): void;
     onOpenGithub(url: string): void;
-    onSignIn(): void;
+    /** Opens the account choice for a refused sign-in; null when the failure is not the sign-in's. */
+    signInAction(failureClass: TriageSourceFailureV1['class']): Readonly<{ label: string; onPress: () => void }> | null;
     loadMoreAssets: ReturnType<typeof useReleaseDetailV1>['loadMoreAssets'];
   }>,
 ): React.ReactElement {
@@ -119,7 +121,8 @@ function ComposerSheet(
     previousTag: string;
     onCommand(command: ForgeReleaseMountedCommandV1): void;
     onOpenGithub(url: string): void;
-    onSignIn(): void;
+    /** Opens the account choice for a refused sign-in; null when the failure is not the sign-in's. */
+    signInAction(failureClass: TriageSourceFailureV1['class']): Readonly<{ label: string; onPress: () => void }> | null;
     loadMoreAssets: ReturnType<typeof useReleaseDetailV1>['loadMoreAssets'];
   }>,
 ): React.ReactElement {
@@ -139,8 +142,10 @@ function ComposerSheet(
   const unknown = outcome?.kind === 'outcome_unknown';
   const published = saved !== null && !saved.draft;
   const clean = saved !== null && !dirty;
+  const repair = failure ? props.signInAction(failure.class) : null;
   const signInExpired = failure?.class === 'authentication';
-  const writeBlocked = unknown || signInExpired || busy !== null;
+  // A refused sign-in never blocks the next try: the person may have signed in or chosen another account since.
+  const writeBlocked = unknown || busy !== null;
   const savedAt = saved
     ? formatReleaseDayV1(saved.updatedAt ?? saved.createdAt, props.locale)
     : null;
@@ -173,7 +178,7 @@ function ComposerSheet(
             { tag: fields.tagName },
           );
 
-  const notice = signInExpired ? (
+  const notice = signInExpired && repair ? (
     <Banner
       tone="warning"
       title={t(
@@ -183,15 +188,12 @@ function ComposerSheet(
       description={t(
         'plugins.github.releases.compose.signIn.body',
         'The GitHub sign-in expired before this reached GitHub. Nothing was saved, and the tag, name and notes below stay as they are.',
-      )}
+      ) + describeRefusedForgeSignIn(t, failure, 'GitHub')}
       action={
         <Button
           size="small"
-          title={t(
-            'plugins.github.releases.state.signIn.action',
-            'Sign in again',
-          )}
-          onPress={props.onSignIn}
+          title={repair.label}
+          onPress={repair.onPress}
         />
       }
     />
@@ -890,7 +892,14 @@ function ComposerSheet(
             size="small"
             tone={footNote.tone === 'danger' ? 'danger' : 'muted'}
           />
-          <Text variant="meta" tone={footNote.tone} value={footNote.text} />
+          <Stack gap="none" style={{ flexShrink: 1, minWidth: 0 }}>
+            <Text variant="meta" tone={footNote.tone} value={footNote.text} />
+          </Stack>
+          {failure?.class === 'permission' && repair ? (
+            <Stack gap="none" style={{ flexShrink: 0 }}>
+              <Button variant="plain" size="small" title={repair.label} onPress={repair.onPress} />
+            </Stack>
+          ) : null}
         </Row>
         {props.phone ? null : (
           <>

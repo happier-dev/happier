@@ -975,6 +975,7 @@
   "forgeCi.state.refusedAs.machine": "Happier used the {forge} CLI sign-in on this Machine.",
   "forgeCi.state.refusedAs.machineLogin": "Happier used the {forge} CLI sign-in on this Machine: {login}.",
   "forgeCi.state.refusedAs.account": "Happier used the connected account {login}.",
+  "forgeCi.state.refusedAs.chosenAccount": "Happier used the {forge} account you chose, not the CLI sign-in on this Machine.",
   "plugins.github.releases.compose.foot.permission": "GitHub refused this with the current sign-in. Your notes stay here; nothing was saved.",
   "plugins.github.releases.compose.foot.permissionRequires": "GitHub requires {permissions} to save this release. Your notes stay here; nothing was saved.",
   "plugins.github.releases.session.choose": "Choose how a session helps",

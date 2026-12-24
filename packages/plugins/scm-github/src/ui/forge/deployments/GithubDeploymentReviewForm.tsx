@@ -21,6 +21,7 @@ import {
   isPluginActionConfirmationDeclined,
 } from '@happier-dev/plugin-ui';
 import { type ForgeCiMutationResultV1 } from '@happier-dev/triage-protocol/ci/v1';
+import { useGithubAccountChoiceV1 } from '../githubAccountChoice.js';
 import type { useGithubDeploymentReviewV1 } from '../../actions/useGithubDeploymentReview.js';
 
 type Review = ReturnType<typeof useGithubDeploymentReviewV1>;
@@ -49,6 +50,7 @@ export function GithubDeploymentReviewForm({
   onClose?: () => void;
 }>): React.ReactElement | null {
   const t = usePluginTranslation();
+  const accountChoice = useGithubAccountChoiceV1();
   const eligible = React.useMemo(
     () => (review.pending?.rows ?? []).filter((row) => row.eligible),
     [review.pending],
@@ -196,6 +198,7 @@ export function GithubDeploymentReviewForm({
             })}
             about={{
               forgeName: 'GitHub',
+              accountChoice,
               subject: t(
                 'plugins.github.deploymentReview.subject',
                 'this deployment',
