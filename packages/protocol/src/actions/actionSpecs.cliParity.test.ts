@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { getSerializedActionSpecForSurface } from './actionCatalog.js';
 import type { ActionId } from './actionIds.js';
 import { isApprovalRequiredByActionsSettings } from './actionApprovalPolicy.js';
+import { listActionSpecs } from './actionSpecs.js';
 import { MACHINE_ADD_SSH_ACTION_IDS } from './specs/machineConnectionActionIdsV1.js';
+import { asksAfterTypedCommandV1 } from './typedCommandActionIds.js';
 
 const clientOperations = [
   'machines.add.local.start', 'machines.add.local.cancel',
@@ -24,7 +26,7 @@ describe('CLI parity for existing UI operations', () => {
     }
   });
 
-  it.each(['supporter.profile.update', 'supporter.ring.set'] as const)(
+  it.each(['supporter.profile.update', 'supporter.ring.set', 'billing.checkout.open'] as const)(
     'takes the typed command as the yes for %s and still asks for an agent', id => {
       const asks = (context: Parameters<typeof isApprovalRequiredByActionsSettings>[2]) =>
         isApprovalRequiredByActionsSettings(id, { v: 1, actions: {} }, context);
@@ -33,6 +35,13 @@ describe('CLI parity for existing UI operations', () => {
       expect(asks({ surface: 'mcp', authority: 'account_automation' })).toBe(true);
     },
   );
+
+  it('tells a help page the same about every command as the approval policy', () => {
+    const commands = listActionSpecs().filter(spec => spec.surfaces.cli);
+    const byPolicy = commands.filter(({ id }) => isApprovalRequiredByActionsSettings(id, { v: 1, actions: {} },
+      { surface: 'cli', authority: 'present_user' }, undefined, undefined, {}));
+    expect(commands.filter(asksAfterTypedCommandV1).map(({ id }) => id)).toEqual(byPolicy.map(({ id }) => id));
+  });
 
   it.each([
     ['session.export', 'cli'],

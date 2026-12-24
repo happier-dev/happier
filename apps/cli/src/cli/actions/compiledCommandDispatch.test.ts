@@ -390,6 +390,13 @@ describe('compiled Action CLI command dispatch', () => {
     process.exitCode = undefined;
   });
 
+  it('says in the help that a command asks only when typing it is not the yes', () => {
+    const asks = 'This Action requires approval before it takes effect.';
+    expect(renderActionCliCommandHelp(commandFor(['supporter', 'ring', 'set']))).not.toContain(asks);
+    expect(renderActionCliCommandHelp(commandFor(['billing', 'checkout', 'open']))).not.toContain(asks);
+    expect(renderActionCliCommandHelp(commandFor(['teams', 'members', 'add']))).toContain(asks);
+  });
+
   it('derives resource-test help from the canonical Action schema', () => {
     const help = renderActionCliCommandHelp(commandFor(['credentials', 'test']));
     expect(help).toContain('happier credentials test');

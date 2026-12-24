@@ -1,3 +1,4 @@
+import { asksAfterTypedCommandV1 } from '@happier-dev/protocol/actions/typedCommandActionIds';
 import { buildFieldOptionRows } from './fieldHelp';
 export { buildFieldOptionRows } from './fieldHelp';
 import { ActionCliHelpRow, ActionCliHelpModel, renderActionCliHelpModel } from './helpModel';
@@ -64,7 +65,7 @@ export function buildActionCliHelpModel(command: CompiledActionCliCommand): Acti
       `Deprecated: use \`${command.deprecated.replacement}\`. Removed when ${command.deprecated.removalCondition}.`,
     );
   }
-  if (command.spec.approval?.result === 'required') {
+  if (asksAfterTypedCommandV1(command.spec)) {
     notes.push('This Action requires approval before it takes effect.');
   }
   notes.push(`Canonical Action: ${command.actionId}.`);

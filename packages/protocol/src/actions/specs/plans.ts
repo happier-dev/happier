@@ -373,7 +373,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     safety: 'safe',
     sideEffectClass: 'external',
     approval: { result: 'required' },
-    approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['agent', 'mcp', 'cli'], uiConfirmation: 'direct' },
+    approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['agent', 'mcp'], uiConfirmation: 'direct' },
     placements: [],
     executionPlacement: 'client',
     requiredAuthority: 'account_automation',

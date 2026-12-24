@@ -1,4 +1,5 @@
 import type { ActionId } from './actionIds.js';
+import type { ActionSpec } from './actionSpecs.js';
 import { MACHINE_ACCESS_GRANT_REMOVE_ACTION_ID_V1, MACHINE_ACCESS_GRANT_SET_ACTION_ID_V1 } from './specs/machine/accessActionIdsV1.js';
 
 /**
@@ -51,4 +52,12 @@ const ASKS_DESPITE_TYPED_COMMAND: ReadonlySet<string> = new Set([...LETS_OTHERS_
 
 export function asksDespiteTypedCommandV1(actionId: string): boolean {
   return ASKS_DESPITE_TYPED_COMMAND.has(actionId);
+}
+
+/** Whether a person is asked by default after typing this command. Small enough for a help page, unlike the approval policy. */
+export function asksAfterTypedCommandV1(spec: Pick<ActionSpec, 'id' | 'approvalPolicy' | 'irreversible' | 'safety'>): boolean {
+  const { approvalPolicy: policy } = spec;
+  return policy?.pluginCaptureWaiver === true || policy?.requiredSurfaces?.includes('cli') === true
+    || spec.safety === 'danger' && policy?.directSurfaces?.includes('cli') !== true
+      && (spec.irreversible === true || asksDespiteTypedCommandV1(spec.id));
 }
