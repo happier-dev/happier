@@ -409,6 +409,58 @@ describe('Machine reach through existing Session Action targets', () => {
     expect(starts).toHaveLength(1);
   });
 
+  it.each(['execution.run.start', 'subagents.delegate.start'] as const)(
+    'runs work that names nothing of its own on the whole selection of its Session through %s', async actionId => {
+      const starts: Array<ReturnType<typeof ExecutionRunStartRequestSchema.parse>> = [];
+      const executor = createActionExecutor({
+        executionRunCheckProtocolV2: async () => ({ ok: true }),
+        executionRunStart: async (_sessionId, request) => {
+          starts.push(ExecutionRunStartRequestSchema.parse(request));
+          return { runId: 'run', callId: 'call', sidechainId: 'call' };
+        },
+      });
+      const { agentStartContext } = agent;
+      if (!agentStartContext) throw new Error('Expected the Agent caller fixture');
+      const own = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+      // The Session's Roles snapshot names its engine for every Role that names none, without the Provider.
+      const role = (roleId: string, modelId: string): ResolvedRoleV1 => ({ roleId, name: roleId, instructions: roleInstructionsFromTextV1('Check'),
+        engine: { agentTargetKey: targetKey, modelId }, runsAs: { kind: 'background_run', intent: 'delegate' },
+        workspaceWrites: 'deny', secondOpinion: 'off', enabled: true });
+      const context: ActionExecutorContext = { ...agent, agentStartContext: { ...agentStartContext, availableAgentTargetKeys: [targetKey],
+        roles: { checker: role('checker', 'session-model'), chosen: role('chosen', 'own-model') },
+        baseline: { ...agentStartContext.baseline, configuration: { agentTarget: own,
+          modelSelection: { v: 1, updatedAt: 1, ref: { agentTargetKey: targetKey, providerConnectionId: 'pc_session', modelId: 'session-model' } },
+          connectedServices: { v: 2, bindingsByServiceId: {
+            'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'session-account' } } } } },
+        crew: { source: { kind: 'session_edit', sessionId: source }, rows: [
+          { rowId: 'plain', label: 'Helper', as: 'subagent', job: 'Help' },
+          { rowId: 'check', label: 'Checker', as: 'subagent', job: 'Check', roleId: 'checker' },
+          { rowId: 'chosen', label: 'Chosen', as: 'subagent', job: 'Check', roleId: 'chosen' },
+        ] } } };
+      const start = async (input: Readonly<Record<string, unknown>>) => {
+        starts.length = 0;
+        const result = await executor.execute(actionId, { sessionId: source, instructions: 'Check the work', permissionMode: 'read_only',
+          ...(actionId === 'execution.run.start' ? { intent: 'delegate', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' } : {}),
+          ...input }, context);
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+        return starts[0]!;
+      };
+      const sameAgent = actionId === 'execution.run.start' ? { backendTarget: own } : { backendTargetKeys: [targetKey] };
+      for (const input of [{ crewRowId: 'plain' }, { crewRowId: 'check' }, { roleId: 'checker' }, { crewRowId: 'check', ...sameAgent },
+        { crewRowId: 'check', modelId: 'session-model' }]) {
+        const request = await start(input);
+        expect(request.backendTarget).toEqual(own);
+        for (const field of ['modelId', 'modelSelection', 'connectedServices', 'childSelection'])
+          expect(request, JSON.stringify(input)).not.toHaveProperty(field);
+      }
+      // The Session's own Agent and model by name are its Provider's too; sign-ins on their own would replace it.
+      expect(await start({ ...sameAgent, modelId: 'session-model' })).not.toHaveProperty('connectedServices');
+      // A choice of its own stays that choice.
+      expect(await start({ crewRowId: 'chosen' })).toMatchObject({ modelSelection: { modelId: 'own-model', providerConnectionId: null } });
+      expect(await start({ crewRowId: 'check', modelId: 'other-model' })).toMatchObject({ modelId: 'other-model' });
+      expect(await start({ ...sameAgent, modelId: 'other-model' })).toHaveProperty('connectedServices.bindingsByServiceId');
+    });
+
   it.each(['execution.run.start', 'subagents.delegate.start'] as const)('hands work to a Role that only reads without being told a permission through %s', async actionId => {
     const starts: unknown[] = [];
     const executor = createActionExecutor({

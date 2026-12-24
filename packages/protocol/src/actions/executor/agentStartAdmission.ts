@@ -306,6 +306,7 @@ export async function openCrewRunStartV1(
     const opened = await openCrewStartDocumentsV1({ kind: 'subagent', crewRowId, roleId,
         parent: { sessionId, crew } }, {
         roles: agent?.roles ?? {},
+        isSessionEngine: agent ? engine => isCallerEngineV1(engine, agent.baseline) : undefined,
         openRole: person ? id => openStartRoleV1(id, deps, context) : undefined,
         ...createCrewStartDocumentPortsV1(deps, context),
     });
@@ -333,12 +334,22 @@ export async function openCrewRunStartV1(
     if ((delegateTargets || input.backendTarget !== undefined) && !authoredTarget) {
         return actionStartTargetUnavailableV1(context, 'agent_start_context', 'selection_unavailable');
     }
+    // Naming the Session's own model on its own Agent chooses nothing else, so the row still runs like the Session.
+    const targetKey = authoredTarget?.key ?? attachedRouting?.key;
+    const takesSessionAgent = opened.takesSessionAgent === true && targetKey === attachedRouting?.key;
+    const namesSessionModel = takesSessionAgent && agent !== undefined && targetKey !== undefined && typeof input.modelId === 'string'
+        && input.modelSelection === undefined && input.teamCredentialModel === undefined
+        && isCallerEngineV1({ agentTargetKey: targetKey, modelId: input.modelId }, agent.baseline);
+    const hasAuthoredModel = !namesSessionModel
+        && (input.modelSelection !== undefined || input.modelId !== undefined || input.teamCredentialModel !== undefined);
     const authoredCredentials = input.connectedServices !== undefined || input.connectedServicesByBackendTargetKey !== undefined
         || input.connectedServicesDefaultServiceIds !== undefined || input.childSelection !== undefined;
     const connectedSetup = authoredCredentials ? undefined : opened.row?.connectedAccounts;
     const selection = prepareSessionStartV1({
         composer: { target: authoredTarget },
-        row: opened.row, role: opened.role ? { ok: true, selection: opened.role } : undefined,
+        row: opened.row,
+        // The Session's snapshot names its own engine for a Role that names none; the Run host takes that selection whole.
+        role: opened.role ? { ok: true, selection: takesSessionAgent ? { ...opened.role, engine: undefined } : opened.role } : undefined,
         parent: { target: attachedRouting },
         account: {}, managed: {}, routingFor, suppressInheritedAutomations: true,
         useSetupConnectedServices: connectedSetup !== undefined,
@@ -358,17 +369,18 @@ export async function openCrewRunStartV1(
         effectAttempted: false, details: chosen.refusal };
     const { fields } = chosen;
     const intent = opened.role?.runsAs.kind === 'background_run' ? opened.role.runsAs.intent : undefined;
-    const { crewRowId: _selector, ...request } = projectRoleRunIntentV1(input, intent);
+    const { crewRowId: _selector, modelId: authoredModelId, ...projected } = projectRoleRunIntentV1(input, intent);
+    const request: Readonly<Record<string, unknown>> = authoredModelId === undefined || namesSessionModel ? projected
+        : { ...projected, modelId: authoredModelId };
     const permissionMode = request.permissionMode
         ?? (fields.permissionMode && executionRunPermissionModeFromSessionModeV1(fields.permissionMode));
     if (permissionMode === undefined && actionId === EXECUTION_RUN_START_ACTION_ID_V1) {
         return { ...actionInputIssueFailure({ code: 'custom', path: ['permissionMode'], message: 'Permission mode is required' }), effectAttempted: false };
     }
-    const hasAuthoredModel = input.modelSelection !== undefined || input.modelId !== undefined || input.teamCredentialModel !== undefined;
     const model = !hasAuthoredModel && input.childSelection === undefined ? fields.modelSelection : undefined;
     const credentials = chosen.connected.bindings;
     // A row that takes the Session's Agent runs like it, on its model and accounts; a chosen Agent runs on its own default.
-    const independentDefault = chosen.provenance.target !== 'parent'
+    const independentDefault = !takesSessionAgent
         && model === undefined && credentials === undefined && !hasAuthoredModel && !authoredCredentials;
     const config = fields.configuration && input.sessionConfigOptionOverrides === undefined && input.configOptions === undefined
         ? buildSessionConfigOptionOverridesFromServerStart(fields.configuration) : undefined;
@@ -1102,7 +1114,9 @@ export function stampAgentStartSelectionV1(input: Readonly<Record<string, unknow
             : baseline.directParentCustody ? { directParentCustody: true } : baseline.configuration);
         // The host of a Run in the caller's own Session takes model, Provider and sign-ins from it together.
         const hostInherits = kind === 'execution_run' && context.caller.kind === 'session' && runSessionId === context.caller.sessionId
-            && selected.modelId === undefined && selected.modelSelection === undefined && selected.connectedServices === undefined;
+            && (selected.modelId === undefined || target !== null && typeof selected.modelId === 'string'
+                && isCallerEngineV1({ agentTargetKey: buildBackendTargetKeyV2(target), modelId: selected.modelId }, baseline))
+            && selected.modelSelection === undefined && selected.connectedServices === undefined;
         return { ...selected,
             ...(inherited.profileId !== undefined ? { [profileField]: inherited.profileId } : {}),
             ...(inherited.connectedServices !== undefined && !hostInherits ? { connectedServices: projectStartConnectedServicesV1(inherited.connectedServices, kind) } : {}),
@@ -1142,12 +1156,8 @@ export function limitAgentStartToCallerV1<Input extends Readonly<Record<string, 
 }
 /** A Role start that names no model of its own and runs its caller's, on the caller's Agent. */
 function takesCallerModel(input: Readonly<Record<string, unknown>>, engine: RoleEngineV1, baseline: AgentStartContextV1['baseline']): boolean {
-    const caller = baseline.configuration;
-    const callerModel = baseline.appliedTeamModelSelection?.ref.modelId
-        ?? (caller?.modelSelection && ('ref' in caller.modelSelection ? caller.modelSelection.ref : caller.modelSelection).modelId);
     return input.modelId === undefined && input.modelSelection === undefined && input.teamCredentialModel === undefined
-        && input.childSelection === undefined && engine.modelId !== undefined && engine.modelId === callerModel
-        && caller?.agentTarget !== undefined && engine.agentTargetKey === buildBackendTargetKeyV2(caller.agentTarget);
+        && input.childSelection === undefined && engine.modelId !== undefined && isCallerEngineV1(engine, baseline);
 }
 export function projectAgentStartSelectionV1(input: Readonly<Record<string, unknown>>, selection: Readonly<{
     engine: RoleEngineV1;
