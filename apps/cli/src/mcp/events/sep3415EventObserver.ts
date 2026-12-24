@@ -622,7 +622,7 @@ export type Sep3415SubscriptionSpec = Readonly<{
 
 export type Sep3415EventSettlementDisposition = (
   | Readonly<{ kind: 'checkpointSafe' }>
-  | Readonly<{ kind: 'unsettled'; reason: 'aborted' | 'mcp_event_payload_too_large' | 'unsettled_admission' }>
+  | Readonly<{ kind: 'unsettled'; reason: 'aborted' | 'mcp_event_payload_too_large' | 'unsettled_admission' | 'temporarily_unavailable' }>
 ) & Readonly<{ admissionStatus?: AdmissionSourceStatus }>;
 
 export type Sep3415EventObserverManagerOptions = Readonly<{
@@ -981,6 +981,7 @@ export function createSep3415EventObserverManager(
 
       loopPromise = (async () => {
         let backoffMs = initialBackoffMs;
+        let retryingAdmission = false;
         while (!signal.aborted) {
           const attemptAbort = new AbortController();
 
@@ -1054,8 +1055,15 @@ export function createSep3415EventObserverManager(
                     const disposition = await processInboundEvent(event, {
                       haltCursorAdvance: streamCursorHalted,
                     });
-                    if (disposition.kind === 'unsettled') {
-                      streamCursorHalted = true;
+                    if (disposition.kind === 'checkpointSafe') {
+                      if (!streamCursorHalted) retryingAdmission = false;
+                      return;
+                    }
+                    streamCursorHalted = true;
+                    if (disposition.reason === 'temporarily_unavailable' && lastCursor !== null) {
+                      // Reopening from the saved cursor makes the peer send this event again.
+                      retryingAdmission = true;
+                      endStream();
                     }
                   });
                 },
@@ -1106,7 +1114,8 @@ export function createSep3415EventObserverManager(
 
             currentStreamHandle = handle;
             markOpen();
-            backoffMs = initialBackoffMs;
+            // A stream reopened for a refused event keeps backing off until that event is accepted.
+            if (!retryingAdmission) backoffMs = initialBackoffMs;
             void reportStatus({ state: 'observing', cursor: lastCursor });
             signalInitialReady();
             armHeartbeatWatchdog();

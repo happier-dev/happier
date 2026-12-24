@@ -166,7 +166,8 @@ export function assembleAutomationRuntime(input: Readonly<{
                 observationReceivedAt: occurrence.observationReceivedAt, observedDelta: disposition?.checkpointSafe === true ? 1 : 0 });
             return disposition?.checkpointSafe === true
                 ? { kind: 'checkpointSafe', admissionStatus }
-                : { kind: 'unsettled', reason: 'unsettled_admission', admissionStatus };
+                : { kind: 'unsettled', admissionStatus, reason: disposition?.kind === 'blocked'
+                    && disposition.reason === 'temporarilyUnavailable' ? 'temporarily_unavailable' : 'unsettled_admission' };
         };
         mcpEventObserver = createSep3415EventObserverManager({
             resolveTransport: mcpConfig.resolveTransport,

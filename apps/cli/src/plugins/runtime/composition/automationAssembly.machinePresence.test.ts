@@ -187,10 +187,10 @@ it.each([true, false])('uses Home-authenticated Account identity for native pres
     expect(profileCalls.length > 0).toBe(!hasOwner);
 });
 
-it('W6B-MCP-EVENTS: treats checkpointSafe: false admission results as unsettled so the SEP-3415 observer never advances its cursor', async () => {
+it.each(['poll', 'push'] as const)('offers an MCP event the Workflow could not accept yet again over %s and only then advances its cursor', async delivery => {
     const sourceConfig = McpSep3415AutomationEventSourceConfigV1Schema.parse({ serverId: 'mcp-srv', eventName: 'issue.created' });
     const declared = declareMachineMcpEvents({
-        sources: [{ id: sourceConfig.serverId, title: 'MCP Issues', descriptors: [{ name: sourceConfig.eventName, delivery: ['poll'] }] }],
+        sources: [{ id: sourceConfig.serverId, title: 'MCP Issues', descriptors: [{ name: sourceConfig.eventName, delivery: [delivery] }] }],
         cliRoot: '/virtual/mcp-events', version: '1.0.0', readHistoryGapTransport: () => null,
         acknowledgeHistoryGap: async () => { throw new Error('No history gap expected'); },
     });
@@ -212,7 +212,7 @@ it('W6B-MCP-EVENTS: treats checkpointSafe: false admission results as unsettled 
     if (!declaration || declaration.kind !== 'event' || !declaration.payloadSchema) throw new Error('Missing canonical MCP Event payload schema');
     const definition = { automationId: binding.automationId, triggerId: binding.triggerId,
         triggerRevision: binding.triggerRevision, eventRef: binding.eventRef, sourceSelectorId: binding.sourceSelectorId,
-        sourceContractVersion: 1, observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: caller },
+        sourceContractVersion: 1, observationTransport: { kind: delivery === 'poll' ? 'checkpointedPull' : 'socket', watcherMaterializationRef: caller },
         payloadSchema: declaration.payloadSchema,
         storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain', binding,
             definition: { v: 1, sourceInstanceId: buildSep3415EventSourceInstanceIdV1(sourceConfig), sourceConfig,
@@ -239,7 +239,17 @@ it('W6B-MCP-EVENTS: treats checkpointSafe: false admission results as unsettled 
     });
     const cursors = new Map<string, string | null>();
     let pollCalls = 0;
+    const streamCursors: Array<string | null | undefined> = [];
     const transport = {
+        openEventStream: async (params, handlers) => {
+            streamCursors.push(params.cursor);
+            if (streamCursors.length === 1) await handlers.onActive?.({ cursor: 'cur-0' });
+            else transientUnavailable = false;
+            // The peer replays from the cursor it is asked for and keeps this stream open.
+            void handlers.onEvent({ eventId: 'evt-transient-1', name: 'issue.created', timestamp: '2026-12-09T21:00:00.000Z',
+                data: { id: 1 }, cursor: 'cur-1' });
+            return { close() {} };
+        },
         listEvents: async () => ({ events: [] }),
         pollEvents: async () => {
             pollCalls += 1;
@@ -307,17 +317,18 @@ it('W6B-MCP-EVENTS: treats checkpointSafe: false admission results as unsettled 
     try {
         await assembly.refreshActivatedPlugin();
 
-        // First poll: Home returns checkpointSafe: false -> cursor MUST NOT advance and event MUST NOT be deduplicated.
+        // First read: Home returns checkpointSafe: false -> cursor MUST NOT advance and event MUST NOT be deduplicated.
         await vi.waitFor(() => expect(admitCalls).toBeGreaterThanOrEqual(1));
         if (admitCalls === 1) {
-            expect([...cursors.values()]).toEqual([]);
+            expect([...cursors.values()]).toEqual(delivery === 'poll' ? [] : ['cur-0']);
         }
 
-        // Second poll after Home recovers: same eventId is re-admitted (not deduplicated) and cursor advances to 'cur-1'.
+        // Second read after Home recovers: same eventId is re-admitted (not deduplicated) and cursor advances to 'cur-1'.
         await vi.waitFor(() => {
             expect(admitCalls).toBe(2);
             expect([...cursors.values()]).toEqual(['cur-1']);
-        });
+        }, { timeout: 5_000 });
+        if (delivery === 'push') expect(streamCursors).toEqual([null, 'cur-0']);
     } finally {
         await assembly.disposeMcpEventObserver();
     }
