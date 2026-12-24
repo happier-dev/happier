@@ -4,6 +4,7 @@ import { Image as ExpoImageImport } from 'expo-image';
 
 import { isRenderableElementType } from '@/components/ui/icons/isRenderableElementType';
 import { flattenWebStyle } from '@/utils/web/flattenWebStyle';
+import { loadHomeCertificateImage, needsHomeCertificateForImage } from './homeCertificateImage';
 
 export type SafeExpoImageContentFit = 'contain' | 'cover' | 'fill' | 'none' | 'scale-down';
 
@@ -72,6 +73,29 @@ function normalizeReactNativeSource(source: SafeExpoImageProps['source']): React
 }
 
 export const SafeExpoImage = React.memo(function SafeExpoImage(props: SafeExpoImageProps) {
+    return Platform.OS !== 'web' && isSafeExpoImageUriSource(props.source) && props.source.uri?.startsWith('https:')
+        ? <PhoneRemoteImage {...props} source={props.source} key={props.source.uri} /> : <PlatformImage {...props} />;
+});
+
+/** A Home behind a client certificate refuses the platform's own picture request, so the App reads it instead. */
+function PhoneRemoteImage(props: SafeExpoImageProps & Readonly<{ source: SafeExpoImageUriSource }>) {
+    const { source, onError } = props;
+    const uri = source.uri!;
+    const [picture, setPicture] = React.useState<string | null | undefined>(() => needsHomeCertificateForImage(uri) ? undefined : null);
+    React.useEffect(() => {
+        if (picture !== undefined) return;
+        let mounted = true;
+        void loadHomeCertificateImage(uri).then(loaded => { if (mounted) setPicture(loaded); });
+        return () => { mounted = false; };
+    }, [picture, uri]);
+    const handleError = React.useCallback<NonNullable<SafeExpoImageProps['onError']>>(event => {
+        void loadHomeCertificateImage(uri).then(loaded => { if (loaded) setPicture(loaded); else onError?.(event); });
+    }, [onError, uri]);
+    if (picture) return <PlatformImage {...props} source={{ ...source, uri: picture }} />;
+    return <PlatformImage {...props} source={picture === undefined ? undefined : source} onError={handleError} />;
+}
+
+function PlatformImage(props: SafeExpoImageProps) {
     const imageLabel = props.alt ?? props.accessibilityLabel ?? '';
     const imageProps = { ...props, alt: imageLabel, accessibilityLabel: imageLabel };
     if (isRenderableElementType(ExpoImageImport)) {
@@ -100,4 +124,4 @@ export const SafeExpoImage = React.memo(function SafeExpoImage(props: SafeExpoIm
             resizeMode={resolveResizeMode(contentFit, resizeMode)}
         />
     );
-});
+}

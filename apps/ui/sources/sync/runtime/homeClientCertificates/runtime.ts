@@ -180,6 +180,12 @@ export async function prepareHomeClientCertificateEndpoint(
     return { origin, bindingId: endpoint.host ? endpoint.leaseId : binding.bindingId, endpoint };
 }
 
+/** Whether the App holds a connection to this address that presents a client certificate. */
+export function isHomeClientCertificateConnected(address: string): boolean {
+    const origin = resolveHomeClientCertificateOrigin(address);
+    return origin !== null && supervisor?.holds(origin) === true;
+}
+
 export function isManagedHomeClientCertificateLocked(origin: string): boolean {
     return readOrganizationCertificate(origin, 'home')?.locked === true;
 }

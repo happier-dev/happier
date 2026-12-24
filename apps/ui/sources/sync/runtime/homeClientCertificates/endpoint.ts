@@ -115,6 +115,9 @@ export function createHomeCertificateEndpointSupervisor(adapter: HomeCertificate
                 },
             };
         },
+        holds(origin: string): boolean {
+            return supervisor.listTunnels().leases.some(lease => lease.remoteHostId === origin);
+        },
         async retire(scope: BindingScope): Promise<string | undefined> {
             const key = scopeKey(scope);
             const leaseId = supervisor.listTunnels().leases.find(lease => lease.key === key)?.leaseId;
