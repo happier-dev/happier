@@ -8406,6 +8406,23 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
     expect(closed).toEqual(disposition === 'failed' ? [closed[0], closed[0]] : [closed[0]]);
   });
 
+  it('leaves no terminal behind when Stop comes while it is being created', async () => {
+    const terminalHost = createTerminalHostFixture();
+    let finishCreation!: () => void;
+    const creation = new Promise<void>(resolve => { finishCreation = resolve; });
+    vi.mocked(terminalHost.service.createOrAttachHost).mockImplementation(async () => { await creation; return terminalHost.handle; });
+    const ctx = createPluginContextFixture(terminalHost.service, createEventsFixture().service, { sessionHooks: createSessionHooksFixture().service });
+    const operations = createClaudeUnifiedTerminalProviderOperations({ ctx, directory: '/tmp/claude-project',
+      happierSessionId: 'unified-stop-during-creation', hostPreference: 'zellij', launchEnv: {}, permissionMode: 'default' });
+    const opening = operations.prepareTerminalPresentation().then(() => 'opened', () => 'refused');
+    await vi.waitFor(() => expect(terminalHost.service.createOrAttachHost).toHaveBeenCalledOnce());
+    await operations.disposeProviderSession('session_closed');
+    finishCreation();
+    expect(await opening).toBe('refused');
+    expect(vi.mocked(terminalHost.service.dispose).mock.calls)
+      .toEqual([[terminalHost.handle, { kind: 'destroy_owned_host', reason: 'session_closed' }]]);
+  });
+
   it.each([
     { paneDead: true, nativeExited: false, expectedState: 'unknown', expectedCount: 0 },
     { paneDead: false, nativeExited: false, expectedState: 'active', expectedCount: 1 },

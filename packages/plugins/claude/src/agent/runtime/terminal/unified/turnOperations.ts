@@ -1973,6 +1973,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
   }
 
   let terminalExitSubscription: Disposable | null = null;
+  let disposeReason: Parameters<typeof resolveClaudeTerminalHostDisposeIntent>[0];
 
   async function subscribeToHostExit(handle: TerminalHostHandle): Promise<void> {
     const subscribeExit = params.ctx.agentRuntime.terminalHost.subscribeExit;
@@ -2097,6 +2098,11 @@ export function createClaudeUnifiedTerminalTurnOperations(
           env: params.launchEnv,
         },
       });
+      if (state.disposed) {
+        // Stop came while the terminal was being created and had none to close yet.
+        await params.ctx.agentRuntime.terminalHost.dispose(handle, resolveClaudeTerminalHostDisposeIntent(disposeReason));
+        throw new Error('Claude unified terminal runtime is disposed');
+      }
     } catch (error) {
       await startupInstructionsFile?.cleanup();
       startupInstructionsFile = undefined;
@@ -4388,6 +4394,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
         reconcileProviderActivityAfterHostLoss();
       }
       state.disposed = true;
+      disposeReason = reason;
       const exitSubscription = terminalExitSubscription;
       terminalExitSubscription = null;
       pendingNativeStarts.length = 0;
