@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
 import { CLI_RUNTIME_EXTERNAL_PACKAGES } from "@happier-dev/cli-common/componentArtifacts";
 import { bundleInstalledPackageWithRuntimeDependencies } from "@happier-dev/cli-common/workspaces";
+import { PET_ATLAS_V1 } from "@happier-dev/protocol/pets/constants";
 
 import { compileBunBinary, resolveBunCommand, resolveCurrentBinaryTarget, resolveSharpServerSidecarEntries, SERVER_BINARY_TARGETS } from "@happier-dev/cli-common/componentArtifacts";
 
@@ -146,12 +147,14 @@ describe("sharpRuntime", () => {
         const entrypoint = join(root, "entrypoint.ts");
         const { loadSharp } = await import("./sharpRuntime");
         const sharp = await loadSharp();
-        const png = await sharp({ create: { width: 1, height: 1, channels: 4, background: '#ff0000' } }).png().toBuffer();
+        // The decoder opens only pictures that have the size of a pet sheet.
+        const { width, height } = PET_ATLAS_V1;
+        const png = await sharp({ create: { width, height, channels: 4, background: '#ff0000' } }).png().toBuffer();
         await writeFile(entrypoint, [
             `import { defaultPetImageInfoDecoder } from ${JSON.stringify(join(repoRoot, "apps/cli/src/pets/validation/validatePetAtlas.ts"))};`,
             "if (process.env.HAPPIER_SHARP_AMBIENT_TRAP) throw new Error('Project dotenv was loaded');",
             `const info = await defaultPetImageInfoDecoder({ bytes: Buffer.from(${JSON.stringify(png.toString("base64"))}, 'base64'), filename: 'probe.png', strict: true });`,
-            "if (info?.contentInspected !== true || info.width !== 1) throw new Error('Sharp content inspection did not run');",
+            `if (info?.contentInspected !== true || info.width !== ${width}) throw new Error('Sharp content inspection did not run');`,
             "process.stdout.write(`sharp-ok:${info.width}`);",
         ].join("\n"));
         // The CLI owns a physical source graph behind its thin executable.
@@ -189,7 +192,7 @@ describe("sharpRuntime", () => {
         }
         const launched = spawnSync(executablePath, [], { cwd: untrustedCwd, encoding: "utf8", env: { PATH: "" } });
         expect(launched.status, launched.stderr).toBe(0);
-        expect(launched.stdout).toBe("sharp-ok:1");
+        expect(launched.stdout).toBe(`sharp-ok:${width}`);
         await expect(stat(preloadMarker)).rejects.toMatchObject({ code: 'ENOENT' });
     }, 20_000);
 
