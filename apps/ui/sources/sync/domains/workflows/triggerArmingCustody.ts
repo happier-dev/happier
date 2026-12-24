@@ -3,7 +3,7 @@ import {
     type AutomationArmingPlacementV1,
 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
-import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
@@ -43,7 +43,7 @@ export function projectPresetArmingPlacement(preset: TriggerArmingPreset, accoun
  * The collection read opens the preset and completes any recipient repair before returning.
  */
 export async function readWorkflowTriggerArmingPreset(
-    project: WorkflowProjectTargetV1 | undefined,
+    project: WorkflowTriggerProjectV1 | undefined,
     scope: ServerAccountScope | null,
     signal?: AbortSignal,
 ): Promise<WorkflowTriggerArmingPreset | undefined> {

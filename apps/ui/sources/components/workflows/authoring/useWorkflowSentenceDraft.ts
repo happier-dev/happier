@@ -175,7 +175,8 @@ export function useWorkflowSentenceDraft(intent: WorkflowSentenceEditorIntent,
             let events = { triggerEvents: triggers.triggerEvents, intendedTriggers: triggers.intendedTriggers };
             if (incomplete.pending.length > 0) {
                 const runsOn = preparedDraft.context?.project ?? triggers.set?.project ?? projectTarget;
-                if (runsOn === null) {
+                // Watching a source needs the Machine it is on; a cloud computer exists only during its Run.
+                if (runsOn?.machineId === undefined) {
                     setFailed(t('automations.form.trigger.sourceUnavailable'));
                     return { status: 'refused', reason: 'workflow_trigger_setup_required' };
                 }

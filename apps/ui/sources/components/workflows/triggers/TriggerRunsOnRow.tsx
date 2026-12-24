@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
-import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { deploymentEnvironmentRoute } from '@/components/projects/deployments/deploymentNavigation';
@@ -16,7 +16,7 @@ import { WorkflowProjectTargetControl } from '@/components/workflows/editor/Work
 import { WorkflowFieldPair } from '@/components/workflows/editor/WorkflowStepDataEditor';
 import { workflowEditorStyles } from '@/components/workflows/editor/workflowEditorStyles';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
-import { isWorkflowProjectTarget } from '@/sync/domains/workflows/workflowProjectTarget';
+import { isWorkflowTriggerProject } from '@/sync/domains/workflows/workflowProjectTarget';
 import { t } from '@/text';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -70,8 +70,8 @@ export function TriggerRunsOnRow(props: Readonly<{
     currentUiContextCommandScope?: string;
     accountLifetime?: ServerAccountScopeLifetime | null;
     testID: string;
-    target: WorkflowProjectTargetV1 | null;
-    onChange: (next: WorkflowProjectTargetV1) => void;
+    target: WorkflowTriggerProjectV1 | null;
+    onChange: (next: WorkflowTriggerProjectV1) => void;
     description: string;
     executionPlacement?: WorkflowTriggerSetV1['executionPlacement'];
     presentation?: 'field' | 'value';
@@ -106,8 +106,8 @@ function MachineTriggerRunsOnFields(props: Omit<React.ComponentProps<typeof Trig
         <WorkflowFieldPair label={t('workflows.triggers.card.runsOn')} trackKey="trigger-runs-on">
             <View style={styles.runsOnValue}>
                 <WorkflowProjectTargetControl accountLifetime={props.accountLifetime} purpose="trigger" presentation="value"
-                    target={props.target} machineName={props.target === null ? null : machineLabel ?? t('machine.unnamedMachine')}
-                    machineEditable onChange={(next) => { if (isWorkflowProjectTarget(next)) props.onChange(next); }}
+                    target={props.target} machineName={props.target?.machineId === undefined ? null : machineLabel ?? t('machine.unnamedMachine')}
+                    machineEditable onChange={(next) => { if (isWorkflowTriggerProject(next)) props.onChange(next); }}
                     testIDPrefix={props.testID} />
                 {props.onUseSame ? <TextLinkButton testID={`${props.testID}-use-same`} tone="quiet"
                     label={t('workflows.triggers.card.useSame')} onPress={props.onUseSame} /> : null}
@@ -126,9 +126,9 @@ function MachineTriggerRunsOnFields(props: Omit<React.ComponentProps<typeof Trig
             title={t(props.showTitle ? 'workflows.triggers.editor.runsOn' : 'contextBar.machine')}
             subtitle={props.description}
             target={props.target}
-            machineName={props.target === null ? null : machineLabel ?? t('machine.unnamedMachine')}
+            machineName={props.target?.machineId === undefined ? null : machineLabel ?? t('machine.unnamedMachine')}
             machineEditable
-            onChange={(next) => { if (isWorkflowProjectTarget(next)) props.onChange(next); }}
+            onChange={(next) => { if (isWorkflowTriggerProject(next)) props.onChange(next); }}
             testIDPrefix={props.testID}
         />
         <WorkflowRequesterDisclosure machineId={props.target?.machineId}

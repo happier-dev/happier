@@ -4,7 +4,7 @@ import { createWorkflowActionTriggerEventDeclarationV1, type WorkflowTriggerEven
 import { AutomationTriggerIdSchema, type AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { AutomationTriggerDefinition, AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
-import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import type { WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { WorkflowIntendedTriggerV1, WorkflowTriggerAddRequestV1, WorkflowTriggerRemoveRequestV1, WorkflowTriggerSetV1, WorkflowTriggerUpdateRequestV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { AutomationV3RulePriority } from '@happier-dev/protocol/automations/automationApiV3';
 
@@ -29,7 +29,7 @@ export type WorkflowTriggerDraftUpdate = Readonly<{ trigger?: AutomationTriggerD
  * automation slot (Priority; Concurrency limit, where `null` clears the cap).
  */
 export type WorkflowTriggerSetContextDraft = Readonly<{
-    project?: WorkflowProjectTargetV1;
+    project?: WorkflowTriggerProjectV1;
     inputs?: Readonly<Record<string, JsonValue>>;
     roleOverrides?: readonly RoleOverrideV1[];
     visibleTeamId?: string | null;
@@ -358,7 +358,7 @@ function triggerSetContextPatch(context: WorkflowTriggerSetContextDraft) {
  */
 export async function saveWorkflowTriggerDraft(params: Readonly<{
     workflow: string;
-    project: WorkflowProjectTargetV1 | null;
+    project: WorkflowTriggerProjectV1 | null;
     scheduleEnvironment?: Parameters<typeof readEnvironmentScheduleAuthoring>[0];
     shareDeployTrigger?: boolean;
     lifetimeSession?: Extract<WorkflowTriggerAddRequestV1, { observationOnly?: never }>['lifetimeSession'];

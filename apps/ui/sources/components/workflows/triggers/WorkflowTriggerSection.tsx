@@ -7,7 +7,7 @@ import type { JsonValue} from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { createWorkflowActionTriggerEventDeclarationV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { isFolderFileArrivedEventRefV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
-import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
 import type { AutomationArmingReadbackV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import type { WorkflowInputDefinition } from '@happier-dev/protocol/workflows/workflowV1';
 
@@ -160,7 +160,7 @@ export type WorkflowTriggerSectionProps = Readonly<{
     /** Observable source for unsaved step status so typing does not recreate the trigger section JSX. */
     stepsUnsavedSource?: WorkflowEditorReadable<boolean>;
     /** The editor's Where: it seeds the set's Runs on, and a different Runs on says Run now uses it. */
-    whereTarget: WorkflowProjectTargetV1 | null;
+    whereTarget: WorkflowTriggerProjectV1 | null;
     whereSummary: string | null;
     /** The workflow's declared inputs, each "Same for all triggers" on the set (03 §5.3). */
     inputs: readonly WorkflowInputDefinition[];
@@ -797,7 +797,7 @@ function isViewOnlySubjectTrigger(trigger: unknown, when: TriggerWhenValue | nul
  * inputs a trigger starts with, Roles and who can watch the runs.
  */
 function WorkflowTriggerSetRows(props: WorkflowTriggerSectionProps & Readonly<{
-    runsOn: WorkflowProjectTargetV1 | null;
+    runsOn: WorkflowTriggerProjectV1 | null;
 }>) {
     const change = props.onChangeDraft;
     const setContext = (context: WorkflowTriggerSetContextDraft) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context }));
@@ -909,7 +909,7 @@ function WorkflowTriggerInputRow(props: Readonly<{
 type WorkflowTriggerCustodyProps = Readonly<{
     testIDPrefix: string;
     accountLifetime?: ServerAccountScopeLifetime | null;
-    target: WorkflowProjectTargetV1 | null;
+    target: WorkflowTriggerProjectV1 | null;
     arming?: AutomationArmingReadbackV1;
     off: boolean;
 }>;
@@ -962,10 +962,10 @@ function WorkflowTriggerCustodyField(props: WorkflowTriggerCustodyProps) {
 function WorkflowTriggerRunsOnRow(props: Readonly<{
     testIDPrefix: string;
     accountLifetime?: ServerAccountScopeLifetime | null;
-    runsOn: WorkflowProjectTargetV1 | null;
-    whereTarget: WorkflowProjectTargetV1 | null;
+    runsOn: WorkflowTriggerProjectV1 | null;
+    whereTarget: WorkflowTriggerProjectV1 | null;
     executionPlacement?: WorkflowTriggerSetV1['executionPlacement'];
-    onChange: (project: WorkflowProjectTargetV1) => void;
+    onChange: (project: WorkflowTriggerProjectV1) => void;
 }>) {
     return <TriggerRunsOnRow testID={`${props.testIDPrefix}-trigger-runs-on`} accountLifetime={props.accountLifetime}
         target={props.runsOn} executionPlacement={props.executionPlacement} presentation="value" description=""

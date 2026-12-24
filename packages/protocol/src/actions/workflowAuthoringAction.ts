@@ -8,7 +8,7 @@ import { WorkflowDefinitionEditOpV1Schema } from '../workflows/workflowDefinitio
 import { WorkflowArtifactRevisionV1Schema, WorkflowRoleOverridesV1Schema } from '../workflows/workflowDefinitionV1.js';
 import { PluginUiOpenAutomationEventRequestV1Schema } from '../plugins/ui/hostApiRequests.js';
 import { WorkflowValidationIssueV1Schema } from '../workflows/workflowV1.js';
-import { WorkflowProjectTargetV1Schema } from '../workflows/workflowWorkspaceV1.js';
+import { WorkflowProjectTargetV1Schema, WorkflowTriggerProjectV1Schema } from '../workflows/workflowWorkspaceV1.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { WorkflowRunIdV1Schema, WorkflowVisibleTeamIdV1Schema } from '../workflows/workflowIdsV1.js';
 import { WorkflowDecimalV1Schema } from '../workflows/workflowProgressV1.js';
@@ -43,7 +43,7 @@ export const WorkflowDraftTriggerSnapshotV1Schema: z.ZodMiniObject<{
     enabled: z.ZodMiniBoolean<boolean>;
     payloadSchema: z.ZodMiniOptional<z.ZodMiniNullable<typeof PluginJsonSchemaV2Schema>>;
   }, z.core.$strict>>;
-  project: zMini.ZodMiniNullable<typeof WorkflowProjectTargetV1Schema>;
+  project: zMini.ZodMiniNullable<typeof WorkflowTriggerProjectV1Schema>;
   inputs: z.ZodMiniRecord<z.ZodMiniString<string>, typeof StrictJsonValueSchema>;
   roleOverrides: z.ZodMiniOptional<typeof WorkflowRoleOverridesV1Schema>;
   visibleTeamId: z.ZodMiniOptional<z.ZodMiniNullable<typeof WorkflowVisibleTeamIdV1Schema>>;
@@ -62,7 +62,7 @@ export const WorkflowDraftTriggerSnapshotV1Schema: z.ZodMiniObject<{
     return clients.size === rows.length && new Set(savedIds).size === savedIds.length
       && rows.every(row => row.trigger === null || row.trigger.enabled === row.enabled);
   })),
-  project: zMini.nullable(WorkflowProjectTargetV1Schema), inputs: z.record(z.string(), StrictJsonValueSchema),
+  project: zMini.nullable(WorkflowTriggerProjectV1Schema), inputs: z.record(z.string(), StrictJsonValueSchema),
   roleOverrides: z.optional(WorkflowRoleOverridesV1Schema),
   visibleTeamId: z.optional(z.nullable(WorkflowVisibleTeamIdV1Schema)),
   /** How the set's Runs queue for an automation slot; absent reads as Normal and uncapped. */

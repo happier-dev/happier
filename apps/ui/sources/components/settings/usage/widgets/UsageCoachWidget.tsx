@@ -10,7 +10,7 @@ import type {
   UsageCoachFinding,
   UsageCoachDigestSuggestion,
 } from '@happier-dev/protocol/usage/coach/coachFinding';
-import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { TriggerPopover } from '@/components/workflows/triggers/TriggerPopover';
@@ -556,7 +556,7 @@ function UsageCoachDigestSuggestionRow(props: Readonly<{
   const metrics = usePageRowMetrics('list');
   const anchorRef = React.useRef<View>(null);
   const [editing, setEditing] = React.useState(false);
-  const [project, setProject] = React.useState<WorkflowProjectTargetV1 | null>(null);
+  const [project, setProject] = React.useState<WorkflowTriggerProjectV1 | null>(null);
   const { suggestion, controller, snapshot } = props;
   const pending = snapshot.pending.some(row => row.evidenceKey === suggestion.queryKey);
   const approval = snapshot.approval?.evidenceKey === suggestion.queryKey ? snapshot.approval : null;

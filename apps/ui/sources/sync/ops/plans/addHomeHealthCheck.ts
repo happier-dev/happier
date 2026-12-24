@@ -1,6 +1,6 @@
 import type { AlwaysOnOffer } from '@happier-dev/plugin-ui/components';
 import type { HealthCheckDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
-import type { WorkflowDefinitionV1, WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowDefinitionV1, WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
 
 import { randomUUID } from '@/platform/randomUUID';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -28,7 +28,7 @@ export async function addHomeHealthCheck(params: Readonly<{
     title: string;
     onFailure: Readonly<{
         definition: WorkflowDefinitionV1;
-        project: WorkflowProjectTargetV1;
+        project: WorkflowTriggerProjectV1;
         executionTarget: Readonly<{ kind: 'session' | 'detached_run' }>;
     }>;
 }>): Promise<AddHomeHealthCheckResult> {

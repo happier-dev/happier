@@ -104,9 +104,10 @@ function savePlacement({ rows }: Automations, request: HomeMonitorPlacementSetIn
 }
 
 /** A person whose computers are all off opens Monitoring. */
-async function openMonitoring({ placement, e2eeSecret }: Readonly<{
+async function openMonitoring({ placement, e2eeSecret, machines = [laptop] }: Readonly<{
   placement?: (request: HomeMonitorPlacementSetInputV1, automations: Automations) => HomeDomainAnswer | undefined;
   e2eeSecret?: Uint8Array;
+  machines?: readonly (typeof laptop)[];
 }> = {}) {
   const automations = createWorkflowAutomationHttpBoundary();
   const placements: HomeMonitorPlacementSetInputV1[] = [];
@@ -121,7 +122,7 @@ async function openMonitoring({ placement, e2eeSecret }: Readonly<{
     }
     return { status: response.status, body: body as unknown };
   };
-  const { serverId } = await account.restore({ currentAccount: true, serverIdentityId: HOME_ID, machines: [laptop], ...(e2eeSecret ? { e2eeSecret } : {}), httpAnswers: {
+  const { serverId } = await account.restore({ currentAccount: true, serverIdentityId: HOME_ID, machines, ...(e2eeSecret ? { e2eeSecret } : {}), httpAnswers: {
     '/v1/account/plan': { body: PLAN },
     'GET /v3/automations': { select: persist },
     'POST /v3/automations': { select: persist },
@@ -192,6 +193,32 @@ describe('Add check while every computer is off', () => {
       expect(view.automations.rows.get(created!.automationId)).toMatchObject({ enabled: true, triggers: [{ id: view.placements[0]!.triggerId }],
         executionRecipe: { workflow: { t: 'plain', v: { workspace: { sessionPlacement: { kind: 'preset', presetId: 'cloud-small' } } } } } });
       expect(view.node('home-check.add', 'onPress')).toBeUndefined();
+    } finally {
+      await view.screen.unmount();
+    }
+  });
+
+  it('starts its Run on a cloud computer for a person who has no computer at all', async () => {
+    const { SessionPlacementChips } = await import('@/components/sessions/new/placement/SessionPlacementChips');
+    const view = await openMonitoring({ machines: [] });
+    try {
+      await view.call('monitoring.empty.addCheck', 'onPress');
+      await view.call('health-setup-endpoint', 'onChange', ENDPOINT);
+      const chips = () => view.screen.findAllByType(SessionPlacementChips)[0];
+      await vi.waitFor(() => expect(chips()?.props.onSelectManagedMachine).toBeDefined());
+      await act(async () => { chips()!.props.onSelectManagedMachine!({ deferredAuthorPreset: true,
+        selection: { kind: 'preset', homeId: HOME_ID, id: 'cloud-small', revision: 1 },
+        presetContentOverride: { content: { t: 'plain', v: { v: 1, name: 'Cloud' } } },
+        presetOrigin: { id: 'cloud-small', homeId: HOME_ID, revision: 1 }, archiveEffect: 'keep' } as never); });
+      await view.chooseAgent();
+      await vi.waitFor(() => expect(view.node('home-check.add', 'onPress')?.props.disabled, view.status()).toBe(false));
+      await view.call('home-check.add', 'onPress');
+      await vi.waitFor(() => expect(view.automations.reconciles, view.status()).toHaveLength(1));
+
+      const [created] = view.automations.creates;
+      const saved = view.automations.rows.get(created!.automationId);
+      expect(saved).toMatchObject({ enabled: true, assignments: [], executionRecipe: { workflow: { t: 'plain',
+        v: { workspace: { sessionPlacement: { kind: 'preset', homeId: HOME_ID, presetId: 'cloud-small' } } } } } });
     } finally {
       await view.screen.unmount();
     }

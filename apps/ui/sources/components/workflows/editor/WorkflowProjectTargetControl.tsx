@@ -28,8 +28,9 @@ import { Item, type ItemProps } from '@/components/ui/lists/Item';
 import { SelectionListFilterChip } from '@/components/ui/selectionList';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { storage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { useServerScopedMachine } from '@/sync/store/hooks';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { buildMachineOwnershipGroups } from '@/sync/domains/machines/machineOwnershipGroups';
 import {
@@ -39,6 +40,8 @@ import {
     setWorkflowProjectFilesSource,
     setWorkflowProjectSessionPlacement,
     isWorkflowProjectTarget,
+    isWorkflowTriggerProject,
+    workflowCloudProject,
     type WorkflowAuthoringTarget,
 } from '@/sync/domains/workflows/workflowProjectTarget';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
@@ -231,6 +234,7 @@ export const WorkflowProjectTargetControl = React.forwardRef<
             handleRef={chipsRef}
             currentUiContextCommandScope={props.currentUiContextCommandScope}
             accountLifetime={props.accountLifetime}
+            purpose={props.purpose}
             target={target ?? null}
             machines={props.machines}
             machineEditable={props.machineEditable}
@@ -409,6 +413,8 @@ function WhereChipIcon(): React.ReactElement {
 
 type WorkflowWhereInput = Readonly<{
     accountLifetime?: ServerAccountScopeLifetime | null;
+    /** `trigger`: the place may be a saved cloud computer alone; every other place starts from a Machine. */
+    purpose?: 'workflow' | 'trigger' | 'background';
     target: WorkflowAuthoringTarget | null;
     /** The host's eligible Machines; absent with `machineEditable`: this Home's Machines resolved when opened. */
     machines?: readonly Machine[];
@@ -443,7 +449,7 @@ function useWorkflowWhereChoices(props: WorkflowWhereInput) {
     });
 
     const listed = target === null ? undefined : machines?.find((candidate) => candidate.id === target.machineId);
-    const stored = useServerScopedMachine(serverId, listed || target === null ? null : target.machineId);
+    const stored = useServerScopedMachine(serverId, listed ? null : target?.machineId ?? null);
     const machine = listed ?? stored ?? undefined;
     const ownIsolation = useMachineOwnIsolationStatus({ machineId: machine?.id, machine, serverId,
         enabled: machine?.isShared === true || hasUnresolvedRequesterDirectories({ machine }) });
@@ -468,11 +474,11 @@ function useWorkflowWhereChoices(props: WorkflowWhereInput) {
             workspaceRefs,
         }));
     }, [canChooseMachine, machines, onChange, readOwnStatus, resolveRecentPathsForMachine, serverId, target, workspaceRefs]);
-    const placement = target !== null && isWorkflowProjectTarget(target) ? target.sessionPlacement : undefined;
+    const placement = target !== null && isWorkflowTriggerProject(target) ? target.sessionPlacement : undefined;
     const presetPlacement = placement?.kind === 'preset' ? placement : null;
     const sandboxPlacement = placement?.kind === 'machine' && placement.configuredSandbox ? placement : undefined;
     const selectConfiguredSandbox = React.useCallback((configuredSandbox: ConfiguredSandboxSelection | undefined) => {
-        if (!onChange || !target || !serverId) return;
+        if (!onChange || target?.machineId === undefined || !serverId) return;
         onChange(setWorkflowProjectSessionPlacement(target, configuredSandbox ? {
             ...sandboxPlacement,
             kind: 'machine',
@@ -480,15 +486,19 @@ function useWorkflowWhereChoices(props: WorkflowWhereInput) {
             configuredSandbox,
         } : undefined, serverId, machineHomeDir));
     }, [machineHomeDir, onChange, sandboxPlacement, serverId, target]);
+    const purpose = props.purpose;
     const selectManagedMachine = React.useCallback(async (draft: ManagedMachineSelectionDraft) => {
         // Only a saved preset is a placement a workflow can keep; a one-off machine belongs to one Session.
-        if (!onChange || target === null || draft.selection.kind !== 'preset') return;
+        if (!onChange || draft.selection.kind !== 'preset') return;
+        // A folder or repository already chosen for a cloud preset stays chosen for the next one.
+        const preset = { ...presetPlacement, kind: 'preset' as const, homeId: draft.selection.homeId, presetId: draft.selection.id };
         const controllerId = 'deferredAuthorPreset' in draft && draft.deferredAuthorPreset
             ? draft.presetOrigin.controller?.machineId
             : draft.receipt.controller?.machineId ?? draft.presetOrigin?.controller?.machineId;
         let projectTarget = target;
         if (controllerId) {
-            const controller = machines?.find(candidate => candidate.id === controllerId);
+            const controller = machines?.find(candidate => candidate.id === controllerId)
+                ?? resolveServerScopedMachine(storage.getState(), serverId, controllerId);
             if (!controller || !serverId || serverId !== draft.selection.homeId) {
                 Modal.alert(t('common.error'), t('newSession.noMachineSelected'));
                 return;
@@ -497,13 +507,14 @@ function useWorkflowWhereChoices(props: WorkflowWhereInput) {
                 ? await readOwnStatus(controllerId) : null;
             projectTarget = selectWorkflowProjectMachine({ current: target, machineId: controllerId,
                 defaultDirectory: resolveDefaultDirectoryForMachine({ machineId: controllerId,
-                    machines, recentPaths: resolveRecentPathsForMachine(controllerId), ownStatus }),
+                    machines: machines ?? [controller], recentPaths: resolveRecentPathsForMachine(controllerId), ownStatus }),
                 serverId, workspaceRefs });
         }
-        // A folder or repository already chosen for a cloud preset stays chosen for the next one.
-        onChange(setWorkflowProjectSessionPlacement(projectTarget,
-            { ...presetPlacement, kind: 'preset', homeId: draft.selection.homeId, presetId: draft.selection.id }, serverId));
-    }, [machines, onChange, presetPlacement, readOwnStatus, resolveRecentPathsForMachine, serverId, target, workspaceRefs]);
+        if (projectTarget !== null) onChange(setWorkflowProjectSessionPlacement(projectTarget, preset, serverId));
+        // The computer is made for each Run, so a trigger set needs none of the person's own.
+        else if (purpose === 'trigger') onChange(workflowCloudProject(preset));
+        else Modal.alert(t('common.error'), t('newSession.noMachineSelected'));
+    }, [machines, onChange, presetPlacement, purpose, readOwnStatus, resolveRecentPathsForMachine, serverId, target, workspaceRefs]);
     const latest = React.useRef({ target, serverId, workspaceRefs, onChange });
     latest.current = { target, serverId, workspaceRefs, onChange };
     const moveToDirectory = React.useCallback((openedFor: WorkflowAuthoringTarget, directory: string) => {
@@ -519,7 +530,7 @@ function useWorkflowWhereChoices(props: WorkflowWhereInput) {
         machine: machine ?? null,
         machineName: props.machineName,
         machineHomeDir,
-        recentPaths: target === null ? EMPTY_RECENT_PATHS : resolveRecentPathsForMachine(target.machineId),
+        recentPaths: target?.machineId === undefined ? EMPTY_RECENT_PATHS : resolveRecentPathsForMachine(target.machineId),
         path: target !== null && isWorkflowProjectTarget(target) ? target.directory : '',
         ...(canChooseMachine ? { ...(machines ? { machines } : {}), onSelectMachine: (selected: Machine) => { void selectMachine(selected); },
             // New Session's preset offers and use callback (J6): a workflow saves the chosen preset as its placement.
@@ -554,7 +565,7 @@ function useWorkflowWhereChoices(props: WorkflowWhereInput) {
         },
         onChangeBranch: branch => {
             const current = latest.current.target;
-            if (!current || !isWorkflowProjectTarget(current)) return;
+            if (!current || !isWorkflowTriggerProject(current)) return;
             const held = current.sessionPlacement?.kind === 'preset' || current.sessionPlacement?.kind === 'machine'
                 ? current.sessionPlacement.projectFiles : undefined;
             if (held?.kind === 'git_clone' && held.source) latest.current.onChange?.(setWorkflowProjectFiles(current,
@@ -598,13 +609,14 @@ function WorkflowWhereChips(props: WorkflowWhereInput & Readonly<{
     const CommandBridge = useCurrentUiContextCommandBridge();
     const browseDirectory = React.useCallback((callerContext?: ActionExecutorContext) => {
         const openedFor = latest.current.target;
-        if (openedFor === null) return;
+        if (openedFor === null || openedFor.machineId === undefined) return;
+        const machineId = openedFor.machineId;
         void (async () => {
             const directory = await openMachinePathBrowserModal({
                 currentUiContextCommandScope: scope === undefined ? undefined : `${scope}.browser`,
                 commandBridge: scope === undefined ? undefined : CommandBridge,
                 callerContext,
-                machineId: openedFor.machineId,
+                machineId,
                 serverId,
                 initialPath: isWorkflowProjectTarget(openedFor) ? openedFor.directory : machineHomeDir ?? undefined,
                 selectionMode: 'directory',
@@ -613,7 +625,7 @@ function WorkflowWhereChips(props: WorkflowWhereInput & Readonly<{
             if (directory !== null) moveToDirectory(openedFor, directory);
         })();
     }, [CommandBridge, latest, machineHomeDir, moveToDirectory, scope, serverId]);
-    useCurrentUiContextLocalCommands(scope === undefined || target === null ? [] : [
+    useCurrentUiContextLocalCommands(scope === undefined || target?.machineId === undefined ? [] : [
         { key: 'browse', title: t('workflows.workspace.projectCheckout'), description: `${scope}.browse`, invoke: (_input, context) => browseDirectory(context) },
     ], { foregroundOverlay: true, contextKey: scope });
 

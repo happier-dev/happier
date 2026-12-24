@@ -33,7 +33,7 @@ export function describeLegacyTriggerSet(set: WorkflowTriggerSetV1, resolveMachi
     if (!set.legacy) return null;
     const first = set.target?.kind === 'inline' ? set.target.definition.blocks[0] : undefined;
     const prompt = first?.kind === 'step' ? first.document.text : null;
-    const placements = set.legacy.placements ?? (set.project ? [set.project] : null);
+    const placements = set.legacy.placements ?? (set.project?.machineId === undefined ? null : [set.project]);
     const timezones = [...new Set(set.triggers.flatMap((trigger) => trigger.kind === 'schedule' && trigger.schedule.kind !== 'once' && trigger.schedule.timezone ? [trigger.schedule.timezone] : []))];
     const nextRuns = set.triggers.flatMap((trigger) => trigger.kind === 'schedule' && trigger.nextRunAt !== null ? [trigger.nextRunAt] : []);
     const next = nextRuns.length === 0 ? null : Math.min(...nextRuns);

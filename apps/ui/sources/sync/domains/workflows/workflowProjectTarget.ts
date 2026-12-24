@@ -1,4 +1,4 @@
-import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowProjectTargetV1, WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
 import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import type { SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import { isResolvedSessionProjectFilesV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
@@ -31,14 +31,22 @@ type ProjectMutationContext = Readonly<{
     workspaceRefs: ReadonlyArray<WorkspaceRefV1>;
 }>;
 
-/** One-shot Session authoring can retain a managed intent; Workflow admission still requires a project. */
-export type WorkflowAuthoringTarget = WorkflowProjectTargetV1 | Readonly<{
+/**
+ * One-shot Session authoring can retain a managed intent; Workflow admission still requires a project.
+ * A trigger set may name a saved cloud computer and no computer of the person (`WorkflowTriggerProjectV1`).
+ */
+export type WorkflowAuthoringTarget = WorkflowTriggerProjectV1 | Readonly<{
     machineId: string;
     directory: Extract<SessionDirectoryIntentV1, { kind: 'managed' }>;
     workspaceRefId?: never;
 }>;
 
 export function isWorkflowProjectTarget(target: WorkflowAuthoringTarget): target is WorkflowProjectTargetV1 {
+    return typeof target.directory === 'string' && target.machineId !== undefined;
+}
+
+/** Everything a trigger set can save as its place: a project on a computer, or a saved cloud computer alone. */
+export function isWorkflowTriggerProject(target: WorkflowAuthoringTarget): target is WorkflowTriggerProjectV1 {
     return typeof target.directory === 'string';
 }
 
@@ -107,7 +115,7 @@ export function selectWorkflowProjectMachine(input: Readonly<{
 }> & ProjectMutationContext): WorkflowAuthoringTarget {
     // Choosing the same Machine keeps its folder and returns to its policy.
     if (input.current !== null && input.current.machineId === input.machineId) return setWorkflowProjectSessionPlacement(input.current, undefined);
-    if (input.current !== null && !isWorkflowProjectTarget(input.current)) {
+    if (input.current !== null && !isWorkflowTriggerProject(input.current)) {
         return { machineId: input.machineId, directory: input.current.directory };
     }
     return withWorkspaceRefId(
@@ -132,7 +140,9 @@ export function selectWorkflowProjectMachine(input: Readonly<{
 export function setWorkflowProjectDirectory(input: Readonly<{
     current: WorkflowAuthoringTarget;
     directory: string;
-}> & ProjectMutationContext): WorkflowProjectTargetV1 {
+}> & ProjectMutationContext): WorkflowTriggerProjectV1 {
+    // A cloud computer that isn't made yet has no folder to choose; its code is chosen on its placement.
+    if (input.current.machineId === undefined) return input.current;
     if (isWorkflowProjectTarget(input.current) && input.directory === input.current.directory) return input.current;
     const sameProject = isWorkflowProjectTarget(input.current) && normalizeWorkspaceRootPath(input.directory) !== null
         && normalizeWorkspaceRootPath(input.directory) === normalizeWorkspaceRootPath(input.current.directory);
@@ -170,6 +180,11 @@ function presetPlacementFiles(placement: WorkflowPresetPlacement): WorkflowPrese
     return projectFilesSource ? placement : preset;
 }
 
+/** A trigger set's place on a saved cloud computer alone, with no computer of the person taking part. */
+export function workflowCloudProject(placement: WorkflowPresetPlacement): WorkflowTriggerProjectV1 {
+    return { directory: '~', sessionPlacement: presetPlacementFiles(placement) };
+}
+
 /**
  * The Workflow's explicit Session placement from the shared Machine picker, saved with the Workflow.
  * An absent selection follows the Machine's policy. The folder and checkout stay.
@@ -180,6 +195,7 @@ function presetPlacementFiles(placement: WorkflowPresetPlacement): WorkflowPrese
  */
 export function setWorkflowProjectSessionPlacement(current: WorkflowAuthoringTarget,
     placement: WorkflowProjectTargetV1['sessionPlacement'], sourceServerId?: string | null, machineHomeDir?: string | null): WorkflowAuthoringTarget {
+    if (current.machineId === undefined) return placement?.kind === 'preset' ? workflowCloudProject(placement) : current;
     if (!isWorkflowProjectTarget(current)) return current;
     const { sessionPlacement: previous, ...rest } = current;
     if (placement === undefined) return previous === undefined ? current : rest;
@@ -202,7 +218,7 @@ export function setWorkflowProjectFiles(
     sourceServerId?: string | null,
     machineHomeDir?: string | null,
 ): WorkflowAuthoringTarget {
-    if (!isWorkflowProjectTarget(current) || !current.sessionPlacement || current.sessionPlacement.kind === 'in_place') return current;
+    if (!isWorkflowTriggerProject(current) || !current.sessionPlacement || current.sessionPlacement.kind === 'in_place') return current;
     const { projectFiles: previous, ...placement } = current.sessionPlacement;
     if (previous === projectFiles) return current;
     return setWorkflowProjectSessionPlacement(current, projectFiles === undefined ? placement : { ...placement, projectFiles }, sourceServerId, machineHomeDir);
@@ -213,7 +229,7 @@ export function setWorkflowProjectFilesSource(
     current: WorkflowAuthoringTarget,
     source: Pick<MachineWorkspaceRefV1, 'id' | 'serverId' | 'machineId' | 'rootPath'>,
 ): WorkflowAuthoringTarget {
-    if (!isWorkflowProjectTarget(current) || !current.sessionPlacement || current.sessionPlacement.kind === 'in_place') return current;
+    if (!isWorkflowTriggerProject(current) || !current.sessionPlacement || current.sessionPlacement.kind === 'in_place') return current;
     return {
         machineId: source.machineId,
         directory: source.rootPath,

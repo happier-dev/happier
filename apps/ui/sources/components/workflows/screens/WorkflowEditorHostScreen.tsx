@@ -1575,7 +1575,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                         ?? (machineId === undefined ? null : resolveWorkflowProjectTargetOnMachine({
                             machineId, machines, recentMachinePaths: recentMachinePaths ?? [],
                         }));
-                    if (runsOn === null) return { status: 'refused', reason: 'workflow_trigger_setup_required' };
+                    if (runsOn?.machineId === undefined) return { status: 'refused', reason: 'workflow_trigger_setup_required' };
                     const configured = await enrollWorkflowNativeTriggers(next, observationRows, runsOn.machineId, lifetime, signal, caller);
                     if (!isCurrent() || draftRevision !== history.getRevision()) return { status: 'refused', reason: 'draft_retired' };
                     if (signal?.aborted) return { status: 'refused', reason: 'cancelled' };

@@ -8,7 +8,7 @@ import {
 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import type { AutomationArmingReadbackV1 } from '@happier-dev/protocol/automations/automationApiV3';
 
-import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
 
 import { useHostedWorkflowCustody, type HostedWorkflowCustody } from '@/components/automations/settings/useHostedWorkflowCustody';
 import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
@@ -184,7 +184,7 @@ const styles = StyleSheet.create({
  * (`projectPresetArmingPlacement`) whether to arm, so what is stated and what the save does agree.
  */
 export function useTriggerPresetCustody(props: Readonly<{
-  target: WorkflowProjectTargetV1 | null;
+  target: WorkflowTriggerProjectV1 | null;
   accountLifetime?: ServerAccountScopeLifetime | null;
   /** The saved set's arm, when the shown target is the saved one. */
   arming?: AutomationArmingReadbackV1;
@@ -216,7 +216,7 @@ export function useTriggerPresetCustody(props: Readonly<{
 /** The custody row for a trigger set that runs on a preset. */
 export function TriggerPresetCustodyRow(props: Readonly<{
   testID: string;
-  target: WorkflowProjectTargetV1 | null;
+  target: WorkflowTriggerProjectV1 | null;
   accountLifetime?: ServerAccountScopeLifetime | null;
 }>): React.ReactElement | null {
   const custody = useTriggerPresetCustody(props);

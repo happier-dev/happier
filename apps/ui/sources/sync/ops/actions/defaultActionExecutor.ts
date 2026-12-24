@@ -2171,14 +2171,14 @@ function deferActionPort<T>(create: () => T): () => T {
           } else if (actionId === 'workflow.trigger.add') {
             const selected = WorkflowTriggerAddRequestV1Schema.safeParse(input);
             if (selected.success) {
-              if (selected.data.project) machineIds = [selected.data.project.machineId];
+              if (selected.data.project) machineIds = selected.data.project.machineId === undefined ? [] : [selected.data.project.machineId];
               else if (selected.data.lifetimeSession) machineIds = [(await createUiTriggerSessionResolver(accountContext)(
                 selected.data.lifetimeSession.sessionId, { signal: context.signal })).project.machineId];
             }
           } else if (actionId === 'workflow.trigger.update') {
             const selected = WorkflowTriggerUpdateRequestV1Schema.safeParse(input);
             if (selected.success) {
-              if (selected.data.patch.project) machineIds = [selected.data.patch.project.machineId];
+              if (selected.data.patch.project) machineIds = selected.data.patch.project.machineId === undefined ? [] : [selected.data.patch.project.machineId];
               else {
                 const row = await withAccountLifetime(context.signal, signal => getAutomationDefinition(accountContext.credentials,
                   selected.data.automationId, { ...accountContext, invocationSignal: signal }));

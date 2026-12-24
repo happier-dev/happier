@@ -5,7 +5,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
 import { WorkflowAuthoredProducerRefSchema } from './workflowReferenceV1.js';
 import { MachinePoolSelectionOriginV1Schema } from '../machines/pools/v1.js';
-import { SessionPlacementSelectionV1Schema, SessionProjectFilesV1Schema } from '../sessions/creation/sessionPlacementSelectionV1.js';
+import { SessionPlacementSelectionV1Schema, SessionPresetPlacementV1Schema, SessionProjectFilesV1Schema } from '../sessions/creation/sessionPlacementSelectionV1.js';
 
 /**
  * Authored workspace **selection** for a workflow definition (SPACE §3.2).
@@ -74,8 +74,24 @@ export type WorkflowProjectTargetV1 = z.infer<typeof WorkflowProjectTargetV1Sche
 /** A Workflow check with invocation placement starts from the invoking Machine's home. */
 export const WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 = '~';
 
+/**
+ * Where a trigger set runs: a Machine's Project, or only a saved cloud computer. That computer is made for the Run and
+ * works in its own home folder, so a person without any computer of their own has no Machine to name here.
+ */
+export const WorkflowTriggerProjectV1Schema = lazyZodSchema(() => z.union([
+  WorkflowProjectTargetV1Schema,
+  z.strictObject({
+    machineId: z.optional(z.never()), workspaceRefId: z.optional(z.never()),
+    directory: z.literal(WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1),
+    sessionPlacement: SessionPresetPlacementV1Schema,
+  }),
+]));
+export type WorkflowTriggerProjectV1 = z.infer<typeof WorkflowTriggerProjectV1Schema>;
+
 /** Saved Machine placement chooses the Run host before its workspace is admitted. */
-export function resolveWorkflowProjectTargetMachineV1(project: WorkflowProjectTargetV1): WorkflowProjectTargetV1 {
+export function resolveWorkflowProjectTargetMachineV1(project: WorkflowProjectTargetV1): WorkflowProjectTargetV1;
+export function resolveWorkflowProjectTargetMachineV1(project: WorkflowTriggerProjectV1): WorkflowTriggerProjectV1;
+export function resolveWorkflowProjectTargetMachineV1(project: WorkflowTriggerProjectV1): WorkflowTriggerProjectV1 {
   const selected = project.sessionPlacement;
   if (selected?.kind !== 'machine' || selected.target.machineId === project.machineId) return project;
   const { workspaceRefId: _previousMachineWorkspace, ...intent } = project;

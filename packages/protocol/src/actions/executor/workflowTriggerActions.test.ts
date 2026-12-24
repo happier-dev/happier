@@ -1972,6 +1972,37 @@ describe('person-saved exact-input trigger consent', () => {
     expect(savedContext(id).context).not.toHaveProperty('presetTarget');
   });
 
+  it('saves, reopens and moves a set that runs on a cloud computer when the person has no computer of their own', async () => {
+    const f = fixture();
+    const preset = { kind: 'preset' as const, homeId: 'home-one', presetId: 'preset-one', projectFiles: { kind: 'none' as const } };
+    const cloud = { directory: '~' as const, sessionPlacement: preset };
+    const saved = await f.actions.add({ workflow, project: cloud, trigger });
+    const id = saved.set.automationId;
+    expect(f.rows.get(id)).toMatchObject({ enabled: true, assignments: [] });
+    expect(saved.set.project).toEqual(cloud);
+
+    // Every later save reads the place back, and keeps it when it does not name one.
+    const [reopened] = (await f.actions.list({ workflow })).sets;
+    expect(reopened).toMatchObject({ health: 'available', project: cloud, placements: [] });
+    const renamed = await f.actions.update({ automationId: id, expectedRevision: reopened!.revision,
+      patch: { display: { name: 'Nightly', description: null } } });
+    expect(renamed.set.project).toEqual(cloud);
+    expect(f.rows.get(id)!.assignments).toEqual([]);
+
+    const moved = await f.actions.update({ automationId: id, expectedRevision: renamed.set.revision, patch: { project } });
+    expect(moved.set.project).toEqual(project);
+    expect(f.rows.get(id)!.assignments).toMatchObject([{ machineId: project.machineId, enabled: true }]);
+    const back = await f.actions.update({ automationId: id, expectedRevision: moved.set.revision, patch: { project: cloud } });
+    expect(back.set.project).toEqual(cloud);
+    expect(f.rows.get(id)!.assignments).toEqual([]);
+  });
+
+  it('refuses a place that names neither a computer nor a cloud computer', async () => {
+    const f = fixture();
+    await expect(f.actions.add({ workflow, project: { directory: '~' } as never, trigger })).rejects.toThrow();
+    expect(f.rows.size).toBe(0);
+  });
+
   it('retains an inherited trigger profile through deferred review by a person with another profile', async () => {
     const f = fixture();
     let approval: ApprovalRequest | null = null;

@@ -603,6 +603,29 @@ describe('workflow project target control', () => {
         expect(onChange).toHaveBeenLastCalledWith({ machineId: 'machine-2', directory: '/home/me/service',
             sessionPlacement: { kind: 'preset', homeId: HOME_ID, presetId: 'cloud' } });
     });
+    it('finds the preset\'s Machine when the host only allows the choice, and never replaces a missing Machine silently', async () => {
+        const { SessionPlacementChips } = await import('@/components/sessions/new/placement/SessionPlacementChips');
+        storage.getState().applyMachines(MACHINES, true, { sourceServerId: account!.home.id });
+        const choose = async (props: Record<string, unknown>, controller?: object) => {
+            const onChange = vi.fn();
+            const screen = await renderControl({ machines: undefined, machineEditable: true, target: null, machineName: null, onChange, ...props });
+            await act(async () => { screen.findAllByType(SessionPlacementChips)[0]!.props.onSelectManagedMachine({ deferredAuthorPreset: true,
+                selection: { kind: 'preset', homeId: HOME_ID, id: 'cloud', revision: 1 },
+                presetContentOverride: { content: { t: 'plain', v: { v: 1, name: 'Cloud' } } },
+                presetOrigin: { id: 'cloud', homeId: HOME_ID, revision: 1, ...(controller ? { controller } : {}) }, archiveEffect: 'keep' }); });
+            await screen.unmount();
+            return onChange;
+        };
+        const preset = { kind: 'preset', homeId: HOME_ID, presetId: 'cloud' };
+        const controller = { machineId: 'machine-2', installationId: 'installation-2' };
+        expect(await choose({ purpose: 'trigger' }, controller)).toHaveBeenLastCalledWith({ machineId: 'machine-2',
+            directory: '/home/me/service', sessionPlacement: preset });
+        // Only a trigger set can be kept on a cloud computer alone; a workflow's own place still starts from a Machine.
+        expect(await choose({ purpose: 'trigger' })).toHaveBeenLastCalledWith({ directory: '~', sessionPlacement: preset });
+        expect(await choose({ purpose: 'trigger', target: { directory: '~', sessionPlacement: { ...preset, presetId: 'other',
+            projectFiles: { kind: 'none' } } } })).toHaveBeenLastCalledWith({ directory: '~', sessionPlacement: { ...preset, projectFiles: { kind: 'none' } } });
+        expect(await choose({})).not.toHaveBeenCalled();
+    });
     it('says No folder in the field and on the line until a folder is chosen, then names that folder in both', async () => {
         const preset = { kind: 'preset' as const, homeId: HOME_ID, presetId: 'boat-node-22' };
         const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');

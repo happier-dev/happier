@@ -4,7 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { AlwaysOnPlacementChoice } from '@happier-dev/plugin-ui/components';
 import { HomeHealthCheckFields } from '@happier-dev/plugins-machine-services/happier-plugin-ui/health-setup';
 import { buildHealthCheckMonitorPlacementInputV1, type HealthCheckMonitorPlacementInputV1 } from '@happier-dev/protocol/automations/automationApiV3';
-import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { alwaysOnOutcomeLine, useActiveHomeAlwaysOnOffer } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
@@ -94,7 +94,7 @@ function HomeCheckSheet(props: HomeCheckSheetProps & CustomModalInjectedProps) {
   const [fields, setFields] = React.useState<FieldCheck>(null);
   const [then, setThen] = React.useState<TriggerThenValue>(() => createDefaultThen('sendPrompt'));
   const [ownWords, setOwnWords] = React.useState(false);
-  const [project, setProject] = React.useState<WorkflowProjectTargetV1 | null>(null);
+  const [project, setProject] = React.useState<WorkflowTriggerProjectV1 | null>(null);
   const [status, setStatus] = React.useState<string | null>(null);
   const [saving, setSaving] = React.useState(false);
 

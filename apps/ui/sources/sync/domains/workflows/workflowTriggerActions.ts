@@ -1,5 +1,5 @@
 import type { z } from 'zod/mini';
-import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
 import { WorkflowTriggerAddRequestV1Schema, WorkflowTriggerListRequestV1Schema, WorkflowTriggerListResultV1Schema, WorkflowTriggerRemoveRequestV1Schema, WorkflowTriggerRemoveResultV1Schema, WorkflowTriggerUpdateRequestV1Schema, WorkflowTriggerWriteResultV1Schema, type WorkflowAttachedTriggerV1, type WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -240,7 +240,7 @@ type TriggerWriteRequest = Readonly<{ armingCustody?: 'device' | 'hosted' }>;
 async function writeTrigger<TRequest extends TriggerWriteRequest>(
     actionId: 'workflow.trigger.add' | 'workflow.trigger.update',
     input: TRequest,
-    arming: Readonly<{ project: WorkflowProjectTargetV1 | undefined; enabled: boolean }>,
+    arming: Readonly<{ project: WorkflowTriggerProjectV1 | undefined; enabled: boolean }>,
     options: CallOptions,
 ): Promise<WorkflowTriggerWriteResult> {
     const accountLifetime = options.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : options.accountLifetime;

@@ -5,7 +5,7 @@ import { HAPPIER_COLLECTION_LIST_METRICS, joinHappierFacts } from '@happier-dev/
 import type { TriggerTargetV1} from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { AutomationTriggerReferenceV1Schema, type AutomationTriggerReferenceV1 } from '@happier-dev/protocol/automations/automationTriggerIdentity';
-import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
 import { readEnvironmentScheduleAuthoring } from './environmentScheduleAuthoring';
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 import { isHealthCheckEventSourceV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
@@ -362,7 +362,7 @@ function AccountTriggerPopover(props: Readonly<{
     initialEventSeed?: PluginUiOpenAutomationEventRequestV1;
     initialEventEditSeed?: PluginEventAutomationEditSeed;
 }>) {
-    const [draftProject, setProject] = React.useState<WorkflowProjectTargetV1 | null>(() =>
+    const [draftProject, setProject] = React.useState<WorkflowTriggerProjectV1 | null>(() =>
         props.set.deploymentEnvironment ? null : props.set.project ?? null);
     const runNow = useAutomationRunNowController(props.accountLifetime);
     const form = readWorkflowTriggerSetForm(props.set, props.triggerId);
@@ -589,12 +589,12 @@ type NewAccountTriggerPopoverProps = Readonly<{
     eventSeed?: PluginUiOpenAutomationEventRequestV1;
     accountLifetime?: ServerAccountScopeLifetime | null;
     /** Opened from a Machine's own Triggers section: Runs on starts at that Machine. */
-    initialProject?: WorkflowProjectTargetV1;
+    initialProject?: WorkflowTriggerProjectV1;
     initialActionTargets?: readonly TriggerTargetV1[];
     /** The Library's New schedule entry starts at the schedule picker. */
     scheduleOnly?: true;
     /** A Machine schedule opened inside a Workflow is added to that Workflow's unsaved draft. */
-    onAddWorkflowSchedule?: (when: Extract<TriggerWhenValue, { kind: 'schedule' }>, project: WorkflowProjectTargetV1 | null) => void;
+    onAddWorkflowSchedule?: (when: Extract<TriggerWhenValue, { kind: 'schedule' }>, project: WorkflowTriggerProjectV1 | null) => void;
 }>;
 
 export function NewAccountTriggerPopover(props: NewAccountTriggerPopoverProps): React.ReactElement {
@@ -677,7 +677,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
     const thenOptions = useTriggerThenOptions(props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime });
     const eventSeed = props.eventSeed;
     const deploymentSchedule = props.onAddWorkflowSchedule ? props.deploymentEnvironment : undefined;
-    const [draftProject, setProject] = React.useState<WorkflowProjectTargetV1 | null>(() =>
+    const [draftProject, setProject] = React.useState<WorkflowTriggerProjectV1 | null>(() =>
         deploymentSchedule ? null : props.initialProject ?? null);
     const project = deploymentSchedule ? props.initialProject ?? null : draftProject;
     const [cloud, setCloud] = React.useState(false);
