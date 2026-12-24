@@ -17599,7 +17599,7 @@ settingsSession: {
     deviceLinkedSuccessfully: "Urządzenie połączone pomyślnie",
     terminalConnectedSuccessfully: "Terminal połączony pomyślnie",
     terminalAlreadyConnected: "Połączenie zostało już użyte",
-    terminalConnectionAlreadyUsedDescription: "Jeśli to Ty, maszyna jest w Maszynach. Jeśli nie, usuń ją tam.",
+    terminalConnectionAlreadyUsedDescription: "Jeśli link został użyty przez Ciebie, maszyna jest w Maszynach. Jeśli jej tam nie ma, tego linku użyło inne konto: uruchom na tej maszynie happier auth logout, a potem pobierz nowy link.",
     authRequestExpired: "Ten link wygasł",
     authRequestExpiredDescription: "Uruchom ponownie to samo polecenie na maszynie, aby dostać nowy link.",
     pleaseSignInFirst: "Najpierw zaloguj się (lub utwórz konto).",
@@ -17681,7 +17681,7 @@ settingsSession: {
     homeSignInPolicyUnavailableTitle: "Zasady logowania tego Home są niedostępne.",
     homeSignInClientUpdateTitle: "Zaktualizuj Happier, aby się zalogować",
     serverUnavailableBody: ({ serverUrl }: { serverUrl: string }) =>
-      `Nie możemy połączyć się z ${serverUrl}. Spróbuj ponownie lub wybierz inny Home, aby kontynuować.`,
+      `Nie możemy połączyć się z ${serverUrl}. Sprawdź połączenie i czy Home działa, a potem spróbuj ponownie.`,
     serverIncompatibleTitle: "Home nie jest obsługiwany",
     serverIncompatibleBody: ({ serverUrl }: { serverUrl: string }) =>
       `${serverUrl}: nieoczekiwana odpowiedź. Zaktualizuj ten Home lub wybierz inny Home, aby kontynuować.`,

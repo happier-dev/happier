@@ -17594,7 +17594,7 @@ settingsSession: {
     deviceLinkedSuccessfully: "Устройство успешно связано",
     terminalConnectedSuccessfully: "Терминал успешно подключен",
     terminalAlreadyConnected: "Подключение уже использовано",
-    terminalConnectionAlreadyUsedDescription: "Если это были вы, машина есть в разделе «Машины». Если нет, удалите её там.",
+    terminalConnectionAlreadyUsedDescription: "Если ссылку использовали вы, машина есть в разделе «Машины». Если её там нет, ссылку использовал другой аккаунт: выполните happier auth logout на этой машине, затем получите новую ссылку.",
     authRequestExpired: "Срок действия ссылки истёк",
     authRequestExpiredDescription: "Снова выполните ту же команду на машине, чтобы получить новую ссылку.",
     pleaseSignInFirst: "Сначала войдите в аккаунт (или создайте новый).",
@@ -17676,7 +17676,7 @@ settingsSession: {
     homeSignInPolicyUnavailableTitle: "Политика входа этого Home недоступна.",
     homeSignInClientUpdateTitle: "Обновите Happier, чтобы войти",
     serverUnavailableBody: ({ serverUrl }: { serverUrl: string }) =>
-      `Мы не можем подключиться к ${serverUrl}. Повторите попытку или выберите другой Home, чтобы продолжить.`,
+      `Мы не можем подключиться к ${serverUrl}. Проверьте подключение и что Home запущен, затем повторите попытку.`,
     serverIncompatibleTitle: "Home не поддерживается",
     serverIncompatibleBody: ({ serverUrl }: { serverUrl: string }) =>
       `${serverUrl}: получен неожиданный ответ. Обновите этот Home или выберите другой Home, чтобы продолжить.`,

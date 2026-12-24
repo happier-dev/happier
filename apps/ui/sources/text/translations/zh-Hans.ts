@@ -17286,7 +17286,7 @@ settingsSession: {
     deviceLinkedSuccessfully: "设备链接成功",
     terminalConnectedSuccessfully: "终端连接成功",
     terminalAlreadyConnected: "连接已使用",
-    terminalConnectionAlreadyUsedDescription: "如果是你本人，该机器已在“机器”中。如果不是，请在那里移除它。",
+    terminalConnectionAlreadyUsedDescription: "如果是你使用的，该机器已在“机器”中。如果不在那里，说明其他账户使用了此链接：请在该机器上运行 happier auth logout，然后获取新链接。",
     authRequestExpired: "此链接已过期",
     authRequestExpiredDescription: "请在该机器上重新运行同一条命令以获取新链接。",
     pleaseSignInFirst: "请先登录（或创建账户）。",
@@ -17364,7 +17364,7 @@ settingsSession: {
     homeSignInPolicyUnavailableTitle: "此 Home 的登录策略不可用。",
     homeSignInClientUpdateTitle: "更新 Happier 以登录",
     serverUnavailableBody: ({ serverUrl }: { serverUrl: string }) =>
-      `无法连接到 ${serverUrl}。请重试或选择其他 Home 以继续。`,
+      `无法连接到 ${serverUrl}。请检查网络连接以及 Home 是否在运行，然后重试。`,
     serverIncompatibleTitle: "不支持的 Home",
     serverIncompatibleBody: ({ serverUrl }: { serverUrl: string }) =>
       `${serverUrl} 返回了意外的响应。请更新该 Home 或选择其他 Home 以继续。`,

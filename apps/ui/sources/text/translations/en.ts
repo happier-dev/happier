@@ -20075,7 +20075,7 @@ const enModals = {
   deviceLinkedSuccessfully: 'Device linked successfully',
   terminalConnectedSuccessfully: 'Terminal connected successfully',
   terminalAlreadyConnected: 'Connection already used',
-  terminalConnectionAlreadyUsedDescription: "If that was you, the machine is in Machines. If it wasn’t, remove it there.",
+  terminalConnectionAlreadyUsedDescription: "If you used it, the machine is in Machines. If it isn’t there, another account used this link: run happier auth logout on that machine, then get a new link.",
   authRequestExpired: "This link has expired",
   authRequestExpiredDescription: "Run the same command on that machine again for a new link.",
   pleaseSignInFirst:
@@ -20159,7 +20159,7 @@ const enWelcome = {
   homeSignInPolicyUnavailableTitle: "This Home’s sign-in policy is unavailable.",
   homeSignInClientUpdateTitle: "Update Happier to sign in",
   serverUnavailableBody: ({ serverUrl }: { serverUrl: string }) =>
-    `We can’t connect to ${serverUrl}. Retry or choose a different Home to continue.`,
+    `We can’t connect to ${serverUrl}. Check your connection and that the Home is running, then try again.`,
   serverIncompatibleTitle: 'Home not supported',
   serverIncompatibleBody: ({ serverUrl }: { serverUrl: string }) =>
     `${serverUrl} returned an unexpected response. Update that Home or choose a different Home to continue.`,

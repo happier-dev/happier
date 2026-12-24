@@ -17881,7 +17881,7 @@ settingsSession: {
         deviceLinkedSuccessfully: 'Gerät erfolgreich verknüpft',
         terminalConnectedSuccessfully: 'Terminal erfolgreich verbunden',
         terminalAlreadyConnected: 'Verbindung bereits genutzt',
-        terminalConnectionAlreadyUsedDescription: "Wenn du das warst, findest du ihn unter „Rechner“. Wenn nicht, entferne ihn dort.",
+        terminalConnectionAlreadyUsedDescription: "Wenn du ihn verwendet hast, findest du den Rechner unter „Rechner“. Ist er dort nicht, hat ein anderes Konto diesen Link verwendet: Führe auf dem Rechner happier auth logout aus und hol dir dann einen neuen Link.",
         authRequestExpired: "Dieser Link ist abgelaufen",
         authRequestExpiredDescription: "Führe denselben Befehl auf dem Rechner erneut aus, um einen neuen Link zu erhalten.",
         pleaseSignInFirst: 'Melde dich an oder lege ein Konto an, um weiterzumachen. Wenn du auf einem anderen Gerät schon ein Happier-Konto hast, nimm dasselbe.',
@@ -17954,7 +17954,7 @@ settingsSession: {
         homeSignInPolicyUnavailableTitle: "Die Anmelderichtlinie dieses Home ist nicht verfügbar.",
         homeSignInClientUpdateTitle: "Aktualisiere Happier, um dich anzumelden",
         serverUnavailableBody: ({ serverUrl }: { serverUrl: string }) =>
-            `Wir können keine Verbindung zu ${serverUrl} herstellen. Versuche es noch einmal oder wähle ein anderes Home, um weiterzumachen.`,
+            `Wir können keine Verbindung zu ${serverUrl} herstellen. Prüfe deine Verbindung und ob das Home läuft, und versuche es dann noch einmal.`,
         serverIncompatibleTitle: 'Home nicht unterstützt',
         serverIncompatibleBody: ({ serverUrl }: { serverUrl: string }) =>
             `${serverUrl} hat unerwartet geantwortet. Aktualisiere dieses Home oder wähle ein anderes, um weiterzumachen.`,

@@ -16860,7 +16860,7 @@ settingsSession: {
         deviceLinkedSuccessfully: 'Dispositiu enllaçat amb èxit',
         terminalConnectedSuccessfully: 'Terminal connectat amb èxit',
         terminalAlreadyConnected: 'Connexió Ja Utilitzada',
-        terminalConnectionAlreadyUsedDescription: "Si has estat tu, la màquina és a Màquines. Si no, elimina-la des d’allà.",
+        terminalConnectionAlreadyUsedDescription: "Si l’has fet servir tu, la màquina és a Màquines. Si no hi és, un altre compte ha fet servir aquest enllaç: executa happier auth logout en aquella màquina i obtén un enllaç nou.",
         authRequestExpired: "Aquest enllaç ha caducat",
         authRequestExpiredDescription: "Torna a executar la mateixa ordre a la màquina per obtenir un enllaç nou.",
         pleaseSignInFirst: 'Si us plau, inicia la sessió (o crea un compte) primer.',
@@ -16933,7 +16933,7 @@ settingsSession: {
         homeSignInPolicyUnavailableTitle: "La política d’inici de sessió d’aquest Home no està disponible.",
         homeSignInClientUpdateTitle: "Actualitza Happier per iniciar la sessió",
         serverUnavailableBody: ({ serverUrl }: { serverUrl: string }) =>
-            `No podem connectar-nos a ${serverUrl}. Torna-ho a provar o tria un altre Home per continuar.`,
+            `No podem connectar-nos a ${serverUrl}. Comprova la connexió i que el Home estigui en marxa, i torna-ho a provar.`,
         serverIncompatibleTitle: 'Home no compatible',
         serverIncompatibleBody: ({ serverUrl }: { serverUrl: string }) =>
             `${serverUrl} ha retornat una resposta inesperada. Actualitza aquest Home o tria un altre Home per continuar.`,

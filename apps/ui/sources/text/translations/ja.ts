@@ -18055,7 +18055,7 @@ settingsSession: {
     deviceLinkedSuccessfully: "デバイスが正常にリンクされました",
     terminalConnectedSuccessfully: "ターミナルが正常に接続されました",
     terminalAlreadyConnected: "接続は既に使用されています",
-    terminalConnectionAlreadyUsedDescription: "あなたが使ったのなら、そのマシンはマシン一覧にあります。そうでなければ、そこから削除してください。",
+    terminalConnectionAlreadyUsedDescription: "あなたが使ったのなら、そのマシンはマシン一覧にあります。見つからない場合は、別のアカウントがこのリンクを使っています。そのマシンで happier auth logout を実行してから、新しいリンクを取得してください。",
     authRequestExpired: "このリンクは期限切れです",
     authRequestExpiredDescription: "新しいリンクを得るには、マシンで同じコマンドをもう一度実行してください。",
     pleaseSignInFirst: "Please sign in (or create an account) first.",
@@ -18136,7 +18136,7 @@ settingsSession: {
     homeSignInPolicyUnavailableTitle: "この Home のサインインポリシーを利用できません。",
     homeSignInClientUpdateTitle: "Happier を更新してサインイン",
     serverUnavailableBody: ({ serverUrl }: { serverUrl: string }) =>
-      `${serverUrl} に接続できません。再試行するか、別の Home を選んで続行してください。`,
+      `${serverUrl} に接続できません。接続と Home が動作中かを確認してから、もう一度お試しください。`,
     serverIncompatibleTitle: "サポートされていない Home",
     serverIncompatibleBody: ({ serverUrl }: { serverUrl: string }) =>
       `${serverUrl} から想定外の応答が返されました。その Home を更新するか、別の Home を選んで続行してください。`,
