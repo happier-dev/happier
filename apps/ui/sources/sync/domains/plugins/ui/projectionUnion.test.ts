@@ -104,7 +104,8 @@ it.each(['bundled_first_party', 'development'] as const)('keeps a bundled page u
     const pluginId = 'acme.page-texts';
     const id = `surfacePlacement:${pluginId}:page`;
     const entry = placementEntry({ pluginId, localId: 'page', container: 'appPage' });
-    const declaration = normalizePluginInstalledUiDeclarations({ [id]: { ...entry, occurrenceId: undefined, executionOrigin: undefined } }, 'web',
+    const { occurrenceId: _occurrence, executionOrigin: _origin, ...declared } = entry;
+    const declaration = normalizePluginInstalledUiDeclarations({ [id]: declared }, 'web',
         { id: pluginId, displayName: 'Page', enabled: true, source: { kind: 'bundled', locator: `app-bundle:${pluginId}` } });
     const machineId = 'older-machine';
     const origin = PluginMachineExecutionOriginV1Schema.parse({ serverIdentityId: 'srv_test', sourceRef: { machineId, pluginId,
